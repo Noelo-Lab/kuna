@@ -2351,6 +2351,9 @@ mod tests {
         // and kuna-devirtualize-interp / an in-function bytecode interpreter devirtualized (deobfuscate devirtualize)
         // and kuna-spillptr-loadguard / a LOAD through a spilled stack pointer is guarded
         // and kuna-piececover / a byte saved across a wider write of its slot keeps its old value
+        // and kuna-sparc-call-continuation / a delayed call has one function target
+        // and kuna-sparc64-large-frame / an untrained, corroborated SPARC64 gap entry
+        // and kuna-sparc32-call-gap / a speculative caller does not absorb the following entry
         // and kuna-regionedgeorder-preset / mode aggressive leaves regionedgeorder off
         // and kuna-cxxalloc / the C++ allocation operators keep their arguments and are __cdecl on i386
         // and kuna-narrow-word-compare / a 16-bit sum keeps its wrap before == on a two-byte-int target
@@ -2371,7 +2374,7 @@ mod tests {
         // and kuna-sve-scalar-counts / scalar counts overwrite their destination
         // and kuna-casp-pairs / kuna-casp-pairs-be / AArch64 compare-and-swap register pairs
         // and kuna-sve-whilelo / predicate generation supplies the following condition
-        assert_eq!(count, 977, "corpus file count drifted");
+        assert_eq!(count, 980, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
