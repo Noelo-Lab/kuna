@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5878,
-    5878
+    5888,
+    5888
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -602,6 +602,9 @@
     "data:CANCELBYTEARITHMETIC #2: no fifteen-byte prefix copy",
     "data:CANCELBYTEARITHMETIC #3: no five-byte suffix copy",
     "data:CANCELBYTEARITHMETIC #4: every byte is preserved as one complete copy",
+    "data:CARMEL #1: both entries return the incremented parameter",
+    "data:CARMEL #2: both independent slots finish without a truncated lift",
+    "data:CARMEL #3: an odd entry does not lift the left accumulator",
     "data:CASP: compare the first and second words in register order",
     "data:CASP: compare the second word with zero for X30 and XZR",
     "data:CASP: read the old first word at the base",
