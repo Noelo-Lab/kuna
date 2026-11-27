@@ -1000,10 +1000,10 @@ fn the_cli_reports_a_missing_binary_as_exit_one() {
     // wording. The message comes from the shared load path, so pinning its phrasing
     // here would make an unrelated reword of that path fail this command's test.
     assert!(stderr.contains("/nonexistent/binary"), "{stderr}");
-    assert!(
-        stderr.contains("No such file or directory"),
-        "the reason must be legible, got: {stderr}"
-    );
+    // The OS's own reason, in its own words: Windows says "path not found",
+    // in the user's language.
+    let reason = std::fs::metadata("/nonexistent/binary").unwrap_err().to_string();
+    assert!(stderr.contains(&reason), "the reason must be legible ({reason}), got: {stderr}");
 }
 
 // --- the windowed load --------------------------------------------------------

@@ -4747,7 +4747,7 @@ fn jobs_a_worker_panic_loses_only_the_function_that_panicked() {
         assert_only_lost_differ(&serial, &got, &[name]);
         let lost = json_records(&got).into_iter().find(|r| record_name(r) == name).unwrap();
         assert!(
-            lost.contains("\"error\": \"worker chunk failed (worker exited: exit status: 101)\""),
+            lost.contains(&format!("\"error\": \"worker chunk failed (worker exited: {})\"", common::PANIC_EXIT)),
             "{name} must carry its own crash:\n{lost}"
         );
         assert_eq!(
@@ -4973,7 +4973,7 @@ fn jobs_rerunning_a_dead_worker_never_loops() {
             assert!(r.contains(&format!("\"error\": \"{prefix}")), "{}:\n{r}", record_name(r));
         }
     };
-    let crashed = "worker chunk failed (worker exited: exit status: 101)";
+    let crashed = &format!("worker chunk failed (worker exited: {})", common::PANIC_EXIT);
     let panics = |stderr: &str| stderr.matches("KUNA_JOBS_FAULT: injected panic").count();
 
     let (got, stderr, ok) = fauxware_pooled_with_fault("spawn:0", "0");
@@ -5048,7 +5048,7 @@ fn jobs_a_worker_that_dies_in_its_load_loses_nothing() {
     assert_eq!(recovered_count(&stderr), Some(total), "{stderr}");
     assert!(!stderr.contains("have no result"), "nothing was lost:\n{stderr}");
 
-    let aborted = "\"error\": \"worker chunk failed (worker exited: signal: 6";
+    let aborted = &format!("\"error\": \"worker chunk failed (worker exited: {}", common::ABORT_EXIT);
     let (got, stderr, ok) = fauxware_pooled_with_fault("load-abort:*", "0");
     assert!(!ok, "{stderr}");
     let records = json_records(&got);

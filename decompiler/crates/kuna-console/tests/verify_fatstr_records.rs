@@ -174,6 +174,7 @@ fn committed_extent(bin: &str, vma: u64, option: Option<&str>) -> Option<i32> {
 /// The record states 21 bytes; the NUL run cannot stop there (the next piece
 /// is printable), so the two options commit visibly different extents.
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "builds and runs the fixture as a Linux ELF with the host rustc")]
 fn rust_str_records_segment_the_glued_nul_run() {
     if !rustc_available() {
         eprintln!("verify_fatstr_records: skipping (`rustc` not on PATH)");
