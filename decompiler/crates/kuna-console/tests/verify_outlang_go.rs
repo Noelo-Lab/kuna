@@ -8,6 +8,7 @@ use kuna_console::ifacedecomp::{
 use kuna_console::ifaceterm::ConsoleCommands;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::common::linux_host::OnLinux;
 
 const FUNCTIONS: &[&str] = &[
     "add",
@@ -116,7 +117,7 @@ fn decompile(binary: &Path, names: &[&str], options: &[&str]) -> Vec<String> {
     code
 }
 fn run(command: &mut Command) {
-    let output = command.output().unwrap();
+    let output = command.on_linux().output().unwrap();
     assert!(
         output.status.success(),
         "{command:?}:\n{}\n{}",
@@ -139,8 +140,8 @@ fn go_available() -> bool {
 }
 fn parse(directory: &Path, code: &[String]) {
     let parser = directory.join("parser");
-    run(Command::new("go")
-        .args(["build", "-o"])
+    run(crate::common::linux_host::go_build()
+        .args(["-o"])
         .arg(&parser)
         .arg(fixture("parse.go")));
     let mut check = Command::new(parser);
@@ -271,8 +272,8 @@ fn native_go_uses_the_same_output_plane() {
     }
     let directory = scratch();
     let binary = &directory.join("native");
-    run(Command::new("go")
-        .args(["build", "-trimpath", "-buildvcs=false", "-o"])
+    run(crate::common::linux_host::go_build()
+        .args(["-trimpath", "-buildvcs=false", "-o"])
         .arg(&binary)
         .arg(fixture("output.go")));
     let names = [

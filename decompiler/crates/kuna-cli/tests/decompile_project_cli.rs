@@ -12,6 +12,7 @@ use common::process;
 
 use std::path::PathBuf;
 use std::process::Command;
+use crate::common::process::Capped;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -291,13 +292,13 @@ fn header_syntax_checks_with_cc() {
         &stub,
         format!(
             "#define main kuna_recovered_main\n#include \"{}\"\nint stub_entry(void){{return 0;}}\n",
-            h.display()
+            common::linux_host::c_path(&h)
         ),
     )
     .unwrap();
     let out = Command::new("cc")
         .args(["-std=c99", "-fsyntax-only", stub.to_str().unwrap()])
-        .output()
+        .capped_output()
         .expect("spawn cc");
     assert!(
         out.status.success(),
@@ -355,13 +356,13 @@ fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
             &stub,
             format!(
                 "#define main kuna_recovered_main\n#include \"{}\"\nint stub_entry(void){{return 0;}}\n",
-                h.display()
+                common::linux_host::c_path(&h)
             ),
         )
         .unwrap();
         let out = Command::new("cc")
             .args(["-std=c99", "-fsyntax-only", stub.to_str().unwrap()])
-            .output()
+            .capped_output()
             .expect("spawn cc");
         assert!(
             out.status.success(),

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod linux_host;
 pub mod process;
 
 use std::path::PathBuf;
