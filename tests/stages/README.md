@@ -366,6 +366,15 @@ read `a0`, `a1` or an unset slot for each of these. An N64 build of the N32
 source and two controls already right on main stay unchanged. A strict fix with
 one pass. The fixtures and their recipe are in `tests/fixtures/mips-float-arguments/`.
 
+`kuna-mipsimportdecl.xml` loads original GCC O32 PIC callers and DWARF call
+sites with retained ELF relocations. It checks forwarding through a linked
+C declaration, a nested C++ namespace, lvalue and rvalue references and
+a typedef of void. An assembler-renamed reference and a discarded caller
+leave unrelated imported results intact. Other controls cover legacy MIPS
+linkage names, an unterminated parameter list, floating and multiword inputs,
+versioned imports, a class member and two GOT slots sharing a destination.
+The source and build recipes are in `tests/fixtures/mips-import-flow`.
+
 `kuna-mips-octeon-elf32-o64.xml` loads big-endian Octeon ELF32 images without a
 target: one declaring O64, one declaring no ABI with GCC's `.mdebug.abiO64`
 marker, and one declaring no ABI at all. Each now loads with the Octeon O64
