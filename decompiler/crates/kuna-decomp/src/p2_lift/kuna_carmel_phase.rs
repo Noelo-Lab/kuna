@@ -106,6 +106,7 @@ pub(crate) struct PhaseDecode<'a> {
     cells: Option<CellOps>,
     selector: Option<selector::Ops>,
     status: Option<StatusOps>,
+    entry_fft_request: Option<u64>,
 }
 
 impl<'a> PhaseDecode<'a> {
@@ -165,6 +166,7 @@ impl<'a> PhaseDecode<'a> {
             restore: index(b"carmel_restore_est_after_next_ex")?,
             redirect: index(b"carmel_known_carry_redirect")?,
         }))();
+        let entry_fft_request = index(b"carmel_sample_entry_fft_request");
         let (word, bits) = arch.with_context_db(|db| {
             let field = db.get_variable(b"carmel_phase_emit").ok()?;
             Some((field.get_word() as usize, field.get_mask() << field.get_shift()))
@@ -177,7 +179,7 @@ impl<'a> PhaseDecode<'a> {
             operand_fetch, reset_ex_end,
             staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result,
             io_address, address_generation_end, ff, data, cells,
-            selector, status })
+            selector, status, entry_fft_request })
     }
 
     pub(crate) fn lower(&self, fd: &mut Funcdata, visits: &VisitedMap) -> KunaResult<()> {
@@ -203,6 +205,7 @@ impl<'a> PhaseDecode<'a> {
         let mut selectors = selector::Samples::default();
         let mut need_status = false;
         let mut est_restores = Vec::new();
+        let mut entry_fft_requests = Vec::new();
         for (_, op_id) in fd.obank().iter_all() {
             let op = fd.obank().get(op_id).unwrap();
             if op.get_parent().is_none() { continue; }
@@ -273,6 +276,8 @@ impl<'a> PhaseDecode<'a> {
                 markers.push((op_id, offset, Mark::StatusPublish));
             } else if self.status.is_some_and(|status| index == status.restore) {
                 est_restores.push(op_id);
+            } else if Some(index) == self.entry_fft_request {
+                entry_fft_requests.push(op_id);
             } else if Some(index) == self.issue_slot {
                 slot_fetches = true;
             } else if self.data.is_some_and(|data| index == data.reserve || index == data.commit) {
@@ -285,6 +290,9 @@ impl<'a> PhaseDecode<'a> {
             } else if Some(index) == self.entry_admission {
                 entry_reads = true;
             }
+        }
+        for request in entry_fft_requests {
+            self.lower_entry_fft_request(fd, request)?;
         }
         reads |= entry_reads;
         let empty_entry = (!isolated_results.is_empty() || !est_restores.is_empty() || !io_publications.is_empty())
@@ -393,7 +401,7 @@ impl<'a> PhaseDecode<'a> {
             }
             if kind == Mark::OperandFetch {
                 let canceled = overlap.canceled.contains(&marker);
-                pruned_fetch_edge |= prune_direct_operand_fetch(fd, marker, canceled)?;
+                pruned_fetch_edge |= prune_direct_operand_fetch(fd, visits, marker, canceled)?;
                 lower_operand_fetch(fd, marker, canceled)?;
             } else if matches!(kind, Mark::RegisterEx | Mark::DataEx | Mark::ResetExEnd)
                 || modeled == Some(false) || (kind == Mark::Slot && modeled.is_none()) {
@@ -732,6 +740,28 @@ impl<'a> PhaseDecode<'a> {
     }
 }
 
+impl PhaseDecode<'_> {
+    fn lower_entry_fft_request(&self, fd: &mut Funcdata, id: OpId) -> KunaResult<()> {
+        let op = fd.obank().get(id).unwrap();
+        let block = op.get_parent().unwrap();
+        // UPDATE_SR1 samples at OF, before a neighboring producer can set
+        // the request in EX. Until that overlap is bound, only the actual
+        // procedure ingress is representable.
+        if op.get_addr() != fd.get_address() || fd.bblocks_ref().block(block).size_in() != 0
+            || op.num_input() != 1 || !pcode_size(fd, op.get_out(), 1)
+        {
+            return Err(sample_error(fd, id, "entry FFT request"));
+        }
+        let request = self.translate.get_register_varnode(b"FFT_REQUEST_IN")
+            .map_err(|_| KunaError::lowlevel("Carmel FFT request ingress storage is missing"))?;
+        let addr = Address::new(request.space.unwrap(), request.offset);
+        let input = fd.new_varnode(1, &addr, None);
+        fd.op_set_input(id, input, 0)?;
+        fd.op_set_opcode(id, type_op_for(OpCode::CPUI_COPY));
+        Ok(())
+    }
+}
+
 impl Drop for PhaseDecode<'_> {
     fn drop(&mut self) {
         self.translate.set_context_read_override(self.word, self.saved.0, self.saved.1);
@@ -773,28 +803,42 @@ fn lower_copy(fd: &mut Funcdata, op: OpId, input: i32) {
 }
 
 /// Resolve the explicit RESET gate before reasoning about DATA clock dominance.
-fn prune_direct_operand_fetch(fd: &mut Funcdata, marker: OpId, canceled: bool) -> KunaResult<bool> {
+fn prune_direct_operand_fetch(
+    fd: &mut Funcdata, visits: &VisitedMap, marker: OpId, canceled: bool,
+) -> KunaResult<bool> {
     let op = fd.obank().get(marker).unwrap();
     let block = op.get_parent().unwrap();
-    let Some(branch) = fd.bb_op_next(marker).filter(|&next| Some(next) == fd.bb_op_tail(block)) else {
-        return Ok(false);
-    };
-    let branch = fd.obank().get(branch).unwrap();
     // In P2 the read and write of a temporary still have distinct varnodes.
-    let same_guard = op.get_out().and_then(|v| fd.vbank().get(v))
-        .zip(branch.get_in(1).and_then(|v| fd.vbank().get(v)))
-        .is_some_and(|(out, input)| out.get_size() == 1 && input.get_size() == 1
-            && out.get_space().get_name() == "unique" && out.get_addr() == input.get_addr());
-    if branch.code() != OpCode::CPUI_CBRANCH || !same_guard {
+    let same_guard = |out: Option<VarnodeId>, input: Option<VarnodeId>| {
+        out.and_then(|v| fd.vbank().get(v)).zip(input.and_then(|v| fd.vbank().get(v)))
+            .is_some_and(|(out, input)| out.get_size() == 1 && input.get_size() == 1
+                && out.get_space().get_name() == "unique" && out.get_addr() == input.get_addr())
+    };
+    let Some(next) = fd.bb_op_next(marker) else { return Ok(false); };
+    let test = fd.obank().get(next).unwrap();
+    let (branch, guard, inverted) = match test.code() {
+        OpCode::CPUI_BOOL_NEGATE if same_guard(op.get_out(), test.get_in(0)) =>
+            (fd.bb_op_next(next), test.get_out(), true),
+        OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL
+            if same_guard(op.get_out(), test.get_in(0)) && pcode_constant(fd, test.get_in(1), 0) =>
+            (fd.bb_op_next(next), test.get_out(), test.code() == OpCode::CPUI_INT_EQUAL),
+        _ => (Some(next), op.get_out(), false),
+    };
+    let Some(branch) = branch.filter(|&id| Some(id) == fd.bb_op_tail(block))
+        .and_then(|id| fd.obank().get(id)) else { return Ok(false); };
+    if branch.code() != OpCode::CPUI_CBRANCH || !same_guard(guard, branch.get_in(1)) {
         return Ok(false);
     }
     let edges = fd.bblocks_ref().block(block);
-    if edges.size_out() != 2 || (0..2).any(|edge| {
-        fd.bb_op_head(edges.get_out(edge)).is_none_or(|head| address_of(fd, head) != op.get_addr())
+    let root = op.get_addr();
+    if edges.size_out() != 2 || !(0..2).any(|edge| {
+        fd.bb_op_head(edges.get_out(edge)).is_some_and(|head| address_of(fd, head) == root)
+    }) || (0..2).any(|edge| {
+        fd.bb_op_head(edges.get_out(edge)).is_none_or(|head| !contiguous(visits, root, address_of(fd, head)))
     }) {
         return Err(sample_error(fd, marker, "intra-issue DATA fetch guard"));
     }
-    let dead = if !canceled != branch.is_boolean_flip() { 0 } else { 1 };
+    let dead = if !canceled ^ inverted ^ branch.is_boolean_flip() { 0 } else { 1 };
     fd.branch_remove_internal(block, dead)?;
     Ok(true)
 }

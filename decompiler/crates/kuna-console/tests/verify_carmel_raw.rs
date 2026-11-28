@@ -176,6 +176,90 @@ fn ordinary_return_advances_stack_before_reading_two_reserved_words() {
 }
 
 #[test]
+fn undelayed_conditional_return_reserves_two_words_before_veto() {
+    let compare = [0x20, 0x9a, 2, 0x2b, 0xec, 0];
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    for (kind, target_width) in [(0xe0, 3), (0xe2, 4)] {
+        let ret = [0x2b, kind, 0x70, 0x2b, 0xec, 0];
+        let program = raw(&[compare, ret, nop].concat(), 0, &[0]).unwrap();
+        let (len, ops) = program.raw_pcode_at(6).unwrap();
+        assert_eq!(len, 6);
+        let reads: Vec<_> = ops.iter().enumerate().filter(|(_, op)| op.opcode == "LOAD").collect();
+        assert_eq!(reads.len(), 2);
+        assert!(reads[0].1.inputs[1] != reads[1].1.inputs[1]);
+        let test = ops.iter().position(|op| op.opcode == "CBRANCH").unwrap();
+        let sp = program.arch().translate().get_register_varnode(b"SP").unwrap();
+        let update = ops.iter().position(|op| op.output.as_ref().is_some_and(|out|
+            out.space == "register" && out.offset == sp.offset && out.size == sp.size)).unwrap();
+        assert!(reads[0].0 < reads[1].0 && reads[1].0 < test && test < update);
+        let return_op = ops.iter().position(|op| op.opcode == "RETURN").unwrap();
+        assert!(update < return_op);
+        assert_eq!(ops[return_op].inputs[0].size, target_width);
+        assert_eq!(ops[test].inputs[0].offset, (return_op + 1 - test) as u64);
+        assert_eq!(ops[return_op + 1].inputs[0].offset, 12);
+    }
+}
+
+#[test]
+fn parallel_interrupt_return_reserves_four_words_and_keeps_the_peer() {
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    for (selector, conditional) in [(0xe270u16, true), (0xd810, false)] {
+        let [hi, lo] = selector.to_be_bytes();
+        let root = [0x2b, hi, lo, 0x09, 0x14, 0x25];
+        let program = raw(&[root, nop].concat(), 0, &[0]).unwrap();
+        let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
+        program.arch().with_context_db_mut(|db| {
+            db.set_variable_region(b"carmel_phase_emit", &Address::new(Rc::clone(&space), 0),
+                &Address::new(space, 6), 1)
+        }).unwrap();
+        let (_, ops) = program.raw_pcode_at(0).unwrap();
+        let loads: Vec<_> = ops.iter().enumerate().filter(|(_, op)| op.opcode == "LOAD").collect();
+        assert_eq!(loads.len(), 4);
+        for (i, (_, op)) in loads.iter().enumerate() {
+            assert_eq!(op.output.as_ref().unwrap().size, 2);
+            assert!(loads[..i].iter().all(|(_, earlier)| earlier.inputs[1] != op.inputs[1]));
+        }
+        let write = |reg| {
+            let storage = program.arch().translate().get_register_varnode(reg).unwrap();
+            ops.iter().position(|op| op.output.as_ref().is_some_and(|out|
+                out.space == "register" && out.offset == storage.offset && out.size == storage.size)).unwrap()
+        };
+        let sp = write(b"SP");
+        let subb = write(b"A2L");
+        let transfer = ops.iter().position(|op| op.opcode == "RETURN").unwrap();
+        assert!(loads[3].0 < subb && subb < transfer);
+        assert!(sp < loads[0].0 || sp > subb);
+        assert_eq!(sp > subb, conditional);
+        assert_eq!(ops[transfer].inputs[0].size, 4);
+        assert_eq!(ops.get(transfer + 1).is_some_and(|op| op.opcode == "BRANCH"), conditional);
+    }
+}
+
+#[test]
+fn whole_accumulator_stack_uses_a_separate_upper_address_cell() {
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    for (selector, bus) in [(0x52, "LOAD"), (0x56, "STORE")] {
+        let root = [0x08, 0xb9, 0x1c, 0xcb, 0x14, selector];
+        let bytes = [root, nop].concat();
+        let undecided = raw(&bytes, 0, &[0]).unwrap();
+        assert!(matches!(undecided.raw_pcode_at(0), Err(KunaError::Unimpl { .. })));
+        let program = raw(&bytes, 0, &[0]).unwrap();
+        let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
+        program.arch().with_context_db_mut(|db| {
+            db.set_variable_region(b"carmel_phase_emit", &Address::new(Rc::clone(&space), 0),
+                &Address::new(space, 6), 1)
+        }).unwrap();
+        let (_, ops) = program.raw_pcode_at(0).unwrap();
+        let ports: Vec<_> = ops.iter().filter(|op| op.opcode == bus).collect();
+        assert_eq!(ports.len(), 2);
+        assert!(ports[0].inputs[1] != ports[1].inputs[1]);
+        let cell = program.arch().userops.get_op_by_name(b"carmel_read_issue_cell").unwrap().get_index() as u64;
+        assert!(ops.iter().any(|op| op.opcode == "CALLOTHER" && op.inputs[0].offset == cell
+            && op.inputs[1].space == "const" && op.inputs[1].offset == 7));
+    }
+}
+
+#[test]
 fn conditional_return_veto_skips_stack_reads_after_six_retired_increments() {
     let base = 0x1000;
     let entry = base + 2;

@@ -222,6 +222,8 @@ define pcodeop carmel_sample_ex_status;
 define pcodeop carmel_publish_ex_status;
 define pcodeop carmel_restore_est_after_next_ex;
 define pcodeop carmel_known_carry_redirect;
+define register offset=0x32b size=1 [ FFT_REQUEST_IN ];
+define pcodeop carmel_sample_entry_fft_request;
 
 # Each bank contains the eight physical issue slots relative to function entry.
 define register offset=0x340 size=8 [ MAC1_MIDDLE_0 MAC1_MIDDLE_1 MAC1_MIDDLE_2 MAC1_MIDDLE_3 MAC1_MIDDLE_4 MAC1_MIDDLE_5 MAC1_MIDDLE_6 MAC1_MIDDLE_7 ];
@@ -2920,11 +2922,16 @@ compact_cmp: "CMP" cmp_lhs,cmp_rhs is slot_0_0=0 & slot_10_22=0x826
     build compact_cmp;
     publish_ce_feedback((EST & 0xcfe5) | compact_cmp, EST);
 }
-:^compact_cmp "||" nop_right is (carmel_issue=1 & slot_mode=0 & compact_cmp & register_ex_live); (slot_mode=0 & nop_right) {
+:^compact_cmp "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & compact_cmp & register_ex_live & ex_status & ex_status_done & ce_tick);
+    (slot_mode=0 & nop_right) {
     build register_ex_live;
     if (register_ex_live == 0) goto <canceled>;
+    build ex_status;
     build compact_cmp;
-    publish_ce_feedback((EST & 0xcfe5) | compact_cmp, EST);
+    publish_ce_feedback((ex_status & 0xcfe5) | compact_cmp, ex_status);
+    build ex_status_done;
+    build ce_tick;
   <canceled>
 }
 :^nop_left "||" compact_cmp is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & compact_cmp & register_ex_live) {
@@ -3983,6 +3990,29 @@ unqualified_indexed_copy: compact_indexed_copy_ports is
 :MOVE unqualified_indexed_copy "||" nop_right is
     (carmel_issue=1 & slot_mode=0 & unqualified_indexed_copy); (slot_mode=0 & nop_right) {
     build unqualified_indexed_copy;
+}
+
+# The parallel indexed copy reserves its source in VA2 before the AGU
+# advances R7. This D2 reservation survives a later OF veto.
+:MOVE compact_indexed_copy_ports "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & $(LIVE_STATUS_PHASE) & slot_0_0=0 & slot_6_8=6 & slot_1_3=7
+     & pair_ptr_1 & compact_indexed_copy_ports & reset_of_live & copy_data_ex);
+    (slot_mode=0 & nop_right) {
+    local address:2 = pair_ptr_1;
+    local cell:8 = zext(address);
+    carmel_write_issue_cell(7:1, cell);
+    build compact_indexed_copy_ports;
+    build reset_of_live;
+    if (reset_of_live == 0) goto <canceled>;
+    carmel_single_data_load();
+    local value:2;
+    compact_indexed_copy_read(compact_indexed_copy_ports, value);
+    build copy_data_ex;
+    carmel_single_data_store();
+    compact_indexed_copy_store(compact_indexed_copy_ports, value);
+    clock_ce();
+  <canceled>
+    record_issue_cells(0x0080:2);
 }
 :^nop_left "||" "MOVE" unqualified_indexed_copy is
     (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & unqualified_indexed_copy) {
@@ -14815,6 +14845,13 @@ ext_discard_source: "EXT["^peripheral_address^"]" is ext_read_word_0 & ext_read_
 :MOVE "CE1" ext_write_word,peripheral_literal is carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & peripheral_ce_bank=0 & wide_14_22=0x130 & ext_write_word & peripheral_literal { local enabled:2; unary_ce(CECFG1, EST, CETBL, 0, enabled); if (enabled == 0) goto <peripheral_done>; ext_write_word = peripheral_literal; <peripheral_done> }
 :MOVE "CE2" ext_write_word,peripheral_literal is carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & peripheral_ce_bank=1 & wide_14_22=0x130 & ext_write_word & peripheral_literal { local enabled:2; unary_ce(CECFG2, EST, CETBL, 1, enabled); if (enabled == 0) goto <peripheral_done>; ext_write_word = peripheral_literal; <peripheral_done> }
 
+# An address reservation does not, by itself, publish the new stack pointer.
+macro stack_reserve(offset, delta, address, next_sp) {
+    local old_sp:2 = SP;
+    address = old_sp + offset;
+    next_sp = old_sp + delta;
+}
+
 # Address processing may run with a false result predicate. LINK samples
 # the old frame word, updates its register and SP, then gates the DATA store.
 macro frame_store(address, saved) {
@@ -14873,6 +14910,25 @@ macro compact_frame_leave(frame_reg, qualified) {
 :LEAVE "CE1" "R7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2c580f); (slot_mode=0 & nop_right) { compact_frame_leave(R7, 1:2); }
 
 frame_displacement: encoded is wide_frame_delta_0 & wide_frame_delta_22 [ encoded = wide_frame_delta_0 | (wide_frame_delta_22 << 22); ] { export *[const]:2 encoded; }
+
+:LINK "EST",frame_displacement is $(LIVE_STATUS_PHASE) & carmel_issue=5
+    & wide_left_mode=1 & wide_right_mode=1 & wide_2_9=0xc1 & wide_14_22=0x118
+    & link_qualifier=0 & frame_displacement {
+    carmel_require_isolated_result(3:1);
+    local saved:2 = EST;
+    local live:2 = carmel_sample_ex_status(EST, 1:1);
+    local address:2;
+    local next_sp:2;
+    stack_reserve(0:2, frame_displacement, address, next_sp);
+    EST = address - 1;
+    SP = next_sp;
+    local flags:2 = live & 0xcfff;
+    local fft:2 = zext((saved & 0xfc00) != 0 && (ECFG & 0x10) != 0) << 14;
+    *[data]:2 address = saved;
+    publish_ce_feedback(flags | fft, live);
+    carmel_publish_ex_status();
+    record_ce_admission();
+}
 
 :LINK wide_ce_prefix link_ce_register,frame_displacement is carmel_issue=4 & wide_left_mode=0
     & wide_right_mode=1 & wide_14_22=0x118 & link_qualifier=0
@@ -15094,6 +15150,78 @@ macro single_pop_word(prefix, destination, mask, admitted) {
   <done>
 }
 @undef STACK_SINGLE
+
+@define WHOLE_A0_STACK "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & wide_24_45=0x08b91c & stack_ce_bank=0 & wide_14_22=0x12c & wide_stack_pop_control=0x28a"
+
+# The long DATA port has two independent addresses. Its upper word uses
+# the old VA2 cell for this issue slot, not the next SP or a reset constant.
+:POP "CE1" "A0" is $(WHOLE_A0_STACK) & wide_0_2=2 unimpl
+:POP "CE1" "A0" is $(WHOLE_A0_STACK) & wide_0_2=2 & $(LIVE_STATUS_PHASE) {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = EST;
+    local admit:1 = carmel_read_entry_admission(1:1);
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (admit == 0) goto <publish>;
+    local address:2;
+    local next_sp:2;
+    stack_reserve(1:2, 1:2, address, next_sp);
+    SP = next_sp;
+    local upper:8 = carmel_read_issue_cell(7:1);
+    local upper_address:2 = upper:2;
+    local cell:8 = zext(address);
+    carmel_write_issue_cell(6:1, cell);
+    compact_pair_read_check(address, upper_address);
+    carmel_single_data_load();
+    local low:2 = *[data]:2 address;
+    carmel_single_data_load();
+    local high:2 = *[data]:2 upper_address;
+    if (enabled == 0) goto <publish>;
+    A0L = low;
+    A0H = high;
+    GB0 = 0 - zext(high s< 0);
+    local status:2 = (zext(low == 0 && high == 0) << 3) | (zext(high s< 0) << 4);
+    incoming = (incoming & 0xffc4) | status;
+  <publish>
+    publish_alu_ce(incoming & 0xcfff);
+    record_issue_cells(0x00c0:2);
+}
+
+:PUSH "CE1" "A0" is $(WHOLE_A0_STACK) & wide_0_2=6 unimpl
+:PUSH "CE1" "A0" is $(WHOLE_A0_STACK) & wide_0_2=6 & $(LIVE_STATUS_PHASE) {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = EST;
+    local admit:1 = carmel_read_entry_admission(1:1);
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (admit == 0) goto <publish>;
+    local address:2;
+    local next_sp:2;
+    stack_reserve(0:2, -1:2, address, next_sp);
+    SP = next_sp;
+    local cell:8 = zext(address);
+    carmel_write_issue_cell(6:1, cell);
+    if (enabled == 0) goto <publish>;
+    local upper:8 = carmel_read_issue_cell(7:1);
+    local upper_address:2 = upper:2;
+    local bank:2 = address & 0xc000;
+    if (address == upper_address) goto <stop>;
+    if (bank == 0 || bank == 0xc000 || ((address ^ upper_address) & 0xc001) != 0) goto <store>;
+  <stop>
+    carmel_data_write_conflict();
+    goto <stop>;
+  <store>
+    local source:8 = sext(GB0) * 0x100000000 + zext(A0H) * 0x10000 + zext(A0L);
+    source = source s>> ((ECFG >> 5) & 1);
+    carmel_single_data_store();
+    *[data]:2 address = source:2;
+    carmel_single_data_store();
+    *[data]:2 upper_address = source(2);
+  <publish>
+    publish_ce_feedback(incoming & 0xcfff, incoming);
+    record_issue_cells(0x00c0:2);
+}
+@undef WHOLE_A0_STACK
 
 @define SINGLE_POP_R7 "wide_right_mode=1 & wide_14_22=0x12c & wide_40_45=0x17 & wide_stack_pop_control=0x5c7"
 @define SINGLE_POP_R7_CE1 "$(SINGLE_POP_R7) & carmel_issue=4 & wide_left_mode=0 & stack_ce_bank=0"
@@ -15875,16 +16003,22 @@ macro load_link(low_address, high_address, target) {
     target = zext(low_word) | (zext(high_word) << 16);
 }
 
+macro reserve_link(low_address, high_address) {
+    stack_reserve(1:2, 2:2, low_address, high_address);
+}
+
 macro pop_link(target) {
-    local low_address:2 = SP + 1;
-    local high_address:2 = SP + 2;
+    local low_address:2;
+    local high_address:2;
+    reserve_link(low_address, high_address);
     load_link(low_address, high_address, target);
     SP = high_address;
 }
 
 macro pop_link_at_d2(target) {
-    local low_address:2 = SP + 1;
-    local high_address:2 = SP + 2;
+    local low_address:2;
+    local high_address:2;
+    reserve_link(low_address, high_address);
     SP = high_address;
     load_link(low_address, high_address, target);
 }
@@ -16988,8 +17122,20 @@ wide_smove_latch_source: "*"^wide_move_base^"--" is wide_smove_src_mode=3
     publish_alu_ce(flags);
 }
 
-# EQ1 returns: sample the incoming EST and pop only on the taken path.
-:"RETURN EQ1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be070); (slot_mode=0 & nop_right) { local taken:1 = (EST & 8) != 0; if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
+# An undelayed conditional return reserves both words before its EX decision.
+:"RETURN EQ1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be070); (slot_mode=0 & nop_right) {
+    local taken:1 = (EST & 8) != 0;
+    local low_address:2;
+    local high_address:2;
+    reserve_link(low_address, high_address);
+    local target:3;
+    load_link(low_address, high_address, target);
+    if (!taken) goto <return_veto>;
+    SP = high_address;
+    return [target];
+  <return_veto>
+    goto inst_next;
+}
 :"RETURN EQ1" "delay 1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be071); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(1); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
 :"RETURN EQ1" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be072); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(2); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
 :"RETURN EQ1" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be073); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(3); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
@@ -16997,7 +17143,20 @@ wide_smove_latch_source: "*"^wide_move_base^"--" is wide_smove_src_mode=3
 :"RETURN EQ1" "delay 5" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be075); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(5); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
 :"RETURN EQ1" "delay 6" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be076); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(6); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
 :"RETURN EQ1" "delay 7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be077); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(6); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
-:"RETI EQ1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be270); (slot_mode=0 & nop_right) { local taken:1 = (EST & 8) != 0; if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be270); (slot_mode=0 & nop_right) {
+    local taken:1 = (EST & 8) != 0;
+    local low_address:2;
+    local high_address:2;
+    reserve_link(low_address, high_address);
+    local target:4;
+    load_link(low_address, high_address, target);
+    if (!taken) goto <return_veto>;
+    SP = high_address;
+    retire_trap();
+    return [target];
+  <return_veto>
+    goto inst_next;
+}
 :"RETI EQ1" "delay 1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be271); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(1); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
 :"RETI EQ1" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be272); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(2); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
 :"RETI EQ1" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be273); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(3); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
@@ -17011,11 +17170,121 @@ wide_smove_latch_source: "*"^wide_move_base^"--" is wide_smove_src_mode=3
 :"RETURN" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd806); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local target:3; pop_link(target); delayslot(3); return [target]; }
 :"RETURN CE1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd801); (slot_mode=0 & nop_right) { local enabled:2; unary_ce(CECFG1, EST, CETBL, 0, enabled); if (enabled == 0 && (CECFG1 & 0x1000) == 0) goto <return_disabled>; local target:3; pop_link(target); return [target]; <return_disabled> goto inst_next; }
 
-:"RETI" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd810); (slot_mode=0 & nop_right) { local target:4; pop_link(target); retire_trap(); return [target]; }
+:"RETI" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd810); (slot_mode=0 & nop_right) { local target:4; pop_link_at_d2(target); retire_trap(); return [target]; }
 :"RETI" "delay 1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd812); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local target:4; pop_link(target); retire_trap(); delayslot(1); return [target]; }
 :"RETI" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd814); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local target:4; pop_link(target); retire_trap(); delayslot(2); return [target]; }
 :"RETI" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd816); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local target:4; pop_link(target); retire_trap(); delayslot(3); return [target]; }
 :"RETI CE1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd811); (slot_mode=0 & nop_right) { local enabled:2; unary_ce(CECFG1, EST, CETBL, 0, enabled); if (enabled == 0 && (CECFG1 & 0x1000) == 0) goto <veto>; local target:4; pop_link(target); retire_trap(); return [target]; <veto> goto inst_next; }
+
+macro stack_read_collision(first, second, conflict) {
+    local bank:2 = first & 0xc000;
+    conflict = bank != 0 && bank != 0xc000 && ((first ^ second) & 0xc001) == 0;
+}
+
+# Four independent reservations share two buses. Each bus can admit two
+# words; the parity restriction in the middle banks also applies.
+macro stack_return_four_reads(stack_low, stack_high, left, right) {
+    local lower:1 = zext(stack_low < 0x8000) + zext(stack_high < 0x8000)
+                  + zext(left < 0x8000) + zext(right < 0x8000);
+    local sa:1;
+    local sb:1;
+    local ta:1;
+    local tb:1;
+    local ab:1;
+    stack_read_collision(stack_low, left, sa);
+    stack_read_collision(stack_low, right, sb);
+    stack_read_collision(stack_high, left, ta);
+    stack_read_collision(stack_high, right, tb);
+    stack_read_collision(left, right, ab);
+    if (lower == 2 && !(sa || sb || ta || tb || ab)) goto <fetch>;
+  <stop>
+    carmel_data_read_conflict();
+    goto <stop>;
+  <fetch>
+}
+
+reti_subb: "SUBB CE2 A2,*R0++,*R2++" is slot_14_22=0x24 & slot_13_13=0
+    & slot_10_12=5 & slot_6_9=0 & slot_1_5=18 & slot_0_0=1 { }
+
+macro stack_reti_subb(incoming, low_address, high_address, target) {
+    local admission:1 = carmel_read_entry_admission(2:1);
+    local enabled:2;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, enabled);
+    local left_addr:2 = R0;
+    local right_addr:2 = R2;
+    if (admission == 0) goto <stack_read>;
+    modify_ptr(R0, 0:2, RM0, RL0, 0:4, 2:2);
+    modify_ptr(R2, 0:2, RM2, RL2, 4:4, 2:2);
+    stack_return_four_reads(low_address, high_address, left_addr, right_addr);
+  <stack_read>
+    local low:2;
+    local high:2;
+    phase_of_data_word(low_address, low);
+    phase_of_data_word(high_address, high);
+    target = zext(low) | (zext(high) << 16);
+    local flags:2 = incoming & 0xcfff;
+    if (admission == 0) goto <feedback>;
+    local a:2;
+    local b:2;
+    phase_of_data_word(left_addr, a);
+    phase_of_data_word(right_addr, b);
+    if (enabled == 0) goto <feedback>;
+    local left:8 = sext(a);
+    local right:8 = sext(b);
+    local carry_in:8 = zext((incoming >> 6) & 1);
+    local sum:8 = (left & 0xffffffffff) + ((~right) & 0xffffffffff) + carry_in;
+    local result:8;
+    local active:2;
+    raw_mac_finish(left - right + carry_in - 1, sum, 0:1, 0:1, 0:1, result, active);
+    write_accumulator40(A2L, A2H, GB2, result);
+    raw_mac_flags(flags, active, 6:4);
+  <feedback>
+    publish_ce_feedback(flags, incoming);
+    carmel_publish_ex_status();
+    record_ce_admission();
+}
+
+:"RETI EQ1" "||" reti_subb is
+    (carmel_issue=1 & slot_mode=0 & $(LIVE_STATUS_PHASE) & slot_0_22=0x2be270);
+    (slot_mode=0 & reti_subb) {
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local taken:1 = (incoming & 8) != 0;
+    local target:4;
+    local low_address:2;
+    local high_address:2;
+    reserve_link(low_address, high_address);
+    stack_reti_subb(incoming, low_address, high_address, target);
+    if (!taken) goto <veto>;
+    SP = high_address;
+    retire_trap();
+    return [target];
+  <veto>
+    goto inst_next;
+}
+:"RETI" "||" reti_subb is
+    (carmel_issue=1 & slot_mode=0 & $(LIVE_STATUS_PHASE) & slot_0_22=0x2bd810);
+    (slot_mode=0 & reti_subb) {
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local target:4;
+    local low_address:2;
+    local high_address:2;
+    reserve_link(low_address, high_address);
+    SP = high_address;
+    stack_reti_subb(incoming, low_address, high_address, target);
+    retire_trap();
+    return [target];
+}
+
+:UPDATE_SR1 "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & $(LIVE_STATUS_PHASE) & slot_0_22=0x2bd400);
+    (slot_mode=0 & nop_right) {
+    local request:1 = carmel_sample_entry_fft_request();
+    local live:2 = carmel_sample_ex_status(EST, 1:1);
+    ECFG = (ECFG & 0xffdf) | (zext(request != 0) << 5);
+    publish_ce_feedback(live & 0x8fff, live);
+    carmel_publish_ex_status();
+    record_ce_admission();
+}
 # Nonvectored TRAP skips one framed issue, but stacks the ordinary resume PC.
 trap_resume: word_address is (carmel_issue=2 | carmel_issue=3) & carmel_next_issue_size=3
     [ word_address = (inst_start + 2) & 0xffffff; ] { export *[code]:3 word_address; }
