@@ -3391,6 +3391,58 @@ fn carmel_carry_branch_uses_ingress_then_the_retired_producer() {
 }
 
 #[test]
+fn carmel_wide_bank_exchange_preserves_address_and_pending_status() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [specs, binary, source, exe] = ["specs", "bank.bin", "bank.c", "bank.exe"]
+        .map(|name| temp.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("CECFG1", 0), ("CECFG2", 0x1222), ("EST", 0xffff), ("ESTS", 0x0240),
+        ("R2", 0x1234), ("R2S", 0x5678), ("ECFG", 0x24), ("ECFGS", 0x11),
+        ("A1L", 0x1111), ("A1LS", 0x2222),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let original = fs::read_to_string(&pspec).unwrap();
+    fs::write(&pspec, original.replacen("</context_data>",
+        "<context_set space=\"code\" first=\"0\" last=\"0\">\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set></context_data>", 1)).unwrap();
+    let bank = [0x72, 0xf9, 0xb4, 0xcb, 0x75, 0x70];
+    fs::write(&binary, [bank, NOP, NOP, NOP, RET].as_flattened()).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n");
+    for output in ["R2", "ECFG", "A1L", "ESTS", "EST"] {
+        let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                "--assert", "param 0 %CE_ADMISSION_BEFORE_0 unsigned char admission",
+                "--assert", "param 1 %EST_LIVE_IN unsigned short live",
+                "--assert", "param 2 %CETBL unsigned short table",
+            ]));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &report["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        writeln!(c, "{}", function["code"].as_str().unwrap().replace("sub_0", &format!("bank_{output}"))).unwrap();
+    }
+    c.push_str(r"
+int main(void) {
+    if (bank_R2(0,1,0x8000) != 0x1234 || bank_ECFG(0,1,0x8000) != 0x24 ||
+        bank_A1L(0,1,0x8000) != 0x1111 || bank_ESTS(0,1,0x8000) != 0x0240) return 1;
+    if (bank_R2(2,0,0x8000) != 0x5678 || bank_ECFG(2,0,0x8000) != 0x11 ||
+        bank_A1L(2,0,0x8000) != 0x1111 || bank_ESTS(2,0,0x8000) != 0x0240) return 2;
+    if (bank_A1L(2,1,0x8000) != 0x2222 || bank_ESTS(2,1,0x8000) != 1 ||
+        bank_EST(2,1,0x8000) != 0x0240) return 3;
+    return 0;
+}
+");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_direct_redirect_preserves_earlier_issue_admission() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

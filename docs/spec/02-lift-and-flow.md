@@ -4303,6 +4303,14 @@ the admitted idle, compare and increment issues. Unknown producers and
 unproved edges cannot fall back to the entry input. This input does not
 initialize architectural `EST` or the older address-admission samples.
 
+Qualified bank exchange uses the saved address-admission sample for its
+pointer, modulo and configuration exchange. The wide late selector tests
+the live execution word separately before swapping the accumulators and
+saving the outgoing status. The incoming saved `EST` is published after
+the first following idle issue's status computation. These forms require
+a proved idle window; they do not infer how a busy neighbor would sample
+or contend with the individual stage writes.
+
 Signed extraction with an inactive result port can still update flags using
 its retained ALU bitmap. The operand and status cells are separate from the
 architectural destination; a disconnected result does not imply no state

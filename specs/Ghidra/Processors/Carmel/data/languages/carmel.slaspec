@@ -208,6 +208,7 @@ define pcodeop carmel_read_entry_admission;
 define register offset=0x326 size=2 [ EST_LIVE_IN ];
 define pcodeop carmel_sample_ex_status;
 define pcodeop carmel_publish_ex_status;
+define pcodeop carmel_restore_est_after_next_ex;
 define pcodeop carmel_known_carry_redirect;
 
 # Each bank contains the eight physical issue slots relative to function entry.
@@ -704,6 +705,7 @@ define token wide (48)
     wide_loop_condition = (2,7)
     wide_loop_cond_inverse = (2,2)
     wide_32_35 = (32,35)
+    wide_bank_late_ports = (36,43)
     wide_38_39 = (38,39)
     bitfield_descriptor = (24,39) hex
     wide_0_22 = (0,22)
@@ -2979,12 +2981,16 @@ bank_alu2: ",A2,EST" is bank_exchange_alu=1 { export 1:2; }
 bank_alu3: is bank_exchange_alu=0 { export 0:2; }
 bank_alu3: ",A3,EST" is bank_exchange_alu=1 { export 1:2; }
 
-macro compact_bank_swap(low, low_shadow, high, high_shadow, guard, guard_shadow) {
+macro bank_accumulator(low, low_shadow, high, high_shadow, guard, guard_shadow) {
     swap16(low, low_shadow);
     swap16(high, high_shadow);
     local old_guard:1 = guard;
     guard = guard_shadow;
     guard_shadow = old_guard;
+}
+
+macro compact_bank_swap(low, low_shadow, high, high_shadow, guard, guard_shadow) {
+    bank_accumulator(low, low_shadow, high, high_shadow, guard, guard_shadow);
     # Save the incoming word, not the peer's C/Z. The restore wins over the peer.
     swap16(EST, ESTS);
 }
@@ -3072,6 +3078,56 @@ phased_bank_ports: "BANKXCHG" "0xd01" is slot_14_22=0xae & slot_0_0=1
     build compact_cmpu;
     compact_bank_phased(phased_bank_ports, 1:1, A2L, A2LS, A2H, A2HS, GB2, GB2S,
                         (EST & 0xcdbf) | (compact_cmpu << 6));
+}
+
+macro qualified_bank_address(mask, gate) {
+    local admitted:1 = carmel_read_entry_admission(gate);
+    if (!admitted) goto <done>;
+    compact_bank_ports(mask);
+  <done>
+}
+
+qualified_bank_mask: "BANKXCHG" bank_exchange_mask is
+    slot_14_22=0xae & slot_0_0=1 & bank_exchange_alu=0 & bank_exchange_mask {
+    local mask:2 = bank_exchange_mask;
+    export mask;
+}
+
+:^qualified_bank_mask "CE1" is $(LIVE_STATUS_PHASE)
+    & ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & qualified_bank_mask {
+    carmel_require_isolated_result(3:1);
+    qualified_bank_address(qualified_bank_mask, 1:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    publish_ce_feedback(incoming & 0xcfff, incoming);
+    carmel_publish_ex_status();
+    record_ce_admission();
+}
+
+# This late selector exchanges ECFG, A1 through A3 and the two EST words.
+:BANKXCHG "CE2" bank_select is $(LIVE_STATUS_PHASE) & carmel_issue=4 & wide_left_mode=0
+    & wide_right_mode=1 & wide_14_22=0x12d & unary_wide_ce_bank=1
+    & wide_bank_late_ports=0x2f & bank_select {
+    carmel_require_isolated_result(3:1);
+    local admitted:1 = carmel_read_entry_admission(2:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local restore_mask:2 = 0;
+    local restore_word:2 = ESTS;
+    if (!admitted) goto <feedback>;
+    compact_bank_ports(bank_select:2 & 0x0fff);
+    swap16(ECFG, ECFGS);
+    local enabled:2;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, enabled);
+    if (enabled == 0) goto <feedback>;
+    bank_accumulator(A1L, A1LS, A1H, A1HS, GB1, GB1S);
+    bank_accumulator(A2L, A2LS, A2H, A2HS, GB2, GB2S);
+    bank_accumulator(A3L, A3LS, A3H, A3HS, GB3, GB3S);
+    ESTS = incoming;
+    restore_mask = 0xffff;
+  <feedback>
+    publish_ce_feedback(incoming & 0xcfff, incoming);
+    carmel_publish_ex_status();
+    carmel_restore_est_after_next_ex(restore_mask, restore_word, EST);
+    record_ce_admission();
 }
 
 wide_ce_prefix: is wide_left_mode=1 { local kind:2 = 0; export kind; }

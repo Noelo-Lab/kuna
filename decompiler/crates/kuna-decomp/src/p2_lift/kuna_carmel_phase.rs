@@ -52,6 +52,7 @@ struct DataOps {
 struct StatusOps {
     read: u64,
     publish: u64,
+    restore: u64,
     redirect: u64,
 }
 
@@ -150,6 +151,7 @@ impl<'a> PhaseDecode<'a> {
         let status = (|| Some(StatusOps {
             read: index(b"carmel_sample_ex_status")?,
             publish: index(b"carmel_publish_ex_status")?,
+            restore: index(b"carmel_restore_est_after_next_ex")?,
             redirect: index(b"carmel_known_carry_redirect")?,
         }))();
         let (word, bits) = arch.with_context_db(|db| {
@@ -186,6 +188,7 @@ impl<'a> PhaseDecode<'a> {
         let mut isolated_results = Vec::new();
         let mut selectors = selector::Samples::default();
         let mut need_status = false;
+        let mut est_restores = Vec::new();
         for (_, op_id) in fd.obank().iter_all() {
             let op = fd.obank().get(op_id).unwrap();
             if op.get_parent().is_none() { continue; }
@@ -250,6 +253,8 @@ impl<'a> PhaseDecode<'a> {
                 markers.push((op_id, offset, Mark::StatusRead));
             } else if self.status.is_some_and(|status| index == status.publish) {
                 markers.push((op_id, offset, Mark::StatusPublish));
+            } else if self.status.is_some_and(|status| index == status.restore) {
+                est_restores.push(op_id);
             } else if Some(index) == self.issue_slot {
                 slot_fetches = true;
             } else if self.data.is_some_and(|data| index == data.reserve || index == data.commit) {
@@ -264,11 +269,11 @@ impl<'a> PhaseDecode<'a> {
             }
         }
         reads |= entry_reads;
-        if !isolated_results.is_empty() {
+        if !isolated_results.is_empty() || !est_restores.is_empty() {
             let empty_entry = self.arch.with_context_db(|db| {
                 matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", fd.get_address()), Ok(1))
             });
-            prove_isolated_results(fd, visits, &isolated_results, &markers, empty_entry)?;
+            prove_isolated_results(fd, visits, &isolated_results, &markers, empty_entry, &est_restores)?;
         }
         if !repeat_samples.is_empty() {
             prove_repeat_samples(fd, visits, &repeat_samples, self.repeat_d2_write)?;
@@ -788,7 +793,7 @@ fn sample_error(fd: &Funcdata, op: OpId, sample: &str) -> KunaError {
 /// contend with it before publication. Internal p-code branches are not issues.
 fn prove_isolated_results(
     fd: &mut Funcdata, visits: &VisitedMap, windows: &[OpId],
-    markers: &[(OpId, u64, Mark)], empty_entry: bool,
+    markers: &[(OpId, u64, Mark)], empty_entry: bool, est_restores: &[OpId],
 ) -> KunaResult<()> {
     let (incoming, outgoing) = issue_edges(fd);
     let idle: BTreeSet<_> = markers.iter().filter_map(|&(_, offset, mark)|
@@ -823,7 +828,69 @@ fn prove_isolated_results(
             at = following(at).ok_or_else(|| sample_error(fd, marker, "younger result window"))?;
         }
     }
+    let mut destinations = Vec::new();
+    for &restore in est_restores {
+        let root = address_of(fd, restore);
+        if !windows.iter().any(|&mark| address_of(fd, mark) == root) {
+            return Err(sample_error(fd, restore, "BANKXCHG isolation"));
+        }
+        let next = following(root).ok_or_else(|| sample_error(fd, restore, "BANKXCHG status publication"))?;
+        let publish = markers.iter().find_map(|&(id, offset, mark)|
+            (offset == next.get_offset() && mark == Mark::StatusPublish).then_some(id))
+            .ok_or_else(|| sample_error(fd, restore, "BANKXCHG successor status publication"))?;
+        let after = fd.bb_op_next(publish)
+            .ok_or_else(|| sample_error(fd, restore, "BANKXCHG successor status boundary"))?;
+        destinations.push((restore, after));
+    }
+    for (restore, after) in destinations {
+        lower_pending_est(fd, restore, after)?;
+    }
     for &marker in windows { fd.op_destroy(marker); }
+    Ok(())
+}
+
+fn lower_pending_est(fd: &mut Funcdata, restore: OpId, before: OpId) -> KunaResult<()> {
+    let pending = fd.obank().get(restore).unwrap();
+    let mask = pending.get_in(1).unwrap();
+    let saved = pending.get_in(2).unwrap();
+    let old = pending.get_in(3).unwrap();
+    let est = fd.vbank().get(old).unwrap().get_addr().clone();
+    let addr = pending.get_addr().clone();
+    // A pre-heritage read can only have one descendant, even while the
+    // old marker is being replaced. Capture the mask once before fan-out.
+    fd.op_unset_input(restore, 2);
+    fd.op_unset_input(restore, 1);
+    let capture = fd.new_op(1, addr);
+    fd.op_set_opcode(capture, type_op_for(OpCode::CPUI_COPY));
+    fd.op_set_input(capture, mask, 0)?;
+    let mask = fd.new_unique_out(2, capture)?;
+    fd.op_insert_before(capture, restore);
+    let addr = address_of(fd, before).clone();
+    let old = fd.new_varnode(2, &est, None);
+    let inverse = fd.new_op(1, addr.clone());
+    fd.op_set_opcode(inverse, type_op_for(OpCode::CPUI_INT_NEGATE));
+    fd.op_set_input(inverse, mask, 0)?;
+    let inverse_mask = fd.new_unique_out(2, inverse)?;
+    fd.op_insert_before(inverse, before);
+    let retain = fd.new_op(2, addr.clone());
+    fd.op_set_opcode(retain, type_op_for(OpCode::CPUI_INT_AND));
+    fd.op_set_input(retain, old, 0)?;
+    fd.op_set_input(retain, inverse_mask, 1)?;
+    let retained = fd.new_unique_out(2, retain)?;
+    fd.op_insert_before(retain, before);
+    let select = fd.new_op(2, addr.clone());
+    fd.op_set_opcode(select, type_op_for(OpCode::CPUI_INT_AND));
+    fd.op_set_input(select, saved, 0)?;
+    fd.op_set_input(select, mask, 1)?;
+    let selected = fd.new_unique_out(2, select)?;
+    fd.op_insert_before(select, before);
+    let merge = fd.new_op(2, addr);
+    fd.op_set_opcode(merge, type_op_for(OpCode::CPUI_INT_OR));
+    fd.op_set_input(merge, retained, 0)?;
+    fd.op_set_input(merge, selected, 1)?;
+    fd.new_varnode_out(2, &est, merge)?;
+    fd.op_insert_before(merge, before);
+    fd.op_destroy(restore);
     Ok(())
 }
 // The count sees the first successor's address phase, not its entire issue.
