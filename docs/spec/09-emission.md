@@ -291,7 +291,13 @@ emits `f32::from_bits`/`f64::from_bits`, converting the operand with `as
 u32`/`as u64` unless its declared type already is that word, or `to_bits()`;
 a literal operand is narrowed to the transfer's width first. A
 floating constant read as an integer prints its stored bits, preserving NaN
-payloads. An untyped call result does not establish an integer return contract
+payloads. A truncation of a float variable's storage to an integer word reads
+its bits the same way (`kuna_bitcast.rs (truncated_float_storage)`), and one
+above the low end shifts them down first (`kuna_bitcast.rs
+(shifted_float_storage)`), so a double handed on as two words prints
+`(int)((union { double from; unsigned long long to; }){ .from = d }).to` and
+`(int)(((union { double from; unsigned long long to; }){ .from = d }).to >> 0x20)`
+rather than `SUB84(d,4)`. An untyped call result does not establish an integer return contract
 and keeps its existing conversion, unless the callee declares what it returns
 (`kuna_bitcast.rs (states_a_return)`): a locked output, the return its own
 decompile stated to `callrettype`, or a value other than a float its last
@@ -853,6 +859,18 @@ of a compare, divide or remainder is unsigned at least as wide (C then
 converts this one itself). Expressions narrower than `int` are left to the
 upstream integer-promotion checks (`checkIntPromotionForCompare`,
 `checkIntPromotionForExtension`). This is a correctness fix with no option.
+
+**Word arithmetic in equality comparisons (kuna).** On a two-byte `int`
+target, `INT_EQUAL` and `INT_NOTEQUAL` compare the low word of an inline
+two-byte addition or subtraction. A host with wider `int` promotes the
+operands and retains high bits that the machine discarded. The C cast
+pass restores the comparison's word type unless the printed arithmetic
+already fits its range. For example, `(unsigned short)(x + y) == 0`
+stays true for `0xffff + 1` on either host. When the other side is a word
+of the other sign whose top bit may be set, the cast takes that side's
+type instead, so both sides widen the same way: beside a `short z`,
+`(short)(x + y) == z` holds for `x + y` = `0xffff` and `z` = -1, where
+`(unsigned short)(x + y) == z` would compare 65535 with -1.
 
 **Narrow unsigned products (kuna).** C promotes two unsigned operands
 narrower than `int` to signed `int`, so when their product can exceed
