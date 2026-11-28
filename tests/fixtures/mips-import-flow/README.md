@@ -155,3 +155,22 @@ The old-style `legacy` states no parameters.
 | GCC driver | `ff0ae0f8bc909cccc807588c751579ed56860509ede1a3abbd9d557e5eff11da` |
 | cc1 | `ca09fba4b68641d51cada485ff9b5dd00c050d8ba8c08ccb804b038c6a5b6495` |
 | `libcbuiltins.so` | `78a7ecac6a77653df548edd44667073e08dcb2839670120e667577dd091c0e15` |
+
+The `source-name` pair contains the same O32 PIC code and DWARF 5 call-site
+origins. The declarations use ordinary C names. Only `linked.so` retains
+the CALL16/JALR relocations. The freestanding `strlen` declaration exercises a
+conflict with a library prototype. A second compilation unit uses Clang
+profiling debug information, which identifies calls to `worker` and `puts`
+while omitting the types and parameters of both returning imports. LLVM
+also inlines the call to `worker` into the typed caller. A C23 variadic
+declaration conflicts with the fixed declaration of `vf`. A profiling-only
+copy exercises the same conflict after the variadic marker is stripped. Rebuild with
+`sh source-name/build.sh` using `CLANG`, `LLC`, `MIPS_LD` and `TMPDIR`
+as above. Set `LLVM_LINK` and `OPT` to LLVM 21.1.8's corresponding tools.
+
+| Tool or output | SHA-256 |
+| --- | --- |
+| llvm-link | `e5a6455cbcc37547a58c5443ef1529f5430bb73cf26dcf37aaacde4ec4aa6516` |
+| opt | `f3a0c71473eb573797c003382bbe096e6a6468f4da5caf406246f2dbb5e86531` |
+| `source-name/linked.so` | `3dfe69e2df1d34d8c9a9631bf3f49029a823a1f8d7a940c749d52932b66296b7` |
+| `source-name/ordinary.so` | `1d07fc6343d542bae332f78578b899c18e6b9a8eff3150f789a9cf35c4bcab45` |

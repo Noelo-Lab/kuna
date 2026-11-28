@@ -11,7 +11,7 @@
     import. Controls cover linker aliases, a discarded caller, a truncated
     declaration unit, unsupported parameter storage and a shared GOT stub.
 
-    The last image is a Debian GCC 12 N64 C library (n64/libcbuiltins.so). Its
+    One image is a Debian GCC 12 N64 C library (n64/libcbuiltins.so). Its
     calls to memcpy and strlen reference GCC's builtin declarations, which C
     files under <built-in> at line 0 with no parameters or result type.
 -->
@@ -137,6 +137,30 @@
   <com>lo fu settle</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/mips-import-flow/source-name/linked.so</com>
+  <com>read symbols</com>
+  <com>lo fu forward</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu forward_float</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_worker</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_puts</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu typed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu variadic</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu profile_variadic</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="MIPSIMPORTDECL: a DW_AT_linkage_name or DW_AT_MIPS_linkage_name declaration forwards both arguments" min="2" max="2">  machine\(a0,a1\);</stringmatch>
@@ -163,4 +187,10 @@
 <stringmatch name="MIPSIMPORTDECL: a C builtin declaration at line 0 leaves strlen its argument and result" min="1" max="1">  return strlen\(d\) \+ n;</stringmatch>
 <stringmatch name="MIPSIMPORTDECL: a prototyped C declaration on a source line forwards both integers" min="1" max="1">  api_record\(\*d,1\);</stringmatch>
 <stringmatch name="MIPSIMPORTDECL: a prototyped C declaration of no parameters on a source line passes none" min="1" max="1">  api_flush\(\);</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: the linked call identifies both arguments of an ordinary C declaration" min="1" max="1">  observe\(x,y\);</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a profiling-only declaration preserves both arguments and the used result" min="1" max="1">  return worker\(a0,0x1a\) \+ 5;</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a profiling-only declaration preserves the library pointer and result" min="1" max="1">  return puts\(\(char \*\)\(a0 \+ 4\)\) \+ 1;</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: an inlined profiling-only declaration in a typed unit keeps the call result" min="1" max="1">  return x \+ worker\(x \+ 2,0x1a\) \+ 5;</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a variadic marker vetoes a competing fixed declaration" min="1" max="1">  vf\(1,2,3\);</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a profiling-only witness keeps arguments outside a competing fixed arity" min="1" max="1">  profile_var\(1,2,3\);</stringmatch>
 </decompilertest>
