@@ -1163,6 +1163,11 @@ struct DataIssue {
     query: Option<OpId>,
     faults: [Option<OpId>; 2],
     operand_cells: [Option<OpId>; 4],
+    alu1_mask: Option<OpId>,
+    alu1_result: Option<OpId>,
+    ff_fetch: Option<OpId>,
+    ff_captures: [Option<OpId>; 2],
+    ff_visibility: Option<OpId>,
     barrier: bool,
 }
 
@@ -1335,6 +1340,30 @@ impl PhaseDecode<'_> {
                         }
                         Some(index) if self.staged_data == Some(index) && op.num_input() == 1
                             && op.get_out().is_none() => {}
+                        Some(index) if self.ff.is_some_and(|ff| ff.fetch == index)
+                            && op.num_input() == 3 && pcode_size(fd, op.get_in(1), 2)
+                            && pcode_size(fd, op.get_in(2), 2) && pcode_size(fd, op.get_out(), 2) => {
+                            record_one(&mut issue.ff_fetch, id, &mut issue.barrier);
+                        }
+                        Some(index) if self.ff.is_some_and(|ff| ff.capture == index)
+                            && op.num_input() == 2 && pcode_size(fd, op.get_in(1), 2)
+                            && pcode_size(fd, op.get_out(), 2) => {
+                            if let Some(slot) = issue.ff_captures.iter_mut().find(|slot| slot.is_none()) {
+                                *slot = Some(id);
+                            } else {
+                                issue.barrier = true;
+                            }
+                        }
+                        Some(index) if self.ff.is_some_and(|ff| ff.visibility == index)
+                            && op.num_input() == 2 && pcode_size(fd, op.get_in(1), 1)
+                            && pcode_constant(fd, op.get_in(1), 1) && op.get_out().is_none() => {
+                            record_one(&mut issue.ff_visibility, id, &mut issue.barrier);
+                        }
+                        Some(index) if self.cells.is_some_and(|cells| cells.read == index)
+                            && op.num_input() == 2 && pcode_size(fd, op.get_in(1), 1)
+                            && pcode_constant(fd, op.get_in(1), 5) && pcode_size(fd, op.get_out(), 8) => {
+                            record_one(&mut issue.alu1_mask, id, &mut issue.barrier);
+                        }
                         Some(index) if self.cells.is_some_and(|cells| cells.write == index)
                             && op.num_input() == 3 && op.get_out().is_none()
                             && pcode_size(fd, op.get_in(2), 8) => {
@@ -1342,6 +1371,8 @@ impl PhaseDecode<'_> {
                             if cell.is_constant() && cell.get_size() == 1 && (3..=6).contains(&cell.get_offset()) {
                                 record_one(&mut issue.operand_cells[cell.get_offset() as usize - 3], id,
                                     &mut issue.barrier);
+                            } else if cell.is_constant() && cell.get_size() == 1 && cell.get_offset() == 10 {
+                                record_one(&mut issue.alu1_result, id, &mut issue.barrier);
                             } else {
                                 issue.barrier = true;
                             }
@@ -1448,16 +1479,51 @@ impl DataIssue {
             return false;
         }
         let reads = self.reads.iter().flatten().count();
-        if self.operand_cells.iter().any(Option::is_some) {
-            // Only a guarded DATA route publishing the complete ALU1/VA1
-            // set may carry these writes through the DATA window proof.
+        let publishes_cells = self.operand_cells.iter().any(Option::is_some)
+            || self.alu1_result.is_some() || self.alu1_mask.is_some();
+        let samples_ff = self.ff_fetch.is_some() || self.ff_visibility.is_some()
+            || self.ff_captures.iter().any(Option::is_some);
+        let cell_writes = self.operand_cells.iter().flatten().copied().chain(self.alu1_result);
+        let ff_stages = self.ff_fetch.into_iter().chain(self.ff_captures.iter().flatten().copied())
+            .chain(self.ff_visibility);
+        if publishes_cells || samples_ff {
+            // Only these complete guarded OF shapes can be crossed by
+            // deferred DATA writeback. A stop must precede their publication.
             let clock_op = fd.obank().get(clock).unwrap();
             if !matches!(reads, 1 | 2) || self.query.is_none() || self.store.is_some()
-                || clock_op.num_input() != 3 || !pcode_size(fd, clock_op.get_in(2), 2)
-                || !pcode_constant(fd, clock_op.get_in(2), 0x0078)
-                || !self.operand_cells.iter().all(|cell| cell.is_some_and(|cell|
-                    preceding_op(fd, cell, clock)
-                        && self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, cell)))) {
+                || clock_op.num_input() != 3 || !pcode_size(fd, clock_op.get_in(1), 1)
+                || !pcode_size(fd, clock_op.get_in(2), 2) || clock_op.get_out().is_some()
+                || !cell_writes.clone().all(|cell| preceding_op(fd, cell, clock)
+                    && self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, cell))) {
+                return false;
+            }
+            if pcode_constant(fd, clock_op.get_in(2), 0x0078) {
+                if samples_ff || self.alu1_mask.is_some() || self.alu1_result.is_some()
+                    || !self.operand_cells.iter().all(Option::is_some) {
+                    return false;
+                }
+            } else if pcode_constant(fd, clock_op.get_in(2), 0x0438) {
+                let [Some(left), Some(right), None, None] = self.operand_cells else { return false };
+                let (Some(mask), Some(result)) = (self.alu1_mask, self.alu1_result) else { return false };
+                if ![left, right, mask].into_iter().all(|op| preceding_op(fd, op, result))
+                    || !self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, mask)) {
+                    return false;
+                }
+                if reads == 2 {
+                    let (Some(fetch), [Some(first), Some(second)], Some(visibility)) =
+                        (self.ff_fetch, self.ff_captures, self.ff_visibility) else { return false };
+                    if !preceding_op(fd, self.query.unwrap(), fetch)
+                        || !self.reads.iter().flatten().all(|&(mark, _)| preceding_op(fd, fetch, mark))
+                        || ![first, second].into_iter().all(|capture| preceding_op(fd, result, capture)
+                            && preceding_op(fd, capture, clock))
+                        || !preceding_op(fd, clock, visibility)
+                        || (visibility != tail && !preceding_op(fd, visibility, tail)) {
+                        return false;
+                    }
+                } else if samples_ff {
+                    return false;
+                }
+            } else {
                 return false;
             }
         }
@@ -1469,7 +1535,7 @@ impl DataIssue {
             if fd.bb_op_head(block) != Some(fault) || edges.size_out() != 1 || edges.get_out(0) != block
                 || fault_follows(fd, fault,
                     self.reads.iter().flatten().map(|&(_, load)| load).chain(self.store)
-                        .chain(self.operand_cells.iter().flatten().copied())) {
+                        .chain(cell_writes.clone()).chain(self.alu1_mask).chain(ff_stages.clone())) {
                 return false;
             }
             let seen = if self.query.is_some_and(|query| preceding_op(fd, query, fault)) {

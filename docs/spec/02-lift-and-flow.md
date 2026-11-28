@@ -4005,6 +4005,14 @@ DATA word or the whole accumulator, and write the upper result to `RF0`.
 These forms require an isolated issue window. Guarded DATA reads retain
 the old-writeback arbitration and do not publish operands on a bus stop.
 
+Wide `INSERT` through a displaced DATA descriptor samples its two words
+alongside the FF2 operand, then inserts the signed accumulator half. The
+full result remains in the selected issue cell independently of the
+high-word FF2 write. Status uses the issue's retained input bitmap. DATA
+reservation can stop the issue before either result becomes visible.
+Detached signed `EXTRACTS` also produces an issue-cell result without an
+architectural register destination.
+
 Wide extended and unbound guard-source `CALLABS` reads only DATA word
 `0xffff` and zero-extends it to a CODE word address. The encoded literal
 and adjacent DATA word do not drive the target. CE1/CE2 address enable

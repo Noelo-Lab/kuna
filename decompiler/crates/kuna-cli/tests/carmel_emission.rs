@@ -11308,3 +11308,115 @@ fn carmel_selector_zero_reads_after_older_pstatus_publication() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &scratch.path().join("selector"), &c);
 }
+
+#[test]
+fn carmel_wide_insert_ff2_keeps_of_and_ex_results_separate() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RETURN: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [binary, specs, source, exe] = ["bits.bin", "specs", "bits.c", "bits.exe"]
+        .map(|part| temp.path().join(part));
+    let mut issues = [NOP; 12];
+    issues[0] = [0xe1, 0x8c, 0x2d, 0xf9, 0x2f, 0xf4];
+    issues[10] = RETURN;
+    fs::write(&binary, issues.as_flattened()).unwrap();
+    tracked_carmel_entry_specs(&specs, &[
+        ("R1", 0x4040), ("CARMEL_ISSUE_SLOT", 0), ("EST", 0), ("ECFG", 0),
+        ("CETBL", 0), ("CECFG1", 0), ("CECFG2", 0), ("FFTV", 0),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let original = fs::read_to_string(&pspec).unwrap();
+    fs::write(&pspec, original.replace("</context_data>",
+        "<context_set space=\"code\" first=\"0\" last=\"0\">\
+         <set name=\"carmel_entry_wb_empty\" val=\"1\"/></context_set></context_data>")).unwrap();
+    let mut c = String::from("#include <stdint.h>\n#include <stdbool.h>\n\
+        typedef uint64_t undefined8; typedef uint32_t undefined3;\n\
+        #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n\
+        volatile unsigned short desc_width, desc_offset;\n");
+    for (name, result) in [
+        ("insert_result", "%FF2 unsigned short"),
+        ("insert_cell", "%ALU1_RESULT_0 unsigned long long"),
+        ("insert_status", "%EST unsigned short"),
+    ] {
+        let out = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--assert-strict", "--assert", &format!("return {result}"),
+                "--assert", "param 0 %A2H unsigned short left",
+                "--assert", "param 1 %FF2 unsigned short old",
+                "--assert", "param 2 %ALU1_FLAGS_0 unsigned long long bitmap",
+                "--assert", "data [data,0x406d] volatile unsigned short desc_width",
+                "--assert", "data [data,0x406e] volatile unsigned short desc_offset",
+            ]));
+        let emitted = String::from_utf8(out.stdout).unwrap();
+        writeln!(c, "#define sub_0 {name}\n{emitted}\n#undef sub_0").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        desc_width = 0x9e12; desc_offset = 0xe1a4;\n\
+        if (insert_result(0x1093, 0x0321, 0) != 1 || insert_cell(0x1093, 0x0321, 0) != 0x10931) return 1;\n\
+        if (insert_status(0x1000, 0, 0) != 8 || insert_status(0x1000, 0, 8) != 0) return 2;\n\
+        if (desc_width != 0x9e12 || desc_offset != 0xe1a4) return 3;\n\
+        desc_width = 0;\n\
+        if (insert_result(0x1093, 0x0321, 0) != 0 || insert_result(0, 0x8765, 0) != 0xffff) return 4;\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
+fn carmel_detached_data_extract_preserves_early_postmodify_and_slot_feedback() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const PRODUCER: [u8; 6] = [0x8f, 0x10, 0, 0xf5, 0x11, 0x13];
+    const CONSUMER: [u8; 6] = [0x8f, 0x18, 0, 0xf5, 0xa4, 0x21];
+    const RETURN: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [binary, specs, source, exe] = ["extract.bin", "specs", "extract.c", "extract.exe"]
+        .map(|part| temp.path().join(part));
+    tracked_carmel_entry_specs(&specs, &[
+        ("R0", 0x4040), ("PACFG", 0), ("RM0", 0), ("RL0", 0), ("RM0_ALIGN", 0xffff),
+        ("CARMEL_ISSUE_SLOT", 0), ("ALU1_FLAGS_2", 0), ("A1L", 0xffff), ("A1H", 0),
+        ("GB1", 0), ("EST", 0), ("ECFG", 0), ("CETBL", 0), ("CECFG1", 0), ("CECFG2", 0),
+    ], 0, 0);
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        typedef uint64_t undefined8; typedef uint32_t undefined3;\n\
+        #define CONCAT12(h,l) (((uint32_t)(uint8_t)(h) << 16) | (uint16_t)(l))\n\
+        #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n\
+        volatile unsigned short old_word, next_word;\n");
+    for (placement, name, result) in [
+        (0, "cold_feedback", "%EST unsigned short"),
+        (2, "warm_feedback", "%EST unsigned short"),
+        (2, "warm_cell", "%ALU1_RESULT_2 unsigned long long"),
+        (2, "warm_pointer", "%R0 unsigned short"),
+    ] {
+        let mut issues = [NOP; 16];
+        issues[placement] = PRODUCER;
+        issues[10] = CONSUMER;
+        issues[15] = RETURN;
+        fs::write(&binary, issues.as_flattened()).unwrap();
+        let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--assert-strict", "--assert", &format!("return {result}"),
+                "--assert", "data [data,0x4040] volatile unsigned short old_word",
+                "--assert", "data [data,0x4041] volatile unsigned short next_word",
+            ]));
+        let emitted = String::from_utf8(output.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        writeln!(c, "#define sub_0 {name}\n{emitted}\n#undef sub_0").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        next_word = 0x1357; old_word = 0;\n\
+        if (cold_feedback() != 0x10 || warm_feedback() != 8) return 1;\n\
+        old_word = 0x8003;\n\
+        if (warm_cell() != UINT64_C(0xffffffffffff8003) || warm_pointer() != 0x4041) return 2;\n\
+        if (old_word != 0x8003 || next_word != 0x1357) return 3;\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}

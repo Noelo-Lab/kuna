@@ -2069,12 +2069,14 @@ macro wide_extract_reuse_sample(input, descriptor) {
     wide_extract_signed40(source, field, result);
     local flags:2;
     wide_extract_reuse_feedback(result, bitmap:2, incoming, flags);
+    local scale:4 = zext((bitmap & 0x100) != 0 && (ECFG & 0x20) != 0);
+    carmel_write_issue_cell(10:1, result s>> scale);
     publish_ce_feedback(flags, incoming);
-    record_issue_cells(0x0038:2);
+    record_issue_cells(0x0438:2);
 }
 
-# The disconnected selectors all have independently verified identical OF/EX
-# flags effects. DATA-source 0x75a421 is separate; it needs an OF bus proof.
+# These disconnected register selectors share the DATA variant's ALU1
+# result and flags effects, but do not reserve a DATA operand.
 :EXTRACTS "discard","A2",bitfield_descriptor is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
     & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & wide_40_45=0xf
     & (wide_0_22=0x750715 | wide_0_22=0x750d15 | wide_0_22=0x75a515
@@ -12527,6 +12529,125 @@ macro wide_extract_zero(source, width, offset, result) {
     local mask:4 = 0x7fffffff >> (31 - count);
     result = (source s>> start) & mask;
 }
+
+@define WIDE_BITLOGIC_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & wide_right_mode=1"
+
+:EXTRACTS "discard","*R0++",bitfield_descriptor is $(WIDE_BITLOGIC_PHASE)
+    & carmel_issue=5 & wide_left_mode=1 & wide_40_45=0xf & wide_0_22=0x75a421 & bitfield_descriptor {
+    local address:2 = R0;
+    modify_native_agu(R0, 1:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    local word:2;
+    checked_of_data_word(address, word);
+    local source:8 = sext(word);
+    wide_extract_reuse_sample(source, bitfield_descriptor);
+}
+
+macro wide_insert_positioned(old, source, low, high, result) {
+    local width:4 = zext(low & 31);
+    local offset:4 = zext(high & 31);
+    local mask:8 = (0x7fffffff:8 >> (31 - width)) << offset;
+    result = (old & ~mask) | ((source << offset) & mask);
+}
+
+macro wide_bitlogic_fft(value, status) {
+    if ((ECFG & 0x10) == 0 || (status & 0x4000) != 0) goto <done>;
+    local tap:4 = value s>> 26;
+    local limit:4 = zext(FFTV);
+    if (tap s>= -limit && tap s<= limit) goto <done>;
+    status = status | 0x4000;
+  <done>
+}
+
+# The retained ALU1 result is the post-limit value, not the input to
+# flag calculation.
+macro wide_bitlogic_feedback(adder, raw, bitmap, incoming, result, status) {
+    local writable:2 = bitmap & 0x3f;
+    local mode:2 = bitmap >> 14;
+    local zero_operand:8 = raw & 0xffffffffff;
+    if (mode == 0) goto <zero_test>;
+    if (mode == 2) goto <zero_test>;
+    zero_operand = zero_operand >> 16;
+    if (mode == 1) goto <zero_test>;
+    zero_operand = 0;
+  <zero_test>
+    local carry_bit:2 = zext((adder & 0x10000000000) != 0);
+    local upper:8 = raw s>> 32;
+    local overflow:1 = upper s< -128 || upper s> 127;
+    local negative:1 = (raw & 0x8000000000) != 0;
+    local extend_bits:8 = (raw >> 31) & 0x1ff;
+    local extension:1 = extend_bits != 0 && extend_bits != 0x1ff;
+    local alim:1 = (ECFG & 0x28) == 8;
+    local sticky:1 = !alim && (ECFG & 4) == 0 && (overflow || (mode != 0 && extension));
+    local calculated:2 = carry_bit | (zext(overflow) << 1) | (zext(sticky) << 2)
+                         | (zext(zero_operand == 0) << 3) | (zext(negative) << 4) | (zext(extension) << 5);
+    result = raw;
+    if ((bitmap & 0x804) != 0x804 || (ECFG & 4) == 0 || (((raw >> 31) ^ (raw >> 32)) & 1) == 0)
+        goto <fft_sample>;
+    calculated = calculated | 4;
+    result = 0x7fffffff;
+    if (!negative) goto <fft_sample>;
+    result = 0xffffffff80000000;
+  <fft_sample>
+    local fft_value:4 = result:4;
+    if ((bitmap & 0x100) == 0 || (ECFG & 0x20) == 0) goto <limit>;
+    result = result s>> 1;
+    fft_value = result:4;
+    goto <feedback>;
+  <limit>
+    if (!alim || (bitmap & 0x200) == 0) goto <feedback>;
+    if (raw s> 0x7fffffff) goto <limit_positive>;
+    if (raw s>= 0xffffffff80000000) goto <feedback>;
+    result = 0xffffffff80000000;
+    calculated = calculated | 4;
+    goto <feedback>;
+  <limit_positive>
+    result = 0x7fffffff;
+    calculated = calculated | 4;
+  <feedback>
+    status = (incoming & 0xcfff & ~writable) | (incoming & 0x104) | (calculated & writable);
+    if ((bitmap & 0x400) == 0) goto <done>;
+    wide_bitlogic_fft(fft_value, status);
+  <done>
+}
+
+:INSERT "FF2","A2H","long *(R1+"^wide_shift_dst_disp^")" is $(WIDE_BITLOGIC_PHASE)
+    & carmel_issue=5 & wide_left_mode=1 & wide_40_45=0x21 & wide_0_22=0x792ff4
+    & wide_shift_dst_disp & ff_capture_before_write & ff_visible_after_wb {
+    local incoming:2 = EST;
+    local low_address:2 = R1 + sext(wide_shift_dst_disp:1);
+    local high_address:2 = low_address + 1;
+    compact_pair_read_check(low_address, high_address);
+    local older:4 = carmel_of_older_wb_word();
+    compact_data_mixed_check(older, low_address, high_address);
+    local old_word:2 = carmel_sample_ff_at_of(FF2, __FF2_BEFORE_EX);
+    local width:2;
+    local offset:2;
+    phase_of_data_word(low_address, width);
+    phase_of_data_word(high_address, offset);
+    local descriptor:8 = sext(offset) * 0x10000 + zext(width);
+    local source:8 = sext(A2H);
+    carmel_write_issue_cell(3:1, source);
+    carmel_write_issue_cell(4:1, descriptor);
+    local bitmap:8 = carmel_read_issue_cell(5:1);
+    local raw:8;
+    wide_insert_positioned(sext(old_word), source, width, offset, raw);
+    local result:8;
+    local status:2;
+    local bitmap_word:2 = bitmap:2;
+    local feedback:2 = incoming;
+    if ((bitmap_word & 8) != 0) goto <finish>;
+    feedback = (feedback & 0xfff7) | (zext(raw:2 == 0) << 3);
+  <finish>
+    wide_bitlogic_feedback(raw, raw, bitmap_word & 0xfeff, feedback, result, status);
+    carmel_write_issue_cell(10:1, result);
+    build ff_capture_before_write;
+    FF2 = result(2);
+    publish_ce_feedback(status, incoming);
+    record_issue_cells(0x0438:2);
+    build ff_visible_after_wb;
+}
+
+@undef WIDE_BITLOGIC_PHASE
 
 :ASHIFT "LC1","A0","A1L" is $(WIDE_ORIGINAL_BITS)
     & wide_40_45=0x11 & wide_0_22=0x73a911 & ce_tick {
