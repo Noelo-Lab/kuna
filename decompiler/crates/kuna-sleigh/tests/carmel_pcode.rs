@@ -2,9 +2,9 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use kuna_base::{address::Address, error::{KunaError, KunaResult}, space::AddrSpace};
-use kuna_num::opcodes::OpCode;
+use kuna_num::{opcodes::OpCode, pcoderaw::PcodeOpRaw};
 use kuna_sleigh::{
-    emulate::{BreakTableCallBack, Emulate, EmulatePcodeCache},
+    emulate::{BreakCallBack, BreakTableCallBack, Emulate, EmulateMemory, EmulatePcodeCache},
     globalcontext::ContextInternal,
     loadimage::LoadImage,
     memstate::{MemoryHashOverlay, MemoryState},
@@ -52,6 +52,7 @@ impl LoadImage for Bytes {
 
 struct Machine {
     emulator: EmulatePcodeCache,
+    breaks: Rc<RefCell<BreakTableCallBack>>,
     state: Rc<RefCell<MemoryState>>,
     code: Rc<AddrSpace>,
     data: Rc<AddrSpace>,
@@ -123,8 +124,8 @@ impl Machine {
         }
         let state = Rc::new(RefCell::new(state));
         let breaks = Rc::new(RefCell::new(BreakTableCallBack::new(Rc::clone(&trans))));
-        let emulator = EmulatePcodeCache::new(trans, manager, Rc::clone(&state), breaks);
-        Self { emulator, state, code, data, io, ext }
+        let emulator = EmulatePcodeCache::new(trans, manager, Rc::clone(&state), breaks.clone());
+        Self { emulator, breaks, state, code, data, io, ext }
     }
 
     fn seed(&self, registers: &[(&str, u64)]) {
@@ -3946,5 +3947,43 @@ fn compact_parallel_address_update_uses_the_bound_receiver_not_pacfg() {
         m.start(0).unwrap();
         assert_eq!(m.step(), 6);
         assert_eq!((m.reg("A5"), m.reg("R0"), m.reg("PACFG")), (expected_a5, expected_r0, 0xfed4));
+    }
+}
+
+#[test]
+fn compact_operand_read_conflict_keeps_only_address_updates() {
+    struct Continue;
+    impl BreakCallBack for Continue {}
+
+    struct Conflict;
+    impl BreakCallBack for Conflict {
+        fn pcode_callback(&mut self, _: &mut dyn EmulateMemory, _: &PcodeOpRaw) -> KunaResult<bool> {
+            Err(KunaError::lowlevel("Carmel DATA conflict"))
+        }
+    }
+
+    for (fetch, odd_agu, r0, r4, expected) in [
+        ((0xc1a170, 0x2c8020), 1, 0x4040, 0x48, [0x403f, 0x4042, 0x48]),
+        ((0xdf4128, 0x234491), 0, 0x40, 0x4048, [0x40, 0x4040, 0x4049]),
+    ] {
+        // The reservation stops in the first issue. There is no guest exit.
+        let mut m = Machine::with_root_context(0, &[fetch], &[(0, 2, 3), (1, 3, 0)], None, &[
+            (b"carmel_phase_emit", 1), (b"carmel_compact_odd_agu", odd_agu),
+        ]);
+        m.breaks.borrow_mut().register_pcode_callback("carmel_require_isolated_result",
+            Rc::new(RefCell::new(Continue))).unwrap();
+        m.breaks.borrow_mut().register_pcode_callback("carmel_data_read_conflict",
+            Rc::new(RefCell::new(Conflict))).unwrap();
+        m.seed(&[("R0", r0), ("R1", 0x4040), ("RN1", 2), ("R4", r4), ("R5", 0x4048),
+                 ("A0", 0x12345), ("A4", 0x98765), ("X1", 0x2345), ("EST", 0)]);
+        m.seed_data(0x4040, 0x1234);
+        m.seed_data(0x4048, 0x5678);
+        m.start(0).unwrap();
+        let stop = m.emulator.execute_instruction().expect_err("read conflict must stop the issue");
+        assert!(stop.to_string().contains("Carmel DATA conflict"), "{stop}");
+        assert_eq!([m.reg("R0"), m.reg("R1"), m.reg("R4")], expected);
+        assert_eq!([m.reg("A0"), m.reg("A4"), m.reg("X1"), m.reg("EST")],
+                   [0x12345, 0x98765, 0x2345, 0]);
+        assert_eq!((m.data(0x4040), m.data(0x4048)), (0x1234, 0x5678));
     }
 }

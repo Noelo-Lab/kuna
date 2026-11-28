@@ -355,6 +355,7 @@ define context contextreg
     agu_route_3_rl = (372,375) noflow
     agu_route_3_shift = (372,375) noflow
     carmel_repeat_selector_safe = (376,376) noflow
+    carmel_compact_odd_agu = (408,408) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -12610,6 +12611,12 @@ macro shifted_ff_mac_exec(word, factor, signed_word, limit, flags) {
     carmel_omitted_sequential_slot();
 }
 
+# Family 43's reserved variant does not consume an execution clock either.
+:OMITTED is carmel_issue=3 & slot_mode=0 & $(COMPACT_FF_PHASE) & slot_16_22=0x23
+    & slot_14_15=1 & slot_11_13=0 & slot_6_10=18 & slot_1_5=8 & slot_0_0=1 {
+    carmel_omitted_sequential_slot();
+}
+
 :MACHUS "CE1" "FF12","*R3","RN1" is $(RAW_MAC_SEQ) & $(COMPACT_FF_PHASE) & slot_0_22=0x5338d3 {
     local admitted:1 = carmel_read_address_admission(1:1);
     local flags:2 = EST & 0xcfff;
@@ -20493,6 +20500,170 @@ cliw_ma2_clear: is cliw_ma2_write=1 { *[data]:2 R6 = 0:2; }
 :CLIW template_index is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & template_index & carmel_cliw_known=1 & wide_0_0=0x0 & wide_3_7=0x18 & wide_10_14=0x18 & wide_20_22=0x5 & wide_34_46=0x318 & wide_8_9<2 & wide_1_2<2 & tpl_73_95=0x3fffff & tpl_24_31=0xff & tpl_32_46=0x3fff & tpl_49_51=0x0 & tpl_0_2=0x0 & tpl_3_23=0xfffff & tpl_67_72=0x1e & (tpl_62_63=0 | tpl_62_63=1) & tpl_64_66=0x5 & cliw_alu_62_acc_5_0 & cliw_alu_62_acc_5_1 & cliw_alu_62_acc_5_2 & (tpl_57_61=16 | tpl_57_61=17 | tpl_57_61=18 | tpl_57_61=19 | tpl_57_61=20 | tpl_57_61=21) & cliw_alu_57_acc_0_0 & cliw_alu_57_acc_0_1 & cliw_alu_57_acc_0_2 & (tpl_52_56=16 | tpl_52_56=17 | tpl_52_56=18 | tpl_52_56=19 | tpl_52_56=20 | tpl_52_56=21) & cliw_alu_52_acc_0_0 & cliw_alu_52_acc_0_1 & cliw_alu_52_acc_0_2 { local left:8; cliw_alu_sample(cliw_alu_62_acc_5_0, cliw_alu_62_acc_5_1, cliw_alu_62_acc_5_2, left); local right:8; cliw_alu_sample(cliw_alu_57_acc_0_0, cliw_alu_57_acc_0_1, cliw_alu_57_acc_0_2, right); local result:8; local trace1:2; local trace2:2; cliw_alu_packed(left, right, 0:1, BTR1, BTR2, result, trace1, trace2); cliw_alu_52_acc_0_0 = result:2; cliw_alu_52_acc_0_1 = result(2); cliw_alu_52_acc_0_2 = result(4); BTR1 = trace1; BTR2 = trace2; }
 
 @include "carmel_live_feedback.sinc"
+
+@define COMPACT_OPERAND_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0"
+@define ODD_AGU_PHASE "carmel_compact_odd_agu=1 & $(COMPACT_OPERAND_PHASE)"
+
+macro compact_r1_odd_postmodify() {
+    modify_native_agu(R1, RN1, RM0, RL0, RM0_ALIGN, 2:4, 1:2);
+}
+
+:ADDRUPDATE "R1+=RN1" is carmel_issue=3 & slot_mode=0 & $(ODD_AGU_PHASE)
+    & slot_15_22=0x59 & slot_12_14=0 & slot_9_11=0 & agu_modifier_0=0
+    & agu_modifier_1=1 & agu_modifier_2=0 & agu_modifier_3=0 & slot_0_0=0 {
+    compact_r1_odd_postmodify();
+    carmel_address_generation_end();
+    clock_ce();
+    record_ce_admission();
+}
+
+:MPY "A4","*R5","*R0--" is carmel_issue=2 & slot_mode=1 & $(ODD_AGU_PHASE)
+    & slot_16_22=0x41 & slot_14_15=2 & slot_11_13=4 & slot_6_10=5 & slot_1_5=24 & slot_0_0=0 {
+    carmel_require_isolated_result(3:1, 1:1);
+    local first:2 = R5;
+    local second:2 = R0;
+    modify_native_agu(R0, -1:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    if (((first ^ second) & 0xc001) != 0) goto <fetch>;
+    local region:2 = first & 0xc000;
+    if (region == 0 || region == 0xc000) goto <fetch>;
+    # The odd issue's RA is simultaneous with this issue's OF. On the
+    # normal path its own constructor publishes R1, including odd ingress.
+    compact_r1_odd_postmodify();
+  <stopped>
+    carmel_data_read_conflict();
+    goto <stopped>;
+  <fetch>
+    carmel_single_data_load();
+    local a:2 = *[data]:2 first;
+    carmel_single_data_load();
+    local b:2 = *[data]:2 second;
+    X1 = a;
+    local product:8;
+    raw_mac_product(a, b, 1:1, 1:1, product);
+    local value:8;
+    local active:2;
+    raw_mac_finish(product, product & 0xffffffffff, 0:1, 0:1, 0:1, value, active);
+    write_accumulator40(A4L, A4H, GB4, value);
+    local left_cell:8 = sext(a);
+    local right_cell:8 = sext(b);
+    carmel_write_issue_cell(0:1, left_cell);
+    carmel_write_issue_cell(1:1, right_cell);
+    carmel_write_issue_cell(2:1, 0x083f:8);
+    publish_alu_ce((EST & 0xcfc4) | active);
+    carmel_publish_ex_status();
+    record_issue_cells(7:2);
+}
+@undef ODD_AGU_PHASE
+
+# These two reservations use the same old R4. R4+1 is an address update,
+# not the second address. Both requests are needed to detect port contention.
+:MSUUU "A0","*R4","*R4++" is carmel_issue=2 & slot_mode=1 & $(COMPACT_OPERAND_PHASE)
+    & slot_16_22=0x5f & slot_14_15=1 & slot_11_13=0 & slot_6_10=4 & slot_1_5=20 & slot_0_0=0 {
+    carmel_require_isolated_result(3:1, 2:1);
+    local address:2 = R4;
+    modify_native_agu(R4, 1:2, RM4, RL4, RM4_ALIGN, 8:4, 4:2);
+    compact_pair_read_check(address, address);
+    carmel_single_data_load();
+    local a:2 = *[data]:2 address;
+    carmel_single_data_load();
+    local b:2 = *[data]:2 address;
+    X1 = a;
+    local base:8 = sext(GB0) * 0x100000000 + zext(A0H) * 0x10000 + zext(A0L);
+    local product:8;
+    raw_mac_product(a, b, 0:1, 0:1, product);
+    local result:8;
+    local active:2;
+    raw_mac_finish_limit(base - product, (base & 0xffffffffff) + (~product & 0xffffffffff) + 1,
+                         0:1, 0:1, 0:1, 0:1, result, active);
+    write_accumulator40(A0L, A0H, GB0, result);
+    local left_cell:8 = zext(a);
+    local right_cell:8 = zext(b);
+    carmel_write_issue_cell(0:1, left_cell);
+    carmel_write_issue_cell(1:1, right_cell);
+    carmel_write_issue_cell(2:1, 0x003f:8);
+    publish_alu_ce((EST & 0xcfc4) | active);
+    carmel_publish_ex_status();
+    record_issue_cells(7:2);
+}
+
+# RA reserves only the first descriptor word; OF still consumes both.
+# The upper descriptor word must not turn a two-request issue into a fault.
+:EXTRACTZ "*R6--","*R7++","long *R3+=RN3" is carmel_issue=2 & slot_mode=1 & $(COMPACT_OPERAND_PHASE)
+    & slot_16_22=0x36 & slot_9_12=14 & slot_5_8=11 & slot_1_4=11 & slot_0_0=0 {
+    carmel_require_isolated_result(3:1, 2:1);
+    local destination:2 = R6;
+    local source:2 = R7;
+    local descriptor:2 = R3;
+    modify_native_agu(R6, -1:2, RM6, RL6, RM6_ALIGN, 12:4, 4:2);
+    modify_native_agu(R7, 1:2, RM6, RL6, RM6_ALIGN, 14:4, 4:2);
+    modify_native_agu(R3, RN3, RM2, RL2, RM2_ALIGN, 6:4, 1:2);
+    compact_pair_read_check(source, descriptor);
+    carmel_single_data_load();
+    local word:2 = *[data]:2 source;
+    carmel_single_data_load();
+    local width:2 = *[data]:2 descriptor;
+    local upper:2 = descriptor + 1;
+    carmel_single_data_load();
+    local offset:2 = *[data]:2 upper;
+    local result:4;
+    compact_extract_bits(word, width, offset, 0:1, result);
+    carmel_single_data_store();
+    *[data]:2 destination = result:2;
+    local source_cell:8 = sext(word);
+    carmel_write_issue_cell(3:1, source_cell);
+    local pair:8 = sext(offset) * 0x10000 + zext(width);
+    carmel_write_issue_cell(4:1, pair);
+    carmel_write_issue_cell(5:1, 0x8418:8);
+    local va1:8 = zext(destination);
+    local va2:8 = zext(source);
+    local va3:8 = zext(descriptor);
+    carmel_write_issue_cell(6:1, va1);
+    carmel_write_issue_cell(7:1, va2);
+    carmel_write_issue_cell(8:1, va3);
+    publish_alu_ce(EST & 0xcfff);
+    carmel_publish_ex_status();
+    record_issue_cells(0x01f8:2);
+}
+
+:MACSU "CE1" "FF12","R5","A1H" "||" "ADDRUPDATE" agu_bound_ports is
+    (carmel_issue=1 & slot_mode=0 & $(COMPACT_OPERAND_PHASE) & carmel_entry_pipeline_empty=1
+     & carmel_addrupdate_bound=1 & slot_16_22=0x59 & slot_13_15=6 & slot_9_11=6
+     & slot_4_8=5 & slot_1_3=5 & slot_0_0=1);
+    (slot_mode=0 & slot_15_22=0x59 & slot_12_14=3 & slot_9_11=2
+     & agu_modifier_0=3 & agu_modifier_1=1 & agu_modifier_2=1 & agu_modifier_3=2
+     & slot_0_0=0 & agu_bound_ports) {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    local flags:2 = incoming & 0xcfff;
+    local early:1 = carmel_read_entry_admission(1:1);
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    # D2 takes R5 before the independently admitted right address updates.
+    local word:2 = R5;
+    build agu_bound_ports;
+    if (early == 0 && enabled == 0) goto <publish>;
+    X1 = word;
+    local first:8 = sext(word);
+    carmel_write_issue_cell(0:1, first);
+    carmel_write_issue_cell(2:1, 0x003f:8);
+    if (enabled == 0) goto <publish>;
+    local base:8 = sext(FFG) * 0x100000000 + zext(FF2) * 0x10000 + zext(FF1);
+    local second:8 = zext(A1H);
+    carmel_write_issue_cell(1:1, second);
+    local product:8;
+    raw_mac_product(word, A1H, 1:1, 0:1, product);
+    local result:8;
+    local active:2;
+    raw_mac_finish_limit(base + product, (base & 0xffffffffff) + (product & 0xffffffffff),
+                         0:1, 0:1, 0:1, 0:1, result, active);
+    write_ff_pair(result);
+    raw_mac_flags(flags, active, 0:4);
+  <publish>
+    publish_ce_feedback(flags, incoming);
+    carmel_publish_ex_status();
+    record_issue_cells(7:2);
+}
+@undef COMPACT_OPERAND_PHASE
 
 raw_left: slot_raw is slot_raw & slot_mode=0 { }
 raw_right: slot_raw is slot_raw & slot_mode=0 { }

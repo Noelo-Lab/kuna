@@ -356,6 +356,10 @@ pub(super) fn frame(
                 paint(&mut result.bad_fetches, BAD_FETCH, addr, 1);
             }
             if left == Issue::SeqLeft {
+                if fetch == [0xc1, 0xa1, 0x70, 0x2c, 0x80, 0x20] {
+                    paint(&mut result.specializations, "carmel_compact_odd_agu", addr, 1);
+                    paint(&mut result.specializations, "carmel_compact_odd_agu", addr + SLOT, 1);
+                }
                 paint(&mut result.issues, ISSUE, addr + SLOT, Issue::SeqRight as u32);
                 paint(&mut result.next_sizes, NEXT, addr, SLOT as u32);
                 if following_size != 0 {

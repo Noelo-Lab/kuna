@@ -353,7 +353,8 @@ impl<'a> PhaseDecode<'a> {
             let empty_wb = self.arch.with_context_db(|db| {
                 matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
             });
-            prove_isolated_results(fd, visits, &isolated_results, &markers, empty_entry, empty_wb, &est_restores, |at| {
+            prove_isolated_results(fd, visits, &isolated_results, &markers, &address_ends,
+                empty_entry, empty_wb, &est_restores, |at| {
                 self.arch.with_context_db(|db| {
                     matches!(db.get_variable_value(b"carmel_issue", at), Ok(3))
                         && matches!(db.get_variable_value(b"carmel_addrupdate_bound", at), Ok(1))
@@ -1034,8 +1035,8 @@ fn sample_error_at(addr: &Address, sample: &str) -> KunaError {
 /// contend with it before publication. Internal p-code branches are not issues.
 fn prove_isolated_results(
     fd: &mut Funcdata, visits: &VisitedMap, windows: &[OpId],
-    markers: &[(OpId, u64, Mark)], empty_entry: bool, empty_wb: bool, est_restores: &[OpId],
-    address_only: impl Fn(&Address) -> bool,
+    markers: &[(OpId, u64, Mark)], address_ends: &[(u64, OpId)], empty_entry: bool, empty_wb: bool,
+    est_restores: &[OpId], address_only: impl Fn(&Address) -> bool,
 ) -> KunaResult<bool> {
     let (incoming, outgoing) = issue_edges(fd);
     let idle: BTreeSet<_> = markers.iter().filter_map(|&(_, offset, mark)|
@@ -1045,12 +1046,13 @@ fn prove_isolated_results(
         (outgoing.get(&prior.get_offset()) == Some(&Some(at))
             && contiguous(visits, prior, at) && idle.contains(&prior.get_offset())).then_some(prior)
     };
-    let following = |at: &Address, allow_agu: bool| {
+    let next_issue = |at: &Address| {
         let next = outgoing.get(&at.get_offset()).copied().flatten()?;
         (incoming.get(&next.get_offset()) == Some(&Some(at))
-            && contiguous(visits, at, next)
-            && (idle.contains(&next.get_offset()) || (allow_agu && address_only(next)))).then_some(next)
+            && contiguous(visits, at, next)).then_some(next)
     };
+    let following = |at: &Address, allow_agu: bool| next_issue(at)
+        .filter(|next| idle.contains(&next.get_offset()) || (allow_agu && address_only(*next)));
     let mut compact_sub_entry = false;
     for &marker in windows {
         let op = fd.obank().get(marker).unwrap();
@@ -1078,6 +1080,20 @@ fn prove_isolated_results(
             at = previous(at).ok_or_else(|| sample_error(fd, marker, "older result window"))?;
         }
         at = root;
+        if let Some(arg) = op.get_in(2) {
+            let next = next_issue(at).ok_or_else(|| sample_error(fd, marker, "adjacent compact slot"))?;
+            let offset = next.get_offset();
+            let kind = fd.vbank().get(arg).unwrap();
+            let proved = kind.is_constant() && match kind.get_offset() {
+                1 => address_ends.iter().any(|&(site, _)| site == offset),
+                2 => markers.iter().any(|&(_, site, mark)| site == offset && mark == Mark::Omitted),
+                _ => false,
+            };
+            if !proved {
+                return Err(sample_error(fd, marker, "adjacent compact slot"));
+            }
+            at = next;
+        }
         for age in 0..(bound.get_offset() & 0xf) {
             // One bound sequential address-only peer can update pointers
             // without touching the captured DATA address or ALU1 operands.

@@ -88,6 +88,8 @@ pub(super) fn bind(issue: Issue, fetch: &Fetch, preceding: Preceding) -> Option<
         Issue::SeqLeft if is_addrupdate(right) => (right, true),
         Issue::Parallel if is_addrupdate(left) && right == NOP => (left, false),
         Issue::Parallel if left == NOP && is_addrupdate(right) => (right, false),
+        Issue::Parallel if left == 0x59dc5b && right == 0x2cb5ac
+            && matches!(preceding, Preceding::ImageBoundary) => (right, false),
         _ => return None,
     };
     let low = pair((word >> 12) & 7, 0);

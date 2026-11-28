@@ -13150,3 +13150,79 @@ fn carmel_short_logic_open_port_controls_c4_and_data_address() {
     let error = rejected["error"].to_string();
     assert!(error.contains("Unproved Carmel younger result window"), "{error}");
 }
+
+#[test]
+fn carmel_compact_operand_paths_keep_address_and_result_phases_separate() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: &str = "2bec002bec00";
+    const RET: &str = "2bd8002bec00";
+    let work = tempfile::tempdir().unwrap();
+    let binary = work.path().join("operand.bin");
+    let source = work.path().join("operand.c");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        #define CONCAT12(h,l) (((uint32_t)(uint8_t)(h) << 16) | (uint16_t)(l))\n\
+        #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n\
+        #define CONCAT32(h,l) (((uint64_t)((uint32_t)(h) & 0xffffffu) << 16) | (uint16_t)(l))\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        static volatile unsigned short short_word, low, high, destination;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (packet, r0, r4, r3, cetbl, ecfg, out, expected, stored)) in [
+        ("c1a1702c8020", 0x40, 0x48, 0x40, 0xffff, 0, "R1", 0x4042, 0x8899),
+        ("df4128234491", 0x40, 0x48, 0x40, 0xffff, 0, "A0L", 1, 0x8899),
+        ("b63d7626fb82", 0x40, 0x48, 0xc040, 0xffff, 0, "R3", 0xc044, 4),
+        ("59dc5b2cb5ac", 0x40, 0x48, 0x40, 0, 0, "X1", 0x8123, 0x8899),
+        ("59dc5b2cb5ac", 0x40, 0x48, 0x40, 0xffff, 0, "FF2", 0xb567, 0x8899),
+        ("c1a1702c8020", 0x40, 0x48, 0x40, 0xffff, 5, "A4L", 0xffff, 0x8899),
+        ("c1a1702c8020", 0x40, 0x48, 0x40, 0xffff, 5, "A4H", 0x7fff, 0x8899),
+        ("c1a1702c8020", 0x40, 0x48, 0x40, 0xffff, 5, "GB4", 0, 0x8899),
+        ("c1a1702c8020", 0x40, 0x48, 0x40, 0xffff, 5, "EST", 0x3024, 0x8899),
+    ].into_iter().enumerate() {
+        let specs = work.path().join(format!("specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("R0", r0), ("R1", 0x4040), ("R3", r3), ("R4", r4),
+            ("R5", if packet.starts_with("59") { 0x8123 } else { 0x4048 }), ("R6", 0x8048), ("R7", 0xc048),
+            ("RN1", 2), ("RN3", 4), ("PACFG", 0), ("A0L", 2), ("A0H", 0), ("GB0", 1),
+            ("A1H", 0x834c), ("FF1", 0x1234), ("FF2", 0xf678), ("FFG", 0),
+            ("ECFG", ecfg), ("EST", 0), ("EST_LIVE_IN", 0), ("CECFG1", 0x1000), ("GB4", 0x80),
+            ("CECFG2", 0x1000), ("CETBL", cetbl), ("CE_ADMISSION_BEFORE_0", 3),
+        ], 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        let hex = format!("{packet}{}{RET}", NOP.repeat(6));
+        let bytes: Vec<_> = hex.as_bytes().chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
+        fs::write(&binary, bytes).unwrap();
+        let (short, lower, upper) = match &packet[..2] {
+            "c1" => (0x4048, r0, 0xcfff),
+            "df" => (r4, 0xcffe, 0xcfff),
+            _ => (0xc048, r3, r3 + 1),
+        };
+        let ctype = if out == "GB4" { "unsigned char" } else { "unsigned short" };
+        let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{out} {ctype}"),
+                "--assert", &format!("data [data,{short:#x}] volatile unsigned short short_word"),
+                "--assert", &format!("data [data,{lower:#x}] volatile unsigned short low"),
+                "--assert", &format!("data [data,{upper:#x}] volatile unsigned short high"),
+                "--assert", "data [data,0x8048] volatile unsigned short destination",
+            ]));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let function = &report["functions"][0];
+        assert!(function["error"].is_null(), "{i}: {function}");
+        let code = function["code"].as_str().unwrap();
+        assert!(!code.contains("halt_"), "{i}: {code}");
+        writeln!(c, "#define sub_0 operand_{i}\n{code}\n#undef sub_0").unwrap();
+        let word = if r3 == 0xc040 { 0x5e4c } else if ecfg == 5 { 0x8000 } else { 0x8001 };
+        let low = if ecfg == 5 { 0x8000 } else { 3 };
+        writeln!(checks, "short_word={word}; low={low}; high=4; destination=0x8899;").unwrap();
+        writeln!(checks, "if (operand_{i}() != {expected}) return {};", i + 1).unwrap();
+        writeln!(checks, "if (short_word != {word} || low != {low} || high != 4 || destination != {stored}) \
+            return {};", i + 12).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("operand"), &c);
+}
