@@ -132,10 +132,10 @@ impl VarExprent {
                     eprintln!("{}", caught.message);
                 }
             }
-        } else if let Some(lvt) = &lvt {
-            return lvt.get_var_type();
         } else if let Some(t) = signature_parameter_type(self) {
             return t;
+        } else if let Some(lvt) = &lvt {
+            return lvt.get_var_type();
         }
         self.get_var_type()
     }
@@ -857,17 +857,20 @@ impl Drop for DefinitionLocker {
     }
 }
 
-/// The type `var`, a parameter of a Java method compiled without a
-/// LocalVariableTable, is declared with when the method's signature gives
-/// it type arguments or a type variable: the declaration is written with
-/// that type, so it is the type of every read.
+/// The type `var`, a parameter of a Java method whose LocalVariableTable
+/// gives its slot no generic signature (no table, or d8's table of the
+/// parameters' erased types), is declared with when the method's signature
+/// gives it type arguments or a type variable: the declaration is written
+/// with that type, so it is the type of every read.
 fn signature_parameter_type(var: VarExprent) -> Option<VarType> {
     if var.0.is_kotlin() || writing_kotlin() {
         return None;
     }
-    let method = var.get_processor()?.get_method();
-    if method.get_local_variable_attr().is_some() || method.get_signature().is_none() {
-        return None;
-    }
-    crate::kuna_static_types::param_type(var).flatten().filter(|t| t.is_generic())
+    let processor = var.get_processor()?;
+    processor.get_method().get_signature()?;
+    let declared = crate::kuna_static_types::param_type(var).flatten().filter(|t| t.is_generic())?;
+    let signed = crate::kuna_static_types::var_entries(processor, var.get_index())
+        .iter()
+        .any(|v| v.get_signature().is_some());
+    (!signed).then_some(declared)
 }

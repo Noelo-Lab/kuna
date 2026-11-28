@@ -1,5 +1,6 @@
-//! Fix `initializer_local_type`: in a method compiled without a
-//! LocalVariableTable, a local of a generic class with one assignment, whose
+//! Fix `initializer_local_type`: a local whose slot the LocalVariableTable
+//! does not name (`kuna_static_types::slot_entries`: no table, or d8's of
+//! the parameters alone), of a generic class with one assignment, whose
 //! value's type gives that class known type arguments, is declared with them
 //! when its every read is a call on it whose arguments do not depend on them
 //! (for a lambda's instantiated parameterization, also one whose arguments
@@ -7,7 +8,8 @@
 //! variable takes the element type. A
 //! local whose every value, and a for-each variable whose every element, has
 //! the type of a type variable in scope that erases to the local's type is
-//! declared with that variable.
+//! declared with that variable; locals that copy each other are typed
+//! together.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +23,7 @@ use crate::function_exprent::FunctionType;
 use crate::fixes::generic_casts::mentions;
 use crate::fixes::lambdas;
 use crate::generic_type::GenericType;
-use crate::kuna_static_types::{formals, is_bare_var, param_type, supertype_args};
+use crate::kuna_static_types::{formals, is_bare_var, named_slots, param_type, supertype_args};
 use crate::root_statement::RootStatement;
 use crate::rt::JHashMap;
 use crate::statement::Statement;
@@ -34,9 +36,11 @@ use crate::var_type::{get_class, instance_of, VarType};
 /// Types the locals of `method` (body `root`, variables `processor`) the
 /// module header describes.
 pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod, processor: VarProcessor) {
-    if method.get_local_variable_attr().is_some() {
-        return;
-    }
+    let named = named_slots(method);
+    let is_named = |var: VarExprent| {
+        let slot = processor.get_var_original_index(var.get_index()).unwrap_or(var.get_index());
+        !named.is_empty() && named.contains(&slot)
+    };
     let mut defs: BTreeMap<i32, Vec<Exprent>> = BTreeMap::new();
     let mut total: BTreeMap<i32, usize> = BTreeMap::new();
     let mut approved: BTreeMap<i32, usize> = BTreeMap::new();
@@ -45,6 +49,9 @@ pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod
     let exprents = crate::fixes::util::all_exprents(root.0);
     for e in &exprents {
         if let Some(var) = e.try_as_var() {
+            if is_named(var) {
+                rejected.insert(var.get_index());
+            }
             *total.entry(var.get_index()).or_insert(0) += 1;
             if var.is_definition() {
                 *approved.entry(var.get_index()).or_insert(0) += 1;
@@ -80,6 +87,9 @@ pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod
             }
         }
     }
+    if !named.is_empty() && total.keys().all(|index| rejected.contains(index)) {
+        return;
+    }
     let mut loops: Vec<DoStatement> = Vec::new();
     collect_for_each(root.0, &mut loops);
     let mut iterated: BTreeMap<i32, Vec<VarType>> = BTreeMap::new();
@@ -98,10 +108,11 @@ pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod
     }
     let scope = scope_type_variables(class, method);
     for (item, element) in for_each_elements(root) {
-        if !defs.contains_key(&item.get_index()) {
+        if !defs.contains_key(&item.get_index()) && !is_named(item) {
             type_variable_local(processor, item, &element, &scope);
         }
     }
+    let mut family: Family = BTreeMap::new();
     for (index, values) in &defs {
         if rejected.contains(index) {
             continue;
@@ -110,10 +121,22 @@ pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod
             continue;
         };
         let mut typed: Option<VarType> = None;
-        if values.iter().all(|v| value_type(*v, *index, &mut typed, &scope)) {
-            if let Some(typed) = typed {
-                type_variable_local(processor, var, &typed, &scope);
+        let mut copied = Vec::new();
+        let fits = values.iter().all(|v| match copied_local(*v, *index, &defs) {
+            Some(source) => {
+                copied.push(source);
+                true
             }
+            None => value_type(*v, *index, &mut typed, &scope),
+        });
+        if fits {
+            family.insert(*index, (var, typed, copied));
+        }
+    }
+    settle(&mut family, &scope);
+    for (var, typed, _) in family.into_values() {
+        if let Some(typed) = typed {
+            type_variable_local(processor, var, &typed, &scope);
         }
     }
     for (index, values) in defs {
@@ -194,21 +217,7 @@ fn type_variable_local(
     typed: &VarType,
     scope: &BTreeMap<String, VarType>,
 ) {
-    if typed.type_ != CodeType::Genvar
-        || typed.try_as_generic().is_some_and(|g| g.get_wildcard() != GenericType::WILDCARD_NO)
-        || param_type(var).is_some()
-        || var.kuna_declared().is_some()
-    {
-        return;
-    }
-    let Some(erasure) = scope.get(typed.value_str()) else {
-        return;
-    };
-    let declared = var.get_var_type();
-    if declared.type_ != CodeType::Object
-        || declared.array_dim != typed.array_dim
-        || declared.value != erasure.value
-    {
+    if !fits_type_variable(var, typed, scope) {
         return;
     }
     processor.set_kuna_typed(
@@ -220,6 +229,77 @@ fn type_variable_local(
             java: true,
         },
     );
+}
+
+/// Whether [`type_variable_local`] declares `var` with `typed`.
+fn fits_type_variable(var: VarExprent, typed: &VarType, scope: &BTreeMap<String, VarType>) -> bool {
+    if typed.type_ != CodeType::Genvar
+        || typed.try_as_generic().is_some_and(|g| g.get_wildcard() != GenericType::WILDCARD_NO)
+        || param_type(var).is_some()
+        || var.kuna_declared().is_some()
+    {
+        return false;
+    }
+    let Some(erasure) = scope.get(typed.value_str()) else {
+        return false;
+    };
+    let declared = var.get_var_type();
+    declared.type_ == CodeType::Object && declared.array_dim == typed.array_dim && declared.value == erasure.value
+}
+
+/// The locals that may be declared with a type variable: each one's variable,
+/// the one type its values other than copies of such locals have, and the
+/// locals it copies.
+type Family = BTreeMap<i32, (VarExprent, Option<VarType>, Vec<i32>)>;
+
+/// The local `value`, stored into the variable `index`, copies when it is
+/// another local the method assigns that nothing has typed yet; its type is
+/// then the one [`settle`] finds for it.
+fn copied_local(value: Exprent, index: i32, defs: &BTreeMap<i32, Vec<Exprent>>) -> Option<i32> {
+    let var = value.try_as_var()?;
+    let source = var.get_index();
+    (source != index && defs.contains_key(&source) && param_type(var).is_none() && var.kuna_typed().is_none())
+        .then_some(source)
+}
+
+/// Drops from `family` every local that copies one outside it or of another
+/// type, or that [`fits_type_variable`] refuses, until none does; a local
+/// whose typed values are all copies takes the type of what it copies. Every
+/// value of each remaining local is then `null` or of its type, whatever the
+/// order of the copies (d8 moves values between registers; a swap copies in
+/// a cycle), so they are declared with it together.
+fn settle(family: &mut Family, scope: &BTreeMap<String, VarType>) {
+    loop {
+        let mut changed = false;
+        for index in family.keys().copied().collect::<Vec<_>>() {
+            let Some((var, own, copied)) = family.get(&index).cloned() else {
+                continue;
+            };
+            let mut typed = own.clone();
+            let mut kept = true;
+            for source in &copied {
+                match family.get(source).map(|f| f.1.clone()) {
+                    None => kept = false,
+                    Some(Some(t)) => match &typed {
+                        None => typed = Some(t),
+                        Some(prior) => kept &= prior.equals(&t) && prior.value == t.value,
+                    },
+                    Some(None) => {}
+                }
+            }
+            kept &= typed.as_ref().is_none_or(|t| fits_type_variable(var, t, scope));
+            if !kept {
+                family.remove(&index);
+                changed = true;
+            } else if own.is_none() && typed.is_some() {
+                family.insert(index, (var, typed, copied));
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// The type variables `method` can name by a name that means one variable in
@@ -416,7 +496,8 @@ fn names_only(t: &VarType, vars: &[VarType]) -> bool {
 
 /// The variable and element type of each for-each loop of `root` whose
 /// iterable's type gives one: an array's component or the argument it gives
-/// `Iterable`.
+/// `Iterable`, of `? extends T` its bound `T` (the element's type is the
+/// capture of the wildcard, which `T` accepts, JLS 14.14.2).
 fn for_each_elements(root: RootStatement) -> Vec<(VarExprent, VarType)> {
     let mut loops: Vec<DoStatement> = Vec::new();
     collect_for_each(root.0, &mut loops);
@@ -438,6 +519,11 @@ fn for_each_elements(root: RootStatement) -> Vec<(VarExprent, VarType)> {
         } else {
             None
         };
+        let element = element.and_then(|e| match e.try_as_generic().map(|g| g.get_wildcard()) {
+            Some(GenericType::WILDCARD_EXTENDS) => Some(GenericType::with_wildcard(&e, GenericType::WILDCARD_NO)),
+            Some(GenericType::WILDCARD_NO) | None => Some(e),
+            Some(_) => None,
+        });
         if let Some(element) = element {
             out.push((item, element));
         }

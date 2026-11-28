@@ -13,7 +13,9 @@ use crate::fixes::generic_casts;
 use crate::fixes::lambdas::raw_target_cast;
 use crate::generic_type::GenericType;
 use crate::invocation_exprent::{InvocationExprent, Type as InvocationType};
-use crate::kuna_static_types::{field_declared, formals, is_bare_var, is_raw_type, param_type, param_type_at, supertype_args};
+use crate::kuna_static_types::{
+    field_declared, formals, is_bare_var, is_raw_type, param_type, param_type_at, supertype_args, var_entries,
+};
 use crate::rt::JHashMap;
 use crate::struct_method::StructMethod;
 use crate::text_buffer::TextBuffer;
@@ -199,7 +201,7 @@ fn declared_type(e: Exprent) -> Option<VarType> {
 
 /// The type `var` is declared with: a parameter's from its method's
 /// signature or descriptor, a local's from the local variable table, or the
-/// variable's own type in a method compiled without one; a lambda's
+/// variable's own type when the table does not name its slot; a lambda's
 /// parameter, own or captured, where `raw_target_cast` declares it; a
 /// variable of an enclosing method that a nested class captures, as
 /// [`captured_type`] gives it.
@@ -227,7 +229,7 @@ pub(crate) fn declared_var_type(var: VarExprent) -> Option<VarType> {
     if var.get_lvt().is_some() {
         return Some(var.get_inferred_expr_type(None));
     }
-    if method.get_local_variable_attr().is_none() {
+    if var_entries(processor, var.get_index()).is_empty() {
         return Some(var.kuna_typed().unwrap_or_else(|| var.get_var_type()));
     }
     None
@@ -235,8 +237,8 @@ pub(crate) fn declared_var_type(var: VarExprent) -> Option<VarType> {
 
 /// The type the variable of an enclosing method that the variable `pair` of
 /// a nested class's method `processor` captures is declared with, as
-/// [`declared_var_type`] gives it, when that method has no local variable
-/// table or the variable is a parameter.
+/// [`declared_var_type`] gives it, when that method's local variable table
+/// does not name the variable's slot or the variable is a parameter.
 fn captured_type(processor: VarProcessor, pair: VarVersionPair) -> Option<VarType> {
     let (source, original) = processor.get_captured_source(pair)?;
     if source.get_this_vars().borrow().contains_key(&original) {
@@ -253,7 +255,7 @@ fn captured_type(processor: VarProcessor, pair: VarVersionPair) -> Option<VarTyp
         }
         return param;
     }
-    if method.get_local_variable_attr().is_some() {
+    if !var_entries(source, original.var).is_empty() {
         return None;
     }
     source

@@ -289,7 +289,14 @@ shared with the input, not copied. A member whose content (not its framing) is m
 fails when its class is first used rather than when the input is added.
 `jvm_decompile_generics` decides whether `Signature` attributes are parsed into generic
 descriptors (`decompiler/managed/kuna-jvm/src/p5_types/generic_main.rs`); off, every
-type prints erased. Debug attributes feed naming later: the `LocalVariableTable` and
+type prints erased. The type arguments a class gives each of its supertypes
+(`decompiler/managed/kuna-jvm/src/p1_classfile/struct_class.rs (get_all_generics)`) take the
+arguments it gives a direct supertype substituted into the whole of each entry of that
+supertype's map, all variables at once (kuna); Vineflower replaced only an entry that is a
+bare type variable, so for `Inverse extends PairColl<V, K>` and `PairColl<K, V> extends
+Coll<Pair<K, V>>` the `E` of `Coll` stayed `Pair<K, V>`, and Guava's
+`this.asList().forEach(action)` cast `action` to the swapped type and did not compile
+(case `TestSwappedSupertypeArgs`). Debug attributes feed naming later: the `LocalVariableTable` and
 `LocalVariableTypeTable` (`jvm_use_lvt_names`) and `MethodParameters`.
 
 ## 11.4 Bytecode to a control-flow graph
@@ -1007,9 +1014,25 @@ narrowest type that can hold them; the constant `1` (not only
 `true`/`false`. Before renumbering, the lattice's internal types become Java types: an
 integer-constant type becomes `byte`, `short` or `char`, and the null type `Object`.
 
+**A table describes a variable, not a method (kuna).** The typing rules for code without
+debug types (`constant_local_int`, `initializer_local_type`, `signature_parameter_type`,
+`raw_receiver_erasure::declared_var_type` and `captured_type`, below and in 11.11) ask
+whether the LocalVariableTable names the variable's JVM slot
+(`decompiler/managed/kuna-jvm/src/p5_types/kuna_static_types.rs (slot_entries)`), and
+`signature_parameter_type` whether it gives the slot a generic signature; none asks whether
+the method has a table. A variable the table does not name has no declared type in the
+class file whatever the other entries say. kuna-dex gives d8's release code a table of its
+declared parameters alone, with their erased types (the names release DEX keeps), so in a
+method of release DEX every one of these rules stood down. javac's own tables leave out its
+synthetic temporaries (a string or pattern switch's index, now `int var4 = -1;` where
+`byte` printed) and unnamed `_` locals, and kotlinc's leave out `$continuation` and write no
+LocalVariableTypeTable, so its parameters now read with their signature's type
+(`new NamelessClass_1((Continuation<? super NamelessClass_1>)$completion)`, which did not
+compile uncast). `TestParamsOnlyTable` pins a class whose tables were cut to the parameters.
+
 **Constant locals are `int` (kuna).** A JVM slot holds an `int`, and the narrow type a
 constant fits says nothing about the source's declaration, so without a LocalVariableTable
-`byte type = 15;` printed for `int type = DOUBLE;`. In a method without one,
+`byte type = 15;` printed for `int type = DOUBLE;`. For a slot the table does not name,
 `constant_local_int` (`decompiler/managed/kuna-jvm/src/fixes/numeric_types/constant_local_int.rs`)
 looks at each slot all of whose stores are integer constants (parameters excluded) and at
 every read of it: a read as an operand, a condition, an index or an argument, store or
@@ -1090,8 +1113,8 @@ erased type, so `Set keys = settings.keySet(); keys.removeIf(k -> k.startsWith(p
 compile (the lambda's parameter is an `Object`) and a for-each over a raw `List` cast it.
 Before a Java class is written,
 `decompiler/managed/kuna-jvm/src/fixes/generic_casts/initializer_local_type.rs` declares a
-local of a generic class with the type of its value when the method has no
-LocalVariableTable, the local is assigned exactly once and is no parameter, that value's
+local of a generic class with the type of its value when the LocalVariableTable does not
+name its slot, the local is assigned exactly once and is no parameter, that value's
 inferred type is a parameterization of the local's class whose arguments are all class
 types (no wildcard or type variable, to any depth), and every read is either the receiver
 of a call whose arguments the class's type variables do not type (a lambda or method
@@ -1103,7 +1126,10 @@ the value's own, so every accepted read compiles as it did. The type is the loca
 every inference that reads it (`raw_receiver_erasure` included). A local (not compounded)
 every value of which has one type variable's type (or is `null`, the local itself or a
 conditional of such), and the variable of a for-each whose iterable's element type is a
-type variable, is declared with that variable when it is in scope (the method's or, for an
+type variable (for an `Iterable<? extends T>` it is `T`: the element is of the wildcard's
+capture, which `T` accepts, JLS 14.14.2; Guava's `for (Object var4 : keys)` over an
+`Iterable<? extends K> keys` then failed at `this.get(var4)`, case
+`TestForEachWildcardElement`; `? super T` and `?` give `Object`), is declared with that variable when it is in scope (the method's or, for an
 instance method, the class's) and erases to the local's type: `for (N item : source)
 map.put(item.toString(), item)` for a `List<N> source` and a `Map<String, N> map` printed
 `for (Number var3 : var1)`, which does not compile. A variable of a type variable accepts
@@ -1124,7 +1150,16 @@ variable of the method's class, given by the receiver's type arguments, when no 
 is of a raw type for a parameter with type arguments (that unchecked conversion erases the
 result, JLS 15.12.2.6: `V v = this.operate(k, v, rawDecisionMaker)` does not compile);
 javac's `checkcast` of such a value to its erasure is a value of the variable
-(`U u = (U)io.mutate(t)`).
+(`U u = (U)io.mutate(t)`). Locals that copy each other are typed together
+(`initializer_local_type::settle`): a value that is another such local counts as that
+local's type, starting from every candidate and dropping any that copies a local outside
+the set, of another type variable, or that the rule refuses, until none does. Every value
+of what remains is `null`, of the variable's type or a copy of such a local, so declaring
+them all with it is sound whatever order the copies come in. Typed one at a time in slot
+order, a local whose value was a later local never was, nor were the three of a swap
+(`X held = low; low = high; high = held;`); d8's release code moves values between
+registers this way, and `Number var5 = this.toX(..)` then made `x.compareTo(var5)` fail
+for an `X x` (Guava's `ToDoubleRounder`; case `TestTypeVariableCopyOrder`).
 A local whose value is a lambda takes the parameterization its `invokedynamic` instantiates
 (section 11.11), and for it a call on the local whose arguments the interface's type
 variables type is also accepted, the common `f.apply(x)`, when the local's class declares
@@ -1147,8 +1182,8 @@ signature's type, but without the table its inferred type was its erasure, so ev
 it inferred less than the text declares: a cast the declaration makes necessary was dropped
 (`return inner.get()` for `Holder<? extends T>` from an `Inner<T> inner` whose `get` returns
 `Holder<? super T>`), and casts it makes redundant were written (`(T) inner.all().get(0)`).
-`VarExprent::get_inferred_expr_type` now gives a parameter of a Java method without a
-LocalVariableTable the type its method's signature declares, when that has type arguments or
+`VarExprent::get_inferred_expr_type` now gives a parameter of a Java method whose
+LocalVariableTable gives its slot no generic signature the type its method's signature declares, when that has type arguments or
 is a type variable (`signature_parameter_type`; a signature that does not cover every
 parameter, such as an inner class constructor's, gives none). The call results it now types
 follow JLS 15.12.2.6: a call one of whose arguments is written with a raw type where the
@@ -1436,7 +1471,14 @@ Processing a root class (`ClassesProcessor::process_class`) runs, in order:
    other method of that name and arity (`Object`'s members are fixed by JLS 4.3.2), and only
    when each type argument is within its type parameter's bounds as far as bounds that are
    classes decide and names a class the writing class can name (not anonymous; accessible
-   by its `InnerClasses` entry or class file). A `new` of a class outside the input is left
+   by its `InnerClasses` entry or class file). A top-level class the context lacks is
+   accessible in the writing class's package, in `java/` and `javax/`, and when a method
+   reference of the writing class names it as its class (kuna): javac names there only a
+   class the referencing class can access (JLS 13.1) and the JVM resolves no other (JVMS
+   5.4.3.1). Without it, decompiled without the libraries (as an APK's framework classes
+   are), Spring Boot's `Predicate var5 = var0 -> var0 == null || var0.isEmpty();` for a log4j
+   `ReadOnlyStringMap` stayed uncast and did not compile (case `TestLambdaCastUnknownType`).
+   A `new` of a class outside the input is left
    as it was: its other constructors are unknown. Two more places take the same cast. An
    argument that is cast in any case, to select its method among overloads, was cast to the
    raw interface (`over((Fn) (s -> s.length()))` beside an `over(Pred)`); it is cast to the
@@ -1475,8 +1517,8 @@ Processing a root class (`ClassesProcessor::process_class`) runs, in order:
    (`deduplicated_lambda_captures`), and a body that captures a `Bag<String>` parameter in
    one of them needs no cast. A variable an anonymous or local class captures is typed the
    same way, from the variable its captured-source record names in the enclosing method
-   (`raw_receiver_erasure::captured_type`), when that method has no LocalVariableTable or
-   the variable is a parameter.
+   (`raw_receiver_erasure::captured_type`), when that method's LocalVariableTable does not
+   name the variable's slot or the variable is a parameter.
 2. **Methods.** Every class of the tree gets a wrapper whose `init` decompiles each of its
    methods with the schedule of sections 11.4-11.10. Synthetic classes that hold only enum
    switch maps are initialized first, so the switches of their users can be read back.

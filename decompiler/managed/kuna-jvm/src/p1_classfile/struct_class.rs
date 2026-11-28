@@ -513,7 +513,7 @@ fn substitute(
 ) -> JHashMap<VarType, VarType> {
     let mut sub = JHashMap::new();
     for (k, v) in map.entry_vec() {
-        let value = sig.get_cloned(&v).unwrap_or(v);
+        let value = v.remap(sig).unwrap_or(v);
         sub.put(k, value);
     }
     sub

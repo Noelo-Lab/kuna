@@ -41,7 +41,7 @@ public final class TestSuspendResultCast {
       Continuation $continuation;
       label39: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label39;
@@ -116,7 +116,7 @@ public final class TestSuspendResultCast {
       Continuation $continuation;
       label50: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label50;
@@ -148,7 +148,7 @@ public final class TestSuspendResultCast {
             break;
          case 1:
             acc = $continuation.I$0;
-            op = (Function3)$continuation.L$1;
+            op = (Function3<? super Integer, ? super Integer, ? super Continuation<? super Integer>, ? extends Object>)$continuation.L$1;
             src = (TestSuspendResultCast.Source)$continuation.L$0;
             ResultKt.throwOnFailure($result);
             Integer var10000 = (Integer)$result;
@@ -170,7 +170,7 @@ public final class TestSuspendResultCast {
             acc = ((Number)var12).intValue();
             break;
          case 2:
-            op = (Function3)$continuation.L$1;
+            op = (Function3<? super Integer, ? super Integer, ? super Continuation<? super Integer>, ? extends Object>)$continuation.L$1;
             src = (TestSuspendResultCast.Source)$continuation.L$0;
             ResultKt.throwOnFailure($result);
             acc = ((Number)$result).intValue();

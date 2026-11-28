@@ -47,7 +47,7 @@ public final class TestSuspendFinallyKt {
       Continuation $continuation;
       label99: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label99;
@@ -92,7 +92,7 @@ public final class TestSuspendFinallyKt {
             }
             break;
          case 1:
-            done = (Function0)$continuation.L$0;
+            done = (Function0<Unit>)$continuation.L$0;
             boolean var16 = false /* VF: Semaphore variable */;
 
             try {
@@ -128,7 +128,7 @@ public final class TestSuspendFinallyKt {
       Continuation $continuation;
       label217: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label217;
@@ -176,7 +176,7 @@ public final class TestSuspendFinallyKt {
                }
                break;
             case 1:
-               done = (Function0)$continuation.L$0;
+               done = (Function0<Unit>)$continuation.L$0;
                boolean var30 = false /* VF: Semaphore variable */;
 
                try {
@@ -192,7 +192,7 @@ public final class TestSuspendFinallyKt {
                }
             case 2:
                a = $continuation.I$0;
-               done = (Function0)$continuation.L$0;
+               done = (Function0<Unit>)$continuation.L$0;
                boolean var36 = false /* VF: Semaphore variable */;
 
                try {
@@ -248,7 +248,7 @@ public final class TestSuspendFinallyKt {
       Continuation $continuation;
       label190: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label190;
@@ -312,7 +312,7 @@ public final class TestSuspendFinallyKt {
                }
                break;
             case 1:
-               done = (Function0)$continuation.L$0;
+               done = (Function0<Unit>)$continuation.L$0;
                boolean var26 = false /* VF: Semaphore variable */;
 
                try {
