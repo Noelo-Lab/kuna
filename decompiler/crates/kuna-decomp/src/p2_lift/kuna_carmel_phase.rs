@@ -1081,42 +1081,45 @@ fn prove_isolated_results(
     for &marker in windows {
         let op = fd.obank().get(marker).unwrap();
         let bound = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
-        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13 | 0x20 | 0x23 | 0x33) {
+        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13 | 0x20 | 0x23 | 0x33 | 0x43 | 0x53) {
             return Err(sample_error(fd, marker, "isolated result bound"));
         }
         let root = op.get_addr();
         let mut at = root;
+        let tracked = |at: &Address, name: &[u8]| {
+            let reg = phase.translate.get_register_varnode(name).ok()?;
+            let space = reg.space?;
+            phase.arch.with_context_db(|db| db.get_tracked_set(at).iter().find(|v| {
+                v.loc.offset == reg.offset && v.loc.size == reg.size
+                    && v.loc.space.as_ref().is_some_and(|s| s.get_index() == space.get_index())
+            }).map(|v| v.val))
+        };
         if bound.get_offset() == 0x20 {
-            let tracked = |name: &[u8]| {
-                let reg = phase.translate.get_register_varnode(name).ok()?;
-                let space = reg.space?;
-                phase.arch.with_context_db(|db| db.get_tracked_set(root).iter().find(|v| {
-                    v.loc.offset == reg.offset && v.loc.size == reg.size
-                        && v.loc.space.as_ref().is_some_and(|s| s.get_index() == space.get_index())
-                }).map(|v| v.val))
-            };
             if !empty_entry || !empty_wb || root != fd.get_address()
                 || incoming.contains_key(&root.get_offset())
-                || tracked(b"PSTATUS").is_none_or(|v| v & 8 != 0)
+                || tracked(root, b"PSTATUS").is_none_or(|v| v & 8 != 0)
             {
                 return Err(sample_error(fd, marker, "cold control entry window"));
             }
-            if tracked(b"PACFG").is_none_or(|v| v & 0x3003 != 0)
+            if tracked(root, b"PACFG").is_none_or(|v| v & 0x3003 != 0)
             {
                 return Err(sample_error(fd, marker, "OR/BREAK address mode"));
             }
         }
-        if bound.get_offset() == 0x33 {
-            // The loader proved a pure sequential REP followed by the peer
-            // and three idle issues. Require that REP to be the drained
-            // function entry, with neither member reachable by another edge.
+        if matches!(bound.get_offset(), 0x33 | 0x43 | 0x53) {
+            // Framing verified the peer and its idle successors. Require
+            // the setup at an empty entry, not on a reachable incoming edge.
             let entry = fd.get_address();
+            let entry_peer = bound.get_offset() == 0x43;
+            let reached_from_setup = incoming.get(&root.get_offset()) == Some(&Some(entry))
+                && outgoing.get(&entry.get_offset()) == Some(&Some(root))
+                && contiguous(visits, entry, root);
             if !empty_entry || incoming.contains_key(&entry.get_offset())
-                || incoming.get(&root.get_offset()) != Some(&Some(entry))
-                || outgoing.get(&entry.get_offset()) != Some(&Some(root))
-                || !contiguous(visits, entry, root)
+                || (bound.get_offset() != 0x33
+                    && (!empty_wb || tracked(entry, b"PSTATUS").is_none_or(|v| v & 0xf != 0)))
+                || (entry_peer && root != entry) || (!entry_peer && !reached_from_setup)
             {
-                return Err(sample_error(fd, marker, "sequential repeat peer entry window"));
+                return Err(sample_error(fd, marker, "repeat peer entry window"));
             }
             continue;
         }

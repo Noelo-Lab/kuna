@@ -37,6 +37,7 @@ enum Specialization {
     HorizonBreak(horizon_break::Break),
     DirectRepeat(single_repeat::DirectRepeat),
     BlockRepeatSelector,
+    BlockRepeatPeer(block_repeat::Peer),
     SequentialRepeatPeer,
     PcStore(pc_store::PcStore),
     ImplicitRepeat,
@@ -398,7 +399,9 @@ pub(super) fn frame(
                     relative_gotos.push((addr, logical));
                 }
             }
-            if block_repeat::uses_count_selector(&fetch) {
+            if let Some(peer) = block_repeat::Peer::decode(left, &fetch) {
+                candidates.push((addr, Specialization::BlockRepeatPeer(peer)));
+            } else if block_repeat::uses_count_selector(&fetch) {
                 candidates.push((addr, Specialization::BlockRepeatSelector));
             } else {
                 loop_plans.note_fetch(addr, left, &fetch);
@@ -463,6 +466,21 @@ pub(super) fn frame(
                     }
                 }
                 (single_repeat::SELECTOR_SAFE, safe)
+            }
+            Specialization::BlockRepeatPeer(peer) => {
+                if let Some(fetch) = fetch_at(start)? {
+                    let mut idle = true;
+                    for n in 1..=4 {
+                        if fetch_at(start + n * FETCH)? != Some([0x2b, 0xec, 0, 0x2b, 0xec, 0]) {
+                            idle = false;
+                            break;
+                        }
+                    }
+                    if idle {
+                        loop_plans.note_peer(&mut result, start, &fetch, peer);
+                    }
+                }
+                continue;
             }
             Specialization::SequentialRepeatPeer => {
                 // Only these three literal idle issues can overlap the peer's

@@ -8,11 +8,57 @@ pub(super) fn uses_count_selector(fetch: &Fetch) -> bool {
         && u16::from_be_bytes([fetch[4], fetch[5]]) & !0x3800 == 0x8761
 }
 
+/// Compact peers whose DATA and control phases are independent in a drained window.
+#[derive(Clone, Copy)]
+pub(super) enum Peer {
+    Multiply = 1,
+    AddAbs = 2,
+    Or = 3,
+    Subtract = 4,
+}
+
+impl Peer {
+    pub(super) const CONTEXT: &str = "carmel_block_repeat_peer";
+
+    pub(super) fn decode(issue: Issue, fetch: &Fetch) -> Option<Self> {
+        let [a, b, c, d, e, f] = *fetch;
+        let left = u32::from_be_bytes([0, a, b, c]);
+        let right = u32::from_be_bytes([0, d, e, f]);
+        let count_selector = |word: u32, selector: u32| (word >> 9) & 0x3fff == (0x1540 | selector);
+        match issue {
+            Issue::Parallel if count_selector(left, 24) && right == 0x477cb0 => Some(Self::Multiply),
+            Issue::Parallel if left == 0x1baae5 && count_selector(right, 23) => Some(Self::AddAbs),
+            Issue::SeqLeft if count_selector(left, 1) && right == 0x6bba25 => Some(Self::Or),
+            Issue::Parallel if a == 0x2a && (1..0x80).contains(&b)
+                && c & 3 == 1 && c >> 2 >= 8 && right & !0x7800 == 0x18525
+                && matches!(right >> 11 & 0xf, 8..=13) => Some(Self::Subtract),
+            _ => None,
+        }
+    }
+
+    fn plan(self, fetch: &Fetch) -> LoopSetup {
+        let compact = if matches!(self, Self::AddAbs) { &fetch[3..] } else { &fetch[..3] };
+        if matches!(self, Self::Subtract) {
+            return LoopSetup {
+                delay: u64::from(compact[2] & 3),
+                end_words: u64::from(compact[2] >> 2),
+                count: LoopCount::Immediate,
+            };
+        }
+        LoopSetup {
+            delay: u64::from(compact[2] & 7),
+            end_words: u64::from((u16::from_be_bytes([compact[1], compact[2]]) >> 3) & 63),
+            count: LoopCount::CompactOperand,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum LoopCount {
     Immediate,
     AddressStage,
     RegisterStage,
+    CompactOperand,
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +135,22 @@ impl LoopSetup {
 pub(super) struct Plans(Vec<(u64, Issue, LoopSetup)>);
 
 impl Plans {
+    pub(super) fn note_peer(&mut self, result: &mut Framing, addr: u64, fetch: &Fetch, peer: Peer) {
+        let issue = Issue::left(fetch);
+        let setup = peer.plan(fetch);
+        if matches!(peer, Peer::Multiply | Peer::AddAbs | Peer::Or)
+            && setup.tail(addr) != addr && result.is_issue_start(setup.tail(addr))
+        {
+            // These dynamic forms have witnesses only for non-executed ends.
+            return;
+        }
+        self.0.push((addr, issue, setup));
+        paint(&mut result.specializations, Peer::CONTEXT, addr, peer as u32);
+        if issue == Issue::SeqLeft {
+            paint(&mut result.specializations, Peer::CONTEXT, addr + SLOT, peer as u32);
+        }
+    }
+
     pub(super) fn note_fetch(&mut self, addr: u64, left: Issue, fetch: &Fetch) {
         if let Some(setup) = LoopSetup::parse(left, fetch) {
             self.0.push((addr, left, setup));
@@ -120,6 +182,8 @@ impl Plans {
             let first = (dynamic || delay < 4).then(|| {
                 if delay == 0 {
                     fallthrough
+                } else if issue == Issue::SeqLeft && matches!(count, LoopCount::CompactOperand) {
+                    fetch + delay * FETCH + SLOT
                 } else {
                     fetch + (delay + u64::from(issue != Issue::SeqLeft)) * FETCH
                 }

@@ -363,6 +363,7 @@ define context contextreg
     carmel_compact_sub_agu = (416,416) noflow
     carmel_horizon_break_mapped = (432,432) noflow
     carmel_sequential_repeat_peer = (424,424) noflow
+    carmel_block_repeat_peer = (425,427) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -21194,3 +21195,151 @@ macro mac_ce2_r5_x1() {
 @undef WIDE_MAC_QUALIFIED
 @undef WIDE_MAC_MARKED
 @undef WIDE_MAC_PHASE
+
+# A framed REP has no DATA footprint of its own. Keep the peer's old
+# addresses and OF operands separate from the active loop bank and its tail.
+repeat_parallel_peer: is carmel_phase_emit=0 { }
+repeat_parallel_peer: is $(LIVE_STATUS_PHASE) { carmel_require_isolated_result(0x43:1); }
+repeat_sequential_peer: is carmel_phase_emit=0 { }
+repeat_sequential_peer: is $(LIVE_STATUS_PHASE) { carmel_require_isolated_result(0x53:1); }
+
+@define BLOCK_REGISTER_COUNT "slot_16_22=0x2a & slot_15_15=1 & hw_loop_reg_delay & loop_register_endpoint"
+@define BLOCK_PEER_MPY "slot_15_22=0x8e & slot_11_14=15 & slot_6_10=18 & slot_1_5=24 & slot_0_0=0"
+@define BLOCK_PEER_ADDABS "slot_14_22=0x6e & slot_9_12=5 & slot_4_8=14 & slot_1_3=2 & slot_0_0=1"
+@define BLOCK_PEER_OR "slot_14_22=0x1ae & slot_9_12=13 & slot_4_8=2 & slot_1_3=2 & slot_0_0=1"
+@define BLOCK_PEER_SUB "slot_15_22=3 & slot_11_14>=8 & slot_11_14<14 & pair_half_11 & slot_6_10=20 & slot_1_5=18 & slot_0_0=1"
+with : hw_loop_phase=1 {
+
+:REPEAT "RN0",loop_register_endpoint "delay" hw_loop_reg_delay "||" "MPYSU X2,*R2++,*R0--" is
+    (carmel_issue=1 & carmel_block_repeat_peer=1 & slot_mode=0 & $(BLOCK_REGISTER_COUNT)
+     & hw_loop_reg_source=24 & $(BLOCK_LOOP_PLAN) & repeat_parallel_peer);
+    (slot_mode=0 & $(BLOCK_PEER_MPY)) {
+    build repeat_parallel_peer;
+    local count:2 = RN0;
+    local incoming:2 = EST;
+    local first:2 = R2;
+    local second:2 = R0;
+    modify_native_agu(R2, 1:2, RM2, RL2, RM2_ALIGN, 4:4, 4:2);
+    modify_native_agu(R0, -1:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    compact_pair_read_check(first, second);
+    arm_block_loop(count, 0x14:1, $(ARM_LOOP_PLAN));
+    X2 = *[data]:2 first;
+    local rhs:2 = *[data]:2 second;
+    local product:8;
+    raw_mac_product(X2, rhs, 1:1, 0:1, product);
+    local result:8;
+    local active:2;
+    raw_mac_finish_limit(product, product & 0xffffffffff, 1:1, 1:1, 0:1, 0:1, result, active);
+    X2 = result(2);
+    local flags:2 = incoming & 0xcfff;
+    raw_mac_flags(flags, active, 6:4);
+    publish_ce_feedback(flags, incoming);
+}
+
+:ADDABS "CE1" "*R5","*R6+=RN6","*(R2+RN2)" "||" "REPEAT R7",loop_register_endpoint "delay" hw_loop_reg_delay is
+    (carmel_issue=1 & carmel_block_repeat_peer=2 & slot_mode=0 & $(BLOCK_PEER_ADDABS)
+     & $(BLOCK_LOOP_PLAN) & repeat_parallel_peer);
+    (slot_mode=0 & $(BLOCK_REGISTER_COUNT) & hw_loop_reg_source=23) {
+    build repeat_parallel_peer;
+    local count:2 = R7;
+    local incoming:2 = EST;
+    local flags:2 = incoming;
+    local destination:2 = R5;
+    local admitted:1 = ((incoming | CECFG1) & 0x1000) != 0;
+    local lhs:2;
+    local rhs:2;
+    if (!admitted) goto <arm>;
+    local first:2 = R6;
+    local second:2 = R2 + RN2;
+    modify_native_agu(R6, RN6, RM6, RL6, RM6_ALIGN, 12:4, 1:2);
+    compact_pair_read_check(first, second);
+    lhs = *[data]:2 first;
+    rhs = *[data]:2 second;
+  <arm>
+    arm_block_loop(count, 0x14:1, $(ARM_LOOP_PLAN));
+    if (!admitted) goto <publish>;
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local a:8 = sext(lhs) << 16;
+    local b:8 = sext(rhs);
+    if (b s>= 0) goto <magnitude>;
+    b = -b;
+  <magnitude>
+    b = b << 16;
+    local raw:8 = (a & 0xffffffffff) + b;
+    local result:8;
+    wide_retained_alu1_finish(raw, a + b, 0x4f3f:2, incoming, result, flags);
+    *[data]:2 destination = result(2);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, incoming);
+}
+
+:REPEAT "A1L",loop_register_endpoint "delay" hw_loop_reg_delay is
+    carmel_issue=2 & carmel_block_repeat_peer=3 & slot_mode=1 & $(BLOCK_REGISTER_COUNT)
+    & hw_loop_reg_source=1 & $(BLOCK_LOOP_PLAN) {
+    # The independently issued OR changes R5 and DATA, not the OF count source.
+    arm_block_loop(A1L, 0x14:1, $(ARM_LOOP_PLAN));
+    clock_ce();
+}
+
+:OR "CE1" "*R5+=RN5","*R2","*(R2+RN2)" is
+    carmel_issue=3 & carmel_block_repeat_peer=3 & slot_mode=0 & $(BLOCK_PEER_OR) & repeat_sequential_peer {
+    build repeat_sequential_peer;
+    local incoming:2 = EST;
+    local flags:2 = incoming & 0xcfff;
+    if (((incoming | CECFG1) & 0x1000) == 0) goto <publish>;
+    local destination:2 = R5;
+    local first:2 = R2;
+    local second:2 = first + RN2;
+    modify_native_agu(R5, RN5, RM4, RL4, RM4_ALIGN, 10:4, 1:2);
+    compact_pair_read_check(first, second);
+    local lhs:2 = *[data]:2 first;
+    local rhs:2 = *[data]:2 second;
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local word:2 = lhs | rhs;
+    flags = (flags & 0xffc7) | (zext(word == 0) << 3);
+    wide_bitlogic_fft(zext(word) << 16, flags);
+    *[data]:2 destination = word;
+  <publish>
+    publish_ce_feedback(flags, incoming);
+}
+
+:REPEAT hw_loop_count,loop_endpoint "||" "SUB CE2" pair_half_11,"*R4++","*R2++" is
+    (carmel_issue=1 & carmel_block_repeat_peer=4 & slot_mode=0 & slot_16_22=0x2a
+     & slot_15_15=0 & hw_loop_count & loop_endpoint & hw_loop_delay=1 & $(BLOCK_LOOP_PLAN)
+     & repeat_parallel_peer); (slot_mode=0 & $(BLOCK_PEER_SUB)) {
+    build repeat_parallel_peer;
+    arm_block_loop(hw_loop_count, 3:1, $(ARM_LOOP_PLAN));
+    local incoming:2 = EST;
+    local flags:2 = incoming & 0xcfff;
+    if ((incoming & 0x2000) == 0 && (CECFG2 & 0x1000) == 0) goto <publish>;
+    local first:2 = R4;
+    local second:2 = R2;
+    modify_native_agu(R4, 1:2, RM4, RL4, RM4_ALIGN, 8:4, 4:2);
+    modify_native_agu(R2, 1:2, RM2, RL2, RM2_ALIGN, 4:4, 4:2);
+    compact_pair_read_check(first, second);
+    local lhs:2 = *[data]:2 first;
+    local rhs:2 = *[data]:2 second;
+    local enabled:2;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local a:8 = sext(lhs) << 16;
+    local b:8 = sext(rhs) << 16;
+    local result:8;
+    local active:2;
+    wide_routed_arithmetic_flags(a, b, 0:1, 1:1, 1:1, 0:1, result, active);
+    pair_half_11 = result(2);
+    raw_mac_flags(flags, active, 6:4);
+  <publish>
+    publish_ce_feedback(flags, incoming);
+}
+}
+
+@undef BLOCK_REGISTER_COUNT
+@undef BLOCK_PEER_MPY
+@undef BLOCK_PEER_ADDABS
+@undef BLOCK_PEER_OR
+@undef BLOCK_PEER_SUB

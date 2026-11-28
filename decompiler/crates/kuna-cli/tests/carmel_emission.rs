@@ -9124,6 +9124,83 @@ fn carmel_sequential_repeat_retires_signed_multiply_peer_once() {
 }
 
 #[test]
+fn carmel_compact_repeat_retires_data_peers_without_replaying_them() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let [specs, binary, source, exe] = ["specs", "rep.bin", "rep.c", "rep.run"]
+        .map(|name| scratch.path().join(name));
+    cold_carmel_loop_specs(&specs, &[
+        ("R0", 0x40), ("R2", 0x8040), ("R4", 0x48), ("R5", 0x4048), ("R6", 0x8048),
+        ("R7", 0xc048), ("RN0", 1), ("RN2", 3), ("RN5", 2), ("RN6", 3),
+        ("A1L", 0xecd0), ("A1H", 0x834b), ("X2", 0x5678), ("EST", 0), ("ECFG", 0),
+        ("PACFG", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
+    ]);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let config = fs::read_to_string(&pspec).unwrap().replace("</context_data>",
+        "<context_set space=\"code\" first=\"0x3000\" last=\"0x3000\">\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+         <set name=\"carmel_entry_wb_empty\" val=\"1\"/></context_set></context_data>");
+    fs::write(&pspec, config).unwrap();
+
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let cells = [(0x40, 0xa258), (0x48, 0x5df9), (0x4048, 0x71bb),
+                 (0x8040, 0x7c4b), (0x8043, 0x8be1), (0x8048, 0xa1c9)];
+    let mut c = String::from(
+        "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+         static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n"
+    );
+    for (address, value) in cells {
+        writeln!(c, "volatile unsigned short cell_{address:x} = {value:#x};").unwrap();
+    }
+    let rows = [
+        ([0x2a, 0xb1, 0xad, 0x47, 0x7c, 0xb0], &[("R0", 0x3f), ("R2", 0x8041), ("X2", 0x4ed2)][..],
+         (1, 0x100c, 0x1035, 0x19, 0x3000, 0x71bb)),
+        ([0x1b, 0xaa, 0xe5, 0x2a, 0xae, 0xde], &[("R6", 0x804b)][..],
+         (0xc048, 0x100e, 0x101b, 0x19, 0x3001, 0x15e8)),
+        ([0xaa, 0x82, 4, 0x6b, 0xba, 0x25], &[("R5", 0x404a)][..],
+         (0xecd0, 0x1009, 0x1000, 0x19, 0x3000, 0xffeb)),
+        ([0x2a, 0x14, 0x41, 0x01, 0xcd, 0x25], &[("R4", 0x49), ("R2", 0x8041), ("A1H", 0xe1ae)][..],
+         (0, 0x1004, 0x1010, 0x10, 0x3400, 0x71bb)),
+    ];
+    let mut calls = String::from("int main(void) {\n");
+    let mut failure = 1;
+    for (root, peer, (count, start, end, pstatus, est, stored)) in rows {
+        let mut code = [nop; 33];
+        code[0] = root;
+        code[32] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+        fs::write(&binary, code.as_flattened()).unwrap();
+        for (reg, expected) in peer.iter().copied().chain([
+            ("LC1", count), ("LSA1L", start), ("LEA1L", end), ("PSTATUS", pstatus), ("EST", est),
+        ]) {
+            let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+            kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0x1000", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+                "--base", "0x1000", "--json", "--assert-strict", "--assert",
+                &format!("return %{reg} unsigned short"),
+            ]);
+            for (address, _) in cells {
+                kuna.args(["--assert", &format!("data [data,{address:#x}] volatile unsigned short cell_{address:x}")]);
+            }
+            let out = common::process::required_output(&mut kuna);
+            let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(json["assertions"].as_array().unwrap().iter().all(|a| a["status"] == "applied"), "{json}");
+            let fun = &json["functions"][0];
+            let text = fun["code"].as_str().unwrap();
+            assert!(fun["error"].is_null() && !text.contains("halt_"), "{fun}");
+            writeln!(c, "#define sub_1000 observe_{failure}\n{text}\n#undef sub_1000").unwrap();
+            writeln!(calls, "cell_4048 = 0x71bb;\nif (observe_{failure}() != {expected:#x} || cell_4048 != {stored:#x}) return {failure};").unwrap();
+            failure += 1;
+        }
+    }
+    c.push_str(&calls);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_compact_secondary_extract_does_not_consume_the_data_ports() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
