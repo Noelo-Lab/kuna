@@ -26,6 +26,7 @@ pub(super) struct Ops {
     ra: [u64; 3],
     of: [u64; 3],
     capture: u64,
+    wide_load: Option<u64>,
 }
 
 #[derive(Default)]
@@ -34,6 +35,7 @@ pub(super) struct Samples {
     fetches: [Option<OpId>; 3],
     duplicate: Option<OpId>,
     captures: Vec<(OpId, u64)>,
+    wide_loads: Vec<OpId>,
 }
 
 struct Sample {
@@ -86,6 +88,7 @@ impl Ops {
             of: [index(b"carmel_selector_low_at_of")?, index(b"carmel_selector_high_at_of")?,
                  index(b"carmel_pair_high_at_of")?],
             capture: index(b"carmel_selector_capture_pstatus")?,
+            wide_load: index(b"carmel_require_wide_load_selectors"),
         })
     }
 
@@ -96,6 +99,9 @@ impl Ops {
             samples.fetches[limb].replace(op).is_some()
         } else if index == self.capture {
             samples.captures.push((op, offset));
+            false
+        } else if Some(index) == self.wide_load {
+            samples.wide_loads.push(op);
             false
         } else {
             return false;
@@ -110,6 +116,12 @@ impl Ops {
         self, phase: &PhaseDecode<'_>, fd: &mut Funcdata, visits: &VisitedMap,
         markers: &[(OpId, u64, Mark)], samples: Samples,
     ) -> KunaResult<()> {
+        for &marker in &samples.wide_loads {
+            let slot = prove_wide_load_ingress(phase, fd, visits, markers, marker)?;
+            let index = fd.new_constant(1, slot);
+            fd.op_set_input(marker, index, 1)?;
+            lower_copy(fd, marker, 1);
+        }
         let first = samples.fetches.iter().flatten().copied().next()
             .or_else(|| samples.reservations.iter().flatten().next().map(|r| r.0));
         let Some(first) = first else {
@@ -215,4 +227,59 @@ impl Ops {
         }
         Ok(())
     }
+}
+
+fn prove_wide_load_ingress(
+    phase: &PhaseDecode<'_>, fd: &Funcdata, visits: &VisitedMap,
+    markers: &[(OpId, u64, Mark)], marker: OpId,
+) -> KunaResult<u64> {
+    let failed = |what| sample_error(fd, marker, what);
+    let entry = fd.get_address();
+    let op = fd.obank().get(marker).unwrap();
+    let (incoming, outgoing) = issue_edges(fd);
+    if incoming.contains_key(&entry.get_offset())
+        || !phase.arch.with_context_db(|db| {
+            matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", entry), Ok(1))
+        })
+    {
+        return Err(failed("implicit LOAD empty entry"));
+    }
+    let root = op.get_addr();
+    let after_idle = |previous: &Address| {
+        previous == entry && outgoing.get(&entry.get_offset()) == Some(&Some(root))
+            && contiguous(visits, entry, root)
+            && visits.get(entry).is_some_and(|visit| visit.size == 6)
+            && markers.iter().any(|&(_, offset, mark)| offset == entry.get_offset() && mark == Mark::Idle)
+    };
+    let slot = if root == entry {
+        0
+    } else if incoming.get(&root.get_offset()).copied().flatten().is_some_and(after_idle) {
+        1
+    } else {
+        return Err(failed("implicit LOAD slot window"));
+    };
+    let tracked = |name: &[u8]| {
+        let reg = phase.translate.get_register_varnode(name).ok()?;
+        let space = reg.space?;
+        phase.arch.with_context_db(|db| db.get_tracked_set(entry).iter().find(|t|
+            t.loc.offset == reg.offset && t.loc.size == reg.size
+                && t.loc.space.as_ref().is_some_and(|s| s.get_index() == space.get_index())).map(|t| t.val))
+    };
+    if tracked(b"CARMEL_ISSUE_SLOT") != Some(0) {
+        return Err(failed("implicit LOAD selector slot zero"));
+    }
+    let admission = if slot == 0 { b"CE_ADMISSION_BEFORE_0" } else { b"CE_ADMISSION_BEFORE_1" };
+    if tracked(admission).is_none() {
+        return Err(failed("implicit LOAD incoming address admission"));
+    }
+    let count = op.get_in(1).and_then(|id| fd.vbank().get(id))
+        .filter(|vn| vn.is_constant() && vn.get_offset() < 3)
+        .ok_or_else(|| failed("implicit LOAD OF width"))?.get_offset();
+    if tracked(b"SELECTOR_WB_LOW_AT_ENTRY").is_none()
+        || (count >= 1 && tracked(b"SELECTOR_WIDE_OF_LOW_AT_ENTRY").is_none())
+        || (count == 2 && tracked(b"SELECTOR_WIDE_OF_HIGH_AT_ENTRY").is_none())
+    {
+        return Err(failed("implicit LOAD incoming selector words"));
+    }
+    Ok(slot)
 }

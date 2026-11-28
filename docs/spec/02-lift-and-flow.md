@@ -3999,6 +3999,14 @@ instead requires its own tracked address. Early address admission can let
 the pointer updates and reads proceed even when late CE vetoes the result.
 The lift requires an issue window that rules out contending writeback.
 
+The covered implicit wide `LOAD` uses separate operand-fetch and
+writeback address inputs. The low write takes its tracked ingress word;
+the upper write uses the accumulator low word for the physical issue
+slot, not the low address plus one. The lift requires empty entry at
+slot zero or a proved single idle prefix, explicit address-admission
+history and an isolated writeback window. Operand fetch and early AGU
+updates still occur when late qualification vetoes the write.
+
 The covered wide indexed `SUB2` updates `R0` by `RN0`, but reads the
 DATA pair at old `R0` and its successor. The packed halves do not share
 a borrow; only the upper difference is written, to `A4L`. The covered

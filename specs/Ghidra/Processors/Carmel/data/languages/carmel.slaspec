@@ -204,6 +204,13 @@ define pcodeop carmel_pair_high_at_ra;
 define pcodeop carmel_pair_high_at_of;
 define pcodeop carmel_selector_capture_pstatus;
 
+# Separate ingress words for the wide LOAD address selectors, not the VA ports.
+define register offset=0x370 size=2 [
+    SELECTOR_WB_LOW_AT_ENTRY SELECTOR_WIDE_OF_LOW_AT_ENTRY SELECTOR_WIDE_OF_HIGH_AT_ENTRY
+];
+define pcodeop carmel_require_wide_load_selectors;
+define pcodeop carmel_data_write_conflict;
+
 # The first five consuming issues can sample admission recorded before entry.
 define register offset=0x320 size=1 [ CE_ADMISSION_BEFORE_0 CE_ADMISSION_BEFORE_1
     CE_ADMISSION_BEFORE_2 CE_ADMISSION_BEFORE_3 CE_ADMISSION_BEFORE_4 ];
@@ -4861,6 +4868,128 @@ macro wide_load_set_mode(mode, shift) {
     local new_mode:2 = mode;
     PACFG = (PACFG & ~(3 << shift)) | (new_mode << shift);
 }
+
+wide_load_implicit_route: "*R4+disp","R1" is wide_0_9=0x092 & wide_40_45=0x21 { export 0:1; }
+wide_load_implicit_route: "*R4++","R1" is wide_0_9=0x052 & wide_40_45=0x21 { export 1:1; }
+wide_load_implicit_route: "*R4+disp",wide_load_literal is wide_0_9=0x092 & wide_40_45=0x0f & wide_load_literal { export 2:1; }
+wide_load_implicit_route: "*R4+disp","A0" is wide_0_9=0x092 & wide_40_45=0x08 { export 3:1; }
+wide_load_implicit_route: "*R4+disp:long","A0" is wide_0_9=0x192 & wide_40_45=0x08 { export 4:1; }
+wide_load_implicit_route: "*R4+disp","*R4++" is wide_0_9=0x090 & wide_40_45=0x14 { export 5:1; }
+wide_load_implicit_route: "*R5++:long","*R1:long" is wide_0_9=0x155 & wide_40_45=0x29 { export 6:1; }
+wide_load_implicit_route: "*R5++:long","*R1" is wide_0_9=0x154 & wide_40_45=0x29 { export 7:1; }
+wide_load_implicit_route: "*R5++:long","A0" is wide_0_9=0x156 & wide_40_45=0x08 { export 8:1; }
+wide_load_implicit_route: "*R5++:long","*R1+RN1:long" is wide_0_9=0x155 & wide_40_45=0x09 { export 9:1; }
+
+wide_load_implicit_of: is wide_0_9=0x090 & wide_40_45=0x14 {
+    export 1:1;
+}
+wide_load_implicit_of: is wide_0_9=0x154 & wide_40_45=0x29 {
+    export 1:1;
+}
+wide_load_implicit_of: is wide_0_9=0x155 & (wide_40_45=0x29 | wide_40_45=0x09) {
+    export 2:1;
+}
+wide_load_implicit_of: is epsilon {
+    export 0:1;
+}
+
+@define WIDE_LOAD_IMPLICIT "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & wide_load_ce_bank=1 & wide_13_22=0x213"
+:LOAD "CE2" wide_load_implicit_route,wide_load_mode is $(WIDE_LOAD_IMPLICIT)
+    & wide_load_implicit_route & wide_load_mode & carmel_phase_emit=0 unimpl
+
+:LOAD "CE2" wide_load_implicit_route,wide_load_mode is $(WIDE_LOAD_IMPLICIT)
+    & wide_load_implicit_route & wide_load_mode & wide_load_implicit_of & wide_load_literal_bits
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & carmel_powerplug_absent=1 & ce_single_tick {
+    build wide_load_implicit_of;
+    carmel_require_isolated_result(5:1);
+    local route:1 = wide_load_implicit_route;
+    local loads:1 = wide_load_implicit_of;
+    local selector_slot:1 = carmel_require_wide_load_selectors(wide_load_implicit_of);
+    local enabled:2;
+    unary_ce(CECFG2, EST, CETBL, 1, enabled);
+    local admission:1 = carmel_read_entry_admission(2:1);
+    if ((admission & 2) == 0) goto <finish>;
+
+    local old_mode:2 = (PACFG >> 8) & 3;
+    if (route >= 6) goto <early_long>;
+    wide_load_set_mode(wide_load_mode, 8);
+    if (route != 2) goto <word_agu>;
+    R4 = wide_load_literal_bits;
+  <word_agu>
+    if (route != 1 && route != 5) goto <fetch>;
+    wide_load_next(R4, old_mode, RM4, RL4, 1, R4);
+    goto <fetch>;
+  <early_long>
+    old_mode = (PACFG >> 10) & 3;
+    wide_load_set_mode(wide_load_mode, 10);
+    wide_load_next(R5, old_mode, RM4, RL4, 2, R5);
+  <fetch>
+    local value:8 = sext(A0);
+    local shift:2 = (ECFG >> 5) & 1;
+    local split:1 = route == 4 || route >= 6;
+    if (loads != 0) goto <read_selector>;
+    if (route == 3 || route == 4 || route == 8) goto <execute>;
+    local word:2 = wide_load_literal_bits;
+    if (route == 2) goto <word_value>;
+    word = R1;
+  <word_value>
+    value = sext(word) << 16;
+    goto <execute>;
+  <read_selector>
+    # Empty slot zero has no producer between the RA reservation and OF sample.
+    local of_low:2 = SELECTOR_WIDE_OF_LOW_AT_ENTRY;
+    local input_low:2 = *[data]:2 of_low;
+    value = sext(input_low);
+    if (route != 5) goto <check_pair_read>;
+    value = value << 16;
+  <check_pair_read>
+    if (loads != 2) goto <execute>;
+    local of_high:2 = SELECTOR_WIDE_OF_HIGH_AT_ENTRY;
+    local input_high:2 = *[data]:2 of_high;
+    if (shift == 0) goto <pack_pair>;
+    input_low = (input_low >> 1) | (input_high << 15);
+    input_high = (input_high >> 1) | (input_high & 0x8000);
+    shift = 0;
+  <pack_pair>
+    local packed:4 = (zext(input_high) << 16) | zext(input_low);
+    value = sext(packed);
+  <execute>
+    if (enabled == 0) goto <finish>;
+    value = value s>> shift;
+    local flags:2 = EST & 0xcfff;
+    if ((ECFG & 8) == 0) goto <addresses>;
+    if (value s< -0x80000000:8) goto <limit_low>;
+    if (value s<= 0x7fffffff:8) goto <addresses>;
+    value = 0x7fffffff;
+    flags = flags | 4;
+    goto <addresses>;
+  <limit_low>
+    value = -0x80000000;
+    flags = flags | 4;
+  <addresses>
+    local wb_low:2 = SELECTOR_WB_LOW_AT_ENTRY;
+    # Only slots whose ACC0 backing is proved are admitted.
+    local wb_high:2 = A0L;
+    if (selector_slot == 0) goto <select_width>;
+    wb_high = A0H;
+  <select_width>
+    if (split == 0) goto <store_word>;
+    if (wb_low != wb_high) goto <pair>;
+  <conflict>
+    carmel_data_write_conflict();
+    goto <conflict>;
+  <pair>
+    *[data]:2 wb_low = value:2;
+    *[data]:2 wb_high = value(2);
+    goto <publish>;
+  <store_word>
+    *[data]:2 wb_low = value(2);
+  <publish>
+    EST = (EST & 0x3000) | flags;
+  <finish>
+    build ce_single_tick;
+}
+@undef WIDE_LOAD_IMPLICIT
 
 macro wide_load_loop_address(pointer, address) {
     local low:2 = *[data]:2 pointer;
@@ -9787,8 +9916,6 @@ macro compact_pair_addabs_word(left, right, store, raw, result, flags) {
     pair_indexed_reg = pair_indexed_reg + *[data]:2 address;
     publish_alu_ce(EST & 0xcfff);
 }
-
-define pcodeop carmel_data_write_conflict;
 
 compact_direct_store_ce1: is move_store_left_ce=0 { export 3:1; }
 compact_direct_store_ce1: "CE1" is move_store_left_ce=1

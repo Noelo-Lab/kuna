@@ -11608,3 +11608,79 @@ fn carmel_qualified_selector_reserves_both_data_requests_before_late_ce() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &scratch.path().join("qualified"), &c);
 }
+
+#[test]
+fn carmel_wide_load_stages_implicit_writeback() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let image = work.path().join("load.xml");
+    let source = work.path().join("load.c");
+    let tail = "2bec002bec00".repeat(6);
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        volatile unsigned short low, high, in_low = 0x0123, in_high = 0x8765;\n");
+    let mut calls = String::from("int main(void) {\n");
+    let idle = "2bec002bec00";
+    for (i, (prefix, op, table, ecfg, missing, want)) in [
+        ("", "69ab65c27155", 0xffff, 0, false, (0x4a, 0x0123, 0x8765)),
+        ("", "69ab65c27155", 0xffff, 0x20, false, (0x4a, 0x8091, 0xc3b2)),
+        ("", "69ab65c27155", 0, 0, false, (0x4a, 0, 0)),
+        ("", "69ab65c27155", 0xffff, 0, true, (0, 0, 0)),
+        ("", "61d41ec27092", 0xffff, 0, false, (0x48, 0x4040, 0)),
+        ("", "48d41ec27192", 0xffff, 0, false, (0x48, 0x0180, 0x4567)),
+        (idle, "48d41ec27192", 0xffff, 0, false, (0x48, 0x0180, 0x4567)),
+    ].into_iter().enumerate() {
+        let specs = work.path().join(format!("specs-{i}"));
+        let mut tracked = vec![
+            ("CE_ADMISSION_BEFORE_0", 2), ("CE_ADMISSION_BEFORE_1", 2),
+            ("CARMEL_ISSUE_SLOT", 0), ("SELECTOR_WB_LOW_AT_ENTRY", 0x120),
+            ("SELECTOR_WIDE_OF_LOW_AT_ENTRY", 0x140), ("CECFG1", 0x1000),
+            ("CECFG2", 0x1000), ("CETBL", table), ("EST", 0), ("ECFG", ecfg),
+            ("R1", 0x4040), ("R4", 0x48), ("R5", 0x48), ("PACFG", 0),
+            ("A0L", 0x180), ("A0H", 0x4567), ("GB0", 0),
+        ];
+        if !missing { tracked.push(("SELECTOR_WIDE_OF_HIGH_AT_ENTRY", 0x142)); }
+        tracked_carmel_entry_specs(&specs, &tracked, 0, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let text = fs::read_to_string(&pspec).unwrap();
+        let plugin_site = if prefix.is_empty() { 0 } else { 6 };
+        fs::write(&pspec, text.replace("</context_data>", &format!("\
+            <context_set space=\"code\" first=\"0\" last=\"0\">\
+            <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set>\
+            <context_set space=\"code\" first=\"{plugin_site}\" last=\"{plugin_site}\">\
+            <set name=\"carmel_powerplug_absent\" val=\"1\"/>\
+            </context_set></context_data>"))).unwrap();
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{prefix}{op}{tail}2bd8002bec00</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"implicit_load\"/></binaryimage>"
+        )).unwrap();
+        let reg = if op.starts_with("69") { "R5" } else { "R4" };
+        let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["implicit_load", "--target", "Carmel:BE:24:default:default", "--assert-strict",
+                "--assert", &format!("return %{reg} unsigned short"),
+                "--assert", "data [data,0x120] volatile unsigned short low",
+                "--assert", if prefix.is_empty() { "data [data,0x180] volatile unsigned short high" }
+                    else { "data [data,0x4567] volatile unsigned short high" },
+                "--assert", "data [data,0x140] volatile unsigned short in_low",
+                "--assert", "data [data,0x142] volatile unsigned short in_high"])
+            .output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        if missing {
+            assert!(!output.status.success() && error.contains("implicit LOAD incoming selector words"), "{error}");
+            continue;
+        }
+        assert!(output.status.success(), "{error}");
+        let emitted = String::from_utf8(output.stdout).unwrap();
+        assert!(!emitted.contains("halt_") && !emitted.contains("carmel_data_write_conflict"), "{emitted}");
+        writeln!(c, "#define implicit_load load_{i}\n{emitted}\n#undef implicit_load").unwrap();
+        writeln!(calls, "low = high = 0; if (load_{i}() != {} || low != {} || high != {}) return {};",
+            want.0, want.1, want.2, i + 1).unwrap();
+    }
+    c.push_str(&calls);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("load"), &c);
+}
