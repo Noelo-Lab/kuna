@@ -151,8 +151,9 @@ fn wide_literal_shifts_execute_before_result_conversion() {
                        &format!("prototype {name} unsigned long long {name}(unsigned int count)")]),
         );
         let text = String::from_utf8(output.stdout).unwrap();
-        if name == "literal_right" {
-            assert!(!text.contains("(unsigned long)"), "{text}");
+        assert!(!text.contains("(unsigned long)"), "{text}");
+        if name == "literal_left" {
+            assert!(text.contains("0x30000UL <<"), "{text}");
         }
         code.push_str(&text);
         code.push('\n');

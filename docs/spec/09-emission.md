@@ -1936,8 +1936,10 @@ the unsigned 64-bit type before the shift and restores the declared result's
 signedness if needed. It leaves the shifts C already computes for every count
 as they are: a right shift of a suffixed literal, which is nonnegative, an
 unsigned suffixed literal, and a signed one that the count's known bits cannot
-carry past bit 62 (`1L << (n & 0x1f)`). Widening only the result cannot
-repair the shift.
+carry past bit 62 (`1L << (n & 0x1f)`). An integer literal is converted by
+its suffix, `1UL << n` (`1ULL` where `long` is 4 bytes), as `castwiden
+literal` spells a widened literal; any other shiftee keeps the cast. Widening
+only the result cannot repair the shift.
 
 **(kuna) Wrapping widened additions — `option wrapadd`.** A four-byte addition
 whose result a wider sign extension observes, such as MIPS `addiu` or RISC-V
