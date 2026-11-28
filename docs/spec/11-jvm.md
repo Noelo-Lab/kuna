@@ -1240,7 +1240,10 @@ of by the classes known. It is written with the class the instruction names
 Vineflower's test, as does a cast whose operand or target is a type variable with bounds
 (the assignment's own cast to the variable re-emits it). Case `TestNarrowingCastKept`;
 kotlinc's coroutine state machines hold such a cast, of the completion to the method's
-continuation class (`TestSuspendLoopTry`).
+continuation class (`TestSuspendLoopTry`, written as Java). The rule is for Java text: kotlinc
+also casts the value of an inlined generic function to the type its call site expects
+(`destination.toMap()` after an inlined `mapTo`), and Kotlin text keeps Vineflower's test,
+which leaves those unwritten.
 The pass, like every fix that asks which method a call names before the call is written,
 looks the method up without recording it (`InvocationExprent::find_desc`). The ported
 `get_desc` records what it finds, and a call with a recorded method is written without the
