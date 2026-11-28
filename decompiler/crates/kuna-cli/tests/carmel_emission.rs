@@ -3339,6 +3339,58 @@ int main(void) {
 }
 
 #[test]
+fn carmel_carry_branch_uses_ingress_then_the_retired_producer() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    const INC2: [u8; 6] = [0x21, 0xac, 0xa4, 0x2b, 0xec, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [binary, source, exe] = ["carry.bin", "carry.c", "carry.exe"].map(|name| temp.path().join(name));
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n");
+    let mut checks = String::new();
+    for (name, packets, cases) in [
+        ("cold", [[0x28, 0, 0x28, 0x2b, 0xec, 0], NOP, INC2, RET, NOP, RET],
+            [(0, 0, 0xffff, 8), (0, 1, 0, 7)]),
+        ("left", [[0x21, 0xac, 0x20, 0x2b, 0xec, 0], [0xa8, 0, 0x20, 0x2b, 0xec, 0],
+            INC2, RET, NOP, RET], [(0, 1, 0xffff, 8), (0xffff, 0, 0, 7)]),
+        ("right", [[0xa1, 0xac, 0x20, 0x28, 0x02, 0x24], NOP, INC2, RET, NOP, RET],
+            [(0, 1, 0xffff, 7), (0xffff, 0, 0, 8)]),
+        ("unknown", [[0x80, 0x12, 0x34, 0xc6, 0x42, 0x40], [0x28, 0, 0x20, 0x2b, 0xec, 0],
+            INC2, RET, NOP, RET], [(0, 0, 0, 0); 2]),
+    ] {
+        fs::write(&binary, packets.as_flattened()).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        cmd.arg("decompile").arg(&binary).args([
+            "0x1000", "--addr", "--raw-image", "--base", "0x1000",
+            "--target", "Carmel:BE:24:default:default", "--json", "--assert-strict",
+            "--assert", "return %A2L unsigned short",
+        ]);
+        for (i, reg) in ["A2L", "A0L", "EST_LIVE_IN", "EST", "CECFG1", "CECFG2", "CETBL", "ECFG"]
+            .into_iter().enumerate() {
+            cmd.args(["--assert", &format!("param {i} %{reg} unsigned short in_{i}")]);
+        }
+        let output = cmd.output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let function = &report["functions"][0];
+        if name == "unknown" {
+            assert!(!output.status.success() && function["code"].is_null()
+                && function.to_string().contains("execution status provenance"), "{function}");
+            continue;
+        }
+        assert!(output.status.success() && function["error"].is_null(), "{report}");
+        writeln!(c, "{}", function["code"].as_str().unwrap().replace("sub_1000", name)).unwrap();
+        for (a0, live, raw, result) in cases {
+            writeln!(checks, "if ({name}(7,{a0},{live},{raw},0,0,0,0) != {result}) return 1;").unwrap();
+        }
+    }
+    writeln!(c, "int main(void) {{\n{checks}return 0;\n}}").unwrap();
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_direct_redirect_preserves_earlier_issue_admission() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

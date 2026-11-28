@@ -4295,6 +4295,14 @@ around the result. A processor specification can set
 physical issues. It does not initialize the retained cells or CE samples,
 and does not waive any checks at successor issues.
 
+The covered compact carry branches read the live execution word, not the
+architectural `EST` operand port. The lift uses the explicit `EST_LIVE_IN`
+input only on a path from the actual function entry, before a modeled
+instruction has published status. It then follows the status produced by
+the admitted idle, compare and increment issues. Unknown producers and
+unproved edges cannot fall back to the entry input. This input does not
+initialize architectural `EST` or the older address-admission samples.
+
 Signed extraction with an inactive result port can still update flags using
 its retained ALU bitmap. The operand and status cells are separate from the
 architectural destination; a disconnected result does not imply no state

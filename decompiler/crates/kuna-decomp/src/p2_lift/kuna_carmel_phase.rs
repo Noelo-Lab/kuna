@@ -27,6 +27,9 @@ const WB_AGE_ONE: u8 = 0b010;
 const WB_AGE_TWO: u8 = 0b100;
 const OLDER_WB: u8 = WB_AGE_ONE | WB_AGE_TWO;
 const ISSUE_CELLS: u16 = 0x3fff;
+const STATUS_ENTRY: u8 = 1;
+const STATUS_PUBLISHED: u8 = 2;
+const STATUS_UNKNOWN: u8 = 4;
 
 #[derive(Clone, Copy)]
 struct FfOps {
@@ -43,6 +46,13 @@ struct DataOps {
     commit: u64,
     older: Option<u64>,
     conflict: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct StatusOps {
+    read: u64,
+    publish: u64,
+    redirect: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -85,6 +95,7 @@ pub(crate) struct PhaseDecode<'a> {
     data: Option<DataOps>,
     cells: Option<CellOps>,
     selector: Option<selector::Ops>,
+    status: Option<StatusOps>,
 }
 
 impl<'a> PhaseDecode<'a> {
@@ -136,6 +147,11 @@ impl<'a> PhaseDecode<'a> {
             tick: index(b"carmel_record_cell_admission")?,
         }))();
         let selector = selector::Ops::resolve(index);
+        let status = (|| Some(StatusOps {
+            read: index(b"carmel_sample_ex_status")?,
+            publish: index(b"carmel_publish_ex_status")?,
+            redirect: index(b"carmel_known_carry_redirect")?,
+        }))();
         let (word, bits) = arch.with_context_db(|db| {
             let field = db.get_variable(b"carmel_phase_emit").ok()?;
             Some((field.get_word() as usize, field.get_mask() << field.get_shift()))
@@ -146,7 +162,8 @@ impl<'a> PhaseDecode<'a> {
         Some(Self { arch, translate, word, saved, tick, admission, entry_admission, redirect, delay_tick, delay_mask,
             fixed_read_tick, fixed_load, fixed_store, end_unmodeled, omitted, idle_tick, reset, register_ex, data_ex, address_ex,
             operand_fetch, reset_ex_end,
-            staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result, ff, data, cells, selector })
+            staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result, ff, data, cells,
+            selector, status })
     }
 
     pub(crate) fn lower(&self, fd: &mut Funcdata, visits: &VisitedMap) -> KunaResult<()> {
@@ -168,6 +185,7 @@ impl<'a> PhaseDecode<'a> {
         let mut repeat_operand_fetches = Vec::new();
         let mut isolated_results = Vec::new();
         let mut selectors = selector::Samples::default();
+        let mut need_status = false;
         for (_, op_id) in fd.obank().iter_all() {
             let op = fd.obank().get(op_id).unwrap();
             if op.get_parent().is_none() { continue; }
@@ -204,7 +222,7 @@ impl<'a> PhaseDecode<'a> {
                 ff_fetches = true;
             } else if self.ff.is_some_and(|ff| index == ff.capture || index == ff.execute) {
                 markers.push((op_id, offset, Mark::Copy));
-            } else if Some(index) == self.redirect {
+            } else if Some(index) == self.redirect || self.status.is_some_and(|status| index == status.redirect) {
                 markers.push((op_id, offset, Mark::Redirect));
             } else if Some(index) == self.delay_tick {
                 *slot_clocks.entry(offset).or_default() += 1;
@@ -227,6 +245,11 @@ impl<'a> PhaseDecode<'a> {
                 scheduled_data = true;
             } else if Some(index) == self.isolated_result {
                 isolated_results.push(op_id);
+            } else if self.status.is_some_and(|status| index == status.read) {
+                need_status |= required_status(fd, op);
+                markers.push((op_id, offset, Mark::StatusRead));
+            } else if self.status.is_some_and(|status| index == status.publish) {
+                markers.push((op_id, offset, Mark::StatusPublish));
             } else if Some(index) == self.issue_slot {
                 slot_fetches = true;
             } else if self.data.is_some_and(|data| index == data.reserve || index == data.commit) {
@@ -307,10 +330,10 @@ impl<'a> PhaseDecode<'a> {
             fd.op_set_input(query, mask, 0)?;
         }
         if !reads && !ff_fetches && !ff_late_visibility && !slot_fetches
-            && !scheduled_data && !issue_cells && dual_reads.is_empty() {
+            && !scheduled_data && !issue_cells && dual_reads.is_empty() && !need_status {
             for (marker, _, kind) in markers {
                 match kind {
-                    Mark::Copy => lower_copy(fd, marker, 1),
+                    Mark::Copy | Mark::StatusRead => lower_copy(fd, marker, 1),
                     Mark::OperandFetch => lower_operand_fetch(fd, marker, overlap.canceled.contains(&marker))?,
                     _ => fd.op_destroy(marker),
                 }
@@ -330,6 +353,17 @@ impl<'a> PhaseDecode<'a> {
             {
                 // A proved RESET window already accounts for this write and overlapping OF.
                 fd.op_destroy(marker);
+                continue;
+            }
+            if matches!(kind, Mark::StatusRead | Mark::StatusPublish) {
+                if need_status && modeled != Some(false) {
+                    known.entry(offset).or_default().status = true;
+                }
+                if kind == Mark::StatusPublish {
+                    cleanup.push(marker);
+                } else if !need_status {
+                    lower_copy(fd, marker, 1);
+                }
                 continue;
             }
             if kind == Mark::OperandFetch {
@@ -373,7 +407,8 @@ impl<'a> PhaseDecode<'a> {
         };
         let traces: Vec<_> = blocks.iter().map(|&block| {
             let ports = ff_regs.as_ref().map_or(&[][..], |ports| &ports[..]);
-            self.trace(fd, visits, &known, &delayed, &dual_reads, ports, scheduled_data, &reset_sites, block)
+            self.trace(fd, visits, &known, &delayed, &dual_reads, ports, scheduled_data, &reset_sites,
+                need_status, block)
         }).collect();
         let entry_wb_empty = scheduled_data && self.arch.with_context_db(|db| {
             matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
@@ -387,6 +422,9 @@ impl<'a> PhaseDecode<'a> {
         for (trace, mut proof) in traces.iter().zip(inputs.iter().copied()) {
             for &event in &trace.events {
                 match event {
+                    Event::ReadStatus(op, true) if !matches!(proof.status, STATUS_ENTRY | STATUS_PUBLISHED) => {
+                        return Err(sample_error(fd, op, "execution status provenance"));
+                    }
                     Event::Read(op, false) if proof.age != CLOCKS => {
                         let addr = fd.obank().get(op).unwrap().get_addr();
                         return Err(KunaError::lowlevel(format!(
@@ -446,6 +484,13 @@ impl<'a> PhaseDecode<'a> {
         } else {
             None
         };
+        let entry_status = if need_status {
+            let vn = self.translate.get_register_varnode(b"EST_LIVE_IN")
+                .map_err(|_| KunaError::lowlevel("Carmel entry execution status storage is missing"))?;
+            Some(Address::new(vn.space.unwrap(), vn.offset))
+        } else {
+            None
+        };
         let cells_base = if issue_cells {
             let vn = self.translate.get_register_varnode(b"MAC1_MIDDLE_0")
                 .map_err(|_| KunaError::lowlevel("Carmel issue cell storage is missing"))?;
@@ -477,6 +522,13 @@ impl<'a> PhaseDecode<'a> {
                         let sample = fd.new_varnode(1, &address, None);
                         fd.op_set_opcode(read, type_op_for(OpCode::CPUI_INT_AND));
                         fd.op_set_input(read, sample, 0)?;
+                    }
+                    Event::ReadStatus(read, _) => {
+                        if proof.status == STATUS_ENTRY {
+                            let status = fd.new_varnode(2, entry_status.as_ref().unwrap(), None);
+                            fd.op_set_input(read, status, 1)?;
+                        }
+                        lower_copy(fd, read, 1);
                     }
                     Event::FfFetch(read) => lower_copy(fd, read, if proof.ff == FF_OLDER { 2 } else { 1 }),
                     Event::IssueSlot(read) => {
@@ -518,7 +570,7 @@ impl<'a> PhaseDecode<'a> {
     fn trace(
         &self, fd: &Funcdata, visits: &VisitedMap, known: &BTreeMap<u64, Boundary>, delayed: &BTreeMap<u64, bool>,
         dual_reads: &BTreeSet<u64>, ff_regs: &[Address], scheduled_data: bool, resets: &BTreeSet<u64>,
-        block: BlockId,
+        need_status: bool, block: BlockId,
     ) -> Trace {
         let mut trace = Trace::default();
         let mut fixed_bus = None;
@@ -532,6 +584,9 @@ impl<'a> PhaseDecode<'a> {
                 let discontinuity = trace.last.as_ref().is_some_and(|previous| !contiguous(visits, previous, addr));
                 if !boundary.address || discontinuity {
                     trace.events.push(Event::Barrier(boundary.ff && !discontinuity));
+                }
+                if need_status && (!boundary.status || discontinuity) {
+                    trace.events.push(Event::StatusUnknown);
                 }
                 trace.first.get_or_insert_with(|| addr.clone());
                 trace.last = Some(addr.clone());
@@ -586,6 +641,12 @@ impl<'a> PhaseDecode<'a> {
                 Some(index) if index == self.admission || Some(index) == self.entry_admission => {
                     trace.events.push(Event::Read(id, index != self.admission));
                 }
+                Some(index) if need_status && self.status.is_some_and(|status| index == status.read) => {
+                    trace.events.push(Event::ReadStatus(id, required_status(fd, op)));
+                }
+                Some(index) if need_status && self.status.is_some_and(|status| index == status.publish) => {
+                    trace.events.push(Event::StatusPublish);
+                }
                 Some(index) if Some(index) == self.issue_slot => trace.events.push(Event::IssueSlot(id)),
                 Some(index) if self.cells.is_some_and(|cells| index == cells.read || index == cells.write) => {
                     let cell = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
@@ -605,11 +666,19 @@ impl<'a> PhaseDecode<'a> {
                     fixed_bus = Some(OpCode::CPUI_STORE);
                     data_access = fixed_bus;
                 }
-                Some(index) if Some(index) == self.end_unmodeled => trace.events.push(
-                    if resets.contains(&addr.get_offset()) { Event::ResetData } else { Event::Barrier(false) },
-                ),
+                Some(index) if Some(index) == self.end_unmodeled => {
+                    trace.events.push(if resets.contains(&addr.get_offset()) {
+                        Event::ResetData
+                    } else {
+                        Event::Barrier(false)
+                    });
+                    if need_status { trace.events.push(Event::StatusUnknown); }
+                }
                 Some(index) if Some(index) == self.redirect => {
                     trace.redirect_edges = if delayed.contains_key(&addr.get_offset()) { 2 } else { 1 };
+                }
+                Some(index) if self.status.is_some_and(|status| index == status.redirect) => {
+                    trace.redirect_edges = 2;
                 }
                 _ if fixed_bus == Some(op.code()) => fixed_bus = None,
                 _ if op.code() == OpCode::CPUI_LOAD && dual_reads.contains(&addr.get_offset()) => {}
@@ -618,6 +687,7 @@ impl<'a> PhaseDecode<'a> {
                     // Bus effects and opaque transfers can change the spacing
                     // of the next sample. Prove its age again after this op.
                     trace.events.push(Event::Barrier(false));
+                    if need_status { trace.events.push(Event::StatusUnknown); }
                     fixed_bus = None;
                 }
                 _ => {}
@@ -655,6 +725,12 @@ fn op_reads_ff(fd: &Funcdata, op: &PcodeOp, ff: &[Address]) -> bool {
     !ff.is_empty() && (0..op.num_input()).any(|i| op.get_in(i)
         .and_then(|id| fd.vbank().get(id))
         .is_some_and(|vn| ff.iter().any(|addr| vn.overlap_range(addr, 2) >= 0)))
+}
+
+fn required_status(fd: &Funcdata, op: &PcodeOp) -> bool {
+    let required = fd.vbank().get(op.get_in(2).unwrap()).unwrap();
+    debug_assert!(required.is_constant() && required.get_offset() <= 1);
+    required.get_offset() != 0
 }
 
 fn lower_copy(fd: &mut Funcdata, op: OpId, input: i32) {
@@ -914,6 +990,8 @@ enum Mark {
     Omitted,
     DataSchedule,
     Copy,
+    StatusRead,
+    StatusPublish,
 }
 
 fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u64, Mark)],
@@ -976,6 +1054,7 @@ fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u6
 struct Boundary {
     address: bool,
     ff: bool,
+    status: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -994,6 +1073,9 @@ enum Event {
     OlderWb(OpId),
     OpaqueTransfer(OpId),
     Cell(OpId, u32, bool),
+    ReadStatus(OpId, bool),
+    StatusPublish,
+    StatusUnknown,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1005,20 +1087,27 @@ struct Proof {
     untyped_wb: u8,
     typed_wb: u8,
     cells: u128,
+    status: u8,
 }
 
 impl Proof {
     const ENTRY: Self = Self { age: 0, entry_ages: ANY_ENTRY_AGE, ff: FF_UNKNOWN,
-        slot_offsets: u8::MAX, untyped_wb: OLDER_WB, typed_wb: 0, cells: 0 };
+        slot_offsets: u8::MAX, untyped_wb: OLDER_WB, typed_wb: 0, cells: 0, status: STATUS_UNKNOWN };
     const TOP: Self = Self { age: CLOCKS, entry_ages: 0, ff: 0,
-        slot_offsets: 0, untyped_wb: 0, typed_wb: 0, cells: u128::MAX };
+        slot_offsets: 0, untyped_wb: 0, typed_wb: 0, cells: u128::MAX, status: 0 };
 
     fn join(self, other: Self) -> Self {
+        // Status is either the entry input or a proved published EST on
+        // every path. A join of the two is not a usable sample.
         Self { age: self.age.min(other.age), entry_ages: self.entry_ages | other.entry_ages, ff: self.ff | other.ff,
             slot_offsets: self.slot_offsets | other.slot_offsets,
             untyped_wb: self.untyped_wb | other.untyped_wb,
             typed_wb: self.typed_wb | other.typed_wb,
-            cells: self.cells & other.cells }
+            cells: self.cells & other.cells,
+            status: match self.status | other.status {
+                status @ (0 | STATUS_ENTRY | STATUS_PUBLISHED) => status,
+                _ => STATUS_UNKNOWN,
+            } }
     }
 
     fn cell_bit(self, cell: u32) -> Option<u128> {
@@ -1055,6 +1144,7 @@ impl Event {
                 untyped_wb: WB_WINDOW,
                 typed_wb: proof.typed_wb,
                 cells: 0,
+                status: proof.status,
             },
             Self::FfVisibility(late) => Proof { ff: if late { FF_OLDER } else { FF_LIVE }, ..proof },
             Self::Tick(_, late, known_cells) => Proof {
@@ -1065,6 +1155,7 @@ impl Event {
                 untyped_wb: (proof.untyped_wb << 1) & WB_WINDOW,
                 typed_wb: (proof.typed_wb << 1) & WB_WINDOW,
                 cells: proof.invalidate_current_cells(known_cells),
+                status: proof.status,
             },
             Self::DataStore(typed) => Proof {
                 untyped_wb: proof.untyped_wb | u8::from(!typed),
@@ -1075,6 +1166,13 @@ impl Event {
                 cells: proof.cells | proof.cell_bit(cell).unwrap_or(0),
                 ..proof
             },
+            Self::ReadStatus(..) if proof.status != 0 && !matches!(proof.status, STATUS_ENTRY | STATUS_PUBLISHED) => {
+                Proof { status: STATUS_UNKNOWN, ..proof }
+            }
+            Self::StatusPublish if matches!(proof.status, STATUS_ENTRY | STATUS_PUBLISHED) => {
+                Proof { status: STATUS_PUBLISHED, ..proof }
+            }
+            Self::StatusUnknown => Proof { status: STATUS_UNKNOWN, ..proof },
             _ => proof,
         }
     }
@@ -1109,7 +1207,7 @@ fn incoming_proofs(
             // unlike an unproved intra-function redirect or loop backedge.
             Proof { entry_ages: 1, ff: FF_LIVE, slot_offsets: 1,
                 untyped_wb: if entry_wb_empty { 0 } else { OLDER_WB },
-                cells: if issue_cells { u128::MAX } else { 0 }, ..Proof::ENTRY }
+                cells: if issue_cells { u128::MAX } else { 0 }, status: STATUS_ENTRY, ..Proof::ENTRY }
         } else if i == 0 || block.size_in() == 0 {
             Proof::ENTRY
         } else {

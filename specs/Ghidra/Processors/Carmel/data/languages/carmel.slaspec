@@ -204,6 +204,12 @@ define register offset=0x320 size=1 [ CE_ADMISSION_BEFORE_0 CE_ADMISSION_BEFORE_
     CE_ADMISSION_BEFORE_2 CE_ADMISSION_BEFORE_3 CE_ADMISSION_BEFORE_4 ];
 define pcodeop carmel_read_entry_admission;
 
+# The incoming EX word is independent of explicit reads of architectural EST.
+define register offset=0x326 size=2 [ EST_LIVE_IN ];
+define pcodeop carmel_sample_ex_status;
+define pcodeop carmel_publish_ex_status;
+define pcodeop carmel_known_carry_redirect;
+
 # Each bank contains the eight physical issue slots relative to function entry.
 define register offset=0x340 size=8 [ MAC1_MIDDLE_0 MAC1_MIDDLE_1 MAC1_MIDDLE_2 MAC1_MIDDLE_3 MAC1_MIDDLE_4 MAC1_MIDDLE_5 MAC1_MIDDLE_6 MAC1_MIDDLE_7 ];
 define register offset=0x380 size=8 [ MAC1_RIGHT_0 MAC1_RIGHT_1 MAC1_RIGHT_2 MAC1_RIGHT_3 MAC1_RIGHT_4 MAC1_RIGHT_5 MAC1_RIGHT_6 MAC1_RIGHT_7 ];
@@ -1307,6 +1313,28 @@ macro record_issue_cells(known_cells) {
     carmel_record_cell_admission(sample, known_cells);
 }
 
+@define LIVE_STATUS_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0"
+
+ex_status: is epsilon { export EST; }
+ex_status: is $(LIVE_STATUS_PHASE) {
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    export incoming;
+}
+
+ex_status_done: is epsilon { }
+ex_status_done: is $(LIVE_STATUS_PHASE) { carmel_publish_ex_status(); }
+
+inc_ex_status: is epsilon { export EST; }
+inc_ex_status: is $(LIVE_STATUS_PHASE) & slot_10_22=0x86b & slot_0_0=0 {
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    export incoming;
+}
+
+inc_ex_status_done: is epsilon { }
+inc_ex_status_done: is $(LIVE_STATUS_PHASE) & slot_10_22=0x86b & slot_0_0=0 {
+    carmel_publish_ex_status();
+}
+
 ce_single_tick: is (carmel_phase_emit=0 | hw_loop_actions=1) { }
 ce_single_tick: is carmel_phase_emit=1 & hw_loop_actions=0 & carmel_single_issue=0 {
     record_ce_admission();
@@ -1705,10 +1733,13 @@ with : hw_loop_phase=1 {
 }
 
 :^complete_left is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0))
-    & $(COMPACT_COMPUTE) & complete_left & ce_single_tick {
-    local incoming:2 = EST;
+    & $(COMPACT_COMPUTE) & complete_left & ce_single_tick & inc_ex_status & inc_ex_status_done {
+    build inc_ex_status;
+    local incoming:2 = inc_ex_status;
+    EST = incoming;
     build complete_left;
     publish_ce_feedback(EST & 0xcfff, incoming);
+    build inc_ex_status_done;
     build ce_single_tick;
 }
 
@@ -1722,14 +1753,18 @@ with : hw_loop_phase=1 {
     build ce_single_tick;
 }
 :^complete_left "||" nop_right is
-    (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left & ce_single_tick & register_ex_live);
+    (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left & ce_single_tick & register_ex_live
+    & inc_ex_status & inc_ex_status_done);
     (slot_mode=0 & nop_right) {
     build register_ex_live;
+    build inc_ex_status;
+    local incoming:2 = inc_ex_status;
+    EST = incoming;
     if (register_ex_live == 0) goto <canceled>;
-    local incoming:2 = EST;
     build complete_left;
     publish_ce_feedback(EST & 0xcfff, incoming);
   <canceled>
+    build inc_ex_status_done;
     build ce_single_tick;
 }
 :^nop_left "||" complete_right is (carmel_issue=1 & slot_mode=0 & nop_left & ce_single_tick);
@@ -2764,7 +2799,7 @@ ce_redirect: is (carmel_phase_emit=0 | carmel_single_issue=1 | hw_loop_actions=1
     clock_ce();
     clock_ce();
 }
-ce_redirect: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
+macro phased_redirect_clocks() {
     clock_ce();
     record_ce_admission();
     clock_ce();
@@ -2773,7 +2808,16 @@ ce_redirect: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 
     record_ce_admission();
     clock_ce();
     record_ce_admission();
+}
+
+ce_redirect: is $(LIVE_STATUS_PHASE) {
+    phased_redirect_clocks();
     carmel_known_redirect();
+}
+
+macro carry_redirect() {
+    phased_redirect_clocks();
+    carmel_known_carry_redirect();
 }
 
 # Before SSA the mask is set to zero when the expanded slot has no proved
@@ -2797,12 +2841,18 @@ ce_idle_tick: is (carmel_phase_emit=0 | hw_loop_actions=1 | carmel_single_issue=
     build ce_single_tick;
 }
 
-:^nop_left is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & nop_left & ce_idle_tick {
-    clock_ce();
+:^nop_left is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0))
+    & nop_left & ex_status & ex_status_done & ce_idle_tick {
+    build ex_status;
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
     build ce_idle_tick;
 }
-:^nop_left "||" nop_right is (carmel_issue=1 & slot_mode=0 & nop_left & ce_idle_tick); (slot_mode=0 & nop_right) {
-    clock_ce();
+:^nop_left "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & nop_left & ex_status & ex_status_done & ce_idle_tick); (slot_mode=0 & nop_right) {
+    build ex_status;
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
     build ce_idle_tick;
 }
 
@@ -2813,19 +2863,28 @@ compact_cmpu: "CMPU" cmpu_lhs,cmpu_rhs is slot_0_0=0 & slot_10_22=0x82e
     export flags;
 }
 
-:^compact_cmpu is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & compact_cmpu & ce_tick {
+:^compact_cmpu is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0))
+    & compact_cmpu & ex_status & ex_status_done & ce_tick {
     build compact_cmpu;
-    publish_ce_feedback((EST & 0xcff6) | compact_cmpu, EST);
+    build ex_status;
+    publish_ce_feedback((ex_status & 0xcff6) | compact_cmpu, ex_status);
+    build ex_status_done;
     build ce_tick;
 }
-:^compact_cmpu "||" nop_right is (carmel_issue=1 & slot_mode=0 & compact_cmpu & ce_tick); (slot_mode=0 & nop_right) {
+:^compact_cmpu "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & compact_cmpu & ex_status & ex_status_done & ce_tick); (slot_mode=0 & nop_right) {
     build compact_cmpu;
-    publish_ce_feedback((EST & 0xcff6) | compact_cmpu, EST);
+    build ex_status;
+    publish_ce_feedback((ex_status & 0xcff6) | compact_cmpu, ex_status);
+    build ex_status_done;
     build ce_tick;
 }
-:^nop_left "||" compact_cmpu is (carmel_issue=1 & slot_mode=0 & nop_left & ce_tick); (slot_mode=0 & compact_cmpu) {
+:^nop_left "||" compact_cmpu is
+    (carmel_issue=1 & slot_mode=0 & nop_left & ex_status & ex_status_done & ce_tick); (slot_mode=0 & compact_cmpu) {
     build compact_cmpu;
-    publish_ce_feedback((EST & 0xcdbf) | (compact_cmpu << 6), EST);
+    build ex_status;
+    publish_ce_feedback((ex_status & 0xcdbf) | (compact_cmpu << 6), ex_status);
+    build ex_status_done;
     build ce_tick;
 }
 
@@ -15561,6 +15620,42 @@ wide_inactive_input: wide_input_select is carmel_gpp_disconnected=1 & $(WIDE_GPP
     wide_inactive_input & wide_goto_target {}
 :CALL wide_inactive_input,wide_call_target is $(WIDE_DIRECT_INPUT) & wide_conditional_opcode=0x4e42 &
     wide_inactive_input & wide_call_target & link_2_0 { store_link(SP, link_2_0); }
+
+compact_carry_condition: "C1" is slot_9_22=0x1400 { export 1:2; }
+compact_carry_condition: "NC1" is slot_9_22=0x1401 { export 0:2; }
+
+macro sample_compact_carry(condition, taken) {
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    taken = (incoming & 1) == condition;
+    publish_ce_feedback(incoming & 0xcfff, incoming);
+    carmel_publish_ex_status();
+    record_ce_admission();
+}
+
+:GOTO compact_carry_condition,conditional_target is $(LIVE_STATUS_PHASE)
+    & ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0))
+    & slot_0_1=0 & compact_carry_condition & conditional_target {
+    local taken:1;
+    sample_compact_carry(compact_carry_condition, taken);
+    carry_redirect();
+    if (taken) goto conditional_target;
+}
+:GOTO compact_carry_condition,conditional_target "||" nop_right is
+    ($(LIVE_STATUS_PHASE) & carmel_issue=1 & slot_mode=0 & slot_0_1=0
+     & compact_carry_condition & conditional_target); (slot_mode=0 & nop_right) {
+    local taken:1;
+    sample_compact_carry(compact_carry_condition, taken);
+    carry_redirect();
+    if (taken) goto conditional_target;
+}
+:^nop_left "||" "GOTO" compact_carry_condition,conditional_target is
+    (carmel_issue=1 & slot_mode=0 & nop_left);
+    ($(LIVE_STATUS_PHASE) & slot_mode=0 & slot_0_1=0 & compact_carry_condition & conditional_target) {
+    local taken:1;
+    sample_compact_carry(compact_carry_condition, taken);
+    carry_redirect();
+    if (taken) goto conditional_target;
+}
 
 :"GOTO GE1" conditional_target is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_0_1=0x0 & slot_9_22=0x140a & conditional_target { if (!(((EST ^ (EST << 3)) & 0x10) != 0)) goto conditional_target; }
 :"GOTO GE1" conditional_target "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_1=0x0 & slot_9_22=0x140a & conditional_target); (slot_mode=0 & nop_right) { if (!(((EST ^ (EST << 3)) & 0x10) != 0)) goto conditional_target; }
