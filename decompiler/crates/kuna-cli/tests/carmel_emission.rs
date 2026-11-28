@@ -11818,3 +11818,71 @@ fn carmel_qualified_io_address_publishes_after_concurrent_agu() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &work.path().join("io-address"), &c);
 }
+
+#[test]
+fn carmel_compact_operand_reservations_use_retained_cells() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: &str = "2bec002bec00";
+    const RETURN: &str = "2bd8002bec00";
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("operand.bin");
+    let source = scratch.path().join("operand.c");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <setjmp.h>\n\
+        static jmp_buf stop;\n\
+        static _Noreturn void carmel_data_read_conflict(void) { longjmp(stop, 1); }\n\
+        static volatile unsigned short move_word, sub_word, destination;\n");
+    let mut calls = String::from("int main(void) {\n");
+    for (i, (packet, r0, table, output, old_cell, old, expected, stored)) in [
+        ("31dc90000f95", 0x0080, 0xffff, "EST", "ALU2_LEFT_0", 0x0021_0000, Some(0x3040), 0x0011),
+        ("000f9531dc90", 0xc080, 0xffff, "EST", "ALU1_LEFT_0", 0x0021_0000, Some(0x3001), 0x0011),
+        ("31dc90000f95", 0xc080, 0xffff, "EST", "ALU2_LEFT_0", 0x0021_0000, None, 0x8899),
+        ("18f5960c37df", 0x0080, 0, "X1", "PREG1_LATCH", 0xf800, Some(0x1a34), 0x8899),
+        ("10b4382bec00", 0x0080, 0, "EST", "ALU2_LEFT_0", 0, Some(0x24), 0x8899),
+    ].into_iter().enumerate() {
+        let specs = scratch.path().join(format!("operand-specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("R0", r0), ("R1", 0x6000), ("R2", 0xc090), ("R3", r0), ("R4", r0), ("R7", 0xc090),
+            ("RN2", 3), ("RN3", 4), ("RN7", 4), ("PACFG", 0), ("FF1", 0x1234), ("A0L", 0x7800),
+            ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", table), ("CE_ADMISSION_BEFORE_0", 3),
+            ("ECFG", 0), ("EST", 0), ("EST_LIVE_IN", 0), ("ALU2_RIGHT_0", 0),
+        ], 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let text = fs::read_to_string(&pspec).unwrap().replace("</tracked_set>",
+            &format!("<set name=\"{old_cell}\" val=\"{old:#x}\"/></tracked_set>"));
+        fs::write(pspec, text).unwrap();
+        let hex = format!("{packet}{}{RETURN}", NOP.repeat(6));
+        let code: Vec<_> = hex.as_bytes().chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
+        fs::write(&image, code).unwrap();
+        let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                "--assert", &format!("data [data,{r0:#x}] volatile unsigned short move_word"),
+                "--assert", "data [data,0xc090] volatile unsigned short sub_word",
+                "--assert", "data [data,0x6000] volatile unsigned short destination",
+            ]));
+        let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &doc["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        let code = function["code"].as_str().unwrap();
+        assert!(!code.contains("halt_"), "{code}");
+        writeln!(c, "#define sub_0 operand_{i}\n{code}\n#undef sub_0").unwrap();
+        let word = if i == 4 { 0x2000 } else { 0x3012 };
+        writeln!(calls, "move_word={word}; sub_word=0x10; destination=0x8899;").unwrap();
+        if let Some(want) = expected {
+            writeln!(calls, "if (setjmp(stop) != 0 || operand_{i}() != {want}) return {};", i + 1).unwrap();
+        } else {
+            writeln!(calls, "if (setjmp(stop) == 0) {{ (void)operand_{i}(); return {}; }}", i + 1).unwrap();
+        }
+        writeln!(calls, "if (destination != {stored} || sub_word != 0x10 || move_word != {word}) return {};",
+            i + 6).unwrap();
+    }
+    c.push_str(&calls);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &scratch.path().join("operand"), &c);
+}

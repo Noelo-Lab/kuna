@@ -242,6 +242,7 @@ define register offset=0x680 size=8 [ ALU2_FLAGS_0 ALU2_FLAGS_1 ALU2_FLAGS_2 ALU
 define register offset=0x6c0 size=8 [ EX_OPEN_ACC ];
 define register offset=0x700 size=8 [ EX_VA1_BASE ];
 define register offset=0x740 size=8 [ EX_GB3_HIGH ];
+define register offset=0x790 size=2 [ PREG1_LATCH SELECTOR_ZERO_RESULT ];
 define pcodeop carmel_read_issue_cell;
 define pcodeop carmel_write_issue_cell;
 define pcodeop carmel_record_cell_admission;
@@ -8760,6 +8761,169 @@ macro checked_of_data_word(address, word) {
   <fetch>
     phase_of_data_word(address, word);
 }
+
+@define COMPACT_OF_PAIR "carmel_issue=1 & slot_mode=0 & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0"
+@define COMPACT_OF_SUB "slot_mode=0 & slot_16_22=0 & slot_15_15=0 & slot_11_14=1 & slot_6_10=30 & slot_1_5=10 & slot_0_0=1"
+@define COMPACT_OF_MOVE "slot_mode=0 & slot_9_22=0x18ee & slot_6_8=2 & slot_1_5=8 & slot_0_0=0"
+
+# The primary short MOVE reserves a second transfer for the secondary
+# OP1. The copy uses the MOVE's address, not the SUB destination or input.
+macro compact_of_sub_move(bank, left_cell, right_cell, subtract_flags_cell, move_left_cell, move_right_cell, move_flags_cell) {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    local prewrite:2;
+    local admitted:1;
+    if (bank == 0) goto <primary_sub>;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, prewrite);
+    admitted = carmel_read_entry_admission(2:1);
+    goto <addresses>;
+  <primary_sub>
+    unary_ce(CECFG1, incoming, CETBL, 0:2, prewrite);
+    admitted = carmel_read_entry_admission(1:1);
+  <addresses>
+    local destination:2 = R1;
+    local move_address:2 = R0;
+    local sub_address:2 = R2;
+    modify_native_agu(R0, 1:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    if (admitted == 0) goto <single_move>;
+    modify_native_agu(R2, RN2, RM2, RL2, RM2_ALIGN, 4:4, 1:2);
+    if (bank == 0 || ((move_address ^ sub_address) & 0x8000) != 0) goto <check_ports>;
+  <stopped>
+    carmel_data_read_conflict();
+    goto <stopped>;
+  <check_ports>
+    compact_pair_read_check(move_address, sub_address);
+  <single_move>
+    carmel_single_data_load();
+    local word:2 = *[data]:2 move_address;
+    local move_value:8 = sext(word);
+    local mov_flags:2 = (zext(word == 0) << 3) | (zext(word s< 0) << 4);
+    local flags:2 = incoming & 0xcfff;
+    local other_shift:4 = (1 - bank) * 6;
+    raw_mac_flags(flags, mov_flags, other_shift);
+    carmel_write_issue_cell(move_left_cell, 0:8);
+    carmel_write_issue_cell(move_right_cell, move_value);
+    carmel_write_issue_cell(move_flags_cell, 0x3f:8);
+    if (admitted == 0) goto <publish_move>;
+    if (bank == 0) goto <source>;
+    carmel_single_data_load();
+    PREG1_LATCH = *[data]:2 move_address;
+  <source>
+    carmel_single_data_load();
+    local rhs_word:2 = *[data]:2 sub_address;
+    local right:8 = sext(rhs_word) * 0x10000;
+    carmel_write_issue_cell(right_cell, right);
+    carmel_write_issue_cell(subtract_flags_cell, 0x4f3f:8);
+    if (prewrite == 0) goto <publish_move>;
+    local left:8 = carmel_read_issue_cell(left_cell);
+    local result:8;
+    local active:2;
+    wide_routed_arithmetic_flags(left, right, 0:1, 1:1, 1:1, 1:1, result, active);
+    local shifted:8 = ((result ^ 0x8000000000) - 0x8000000000) s>> ((ECFG >> 5) & 1);
+    carmel_single_data_store();
+    *[data]:2 destination = shifted(2);
+    local shift:4 = bank * 6;
+    raw_mac_flags(flags, active, shift);
+  <publish_move>
+    write_accumulator40(A2L, A2H, GB2, move_value);
+    publish_ce_feedback(flags, incoming);
+    carmel_publish_ex_status();
+    record_issue_cells(0x3838:2);
+}
+
+:MOVE "A2","*R0++" "||" "SUB CE2" "*R1","OP1","*R2+=RN2" is
+    ($(COMPACT_OF_PAIR) & $(COMPACT_OF_MOVE)); ($(COMPACT_OF_SUB)) {
+    compact_of_sub_move(1:4, 11:1, 12:1, 13:1, 3:1, 4:1, 5:1);
+}
+:SUB "CE1" "*R1","OP1","*R2+=RN2" "||" "MOVE" "A2","*R0++" is
+    ($(COMPACT_OF_PAIR) & $(COMPACT_OF_SUB)); ($(COMPACT_OF_MOVE)) {
+    compact_of_sub_move(0:4, 3:1, 4:1, 5:1, 11:1, 12:1, 13:1);
+}
+
+compact_of_ff: "FF1" is slot_6_10=22 { export FF1; }
+compact_of_ff: "FF2" is slot_6_10=23 { export FF2; }
+
+# Both ALUs sample the same retained PReg1 in D1. OF then replaces it
+# from the primary AGU; EX can replace it again but cannot forward to D1.
+# Require a proved entry snapshot until inter-issue PReg liveness is known.
+:ADDABS "X1",compact_of_ff,"*R3+=RN3" "||" "SUBB CE2" "*R6",mac_preg_src_name,"*R7+=RN7" is
+    ($(COMPACT_OF_PAIR) & carmel_entry_pipeline_empty=1 & slot_16_22=0x18 & slot_14_15=3 &
+     slot_11_14=14 & compact_of_ff & slot_1_5=11 & slot_0_0=0);
+    (slot_mode=0 & slot_16_22=0xc & slot_15_15=0 & slot_11_14=6 &
+     mac_preg_src_name & slot_1_5=15 & slot_0_0=1) {
+    carmel_require_isolated_result(3:1);
+    local snapshot:2 = PREG1_LATCH;
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    local address:2 = R3;
+    local admitted:1 = carmel_read_entry_admission(2:1);
+    modify_native_agu(R3, RN3, RM2, RL2, RM2_ALIGN, 6:4, 1:2);
+    if (admitted == 0) goto <operands>;
+    modify_native_agu(R7, RN7, RM6, RL6, RM6_ALIGN, 14:4, 1:2);
+  <operands>
+    carmel_single_data_load();
+    PREG1_LATCH = *[data]:2 address;
+    local ff:8 = sext(compact_of_ff) * 0x10000;
+    local captured:8 = sext(snapshot) * 0x10000;
+    local magnitude:8 = captured;
+    if (captured s>= 0) goto <add>;
+    magnitude = -captured;
+  <add>
+    local result:8;
+    local active:2;
+    raw_mac_finish(ff + magnitude, (ff & 0xffffffffff) + magnitude, 1:1, 0:1, 0:1, result, active);
+    local flags:2 = incoming & 0xcfff;
+    raw_mac_flags(flags, active, 0:4);
+    X1 = result(2);
+    carmel_write_issue_cell(3:1, ff);
+    carmel_write_issue_cell(4:1, captured);
+    carmel_write_issue_cell(5:1, 0x483f:8);
+    if (admitted == 0) goto <publish>;
+    carmel_write_issue_cell(11:1, captured);
+    carmel_write_issue_cell(13:1, 0x483f:8);
+    local enabled:2;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local retained:8 = carmel_read_issue_cell(12:1);
+    local borrow_in:1 = (incoming & 0x40) == 0;
+    wide_routed_arithmetic_flags(captured, retained, borrow_in, 1:1, 1:1, 0:1, result, active);
+    PREG1_LATCH = result(2);
+    raw_mac_flags(flags, active, 6:4);
+  <publish>
+    publish_ce_feedback(flags, incoming);
+    carmel_publish_ex_status();
+    record_issue_cells(0x3838:2);
+}
+
+# The disconnected RMW1 destination still receives the high ALU word
+# through selector zero. It does not alias A0L or the DATA input.
+:ADD "RMW1","A0L","*R4--" "||" nop_right is
+    ($(COMPACT_OF_PAIR) & slot_16_22=0x10 & slot_14_15=2 & slot_11_14=6 &
+     slot_6_10=16 & slot_1_5=28 & slot_0_0=0);
+    (slot_mode=0 & nop_right) {
+    carmel_require_isolated_result(3:1);
+    local address:2 = R4;
+    modify_native_agu(R4, -1:2, RM4, RL4, RM4_ALIGN, 8:4, 4:2);
+    carmel_single_data_load();
+    local word:2 = *[data]:2 address;
+    local left:8 = sext(A0L) * 0x10000;
+    local right:8 = sext(word) * 0x10000;
+    local result:8;
+    local active:2;
+    raw_mac_finish(left + right, (left & 0xffffffffff) + (right & 0xffffffffff), 1:1, 0:1, 0:1, result, active);
+    SELECTOR_ZERO_RESULT = result(2);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x483f:8);
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    local flags:2 = incoming & 0xcfff;
+    raw_mac_flags(flags, active, 0:4);
+    publish_ce_feedback(flags, incoming);
+    carmel_publish_ex_status();
+    record_issue_cells(0x0038:2);
+}
+@undef COMPACT_OF_MOVE
+@undef COMPACT_OF_SUB
+@undef COMPACT_OF_PAIR
 
 @define WIDE_ALU_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & wide_right_mode=1"
 @define WIDE_ALU_MARKED "$(WIDE_ALU_PHASE) & carmel_issue=5 & wide_left_mode=1"
