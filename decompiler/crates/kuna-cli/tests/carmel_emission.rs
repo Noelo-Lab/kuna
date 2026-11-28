@@ -12570,3 +12570,152 @@ fn carmel_pop_retains_var1_for_its_own_issue_slot() {
     let error = decode("R2")["functions"][0]["error"].to_string();
     assert!(error.contains("Unproved Carmel issue cell"), "{error}");
 }
+
+#[test]
+fn carmel_short_logic_separates_operand_fetch_and_execute() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let [image, specs, source] = ["logic.xml", "specs", "logic.c"]
+        .map(|name| work.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("R3", 0xc040), ("EST_LIVE_IN", 0), ("ECFG", 0), ("FFTV", 0),
+        ("CECFG1", 0), ("CECFG2", 0),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let text = fs::read_to_string(&pspec).unwrap().replace("</context_set>",
+        "<set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set>");
+    fs::write(&pspec, text).unwrap();
+    let mut c = String::from("#include <stdint.h>\n#include <stdbool.h>\n\
+        typedef uint64_t undefined8;\nvolatile unsigned short word;\n");
+    for (packet, name, output, params) in [
+        ("91cd6aeb0386", "config_xor", "%ECFG unsigned short",
+          &["param 0 %EST unsigned short raw", "param 1 %A1L unsigned short source",
+            "param 2 %CETBL unsigned short presets"][..]),
+        ("91cd6aeb0386", "status_xor", "%EST unsigned short",
+          &["param 0 %EST unsigned short raw", "param 1 %A1L unsigned short source",
+            "param 2 %CETBL unsigned short presets"][..]),
+        ("3ff137b947f8", "run_and", "%EST unsigned short",
+          &["param 0 %CE_ADMISSION_BEFORE_0 unsigned char admission", "param 1 %CETBL unsigned short table",
+            "param 2 %FF1 unsigned short word_input", "data [data,0xc077] volatile unsigned short word"][..]),
+        ("3ff137b947f8", "and_cell", "%ALU1_RESULT_0 unsigned long long",
+          &["param 0 %CE_ADMISSION_BEFORE_0 unsigned char admission", "param 1 %CETBL unsigned short table",
+            "param 2 %FF1 unsigned short word_input", "param 3 %ALU1_RESULT_0 unsigned long long retained",
+            "data [data,0xc077] volatile unsigned short word"][..]),
+    ] {
+        let code = format!("{packet}{}2bd8002bec00", "2bec002bec00".repeat(5));
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"logic\"/></binaryimage>"
+        )).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        command.env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["logic", "--assert-strict", "--assert", &format!("return {output}")]);
+        for parameter in params {
+            command.args(["--assert", parameter]);
+        }
+        let result = common::process::required_output(&mut command);
+        let emitted = String::from_utf8(result.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        writeln!(c, "#define logic {name}\n{emitted}\n#undef logic").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        if (config_xor(0x2345, 0x0060, 0xffff) != 0x2325 || status_xor(0x2345, 0x0060, 0xffff) != 0x3000) return 1;\n\
+        if (config_xor(0x8000, 0x8021, 0xffff) != 0x21 || status_xor(0x8000, 0x8021, 0xffff) != 0x3000) return 2;\n\
+        word = 0xf0f0;\n\
+        if (run_and(1, 0, 0x80e3) != 0 || word != 0xf0f0) return 3;\n\
+        if (and_cell(1, 0, 0x80e3, 0x12345) != 0x12345 || word != 0xf0f0) return 4;\n\
+        if (run_and(1, 0xffff, 0x80e3) != 0x3000 || word != 0x80e0) return 5;\n\
+        word = 0xf0f0;\n\
+        if (and_cell(1, 0xffff, 0x000f, 0x12345) != 0 || word != 0) return 6;\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("logic"), &c);
+}
+
+#[test]
+fn carmel_short_logic_open_port_controls_c4_and_data_address() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let [image, specs, source] = ["open.xml", "specs", "open.c"]
+        .map(|name| work.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("EST", 0), ("EST_LIVE_IN", 0), ("ECFG", 0), ("FFTV", 0),
+        ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0xffff), ("CE_ADMISSION_BEFORE_0", 1),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let processor = fs::read_to_string(&pspec).unwrap().replace("</context_set>",
+        "<set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set>");
+    let mut c = String::from("#include <stdint.h>\n#include <stdbool.h>\n\
+        typedef uint64_t undefined8;\nvolatile unsigned short word;\n");
+    for (packet, name, output, tracked, args) in [
+        ("cdf508ba9ce2", "sink", "EX_OPEN_ACC unsigned long long", None,
+            &["param 0 %EX_OPEN_ACC unsigned long long descriptor",
+              "data [data,0xf508] volatile unsigned short word"][..]),
+        ("cd0000ba9d3a", "zero", "EX_OPEN_ACC unsigned long long", None,
+            &["param 0 %EX_OPEN_ACC unsigned long long descriptor"][..]),
+        ("cdffffba9f3a", "xor_at_open", "ALU1_RESULT_0 unsigned long long", Some("0xffffffffbb"),
+            &["data [data,0xffbb] volatile unsigned short word"][..]),
+        ("3f0001b99f38", "and_at_open", "EST unsigned short", Some("0xffffffffbb"),
+            &["data [data,0xffbb] volatile unsigned short word"][..]),
+    ] {
+        let p = if let Some(descriptor) = tracked {
+            processor.replace("</tracked_set>", &format!(
+                "<set name=\"EX_OPEN_ACC\" val=\"{descriptor}\"/></tracked_set>"))
+        } else {
+            processor.clone()
+        };
+        fs::write(&pspec, p).unwrap();
+        let code = format!("{packet}{}2bd8002bec00", "2bec002bec00".repeat(5));
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"open_ports\"/></binaryimage>"
+        )).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        command.env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["open_ports", "--assert-strict", "--assert", &format!("return %{output}")]);
+        for assertion in args {
+            command.args(["--assert", assertion]);
+        }
+        let result = common::process::required_output(&mut command);
+        let emitted = String::from_utf8(result.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        writeln!(c, "#define open_ports {name}\n{emitted}\n#undef open_ports").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        word = 0x1234;\n\
+        if (sink(UINT64_MAX) != UINT64_C(0xffffffedcb) || word != 0x1234) return 1;\n\
+        if (sink(0xffffffffbb) != UINT64_C(0xffffffed8f) || word != 0x1234) return 2;\n\
+        if (zero(0xffffffffbb) != 0) return 3;\n\
+        word = 0x9ec3;\n\
+        if (xor_at_open() != UINT64_C(0xffffff6178) || word != 0x6178) return 4;\n\
+        word = 0x9ec3;\n\
+        if (and_at_open() != 0x3000 || word != 0x9e83) return 5;\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("open"), &c);
+
+    fs::write(&pspec, processor).unwrap();
+    // The prior C4 can change *open between the younger RA and EX/WB.
+    let binary = work.path().join("competing.bin");
+    let mut code = [[0x2b, 0xec, 0, 0x2b, 0xec, 0]; 9];
+    code[0] = [0xcd, 0xc1, 0x11, 0xba, 0x9c, 0xe2];
+    code[1] = [0xcd, 0xff, 0xff, 0xba, 0x9f, 0x3a];
+    code[7] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    fs::write(&binary, code.as_flattened()).unwrap();
+    let rejected = common::process::output_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_kuna")).env("KUNA_SPECS", &specs)
+            .arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default", "--json",
+            ]),
+        Duration::from_secs(10), Duration::from_millis(10),
+    ).unwrap();
+    let rejected: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let error = rejected["error"].to_string();
+    assert!(error.contains("Unproved Carmel younger result window"), "{error}");
+}

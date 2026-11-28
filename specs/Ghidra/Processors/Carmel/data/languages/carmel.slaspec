@@ -9065,6 +9065,172 @@ macro wide_retained_alu1_finish(raw, exact, bitmap, incoming, result, flags) {
   <done>
 }
 
+@define WIDE_XOR_EST "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_20_22=6 & wide_logic_rmw_op=2 & wide_alias_logic_dst=0xc0 & wide_alias_logic_lhs=0xe1 & wide_40_45=0x11 & wide_0_1=2"
+:XOR "ECFG","EST","A1L" is $(WIDE_XOR_EST) unimpl
+:XOR "ECFG","EST","A1L" is $(WIDE_XOR_EST) & $(WIDE_ALU_PHASE) & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local left:8 = zext(EST);
+    local right:8 = zext(A1L);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local raw:8 = left ^ right;
+    local value:8;
+    local flags:2;
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x38:8);
+    wide_retained_alu1_finish(raw, raw, 0x38:2, incoming, value, flags);
+    carmel_write_issue_cell(10:1, value);
+    ECFG = value:2;
+    publish_ce_feedback(flags & 0xcfff, incoming);
+    build ex_status_done;
+    record_issue_cells(0x0438:2);
+}
+@undef WIDE_XOR_EST
+
+macro wide_bitlogic_fft(value, status) {
+    if ((ECFG & 0x10) == 0 || (status & 0x4000) != 0) goto <done>;
+    local tap:4 = value s>> 26;
+    local limit:4 = zext(FFTV);
+    if (tap s>= -limit && tap s<= limit) goto <done>;
+    status = status | 0x4000;
+  <done>
+}
+
+macro wide_short_logic_ports(left, right, bitmap, result, flags) {
+    local mask:8 = zext(bitmap);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, mask);
+    local extension:8 = (result >> 31) & 0x1ff;
+    flags = (flags & 0xffc7) | (zext(result == 0) << 3) |
+            (zext((result & 0x8000000000) != 0) << 4) |
+            (zext(extension != 0 && extension != 0x1ff) << 5);
+    if ((bitmap & 0x400) == 0) goto <publish>;
+    local fft_word:4 = zext(result:2) << 16;
+    wide_bitlogic_fft(fft_word, flags);
+  <publish>
+    carmel_write_issue_cell(10:1, result);
+}
+
+# The EX read and C4 write use the global open port, not the ALU issue slot.
+# The DATA form reserves an address from that port before sampling its value
+# again in EX. Only isolated issues can share the sample across the stages.
+@define WIDE_OPEN_XOR "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_10_22=0xea7 & wide_40_45=0xd & wide_0_1=2"
+:XOR "open","*"^wide_load_literal_bits is $(WIDE_OPEN_XOR) & wide_2_9=0x38 & wide_load_literal_bits unimpl
+:XOR "open","*"^wide_load_literal_bits is $(WIDE_OPEN_XOR) & $(WIDE_ALU_PHASE)
+    & wide_2_9=0x38 & wide_load_literal_bits & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local address:2 = wide_load_literal_bits;
+    carmel_single_data_load();
+    local right:8 = zext(*[data]:2 address);
+    local left:8 = carmel_read_issue_cell(14:1) & 0xffffffffff;
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming & 0xcfff;
+    local result:8 = left ^ right;
+    wide_short_logic_ports(left, right, 0x0038:2, result, flags);
+    carmel_write_issue_cell(14:1, result);
+    publish_ce_feedback(flags, incoming);
+    build ex_status_done;
+    record_issue_cells(0x4438:2);
+}
+:XOR "open","open" is $(WIDE_OPEN_XOR) & wide_2_9=0x4e unimpl
+:XOR "open","open" is $(WIDE_OPEN_XOR) & $(WIDE_ALU_PHASE) & wide_2_9=0x4e & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local operand:8 = carmel_read_issue_cell(14:1) & 0xffffffffff;
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming & 0xcfff;
+    local result:8 = operand ^ operand;
+    wide_short_logic_ports(operand, operand, 0x0038:2, result, flags);
+    carmel_write_issue_cell(14:1, result);
+    publish_ce_feedback(flags, incoming);
+    build ex_status_done;
+    record_issue_cells(0x4438:2);
+}
+:XOR "*open","open" is $(WIDE_OPEN_XOR) & wide_2_9=0xce unimpl
+:XOR "*open","open" is $(WIDE_OPEN_XOR) & $(WIDE_ALU_PHASE) & wide_2_9=0xce & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local right:8 = carmel_read_issue_cell(14:1) & 0xffffffffff;
+    local address:2 = right:2;
+    carmel_single_data_load();
+    local left:8 = zext(*[data]:2 address);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming & 0xcfff;
+    local result:8 = left ^ right;
+    wide_short_logic_ports(left, right, 0x4438:2, result, flags);
+    carmel_single_data_store();
+    *[data]:2 address = result:2;
+    publish_ce_feedback(flags, incoming);
+    build ex_status_done;
+    record_issue_cells(0x4438:2);
+}
+@undef WIDE_OPEN_XOR
+
+@define WIDE_OPEN_AND "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & logic_ce_bank=0 & wide_40_45=0x3f & wide_10_22=0xe67 & wide_2_9=0xce & wide_0_1=0"
+:AND "CE1" "*open","open" is $(WIDE_OPEN_AND) unimpl
+:AND "CE1" "*open","open" is $(WIDE_OPEN_AND) & $(WIDE_ALU_PHASE) & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming & 0xcfff;
+    local admission:1 = carmel_read_entry_admission(1:1);
+    if (admission == 0) goto <publish>;
+    local right:8 = carmel_read_issue_cell(14:1) & 0xffffffffff;
+    local address:2 = right:2;
+    carmel_single_data_load();
+    local left:8 = zext(*[data]:2 address);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(5:1, 0x4438:8);
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    carmel_write_issue_cell(4:1, right);
+    local result:8 = left & right;
+    flags = (flags & 0xffc7) | (zext(result == 0) << 3);
+    local fft_word:4 = zext(result:2) << 16;
+    wide_bitlogic_fft(fft_word, flags);
+    carmel_write_issue_cell(10:1, result);
+    carmel_single_data_store();
+    *[data]:2 address = result:2;
+  <publish>
+    publish_ce_feedback(flags, incoming);
+    build ex_status_done;
+    record_issue_cells(0x4438:2);
+}
+@undef WIDE_OPEN_AND
+
+@define WIDE_SHORT_AND_FF "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & logic_ce_bank=0 & wide_40_45=0x3f & wide_0_22=0x3947f8"
+:AND "CE1" "*(R3+"^wide_shift_dst_disp^")","FF1" is $(WIDE_SHORT_AND_FF) & wide_shift_dst_disp unimpl
+:AND "CE1" "*(R3+"^wide_shift_dst_disp^")","FF1" is $(WIDE_SHORT_AND_FF) & $(WIDE_ALU_PHASE)
+    & wide_shift_dst_disp & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming & 0xcfff;
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    if (admitted == 0) goto <publish>;
+    local address:2 = R3 + sext(wide_shift_dst_disp:1);
+    carmel_single_data_load();
+    local left:8 = zext(*[data]:2 address);
+    local ff:2 = carmel_sample_ff_at_of(FF1, __FF1_BEFORE_EX);
+    local right:8 = zext(ff);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x4438:8);
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local result:8 = left & right;
+    flags = (flags & 0xffc7) | (zext(result == 0) << 3);
+    local fft_word:4 = zext(result:2) << 16;
+    wide_bitlogic_fft(fft_word, flags);
+    carmel_write_issue_cell(10:1, result);
+    carmel_single_data_store();
+    *[data]:2 address = result:2;
+  <publish>
+    publish_ce_feedback(flags, incoming);
+    build ex_status_done;
+    record_issue_cells(0x0438:2);
+}
+@undef WIDE_SHORT_AND_FF
+
 macro wide_retained_addl(left, result) {
     local right:8;
     compact_long_sample(A2L, A2H, GB2, right);
@@ -13706,14 +13872,6 @@ macro wide_insert_positioned(old, source, low, high, result) {
     result = (old & ~mask) | ((source << offset) & mask);
 }
 
-macro wide_bitlogic_fft(value, status) {
-    if ((ECFG & 0x10) == 0 || (status & 0x4000) != 0) goto <done>;
-    local tap:4 = value s>> 26;
-    local limit:4 = zext(FFTV);
-    if (tap s>= -limit && tap s<= limit) goto <done>;
-    status = status | 0x4000;
-  <done>
-}
 
 # The retained ALU1 result is the post-limit value, not the input to
 # flag calculation.
