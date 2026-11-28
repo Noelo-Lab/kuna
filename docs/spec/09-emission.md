@@ -1472,22 +1472,22 @@ The printer then renders the `PTRADD` like any other (§9.2, §9.5):
 `&((T *)p)[k]` as a value, or `(T *)p + k` with `arraynotation off`, so the one
 spelling decision stays with that option.
 
-The index of a `PTRADD` whose base is an absolute location — a constant
-address, a spacebase, or a `PTRSUB` off one (`printc.rs
-(absolute_location_base)`) — is an unsigned byte offset of the pointer's width,
-never a signed delta: on a two-byte-int target `0x8040` names that address,
-while the same bits printed as `-0x7fc0` name a different one once the host
-widens them. `op_ptradd_ir` keeps the `ABSOLUTE_INDEX` modifier on the index
-subtree, which suppresses the sign the read-facing type would give its
-constants, and when the index carries a constant offset that can carry the sum
-past the pointer width (`printc.rs (index_offset_wraps)`) the whole index is
-cast to the pointer-width unsigned integer: `mem[a0 + 0x8040]` prints as
-`mem[(unsigned short)(a0 + 0x8040)]` on a two-byte-int target, because the
-machine wraps and C does not. A plain constant index cannot wrap and keeps its
-bare spelling, and an index into a variable base is still a signed delta
-(`p[-1]`), where the constant is a displacement rather than an address. The
-cast reduces the same bits the operation keeps, so no computed value changes,
-and the rule has no option.
+The index of a `PTRADD` whose base is an absolute location (a constant
+address, a spacebase, or a `PTRSUB` off one; `printc.rs
+(absolute_location_base)`) is an unsigned byte offset of the pointer's width
+when it carries a constant that, read unsigned at that width, lands inside a
+known object (`printc.rs (index_offset_names_object)`). On a two-byte-int
+target `0x8040` names that address, while the same bits printed as `-0x7fc0`
+name a different one once the host widens them. `op_ptradd_ir` pushes such an
+index with the `ABSOLUTE_INDEX` modifier, which keeps its constants unsigned,
+and casts a non-constant index to the pointer-width unsigned integer:
+`mem[a0 + 0x8040]` prints as `mem[(unsigned short)(a0 + 0x8040)]`, because the
+machine wraps the sum and C does not. A constant index cannot wrap and keeps
+its bare spelling. A constant that names no object stays a signed delta
+(`p[-1]`, `myarr[i + -1]`). The cast keeps the bits the operation keeps, so no
+computed value changes, and the rule has no option. Only the C printer applies
+it: the Rust and Go printers still render such an index signed
+(`i16::wrapping_add(a0,-0x7fc0) as usize`, `a0 + -32704`), as they did before.
 
 The computed value is unchanged: `k * sizeof(T)` is the original offset, the
 base is converted pointer to pointer with no integer in between (or, under a
