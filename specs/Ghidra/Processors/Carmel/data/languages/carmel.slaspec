@@ -9663,6 +9663,55 @@ macro selector_low_word(reservation, word) {
     selector_data_word(address, word);
 }
 
+macro wide_selector_sub_inputs(address, implicit, explicit) {
+    local reserved:2 = carmel_selector_low_at_ra();
+    compact_pair_read_check(reserved, address);
+    local first:2;
+    local second:2;
+    selector_low_word(reserved, first);
+    selector_data_word(address, second);
+    implicit = sext(first) * 0x10000;
+    explicit = sext(second) * 0x10000;
+    packed_alu_va1(address);
+}
+
+macro wide_selector_sub_result(left, right, dest) {
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x483f:8);
+    local raw:8 = (left & 0xffffffffff) + (~right & 0xffffffffff) + 1;
+    local result:8;
+    local flags:2;
+    wide_retained_alu1_finish(raw, left - right, 0x483f:2, EST, result, flags);
+    carmel_write_issue_cell(10:1, result);
+    dest = result(2);
+    publish_alu_ce(flags & 0xcfff);
+    record_issue_cells(0x60478:4);
+}
+
+@define WIDE_SELECTOR_SUB "$(LIVE_STATUS_PHASE) & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_alias_add_lhs=0x8f & wide_0_0=0 & wide_shift_dst_disp"
+:SUBR "RN6","selector.low","*R5+="^wide_shift_dst_disp is $(WIDE_SELECTOR_SUB)
+    & wide_alias_add_op=1 & wide_alias_add_dst=0xae & wide_40_45=0x35 {
+    carmel_require_isolated_result(3:1);
+    local address:2 = R5;
+    modify_native_agu(R5, sext(wide_shift_dst_disp:1), RM4, RL4, RM4_ALIGN, 10:4, 4:2);
+    local left:8;
+    local right:8;
+    wide_selector_sub_inputs(address, right, left);
+    wide_selector_sub_result(left, right, RN6);
+}
+
+:SUB "RF0","selector.low","*(R2+"^wide_shift_dst_disp^")" is $(WIDE_SELECTOR_SUB)
+    & wide_alias_add_op=0 & wide_alias_add_dst=0xb8 & wide_40_45=0x22 {
+    carmel_require_isolated_result(3:1);
+    local address:2 = R2 + sext(wide_shift_dst_disp:1);
+    local left:8;
+    local right:8;
+    wide_selector_sub_inputs(address, left, right);
+    wide_selector_sub_result(left, right, RF0);
+}
+@undef WIDE_SELECTOR_SUB
+
 macro selector_high_word(reservation, word) {
     local address:2 = carmel_selector_high_at_of(reservation);
     selector_data_word(address, word);
@@ -9962,6 +10011,69 @@ macro compact_pair_long_store(address, result) {
 macro selector_signed_pair(low, high, value) {
     value = sext(high) * 0x10000 + zext(low);
 }
+
+macro wide_selector_split_inputs(address, left, right) {
+    local short_at_ra:2 = carmel_selector_low_at_ra();
+    local high_at_ra:2 = carmel_pair_high_at_ra();
+    selector_word_pair_check(short_at_ra, address, high_at_ra);
+    local low:2;
+    local high:2;
+    local other:2;
+    selector_data_word(address, low);
+    local high_at_of:2 = carmel_pair_high_at_of(high_at_ra);
+    selector_data_word(high_at_of, high);
+    selector_low_word(short_at_ra, other);
+    selector_signed_pair(low, high, left);
+    right = sext(other);
+}
+
+macro wide_selector_split_result(dest, left, right, raw, exact, incoming) {
+    packed_alu_va1(dest);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x8f3f:8);
+    local result:8;
+    local flags:2;
+    wide_retained_alu1_finish(raw, exact, 0x8f3f:2, incoming, result, flags);
+    carmel_write_issue_cell(10:1, result);
+    compact_pair_long_store(dest, result);
+    publish_ce_feedback(flags & 0xcfff, flags);
+    record_issue_cells(0x60478:4);
+}
+
+@define WIDE_SELECTOR_SPLIT "$(LIVE_STATUS_PHASE) & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_0_0=0"
+:SUB "long *R2","long *R4","selector.low" is $(WIDE_SELECTOR_SPLIT)
+    & wide_alias_add_op=0 & wide_alias_add_dst=0x42 & wide_alias_add_lhs=0xe5 & wide_40_45=4
+    & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local destination:2 = R2;
+    local left:8;
+    local right:8;
+    wide_selector_split_inputs(R4, left, right);
+    local raw:8 = (left & 0xffffffffff) + (~right & 0xffffffffff) + 1;
+    local previous:2 = carmel_sample_ex_status(EST, 1:1);
+    wide_selector_split_result(destination, left, right, raw, left - right, previous);
+    build ex_status_done;
+}
+
+:ADDC2 "long *R0+=RN0","long *R1--","selector.low" is $(WIDE_SELECTOR_SPLIT)
+    & wide_alias_add_op=0xd & wide_alias_add_dst=0x48 & wide_alias_add_lhs=0xeb & wide_40_45=0x19
+    & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local destination:2 = R0;
+    local source:2 = R1;
+    modify_native_agu(R0, RN0, RM0, RL0, RM0_ALIGN, 0:4, 1:2);
+    modify_native_agu(R1, -1:2, RM0, RL0, RM0_ALIGN, 2:4, 4:2);
+    local left:8;
+    local right:8;
+    wide_selector_split_inputs(source, left, right);
+    local previous:2 = carmel_sample_ex_status(EST, 1:1);
+    local carry_in:8 = zext((previous & 0x40) != 0);
+    local raw:8 = (left & 0xffffffffff) + (right & 0xffffffffff) + carry_in;
+    wide_selector_split_result(destination, left, right, raw, left + right + carry_in, previous);
+    build ex_status_done;
+}
+@undef WIDE_SELECTOR_SPLIT
 
 wide_selector_unary_op: "ABS" is wide_10_22=0x108a { export 0:1; }
 wide_selector_unary_op: "NEG" is wide_10_22=0x108c { export 1:1; }
@@ -18263,6 +18375,44 @@ movs_ce_low: "A1L" is wide_2_11=0x91 { export A1L; }
 
 # Unsigned MOVE consumes a word or a 24-bit saved loop address.
 macro moveu_flags(value) { EST = (EST & 0xffc4) | (zext(value == 0) << 3); }
+
+# DATA-shaped inputs update the address generator but never drive OF's RHS.
+# EX samples the retained ALU1 RHS of the current physical issue slot.
+macro wide_movu_retained_rhs(result, flags) {
+    local right:8 = carmel_read_issue_cell(4:1) & 0xffffffffff;
+    carmel_write_issue_cell(3:1, 0:8);
+    carmel_write_issue_cell(5:1, 0x003b:8);
+    wide_retained_alu1_finish(right, right, 0x003b:2, EST, result, flags);
+    carmel_write_issue_cell(10:1, result);
+}
+
+:MOVU "open","*R2--" is $(LIVE_STATUS_PHASE) & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_13_22=0x21c
+    & wide_40_45=0x1a & wide_0_1=0 & (wide_2_9=0xeb | wide_2_9=0x90) {
+    carmel_require_isolated_result(3:1);
+    local address:2 = R2;
+    modify_native_agu(R2, -1:2, RM2, RL2, RM2_ALIGN, 4:4, 4:2);
+    packed_alu_va1(address);
+    local result:8;
+    local flags:2;
+    wide_movu_retained_rhs(result, flags);
+    carmel_write_issue_cell(14:1, result & 0xffffffffff);
+    publish_alu_ce(flags & 0xcfff);
+    record_issue_cells(0x64478:4);
+}
+
+:MOVU "A0","long *R0--" is $(LIVE_STATUS_PHASE) & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_13_22=0x21c
+    & wide_40_45=0x18 & wide_0_1=1 & wide_2_9=0x88 {
+    carmel_require_isolated_result(3:1);
+    local address:2 = R0;
+    modify_native_agu(R0, -2:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    packed_alu_va1(address);
+    local result:8;
+    local flags:2;
+    wide_movu_retained_rhs(result, flags);
+    write_accumulator40(A0L, A0H, GB0, result);
+    publish_alu_ce(flags & 0xcfff);
+    record_issue_cells(0x64478:4);
+}
 
 wide_movu_disconnected: "*"^wide_logic_lhs_ptr^"+="^wide_movu_rn is
     wide_2_9>=8 & wide_2_9<=0xf & wide_logic_lhs_ptr & wide_movu_rn
