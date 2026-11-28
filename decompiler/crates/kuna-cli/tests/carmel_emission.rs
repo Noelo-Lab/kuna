@@ -9037,6 +9037,126 @@ fn carmel_explicit_indexed_data_reads_respect_wb() {
 }
 
 #[test]
+fn carmel_data_writeback_ages_across_proved_redirect_edges() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: &str = "2bec002bec00";
+    const STORE: &str = "802468c64000";
+    const A2: &str = "31dc902bec00";
+    const A3: &str = "2bec0031dcd0";
+    const RETURN: &str = "2bd8002bec00";
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("writeback.bin");
+    let source = dir.path().join("writeback.c");
+    let exe = dir.path().join("writeback.exe");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static volatile unsigned short cell;\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n");
+    let mut calls = String::new();
+    for (i, (issues, address, seed, checks)) in [
+        ([STORE, "b80300c36284", A2, A3, NOP, NOP].concat(), 0x0300, 0,
+         &[("R1", 0x8123), ("A2H", 0xffff), ("A3L", 0x2468)][..]),
+        ([STORE, NOP, "b80300c36284", A3, NOP, NOP].concat(), 0x0300, 0,
+         &[("R1", 0x8123), ("A3L", 0x2468)][..]),
+        (["2b00442bec00", NOP, STORE, NOP, A2, A3].concat(), 0x0300, 0,
+         &[("A2H", 0xffff), ("A3L", 0x2468)][..]),
+        (["21ac202bec00", "281c222bec00", NOP, STORE, NOP, A2, A3].concat(), 0x4100, 0,
+         &[("A2L", 0x2468), ("A3L", 0x2468)][..]),
+        (["21ac202bec00", "281c222bec00", NOP, STORE, NOP, A2, A3].concat(), 0x4100, 0xffff,
+         &[("A2L", 0x2468), ("A3L", 0x2468)][..]),
+    ].into_iter().enumerate() {
+        let specs = dir.path().join(format!("writeback-specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("R0", address), ("RN0", 0), ("A0L", seed), ("ECFG", 0),
+            ("PACFG", 0), ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0), ("EST", 0),
+        ], 0, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let original = fs::read_to_string(&pspec).unwrap();
+        fs::write(&pspec, original.replacen("</context_data>",
+            "<context_set space=\"code\" first=\"0\" last=\"0\">\
+             <set name=\"carmel_entry_wb_empty\" val=\"1\"/></context_set></context_data>", 1)).unwrap();
+        let hex = format!("{issues}{}{RETURN}", NOP.repeat(6));
+        let bytes: Vec<_> = hex.as_bytes().chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()).collect();
+        fs::write(&binary, bytes).unwrap();
+        for &(register, expected) in checks {
+            let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                    "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                    "--json", "--assert-strict", "--assert", &format!("return %{register} unsigned short"),
+                    "--assert", &format!("data [data,{address:#x}] volatile unsigned short cell"),
+                ]));
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let function = &report["functions"][0];
+            assert!(function["error"].is_null(), "{function}");
+            let emitted = function["code"].as_str().unwrap();
+            assert!(!emitted.contains("halt_"), "{emitted}");
+            let name = format!("writeback_{i}_{register}");
+            writeln!(c, "#define sub_0 {name}\n{emitted}\n#undef sub_0").unwrap();
+            writeln!(calls, "cell = 0x8123; if ({name}() != {expected:#x} || cell != 0x2468) return {};",
+                i + 1).unwrap();
+        }
+    }
+    writeln!(c, "int main(void) {{\n{calls}\nreturn 0;\n}}").unwrap();
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
+fn carmel_wide_load_publishes_after_the_successor_indexed_address() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("late.xml");
+    let specs = dir.path().join("specs");
+    let source = dir.path().join("late.c");
+    let exe = dir.path().join("late.exe");
+    let arch = "Carmel:BE:24:default:default";
+    tracked_carmel_entry_specs(&specs, &[
+        ("R0", 0x0440), ("RN0", 1), ("A0L", 0xa070), ("ECFG", 0),
+        ("PACFG", 0), ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0), ("EST", 0),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let original = fs::read_to_string(&pspec).unwrap();
+    fs::write(&pspec, original.replacen("</context_data>",
+        "<context_set space=\"code\" first=\"0\" last=\"0\">\
+         <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set></context_data>", 1)).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        static volatile unsigned short old_word = 0x8123, new_word = 0x2222;\n");
+    let mut calls = String::new();
+    for (gap, register, expected) in [(0, "R0", 0xa070), (0, "A2L", 0x8123), (1, "R0", 0)] {
+        let code = format!("900a01c27282{}31dc902bec00{}2bd8002bec00",
+            "2bec002bec00".repeat(gap), "2bec002bec00".repeat(6));
+        fs::write(&image, format!(
+            "<binaryimage arch=\"{arch}\"><bytechunk space=\"code\" offset=\"0\" readonly=\"true\">\
+             {code}</bytechunk><symbol space=\"code\" offset=\"0\" name=\"late\"/></binaryimage>"
+        )).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kuna")).env("KUNA_SPECS", &specs)
+            .arg("decompile").arg(&image).args([
+                "late", "--target", arch, "--assert-strict", "--assert", &format!("return %{register} unsigned short"),
+                "--assert", "data [data,0x440] volatile unsigned short old_word",
+                "--assert", "data [data,0xa070] volatile unsigned short new_word",
+            ]).output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        if gap == 1 {
+            assert!(!output.status.success() && error.contains("younger LOAD address arbitration"), "{error}");
+            continue;
+        }
+        assert!(output.status.success(), "{error}");
+        let emitted = String::from_utf8(output.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        writeln!(c, "#define late late_{register}\n{emitted}\n#undef late").unwrap();
+        writeln!(calls, "if (late_{register}() != {expected:#x}) return 1;").unwrap();
+    }
+    writeln!(c, "int main(void) {{\n{calls}\nreturn 0;\n}}").unwrap();
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_data_or_uses_independent_long_and_word_addresses() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

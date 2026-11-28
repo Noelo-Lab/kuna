@@ -2695,7 +2695,7 @@ impl Sleigh {
         let handle = table.get_constructor(main_ct)?.get_templ();
         let tpl = handle.map(|h| &self.base.templates[h]);
         let built = builder.build(tpl, -1).and_then(|()| {
-            builder.carmel_delay_uops.validate(builder.cache, contexts[0].ctx.get_length())
+            builder.carmel_delay_uops.validate(builder.engine, builder.cache, contexts[0].ctx.get_length())
         });
         match built {
             Ok(()) => {}

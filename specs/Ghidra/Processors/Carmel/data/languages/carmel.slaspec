@@ -259,6 +259,9 @@ define pcodeop carmel_single_data_store;
 define pcodeop carmel_of_reserve_word;
 define pcodeop carmel_of_older_wb_word;
 define pcodeop carmel_wb_data_commit;
+define pcodeop carmel_data_delay;
+define pcodeop carmel_load_address_result;
+define pcodeop carmel_indexed_address_ready;
 define pcodeop carmel_require_isolated_result;
 define pcodeop carmel_end_unmodeled_issue;
 define pcodeop carmel_omitted_sequential_slot;
@@ -4906,6 +4909,19 @@ macro wide_load_set_mode(mode, shift) {
     PACFG = (PACFG & ~(3 << shift)) | (new_mode << shift);
 }
 
+:LOAD "R0","A0L",wide_load_mode is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
+    & wide_0_9=0x282 & wide_13_22=0x213 & wide_40_45=0x10 & wide_load_mode
+    & carmel_phase_emit=0 unimpl
+:LOAD "R0","A0L",wide_load_mode is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
+    & wide_0_9=0x282 & wide_13_22=0x213 & wide_40_45=0x10 & wide_load_mode
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick {
+    wide_load_set_mode(wide_load_mode, 0);
+    local value:2 = A0L;
+    R0 = carmel_load_address_result(value, 0:1);
+    clock_ce();
+    build ce_single_tick;
+}
+
 wide_load_implicit_route: "*R4+disp","R1" is wide_0_9=0x092 & wide_40_45=0x21 { export 0:1; }
 wide_load_implicit_route: "*R4++","R1" is wide_0_9=0x052 & wide_40_45=0x21 { export 1:1; }
 wide_load_implicit_route: "*R4+disp",wide_load_literal is wide_0_9=0x092 & wide_40_45=0x0f & wide_load_literal { export 2:1; }
@@ -9200,6 +9216,7 @@ macro phase_indexed_data_word(ptr, step, modulo, bound, align, lane, lo, hi, gua
     local address:2 = ptr;
     modify_native_agu(ptr, step, modulo, bound, align, lane, 1:2);
     carmel_address_generation_end();
+    carmel_indexed_address_ready(ptr);
     local live:1 = carmel_operand_fetch_survives(1:1);
     if (live) goto <fetch>;
     goto <canceled>;
@@ -16085,6 +16102,17 @@ resume_2_7: word_address is epsilon [ word_address = (inst_start + 16) & 0xfffff
 :^complete_left "||" "GOTO" direct_target "delay 1" is carmel_next_issue_size=6 & (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left); (slot_mode=0 & slot_0_2=0x2 & slot_13_22=0x158 & direct_target) { build complete_left; delayslot(6); goto direct_target; }
 :"GOTO" direct_target "delay 2" is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_0_2=0x4 & slot_13_22=0x158 & direct_target [ carmel_counted_delay=1; ] { clock_ce(); delayslot(2); clock_ce(); goto direct_target; }
 :"GOTO" direct_target "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_2=0x4 & slot_13_22=0x158 & direct_target); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { clock_ce(); delayslot(2); clock_ce(); goto direct_target; }
+:"GOTO" direct_target "delay 2" "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & slot_0_2=0x4 & slot_13_22=0x158 & direct_target
+     & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0);
+    (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] {
+    clock_ce();
+    carmel_data_delay(0:1);
+    delayslot(2);
+    clock_ce();
+    carmel_data_delay(1:1);
+    goto direct_target;
+}
 :"GOTO" direct_target "delay 2" "||" complete_right is (carmel_issue=1 & slot_mode=0 & slot_0_2=0x4 & slot_13_22=0x158 & direct_target); (slot_mode=0 & $(COMPACT_COMPUTE) & complete_right) [ carmel_counted_delay=1; ] { build complete_right; delayslot(2); goto direct_target; }
 :^nop_left "||" "GOTO" direct_target "delay 2" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_2=0x4 & slot_13_22=0x158 & direct_target) [ carmel_counted_delay=1; ] { clock_ce(); delayslot(2); clock_ce(); goto direct_target; }
 :^complete_left "||" "GOTO" direct_target "delay 2" is (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left); (slot_mode=0 & slot_0_2=0x4 & slot_13_22=0x158 & direct_target) [ carmel_counted_delay=1; ] { build complete_left; delayslot(2); goto direct_target; }
@@ -16693,6 +16721,16 @@ macro sample_compact_carry(condition, taken) {
 :^nop_left "||" "GOTO EQ1" conditional_target "delay 1" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_1=0x1 & slot_9_22=0x140e & conditional_target) [ carmel_counted_delay=1; ] { local taken:1 = ((EST & 0x8) != 0); delayslot(1); if (taken) goto conditional_target; }
 :"GOTO EQ1" conditional_target "delay 2" is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_0_1=0x2 & slot_9_22=0x140e & conditional_target [ carmel_counted_delay=1; ] { local taken:1 = ((EST & 0x8) != 0); delayslot(2); if (taken) goto conditional_target; }
 :"GOTO EQ1" conditional_target "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_1=0x2 & slot_9_22=0x140e & conditional_target); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = ((EST & 0x8) != 0); delayslot(2); if (taken) goto conditional_target; }
+:"GOTO EQ1" conditional_target "delay 2" "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & slot_0_1=0x2 & slot_9_22=0x140e & conditional_target
+     & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0);
+    (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] {
+    local taken:1 = (EST & 0x8) != 0;
+    carmel_data_delay(0:1);
+    delayslot(2);
+    carmel_data_delay(2:1);
+    if (taken) goto conditional_target;
+}
 :^nop_left "||" "GOTO EQ1" conditional_target "delay 2" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_1=0x2 & slot_9_22=0x140e & conditional_target) [ carmel_counted_delay=1; ] { local taken:1 = ((EST & 0x8) != 0); delayslot(2); if (taken) goto conditional_target; }
 :"GOTO NEQ1" conditional_target is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_0_1=0x0 & slot_9_22=0x140f & conditional_target { if (!((EST & 0x8) != 0)) goto conditional_target; }
 :"GOTO NEQ1" conditional_target "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_1=0x0 & slot_9_22=0x140f & conditional_target); (slot_mode=0 & nop_right) { if (!((EST & 0x8) != 0)) goto conditional_target; }
@@ -16904,6 +16942,15 @@ data_load_dst: "R5" is wide_left_mode=1 & wide_right_mode=1 & wide_0_9=0x294 & w
 data_load_dst: "R6" is wide_left_mode=1 & wide_right_mode=1 & wide_0_9=0x298 & wide_13_22=0x21b & wide_40_45=0x38 { export R6; }
 data_load_dst: "R7" is wide_left_mode=1 & wide_right_mode=1 & wide_0_9=0x29c & wide_13_22=0x21b & wide_40_45=0x38 { export R7; }
 :MOVE data_load_dst,"*"^absolute_data_addr is carmel_issue=5 & data_load_dst & absolute_data_addr { local address:2 = absolute_data_addr; data_load_dst = *[data]:2 address; }
+:MOVE data_load_dst,"*"^absolute_data_addr is carmel_issue=5 & data_load_dst & absolute_data_addr
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick {
+    local word:2;
+    local address:2 = absolute_data_addr;
+    checked_of_data_word(address, word);
+    data_load_dst = carmel_load_address_result(word, 1:1);
+    clock_ce();
+    build ce_single_tick;
+}
 
 @define WIDE_DISPLACED_MOVE "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_40_45>=0x20 & wide_40_45<=0x27 & wide_move_base & wide_move_displacement"
 
@@ -17465,7 +17512,16 @@ staged_wb_data: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions
     clock_ce();
     build ce_single_tick;
 }
-:MOVE "*R0",literal_word ";" "MOVE" data_load_dst,"*"^absolute_data_addr is carmel_single_issue=0 & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0x0 & wide_14_22=0x119 & literal_word ; (data_load_dst & absolute_data_addr) { local read_addr:2 = absolute_data_addr; local read_value:2 = *[data]:2 read_addr; local address:2 = R0; local value:2 = literal_word s>> ((ECFG >> 5) & 1); *[data]:2 address = value; data_load_dst = read_value; }
+:MOVE "*R0",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
+    & wide_2_11=0x0 & wide_14_22=0x119 & literal_word & ce_single_tick
+    & carmel_phase_emit=1 & carmel_single_issue=1 & hw_loop_actions=0 {
+    local address:2 = R0;
+    local value:2 = literal_word s>> ((ECFG >> 5) & 1);
+    phase_wb_data_word(address, value);
+    clock_ce();
+    build ce_single_tick;
+}
+:MOVE "*R0",literal_word ";" "MOVE" data_load_dst,"*"^absolute_data_addr is (carmel_phase_emit=0 | hw_loop_actions=1) & carmel_single_issue=0 & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0x0 & wide_14_22=0x119 & literal_word ; (data_load_dst & absolute_data_addr) { local read_addr:2 = absolute_data_addr; local read_value:2 = *[data]:2 read_addr; local address:2 = R0; local value:2 = literal_word s>> ((ECFG >> 5) & 1); *[data]:2 address = value; data_load_dst = read_value; }
 :MOVE "*R0++",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0x10 & wide_14_22=0x119 & literal_word { local address:2 = R0; modify_ptr(R0, RN0, RM0, RL0, 0, 2); local value:2 = literal_word s>> ((ECFG >> 5) & 1); *[data]:2 address = value; }
 :MOVE "*R0++",literal_word ";" "MOVE" data_load_dst,"*"^absolute_data_addr is carmel_single_issue=0 & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0x10 & wide_14_22=0x119 & literal_word ; (data_load_dst & absolute_data_addr) { local read_addr:2 = absolute_data_addr; local read_value:2 = *[data]:2 read_addr; local address:2 = R0; modify_ptr(R0, RN0, RM0, RL0, 0, 2); local value:2 = literal_word s>> ((ECFG >> 5) & 1); *[data]:2 address = value; data_load_dst = read_value; }
 

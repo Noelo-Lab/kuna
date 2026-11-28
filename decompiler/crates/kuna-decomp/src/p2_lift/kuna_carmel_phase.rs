@@ -53,6 +53,9 @@ struct DataOps {
     commit: u64,
     older: Option<u64>,
     conflict: Option<u64>,
+    delay: Option<u64>,
+    late_address: Option<u64>,
+    indexed_address: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +156,9 @@ impl<'a> PhaseDecode<'a> {
             commit: index(b"carmel_wb_data_commit")?,
             older: index(b"carmel_of_older_wb_word"),
             conflict: index(b"carmel_data_read_conflict"),
+            delay: index(b"carmel_data_delay"),
+            late_address: index(b"carmel_load_address_result"),
+            indexed_address: index(b"carmel_indexed_address_ready"),
         }))();
         let cells = (|| Some(CellOps {
             read: index(b"carmel_read_issue_cell")?,
@@ -193,6 +199,9 @@ impl<'a> PhaseDecode<'a> {
         let mut entry_reads = false;
         let mut slot_fetches = false;
         let mut scheduled_data = false;
+        let mut data_delays = BTreeMap::new();
+        let mut late_addresses = Vec::new();
+        let mut indexed_addresses = Vec::new();
         let mut issue_cells = false;
         let mut resets = Vec::new();
         let mut address_ex = Vec::new();
@@ -247,6 +256,19 @@ impl<'a> PhaseDecode<'a> {
             } else if Some(index) == self.delay_tick {
                 *slot_clocks.entry(offset).or_default() += 1;
                 markers.push((op_id, offset, Mark::Slot));
+            } else if self.data.is_some_and(|data| data.delay == Some(index)) {
+                let bubbles = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
+                debug_assert!(bubbles.is_constant() && bubbles.get_offset() <= 2);
+                if bubbles.get_offset() != 0 {
+                    data_delays.insert(offset, bubbles.get_offset() as u8);
+                }
+                scheduled_data = true;
+                markers.push((op_id, offset, Mark::DataSchedule));
+            } else if self.data.is_some_and(|data| data.late_address == Some(index)) {
+                late_addresses.push(op_id);
+            } else if self.data.is_some_and(|data| data.indexed_address == Some(index)) {
+                indexed_addresses.push(op_id);
+                markers.push((op_id, offset, Mark::DataSchedule));
             } else if Some(index) == self.end_unmodeled {
                 markers.push((op_id, offset, Mark::EndUnmodeled));
             } else if Some(index) == self.omitted {
@@ -362,8 +384,10 @@ impl<'a> PhaseDecode<'a> {
             fd.op_set_opcode(query, type_op_for(OpCode::CPUI_COPY));
             fd.op_set_input(query, mask, 0)?;
         }
+        data_delays.retain(|offset, _| slot_clocks.get(offset) == Some(&2));
         if !reads && !ff_fetches && !ff_late_visibility && !slot_fetches
-            && !scheduled_data && !issue_cells && dual_reads.is_empty() && !need_status {
+            && !scheduled_data && !issue_cells && dual_reads.is_empty() && !need_status
+            && late_addresses.is_empty() {
             for (marker, _, kind) in markers {
                 match kind {
                     Mark::Copy | Mark::StatusRead => lower_copy(fd, marker, 1),
@@ -377,6 +401,8 @@ impl<'a> PhaseDecode<'a> {
         let mut cleanup = Vec::new();
         let mut copies = Vec::new();
         let mut pruned_fetch_edge = false;
+        let late_idle = (!late_addresses.is_empty()).then(|| markers.iter().filter_map(|&(_, offset, kind)|
+            (kind == Mark::Idle).then_some(offset)).collect());
         for (marker, offset, kind) in markers {
             let modeled = delayed.get(&offset).copied();
             if kind == Mark::DataSchedule
@@ -404,7 +430,8 @@ impl<'a> PhaseDecode<'a> {
                 pruned_fetch_edge |= prune_direct_operand_fetch(fd, visits, marker, canceled)?;
                 lower_operand_fetch(fd, marker, canceled)?;
             } else if matches!(kind, Mark::RegisterEx | Mark::DataEx | Mark::ResetExEnd)
-                || modeled == Some(false) || (kind == Mark::Slot && modeled.is_none()) {
+                || modeled == Some(false)
+                || (kind == Mark::Slot && modeled.is_none() && !data_delays.contains_key(&offset)) {
                 fd.op_destroy(marker);
             } else if kind == Mark::Copy {
                 copies.push(marker);
@@ -415,7 +442,8 @@ impl<'a> PhaseDecode<'a> {
                 cleanup.push(marker);
             } else {
                 known.entry(offset).or_default().address = true;
-                if matches!(kind, Mark::EndUnmodeled | Mark::FixedAccess | Mark::Omitted) {
+                if matches!(kind, Mark::EndUnmodeled | Mark::FixedAccess | Mark::Omitted)
+                    || (kind == Mark::Slot && data_delays.contains_key(&offset)) {
                     cleanup.push(marker);
                 }
             }
@@ -426,6 +454,11 @@ impl<'a> PhaseDecode<'a> {
             cleanup.retain(|&op| fd.obank().get(op).is_some_and(|op| op.get_parent().is_some()));
             copies.retain(|&op| fd.obank().get(op).is_some_and(|op| op.get_parent().is_some()));
         }
+        let late_placements = if let Some(idle) = late_idle.as_ref() {
+            plan_late_addresses(fd, visits, &late_addresses, &indexed_addresses, idle, self)?
+        } else {
+            Vec::new()
+        };
         // structure_reset has assigned dense block numbers in this order.
         let blocks: Vec<_> = (0..fd.bblocks_get_size()).map(|n| fd.bblocks_get_block(n)).collect();
         let ff_regs = if dual_reads.is_empty() && !ff_late_visibility {
@@ -440,7 +473,7 @@ impl<'a> PhaseDecode<'a> {
         };
         let traces: Vec<_> = blocks.iter().map(|&block| {
             let ports = ff_regs.as_ref().map_or(&[][..], |ports| &ports[..]);
-            self.trace(fd, visits, &known, &delayed, &dual_reads, ports, scheduled_data, &reset_sites,
+            self.trace(fd, visits, &known, &delayed, &data_delays, &dual_reads, ports, scheduled_data, &reset_sites,
                 need_status, block)
         }).collect();
         let entry_wb_empty = scheduled_data && self.arch.with_context_db(|db| {
@@ -448,7 +481,7 @@ impl<'a> PhaseDecode<'a> {
         });
         let inputs = incoming_proofs(fd, visits, &blocks, &traces, issue_cells, entry_wb_empty);
         let data_window = if scheduled_data {
-            self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces)?
+            self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces, &data_delays)?
         } else {
             DataWindow::default()
         };
@@ -502,6 +535,13 @@ impl<'a> PhaseDecode<'a> {
             }
         }
         data_window.lower(fd)?;
+        for (result, before) in late_placements {
+            lower_copy(fd, result, 1);
+            if let Some(before) = before {
+                fd.op_uninsert(result);
+                fd.op_insert_before(result, before);
+            }
+        }
         let slots = if reads {
             let scratch = self.translate.get_register_varnode(b"__CE_ADDRESS_HISTORY")
                 .map_err(|_| KunaError::lowlevel("Carmel phase history storage is missing"))?;
@@ -606,6 +646,7 @@ impl<'a> PhaseDecode<'a> {
 
     fn trace(
         &self, fd: &Funcdata, visits: &VisitedMap, known: &BTreeMap<u64, Boundary>, delayed: &BTreeMap<u64, bool>,
+        data_delays: &BTreeMap<u64, u8>,
         dual_reads: &BTreeSet<u64>, ff_regs: &[Address], scheduled_data: bool, resets: &BTreeSet<u64>,
         need_status: bool, block: BlockId,
     ) -> Trace {
@@ -628,6 +669,7 @@ impl<'a> PhaseDecode<'a> {
                 trace.first.get_or_insert_with(|| addr.clone());
                 trace.last = Some(addr.clone());
                 trace.redirect_edges = 0;
+                trace.data_refilled = false;
                 fixed_bus = None;
                 data_access = None;
             }
@@ -645,6 +687,17 @@ impl<'a> PhaseDecode<'a> {
                 }
             }
             match marker {
+                Some(index) if Some(index) == self.delay_tick && data_delays.contains_key(&addr.get_offset()) => {
+                    trace.events.push(Event::DataAdvance(1));
+                }
+                Some(index) if self.data.is_some_and(|data| data.delay == Some(index)) => {
+                    if let Some(&bubbles) = data_delays.get(&addr.get_offset()) {
+                        if pcode_constant(fd, op.get_in(1), u64::from(bubbles)) {
+                            trace.events.push(Event::DataAdvance(bubbles));
+                            trace.data_refilled = true;
+                        }
+                    }
+                }
                 Some(index) if index == self.tick || Some(index) == self.delay_tick
                     || Some(index) == self.idle_tick || self.cells.is_some_and(|cells| index == cells.tick) => {
                     let known_cells = if Some(index) == self.idle_tick {
@@ -918,6 +971,77 @@ fn prove_isolated_results(
     }
     for &marker in windows { fd.op_destroy(marker); }
     Ok(())
+}
+
+/// The next issue reserves its indexed address before the LOAD's EX
+/// publication. A write from two issues later can instead collide in EX.
+fn plan_late_addresses(
+    fd: &Funcdata, visits: &VisitedMap, results: &[OpId], indexed: &[OpId],
+    idle: &BTreeSet<u64>, phases: &PhaseDecode<'_>,
+) -> KunaResult<Vec<(OpId, Option<OpId>)>> {
+    let (incoming, outgoing) = issue_edges(fd);
+    let empty_entry = phases.arch.with_context_db(|db| {
+        matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", fd.get_address()), Ok(1))
+    });
+    let is_idle = |at: &Address| idle.contains(&at.get_offset());
+    let successor = |at: &Address| {
+        let next = outgoing.get(&at.get_offset()).copied().flatten()?;
+        (incoming.get(&next.get_offset()) == Some(&Some(at)) && at != next
+            && contiguous(visits, at, next)).then_some(next)
+    };
+    let mut reservations = BTreeMap::new();
+    for &sample in indexed {
+        if let Some(op) = fd.obank().get(sample).filter(|op| op.get_parent().is_some()) {
+            reservations.entry(op.get_addr().get_offset()).and_modify(|old| *old = None).or_insert(Some(sample));
+        }
+    }
+    let reserve = |at: &Address| reservations.get(&at.get_offset()).copied().flatten();
+    let mut placements = Vec::with_capacity(results.len());
+    for &result in results {
+        let Some(op) = fd.obank().get(result).filter(|op| op.get_parent().is_some()) else { continue; };
+        let Some(register) = op.get_out().and_then(|out| fd.vbank().get(out)) else {
+            return Err(sample_error(fd, result, "LOAD address result"));
+        };
+        let data_source = pcode_constant(fd, op.get_in(2), 1);
+        if op.num_input() != 3 || !pcode_size(fd, op.get_in(1), 2)
+            || !(data_source || pcode_constant(fd, op.get_in(2), 0))
+            || register.get_size() != 2 || register.get_space().get_name() != "register" {
+            return Err(sample_error(fd, result, "LOAD address result"));
+        }
+        let root = op.get_addr();
+        // Unlike an absolute DATA operand, the register source can be
+        // changed by an already issued, older EX result.
+        if !data_source {
+            let mut at = root;
+            for _ in 0..4 {
+                if empty_entry && at == fd.get_address() && !incoming.contains_key(&at.get_offset()) {
+                    break;
+                }
+                at = incoming.get(&at.get_offset()).copied().flatten()
+                    .filter(|prior| successor(prior) == Some(at) && is_idle(prior))
+                    .ok_or_else(|| sample_error(fd, result, "older LOAD address window"))?;
+            }
+        }
+        let aliases = |ready: OpId| fd.obank().get(ready).unwrap().get_in(1).and_then(|v| fd.vbank().get(v))
+            .filter(|v| v.get_size() == 2).map(|v| v.get_addr() == register.get_addr());
+        let next = successor(root).ok_or_else(|| sample_error(fd, result, "LOAD address successor"))?;
+        let place = if is_idle(next) {
+            None
+        } else {
+            let ready = reserve(next).ok_or_else(|| sample_error(fd, result, "indexed LOAD address sample"))?;
+            let alias = aliases(ready).ok_or_else(|| sample_error(fd, result, "indexed LOAD address sample"))?;
+            if !preceding_op(fd, result, ready) {
+                return Err(sample_error(fd, result, "indexed LOAD address sample"));
+            }
+            alias.then_some(ready)
+        };
+        let second = successor(next).ok_or_else(|| sample_error(fd, result, "younger LOAD address arbitration"))?;
+        if !is_idle(second) && reserve(second).and_then(aliases) != Some(false) {
+            return Err(sample_error(fd, result, "younger LOAD address arbitration"));
+        }
+        placements.push((result, place));
+    }
+    Ok(placements)
 }
 
 fn lower_pending_word(fd: &mut Funcdata, restore: OpId, before: OpId) -> KunaResult<()> {
@@ -1200,6 +1324,7 @@ enum Event {
     Barrier(bool),
     ResetData,
     Tick(OpId, bool, u32),
+    DataAdvance(u8),
     Read(OpId, bool),
     IssueSlot(OpId),
     FfFetch(OpId),
@@ -1299,6 +1424,11 @@ impl Event {
                 cells: proof.invalidate_current_cells(known_cells),
                 status: proof.status,
             },
+            Self::DataAdvance(clocks) => Proof {
+                untyped_wb: (proof.untyped_wb << clocks) & WB_WINDOW,
+                typed_wb: (proof.typed_wb << clocks) & WB_WINDOW,
+                ..proof
+            },
             Self::DataStore(typed) => Proof {
                 untyped_wb: proof.untyped_wb | u8::from(!typed),
                 typed_wb: proof.typed_wb | u8::from(typed),
@@ -1326,6 +1456,7 @@ struct Trace {
     last: Option<Address>,
     events: Vec<Event>,
     redirect_edges: i32,
+    data_refilled: bool,
 }
 
 fn contiguous(visits: &VisitedMap, from: &Address, to: &Address) -> bool {
@@ -1359,6 +1490,9 @@ fn incoming_proofs(
                 let prior = &traces[predecessor];
                 if source.size_out() <= prior.redirect_edges {
                     exits[predecessor]
+                } else if prior.data_refilled {
+                    Proof { untyped_wb: exits[predecessor].untyped_wb,
+                        typed_wb: exits[predecessor].typed_wb, ..Proof::ENTRY }
                 } else {
                     match prior.last.as_ref().zip(trace.first.as_ref()) {
                         Some((from, to)) if contiguous(visits, from, to) => exits[predecessor],
@@ -1396,8 +1530,11 @@ fn copy_before(fd: &mut Funcdata, marker: OpId, source: VarnodeId, destination: 
 #[derive(Default)]
 struct DataIssue {
     incoming: Option<(OpId, OpId)>,
+    joined: bool,
     outgoing: Option<(OpId, OpId)>,
     clock: Option<OpId>,
+    delay_clocks: u8,
+    refill: u8,
     reads: [Option<(OpId, OpId)>; 3],
     store: Option<OpId>,
     query: Option<OpId>,
@@ -1434,7 +1571,7 @@ fn data_edge(fd: &Funcdata, issues: &mut BTreeMap<u64, DataIssue>, from: OpId, t
         let issue = issues.entry(from_addr.get_offset()).or_default();
         record_one(&mut issue.outgoing, edge, &mut issue.barrier);
         let issue = issues.entry(to_addr.get_offset()).or_default();
-        record_one(&mut issue.incoming, edge, &mut issue.barrier);
+        record_one(&mut issue.incoming, edge, &mut issue.joined);
     }
 }
 
@@ -1521,7 +1658,7 @@ impl PhaseDecode<'_> {
 
     fn plan_data_window(
         &self, fd: &Funcdata, visits: &VisitedMap, blocks: &[BlockId], resets: &BTreeSet<u64>,
-        traces: &[Trace],
+        traces: &[Trace], data_delays: &BTreeMap<u64, u8>,
     ) -> KunaResult<DataWindow> {
         let mut plan = DataWindow::default();
         if !traces.iter().any(|trace| trace.events.iter()
@@ -1544,13 +1681,34 @@ impl PhaseDecode<'_> {
                 let offset = op.get_addr().get_offset();
                 let issue = issues.entry(offset).or_default();
                 let marker = userop(fd, op);
-                issue.barrier |= op.get_halt_type() != 0 || exits_issue(fd, op) || resets.contains(&offset)
-                    || (0..op.num_input()).filter_map(|i| op.get_in(i)).chain(op.get_out())
+                let refill = data_delays.get(&offset).copied().unwrap_or(0);
+                issue.barrier |= op.get_halt_type() != 0
+                    || (exits_issue(fd, op) && !(refill == 1 && op.code() == OpCode::CPUI_BRANCH))
+                    || resets.contains(&offset)
+                    || (0..op.num_input()).filter(|&i| i != 0 || refill != 1 || op.code() != OpCode::CPUI_BRANCH)
+                        .filter_map(|i| op.get_in(i)).chain(op.get_out())
                         .filter_map(|vn| fd.vbank().get(vn))
                         .any(|vn| !vn.is_constant() && !matches!(vn.get_space().get_name(), "register" | "unique"));
                 match op.code() {
                     OpCode::CPUI_CALLOTHER => match marker {
                         Some(index) if self.data_clock(index) => record_one(&mut issue.clock, id, &mut issue.barrier),
+                        Some(index) if self.delay_tick == Some(index) && refill == 1 => {
+                            issue.clock = Some(id);
+                            issue.delay_clocks += 1;
+                        }
+                        Some(index) if data.delay == Some(index) && refill == 1 => {
+                            if pcode_constant(fd, op.get_in(1), u64::from(refill)) {
+                                issue.refill = refill;
+                            } else if !pcode_constant(fd, op.get_in(1), 0) {
+                                issue.barrier = true;
+                            }
+                        }
+                        Some(index) if data.indexed_address == Some(index)
+                            && op.num_input() == 2 && pcode_size(fd, op.get_in(1), 2)
+                            && op.get_out().is_none() => {}
+                        Some(index) if data.late_address == Some(index)
+                            && op.num_input() == 3 && pcode_size(fd, op.get_in(1), 2)
+                            && pcode_size(fd, op.get_out(), 2) => {}
                         Some(index) if index == data.reserve => {
                             if let Some((slot, access)) = issue.reads.iter_mut().find(|slot| slot.is_none())
                                 .zip(self.data_access(fd, id, space, false)) {
@@ -1668,9 +1826,12 @@ impl PhaseDecode<'_> {
             let (tail, head) = issue.outgoing?;
             let (from, to) = (address_of(fd, tail), address_of(fd, head));
             let younger = issues.get(&to.get_offset())?;
-            (!issue.barrier && !younger.barrier && younger.incoming == Some((tail, head))
+            // Local OF timing remains provable at a join when every
+            // incoming edge has drained WB, but never move a store across it.
+            (!issue.barrier && !younger.barrier && !issue.joined && !younger.joined
+                && younger.incoming == Some((tail, head))
                 && to != fd.get_address() && from.get_offset() < to.get_offset()
-                && contiguous(visits, from, to)).then_some(younger)
+                && (issue.refill != 0 || contiguous(visits, from, to))).then_some((younger, 1 + issue.refill))
         };
         let mut defer = BTreeSet::new();
         // Iterate by address only to keep the proved forward moves ordered;
@@ -1678,23 +1839,34 @@ impl PhaseDecode<'_> {
         for issue in issues.values() {
             let Some(store) = issue.store else { continue };
             let ordered = defer.remove(&store);
-            let window = next(issue).and_then(|one| next(one).map(|two| (one, two)));
-            let Some((one, two)) = window else {
+            // Redirect refill can occupy age one while target OF still
+            // shares the age-two arbitration and writeback clock.
+            let mut window = [None; 2];
+            let mut stage = issue;
+            let mut age = 0;
+            while let Some((younger, step)) = next(stage) {
+                age += step;
+                if age > 2 { break; }
+                window[usize::from(age - 1)] = Some(younger);
+                if age == 2 { break; }
+                stage = younger;
+            }
+            let [one, Some(two)] = window else {
                 if ordered { return Err(sample_error(fd, store, "ordered DATA writeback drain")); }
                 continue;
             };
-            if !ordered && one.reads[0].is_none() && two.reads[0].is_none() { continue; }
+            if !ordered && one.is_none_or(|one| one.reads[0].is_none()) && two.reads[0].is_none() { continue; }
             if two.reads[0].is_some() && two.query.is_none() {
                 return Err(sample_error(fd, store, "guarded DATA age-two writeback"));
             }
             let drain = two.clock.unwrap();
             if !preceding_op(fd, store, drain)
                 || two.query.is_some_and(|query| !preceding_op(fd, store, query))
-                || [one, two].into_iter().flat_map(|younger| younger.reads.iter().flatten())
+                || one.into_iter().chain([two]).flat_map(|younger| younger.reads.iter().flatten())
                     .any(|&(_, load)| !preceding_op(fd, store, load)) {
                 return Err(sample_error(fd, store, "dominating DATA writeback"));
             }
-            for (younger, age) in [(one, WB_AGE_ONE), (two, WB_AGE_TWO)] {
+            for (younger, age) in one.into_iter().map(|one| (one, WB_AGE_ONE)).chain([(two, WB_AGE_TWO)]) {
                 for &(mark, _) in younger.reads.iter().flatten() {
                     *plan.reads.entry(mark).or_default() |= age;
                 }
@@ -1716,8 +1888,13 @@ impl DataIssue {
         let Some(clock) = self.clock else { return false };
         let Some((tail, next)) = self.outgoing else { return false };
         let at = address_of(fd, clock);
-        if !visits.get(at).is_some_and(|visit| matches!(visit.size, 3 | 6))
-            || !contiguous(visits, at, address_of(fd, next))
+        let Some(visit) = visits.get(at) else { return false; };
+        let straight = self.refill == 0 && matches!(visit.size, 3 | 6)
+            && contiguous(visits, at, address_of(fd, next));
+        let split = self.refill == 1 && matches!(visit.size, 12 | 15 | 18)
+            && self.delay_clocks == 2 && self.store.is_some() && self.reads[0].is_none()
+            && at + i64::from(visit.size) <= *address_of(fd, next);
+        if !(straight || split)
             || (at == fd.get_address() && self.incoming.is_some())
             || (tail != clock && !preceding_op(fd, clock, tail))
             || self.store.is_some_and(|store| !preceding_op(fd, store, clock)
