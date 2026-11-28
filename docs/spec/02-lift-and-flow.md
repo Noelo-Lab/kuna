@@ -4289,9 +4289,10 @@ reservation, and result writeback distinct: a sequential long descriptor
 can consume both words while reserving one, unlike the corresponding
 parallel primary port.
 
-Unqualified wide `RESET` applies control-field masks at D2. The
-retirement check follows decoded issue boundaries; the two slots of a
-sequential fetch are separate issues. It proves the four older issues,
+Unqualified wide `RESET` applies control-field masks at D2, clearing only
+the six low bits of `ECFG`. The retirement check follows decoded issue
+boundaries and counts the two slots of a sequential fetch separately.
+It proves the four older issues,
 or traces their contents back to a function entry. At a nonzero entry
 at least two older issues are required to exclude the startup alias. The
 physical CODE-zero issue can survive in RA when it immediately precedes

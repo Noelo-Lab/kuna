@@ -2647,6 +2647,9 @@ fn carmel_reset_clears_control_only_after_a_proved_retirement_window() {
         let name = format!("reset_{i}");
         writeln!(generated, "#define {symbol} {name}\n{text}\n#undef {symbol}").unwrap();
         writeln!(calls, "if ({name}(0x7fff,0x3fff,0x8765,0xeabc,0xe00f,0xffff,0x4fff,0xffff,0x4321) != {expected:#x}) return {};", i + 1).unwrap();
+        if storage == "ECFG" {
+            writeln!(calls, "if ({name}(0x7fff,0xdfff,0x8765,0xeabc,0xe00f,0xffff,0x4fff,0xffff,0x4321) != 0xdfc0) return 15;").unwrap();
+        }
     }
     let inc = [0x21, 0xac, 0x20];
     let idle = [0x2b, 0xec, 0];

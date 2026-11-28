@@ -4633,7 +4633,7 @@ macro load_ce_ports(prefix, config, truth, low, high, invert) {
 
 macro reset_ex_controls() {
     EST = 0;
-    ECFG = ECFG & 0x3fc0;
+    ECFG = ECFG & 0xffc0;
     CECFG1 = (CECFG1 & 0xc000) | 0x1000;
     CECFG2 = (CECFG2 & 0xc000) | 0x1000;
     CETBL = 0;
