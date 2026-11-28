@@ -3,6 +3,11 @@
 use super::{FETCH, Fetch, Framing, Issue, SLOT, paint};
 use kuna_analysis::pass::ContextPaint;
 
+pub(super) fn uses_count_selector(fetch: &Fetch) -> bool {
+    fetch[0] & 0xf0 == 0xa0 && fetch[3] == 0xce
+        && u16::from_be_bytes([fetch[4], fetch[5]]) & !0x3800 == 0x8761
+}
+
 #[derive(Clone, Copy)]
 enum LoopCount {
     Immediate,
@@ -58,7 +63,8 @@ impl LoopSetup {
         }
         let address_register = (left_low & 0x30 == 0
             && matches!(right & !0x3800, 0x8426 | 0x8766) && issue == Issue::WideMarked)
-            || (left_low & 0x30 == 0x30 && right & !0x3800 == 0x87b0);
+            || (left_low & 0x30 == 0x30 && right & !0x3800 == 0x87b0)
+            || uses_count_selector(fetch);
         if address_register {
             return Some(Self { delay, end_words, count: LoopCount::AddressStage });
         }

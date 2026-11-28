@@ -325,6 +325,59 @@ fn an_unknown_sequential_family_stops_both_inc_and_goto_before_issue() {
 }
 
 #[test]
+fn wide_repeat_selector_uses_one_typed_word_and_preserves_the_endpoint_policy() {
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    for (root, replay, safe) in [
+        ([0x74, 0, 0, 0xcf, 0x05, 0x9f], false, true),
+        ([0x47, 0, 0, 0xcf, 0x3d, 0x2a], true, true),
+        ([0xa0, 0, 0, 0xcf, 0x1c, 0x02], true, true),
+        ([0xab, 0x10, 1, 0xce, 0x97, 0x61], false, true),
+        ([0xa0, 0, 0, 0xcf, 0x1c, 0x02], true, false),
+    ] {
+        let mut fetches = [NOP; 10];
+        fetches[0] = root;
+        if !safe {
+            fetches[1] = [0x31, 0xb5, 0x41, 0x2b, 0xec, 0]; // MOVE CE1 PSTATUS,*R0
+        }
+        let mut program = raw(fetches.as_flattened(), 0, &[0]).unwrap();
+        program.commit_pending_analysis().unwrap();
+        let arch = program.arch();
+        let space = Rc::clone(arch.manage().get_default_code_space().unwrap());
+        let root_addr = Address::new(Rc::clone(&space), 0);
+        arch.with_context_db_mut(|db| db.set_variable_region(
+            b"carmel_phase_emit", &root_addr, &Address::new(space, 3), 1,
+        )).unwrap();
+        let offset = arch.translate().get_register_varnode(b"SELECTOR_LOW_AT_ENTRY").unwrap().offset;
+        if !safe {
+            arch.with_context_db(|db| {
+                for field in [b"carmel_repeat_selector_safe".as_slice(), b"carmel_direct_repeat"] {
+                    assert_eq!(db.get_variable_value(field, &root_addr).unwrap(), 0, "{root:02x?}");
+                }
+            });
+            match program.raw_pcode_at(0) {
+                Err(KunaError::Unimpl { .. }) => (),
+                Err(error) => panic!("{root:02x?} was not recognized as an unliftable repeat: {error}"),
+                Ok(_) => panic!("{root:02x?} lifted with an unproved count window"),
+            }
+            continue;
+        }
+        let (_, ops) = program.raw_pcode_at(0).unwrap();
+        let reads: Vec<_> = ops.iter().filter(|op| op.opcode == "CALLOTHER" &&
+            op.inputs.iter().any(|vn| vn.space == "register" && vn.offset == offset && vn.size == 2)).collect();
+        assert_eq!(reads.len(), 1);
+        let qualified = root[0] & 0x80 == 0;
+        assert_eq!(reads[0].inputs.len(), if qualified { 3 } else { 2 }, "{root:02x?}");
+        if qualified {
+            let gate = arch.translate().get_register_varnode(b"CE_ADMISSION_BEFORE_0").unwrap();
+            let input = &reads[0].inputs[2];
+            assert_eq!((input.space.as_str(), input.offset, input.size), ("register", gate.offset, 1));
+        }
+        assert!(!ops.iter().any(|op| matches!(op.opcode, "LOAD" | "STORE")));
+        assert_eq!(ops.iter().any(|op| op.opcode == "INT_SUB"), replay);
+    }
+}
+
+#[test]
 fn a_reserved_compact_operand_stops_its_issue_before_any_peer_executes() {
     let reserved = [0x2b, 0xf2, 0x01];
     let inc = [0x21, 0xac, 0x20];

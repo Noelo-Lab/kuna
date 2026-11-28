@@ -27,6 +27,7 @@ pub(super) struct Ops {
     of: [u64; 3],
     capture: u64,
     wide_load: Option<u64>,
+    repeat_count: Option<u64>,
 }
 
 #[derive(Default)]
@@ -36,6 +37,7 @@ pub(super) struct Samples {
     duplicate: Option<OpId>,
     captures: Vec<(OpId, u64)>,
     wide_loads: Vec<OpId>,
+    repeats: Vec<OpId>,
 }
 
 struct Sample {
@@ -89,6 +91,7 @@ impl Ops {
                  index(b"carmel_pair_high_at_of")?],
             capture: index(b"carmel_selector_capture_pstatus")?,
             wide_load: index(b"carmel_require_wide_load_selectors"),
+            repeat_count: index(b"carmel_repeat_selector_at_of"),
         })
     }
 
@@ -102,6 +105,9 @@ impl Ops {
             false
         } else if Some(index) == self.wide_load {
             samples.wide_loads.push(op);
+            false
+        } else if Some(index) == self.repeat_count {
+            samples.repeats.push(op);
             false
         } else {
             return false;
@@ -120,6 +126,10 @@ impl Ops {
             let slot = prove_wide_load_ingress(phase, fd, visits, markers, marker)?;
             let index = fd.new_constant(1, slot);
             fd.op_set_input(marker, index, 1)?;
+            lower_copy(fd, marker, 1);
+        }
+        for &marker in &samples.repeats {
+            prove_repeat_ingress(phase, fd, marker)?;
             lower_copy(fd, marker, 1);
         }
         let first = samples.fetches.iter().flatten().copied().next()
@@ -227,6 +237,35 @@ impl Ops {
         }
         Ok(())
     }
+}
+
+fn prove_repeat_ingress(phase: &PhaseDecode<'_>, fd: &Funcdata, marker: OpId) -> KunaResult<()> {
+    let entry = fd.get_address();
+    let op = fd.obank().get(marker).unwrap();
+    let tracked = |name: &[u8]| {
+        let reg = phase.translate.get_register_varnode(name).ok()?;
+        let space = reg.space?;
+        phase.arch.with_context_db(|db| db.get_tracked_set(entry).iter().find(|t|
+            t.loc.offset == reg.offset && t.loc.size == reg.size
+                && t.loc.space.as_ref().is_some_and(|s| s.get_index() == space.get_index())).map(|t| t.val))
+    };
+    let empty = phase.arch.with_context_db(|db| {
+        matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", entry), Ok(1))
+    });
+    if op.get_addr() != entry || !empty
+        || tracked(b"CARMEL_ISSUE_SLOT") != Some(0) || tracked(b"SELECTOR_LOW_AT_ENTRY").is_none()
+    {
+        return Err(sample_error(fd, marker, "repeat OF selector ingress"));
+    }
+    match op.num_input() {
+        2 => {}
+        3 if tracked(b"CE_ADMISSION_BEFORE_0").is_some() => {}
+        _ => return Err(sample_error(fd, marker, "repeat entry address admission")),
+    }
+    if issue_edges(fd).0.contains_key(&entry.get_offset()) {
+        return Err(sample_error(fd, marker, "repeat OF entry predecessor"));
+    }
+    Ok(())
 }
 
 fn prove_wide_load_ingress(

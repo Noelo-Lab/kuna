@@ -31,6 +31,7 @@ enum Specialization {
     PeerRedirect(peer_redirect::Redirect),
     ConditionalReturn(conditional_return::ReturnDelay),
     DirectRepeat(single_repeat::DirectRepeat),
+    BlockRepeatSelector,
     PcStore(pc_store::PcStore),
     ImplicitRepeat,
     AddrUpdateRightR0,
@@ -268,6 +269,33 @@ pub(super) fn frame_banked(
     Ok(framing)
 }
 
+// An operand-fetch sample at an empty entry overlaps two younger issues.
+// Only admit prefixes whose early stages cannot write the incoming word.
+fn selector_repeat_window(
+    mut at: u64,
+    result: &Framing,
+    mut fetch_at: impl FnMut(u64) -> KunaResult<Option<Fetch>>,
+) -> KunaResult<bool> {
+    let harmless = |slot: &[u8]| {
+        let word = u32::from_be_bytes([0, slot[0] & 0x7f, slot[1], slot[2]]);
+        let acc = (word >> 6) & 7;
+        word == 0x2bec00 || word == 0x21ac20 + acc * 0x42
+    };
+    for _ in 0..2 {
+        let Some(size) = result.issue_size_at(at) else { return Ok(false) };
+        let Some(fetch) = fetch_at(at / FETCH * FETCH)? else { return Ok(false) };
+        let safe = if size == SLOT {
+            let slot = (at % FETCH) as usize;
+            harmless(&fetch[slot..slot + SLOT as usize])
+        } else {
+            Issue::left(&fetch) == Issue::Parallel && harmless(&fetch[..3]) && harmless(&fetch[3..])
+        };
+        if !safe { return Ok(false); }
+        at += size;
+    }
+    Ok(true)
+}
+
 /// Each range is an actual mapped byte extent (start, exclusive end).
 pub(super) fn frame(
     loader: &mut dyn LoadImage,
@@ -323,7 +351,11 @@ pub(super) fn frame(
             } else if following_size != 0 {
                 paint(&mut result.next_sizes, NEXT, addr, following_size);
             }
-            loop_plans.note_fetch(addr, left, &fetch);
+            if block_repeat::uses_count_selector(&fetch) {
+                candidates.push((addr, Specialization::BlockRepeatSelector));
+            } else {
+                loop_plans.note_fetch(addr, left, &fetch);
+            }
             if let Some((slot, store)) = pc_store::PcStore::parse(left, &fetch) {
                 candidates.push((addr + slot, Specialization::PcStore(store)));
             }
@@ -357,9 +389,25 @@ pub(super) fn frame(
             Specialization::ConditionalReturn(delay) => (conditional_return::CONTEXT, delay.admissible(start, fetch_at)?),
             Specialization::DirectRepeat(repeat) => {
                 if let Some(plan) = repeat.plan(start, |at| result.issue_size_at(at)) {
+                    if repeat.selector_count {
+                        if !selector_repeat_window(start + FETCH, &result, fetch_at)? {
+                            continue;
+                        }
+                        paint(&mut result.specializations, single_repeat::SELECTOR_SAFE, start, 1);
+                    }
                     paint(&mut result.specializations, single_repeat::DIRECT, start, plan);
                 }
                 continue;
+            }
+            Specialization::BlockRepeatSelector => {
+                let mut safe = false;
+                if let Some(fetch) = fetch_at(start)? {
+                    safe = selector_repeat_window(start + FETCH, &result, fetch_at)?;
+                    if safe {
+                        loop_plans.note_fetch(start, Issue::left(&fetch), &fetch);
+                    }
+                }
+                (single_repeat::SELECTOR_SAFE, safe)
             }
             Specialization::PcStore(store) => {
                 if let Some(delta) = store.plan(start, |at| result.issue_size_at(at), fetch_at)? {

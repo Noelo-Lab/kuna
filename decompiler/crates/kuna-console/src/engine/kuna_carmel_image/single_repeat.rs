@@ -3,8 +3,12 @@
 use super::{FETCH, Fetch};
 
 pub(super) const DIRECT: &str = "carmel_direct_repeat";
+pub(super) const SELECTOR_SAFE: &str = "carmel_repeat_selector_safe";
 
-pub(super) struct DirectRepeat(u8);
+pub(super) struct DirectRepeat {
+    delay: u8,
+    pub(super) selector_count: bool,
+}
 
 impl DirectRepeat {
     pub(super) fn parse(fetch: &Fetch) -> Option<Self> {
@@ -14,7 +18,10 @@ impl DirectRepeat {
         let direct = fetch[0] == 0xb8 && fetch[4] & 0xc3 == 0 && fetch[5] == 0;
         let long_data = matches!(fetch[0], 0x44 | 0x54 | 0x74) && fetch[4] & 0xc7 == 2 && fetch[5] == 0x81;
         let r0_address = matches!((fetch[0], fetch[4] & !0x38, fetch[5]), (0x80, 4, 0) | (0x90, 4, 0 | 1));
-        (direct || long_data || r0_address).then(|| Self((fetch[4] >> 3) & 7))
+        let selector_count = fetch[4] & 0xc4 == 4 && fetch[5] & 2 != 0
+            && (fetch[0] & 0x80 != 0 || fetch[0] & 0x40 != 0);
+        (direct || long_data || r0_address || selector_count)
+            .then(|| Self { delay: (fetch[4] >> 3) & 7, selector_count })
     }
 
     /// Zero is reserved for an unresolved layout. Value one has no backedge;
@@ -24,8 +31,8 @@ impl DirectRepeat {
         for _ in 0..3 {
             first += issue_size(first)?;
         }
-        let end = start + (u64::from(self.0) + 1) * FETCH;
-        if self.0 < 2 || end < first {
+        let end = start + (u64::from(self.delay) + 1) * FETCH;
+        if self.delay < 2 || end < first {
             issue_size(first)?;
             return Some(1);
         }

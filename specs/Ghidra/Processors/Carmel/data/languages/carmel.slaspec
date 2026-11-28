@@ -285,6 +285,7 @@ define pcodeop carmel_address_only_ex;
 define pcodeop carmel_prove_repeat_r3_sample;
 define pcodeop carmel_repeat_d2_write;
 define pcodeop carmel_repeat_register_at_of;
+define pcodeop carmel_repeat_selector_at_of;
 define pcodeop carmel_zero_repeat_count;
 define register offset=0x160 size=56 [ contextreg ];
 define context contextreg
@@ -323,6 +324,7 @@ define context contextreg
     carmel_entry_wb_empty = (357,357) noflow
     carmel_entry_pipeline_empty = (358,358) noflow
     carmel_initial_seq_nops = (359,359) noflow
+    carmel_repeat_selector_safe = (360,360) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -2837,6 +2839,14 @@ wide_repeat_agu_register: "CECFG2" is wide_loop_dynamic_prefix=3 & wide_0_9=0x3b
     if (!admitted) goto <feedback>;
     arm_block_loop(count, 0x14:1, $(ARM_LOOP_PLAN));
   <feedback>
+    clock_ce();
+    build ce_tick;
+}
+:REPEAT "implicit count",wide_dynamic_loop_endpoint "delay" wide_repeat_delay is
+    $(REPEAT_AGU_REGISTER) & carmel_issue=5 & wide_left_mode=1 & wide_loop_dynamic_prefix=2
+    & wide_0_9=0x361 & carmel_repeat_selector_safe=1 {
+    local count:2 = carmel_repeat_selector_at_of(SELECTOR_LOW_AT_ENTRY);
+    arm_block_loop(count, 0x14:1, $(ARM_LOOP_PLAN));
     clock_ce();
     build ce_tick;
 }
@@ -17752,6 +17762,27 @@ repeat_count_source: "CE2" repeat_long_r4 is carmel_issue=4 & wide_left_mode=0 &
     carmel_end_unmodeled_issue();
     export count;
 }
+
+# The early delay defines the endpoint independently of the count. The OF
+# interrupt and count reads share the same word in a proved empty-entry window.
+@define REP_SELECTOR_COUNT "wide_loop_tag=1 & wide_repeat_extended=1 & carmel_repeat_selector_safe=1 & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0"
+repeat_count_source: "implicit count" is $(REP_SELECTOR_COUNT) & carmel_issue=5 & wide_left_mode=1 {
+    local count:2 = carmel_repeat_selector_at_of(SELECTOR_LOW_AT_ENTRY);
+    export count;
+}
+repeat_count_source: "CE2 implicit count" is $(REP_SELECTOR_COUNT) & carmel_issue=4 & wide_left_mode=0 & wide_goto_ce_bank=1 {
+    local count:2 = 1;
+    if ((CE_ADMISSION_BEFORE_0 & 2) == 0) goto <ready>;
+    count = carmel_repeat_selector_at_of(SELECTOR_LOW_AT_ENTRY, CE_ADMISSION_BEFORE_0);
+  <ready>
+    export count;
+}
+@undef REP_SELECTOR_COUNT
+
+:raw48 wide_left,wide_right is carmel_repeat_selector_safe=0
+    & ((carmel_issue=5 & wide_left_mode=1) | (carmel_issue=4 & wide_left_mode=0 & wide_goto_ce_bank=1))
+    & wide_right_mode=1 & wide_14_22=0x13c & wide_loop_tag=1 & wide_repeat_extended=1
+    & wide_left & wide_right unimpl
 
 @define PLANNED_REP "wide_right_mode=1 & wide_14_22=0x13c & repeat_count_source & wide_repeat_delay & repeat_setup"
 
