@@ -146,39 +146,31 @@ pub(super) fn compact_incomplete_address_update(op: &Operation) -> bool {
     op.semantic == 127 && op.operands().iter().take(2).any(|x| address_pair(x.value).is_none())
 }
 
-pub(super) fn bound_address_updates(op: &Operation, receivers: [u32; 4]) -> Option<String> {
-    let mut text = String::new();
-    for (receiver, mode) in receivers.into_iter().zip(&op.operands()[2..]) {
-        let suffix = match mode.value {
-            0 => continue,
-            1 => "+=",
-            2 => "++",
-            3 => "--",
-            _ => return None,
-        };
-        let (reg, increment) = match receiver {
-            0..=7 => (R[receiver as usize], RN[receiver as usize]),
-            8 => ("gb5", "r7"),
-            _ => return None,
-        };
-        if !text.is_empty() {
-            text.push_str(", ");
-        }
-        text.push_str(reg);
-        text.push_str(suffix);
-        if mode.value == 1 {
-            text.push_str(increment);
-        }
-    }
-    Some(text)
-}
-
 pub(super) fn address_updates(op: &Operation) -> Option<String> {
     let operands = op.operands();
     if op.semantic == 127 {
         let (a, b) = address_pair(operands.first()?.value)?;
         let (c, d) = address_pair(operands.get(1)?.value)?;
-        return bound_address_updates(op, [u32::from(a), u32::from(b), u32::from(c) + 4, u32::from(d) + 4]);
+        let mut text = String::new();
+        for (reg, mode) in [a, b, c + 4, d + 4].into_iter().zip(&operands[2..]) {
+            let reg = usize::from(reg);
+            let suffix = match mode.value {
+                0 => continue,
+                1 => "+=",
+                2 => "++",
+                3 => "--",
+                _ => return None,
+            };
+            if !text.is_empty() {
+                text.push_str(", ");
+            }
+            text.push_str(R[reg]);
+            text.push_str(suffix);
+            if mode.value == 1 {
+                text.push_str(RN[reg]);
+            }
+        }
+        return Some(text);
     }
     let [dest, source] = operands else { return None };
     if !op.narrow() || source.kind == 165 {

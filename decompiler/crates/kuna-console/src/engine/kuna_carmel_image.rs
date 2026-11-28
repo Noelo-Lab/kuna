@@ -86,17 +86,6 @@ pub(super) fn listing_size(context: &dyn ContextDatabase, addr: &Address) -> Kun
     Err(KunaError::bad_data(format!("Carmel byte address {offset:#x} is not an issue start")))
 }
 
-pub(super) fn address_update_receivers(context: &dyn ContextDatabase, addr: &Address) -> Option<[u32; 4]> {
-    if context.get_variable_value(addrupdate::Binding::KNOWN.as_bytes(), addr).ok()? != 1 {
-        return None;
-    }
-    let mut receivers = [0; 4];
-    for (receiver, field) in receivers.iter_mut().zip(addrupdate::Binding::ROUTES) {
-        *receiver = context.get_variable_value(field.as_bytes(), addr).ok()?;
-    }
-    Some(receivers)
-}
-
 #[derive(Default)]
 pub(super) struct Framing {
     issues: Vec<ContextPaint>,

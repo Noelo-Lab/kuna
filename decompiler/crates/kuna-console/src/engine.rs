@@ -2090,9 +2090,7 @@ impl ConsoleProgram {
             let start = Address::new(Rc::clone(addr.get_space().unwrap()), 3 * (word & !1));
             let mut fetch = [0; 6];
             translate.loader_rc().borrow_mut().load_fill(&mut fetch, &start)?;
-            kuna_carmel_listing::print(&fetch, word as u32, size, mnem, body, || {
-                self.arch().with_context_db(|context| kuna_carmel_image::address_update_receivers(context, &addr))
-            });
+            kuna_carmel_listing::print(&fetch, word as u32, size, mnem, body);
             return Ok(size);
         }
         self.arch().translate().print_assembly_into(&addr, mnem, body)
