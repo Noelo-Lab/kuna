@@ -268,6 +268,8 @@ define pcodeop carmel_data_delay;
 define pcodeop carmel_load_address_result;
 define pcodeop carmel_indexed_address_ready;
 define pcodeop carmel_require_isolated_result;
+define pcodeop carmel_sample_program_pairs;
+define pcodeop carmel_prove_speculative_delay;
 define pcodeop carmel_end_unmodeled_issue;
 define pcodeop carmel_omitted_sequential_slot;
 define pcodeop carmel_capture_ff_before_ex;
@@ -356,6 +358,8 @@ define context contextreg
     agu_route_3_shift = (372,375) noflow
     carmel_repeat_selector_safe = (376,376) noflow
     carmel_compact_odd_agu = (408,408) noflow
+    carmel_immutable_code = (409,409) noflow
+    carmel_speculative_delay_mapped = (410,410) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -880,6 +884,7 @@ define token wide (48)
 
     wide_0_10 = (0,10)
     wide_10_12 = (10,12)
+    wide_11_12 = (11,12)
     wide_13_22 = (13,22)
     logic_ce_bank = (46,46)
     unary_wide_ce_bank = (46,46)
@@ -20403,6 +20408,8 @@ compact_ports_subb_addr: "*R6+=RN6","*R7++" is slot_11_14=14 & slot_1_5=23 {
     record_issue_cells(0x38f8:2);
 }
 @include "carmel_cliw_data.sinc"
+@include "carmel_program_transfer.sinc"
+@include "carmel_speculative_delay.sinc"
 
 # Only the qualified short MA1/MA2 write ports are visible to DATA.
 cliw_ma1_clear: is cliw_ma1_write=0 { }

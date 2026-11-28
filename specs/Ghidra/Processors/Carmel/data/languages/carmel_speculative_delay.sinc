@@ -1,0 +1,51 @@
+@define SPECULATIVE_LE1 "carmel_issue=2 & slot_mode=1 & slot_9_22=0x1410 & slot_0_1=1 & conditional_target"
+@define SPECULATIVE_ADD "carmel_issue=3 & slot_mode=0 & slot_15_22=0x21 & slot_11_14=7 & slot_6_10=2 & slot_1_5=10 & slot_0_0=1"
+
+:"GOTO LE1" conditional_target "delay 1" is $(SPECULATIVE_LE1) unimpl
+:ADD "CE1 RMW2,R2,*R2+=RN2" is $(SPECULATIVE_ADD) unimpl
+
+# Both tokens form the supported phase schedule, not a generic SLEIGH delay
+# slot. The latter intentionally rejects independent loads, stores and phase
+# userops inside the embedded instruction. Standalone odd entry stays unimpl.
+:"GOTO LE1" conditional_target "delay 1" "|| ADD CE1 RMW2,R2,*R2+=RN2" is
+    ($(SPECULATIVE_LE1) & $(LIVE_STATUS_PHASE) & carmel_speculative_delay_mapped=1);
+    (slot_mode=0 & slot_15_22=0x21 & slot_11_14=7 & slot_6_10=2 & slot_1_5=10 & slot_0_0=1) {
+    carmel_prove_speculative_delay();
+
+    # AEN admits odd RA before the left EX resolves the predicted target.
+    local address:2 = R2;
+    R2 = address + RN2;
+
+    local branch_status:2 = carmel_sample_ex_status(EST, 1:1);
+    local taken:1 = (((branch_status ^ (branch_status << 3)) & 0x10) != 0)
+                    || ((branch_status & 8) != 0);
+    publish_ce_feedback(branch_status & 0xcfff, branch_status);
+    carmel_publish_ex_status();
+    record_ce_admission();
+
+    # OF uses the reservation even when the subsequent EX predicate vetoes.
+    local word:2 = *[data]:2 address;
+    local incoming:2 = EST;
+    local flags:2 = incoming & 0xcfff;
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0, enabled);
+    if (enabled == 0) goto <feedback>;
+    local lhs:8 = (sext(address) << 16) & 0xffffffffff;
+    local rhs:8 = (sext(word) << 16) & 0xffffffffff;
+    local sum:8 = lhs + rhs;
+    # Neither signed 16-bit operand can overflow the 40-bit ALU.
+    local result:8;
+    local produced:2;
+    compact_long_finish(sum & 0xffffffffff, sum > 0xffffffffff, 0:1, 1:1, 0:1, result, produced);
+    *[data]:2 address = result(2);
+    flags = (incoming & 0xcfc4) | produced;
+  <feedback>
+    publish_ce_feedback(flags, incoming);
+    carmel_publish_ex_status();
+    record_ce_admission();
+    carmel_known_carry_redirect();
+    if (taken) goto conditional_target;
+}
+
+@undef SPECULATIVE_ADD
+@undef SPECULATIVE_LE1

@@ -4852,7 +4852,8 @@ pub(crate) fn bootstrap_raw_image(
             &mut image, &code_space, [(image_base, image_end)], |_, _, _| Ok(()),
         )?;
         framing.require_entries(pending_synthetic_entries.iter().map(Address::get_offset))?;
-        let paints = framing.into_paints();
+        let mut paints = framing.into_paints();
+        paints.extend(kuna_carmel_image::immutable_code([(image_base, image_end)]));
         install_input_context(raw.sleigh().base().unwrap(), &code_space, &paints)?;
         input_context_paints.extend(paints);
     }
@@ -4922,7 +4923,8 @@ pub(crate) fn bootstrap_carmel_bytes(
         ProgramSectionMetadata::new("code", start, end - start, object::SectionKind::Text, None,
             section_flags::CODE | section_flags::READONLY)
     }).collect();
-    let paints = framing.into_paints();
+    let mut paints = framing.into_paints();
+    paints.extend(kuna_carmel_image::immutable_code(space_extents(&readonly, &code)));
     install_input_context(arch, &code, &paints)?;
     let description = arch.get_description().to_string();
     sleigh.base_mut().unwrap().set_loader(Box::new(loader));

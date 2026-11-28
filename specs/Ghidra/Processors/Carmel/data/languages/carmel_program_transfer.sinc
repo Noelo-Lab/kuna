@@ -1,0 +1,22 @@
+@define PROGRAM_TO_DATA_TWO "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_13_22=0x21f & wide_11_12=0 & wide_0_10=0x42 & wide_40_45=8 & wide_mac_prefix=0 & wide_load_literal_bits=4"
+
+:MOVP2D "*R0,A0,#2" is $(PROGRAM_TO_DATA_TWO) & (carmel_phase_emit=0 | carmel_single_issue=1 | hw_loop_actions=1) unimpl
+
+# The idle successor window excludes other users of the program and DATA buses
+# until both stages retire. Reserve DATA from old R0, not the advanced pointer.
+:MOVP2D "*R0,A0,#2" is $(PROGRAM_TO_DATA_TWO) & $(LIVE_STATUS_PHASE) {
+    carmel_require_isolated_result(5:1);
+    clock_ce();
+    record_ce_admission();
+    local destination:2 = R0;
+    R0 = destination + 6;
+    local first:8 = carmel_sample_program_pairs(0:1);
+    *[data]:2 destination = first:2;
+    *[data]:2 (destination + 1) = first(2);
+    *[data]:2 (destination + 2) = first(4);
+    local second:8 = carmel_sample_program_pairs(1:1);
+    *[data]:2 (destination + 3) = second:2;
+    *[data]:2 (destination + 4) = second(2);
+    *[data]:2 (destination + 5) = second(4);
+}
+@undef PROGRAM_TO_DATA_TWO

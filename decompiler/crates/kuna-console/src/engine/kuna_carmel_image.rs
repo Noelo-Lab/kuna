@@ -14,6 +14,7 @@ mod conditional_return;
 mod pc_store;
 mod peer_redirect;
 mod single_repeat;
+mod speculative_delay;
 
 pub(super) const TARGET: &str = "Carmel:BE:24:default:default";
 const SLOT: u64 = 3;
@@ -26,10 +27,12 @@ const ISSUE: &str = "carmel_issue";
 const NEXT: &str = "carmel_next_issue_size";
 const BAD_FETCH: &str = "carmel_bad_fetch";
 const IMPLICIT_REPEAT: &str = "carmel_implicit_repeat";
+const IMMUTABLE_CODE: &str = "carmel_immutable_code";
 
 enum Specialization {
     PeerRedirect(peer_redirect::Redirect),
     ConditionalReturn(conditional_return::ReturnDelay),
+    SpeculativeDelay(speculative_delay::Delay),
     DirectRepeat(single_repeat::DirectRepeat),
     BlockRepeatSelector,
     PcStore(pc_store::PcStore),
@@ -107,6 +110,12 @@ fn paint(paints: &mut Vec<ContextPaint>, var: &'static str, addr: u64, value: u3
 fn covered(paints: &[ContextPaint], addr: u64) -> bool {
     let next = paints.partition_point(|paint| paint.addr <= addr);
     next != 0 && addr < paints[next - 1].end.unwrap()
+}
+
+pub(super) fn immutable_code(extents: impl IntoIterator<Item = (u64, u64)>) -> impl Iterator<Item = ContextPaint> {
+    extents.into_iter().filter_map(|(addr, end)| {
+        (addr < end).then_some(ContextPaint { addr, end: Some(end), var: IMMUTABLE_CODE, value: 1 })
+    })
 }
 
 impl Framing {
@@ -231,7 +240,9 @@ pub(super) fn frame_xml(
     };
     let framing = frame_banked(loader, code, cliw, space_extents(readonly, code), &templates)?;
     framing.require_entries(entries)?;
-    Ok(framing.into_paints())
+    let mut paints = framing.into_paints();
+    paints.extend(immutable_code(space_extents(readonly, code)));
+    Ok(paints)
 }
 
 /// Frame executable byte extents separately from read-only data in CODE ROM.
@@ -387,6 +398,8 @@ pub(super) fn frame(
                 candidates.push((addr, Specialization::PeerRedirect(redirect)));
             } else if let Some(delay) = conditional_return::ReturnDelay::parse(&fetch) {
                 candidates.push((addr, Specialization::ConditionalReturn(delay)));
+            } else if let Some(delay) = speculative_delay::Delay::parse(&fetch) {
+                candidates.push((addr, Specialization::SpeculativeDelay(delay)));
             } else if let Some(repeat) = single_repeat::DirectRepeat::parse(&fetch) {
                 candidates.push((addr, Specialization::DirectRepeat(repeat)));
             } else if fetch[0] & 0x80 != 0 && fetch[3] == 0xcf && fetch[4] == 0x18 && fetch[5] & 2 != 0 {
@@ -413,6 +426,7 @@ pub(super) fn frame(
         let (context, safe) = match candidate {
             Specialization::PeerRedirect(redirect) => (peer_redirect::CONTEXT, redirect.admissible(start, fetch_at)?),
             Specialization::ConditionalReturn(delay) => (conditional_return::CONTEXT, delay.admissible(start, fetch_at)?),
+            Specialization::SpeculativeDelay(delay) => (speculative_delay::CONTEXT, delay.admissible(start, fetch_at)?),
             Specialization::DirectRepeat(repeat) => {
                 if let Some(plan) = repeat.plan(start, |at| result.issue_size_at(at)) {
                     if repeat.selector_count {

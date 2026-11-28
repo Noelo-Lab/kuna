@@ -13226,3 +13226,136 @@ fn carmel_compact_operand_paths_keep_address_and_result_phases_separate() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &work.path().join("operand"), &c);
 }
+
+#[test]
+fn carmel_movp2d_binds_immutable_code_and_publishes_six_data_words() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let specs = work.path().join("specs");
+    tracked_carmel_entry_specs(&specs, &[
+        ("PACFG", 0), ("ECFG", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000),
+        ("CETBL", 0), ("EST", 0), ("R0", 0x4060), ("A0", 0x20), ("SP", 0x4200),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let text = fs::read_to_string(&pspec).unwrap().replace("</context_set>",
+        "<set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set>");
+    fs::write(pspec, text).unwrap();
+    let image = work.path().join("program.xml");
+    let decode = |code: &str, payload: &str, readonly: bool| {
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+             <bytechunk space=\"code\" offset=\"0x60\" readonly=\"{readonly}\">{payload}</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"transfer\"/></binaryimage>"
+        )).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        cmd.env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+            "transfer", "--target", "Carmel:BE:24:default:default",
+            "--assert-strict", "--assert", "return %R0 unsigned short",
+        ]);
+        for i in 0..6 {
+            cmd.args(["--assert", &format!("data [data,{:#x}] volatile unsigned short data_{i}", 0x4060 + i)]);
+        }
+        common::process::output_with_timeout(
+            &mut cmd, Duration::from_secs(30), Duration::from_millis(10),
+        ).unwrap()
+    };
+    let idle = "2bec002bec00";
+    let code = format!("880004c3e042{}2bd8002bec00", idle.repeat(7));
+    let payload = "a7b9c1d3e5f789ab3e45c6f7";
+    let result = decode(&code, payload, true);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let emitted = String::from_utf8(result.stdout).unwrap();
+    assert!(!emitted.contains("halt_"), "{emitted}");
+    let c = format!("#include <stdbool.h>\n\
+        volatile unsigned short data_0, data_1, data_2, data_3, data_4, data_5;\n\
+        {emitted}\nint main(void) {{ return transfer() != 0x4066 || data_0 != 0xb9c1 ||\
+        data_1 != 0xf7a7 || data_2 != 0xd3e5 || data_3 != 0xab3e || data_4 != 0xf789 || data_5 != 0x45c6; }}");
+    let source = work.path().join("program.c");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("program"), &c);
+    for (code, payload, readonly, reason) in [
+        (code.clone(), &payload[..12], true, "immutable CODE extent"),
+        (code.clone(), payload, false, "immutable CODE extent"),
+        (format!("880004c3e04221ac202bec00{}2bd8002bec00", idle.repeat(7)), payload, true, "younger result window"),
+    ] {
+        let rejected = decode(&code, payload, readonly);
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(!rejected.status.success() && error.contains(reason), "{error}");
+    }
+    let other_count = decode(&code.replacen("c3e042", "c3e040", 1), payload, true);
+    assert!(!other_count.status.success()
+        || String::from_utf8_lossy(&other_count.stdout).contains("halt_unimplemented"));
+}
+
+#[test]
+fn carmel_mapped_le1_delay_separates_odd_agu_from_ce1_data_write() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const IDLE: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RETURN: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let work = tempfile::tempdir().unwrap();
+    let image = work.path().join("delay.bin");
+    let mut code = [IDLE; 65];
+    code[32] = [0xa8, 0x21, 0x89, 0x10, 0xb8, 0x95]; // 0x100; predicted target 0xe2.
+    code[24] = RETURN;
+    code[46] = RETURN;
+    fs::write(&image, code.as_flattened()).unwrap();
+    let decode = |specs: &Path, base: &str, entry: &str, output: &str| {
+        let out = common::process::output_with_timeout(
+            Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", specs).arg("decompile").arg(&image).args([
+                    entry, "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", base,
+                    "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                    "--assert", "data [data,0x4104] volatile unsigned short old_word",
+                    "--assert", "data [data,0x4109] volatile unsigned short new_word",
+                ]),
+            Duration::from_secs(30), Duration::from_millis(10),
+        ).unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["functions"][0].clone()
+    };
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        typedef uint64_t undefined8;\nvolatile unsigned short old_word, new_word;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (label, table, expected_status, expected_old_data) in [
+        ("execute", 0x00ff, 0x1010, 0xffff),
+        ("veto", 0xff00, 0x2000, 0xbefb),
+    ] {
+        let specs = work.path().join(label);
+        tracked_carmel_entry_specs(&specs, &[
+            ("PACFG", 0), ("ECFG", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000),
+            ("CETBL", table), ("EST", 0x18), ("EST_LIVE_IN", 0),
+            ("R2", 0x4104), ("RN2", 5), ("SP", 0x4200),
+        ], 0x100, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let text = fs::read_to_string(&pspec).unwrap().replace("</context_set>",
+            "<set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set>");
+        fs::write(pspec, text).unwrap();
+        for (output, expected) in [("R2", 0x4109), ("EST", expected_status)] {
+            let function = decode(&specs, "0xc0", "0x100", output);
+            assert!(function["error"].is_null(), "{function}");
+            let emitted = function["code"].as_str().unwrap();
+            assert!(!emitted.contains("halt_"), "{function}");
+            let name = format!("{label}_{output}");
+            writeln!(c, "#define sub_100 {name}\n{emitted}\n#undef sub_100").unwrap();
+            writeln!(checks, "old_word = 0xbefb; new_word = 0x29a2;\n\
+                if ({name}() != {expected} || old_word != {expected_old_data} || new_word != 0x29a2) return 1;").unwrap();
+        }
+    }
+    checks.push_str("return 0; }\n");
+    c.push_str(&checks);
+    let source = work.path().join("delay.c");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("delay"), &c);
+    let specs = work.path().join("execute");
+    let odd = decode(&specs, "0xc0", "0x101", "R2");
+    assert!(odd["error"].is_string()
+        || odd["code"].as_str().is_some_and(|c| c.contains("halt_unimplemented")), "{odd}");
+    fs::write(&image, code[32..].as_flattened()).unwrap();
+    let missing = decode(&specs, "0x100", "0x100", "R2");
+    assert!(missing["error"].is_string()
+        || missing["code"].as_str().is_some_and(|c| c.contains("halt_")), "{missing}");
+}

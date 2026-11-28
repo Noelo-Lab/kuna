@@ -16,8 +16,14 @@ use super::kuna_carmel_reset::{AddressAdmission, Execute, IssueEffects, Overlap,
 #[path = "kuna_carmel_io_address.rs"]
 mod io_address;
 
+#[path = "kuna_carmel_program_transfer.rs"]
+mod program_transfer;
+
 #[path = "kuna_carmel_selector.rs"]
 mod selector;
+
+#[path = "kuna_carmel_speculative_delay.rs"]
+mod speculative_delay;
 
 const CLOCKS: usize = 5;
 const MATURE_ENTRY: u8 = 1 << CLOCKS;
@@ -109,6 +115,8 @@ pub(crate) struct PhaseDecode<'a> {
     issue_slot: Option<u64>,
     isolated_result: Option<u64>,
     io_address: Option<u64>,
+    program_pairs: Option<u64>,
+    speculative_delay: Option<u64>,
     address_generation_end: Option<u64>,
     ff: Option<FfOps>,
     data: Option<DataOps>,
@@ -167,6 +175,8 @@ impl<'a> PhaseDecode<'a> {
         let issue_slot = index(b"carmel_sample_issue_slot");
         let isolated_result = index(b"carmel_require_isolated_result");
         let io_address = index(b"carmel_publish_io_address");
+        let program_pairs = index(b"carmel_sample_program_pairs");
+        let speculative_delay = index(b"carmel_prove_speculative_delay");
         let address_generation_end = index(b"carmel_address_generation_end");
         let ff = (|| Some(FfOps {
             capture: index(b"carmel_capture_ff_before_ex")?,
@@ -210,7 +220,7 @@ impl<'a> PhaseDecode<'a> {
             fixed_read_tick, fixed_load, fixed_store, end_unmodeled, omitted, idle_tick, reset, register_ex, data_ex, address_ex,
             operand_fetch, reset_admission, reset_ex_end,
             staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result,
-            io_address, address_generation_end, ff, data, cells,
+            io_address, program_pairs, speculative_delay, address_generation_end, ff, data, cells,
             selector, status, entry_fft_request })
     }
 
@@ -236,6 +246,8 @@ impl<'a> PhaseDecode<'a> {
         let mut repeat_operand_fetches = Vec::new();
         let mut isolated_results = Vec::new();
         let mut io_publications = Vec::new();
+        let mut program_transfers = Vec::new();
+        let mut speculative_delays = Vec::new();
         let mut address_ends = Vec::new();
         let mut selectors = selector::Samples::default();
         let mut need_status = false;
@@ -317,6 +329,10 @@ impl<'a> PhaseDecode<'a> {
                 isolated_results.push(op_id);
             } else if Some(index) == self.io_address {
                 io_publications.push(op_id);
+            } else if Some(index) == self.program_pairs {
+                program_transfers.push(op_id);
+            } else if Some(index) == self.speculative_delay {
+                speculative_delays.push(op_id);
             } else if Some(index) == self.address_generation_end {
                 address_ends.push((offset, op_id));
             } else if self.status.is_some_and(|status| index == status.read) {
@@ -345,7 +361,8 @@ impl<'a> PhaseDecode<'a> {
             self.lower_entry_fft_request(fd, request)?;
         }
         reads |= entry_reads;
-        let empty_entry = (!isolated_results.is_empty() || !est_restores.is_empty() || !io_publications.is_empty())
+        let empty_entry = (!isolated_results.is_empty() || !est_restores.is_empty()
+            || !io_publications.is_empty() || !speculative_delays.is_empty())
             && self.arch.with_context_db(|db| {
                 matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", fd.get_address()), Ok(1))
             });
@@ -364,6 +381,12 @@ impl<'a> PhaseDecode<'a> {
             false
         };
         io_address::lower(fd, visits, &io_publications, &address_ends, &markers, empty_entry)?;
+        if !program_transfers.is_empty() {
+            program_transfer::lower(self, fd, &program_transfers, empty_entry)?;
+        }
+        if !speculative_delays.is_empty() {
+            speculative_delay::lower(self, fd, visits, &speculative_delays, empty_entry)?;
+        }
         if !repeat_samples.is_empty() {
             prove_repeat_samples(fd, visits, &repeat_samples, self.repeat_d2_write)?;
         }
