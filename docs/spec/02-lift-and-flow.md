@@ -4230,6 +4230,9 @@ A wide DATA XOR samples the original result address and every operand
 address before applying its pointer updates. A long operand reserves both
 words even though the result commits a single word. The lift checks the
 same-issue reservations separately from any overlapping older write.
+For the short writeback forms, FFT compares the magnitude of the low
+result word's signed upper six bits with the full unsigned `FFTV` word.
+The long operand's high word still contributes to the ordinary ALU flags.
 
 The wide DATA-input arithmetic shift reads the signed source word and signed
 shift count from separate captured addresses. The count pointer advances
@@ -5704,6 +5707,13 @@ permits a phase-checked operand fetch before the ordinary writeback window
 has elapsed. Without the assertion the incoming writeback window is unknown.
 The assertion does not seed issue cells, remove port-conflict checks, or
 apply at an internal edge or to later writebacks.
+
+The parallel-left signed `MOVE A2/A3,*R0` with an idle peer reserves one
+DATA word without updating `R0`. It writes the entire sign-filled guard
+byte. Its phase-checked path arbitrates against a same-clock older store.
+The initial mapped sequential NOP pair also binds the otherwise open
+receivers of the immediately following covered parallel `ADDRUPDATE`.
+An isolated or later address update has no such binding.
 
 The covered split stack stores use both reserved addresses even when
 arithmetic is vetoed. A stack address update alone does not imply a DATA

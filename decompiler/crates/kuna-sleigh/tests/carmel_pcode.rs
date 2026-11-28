@@ -517,6 +517,25 @@ fn compact_data_move_reads_the_old_address_and_uses_the_new_signed_increment() {
 }
 
 #[test]
+fn compact_indirect_signed_move_uses_the_unmodified_r0_and_sign_extends() {
+    for (packet, dest, peer, word, result, flags) in [
+        (0x31dc90, "A2", "A3", 0xabcd, 0xffffffabcd, 0x14),
+        (0x31dcd0, "A3", "A2", 0, 0, 0xc),
+    ] {
+        let mut m = Machine::new(0, &[(packet, NOP), (NOP, NOP)], &[(0, 1, 6), (2, 1, 0)], None);
+        m.seed(&[("R0", 0x4100), ("RN0", 3), ("A2", 0x1200010002),
+                 ("A3", 0x3400030004), ("EST", 4)]);
+        m.seed_data(0x4100, word);
+        m.seed_data(0x4103, 0x1234);
+        let old_peer = m.reg(peer);
+        m.start(0).unwrap();
+        assert_eq!(m.step(), 6);
+        assert_eq!((m.reg(dest), m.reg(peer), m.reg("EST")), (result, old_peer, flags));
+        assert_eq!((m.reg("R0"), m.reg("RN0"), m.data(0x4100)), (0x4100, 3, word));
+    }
+}
+
+#[test]
 fn signed_mac_and_msu_preserve_native_wrap_limit_and_no_borrow() {
     for (word, lhs, rhs, accumulator, ecfg, result, est) in [
         (0x58d114, 2, 3, 0x7fffffffff, 0, 0x8000000005, 0x36),

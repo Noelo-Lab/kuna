@@ -25,6 +25,7 @@ const NEXT: &str = "carmel_next_issue_size";
 const BAD_FETCH: &str = "carmel_bad_fetch";
 const IMPLICIT_REPEAT: &str = "carmel_implicit_repeat";
 const ADDRUPDATE_RIGHT_R0: &str = "carmel_addrupdate_right_r0";
+const INITIAL_SEQ_NOPS: &str = "carmel_initial_seq_nops";
 
 enum Specialization {
     PeerRedirect(peer_redirect::Redirect),
@@ -283,6 +284,7 @@ pub(super) fn frame(
         if addr >= end {
             continue;
         }
+        let first_fetch = addr;
         let mut fetch = [0; FETCH as usize];
         let mut next = [0; FETCH as usize];
         loader.load_fill(&mut fetch, &Address::new(Rc::clone(code), addr))?;
@@ -293,6 +295,9 @@ pub(super) fn frame(
             } else {
                 0
             };
+            if addr == first_fetch && following_size != 0 && fetch == [0xab, 0xec, 0, 0x2b, 0xec, 0] {
+                paint(&mut result.specializations, INITIAL_SEQ_NOPS, addr + FETCH, 1);
+            }
             let left = Issue::left(&fetch);
             paint(&mut result.issues, ISSUE, addr, left as u32);
             if matches!(left, Issue::SeqLeft | Issue::Parallel) {

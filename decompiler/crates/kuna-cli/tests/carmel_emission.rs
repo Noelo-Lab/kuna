@@ -10411,6 +10411,97 @@ fn carmel_cliw_entry_read_requires_empty_older_writeback() {
     }
 }
 
+#[test]
+fn carmel_signed_r0_load_requires_a_proved_writeback_window() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("signed.xml");
+    let specs = dir.path().join("specs");
+    let source = dir.path().join("signed.c");
+    let executable = dir.path().join("signed.exe");
+    let arch = "Carmel:BE:24:default:default";
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    tracked_carmel_entry_specs(&specs, &[
+        ("R0", 0x4148), ("RN0", 3), ("EST", 0), ("CECFG1", 0),
+        ("CECFG2", 0), ("CETBL", 0), ("ECFG", 0),
+    ], 0, 0);
+    fs::write(&image, format!(
+        "<binaryimage arch=\"{arch}\">\
+         <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">31dc902bec00{}2bd8002bec00</bytechunk>\
+         <symbol space=\"code\" offset=\"0\" name=\"signed_load\"/>\
+         </binaryimage>", "2bec002bec00".repeat(8),
+    )).unwrap();
+    let original = fs::read_to_string(&pspec).unwrap();
+    for empty in [false, true] {
+        if empty {
+            fs::write(&pspec, original.replace("</context_data>",
+                "<context_set space=\"code\" first=\"0\" last=\"0\">\
+                 <set name=\"carmel_entry_wb_empty\" val=\"1\"/></context_set></context_data>")).unwrap();
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "signed_load", "--target", arch, "--assert-strict",
+                "--assert", "data [data,0x4148] volatile unsigned short data_word",
+                "--assert", "return %A2H unsigned short",
+            ]).output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        if !empty {
+            assert!(!output.status.success() && error.contains("DATA age-two writeback reservation"), "{error}");
+            continue;
+        }
+        assert!(output.status.success(), "{error}");
+        let emitted = String::from_utf8(output.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        let c = format!("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+            static _Noreturn void carmel_data_read_conflict(void) {{ abort(); }}\n\
+            volatile unsigned short data_word;\n{emitted}\n\
+            int main(void) {{\n\
+                data_word = 0x8123; if (signed_load() != 0xffff) return 1;\n\
+                data_word = 0x1234; if (signed_load() != 0) return 2;\n\
+                return 0;\n}}\n");
+        fs::write(&source, &c).unwrap();
+        run_emitted_c(&source, &executable, &c);
+    }
+}
+
+#[test]
+fn carmel_compact_initial_sequential_descriptor_binds_only_its_parallel_neighbor() {
+    let work = tempfile::tempdir().unwrap();
+    let binary = work.path().join("agu.bin");
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let owner = [0x2c, 0xb0, 0xc0, 0x2b, 0xec, 0];
+    for (prefix, word, lifted) in [
+        (vec![[0xab, 0xec, 0, 0x2b, 0xec, 0]], "0x22", true),
+        (vec![nop], "0x22", false),
+        (vec![], "0x20", false),
+        (vec![nop, [0xab, 0xec, 0, 0x2b, 0xec, 0]], "0x24", false),
+    ] {
+        let mut code = prefix;
+        code.extend([owner, nop]);
+        fs::write(&binary, code.as_flattened()).unwrap();
+        let (stdout, stderr, status) = common::run_kuna(&[
+            "raw-pcode", binary.to_str().unwrap(), word, "--raw-image", "--base", "0x20",
+            "--target", "Carmel:BE:24:default:default", "--count", "1", "--json",
+        ]);
+        let doc: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}\n{stderr}"));
+        assert_eq!(status, if lifted { 0 } else { 1 }, "{doc}\n{stderr}");
+        let instructions = doc["instructions"].as_array().unwrap();
+        if lifted {
+            let [instruction] = instructions.as_slice() else { panic!("{doc}"); };
+            let ops = instruction["ops"].as_array().unwrap();
+            for offset in [0xd0, 0xe0] {
+                assert!(ops.iter().any(|op| op["output"]["space"] == "register"
+                    && op["output"]["offset"] == offset), "{doc}");
+            }
+            assert!(!ops.iter().any(|op| matches!(op["opcode"].as_str(), Some("LOAD" | "STORE"))), "{doc}");
+        } else {
+            assert!(instructions.is_empty(), "{doc}");
+        }
+    }
+}
+
 fn run_emitted_c(source: &Path, executable: &Path, emitted: &str) {
     for opt in ["-O0", "-O2"] {
         common::process::required_output(Command::new("cc")
@@ -10864,7 +10955,20 @@ fn carmel_wide_xor_rmw_reserves_all_of_words_before_writeback() {
         // Three reads on one bus stop even with no older write.
         (R5_PAIR, 0, 0x4050, 0, None, None),
     ];
-    for (i, (packet, table, first, left, older, expected)) in rows.into_iter().enumerate() {
+    let fft_rows = [
+        // Low result 0x1800 has FFT residue +6. The pair's high word sets E.
+        (0x45f9, 5, 0x4020, 0x1800),
+        (0x45f9, 6, 0x0020, 0x1800),
+        // Low result 0x9800 has residue -26. FFTV is a full word.
+        (0xc5f9, 25, 0x4020, 0x9800),
+        (0xc5f9, 0x100, 0x0020, 0x9800),
+    ];
+    let cases = rows.into_iter().map(|(packet, table, first, left, older, result)|
+        (packet, table, first, left, older, 0, 0, result))
+        .chain(fft_rows.into_iter().map(|(left, fftv, est, dst)|
+            (R4_PAIR, 0, 0xc0aa, left, None, 0x10, fftv, Some((0x4a, 0x4048, est, dst)))));
+    let total = rows.len() + fft_rows.len();
+    for (i, (packet, table, first, left, older, ecfg, fftv, expected)) in cases.enumerate() {
         let mut code = vec![NOP; 3];
         if let Some((_, distance)) = older {
             code.push(STORE);
@@ -10880,7 +10984,7 @@ fn carmel_wide_xor_rmw_reserves_all_of_words_before_writeback() {
         tracked_carmel_entry_specs(&specs, &[
             ("R0", store_at), ("R3", r3), ("R4", 0x48), ("R5", 0x4048),
             ("PACFG", 0), ("RM4", 0), ("RL4", 0), ("RM4_ALIGN", 0xffff),
-            ("ECFG", 0), ("EST", 0), ("FFTV", 0), ("CECFG1", 0x1000),
+            ("ECFG", ecfg), ("EST", 0), ("FFTV", fftv), ("CECFG1", 0x1000),
             ("CECFG2", 0x1000), ("CETBL", table),
         ], BASE, 0);
         let (r4, r5, est, dst) = expected.unwrap_or((0, 0, 0, 0x5df9));
@@ -10919,7 +11023,7 @@ fn carmel_wide_xor_rmw_reserves_all_of_words_before_writeback() {
             let r5_word = if older.is_some_and(|(addr, _)| addr == 0x4048) { 0x5678 } else { 0x71bb };
             writeln!(calls, "if (first != {left} || dst != {dst} || r4_dec != 0xcaff || r4_upper != 0xebe7 || \
                 r4_inc != 0x8301 || r5_word != {r5_word} || r5_upper != 0x03a3 || r5_inc != 0x5dda || \
-                older_word != 0xa55a) return {};", fail + rows.len()).unwrap();
+                older_word != 0xa55a) return {};", fail + total).unwrap();
         }
     }
     c.push_str(&calls);

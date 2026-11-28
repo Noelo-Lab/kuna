@@ -161,7 +161,6 @@ fn compact_dual_redirect_counts_only_retired_peers() {
     assert!(program.insn_flow(3 * base).is_none());
 }
 
-
 #[test]
 fn ordinary_return_advances_stack_before_reading_two_reserved_words() {
     let program = raw(&[0x2b, 0xd8, 0, 0x2b, 0xec, 0, 0x2b, 0xec, 0, 0x2b, 0xec, 0], 0, &[0]).unwrap();
@@ -175,6 +174,7 @@ fn ordinary_return_advances_stack_before_reading_two_reserved_words() {
     assert!(update < reads[0].0);
     assert_eq!(ops.last().unwrap().opcode, "RETURN");
 }
+
 #[test]
 fn conditional_return_veto_skips_stack_reads_after_six_retired_increments() {
     let base = 0x1000;
@@ -188,15 +188,18 @@ fn conditional_return_veto_skips_stack_reads_after_six_retired_increments() {
         let program = raw(&bytes, base, &[entry]).unwrap();
         let (len, ops) = program.raw_pcode_at(3 * entry).unwrap();
         assert_eq!(len, 42);
-        let guard = ops.iter().position(|op| op.opcode == "CBRANCH").unwrap();
         let mut loads = ops.iter().enumerate().filter(|(_, op)| op.opcode == "LOAD");
         let first = loads.next().unwrap().0;
         let second = loads.next().unwrap().0;
         assert!(loads.next().is_none());
-        let veto = guard + ops[guard].inputs[0].offset as usize;
-        assert!(guard < first && second < veto);
-        assert_eq!(ops[veto - 1].opcode, "RETURN");
-        assert_eq!(ops[veto - 1].inputs[0].size, target_width);
+        let end = ops.iter().position(|op| op.opcode == "RETURN").unwrap();
+        let veto = end + 1;
+        assert!(first < second && second < end);
+        assert!(ops[..first].iter().enumerate().any(|(i, op)| {
+            op.opcode == "CBRANCH" && op.inputs[0].space == "const"
+                && op.inputs[0].offset == (veto - i) as u64
+        }), "no conditional edge skips both stack reads and return");
+        assert_eq!(ops[end].inputs[0].size, target_width);
         assert_eq!(ops[veto].opcode, "BRANCH");
         assert_eq!(ops[veto].inputs[0].offset, 3 * (entry + 14));
 

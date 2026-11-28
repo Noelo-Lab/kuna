@@ -282,6 +282,7 @@ define context contextreg
     carmel_powerplug_absent = (356,356) noflow
     carmel_entry_wb_empty = (357,357) noflow
     carmel_entry_pipeline_empty = (358,358) noflow
+    carmel_initial_seq_nops = (359,359) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -2698,6 +2699,17 @@ macro publish_alu_ce(flags) {
 # An idle redirect clock publishes the rails without changing other status bits.
 macro clock_ce() {
     publish_ce_feedback(EST & 0xcfff, EST);
+}
+
+:ADDRUPDATE "R4+=RN4","R0++" "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & carmel_initial_seq_nops=1 & slot_15_22=0x59 &
+     slot_12_14=3 & slot_9_11=0 & agu_modifier_0=1 & agu_modifier_1=2 &
+     agu_modifier_2=0 & agu_modifier_3=0 & slot_0_0=0 & ce_single_tick);
+    (slot_mode=0 & nop_right) {
+    modify_ptr(R4, RN4, RM4, RL4, 8:4, 1:2);
+    modify_ptr(R0, RN0, RM0, RL0, 0:4, 2:2);
+    publish_alu_ce(EST & 0xcfff);
+    build ce_single_tick;
 }
 
 :ADDRUPDATE "R0" is carmel_issue=3 & carmel_addrupdate_right_r0=1 & agu_modifier_1
@@ -8455,6 +8467,42 @@ macro checked_of_data_word(address, word) {
     phase_of_data_word(address, word);
 }
 
+macro compact_indirect_signed_move(word, lo, hi, guard) {
+    local negative:1 = word s< 0;
+    lo = word;
+    hi = 0 - zext(negative);
+    guard = 0 - negative;
+    local flags:2 = (zext(word == 0) << 3) | (zext(negative) << 4);
+    publish_alu_ce((EST & 0xcfc4) | flags);
+}
+
+@define COMPACT_INDIRECT_SIGNED_MOVE "carmel_issue=1 & slot_mode=0 & slot_9_22=0x18ee & slot_1_5=8 & slot_0_0=0 & (slot_6_8=2 | slot_6_8=3) & indexed_load_acc"
+@define COMPACT_INDIRECT_SIGNED_PORTS "indexed_load_lo & indexed_load_hi & indexed_load_guard"
+
+:MOVE indexed_load_acc,"*R0" "||" nop_right is
+    ($(COMPACT_INDIRECT_SIGNED_MOVE)); (slot_mode=0 & nop_right) unimpl
+
+:MOVE indexed_load_acc,"*R0" "||" nop_right is
+    ($(COMPACT_INDIRECT_SIGNED_MOVE) & $(COMPACT_INDIRECT_SIGNED_PORTS) & carmel_phase_emit=0);
+    (slot_mode=0 & nop_right) {
+    local word:2 = *[data]:2 R0;
+    compact_indirect_signed_move(word, indexed_load_lo, indexed_load_hi, indexed_load_guard);
+}
+
+:MOVE indexed_load_acc,"*R0" "||" nop_right is
+    ($(COMPACT_INDIRECT_SIGNED_MOVE) & $(COMPACT_INDIRECT_SIGNED_PORTS) & carmel_phase_emit=1
+     & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick);
+    (slot_mode=0 & nop_right) {
+    local address:2 = R0;
+    local word:2;
+    checked_of_data_word(address, word);
+    compact_indirect_signed_move(word, indexed_load_lo, indexed_load_hi, indexed_load_guard);
+    build ce_single_tick;
+}
+
+@undef COMPACT_INDIRECT_SIGNED_PORTS
+@undef COMPACT_INDIRECT_SIGNED_MOVE
+
 macro compact_word_subtract_address(first, second) {
     first = R1;
     second = R2;
@@ -12358,7 +12406,13 @@ macro wide_xor_word_result(first, low, high, word) {
     local flags:2;
     shift_flags(result, 0:1, flags);
     local status:2 = (EST & 0xcfc7) | flags;
-    compact_pair_fft(result, result, 0:1, status);
+    if ((ECFG & 0x10) == 0 || (status & 0x4000) != 0) goto <feedback>;
+    local tap:2 = xor_word s>> 10;
+    local threshold:4 = zext(FFTV);
+    local signed_tap:4 = sext(tap);
+    if (signed_tap s>= -threshold && signed_tap s<= threshold) goto <feedback>;
+    status = status | 0x4000;
+  <feedback>
     publish_alu_ce(status);
     word = result:2;
 }
