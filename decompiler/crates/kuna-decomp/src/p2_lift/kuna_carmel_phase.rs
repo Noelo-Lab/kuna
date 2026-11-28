@@ -40,7 +40,6 @@ const GLOBAL_ISSUE_CELLS: u32 = 0x3c000;
 const GLOBAL_CELL_SHIFT: u32 = 7 * SLOTTED_CELLS;
 // The four global positions (112–115) precede the eight VAR1 slot bits.
 const VAR1_CELL_SHIFT: u32 = 8 * SLOTTED_CELLS + 4;
-const INC_ISSUE_CELLS: [u32; 4] = [3, 4, 5, 10];
 
 #[derive(Clone, Copy)]
 struct FfOps {
@@ -75,6 +74,7 @@ struct CellOps {
     read: u64,
     write: u64,
     write_inc: Option<u64>,
+    write_copy_va2: Option<u64>,
     tick: u64,
 }
 
@@ -171,6 +171,7 @@ impl<'a> PhaseDecode<'a> {
             read: index(b"carmel_read_issue_cell")?,
             write: index(b"carmel_write_issue_cell")?,
             write_inc: index(b"carmel_write_inc_issue_cell"),
+            write_copy_va2: index(b"carmel_write_copy_va2_cell"),
             tick: index(b"carmel_record_cell_admission")?,
         }))();
         let selector = selector::Ops::resolve(index);
@@ -501,7 +502,7 @@ impl<'a> PhaseDecode<'a> {
             matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
         });
         let inputs = incoming_proofs(fd, visits, &blocks, &traces, issue_cells, entry_wb_empty);
-        let mut observes_inc_cells = None;
+        let mut observed_optional_cells = [None; 2];
         let mut data_window = if scheduled_data {
             self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces, &data_delays)?
         } else {
@@ -557,9 +558,10 @@ impl<'a> PhaseDecode<'a> {
                     Event::OpaqueTransfer(op) if proof.typed_wb != 0 => {
                         return Err(sample_error(fd, op, "DATA writeback before opaque control transfer"));
                     }
-                    Event::Cell(_, cell, CellAccess::IncWrite) if proof.cell_bit(cell).is_none()
-                        && INC_ISSUE_CELLS.contains(&cell)
-                        && !*observes_inc_cells.get_or_insert_with(|| self.observes_inc_cells(fd)) => {}
+                    Event::Cell(_, cell, CellAccess::OptionalWrite(banks)) if proof.cell_bit(cell).is_none()
+                        && banks.cells().contains(&cell)
+                        && !*observed_optional_cells[banks as usize]
+                            .get_or_insert_with(|| self.observes_issue_cells(fd, banks.cells())) => {}
                     Event::Cell(op, cell, access) if proof.cell_bit(cell)
                         .is_none_or(|bit| access == CellAccess::Read && proof.cells & bit == 0) => {
                         return Err(sample_error(fd, op, "issue cell"));
@@ -649,7 +651,7 @@ impl<'a> PhaseDecode<'a> {
                             fd.op_set_input(read, offset, 0)?;
                         }
                     }
-                    Event::Cell(id, cell, CellAccess::IncWrite) if proof.cell_bit(cell).is_none() => {
+                    Event::Cell(id, cell, CellAccess::OptionalWrite(_)) if proof.cell_bit(cell).is_none() => {
                         fd.op_destroy(id);
                     }
                     Event::Cell(id, cell, access) => {
@@ -860,14 +862,13 @@ impl PhaseDecode<'_> {
 }
 
 impl PhaseDecode<'_> {
-    /// INC's slot writes are private unless a reachable operation reads them
-    /// or a prototype observes one of the physical words.
-    fn observes_inc_cells(&self, fd: &Funcdata) -> bool {
+    /// Only tagged producers may omit writes to unbound, unobserved physical cells.
+    fn observes_issue_cells(&self, fd: &Funcdata, cells: &[u32]) -> bool {
         let Ok(base) = self.translate.get_register_varnode(b"MAC1_MIDDLE_0") else { return true };
         let Some(space) = base.space else { return true };
         let overlaps = |addr: &Address, size: i32| {
             size > 0 && addr.get_space().is_some_and(|s| s.get_index() == space.get_index())
-                && INC_ISSUE_CELLS.into_iter().any(|cell| {
+                && cells.iter().copied().any(|cell| {
                     let start = base.offset + u64::from(cell) * 64;
                     addr.get_offset() < start + 64 && start < addr.get_offset().saturating_add(size as u64)
                 })
@@ -884,7 +885,7 @@ impl PhaseDecode<'_> {
             let op = fd.obank().get(id).unwrap();
             op.get_parent().is_some() && (matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
                 || (userop(fd, op) == Some(read) && op.get_in(1).and_then(|id| fd.vbank().get(id))
-                    .is_none_or(|word| !word.is_constant() || INC_ISSUE_CELLS.contains(&(word.get_offset() as u32))))
+                    .is_none_or(|word| !word.is_constant() || cells.contains(&(word.get_offset() as u32))))
                 || (0..op.num_input()).any(|i| op.get_in(i).and_then(|id| fd.vbank().get(id))
                     .is_some_and(|vn| overlaps(vn.get_addr(), vn.get_size()))))
         })
@@ -1410,17 +1411,33 @@ struct Boundary {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum OptionalCells {
+    Inc,
+    CopyVa2,
+}
+
+impl OptionalCells {
+    fn cells(self) -> &'static [u32] {
+        match self {
+            Self::Inc => &[3, 4, 5, 10],
+            Self::CopyVa2 => &[7],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CellAccess {
     Read,
     Write,
-    IncWrite,
+    OptionalWrite(OptionalCells),
 }
 
 impl CellOps {
     fn access(self, index: u64) -> Option<CellAccess> {
         if index == self.read { Some(CellAccess::Read) }
         else if index == self.write { Some(CellAccess::Write) }
-        else if Some(index) == self.write_inc { Some(CellAccess::IncWrite) }
+        else if Some(index) == self.write_inc { Some(CellAccess::OptionalWrite(OptionalCells::Inc)) }
+        else if Some(index) == self.write_copy_va2 { Some(CellAccess::OptionalWrite(OptionalCells::CopyVa2)) }
         else { None }
     }
 }
@@ -1546,7 +1563,7 @@ impl Event {
                 typed_wb: proof.typed_wb | u8::from(typed),
                 ..proof
             },
-            Self::Cell(_, cell, CellAccess::Write | CellAccess::IncWrite) => Proof {
+            Self::Cell(_, cell, CellAccess::Write | CellAccess::OptionalWrite(_)) => Proof {
                 cells: proof.cells | proof.cell_bit(cell).unwrap_or(0),
                 ..proof
             },

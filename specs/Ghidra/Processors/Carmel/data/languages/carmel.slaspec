@@ -251,6 +251,7 @@ define register offset=0x800 size=8 [ VAR1_CELL_0 VAR1_CELL_1 VAR1_CELL_2 VAR1_C
 define pcodeop carmel_read_issue_cell;
 define pcodeop carmel_write_issue_cell;
 define pcodeop carmel_write_inc_issue_cell;
+define pcodeop carmel_write_copy_va2_cell;
 define pcodeop carmel_record_cell_admission;
 define pcodeop carmel_record_admission;
 define pcodeop carmel_read_address_admission;
@@ -4124,7 +4125,7 @@ unqualified_indexed_copy: compact_indexed_copy_ports is
     (slot_mode=0 & nop_right) {
     local address:2 = pair_ptr_1;
     local cell:8 = zext(address);
-    carmel_write_issue_cell(7:1, cell);
+    carmel_write_copy_va2_cell(7:1, cell);
     build compact_indexed_copy_ports;
     build reset_of_live;
     if (reset_of_live == 0) goto <canceled>;

@@ -2905,6 +2905,45 @@ fn carmel_reset_retires_staged_wb_data_with_old_config_and_ex_with_new_config() 
 }
 
 #[test]
+fn carmel_reset_copy_va2_remains_required_when_observed() {
+    const STORE: [u8; 6] = [0x80, 0x56, 0x78, 0xc6, 0x40, 0];
+    const INC: [u8; 6] = [0x21, 0xac, 0x20, 0x2b, 0xec, 0];
+    const COPY: [u8; 6] = [0x31, 0x4b, 0xae, 0x2b, 0xec, 0];
+    const LOAD: [u8; 6] = [0x31, 0xdc, 0x92, 0x2b, 0xec, 0];
+    const RESET: [u8; 6] = [0xb4, 0xd1, 0x1d, 0xca, 0x74, 0x52];
+    const POP: [u8; 6] = [0x08, 0xb9, 0x1c, 0xcb, 0x14, 0x52];
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let scratch = tempfile::tempdir().unwrap();
+    let binary = scratch.path().join("reset-va2.bin");
+    let mut body = vec![STORE, INC, COPY, LOAD, RESET];
+    body.extend([NOP; 8]);
+    let command = |output: &str| {
+        let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        kuna.arg("decompile").arg(&binary).args([
+            "0x1000", "--addr", "--raw-image", "--base", "0x1000", "--target", "Carmel:BE:24:default:default",
+            "--assert-strict", "--assert", output,
+        ]);
+        kuna
+    };
+    let rejects_unbound = |output| {
+        let result = command(output).output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && stderr.contains("Unproved Carmel issue cell at CODE 0x1004"),
+            "{stderr}");
+    };
+    body.extend([RET, NOP, NOP]);
+    fs::write(&binary, body.as_flattened()).unwrap();
+    rejects_unbound("return %VA2_CELL_0 unsigned long long");
+    body.truncate(body.len() - 3);
+    body.push(POP);
+    body.extend([NOP; 4]);
+    body.extend([RET, NOP, NOP]);
+    fs::write(&binary, body.as_flattened()).unwrap();
+    rejects_unbound("return %A0L unsigned short");
+}
+
+#[test]
 fn carmel_reset_preserves_copy_operand_before_overlapping_writeback() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
@@ -7320,7 +7359,8 @@ fn carmel_repeat_elides_only_unobserved_inc_slot_writes() {
     let output = common::process::required_output(&mut command("return %A0L unsigned short"));
     let emitted = String::from_utf8(output.stdout).unwrap();
     assert!(!emitted.contains("halt_"), "{emitted}");
-    let c = format!("#include <stdbool.h>\n#include <stdint.h>\n{emitted}\
+    let c = format!("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        void carmel_zero_repeat_count(void) {{ abort(); }}\n{emitted}\
         \nint main(void) {{ return sub_0(10, 0, 1) != 13 || sub_0(10, 0, 3) != 19; }}\n");
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &exe, &c);
