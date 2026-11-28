@@ -1080,20 +1080,21 @@ fn prove_isolated_results(
     for &marker in windows {
         let op = fd.obank().get(marker).unwrap();
         let bound = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
-        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13) {
+        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13 | 0x23) {
             return Err(sample_error(fd, marker, "isolated result bound"));
         }
         let root = op.get_addr();
         let mut at = root;
-        // Do not infer drained WB from a function label. Nor can a
-        // disconnected input sample an unproved older ALU writer.
-        let compact_sub = bound.get_offset() == 0x13;
-        if compact_sub {
+        // These routes sample at a drained entry, before any older WB or
+        // disconnected ALU input writer can intervene.
+        let data_store = bound.get_offset() == 0x13;
+        let register_result = bound.get_offset() == 0x23;
+        if data_store || register_result {
             if !empty_entry || !empty_wb || at != fd.get_address()
-                || incoming.contains_key(&at.get_offset()) || compact_sub_entry {
+                || incoming.contains_key(&at.get_offset()) || (data_store && compact_sub_entry) {
                 return Err(sample_error(fd, marker, "compact SUB entry window"));
             }
-            compact_sub_entry = true;
+            compact_sub_entry |= data_store;
         }
         // Four older physical issues cover address generation through writeback.
         for _ in 0..4 {
@@ -1120,8 +1121,11 @@ fn prove_isolated_results(
         for age in 0..(bound.get_offset() & 0xf) {
             // One bound sequential address-only peer can update pointers
             // without touching the captured DATA address or ALU1 operands.
-            at = following(at, compact_sub && age == 0)
+            at = following(at, (data_store || register_result) && age == 0)
                 .ok_or_else(|| sample_error(fd, marker, "younger result window"))?;
+            if register_result && age == 0 && !address_only(at) {
+                return Err(sample_error(fd, marker, "compact SUB younger AGU"));
+            }
         }
     }
     let mut destinations = Vec::new();

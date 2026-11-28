@@ -3906,6 +3906,13 @@ with the retained right ALU input supplied at a proved function entry. A
 qualified form can update the source pointer even when execution vetoes
 DATA publication. The lift requires drained DATA writeback at entry and
 does not admit a younger DATA operation in the result window.
+The covered accumulator `SUB` instead reserves two DATA words and reads
+both at their old addresses. Its independent odd address update still
+takes effect if those reads contend; neither operand nor the result is
+published on that path.
+
+A missing left selector paired with the covered parallel `INC` discards
+both lanes, but it still advances one issue and publishes CE feedback.
 
 Parallel roots sample both compact lanes before committing their register
 effects. A Carmel delay is measured in issues, not fetches. For a one-issue

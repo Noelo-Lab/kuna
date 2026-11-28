@@ -356,6 +356,9 @@ pub(super) fn frame(
                         for (field, value) in addrupdate::Binding::ROUTES.into_iter().zip(binding.values()) {
                             paint(&mut result.specializations, field, at, value);
                         }
+                        if odd && fetch == [0x85, 0x01, 0xed, 0x2c, 0xbe, 0x08] {
+                            paint(&mut result.specializations, "carmel_compact_sub_agu", addr, 1);
+                        }
                     }
                 }
                 for (slot, rejected) in faults.into_iter().enumerate() {

@@ -360,6 +360,7 @@ define context contextreg
     carmel_compact_odd_agu = (408,408) noflow
     carmel_immutable_code = (409,409) noflow
     carmel_speculative_delay_mapped = (410,410) noflow
+    carmel_compact_sub_agu = (416,416) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -9492,6 +9493,50 @@ macro compact_subtract_data(destination, source, step, modulo, bound, alignment,
         sub_modified_bound, sub_modified_alignment, sub_modified_shift, incoming, admitted, enabled);
 }
 @undef COMPACT_SUB_WORD
+
+# The mapped odd update executes its RA even when these two reads conflict.
+# On the successful path its own constructor performs the update once.
+:SUB "CE1" "A0","*R6++","*R7" is carmel_issue=2 & slot_mode=1 & $(COMPACT_ENTRY_ALU)
+    & carmel_compact_sub_agu=1 & slot_16_22=5 & slot_14_15=0 & slot_11_13=0
+    & slot_6_10=7 & slot_1_5=22 & slot_0_0=1 {
+    carmel_require_isolated_result(0x23:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming;
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    if (admitted == 0) goto <publish>;
+    local left:2 = R6;
+    local right:2 = R7;
+    modify_native_agu(R6, 1:2, RM6, RL6, RM6_ALIGN, 12:4, 4:2);
+    if (((left ^ right) & 0xc001) != 0) goto <fetch>;
+    local quarter:2 = left & 0xc000;
+    if (quarter == 0 || quarter == 0xc000) goto <fetch>;
+    modify_ptr(R1, RN1, RM0, RL0, 2:4, 1:2);
+  <stopped>
+    carmel_data_read_conflict();
+    goto <stopped>;
+  <fetch>
+    carmel_single_data_load();
+    local right_word:2 = *[data]:2 right;
+    carmel_single_data_load();
+    local left_word:2 = *[data]:2 left;
+    local lhs:8 = sext(left_word);
+    local rhs:8 = sext(right_word);
+    carmel_write_issue_cell(3:1, lhs);
+    carmel_write_issue_cell(4:1, rhs);
+    carmel_write_issue_cell(5:1, 0x083f:8);
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local raw:8 = (lhs & 0xffffffffff) + (~rhs & 0xffffffffff) + 1;
+    local result:8;
+    wide_retained_alu1_finish(raw, lhs - rhs, 0x083f:2, incoming, result, flags);
+    carmel_write_issue_cell(10:1, result);
+    write_accumulator40(A0L, A0H, GB0, result);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, flags);
+    carmel_publish_ex_status();
+    record_issue_cells(0:2);
+}
 
 @undef COMPACT_ENTRY_ALU
 
@@ -20674,6 +20719,15 @@ macro compact_r1_odd_postmodify() {
 
 raw_left: slot_raw is slot_raw & slot_mode=0 { }
 raw_right: slot_raw is slot_raw & slot_mode=0 { }
+# This missing left selector suppresses the paired INC but still issues one clock.
+:raw24 raw_left "||" raw_right is
+    (carmel_issue=1 & slot_mode=0 & slot_18_22=0x19 & raw_left & ex_status & ex_status_done & ce_idle_tick);
+    (slot_mode=0 & slot_0_22=0x21ac20 & raw_right) {
+    build ex_status;
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    build ce_idle_tick;
+}
 :raw24 slot_raw is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_raw unimpl
 :raw24 raw_left "||" raw_right is (carmel_issue=1 & slot_mode=0 & raw_left); (slot_mode=0 & raw_right) unimpl
 :raw48 wide_left,wide_right is (((carmel_issue=4 & wide_left_mode=0) | (carmel_issue=5 & wide_left_mode=1)) & wide_right_mode=1) & wide_left & wide_right unimpl

@@ -12736,6 +12736,69 @@ fn carmel_compact_alu_separates_address_and_retained_input() {
 }
 
 #[test]
+fn carmel_compact_residual_retains_independent_agu_and_empty_clock() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let image = work.path().join("compact.bin");
+    let source = work.path().join("compact.c");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        #define CONCAT12(h,l) (((uint32_t)(uint8_t)(h) << 16) | (uint16_t)(l))\n\
+        #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n\
+        #define CONCAT32(h,l) (((uint64_t)(uint32_t)(h) << 16) | (uint16_t)(l))\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        static volatile unsigned short left_data, right_data, next_data;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (packet, output, expected)) in [
+        ("8501ed2cbe08", "A0L", 0xff6b),
+        ("8501ed2cbe08", "R1", 0x4042),
+        ("8501ed2cbe08", "R6", 0x8049),
+        ("8501ed2cbe08", "EST", 0x3010),
+        ("64910d21ac20", "A0L", 0x1234),
+        ("64910d21ac20", "EST", 0x3000),
+    ].into_iter().enumerate() {
+        let specs = work.path().join(format!("specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("R1", 0x4040), ("RN1", 2), ("R6", 0x8048), ("R7", 0xc048), ("A0L", 0x1234),
+            ("PACFG", 0),
+            ("EST", 0), ("EST_LIVE_IN", 0), ("ECFG", 0), ("CECFG1", 0x1000), ("CECFG2", 0),
+            ("CETBL", 0xffff), ("CE_ADMISSION_BEFORE_0", 1),
+        ], 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let xml = fs::read_to_string(&pspec).unwrap()
+            .replace("</context_set>", "<set name=\"carmel_entry_wb_empty\" val=\"1\"/></context_set>");
+        fs::write(pspec, xml).unwrap();
+        let hex = format!("{packet}{}2bd8002bec00", "2bec002bec00".repeat(6));
+        let code: Vec<_> = hex.as_bytes().chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
+        fs::write(&image, code).unwrap();
+        let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                "--assert", "data [data,0x8048] volatile unsigned short left_data",
+                "--assert", "data [data,0x8049] volatile unsigned short next_data",
+                "--assert", "data [data,0xc048] volatile unsigned short right_data",
+            ]));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &report["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        let code = function["code"].as_str().unwrap();
+        assert!(!code.contains("halt_"), "{packet}: {code}");
+        writeln!(c, "#define sub_0 compact_residual_{i}\n{code}\n#undef sub_0").unwrap();
+        writeln!(checks, "left_data=0x8123; next_data=0x7777; right_data=0x81b8;\n\
+            if (compact_residual_{i}() != {expected} || left_data != 0x8123 || next_data != 0x7777 || right_data != 0x81b8) return {};",
+            i + 1).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("compact"), &c);
+}
+
+#[test]
 fn carmel_detached_shift_preserves_full_result_and_live_carry() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
