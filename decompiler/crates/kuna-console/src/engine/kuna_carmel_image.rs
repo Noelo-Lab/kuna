@@ -11,6 +11,7 @@ mod addrupdate;
 mod block_repeat;
 mod compact_target;
 mod conditional_return;
+mod horizon_break;
 mod pc_store;
 mod peer_redirect;
 mod single_repeat;
@@ -33,8 +34,10 @@ enum Specialization {
     PeerRedirect(peer_redirect::Redirect),
     ConditionalReturn(conditional_return::ReturnDelay),
     SpeculativeDelay(speculative_delay::Delay),
+    HorizonBreak(horizon_break::Break),
     DirectRepeat(single_repeat::DirectRepeat),
     BlockRepeatSelector,
+    SequentialRepeatPeer,
     PcStore(pc_store::PcStore),
     ImplicitRepeat,
 }
@@ -375,6 +378,12 @@ pub(super) fn frame(
                     paint(&mut result.specializations, "carmel_compact_odd_agu", addr + SLOT, 1);
                 }
                 paint(&mut result.issues, ISSUE, addr + SLOT, Issue::SeqRight as u32);
+                if fetch[0] == 0xaa && (1..0x80).contains(&fetch[1])
+                    && fetch[2] & 3 == 3 && fetch[2] >> 2 >= 8
+                    && u32::from_be_bytes([0, fetch[3], fetch[4], fetch[5]]) & 0xff_f8c1 == 0x42_a801
+                {
+                    candidates.push((addr, Specialization::SequentialRepeatPeer));
+                }
                 paint(&mut result.next_sizes, NEXT, addr, SLOT as u32);
                 if following_size != 0 {
                     paint(&mut result.next_sizes, NEXT, addr + SLOT, following_size);
@@ -403,6 +412,8 @@ pub(super) fn frame(
                 candidates.push((addr, Specialization::ConditionalReturn(delay)));
             } else if let Some(delay) = speculative_delay::Delay::parse(&fetch) {
                 candidates.push((addr, Specialization::SpeculativeDelay(delay)));
+            } else if let Some(branch) = horizon_break::Break::parse(&fetch) {
+                candidates.push((addr, Specialization::HorizonBreak(branch)));
             } else if let Some(repeat) = single_repeat::DirectRepeat::parse(&fetch) {
                 candidates.push((addr, Specialization::DirectRepeat(repeat)));
             } else if fetch[0] & 0x80 != 0 && fetch[3] == 0xcf && fetch[4] == 0x18 && fetch[5] & 2 != 0 {
@@ -430,6 +441,7 @@ pub(super) fn frame(
             Specialization::PeerRedirect(redirect) => (peer_redirect::CONTEXT, redirect.admissible(start, fetch_at)?),
             Specialization::ConditionalReturn(delay) => (conditional_return::CONTEXT, delay.admissible(start, fetch_at)?),
             Specialization::SpeculativeDelay(delay) => (speculative_delay::CONTEXT, delay.admissible(start, fetch_at)?),
+            Specialization::HorizonBreak(branch) => (horizon_break::CONTEXT, branch.admissible(start, fetch_at)?),
             Specialization::DirectRepeat(repeat) => {
                 if let Some(plan) = repeat.plan(start, |at| result.issue_size_at(at)) {
                     if repeat.selector_count {
@@ -451,6 +463,21 @@ pub(super) fn frame(
                     }
                 }
                 (single_repeat::SELECTOR_SAFE, safe)
+            }
+            Specialization::SequentialRepeatPeer => {
+                // Only these three literal idle issues can overlap the peer's
+                // OF through WB. Loop-bank publication does not change them.
+                let mut idle = true;
+                for i in 1..=3 {
+                    if fetch_at(start + i * FETCH)? != Some([0x2b, 0xec, 0, 0x2b, 0xec, 0]) {
+                        idle = false;
+                        break;
+                    }
+                }
+                if idle {
+                    paint(&mut result.specializations, "carmel_sequential_repeat_peer", start + SLOT, 1);
+                }
+                continue;
             }
             Specialization::PcStore(store) => {
                 if let Some(delta) = store.plan(start, |at| result.issue_size_at(at), fetch_at)? {

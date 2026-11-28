@@ -9067,6 +9067,63 @@ fn carmel_compact_mpy_samples_physical_inputs_and_publishes_x1() {
 }
 
 #[test]
+fn carmel_sequential_repeat_retires_signed_multiply_peer_once() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let binary = common::scratch_file("carmel-repeat-mpy-peer", "bin");
+    let specs = binary.with_extension("specs");
+    let source = binary.with_extension("c");
+    let executable = binary.with_extension("exe");
+    cold_carmel_loop_specs(&specs, &[]);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let config = fs::read_to_string(&pspec).unwrap().replace("</context_data>",
+        "<context_set space=\"code\" first=\"0x3000\" last=\"0x3000\">\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set></context_data>");
+    fs::write(&pspec, config).unwrap();
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let mut code = [nop; 33];
+    code[0] = [0xaa, 0x32, 0x2f, 0x42, 0xa8, 0x35];
+    // The original runs out of mapped CODE after this idle suffix;
+    // observe it with a return after the last non-idle effect instead.
+    code[32] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    fs::write(&binary, code.as_flattened()).unwrap();
+
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n");
+    let mut calls = String::from("int main(void) {\n");
+    let outputs = [("A0H", 0x15ae), ("EST", 0x3000), ("LC1", 0), ("LSA1L", 0x1006),
+                   ("LEA1L", 0x100a), ("PSTATUS", 0x10)];
+    for (i, (reg, expected)) in outputs.into_iter().enumerate() {
+        let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+            "0x1000", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+            "--base", "0x1000", "--json", "--assert-strict", "--assert",
+            &format!("return %{reg} unsigned short"),
+        ]);
+        for (n, input) in ["A0H", "A2H", "X1", "EST", "ECFG", "CECFG1", "CECFG2", "CETBL"].into_iter().enumerate() {
+            kuna.args(["--assert", &format!("param {n} %{input} unsigned short in_{n}")]);
+        }
+        let out = common::process::required_output(&mut kuna);
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(json["assertions"].as_array().unwrap().iter().all(|a| a["status"] == "applied"), "{json}");
+        let fun = &json["functions"][0];
+        let text = fun["code"].as_str().unwrap();
+        assert!(fun["error"].is_null() && !text.contains("halt_"), "{fun}");
+        writeln!(c, "#define sub_1000 observe_{i}\n{text}\n#undef sub_1000").unwrap();
+        writeln!(calls, "if (observe_{i}(0x4338,0xb008,0xba98,0,0,0x1000,0x1000,0xffff) != {expected:#x}) return {};",
+                 i + 1).unwrap();
+    }
+    calls.push_str("return 0;\n}\n");
+    c.push_str(&calls);
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &executable, &c);
+    fs::remove_dir_all(specs).unwrap();
+    for file in [binary, source, executable] {
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
 fn carmel_compact_secondary_extract_does_not_consume_the_data_ports() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
@@ -13421,4 +13478,64 @@ fn carmel_mapped_le1_delay_separates_odd_agu_from_ce1_data_write() {
     let missing = decode(&specs, "0x100", "0x100", "R2");
     assert!(missing["error"].is_string()
         || missing["code"].as_str().is_some_and(|c| c.contains("halt_")), "{missing}");
+}
+
+#[test]
+fn carmel_cold_or_break_reads_both_ports_before_redirect() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let specs = work.path().join("specs");
+    let image = work.path().join("flow.bin");
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let mut code = [nop; 32];
+    code[0] = [0x69, 0x0f, 0x90, 0x29, 0x06, 0x63];
+    // A wrong fallthrough updates A1 instead of just traversing the two delays.
+    code[5] = [0x21, 0xac, 0x62, 0x2b, 0xec, 0];
+    code[23] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    fs::write(&image, code.as_flattened()).unwrap();
+    tracked_carmel_entry_specs(&specs, &[
+        ("PACFG", 0), ("PSTATUS", 0x10), ("R0", 0x40), ("R6", 0x8048), ("SP", 0x4040),
+        ("EST", 0), ("EST_LIVE_IN", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
+    ], 0x1000, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let text = fs::read_to_string(&pspec).unwrap().replace("</context_set>",
+        "<set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+         <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+         <set name=\"carmel_powerplug_absent\" val=\"1\"/></context_set>");
+    fs::write(pspec, text).unwrap();
+    let lift = |reg| {
+        let out = common::process::output_with_timeout(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "0x1000", "--addr", "--json", "--raw-image", "--target", "Carmel:BE:24:default:default",
+                "--base", "0x1000", "--assert-strict", "--assert", &format!("return %{reg} unsigned short"),
+                "--assert", "data [data,0x40] volatile unsigned short short0",
+                "--assert", "data [data,0x8048] volatile unsigned short short1",
+            ]), Duration::from_secs(30), Duration::from_millis(10)).unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["functions"][0].clone()
+    };
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        typedef unsigned short ushort;\nvolatile unsigned short short0, short1;\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n");
+    for reg in ["A1L", "EST", "R0", "R6"] {
+        let function = lift(reg);
+        assert!(function["error"].is_null(), "{function}");
+        let body = function["code"].as_str().unwrap();
+        assert!(!body.contains("halt_"), "{function}");
+        writeln!(c, "#define sub_1000 observe_{reg}\n{body}\n#undef sub_1000").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        short0 = 0x8258; short1 = 0xa149;\n\
+        if (observe_A1L() != 0xa359 || observe_EST() != 0x3000 ||\n\
+            observe_R0() != 0x41 || observe_R6() != 0x8047) return 1;\n\
+        short0 = short1 = 0;\n\
+        return observe_A1L() != 0 || observe_EST() != 0x3008;\n}\n");
+    let source = work.path().join("flow.c");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("flow"), &c);
+    fs::write(&image, code[..10].as_flattened()).unwrap();
+    let missing = lift("A1L");
+    assert!(missing["error"].is_string()
+        || missing["code"].as_str().is_some_and(|s| s.contains("halt_unimplemented")), "{missing}");
 }

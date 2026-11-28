@@ -361,6 +361,8 @@ define context contextreg
     carmel_immutable_code = (409,409) noflow
     carmel_speculative_delay_mapped = (410,410) noflow
     carmel_compact_sub_agu = (416,416) noflow
+    carmel_horizon_break_mapped = (432,432) noflow
+    carmel_sequential_repeat_peer = (424,424) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -8725,6 +8727,38 @@ macro compact_token_mpy_data(lo, hi, guard, ptr, modulo, bound, shift, latch, cf
     compact_token_mpy_square(compact_aux_dst_lo, compact_aux_dst_hi, compact_aux_dst_guard,
                              compact_mul_right, CECFG1, 0:2, compact_token_ce1);
 }
+
+compact_seq_mpy_visibility: is carmel_phase_emit=0 { }
+compact_seq_mpy_visibility: is $(LIVE_STATUS_PHASE) & carmel_sequential_repeat_peer=0 {
+    carmel_require_isolated_result(3:1);
+}
+compact_seq_mpy_visibility: is $(LIVE_STATUS_PHASE) & carmel_sequential_repeat_peer=1 {
+    carmel_require_isolated_result(0x33:1);
+}
+
+:MPY "CE1" compact_square_hi,"X1",compact_square_right is
+    carmel_issue=3 & slot_mode=0 & slot_12_22=0x42a & slot_11_11=1 & slot_8_10<6 &
+    compact_square_hi & slot_6_7=0 & slot_1_5>=24 & slot_1_5<28 & compact_square_right &
+    slot_0_0=1 & compact_seq_mpy_visibility & ex_status & ex_status_done & ce_single_tick {
+    build compact_seq_mpy_visibility;
+    local incoming:2 = ex_status;
+    local flags:2 = incoming & 0xcfff;
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local product:8;
+    raw_mac_product(X1, compact_square_right, 1:1, 1:1, product);
+    local result:8;
+    local active:2;
+    raw_mac_finish(product, product & 0xffffffffff, 1:1, 1:1, 0:1, result, active);
+    compact_square_hi = result(2);
+    raw_mac_flags(flags, active, 0:4);
+  <publish>
+    publish_ce_feedback(flags, incoming);
+    build ex_status_done;
+    build ce_single_tick;
+}
+
 :^nop_left "||" "MPY" compact_token_ce2 compact_aux_acc_dst,compact_token_left_mpy,compact_mul_right is
     ($(COMPACT_TOKEN_PAR) & nop_left); (slot_mode=0 & $(COMPACT_TOKEN_MPY_SQUARE) & compact_token_ce2) {
     compact_token_mpy_square(compact_aux_dst_lo, compact_aux_dst_hi, compact_aux_dst_guard,
@@ -20455,6 +20489,7 @@ compact_ports_subb_addr: "*R6+=RN6","*R7++" is slot_11_14=14 & slot_1_5=23 {
 @include "carmel_cliw_data.sinc"
 @include "carmel_program_transfer.sinc"
 @include "carmel_speculative_delay.sinc"
+@include "carmel_horizon_control.sinc"
 
 # Only the qualified short MA1/MA2 write ports are visible to DATA.
 cliw_ma1_clear: is cliw_ma1_write=0 { }

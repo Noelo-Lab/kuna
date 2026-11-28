@@ -370,7 +370,7 @@ impl<'a> PhaseDecode<'a> {
             let empty_wb = self.arch.with_context_db(|db| {
                 matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
             });
-            prove_isolated_results(fd, visits, &isolated_results, &markers, &address_ends,
+            prove_isolated_results(self, fd, visits, &isolated_results, &markers, &address_ends,
                 empty_entry, empty_wb, &est_restores, |at| {
                 self.arch.with_context_db(|db| {
                     matches!(db.get_variable_value(b"carmel_issue", at), Ok(3))
@@ -1057,6 +1057,7 @@ fn sample_error_at(addr: &Address, sample: &str) -> KunaError {
 /// Serial p-code preserves the result only if no issued neighbor can sample or
 /// contend with it before publication. Internal p-code branches are not issues.
 fn prove_isolated_results(
+    phase: &PhaseDecode<'_>,
     fd: &mut Funcdata, visits: &VisitedMap, windows: &[OpId],
     markers: &[(OpId, u64, Mark)], address_ends: &[(u64, OpId)], empty_entry: bool, empty_wb: bool,
     est_restores: &[OpId], address_only: impl Fn(&Address) -> bool,
@@ -1080,11 +1081,45 @@ fn prove_isolated_results(
     for &marker in windows {
         let op = fd.obank().get(marker).unwrap();
         let bound = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
-        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13 | 0x23) {
+        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13 | 0x20 | 0x23 | 0x33) {
             return Err(sample_error(fd, marker, "isolated result bound"));
         }
         let root = op.get_addr();
         let mut at = root;
+        if bound.get_offset() == 0x20 {
+            let tracked = |name: &[u8]| {
+                let reg = phase.translate.get_register_varnode(name).ok()?;
+                let space = reg.space?;
+                phase.arch.with_context_db(|db| db.get_tracked_set(root).iter().find(|v| {
+                    v.loc.offset == reg.offset && v.loc.size == reg.size
+                        && v.loc.space.as_ref().is_some_and(|s| s.get_index() == space.get_index())
+                }).map(|v| v.val))
+            };
+            if !empty_entry || !empty_wb || root != fd.get_address()
+                || incoming.contains_key(&root.get_offset())
+                || tracked(b"PSTATUS").is_none_or(|v| v & 8 != 0)
+            {
+                return Err(sample_error(fd, marker, "cold control entry window"));
+            }
+            if tracked(b"PACFG").is_none_or(|v| v & 0x3003 != 0)
+            {
+                return Err(sample_error(fd, marker, "OR/BREAK address mode"));
+            }
+        }
+        if bound.get_offset() == 0x33 {
+            // The loader proved a pure sequential REP followed by the peer
+            // and three idle issues. Require that REP to be the drained
+            // function entry, with neither member reachable by another edge.
+            let entry = fd.get_address();
+            if !empty_entry || incoming.contains_key(&entry.get_offset())
+                || incoming.get(&root.get_offset()) != Some(&Some(entry))
+                || outgoing.get(&entry.get_offset()) != Some(&Some(root))
+                || !contiguous(visits, entry, root)
+            {
+                return Err(sample_error(fd, marker, "sequential repeat peer entry window"));
+            }
+            continue;
+        }
         // These routes sample at a drained entry, before any older WB or
         // disconnected ALU input writer can intervene.
         let data_store = bound.get_offset() == 0x13;
