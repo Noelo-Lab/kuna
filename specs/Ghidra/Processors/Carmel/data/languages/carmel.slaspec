@@ -238,6 +238,10 @@ define register offset=0x5c0 size=8 [ ALU1_RESULT_0 ALU1_RESULT_1 ALU1_RESULT_2 
 define register offset=0x600 size=8 [ ALU2_LEFT_0 ALU2_LEFT_1 ALU2_LEFT_2 ALU2_LEFT_3 ALU2_LEFT_4 ALU2_LEFT_5 ALU2_LEFT_6 ALU2_LEFT_7 ];
 define register offset=0x640 size=8 [ ALU2_RIGHT_0 ALU2_RIGHT_1 ALU2_RIGHT_2 ALU2_RIGHT_3 ALU2_RIGHT_4 ALU2_RIGHT_5 ALU2_RIGHT_6 ALU2_RIGHT_7 ];
 define register offset=0x680 size=8 [ ALU2_FLAGS_0 ALU2_FLAGS_1 ALU2_FLAGS_2 ALU2_FLAGS_3 ALU2_FLAGS_4 ALU2_FLAGS_5 ALU2_FLAGS_6 ALU2_FLAGS_7 ];
+# Whole-port C4 destinations are not selected by the issuing slot.
+define register offset=0x6c0 size=8 [ EX_OPEN_ACC ];
+define register offset=0x700 size=8 [ EX_VA1_BASE ];
+define register offset=0x740 size=8 [ EX_GB3_HIGH ];
 define pcodeop carmel_read_issue_cell;
 define pcodeop carmel_write_issue_cell;
 define pcodeop carmel_record_cell_admission;
@@ -8757,6 +8761,131 @@ macro checked_of_data_word(address, word) {
 
 @define WIDE_ALU_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & wide_right_mode=1"
 @define WIDE_ALU_MARKED "$(WIDE_ALU_PHASE) & carmel_issue=5 & wide_left_mode=1"
+
+# ALU1 status is driven by the EX slot's bitmap, not by the display or
+# the destination width. Preserve the two sticky loss bits already in EST.
+macro wide_retained_alu1_finish(raw, exact, bitmap, result, flags) {
+    local bits:8 = exact & 0xffffffffff;
+    local overflow:1 = exact s> 0x7fffffffff || exact s< -0x8000000000;
+    local extended:1 = bits > 0x7fffffff && bits < 0xff80000000;
+    local automatic:1 = (ECFG & 4) != 0;
+    local saturated:1 = (ECFG & 0x28) == 8;
+    local width:2 = bitmap >> 14;
+    local zero:1 = bits == 0 || width == 3;
+    if (width != 1) goto <zero_ready>;
+    zero = (bits >> 16) == 0;
+  <zero_ready>
+    local loss:1 = !automatic && !saturated && (overflow || (width != 0 && extended));
+    local written:2 = bitmap & 0x3f;
+    result = exact;
+    if (written == 0 || !automatic || (bitmap & 0x804) != 0x804) goto <optional>;
+    if ((((bits >> 31) ^ (bits >> 32)) & 1) == 0) goto <optional>;
+    loss = 1;
+    result = 0x7fffffff;
+    if (bits < 0x8000000000) goto <optional>;
+    result = -0x80000000;
+  <optional>
+    local fft_input:8 = result;
+    if ((ECFG & 0x20) == 0 || (bitmap & 0x100) == 0) goto <saturation>;
+    result = result s>> 1;
+    fft_input = result;
+    goto <publish>;
+  <saturation>
+    if (!saturated || (bitmap & 0x200) == 0) goto <publish>;
+    if (exact s> 0x7fffffff) goto <positive>;
+    if (exact s>= -0x80000000) goto <publish>;
+    result = -0x80000000;
+    loss = 1;
+    goto <publish>;
+  <positive>
+    result = 0x7fffffff;
+    loss = 1;
+  <publish>
+    local status:2 = zext((raw & 0x10000000000) != 0) | (zext(overflow) << 1) |
+                     (zext(loss) << 2) | (zext(zero) << 3) |
+                     (zext(bits >= 0x8000000000) << 4) | (zext(extended) << 5);
+    flags = (EST & (~written | 4)) | (status & written);
+    if ((bitmap & 0x400) == 0 || (ECFG & 0x10) == 0) goto <done>;
+    local tap:4 = fft_input:4 s>> 26;
+    local cutoff:4 = zext(FFTV);
+    if (tap s>= -cutoff && tap s<= cutoff) goto <done>;
+    flags = flags | 0x4000;
+  <done>
+}
+
+macro wide_retained_addl(left, result) {
+    local right:8;
+    compact_long_sample(A2L, A2H, GB2, right);
+    local signed_left:8 = (left << 24) s>> 24;
+    carmel_write_issue_cell(3:1, signed_left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x083f:8);
+    local raw:8 = (left & 0xffffffffff) + right;
+    local exact:8 = signed_left + right;
+    local flags:2;
+    wide_retained_alu1_finish(raw, exact, 0x083f:2, result, flags);
+    carmel_write_issue_cell(10:1, result);
+    result = result & 0xffffffffff;
+    publish_alu_ce(flags & 0xcfff);
+}
+
+# The indexed forms' D2 write addresses one 16-bit VA1 slot, but EX
+# consumes its base as a 40-bit port and C4 then replaces the whole port.
+# Do not serialize those differently sized accesses across overlapping issues.
+wide_adjust_r7: "*R7+=RN7" is wide_2_9=0xf { export 0:1; }
+wide_adjust_r7: "long *R7+=RN7" is wide_2_9=0x4f { export 0:1; }
+@define WIDE_RETAINED_ADDL "$(WIDE_ALU_MARKED) & wide_13_22=0x210 & wide_adjust_op=4 & wide_40_45=0xa & wide_0_1=2"
+:ADDL wide_adjust_r7,"A2" is $(WIDE_RETAINED_ADDL) & wide_adjust_r7 & issue_slot_sample {
+    carmel_require_isolated_result(3:1);
+    local original:8 = carmel_read_issue_cell(15:1);
+    local address:8 = zext(R7);
+    local shift:1 = (issue_slot_sample & 3) * 16;
+    local write_mask:8 = (0 - zext(issue_slot_sample < 3)) & (0xffff:8 << shift);
+    local left:8 = ((original & ~write_mask) | ((address << shift) & write_mask)) & 0xffffffffff;
+    local result:8;
+    modify_native_agu(R7, RN7, RM6, RL6, RM6_ALIGN, 14:4, 1:2);
+    wide_retained_addl(left, result);
+    carmel_write_issue_cell(15:1, result);
+    record_issue_cells(0x1c438:4);
+}
+
+:ADDL "open","A2" is $(WIDE_RETAINED_ADDL) & wide_2_9=0x8f {
+    local left:8 = carmel_read_issue_cell(14:1) & 0xffffffffff;
+    local result:8;
+    wide_retained_addl(left, result);
+    carmel_write_issue_cell(14:1, result);
+    record_issue_cells(0x1c438:4);
+}
+@undef WIDE_RETAINED_ADDL
+
+# This SUB's decoder installs both operands but deliberately leaves the
+# ALU1 bitmap alone. C8 transfers the high slice to the guard write port.
+:SUB "GB3","GB3","*R4" is $(WIDE_ALU_MARKED) & wide_alias_add_op=0
+    & wide_alias_add_dst=0x86 & wide_alias_add_lhs=0xe3 & wide_40_45=4 & wide_0_0=0 {
+    carmel_require_isolated_result(3:1);
+    local word:2;
+    phase_of_data_word(R4, word);
+    # The OF register port sign-extends a physical word whose low byte
+    # is the architectural guard, not the eight-bit guard itself.
+    local backing:8 = carmel_read_issue_cell(16:1);
+    local high:8 = backing & 0xff;
+    local left:8 = (high << 8) + zext(GB3) - zext(high >= 0x80) * 0x10000;
+    local right:8 = sext(word);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    local bitmap:8 = carmel_read_issue_cell(5:1);
+    local raw:8 = (left & 0xffffffffff) + (~right & 0xffffffffff) + 1;
+    local result:8;
+    local flags:2;
+    wide_retained_alu1_finish(raw, left - right, bitmap:2, result, flags);
+    carmel_write_issue_cell(10:1, result);
+    GB3 = result(2);
+    local guard_high:1 = result(3);
+    local high_cell:8 = zext(guard_high);
+    carmel_write_issue_cell(16:1, high_cell);
+    publish_alu_ce(flags & 0xcfff);
+    record_issue_cells(0x14438:4);
+}
 
 macro packed_alu_va1(address) {
     local cell:8 = zext(address);

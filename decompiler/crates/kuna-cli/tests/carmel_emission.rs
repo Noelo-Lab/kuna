@@ -11610,6 +11610,70 @@ fn carmel_qualified_selector_reserves_both_data_requests_before_late_ce() {
 }
 
 #[test]
+fn carmel_wide_alu_retains_c4_and_slot_bitmap() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const ADDL: &str = "8aaa3fc2123e";
+    const SUB: &str = "842345810dc6";
+    const NOP: &str = "2bec002bec00";
+    const RETURN: &str = "2bd8002bec00";
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("alu.xml");
+    let source = scratch.path().join("alu.c");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        volatile unsigned short sampled_word = 1;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (program, hidden, addend, guard, guard_high, bitmap, expected)) in [
+        (ADDL.repeat(2), 0xffff_ffff_e0_u64, 16, 0, 0, 0, 0x3009),
+        (ADDL.repeat(2), 0, 16, 0, 0, 0, 0x3000),
+        (format!("{ADDL}{}{SUB}", NOP.repeat(6)), 0xff_ffff_ffff, 1, 0, 0, 0, 0x3009),
+        (format!("{ADDL}{}{SUB}", NOP.repeat(7)), 0xff_ffff_ffff, 1, 0, 0, 0, 0x3010),
+        (SUB.to_owned(), 0, 0, 0x8d, 0, 0x083f, 0x3001),
+        (SUB.to_owned(), 0, 0, 0x8d, 0xff, 0x083f, 0x3011),
+        (format!("{SUB}{}{SUB}", NOP.repeat(7)), 0, 0, 0, 0, 0x083f, 0x3011),
+    ].into_iter().enumerate() {
+        let specs = scratch.path().join(format!("specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("A2L", addend), ("A2H", 0), ("GB2", 0), ("GB3", guard), ("EST", 0),
+            ("ECFG", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
+            ("R4", 0x48), ("ALU1_FLAGS_0", bitmap), ("ALU1_FLAGS_7", 0), ("EX_GB3_HIGH", guard_high),
+        ], 0, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let configuration = fs::read_to_string(&pspec).unwrap()
+            .replace("</tracked_set>", &format!(
+                "<set name=\"EX_OPEN_ACC\" val=\"{hidden:#x}\"/></tracked_set>"
+            ))
+            .replace("</context_data>", "<context_set space=\"code\" first=\"0\" last=\"0\">\
+                <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+                <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+                </context_set></context_data>");
+        fs::write(&pspec, configuration).unwrap();
+        let code = format!("{program}{}{RETURN}", NOP.repeat(6));
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"alu_observer\"/></binaryimage>"
+        )).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["alu_observer", "--target", "Carmel:BE:24:default:default",
+                "--assert-strict", "--assert", "return %EST unsigned short",
+                "--assert", "data [data,0x48] volatile unsigned short sampled_word"])
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let emitted = String::from_utf8(output.stdout).unwrap();
+        assert!(!emitted.contains("halt_") && !emitted.contains("carmel_read_issue_cell"), "{emitted}");
+        writeln!(c, "#define alu_observer alu_{i}\n{emitted}\n#undef alu_observer").unwrap();
+        writeln!(checks, "if (alu_{i}() != {expected:#x}) return {};", i + 1).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &scratch.path().join("alu"), &c);
+}
+
+#[test]
 fn carmel_wide_load_stages_implicit_writeback() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

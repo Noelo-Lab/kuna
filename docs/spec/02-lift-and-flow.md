@@ -4328,6 +4328,13 @@ its retained ALU bitmap. The operand and status cells are separate from the
 architectural destination; a disconnected result does not imply no state
 change.
 
+The covered wide `ADDL` result ports distinguish global retained
+accumulator backing from the operands, result, and status bitmap
+associated with each issue slot. The covered guard `SUB` uses the full
+physical guard word, including its hidden high byte, both when sampling
+the operand and when publishing the result. A raw guard byte is not a
+substitute for a proved physical word.
+
 A sequential right self-increment writes its high half independently of the
 preceding left slot. The separately issued operation uses the sequential
 flag lane. Compact field operations keep address modification, bus

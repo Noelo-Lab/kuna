@@ -26,10 +26,14 @@ const WB_WINDOW: u8 = 0b111;
 const WB_AGE_ONE: u8 = 0b010;
 const WB_AGE_TWO: u8 = 0b100;
 const OLDER_WB: u8 = WB_AGE_ONE | WB_AGE_TWO;
-const ISSUE_CELLS: u16 = 0x3fff;
 const STATUS_ENTRY: u8 = 1;
 const STATUS_PUBLISHED: u8 = 2;
 const STATUS_UNKNOWN: u8 = 4;
+const SLOTTED_CELLS: u32 = 14;
+const SLOTTED_ISSUE_CELLS: u32 = (1 << SLOTTED_CELLS) - 1;
+const GLOBAL_ISSUE_CELLS: u32 = 0x1c000;
+// The global validity bits follow the eight packed slotted banks in Proof.
+const GLOBAL_CELL_SHIFT: u32 = 7 * SLOTTED_CELLS;
 
 #[derive(Clone, Copy)]
 struct FfOps {
@@ -547,7 +551,11 @@ impl<'a> PhaseDecode<'a> {
                         }
                     }
                     Event::Cell(id, cell, read) => {
-                        let slot = proof.slot_offsets.trailing_zeros();
+                        let slot = if cell >= SLOTTED_CELLS {
+                            0
+                        } else {
+                            proof.slot_offsets.trailing_zeros()
+                        };
                         let address = cells_base.as_ref().unwrap() + i64::from(cell * 64 + slot * 8);
                         if read {
                             let source = fd.new_varnode(8, &address, None);
@@ -616,11 +624,11 @@ impl<'a> PhaseDecode<'a> {
                 Some(index) if index == self.tick || Some(index) == self.delay_tick
                     || Some(index) == self.idle_tick || self.cells.is_some_and(|cells| index == cells.tick) => {
                     let known_cells = if Some(index) == self.idle_tick {
-                        u16::MAX
+                        u32::MAX
                     } else if self.cells.is_some_and(|cells| index == cells.tick) {
                         let mask = fd.vbank().get(op.get_in(2).unwrap()).unwrap();
-                        debug_assert!(mask.is_constant() && mask.get_size() == 2);
-                        mask.get_offset() as u16
+                        debug_assert!(mask.is_constant() && matches!(mask.get_size(), 2 | 4));
+                        mask.get_offset() as u32
                     } else {
                         0
                     };
@@ -1131,7 +1139,7 @@ struct Boundary {
 enum Event {
     Barrier(bool),
     ResetData,
-    Tick(OpId, bool, u16),
+    Tick(OpId, bool, u32),
     Read(OpId, bool),
     IssueSlot(OpId),
     FfFetch(OpId),
@@ -1181,18 +1189,22 @@ impl Proof {
     }
 
     fn cell_bit(self, cell: u32) -> Option<u128> {
-        let mask = 1u16.checked_shl(cell)?;
-        (ISSUE_CELLS & mask != 0 && self.slot_offsets.is_power_of_two())
-            .then(|| u128::from(mask) << (self.slot_offsets.trailing_zeros() * 16))
+        let mask = 1u32.checked_shl(cell)?;
+        if GLOBAL_ISSUE_CELLS & mask != 0 {
+            Some(u128::from(mask) << GLOBAL_CELL_SHIFT)
+        } else {
+            (mask & SLOTTED_ISSUE_CELLS != 0 && self.slot_offsets.is_power_of_two())
+                .then(|| u128::from(mask) << (self.slot_offsets.trailing_zeros() * SLOTTED_CELLS))
+        }
     }
 
-    fn invalidate_current_cells(self, known: u16) -> u128 {
-        let unknown = ISSUE_CELLS & !known;
-        let mut valid = self.cells;
+    fn invalidate_current_cells(self, known: u32) -> u128 {
+        let unknown = SLOTTED_ISSUE_CELLS & !known;
+        let mut valid = self.cells & !(u128::from(GLOBAL_ISSUE_CELLS & !known) << GLOBAL_CELL_SHIFT);
         if unknown != 0 && valid != 0 {
             let mut slots = self.slot_offsets;
             while slots != 0 {
-                valid &= !(u128::from(unknown) << (16 * slots.trailing_zeros()));
+                valid &= !(u128::from(unknown) << (SLOTTED_CELLS * slots.trailing_zeros()));
                 slots &= slots - 1;
             }
         }
