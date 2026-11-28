@@ -668,7 +668,7 @@ fn a_double_handed_on_in_a_core_pair_is_a_double_parameter() {
             .args(["-std=c11", "-fsyntax-only"])
             .arg(&source)
             .env("TMPDIR", source.parent().unwrap())
-            .output()
+            .capped_output()
             .unwrap();
         assert!(compile.status.success(), "{build}: {}\n{body}", String::from_utf8_lossy(&compile.stderr));
     }
