@@ -43,6 +43,9 @@ use crate::translate::{
     TranslateBase, UniqueLayout,
 };
 
+#[path = "kuna_sparctail.rs"]
+mod kuna_sparctail;
+
 #[cfg(test)]
 #[path = "sleigh/operand_tests.rs"]
 mod operand_tests;
@@ -2666,6 +2669,9 @@ impl Sleigh {
                 return Err(KunaError::unimpl(s, fall_offset));
             }
             Err(e) => return Err(e),
+        }
+        if contexts.len() > 1 {
+            kuna_sparctail::finish(&mut cache, &self.base);
         }
         cache.resolve_relatives()?;
         cache.emit(baseaddr, emit);

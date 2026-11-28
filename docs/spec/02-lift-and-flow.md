@@ -359,6 +359,12 @@ that register keeps its new value without changing the branch. Annulled forms
 already tested the register first. This is a SLEIGH correctness repair,
 without an inference option.
 
+A SPARC direct `call` whose executed delay slot restores the caller's window
+or overwrites `%o7` can return through that link instead of continuing at the
+instruction after the slot. When the slot proves this case, the lift keeps
+the slot effects, the call and the return, but supplies no local continuation
+to listing or decompilation. This does not mark the callee as non-returning.
+
 PowerPC `lwarx` sets the reservation (`RESERVE`, its length and its address)
 before loading the word, as the ISA constructor does. `stwcx.` and `stdcx.`
 store only while `RESERVE` is set, so a load-reserve/store-conditional retry
