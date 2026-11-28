@@ -11669,6 +11669,64 @@ fn carmel_detached_data_extract_preserves_early_postmodify_and_slot_feedback() {
 }
 
 #[test]
+fn carmel_disconnected_addabs_keeps_of_on_late_ce_veto() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let [image, source, exe] = ["addabs.xml", "addabs.c", "addabs"].map(|name| temp.path().join(name));
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        volatile unsigned short implicit_word = 0x21, encoded_word = 0x8067;\n");
+    let mut checks = String::from("int main(void) {\n");
+    let tail = "2bec002bec00".repeat(6);
+    let columns = [
+        ("R7", "unsigned short"), ("EST", "unsigned short"),
+        ("ALU1_RIGHT_0", "unsigned long long"), ("ALU1_RESULT_0", "unsigned long long"),
+    ];
+    for (i, (packet, admission, table, expected)) in [
+        ("571ada971fd0", 2, 0xffff, [0x8249_u64, 0x3010, 0x210000, 0xffffffff80880000]),
+        ("571ada971fde", 2, 0, [0x8249, 0, 0x210000, 0x21]),
+        ("571ada971fce", 0, 0, [0x8248, 0, 0xb2, 0x21]),
+    ].into_iter().enumerate() {
+        let specs = temp.path().join(format!("specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("CARMEL_ISSUE_SLOT", 0), ("CE_ADMISSION_BEFORE_0", admission), ("SELECTOR_LOW_AT_ENTRY", 0x90e1),
+            ("ALU1_FLAGS_0", 0x083f), ("ALU1_LEFT_0", 0xa1), ("ALU1_RIGHT_0", 0xb2),
+            ("ALU1_RESULT_0", 0x21), ("R7", 0x8248), ("PACFG", 0), ("RM6", 0), ("RL6", 0),
+            ("EST", 0), ("EST_LIVE_IN", 0), ("ECFG", 0), ("FFTV", 0),
+            ("CECFG1", 0), ("CECFG2", if admission == 0 { 0 } else { 0x1000 }), ("CETBL", table),
+        ], 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{packet}{tail}2bd8002bec00</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"addabs_observer\"/></binaryimage>"
+        )).unwrap();
+        for (j, ((register, ty), value)) in columns.into_iter().zip(expected).enumerate() {
+            let process = common::process::required_output(
+                Command::new(env!("CARGO_BIN_EXE_kuna"))
+                    .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                        "addabs_observer", "--target", "Carmel:BE:24:default:default", "--assert-strict",
+                        "--assert", &format!("return %{register} {ty}"),
+                        "--assert", "data [data,0x90e1] volatile unsigned short implicit_word",
+                        "--assert", "data [data,0x8248] volatile unsigned short encoded_word",
+                    ]),
+            );
+            let text = String::from_utf8(process.stdout).unwrap();
+            assert!(!text.contains("halt_") && !text.contains("carmel_read_issue_cell"), "{text}");
+            writeln!(c, "#define addabs_observer route_{i}_{j}\n{text}\n#undef addabs_observer").unwrap();
+            writeln!(checks, "if (route_{i}_{j}() != UINT64_C({value:#x})) return {};", 1 + i * columns.len() + j)
+                .unwrap();
+        }
+    }
+    c.push_str(&checks);
+    c.push_str("if (implicit_word != 0x21 || encoded_word != 0x8067) return 13;\nreturn 0;\n}\n");
+    fs::write(&source, c.as_bytes()).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_qualified_selector_reserves_both_data_requests_before_late_ce() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
@@ -11791,6 +11849,77 @@ fn carmel_wide_alu_retains_c4_and_slot_bitmap() {
     c.push_str("return 0;\n}\n");
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &scratch.path().join("alu"), &c);
+}
+
+#[test]
+fn carmel_wide_selector_alu_keeps_independent_of_words_and_live_status() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("selector.xml");
+    let source = scratch.path().join("selector.c");
+    let nop = "2bec002bec00";
+    let tail = nop.repeat(6);
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        volatile unsigned short of_low, of_high, old_low, old_high, ordinary;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (packet, age, dest, next, output, check)) in [
+        ("fd269ac229d7", 0, 0x4100, 0x4101, "R5",
+            "of_low=0x4321; of_high=0xf123; old_low=old_high=0;\
+             if (case_0()!=0x409a || old_low!=0xbcdf || old_high!=0x0edc) return 1;"),
+        ("fd269ac229d7", 4, 0x4100, 0x4101, "EST",
+            "of_low=0; of_high=0x8000;\
+             if (case_1()!=0x24 || old_low!=0 || old_high!=0x8000) return 2;"),
+        ("8fbe9cc230c6", 0, 0x4100, 0x4101, "EST",
+            "of_low=0x1234; old_low=0; old_high=0x1234;\
+             if (case_2()!=0x10 || old_low!=0xedcc || old_high!=0x1234) return 3;"),
+        ("8fbe9bc23222", 0, 0x4100, 0x4101, "A0L",
+            "of_low=0x1234; if (case_3()!=0xedcc) return 4;"),
+        ("921010f821c0", 0, 0x0040, 0x0041, "EST",
+            "of_low=5; of_high=3; old_low=0x1237; ordinary=0xffdf;\
+             if (case_4()!=0 || old_low!=0x12ff) return 5;\
+             old_low=ordinary=0; if (case_4()!=8 || old_low!=0) return 6;"),
+        ("8f1f00f881c1", 0, 0x7fff, 0x8000, "EST",
+            "of_low=0x1234; of_high=0x4321; old_low=0xbeef; old_high=0x8000;\
+             if (case_5()!=0 || old_low!=0x1234 || old_high!=0xc321) return 7;"),
+    ].into_iter().enumerate() {
+        let specs = scratch.path().join(format!("specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("CARMEL_ISSUE_SLOT", 0), ("SELECTOR_LOW_AT_ENTRY", 0x90e1),
+            ("A0L", if age == 0 { 0x0120 } else { 0x2c03 }), ("A1L", 0x0120),
+            ("PSTATUS", 0x90e1), ("R0", dest), ("R1", 0x4100), ("R2", 0x8040), ("R5", 0x4100),
+            ("PACFG", 0), ("EST", if i >= 4 { 0x4fff } else { 0 }), ("EST_LIVE_IN", 0), ("ECFG", 0),
+            ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0),
+        ], 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        let prefix = nop.repeat(age);
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">\
+             {prefix}{packet}{tail}2bd8002bec00</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"selector_alu\"/></binaryimage>"
+        )).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        cmd.env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["selector_alu", "--target", "Carmel:BE:24:default:default", "--assert-strict",
+                "--assert", &format!("return %{output} unsigned short")]);
+        for (address, name) in [(0x90e1, "of_low"), (0x0120, "of_high"), (dest, "old_low"),
+            (next, "old_high"), (0x8040, "ordinary")] {
+            cmd.args(["--assert", &format!("data [data,{address:#x}] volatile unsigned short {name}")]);
+        }
+        let result = common::process::required_output(&mut cmd);
+        let emitted = String::from_utf8(result.stdout).unwrap();
+        assert!(!emitted.contains("halt_") && !emitted.contains("carmel_selector_"), "{emitted}");
+        writeln!(c, "#define selector_alu case_{i}\n{emitted}\n#undef selector_alu").unwrap();
+        writeln!(checks, "{check}").unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &scratch.path().join("selector"), &c);
 }
 
 #[test]

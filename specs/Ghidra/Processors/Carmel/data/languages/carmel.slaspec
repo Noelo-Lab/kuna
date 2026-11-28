@@ -9016,7 +9016,7 @@ compact_of_ff: "FF2" is slot_6_10=23 { export FF2; }
 
 # ALU1 status is driven by the EX slot's bitmap, not by the display or
 # the destination width. Preserve the two sticky loss bits already in EST.
-macro wide_retained_alu1_finish(raw, exact, bitmap, result, flags) {
+macro wide_retained_alu1_finish(raw, exact, bitmap, incoming, result, flags) {
     local bits:8 = exact & 0xffffffffff;
     local overflow:1 = exact s> 0x7fffffffff || exact s< -0x8000000000;
     local extended:1 = bits > 0x7fffffff && bits < 0xff80000000;
@@ -9056,7 +9056,7 @@ macro wide_retained_alu1_finish(raw, exact, bitmap, result, flags) {
     local status:2 = zext((raw & 0x10000000000) != 0) | (zext(overflow) << 1) |
                      (zext(loss) << 2) | (zext(zero) << 3) |
                      (zext(bits >= 0x8000000000) << 4) | (zext(extended) << 5);
-    flags = (EST & (~written | 4)) | (status & written);
+    flags = (incoming & (~written | 4)) | (status & written);
     if ((bitmap & 0x400) == 0 || (ECFG & 0x10) == 0) goto <done>;
     local tap:4 = fft_input:4 s>> 26;
     local cutoff:4 = zext(FFTV);
@@ -9075,7 +9075,7 @@ macro wide_retained_addl(left, result) {
     local raw:8 = (left & 0xffffffffff) + right;
     local exact:8 = signed_left + right;
     local flags:2;
-    wide_retained_alu1_finish(raw, exact, 0x083f:2, result, flags);
+    wide_retained_alu1_finish(raw, exact, 0x083f:2, EST, result, flags);
     carmel_write_issue_cell(10:1, result);
     result = result & 0xffffffffff;
     publish_alu_ce(flags & 0xcfff);
@@ -9129,7 +9129,7 @@ wide_adjust_r7: "long *R7+=RN7" is wide_2_9=0x4f { export 0:1; }
     local raw:8 = (left & 0xffffffffff) + (~right & 0xffffffffff) + 1;
     local result:8;
     local flags:2;
-    wide_retained_alu1_finish(raw, left - right, bitmap:2, result, flags);
+    wide_retained_alu1_finish(raw, left - right, bitmap:2, EST, result, flags);
     carmel_write_issue_cell(10:1, result);
     GB3 = result(2);
     local guard_high:1 = result(3);
@@ -9842,6 +9842,53 @@ macro selector_logic_pair_word(op) {
 @undef WIDE_SELECTOR_LOGIC
 @undef WIDE_SELECTOR_EXT
 
+# CE2 gates EX separately from the address-enable override. Both OF words
+# reach ALU1 even when execution is vetoed; the bitmap is never replaced.
+@define WIDE_DISCONNECTED_ADDABS "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & logic_ce_bank=1 & wide_alias_add_op=0xb & wide_alias_add_dst=0x8f & wide_40_45=0x17 & (wide_alias_add_lhs=0xe8 | wide_alias_add_lhs=0xef | wide_alias_add_lhs=0xe7 | wide_alias_add_lhs=0x8f) & wide_0_0=0"
+:ADDABS "CE2" "discard","*R7++","selector.low" is $(WIDE_DISCONNECTED_ADDABS)
+    & carmel_phase_emit=0 unimpl
+:ADDABS "CE2" "discard","*R7++","selector.low" is $(WIDE_DISCONNECTED_ADDABS)
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ex_status_done {
+    local admitted:1 = carmel_read_entry_admission(2:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming;
+    if (admitted == 0) goto <late>;
+    local address:2 = R7;
+    modify_native_agu(R7, 1:2, RM6, RL6, RM6_ALIGN, 14:4, 4:2);
+    packed_alu_va1(address);
+    local reservation:2 = carmel_selector_low_at_ra();
+    compact_pair_read_check(reservation, address);
+    local first:2;
+    local second:2;
+    selector_low_word(reservation, second);
+    selector_data_word(address, first);
+    local of_left:8 = sext(first) * 0x10000;
+    local of_right:8 = sext(second) * 0x10000;
+    carmel_write_issue_cell(3:1, of_left);
+    carmel_write_issue_cell(4:1, of_right);
+  <late>
+    local enabled:2;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local left:8 = carmel_read_issue_cell(3:1);
+    local right:8 = carmel_read_issue_cell(4:1);
+    local magnitude:8 = right;
+    if (right s>= 0) goto <execute>;
+    magnitude = 0 - right;
+  <execute>
+    local bitmap:8 = carmel_read_issue_cell(5:1);
+    local exact:8 = left + magnitude;
+    local raw:8 = (left & 0xffffffffff) + magnitude;
+    local result:8;
+    wide_retained_alu1_finish(raw, exact, bitmap:2, incoming, result, flags);
+    carmel_write_issue_cell(10:1, result);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, flags);
+    record_issue_cells(0x0478:2);
+    build ex_status_done;
+}
+@undef WIDE_DISCONNECTED_ADDABS
+
 macro wide_or_selector_publish(left, right) {
     local a:4 = zext(left);
     local result:4 = a | right;
@@ -9905,6 +9952,146 @@ macro wide_or_selector_publish(left, right) {
 @undef WIDE_OR_SELECTOR_LOW
 @undef WIDE_OR_SELECTOR_LITERAL
 @undef WIDE_OR_SELECTOR_PAIR
+
+macro compact_pair_long_store(address, result) {
+    local upper:2 = address + 1;
+    *[data]:2 address = result:2;
+    *[data]:2 upper = result(2);
+}
+
+macro selector_signed_pair(low, high, value) {
+    value = sext(high) * 0x10000 + zext(low);
+}
+
+wide_selector_unary_op: "ABS" is wide_10_22=0x108a { export 0:1; }
+wide_selector_unary_op: "NEG" is wide_10_22=0x108c { export 1:1; }
+
+wide_selector_unary_word: "selector.low" is epsilon {
+    local address:2 = carmel_selector_low_at_ra();
+    local word:2;
+    selector_low_word(address, word);
+    local value:8 = sext(word);
+    export value;
+}
+
+wide_selector_unary_pair: "selector.pair" is epsilon {
+    local low:2 = carmel_selector_low_at_ra();
+    local high:2 = carmel_selector_high_at_ra();
+    compact_pair_read_check(low, high);
+    local first:2;
+    local second:2;
+    selector_low_word(low, first);
+    selector_high_word(high, second);
+    local value:8;
+    selector_signed_pair(first, second, value);
+    export value;
+}
+
+macro selector_unary_finish(source, negate, bitmap, incoming, result) {
+    local exact:8 = source;
+    local raw:8 = source;
+    if (negate == 0) goto <absolute>;
+    exact = 0 - source;
+    raw = 0x10000000000 - (source & 0xffffffffff);
+    goto <finish>;
+  <absolute>
+    if (source s>= 0) goto <finish>;
+    exact = 0 - source;
+    raw = exact;
+  <finish>
+    local flags:2;
+    local mask_cell:8 = zext(bitmap);
+    carmel_write_issue_cell(4:1, source);
+    carmel_write_issue_cell(5:1, mask_cell);
+    wide_retained_alu1_finish(raw, exact, bitmap, incoming, result, flags);
+    carmel_write_issue_cell(10:1, result);
+    publish_ce_feedback(flags & 0xcfff, flags);
+    record_issue_cells(0x0430:2);
+}
+
+wide_selector_unary_short_dst: "*R5+="^wide_shift_dst_disp is wide_2_9=0x35 & wide_10_22=0x108a
+    & wide_0_1=3 & (wide_40_45=0x3d | wide_40_45=0x3f) & wide_shift_dst_disp {
+    local address:2 = R5;
+    modify_native_agu(R5, sext(wide_shift_dst_disp:1), RM4, RL4, RM4_ALIGN, 10:4, 4:2);
+    export address;
+}
+wide_selector_unary_short_dst: "*R1+="^wide_shift_dst_disp is wide_2_9=0x31 & wide_10_22=0x108c
+    & ((wide_0_1=2 & wide_40_45=0xf) | (wide_0_1=3 & wide_40_45=0x2b)) & wide_shift_dst_disp {
+    local address:2 = R1;
+    modify_native_agu(R1, sext(wide_shift_dst_disp:1), RM0, RL0, RM0_ALIGN, 2:4, 4:2);
+    export address;
+}
+
+wide_selector_unary_long_abs: "long *R5+="^wide_shift_dst_disp is wide_2_9=0x75 & wide_10_22=0x108a
+    & wide_0_1=3 & (wide_40_45=0x3d | wide_40_45=0x3f) & wide_shift_dst_disp {
+    local address:2 = R5;
+    modify_native_agu(R5, sext(wide_shift_dst_disp:1), RM4, RL4, RM4_ALIGN, 10:4, 4:2);
+    export address;
+}
+wide_selector_unary_long_neg: "long *R1++" is wide_2_9=0x51 & wide_10_22=0x108c
+    & wide_0_1=2 & wide_40_45=0xf {
+    local address:2 = R1;
+    modify_native_agu(R1, 2:2, RM0, RL0, RM0_ALIGN, 2:4, 4:2);
+    export address;
+}
+
+@define WIDE_SELECTOR_ACC "wide_2_9=0x88 & ((wide_10_22=0x108a & wide_0_1=3 & wide_40_45=0x27) | (wide_10_22=0x108c & wide_0_1=2 & wide_40_45=0xf))"
+@define WIDE_SELECTOR_ARITH_LAYOUT "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1"
+@define WIDE_SELECTOR_ARITH_PHASE "$(WIDE_SELECTOR_ARITH_LAYOUT) & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0"
+
+:^wide_selector_unary_op wide_selector_unary_short_dst,wide_selector_unary_word is $(WIDE_SELECTOR_ARITH_LAYOUT)
+    & wide_selector_unary_op & wide_selector_unary_short_dst & wide_selector_unary_word
+    & carmel_phase_emit=0 unimpl
+:^wide_selector_unary_op wide_selector_unary_short_dst,wide_selector_unary_word is $(WIDE_SELECTOR_ARITH_PHASE)
+    & wide_selector_unary_op & wide_selector_unary_short_dst & wide_selector_unary_word & ex_status & ex_status_done {
+    build wide_selector_unary_short_dst;
+    build wide_selector_unary_word;
+    build ex_status;
+    local result:8;
+    selector_unary_finish(wide_selector_unary_word * 0x10000:8, wide_selector_unary_op, 0x4f3f:2, ex_status, result);
+    *[data]:2 wide_selector_unary_short_dst = result(2);
+    build ex_status_done;
+}
+
+:ABS wide_selector_unary_long_abs,wide_selector_unary_pair is $(WIDE_SELECTOR_ARITH_LAYOUT)
+    & wide_selector_unary_long_abs & wide_selector_unary_pair & carmel_phase_emit=0 unimpl
+:ABS wide_selector_unary_long_abs,wide_selector_unary_pair is $(WIDE_SELECTOR_ARITH_PHASE)
+    & wide_selector_unary_long_abs & wide_selector_unary_pair & ex_status & ex_status_done {
+    build wide_selector_unary_long_abs;
+    build wide_selector_unary_pair;
+    build ex_status;
+    local result:8;
+    selector_unary_finish(wide_selector_unary_pair, 0:1, 0x8f3f:2, ex_status, result);
+    compact_pair_long_store(wide_selector_unary_long_abs, result);
+    build ex_status_done;
+}
+
+:NEG wide_selector_unary_long_neg,wide_selector_unary_word is $(WIDE_SELECTOR_ARITH_LAYOUT)
+    & wide_selector_unary_long_neg & wide_selector_unary_word & carmel_phase_emit=0 unimpl
+:NEG wide_selector_unary_long_neg,wide_selector_unary_word is $(WIDE_SELECTOR_ARITH_PHASE)
+    & wide_selector_unary_long_neg & wide_selector_unary_word & ex_status & ex_status_done {
+    build wide_selector_unary_long_neg;
+    build wide_selector_unary_word;
+    build ex_status;
+    local result:8;
+    selector_unary_finish(wide_selector_unary_word, 1:1, 0x8f3f:2, ex_status, result);
+    compact_pair_long_store(wide_selector_unary_long_neg, result);
+    build ex_status_done;
+}
+
+:^wide_selector_unary_op "A0",wide_selector_unary_word is $(WIDE_SELECTOR_ARITH_LAYOUT) & $(WIDE_SELECTOR_ACC)
+    & wide_selector_unary_op & wide_selector_unary_word & carmel_phase_emit=0 unimpl
+:^wide_selector_unary_op "A0",wide_selector_unary_word is $(WIDE_SELECTOR_ARITH_PHASE) & $(WIDE_SELECTOR_ACC)
+    & wide_selector_unary_op & wide_selector_unary_word & ex_status & ex_status_done {
+    build wide_selector_unary_word;
+    build ex_status;
+    local result:8;
+    selector_unary_finish(wide_selector_unary_word, wide_selector_unary_op, 0x083f:2, ex_status, result);
+    write_accumulator40(A0L, A0H, GB0, result);
+    build ex_status_done;
+}
+
+@undef WIDE_SELECTOR_ACC
 
 :INSERT "*R1+"^wide_shift_dst_disp^":long","*R2++","FF2:FF1" is
     carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
@@ -10061,12 +10248,6 @@ compact_mpy_inactive_shifter: is slot_0_22=0x3b9b2b { export 1:1; }
   <conflict>
     parallel_logic_conflict();
   <done>
-}
-
-macro compact_pair_long_store(address, result) {
-    local upper:2 = address + 1;
-    *[data]:2 address = result:2;
-    *[data]:2 upper = result(2);
 }
 
 macro compact_store_saved_lea(pointer, step) {
@@ -13473,6 +13654,119 @@ macro wide_bitlogic_feedback(adder, raw, bitmap, incoming, result, status) {
     wide_bitlogic_fft(fft_value, status);
   <done>
 }
+
+macro selector_insert_finish(original, source, width, offset, bitmap, incoming, result) {
+    local descriptor:8;
+    selector_signed_pair(width, offset, descriptor);
+    carmel_write_issue_cell(3:1, source);
+    carmel_write_issue_cell(4:1, descriptor);
+    local mask_cell:8 = zext(bitmap);
+    carmel_write_issue_cell(5:1, mask_cell);
+    local raw:8;
+    wide_insert_positioned(original, source, width, offset, raw);
+    local feedback:2 = incoming;
+    if ((bitmap & 8) != 0) goto <finish>;
+    feedback = (incoming & 0xfff7) | (zext(raw:2 == 0) << 3);
+  <finish>
+    local status:2;
+    wide_bitlogic_feedback(raw, raw, bitmap, feedback, result, status);
+    carmel_write_issue_cell(10:1, result);
+    publish_ce_feedback(status, incoming);
+    record_issue_cells(0x0438:2);
+}
+
+# The field port receives two independent words even when the destination
+# and insertion value each use only one word. The postmodifies precede OF.
+@define WIDE_INSERT_SELECTOR_FIELD "wide_alias_add_op=0x3c & wide_alias_add_dst=0x10 & wide_alias_add_lhs=0xe0 & wide_0_0=0 & wide_40_45=0x12"
+:INSERT "*R0++","*R2++","selector.pair" is $(WIDE_SELECTOR_ARITH_LAYOUT)
+    & $(WIDE_INSERT_SELECTOR_FIELD) & carmel_phase_emit=0 unimpl
+:INSERT "*R0++","*R2++","selector.pair" is $(WIDE_SELECTOR_ARITH_PHASE)
+    & $(WIDE_INSERT_SELECTOR_FIELD) & ex_status_done {
+    local destination:2 = R0;
+    local address:2 = R2;
+    modify_native_agu(R0, 1:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    modify_native_agu(R2, 2:2, RM2, RL2, RM2_ALIGN, 4:4, 4:2);
+    local first:2 = carmel_selector_low_at_ra();
+    local second:2 = carmel_selector_high_at_ra();
+    selector_two_pairs_check(destination, address, first, second);
+    local old:2;
+    local source:2;
+    local width:2;
+    local offset:2;
+    selector_data_word(destination, old);
+    selector_data_word(address, source);
+    selector_low_word(first, width);
+    selector_high_word(second, offset);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:8;
+    selector_insert_finish(sext(old), sext(source), width, offset, 0x8400:2, incoming, result);
+    *[data]:2 destination = result:2;
+    build ex_status_done;
+}
+@undef WIDE_INSERT_SELECTOR_FIELD
+
+# Both RMW forms read the destination pair before publishing either word.
+@define WIDE_INSERT_SELECTOR_LITERAL "wide_alias_add_op=0x3c & wide_alias_add_dst=0x40 & wide_0_0=1 & wide_40_45=0xf & bitfield_descriptor"
+macro selector_insert_long_original(destination, next, original) {
+    local lo:2;
+    local hi:2;
+    selector_data_word(destination, lo);
+    selector_data_word(next, hi);
+    selector_signed_pair(lo, hi, original);
+}
+
+macro selector_insert_long_result(destination, original, source, field, incoming) {
+    local width:2 = field >> 8;
+    local offset:2 = field & 0xff;
+    local result:8;
+    selector_insert_finish(original, source, width, offset, 0x8408:2, incoming, result);
+    compact_pair_long_store(destination, result);
+}
+
+:INSERT "long *R0","selector.low",bitfield_descriptor is $(WIDE_SELECTOR_ARITH_LAYOUT)
+    & $(WIDE_INSERT_SELECTOR_LITERAL) & wide_alias_add_lhs=0x8f & carmel_phase_emit=0 unimpl
+:INSERT "long *R0","selector.low",bitfield_descriptor is $(WIDE_SELECTOR_ARITH_PHASE)
+    & $(WIDE_INSERT_SELECTOR_LITERAL) & wide_alias_add_lhs=0x8f & ex_status_done {
+    local destination:2 = R0;
+    local next:2 = destination + 1;
+    local address:2 = carmel_selector_low_at_ra();
+    selector_word_pair_check(address, destination, next);
+    local original:8;
+    selector_insert_long_original(destination, next, original);
+    local source:2;
+    selector_low_word(address, source);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local value:8 = sext(source);
+    local field:2 = bitfield_descriptor;
+    selector_insert_long_result(destination, original, value, field, incoming);
+    build ex_status_done;
+}
+
+:INSERT "long *R0","selector.pair",bitfield_descriptor is $(WIDE_SELECTOR_ARITH_LAYOUT)
+    & $(WIDE_INSERT_SELECTOR_LITERAL) & wide_alias_add_lhs=0xe0 & carmel_phase_emit=0 unimpl
+:INSERT "long *R0","selector.pair",bitfield_descriptor is $(WIDE_SELECTOR_ARITH_PHASE)
+    & $(WIDE_INSERT_SELECTOR_LITERAL) & wide_alias_add_lhs=0xe0 & ex_status_done {
+    local destination:2 = R0;
+    local next:2 = destination + 1;
+    local low:2 = carmel_selector_low_at_ra();
+    local high:2 = carmel_selector_high_at_ra();
+    selector_two_pairs_check(destination, next, low, high);
+    local original:8;
+    selector_insert_long_original(destination, next, original);
+    local first:2;
+    local second:2;
+    selector_low_word(low, first);
+    selector_high_word(high, second);
+    local source:8;
+    selector_signed_pair(first, second, source);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local field:2 = bitfield_descriptor;
+    selector_insert_long_result(destination, original, source, field, incoming);
+    build ex_status_done;
+}
+@undef WIDE_INSERT_SELECTOR_LITERAL
+@undef WIDE_SELECTOR_ARITH_LAYOUT
+@undef WIDE_SELECTOR_ARITH_PHASE
 
 :INSERT "FF2","A2H","long *(R1+"^wide_shift_dst_disp^")" is $(WIDE_BITLOGIC_PHASE)
     & carmel_issue=5 & wide_left_mode=1 & wide_40_45=0x21 & wide_0_22=0x792ff4
