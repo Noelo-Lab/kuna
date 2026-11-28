@@ -8602,11 +8602,16 @@ macro wide_isolated_rf0_sub(left, right) {
 macro phase_indexed_data_word(ptr, step, lane, lo, hi, guard, bank) {
     local address:2 = ptr;
     modify_native_agu(ptr, step, RM0, RL0, RM0_ALIGN, lane, 1:2);
+    local live:1 = carmel_operand_fetch_survives(1:1);
+    if (live) goto <fetch>;
+    goto <canceled>;
+  <fetch>
     local word:2;
     checked_of_data_word(address, word);
     local flags:2 = EST & 0xcfff;
     compact_indexed_word_result(word, lo, hi, guard, bank, flags);
     publish_alu_ce(flags);
+  <canceled>
 }
 
 @define PHASE_INDEX_WORD "indexed_load_ptr & indexed_load_inc & indexed_load_shift & indexed_load_lo & indexed_load_hi & indexed_load_guard & slot_0_0=0"

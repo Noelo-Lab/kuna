@@ -309,6 +309,7 @@ impl<'a> PhaseDecode<'a> {
         let mut known = BTreeMap::<u64, Boundary>::new();
         let mut cleanup = Vec::new();
         let mut copies = Vec::new();
+        let mut pruned_fetch_edge = false;
         for (marker, offset, kind) in markers {
             let modeled = delayed.get(&offset).copied();
             if kind == Mark::DataSchedule
@@ -321,7 +322,9 @@ impl<'a> PhaseDecode<'a> {
                 continue;
             }
             if kind == Mark::OperandFetch {
-                lower_operand_fetch(fd, marker, overlap.canceled.contains(&marker))?;
+                let canceled = overlap.canceled.contains(&marker);
+                pruned_fetch_edge |= prune_direct_operand_fetch(fd, marker, canceled)?;
+                lower_operand_fetch(fd, marker, canceled)?;
             } else if matches!(kind, Mark::RegisterEx | Mark::DataEx | Mark::ResetExEnd)
                 || modeled == Some(false) || (kind == Mark::Slot && modeled.is_none()) {
                 fd.op_destroy(marker);
@@ -339,6 +342,12 @@ impl<'a> PhaseDecode<'a> {
                 }
             }
         }
+        if pruned_fetch_edge {
+            fd.structure_reset();
+            fd.remove_unreachable_blocks(false, true)?;
+            cleanup.retain(|&op| fd.obank().get(op).is_some_and(|op| op.get_parent().is_some()));
+            copies.retain(|&op| fd.obank().get(op).is_some_and(|op| op.get_parent().is_some()));
+        }
         // structure_reset has assigned dense block numbers in this order.
         let blocks: Vec<_> = (0..fd.bblocks_get_size()).map(|n| fd.bblocks_get_block(n)).collect();
         let ff_regs = if dual_reads.is_empty() && !ff_late_visibility {
@@ -353,7 +362,7 @@ impl<'a> PhaseDecode<'a> {
         };
         let traces: Vec<_> = blocks.iter().map(|&block| {
             let ports = ff_regs.as_ref().map_or(&[][..], |ports| &ports[..]);
-            self.trace(fd, visits, &known, &delayed, &dual_reads, ports, scheduled_data, block)
+            self.trace(fd, visits, &known, &delayed, &dual_reads, ports, scheduled_data, &reset_sites, block)
         }).collect();
         let entry_wb_empty = scheduled_data && self.arch.with_context_db(|db| {
             matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
@@ -497,7 +506,8 @@ impl<'a> PhaseDecode<'a> {
 
     fn trace(
         &self, fd: &Funcdata, visits: &VisitedMap, known: &BTreeMap<u64, Boundary>, delayed: &BTreeMap<u64, bool>,
-        dual_reads: &BTreeSet<u64>, ff_regs: &[Address], scheduled_data: bool, block: BlockId,
+        dual_reads: &BTreeSet<u64>, ff_regs: &[Address], scheduled_data: bool, resets: &BTreeSet<u64>,
+        block: BlockId,
     ) -> Trace {
         let mut trace = Trace::default();
         let mut fixed_bus = None;
@@ -584,7 +594,9 @@ impl<'a> PhaseDecode<'a> {
                     fixed_bus = Some(OpCode::CPUI_STORE);
                     data_access = fixed_bus;
                 }
-                Some(index) if Some(index) == self.end_unmodeled => trace.events.push(Event::Barrier(false)),
+                Some(index) if Some(index) == self.end_unmodeled => trace.events.push(
+                    if resets.contains(&addr.get_offset()) { Event::ResetData } else { Event::Barrier(false) },
+                ),
                 Some(index) if Some(index) == self.redirect => {
                     trace.redirect_edges = if delayed.contains_key(&addr.get_offset()) { 2 } else { 1 };
                 }
@@ -642,6 +654,33 @@ fn lower_copy(fd: &mut Funcdata, op: OpId, input: i32) {
         }
     }
     fd.op_set_opcode(op, type_op_for(OpCode::CPUI_COPY));
+}
+
+/// Resolve the explicit RESET gate before reasoning about DATA clock dominance.
+fn prune_direct_operand_fetch(fd: &mut Funcdata, marker: OpId, canceled: bool) -> KunaResult<bool> {
+    let op = fd.obank().get(marker).unwrap();
+    let block = op.get_parent().unwrap();
+    let Some(branch) = fd.bb_op_next(marker).filter(|&next| Some(next) == fd.bb_op_tail(block)) else {
+        return Ok(false);
+    };
+    let branch = fd.obank().get(branch).unwrap();
+    // In P2 the read and write of a temporary still have distinct varnodes.
+    let same_guard = op.get_out().and_then(|v| fd.vbank().get(v))
+        .zip(branch.get_in(1).and_then(|v| fd.vbank().get(v)))
+        .is_some_and(|(out, input)| out.get_size() == 1 && input.get_size() == 1
+            && out.get_space().get_name() == "unique" && out.get_addr() == input.get_addr());
+    if branch.code() != OpCode::CPUI_CBRANCH || !same_guard {
+        return Ok(false);
+    }
+    let edges = fd.bblocks_ref().block(block);
+    if edges.size_out() != 2 || (0..2).any(|edge| {
+        fd.bb_op_head(edges.get_out(edge)).is_none_or(|head| address_of(fd, head) != op.get_addr())
+    }) {
+        return Err(sample_error(fd, marker, "intra-issue DATA fetch guard"));
+    }
+    let dead = if !canceled != branch.is_boolean_flip() { 0 } else { 1 };
+    fd.branch_remove_internal(block, dead)?;
+    Ok(true)
 }
 
 fn lower_operand_fetch(fd: &mut Funcdata, op: OpId, canceled: bool) -> KunaResult<()> {
@@ -931,6 +970,7 @@ struct Boundary {
 #[derive(Clone, Copy)]
 enum Event {
     Barrier(bool),
+    ResetData,
     Tick(OpId, bool, u16),
     Read(OpId, bool),
     IssueSlot(OpId),
@@ -993,6 +1033,9 @@ impl Proof {
 impl Event {
     fn advance(self, proof: Proof) -> Proof {
         match self {
+            // lower_control proved the window and already placed the surviving
+            // EX and WB effects. No canceled RA/OF DATA accesses reach here.
+            Self::ResetData => Proof { untyped_wb: 0, typed_wb: 0, ..Self::Barrier(false).advance(proof) },
             Self::Barrier(keep_ff) => Proof {
                 age: 0,
                 entry_ages: ANY_ENTRY_AGE,
