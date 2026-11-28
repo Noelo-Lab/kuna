@@ -1007,9 +1007,25 @@ narrowest type that can hold them; the constant `1` (not only
 `true`/`false`. Before renumbering, the lattice's internal types become Java types: an
 integer-constant type becomes `byte`, `short` or `char`, and the null type `Object`.
 
+**A table describes a variable, not a method (kuna).** The typing rules for code without
+debug types (`constant_local_int`, `initializer_local_type`, `signature_parameter_type`,
+`raw_receiver_erasure::declared_var_type` and `captured_type`, below and in 11.11) ask
+whether the LocalVariableTable names the variable's JVM slot
+(`decompiler/managed/kuna-jvm/src/p5_types/kuna_static_types.rs (slot_entries)`), and
+`signature_parameter_type` whether it gives the slot a generic signature; none asks whether
+the method has a table. A variable the table does not name has no declared type in the
+class file whatever the other entries say. kuna-dex gives d8's release code a table of its
+declared parameters alone, with their erased types (the names release DEX keeps), so in a
+method of release DEX every one of these rules stood down. javac's own tables leave out its
+synthetic temporaries (a string or pattern switch's index, now `int var4 = -1;` where
+`byte` printed) and unnamed `_` locals, and kotlinc's leave out `$continuation` and write no
+LocalVariableTypeTable, so its parameters now read with their signature's type
+(`new NamelessClass_1((Continuation<? super NamelessClass_1>)$completion)`, which did not
+compile uncast). `TestParamsOnlyTable` pins a class whose tables were cut to the parameters.
+
 **Constant locals are `int` (kuna).** A JVM slot holds an `int`, and the narrow type a
 constant fits says nothing about the source's declaration, so without a LocalVariableTable
-`byte type = 15;` printed for `int type = DOUBLE;`. In a method without one,
+`byte type = 15;` printed for `int type = DOUBLE;`. For a slot the table does not name,
 `constant_local_int` (`decompiler/managed/kuna-jvm/src/fixes/numeric_types/constant_local_int.rs`)
 looks at each slot all of whose stores are integer constants (parameters excluded) and at
 every read of it: a read as an operand, a condition, an index or an argument, store or
@@ -1090,8 +1106,8 @@ erased type, so `Set keys = settings.keySet(); keys.removeIf(k -> k.startsWith(p
 compile (the lambda's parameter is an `Object`) and a for-each over a raw `List` cast it.
 Before a Java class is written,
 `decompiler/managed/kuna-jvm/src/fixes/generic_casts/initializer_local_type.rs` declares a
-local of a generic class with the type of its value when the method has no
-LocalVariableTable, the local is assigned exactly once and is no parameter, that value's
+local of a generic class with the type of its value when the LocalVariableTable does not
+name its slot, the local is assigned exactly once and is no parameter, that value's
 inferred type is a parameterization of the local's class whose arguments are all class
 types (no wildcard or type variable, to any depth), and every read is either the receiver
 of a call whose arguments the class's type variables do not type (a lambda or method
@@ -1147,8 +1163,8 @@ signature's type, but without the table its inferred type was its erasure, so ev
 it inferred less than the text declares: a cast the declaration makes necessary was dropped
 (`return inner.get()` for `Holder<? extends T>` from an `Inner<T> inner` whose `get` returns
 `Holder<? super T>`), and casts it makes redundant were written (`(T) inner.all().get(0)`).
-`VarExprent::get_inferred_expr_type` now gives a parameter of a Java method without a
-LocalVariableTable the type its method's signature declares, when that has type arguments or
+`VarExprent::get_inferred_expr_type` now gives a parameter of a Java method whose
+LocalVariableTable gives its slot no generic signature the type its method's signature declares, when that has type arguments or
 is a type variable (`signature_parameter_type`; a signature that does not cover every
 parameter, such as an inner class constructor's, gives none). The call results it now types
 follow JLS 15.12.2.6: a call one of whose arguments is written with a raw type where the
@@ -1475,8 +1491,8 @@ Processing a root class (`ClassesProcessor::process_class`) runs, in order:
    (`deduplicated_lambda_captures`), and a body that captures a `Bag<String>` parameter in
    one of them needs no cast. A variable an anonymous or local class captures is typed the
    same way, from the variable its captured-source record names in the enclosing method
-   (`raw_receiver_erasure::captured_type`), when that method has no LocalVariableTable or
-   the variable is a parameter.
+   (`raw_receiver_erasure::captured_type`), when that method's LocalVariableTable does not
+   name the variable's slot or the variable is a parameter.
 2. **Methods.** Every class of the tree gets a wrapper whose `init` decompiles each of its
    methods with the schedule of sections 11.4-11.10. Synthetic classes that hold only enum
    switch maps are initialized first, so the switches of their users can be read back.

@@ -43,7 +43,7 @@ public final class TestSuspendLoopFinally {
       Continuation $continuation;
       label271: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label271;
@@ -89,7 +89,7 @@ public final class TestSuspendLoopFinally {
                }
             case 1:
                cause = null;
-               out = (List)$continuation.L$1;
+               out = (List<Integer>)$continuation.L$1;
                src = (TestSuspendLoopFinally.Source)$continuation.L$0;
                boolean var41 = false /* VF: Semaphore variable */;
 
@@ -195,7 +195,7 @@ public final class TestSuspendLoopFinally {
       Continuation $continuation;
       label125: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label125;

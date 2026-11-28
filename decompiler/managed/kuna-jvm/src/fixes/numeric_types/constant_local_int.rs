@@ -1,5 +1,6 @@
-//! Fix `constant_local_int`: in a method without a LocalVariableTable, a JVM
-//! slot whose every value is an integer constant holds an `int`: its locals
+//! Fix `constant_local_int`: a JVM slot the LocalVariableTable does not name
+//! (`kuna_static_types::slot_entries`: no table, or d8's of the parameters
+//! alone) whose every value is an integer constant holds an `int`: its locals
 //! are typed `int`, or the `byte`, `short` or `char` that a read requires
 //! (an argument, a store, a return of that type), instead of the narrowest
 //! type the constants fit. An argument is also a value a creation passes to
@@ -33,9 +34,7 @@ pub fn widen(
     method: StructMethod,
     previous: Option<VarVersionsProcessor>,
 ) {
-    if method.get_local_variable_attr().is_some() {
-        return;
-    }
+    let named = crate::kuna_static_types::named_slots(method);
     let original = previous.map(|p| p.get_map_original_var_indices());
     let slot_of = |index: i32| {
         original
@@ -56,7 +55,7 @@ pub fn widen(
             if let Some(assign) = parent.try_as_assignment() {
                 if let Some(var) = assign.get_left().try_as_var() {
                     let slot = slot_of(var.get_index());
-                    let all = constant.get_cloned(&slot).unwrap_or(slot >= params)
+                    let all = constant.get_cloned(&slot).unwrap_or(slot >= params && !named.contains(&slot))
                         && assign.get_right().is_const();
                     constant.put(slot, all);
                     versions.put(VarVersionPair::from_var(var), ());

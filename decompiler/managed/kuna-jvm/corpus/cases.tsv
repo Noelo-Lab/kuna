@@ -265,9 +265,9 @@ kuna	5d5e6402c609f0b9
 case	default/pkg/TestBooleanSwitchExpression1	Default	classes/java16/pkg/TestBooleanSwitchExpression1
 kuna	9bb22a167cfe47df
 case	default/pkg/TestBooleanSwitchExpression2	Default	classes/java16/pkg/TestBooleanSwitchExpression2
-kuna	dbb13eda637f3fd9
+kuna	d6297129e52988b7
 case	default/pkg/TestBooleanSwitchExpression3	Default	classes/java16/pkg/TestBooleanSwitchExpression3
-kuna	eff7f34cdf59e7e2
+kuna	71df687382ff35fe
 case	default/pkg/TestBooleanSwitchExpression4	Default	classes/java16/pkg/TestBooleanSwitchExpression4
 kuna	fbb2097100a5db18
 case	default/pkg/TestBooleanSwitchExpression5	Default	classes/java16/pkg/TestBooleanSwitchExpression5
@@ -935,7 +935,7 @@ kuna	2616b53b45f3f978
 case	default/pkg/TestSwitchPatternMatching16	Default	classes/java17preview/pkg/TestSwitchPatternMatching16
 kuna	7e5aeda2369134a6
 case	default/pkg/TestSwitchPatternMatching17	Default	classes/java17preview/pkg/TestSwitchPatternMatching17
-kuna	bb49666892da97af
+kuna	4946db3bd95851da
 case	default/pkg/TestSwitchPatternMatching18	Default	classes/java17preview/pkg/TestSwitchPatternMatching18
 kuna	15cc9f85fc4f39da
 case	default/pkg/TestSwitchPatternMatching19	Default	classes/java17preview/pkg/TestSwitchPatternMatching19
@@ -967,7 +967,7 @@ kuna	87cece64ccad0a7f
 case	default/pkg/TestSwitchPatternMatchingConstructor2	Default	classes/java17preview/pkg/TestSwitchPatternMatchingConstructor2
 kuna	d7f140a7b94c8452
 case	default/pkg/TestSwitchPatternMatchingFuzz1	Default	classes/java17preview/pkg/TestSwitchPatternMatchingFuzz1
-kuna	f3f2a010e0b39e3f
+kuna	e0d082e033b50a91
 case	default/pkg/TestSwitchPatternMatchingInstanceof1	Default	classes/java17preview/pkg/TestSwitchPatternMatchingInstanceof1
 kuna	9d13695a9b890b67
 case	default/pkg/TestSwitchPatternMatchingInstanceof2	Default	classes/java17preview/pkg/TestSwitchPatternMatchingInstanceof2
@@ -1069,7 +1069,7 @@ kuna	732a821e5f189175
 case	default/pkg/TestUnknownCastJ17	Default	classes/java17preview/pkg/TestUnknownCastJ17
 kuna	21e1e1efee29a1bc
 case	default/pkg/TestUnnamedVar1	Default	classes/java25/pkg/TestUnnamedVar1
-kuna	095f9bedff24a1e9
+kuna	a75bb31402cc5a77
 case	default/pkg/TestVarHandles	Default	classes/java9/pkg/TestVarHandles
 kuna	372e00877f3d94b6
 case	default/pkg/TestVarIndex	Default	classes/java8nodebug/pkg/TestVarIndex
@@ -1166,7 +1166,7 @@ case	kotlin-core-default/pkg/TestRunSuspend	Kotlin Core Default	classes/kotlin/c
 kuna	bcd68dcb78c7e579
 compare	TestRunSuspend.kt	TestRunSuspend.java
 case	kotlin-core-default/pkg/TestSuspendLambdaKt	Kotlin Core Default	classes/kotlin/core-kt/pkg/TestSuspendLambdaKt
-kuna	9f6fcd5d56b6a1af
+kuna	cd627f543616af66
 compare	TestSuspendLambdaKt.kt	TestSuspendLambdaKt.java
 case	kotlin-core-default/pkg/TestSynchronizedUnprotected	Kotlin Core Default	classes/kotlin/core-kt/pkg/TestSynchronizedUnprotected
 kuna	bfc00870a7c1d629
@@ -2168,3 +2168,5 @@ case	kuna-fixes/pkg/TestRawFieldReceiverCall	Kuna Fixes	kuna-fixes/classes/pkg/T
 case	kuna-fixes/pkg/TestDiamondLambdaRaw	Kuna Fixes	kuna-fixes/classes/pkg/TestDiamondLambdaRaw
 # kuna-fixes/src/pkg/TestUnassignableValue.java, javac 21.0.13.1 (-g:none --release 17)
 case	kuna-fixes/pkg/TestUnassignableValue	Kuna Fixes	kuna-fixes/classes/pkg/TestUnassignableValue
+# kuna-fixes/src/pkg/TestParamsOnlyTable.java, javac 21.0.13.1 (-g --release 17), then each LocalVariableTable cut to the declared parameters and each LocalVariableTypeTable dropped (the tables kuna-dex writes for d8 release code)
+case	kuna-fixes/pkg/TestParamsOnlyTable	Kuna Fixes	kuna-fixes/classes/pkg/TestParamsOnlyTable

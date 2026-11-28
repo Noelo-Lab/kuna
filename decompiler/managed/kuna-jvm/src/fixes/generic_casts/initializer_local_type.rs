@@ -1,5 +1,6 @@
-//! Fix `initializer_local_type`: in a method compiled without a
-//! LocalVariableTable, a local of a generic class with one assignment, whose
+//! Fix `initializer_local_type`: a local whose slot the LocalVariableTable
+//! does not name (`kuna_static_types::slot_entries`: no table, or d8's of
+//! the parameters alone), of a generic class with one assignment, whose
 //! value's type gives that class known type arguments, is declared with them
 //! when its every read is a call on it whose arguments do not depend on them
 //! (for a lambda's instantiated parameterization, also one whose arguments
@@ -21,7 +22,7 @@ use crate::function_exprent::FunctionType;
 use crate::fixes::generic_casts::mentions;
 use crate::fixes::lambdas;
 use crate::generic_type::GenericType;
-use crate::kuna_static_types::{formals, is_bare_var, param_type, supertype_args};
+use crate::kuna_static_types::{formals, is_bare_var, named_slots, param_type, supertype_args};
 use crate::root_statement::RootStatement;
 use crate::rt::JHashMap;
 use crate::statement::Statement;
@@ -34,9 +35,11 @@ use crate::var_type::{get_class, instance_of, VarType};
 /// Types the locals of `method` (body `root`, variables `processor`) the
 /// module header describes.
 pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod, processor: VarProcessor) {
-    if method.get_local_variable_attr().is_some() {
-        return;
-    }
+    let named = named_slots(method);
+    let is_named = |var: VarExprent| {
+        let slot = processor.get_var_original_index(var.get_index()).unwrap_or(var.get_index());
+        !named.is_empty() && named.contains(&slot)
+    };
     let mut defs: BTreeMap<i32, Vec<Exprent>> = BTreeMap::new();
     let mut total: BTreeMap<i32, usize> = BTreeMap::new();
     let mut approved: BTreeMap<i32, usize> = BTreeMap::new();
@@ -45,6 +48,9 @@ pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod
     let exprents = crate::fixes::util::all_exprents(root.0);
     for e in &exprents {
         if let Some(var) = e.try_as_var() {
+            if is_named(var) {
+                rejected.insert(var.get_index());
+            }
             *total.entry(var.get_index()).or_insert(0) += 1;
             if var.is_definition() {
                 *approved.entry(var.get_index()).or_insert(0) += 1;
@@ -80,6 +86,9 @@ pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod
             }
         }
     }
+    if !named.is_empty() && total.keys().all(|index| rejected.contains(index)) {
+        return;
+    }
     let mut loops: Vec<DoStatement> = Vec::new();
     collect_for_each(root.0, &mut loops);
     let mut iterated: BTreeMap<i32, Vec<VarType>> = BTreeMap::new();
@@ -98,7 +107,7 @@ pub fn type_locals(root: RootStatement, class: StructClass, method: StructMethod
     }
     let scope = scope_type_variables(class, method);
     for (item, element) in for_each_elements(root) {
-        if !defs.contains_key(&item.get_index()) {
+        if !defs.contains_key(&item.get_index()) && !is_named(item) {
             type_variable_local(processor, item, &element, &scope);
         }
     }

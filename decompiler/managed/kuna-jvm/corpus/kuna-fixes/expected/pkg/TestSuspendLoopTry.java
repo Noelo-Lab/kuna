@@ -50,7 +50,7 @@ public final class TestSuspendLoopTry {
       Continuation $continuation;
       label383: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label383;
@@ -237,7 +237,7 @@ public final class TestSuspendLoopTry {
       Continuation $continuation;
       label623: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label623;
@@ -286,7 +286,7 @@ public final class TestSuspendLoopTry {
                }
             case 1:
                cause = null;
-               out = (List)$continuation.L$2;
+               out = (List<Integer>)$continuation.L$2;
                other = (TestSuspendLoopTry.Source)$continuation.L$1;
                src = (TestSuspendLoopTry.Source)$continuation.L$0;
                boolean var85 = false /* VF: Semaphore variable */;
@@ -360,7 +360,7 @@ public final class TestSuspendLoopTry {
             case 2:
                int v = $continuation.I$0;
                cause = null;
-               out = (List)$continuation.L$2;
+               out = (List<Integer>)$continuation.L$2;
                other = (TestSuspendLoopTry.Source)$continuation.L$1;
                src = (TestSuspendLoopTry.Source)$continuation.L$0;
                boolean var104 = false /* VF: Semaphore variable */;
@@ -495,7 +495,7 @@ public final class TestSuspendLoopTry {
       Continuation $continuation;
       label1050: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = (<unrepresentable>)$completion;
+            $continuation = $completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label1050;
@@ -561,7 +561,7 @@ public final class TestSuspendLoopTry {
             break;
          case 1:
             old = $continuation.I$0;
-            out = (List)$continuation.L$1;
+            out = (List<Integer>)$continuation.L$1;
             src = (TestSuspendLoopTry.Source)$continuation.L$0;
             boolean var68 = false /* VF: Semaphore variable */;
 
@@ -578,7 +578,7 @@ public final class TestSuspendLoopTry {
             }
          case 2:
             old = $continuation.I$0;
-            out = (List)$continuation.L$1;
+            out = (List<Integer>)$continuation.L$1;
             src = (TestSuspendLoopTry.Source)$continuation.L$0;
             boolean var83 = false /* VF: Semaphore variable */;
 
@@ -653,7 +653,7 @@ public final class TestSuspendLoopTry {
             break;
          case 3:
             old = $continuation.I$0;
-            out = (List)$continuation.L$1;
+            out = (List<Integer>)$continuation.L$1;
             src = (TestSuspendLoopTry.Source)$continuation.L$0;
             boolean var113 = false /* VF: Semaphore variable */;
 

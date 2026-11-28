@@ -2,6 +2,8 @@
 //! the declared type of a method parameter, a class's type parameters, the
 //! type arguments a type gives one of its supertypes, raw types.
 
+use std::collections::BTreeSet;
+
 use crate::code_constants::CodeConstants;
 use crate::code_type::CodeType;
 use crate::decompiler_context::DecompilerContext;
@@ -9,6 +11,8 @@ use crate::field_exprent::FieldExprent;
 use crate::generic_type::GenericType;
 use crate::method_descriptor::MethodDescriptor;
 use crate::fixes::generic_casts;
+use crate::struct_local_variable_table_attribute::LocalVariable;
+use crate::struct_method::StructMethod;
 use crate::var_exprent::VarExprent;
 use crate::var_processor::VarProcessor;
 use crate::var_type::{get_class, VarType};
@@ -47,6 +51,31 @@ pub fn param_type_at(varproc: VarProcessor, index: i32) -> Option<Option<VarType
         at += p.stack_size;
     }
     None
+}
+
+/// The LocalVariableTable entries of `method` for the JVM slot `slot`; empty
+/// when the method has no table or its table does not name the slot. A
+/// variable whose slot the table does not name is as untyped as one of a
+/// method without a table: javac names all of a method's locals or none,
+/// but d8's release code (through kuna-dex) names its parameters only, and
+/// ECJ or an obfuscator can leave some out, so a rule for code without debug
+/// types asks this of the variable, never whether the method has a table.
+pub fn slot_entries(method: StructMethod, slot: i32) -> Vec<LocalVariable> {
+    method
+        .get_local_variable_attr()
+        .map_or_else(Vec::new, |table| table.matching_vars_index(slot))
+}
+
+/// [`slot_entries`] for the slot of the variable `index` of `varproc`'s method.
+pub fn var_entries(varproc: VarProcessor, index: i32) -> Vec<LocalVariable> {
+    slot_entries(varproc.get_method(), varproc.get_var_original_index(index).unwrap_or(index))
+}
+
+/// The slots `method`'s LocalVariableTable names (see [`slot_entries`]).
+pub fn named_slots(method: StructMethod) -> BTreeSet<i32> {
+    method
+        .get_local_variable_attr()
+        .map_or_else(BTreeSet::new, |table| table.get_variables().iter().map(|v| v.get_version().var).collect())
 }
 
 /// The type variables a class declares, `None` when the class is unknown.

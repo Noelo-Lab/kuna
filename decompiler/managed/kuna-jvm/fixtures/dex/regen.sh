@@ -43,6 +43,10 @@ mkdir -p "$tmp/m" "$tmp/mr"
 "$JAVAC" -g -parameters --release 17 -d "$tmp/m" src/mx/*.java
 $D8 --release --min-api 26 --lib "$LIB" --output "$tmp/mr" $(find "$tmp/m" -name '*.class')
 cp "$tmp/mr/classes.dex" maps-release.dex
+mkdir -p "$tmp/t" "$tmp/tr"
+"$JAVAC" -g -parameters --release 17 -d "$tmp/t" src/tx/*.java
+$D8 --release --min-api 26 --lib "$LIB" --output "$tmp/tr" $(find "$tmp/t" -name '*.class')
+cp "$tmp/tr/classes.dex" types-release.dex
 "$JAVA" -cp "$tmp/v" vx.Shapes > expected/Shapes.txt
 "$JAVA" -cp "$tmp/s" sx.Sugar > expected/Sugar.txt
 cp "$tmp/d/classes.dex" debug.dex

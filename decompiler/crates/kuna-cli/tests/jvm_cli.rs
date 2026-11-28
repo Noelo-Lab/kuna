@@ -514,6 +514,16 @@ fn d8_switch_maps_of_two_enums_are_switches() {
     }
 }
 
+/// d8's release DEX names only parameters, so kuna-dex's tables hold those
+/// alone; the locals are typed as in a class file without a table.
+#[test]
+fn d8_release_locals_are_typed_without_debug_types() {
+    let max = ok(&jvm(&["decompile", &dex("types-release.dex"), "tx.Types.max"]));
+    assert!(max.contains("for (T var3 : values) {") && max.contains("return floor;") && !max.contains("Comparable var"), "{max}");
+    let flags = ok(&jvm(&["decompile", &dex("types-release.dex"), "tx.Types.flags"]));
+    assert!(flags.contains(" = names.at(0).isEmpty() ? 2 : 0;") && !flags.contains("(String)"), "{flags}");
+}
+
 #[test]
 fn d8_register_sharing_is_undone() {
     for f in ["shapes.dex", "shapes-release.dex"] {
