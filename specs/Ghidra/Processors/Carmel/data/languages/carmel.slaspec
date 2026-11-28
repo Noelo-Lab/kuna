@@ -665,6 +665,13 @@ define token slot (24)
     slot_5_8 = (5,8)
     slot_1_5 = (1,5)
     slot_1_3 = (1,3)
+    sub_data_destination = (11,13)
+    sub_modified_input = (1,3)
+    sub_modified_step = (1,3)
+    sub_modified_modulo = (1,3)
+    sub_modified_bound = (1,3)
+    sub_modified_alignment = (1,3)
+    sub_modified_shift = (1,3)
     compact_frame_delta = (1,8) signed
     compact_stack_form = (4,22)
     compact_stack_first = (5,8)
@@ -1301,6 +1308,12 @@ attach variables [cliw_alu_62_low_0_0] [A0L A1L A2L A3L];
 attach variables [cliw_alu_62_low_1_0] [A4L A5L _ _];
 attach variables [cliw_alu_57_low_0_0] [A0L A1L A2L A3L A4L A5L _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _];
 attach variables [cliw_alu_52_low_0_0] [A0L A1L A2L A3L A4L A5L _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _];
+attach variables [sub_data_destination sub_modified_input] [R0 R1 R2 R3 R4 R5 R6 R7];
+attach variables [sub_modified_step] [RN0 RN1 RN2 RN3 RN4 RN5 RN6 RN7];
+attach variables [sub_modified_modulo] [RM0 RM0 RM2 RM2 RM4 RM4 RM6 RM6];
+attach variables [sub_modified_bound] [RL0 RL0 RL2 RL2 RL4 RL4 RL6 RL6];
+attach variables [sub_modified_alignment] [RM0_ALIGN RM0_ALIGN RM2_ALIGN RM2_ALIGN RM4_ALIGN RM4_ALIGN RM6_ALIGN RM6_ALIGN];
+attach values [sub_modified_shift] [0 2 4 6 8 10 12 14];
 
 macro phase_of_data_word(address, word) {
     carmel_of_reserve_word(address, 1:1);
@@ -9420,6 +9433,59 @@ macro wide_short_logic_ports(left, right, bitmap, result, flags) {
     record_issue_cells(0x0438:2);
 }
 @undef WIDE_SHORT_AND_FF
+
+# The DATA destination and source reservation are independent of ALU1's
+# disconnected right operand. The actual entry latch must be supplied.
+macro compact_subtract_data(destination, source, step, modulo, bound, alignment, shift, incoming, admitted, enabled) {
+    local flags:2 = incoming;
+    if (admitted == 0) goto <publish>;
+    local address:2 = destination;
+    local input:2 = source;
+    modify_native_agu(source, step, modulo, bound, alignment, shift, 1:2);
+    local word:2;
+    checked_of_data_word(input, word);
+    local lhs:8 = sext(word) * 0x10000;
+    carmel_write_issue_cell(3:1, lhs);
+    carmel_write_issue_cell(5:1, 0x4f3f:8);
+    if (enabled == 0) goto <publish>;
+    local cell:8 = carmel_read_issue_cell(4:1);
+    local rhs:8 = (cell << 24) s>> 24;
+    local raw:8 = (lhs & 0xffffffffff) + (~rhs & 0xffffffffff) + 1;
+    local result:8;
+    local exact:8 = lhs - rhs;
+    wide_retained_alu1_finish(raw, exact, 0x4f3f:2, incoming, result, flags);
+    carmel_write_issue_cell(10:1, result);
+    local stored:2 = result(2);
+    phase_wb_data_word(address, stored);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, flags);
+    carmel_publish_ex_status();
+    record_issue_cells(0:2);
+}
+
+@define COMPACT_ENTRY_ALU "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0"
+@define COMPACT_SUB_WORD "carmel_issue=2 & slot_mode=1 & slot_16_22=4 & slot_15_15=0 & slot_11_14<8 & slot_6_10=31 & slot_1_5>=8 & slot_1_5<16 & sub_data_destination & sub_modified_input & sub_modified_step & sub_modified_modulo & sub_modified_bound & sub_modified_alignment & sub_modified_shift"
+
+:SUB "*"^sub_data_destination,"ALU1.right","*"^sub_modified_input^"+="^sub_modified_step is
+    $(COMPACT_SUB_WORD) & slot_0_0=0 & $(COMPACT_ENTRY_ALU) {
+    carmel_require_isolated_result(0x13:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    compact_subtract_data(sub_data_destination, sub_modified_input, sub_modified_step, sub_modified_modulo,
+        sub_modified_bound, sub_modified_alignment, sub_modified_shift, incoming, 1:1, 1:2);
+}
+:SUB "CE1" "*"^sub_data_destination,"ALU1.right","*"^sub_modified_input^"+="^sub_modified_step is
+    $(COMPACT_SUB_WORD) & slot_0_0=1 & $(COMPACT_ENTRY_ALU) {
+    carmel_require_isolated_result(0x13:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    local enabled:2;
+    unary_ce(CECFG1, incoming, CETBL, 0:2, enabled);
+    compact_subtract_data(sub_data_destination, sub_modified_input, sub_modified_step, sub_modified_modulo,
+        sub_modified_bound, sub_modified_alignment, sub_modified_shift, incoming, admitted, enabled);
+}
+@undef COMPACT_SUB_WORD
+
+@undef COMPACT_ENTRY_ALU
 
 macro wide_retained_addl(left, result) {
     local right:8;

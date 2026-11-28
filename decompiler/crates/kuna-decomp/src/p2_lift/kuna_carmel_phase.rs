@@ -349,9 +349,19 @@ impl<'a> PhaseDecode<'a> {
             && self.arch.with_context_db(|db| {
                 matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", fd.get_address()), Ok(1))
             });
-        if !isolated_results.is_empty() || !est_restores.is_empty() {
-            prove_isolated_results(fd, visits, &isolated_results, &markers, empty_entry, &est_restores)?;
-        }
+        let compact_sub_entry = if !isolated_results.is_empty() || !est_restores.is_empty() {
+            let empty_wb = self.arch.with_context_db(|db| {
+                matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
+            });
+            prove_isolated_results(fd, visits, &isolated_results, &markers, empty_entry, empty_wb, &est_restores, |at| {
+                self.arch.with_context_db(|db| {
+                    matches!(db.get_variable_value(b"carmel_issue", at), Ok(3))
+                        && matches!(db.get_variable_value(b"carmel_addrupdate_bound", at), Ok(1))
+                })
+            })?
+        } else {
+            false
+        };
         io_address::lower(fd, visits, &io_publications, &address_ends, &markers, empty_entry)?;
         if !repeat_samples.is_empty() {
             prove_repeat_samples(fd, visits, &repeat_samples, self.repeat_d2_write)?;
@@ -521,7 +531,7 @@ impl<'a> PhaseDecode<'a> {
         let inputs = incoming_proofs(fd, visits, &blocks, &traces, issue_cells, entry_wb_empty);
         let mut observed_optional_cells = [None; 2];
         let mut data_window = if scheduled_data {
-            self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces, &data_delays)?
+            self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces, &data_delays, compact_sub_entry)?
         } else {
             DataWindow::default()
         };
@@ -1024,8 +1034,9 @@ fn sample_error_at(addr: &Address, sample: &str) -> KunaError {
 /// contend with it before publication. Internal p-code branches are not issues.
 fn prove_isolated_results(
     fd: &mut Funcdata, visits: &VisitedMap, windows: &[OpId],
-    markers: &[(OpId, u64, Mark)], empty_entry: bool, est_restores: &[OpId],
-) -> KunaResult<()> {
+    markers: &[(OpId, u64, Mark)], empty_entry: bool, empty_wb: bool, est_restores: &[OpId],
+    address_only: impl Fn(&Address) -> bool,
+) -> KunaResult<bool> {
     let (incoming, outgoing) = issue_edges(fd);
     let idle: BTreeSet<_> = markers.iter().filter_map(|&(_, offset, mark)|
         (mark == Mark::Idle).then_some(offset)).collect();
@@ -1034,19 +1045,31 @@ fn prove_isolated_results(
         (outgoing.get(&prior.get_offset()) == Some(&Some(at))
             && contiguous(visits, prior, at) && idle.contains(&prior.get_offset())).then_some(prior)
     };
-    let following = |at: &Address| {
+    let following = |at: &Address, allow_agu: bool| {
         let next = outgoing.get(&at.get_offset()).copied().flatten()?;
         (incoming.get(&next.get_offset()) == Some(&Some(at))
-            && contiguous(visits, at, next) && idle.contains(&next.get_offset())).then_some(next)
+            && contiguous(visits, at, next)
+            && (idle.contains(&next.get_offset()) || (allow_agu && address_only(next)))).then_some(next)
     };
+    let mut compact_sub_entry = false;
     for &marker in windows {
         let op = fd.obank().get(marker).unwrap();
         let bound = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
-        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5) {
+        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13) {
             return Err(sample_error(fd, marker, "isolated result bound"));
         }
         let root = op.get_addr();
         let mut at = root;
+        // Do not infer drained WB from a function label. Nor can a
+        // disconnected input sample an unproved older ALU writer.
+        let compact_sub = bound.get_offset() == 0x13;
+        if compact_sub {
+            if !empty_entry || !empty_wb || at != fd.get_address()
+                || incoming.contains_key(&at.get_offset()) || compact_sub_entry {
+                return Err(sample_error(fd, marker, "compact SUB entry window"));
+            }
+            compact_sub_entry = true;
+        }
         // Four older physical issues cover address generation through writeback.
         for _ in 0..4 {
             if empty_entry && at == fd.get_address() && !incoming.contains_key(&at.get_offset()) {
@@ -1055,8 +1078,11 @@ fn prove_isolated_results(
             at = previous(at).ok_or_else(|| sample_error(fd, marker, "older result window"))?;
         }
         at = root;
-        for _ in 0..bound.get_offset() {
-            at = following(at).ok_or_else(|| sample_error(fd, marker, "younger result window"))?;
+        for age in 0..(bound.get_offset() & 0xf) {
+            // One bound sequential address-only peer can update pointers
+            // without touching the captured DATA address or ALU1 operands.
+            at = following(at, compact_sub && age == 0)
+                .ok_or_else(|| sample_error(fd, marker, "younger result window"))?;
         }
     }
     let mut destinations = Vec::new();
@@ -1065,7 +1091,7 @@ fn prove_isolated_results(
         if !windows.iter().any(|&mark| address_of(fd, mark) == root) {
             return Err(sample_error(fd, restore, "BANKXCHG isolation"));
         }
-        let next = following(root).ok_or_else(|| sample_error(fd, restore, "BANKXCHG status publication"))?;
+        let next = following(root, false).ok_or_else(|| sample_error(fd, restore, "BANKXCHG status publication"))?;
         let publish = markers.iter().find_map(|&(id, offset, mark)|
             (offset == next.get_offset() && mark == Mark::StatusPublish).then_some(id))
             .ok_or_else(|| sample_error(fd, restore, "BANKXCHG successor status publication"))?;
@@ -1077,7 +1103,7 @@ fn prove_isolated_results(
         lower_pending_word(fd, restore, after)?;
     }
     for &marker in windows { fd.op_destroy(marker); }
-    Ok(())
+    Ok(compact_sub_entry)
 }
 
 /// The next issue reserves its indexed address before the LOAD's EX
@@ -1687,6 +1713,9 @@ struct DataIssue {
     faults: [Option<OpId>; 2],
     entry_admission: Option<OpId>,
     operand_cells: [Option<OpId>; 4],
+    compact_sub_entry: bool,
+    address_admission: Option<OpId>,
+    alu1_retained_right: Option<OpId>,
     alu1_mask: Option<OpId>,
     alu1_reused_result: Option<OpId>,
     alu1_result: Option<OpId>,
@@ -1809,6 +1838,7 @@ impl PhaseDecode<'_> {
     fn plan_data_window(
         &self, fd: &Funcdata, visits: &VisitedMap, blocks: &[BlockId], resets: &BTreeSet<u64>,
         traces: &[Trace], data_delays: &BTreeMap<u64, u8>,
+        compact_sub_entry: bool,
     ) -> KunaResult<DataWindow> {
         let mut plan = DataWindow::default();
         if !traces.iter().any(|trace| trace.events.iter()
@@ -1830,6 +1860,7 @@ impl PhaseDecode<'_> {
                 }
                 let offset = op.get_addr().get_offset();
                 let issue = issues.entry(offset).or_default();
+                issue.compact_sub_entry = compact_sub_entry && offset == fd.get_address().get_offset();
                 let marker = userop(fd, op);
                 let refill = data_delays.get(&offset).copied().unwrap_or(0);
                 issue.barrier |= op.get_halt_type() != 0
@@ -1893,6 +1924,11 @@ impl PhaseDecode<'_> {
                         }
                         Some(index) if self.staged_data == Some(index) && op.num_input() == 1
                             && op.get_out().is_none() => {}
+                        Some(index) if issue.compact_sub_entry && self.entry_admission == Some(index)
+                            && op.num_input() == 2 && pcode_size(fd, op.get_out(), 1)
+                            && pcode_constant(fd, op.get_in(1), 1) => {
+                            record_one(&mut issue.address_admission, id, &mut issue.barrier);
+                        }
                         Some(index) if self.status.is_some_and(|status| status.publish == index)
                             && op.num_input() == 1 && op.get_out().is_none() => {}
                         Some(index) if self.status.is_some_and(|status| status.read == index)
@@ -1928,6 +1964,8 @@ impl PhaseDecode<'_> {
                             && pcode_size(fd, op.get_out(), 8) => {
                             let cell = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
                             match (cell.is_constant(), cell.get_offset()) {
+                                (true, 4) if issue.compact_sub_entry =>
+                                    record_one(&mut issue.alu1_retained_right, id, &mut issue.barrier),
                                 (true, 10) => record_one(&mut issue.alu1_reused_result, id, &mut issue.barrier),
                                 (true, 17) => record_one(&mut issue.io_operand, id, &mut issue.barrier),
                                 _ => issue.barrier = true,
@@ -2005,6 +2043,9 @@ impl PhaseDecode<'_> {
         // the two clock advances themselves come exclusively from CFG edges.
         for issue in issues.values() {
             let Some(store) = issue.store else { continue };
+            // A proved compact entry has no younger OF in the WB window;
+            // its conditional store must not move across the merge.
+            if issue.compact_sub_entry && !issue.barrier { continue; }
             let ordered = defer.remove(&store);
             // Redirect refill can occupy age one while target OF still
             // shares the age-two arbitration and writeback clock.
@@ -2064,8 +2105,10 @@ impl DataIssue {
         if !(straight || split)
             || (at == fd.get_address() && self.incoming.is_some())
             || (tail != clock && !preceding_op(fd, clock, tail))
-            || self.store.is_some_and(|store| !preceding_op(fd, store, clock)
-                || self.reads.iter().flatten().any(|&(_, load)| !preceding_op(fd, load, store))) {
+            || self.store.is_some_and(|store| {
+                (!self.compact_sub_entry && !preceding_op(fd, store, clock))
+                    || self.reads.iter().flatten().any(|&(_, load)| !preceding_op(fd, load, store))
+            }) {
             return false;
         }
         let reads = self.reads.iter().flatten().count();
@@ -2075,7 +2118,8 @@ impl DataIssue {
         let samples_ff = self.ff_fetch.is_some() || self.ff_visibility.is_some()
             || self.ff_captures.iter().any(Option::is_some);
         let cell_writes = self.operand_cells.iter().flatten().copied().chain(self.alu1_result).chain(self.io_result);
-        let cell_reads = self.alu1_mask.into_iter().chain(self.alu1_reused_result).chain(self.io_operand);
+        let cell_reads = self.alu1_mask.into_iter().chain(self.alu1_reused_result)
+            .chain(self.io_operand).chain(self.alu1_retained_right);
         let ff_stages = self.ff_fetch.into_iter().chain(self.ff_captures.iter().flatten().copied())
             .chain(self.ff_visibility);
         // A qualified packed transaction may bypass all OF operations. Its
@@ -2090,8 +2134,14 @@ impl DataIssue {
             && pcode_constant(fd, clock_op.get_in(2), 0x0038)
             && self.reads.iter().flatten().all(|&(mark, load)|
                 preceding_op(fd, admission, mark) && !preceding_op(fd, clock, load)));
-        if !packed && (reads == 4 || self.entry_admission.is_some()) { return false; }
-        if publishes_cells || samples_ff {
+        if !self.compact_sub_entry && !packed && (reads == 4 || self.entry_admission.is_some()) {
+            return false;
+        }
+        if self.compact_sub_entry {
+            if !self.proves_compact_sub_clock(fd, reads, clock) {
+                return false;
+            }
+        } else if publishes_cells || samples_ff {
             // Only these complete guarded OF shapes can be crossed by
             // deferred DATA writeback. A stop must precede their publication.
             if !(packed || matches!(reads, 1 | 2)) || self.query.is_none() || self.store.is_some()
@@ -2195,8 +2245,32 @@ impl DataIssue {
         }
         (reads >= 2) == pure_guard && self.query.is_some() == mixed_guard
             && (self.query.is_none() || reads != 0)
-            && self.reads.iter().flatten().all(|&(mark, load)| (packed || preceding_op(fd, load, clock))
-                && self.query.is_none_or(|query| preceding_op(fd, query, mark)))
+            && self.reads.iter().flatten().all(|&(mark, load)| {
+                (self.compact_sub_entry || packed || preceding_op(fd, load, clock))
+                    && self.query.is_none_or(|query| preceding_op(fd, query, mark))
+            })
+    }
+
+    fn proves_compact_sub_clock(&self, fd: &Funcdata, reads: usize, clock: OpId) -> bool {
+        let [Some(left), None, Some(mask), None] = self.operand_cells else { return false };
+        let (Some(query), Some(result), Some(retained), Some(store)) =
+            (self.query, self.alu1_result, self.alu1_retained_right, self.store) else { return false };
+        let clock = fd.obank().get(clock).unwrap();
+        if clock.num_input() != 3 || !pcode_size(fd, clock.get_in(1), 1)
+            || !pcode_constant(fd, clock.get_in(2), 0) || !pcode_size(fd, clock.get_in(2), 2)
+            || clock.get_out().is_some()
+            || self.alu1_mask.is_some() || self.alu1_reused_result.is_some()
+            || self.io_operand.is_some() || self.io_result.is_some()
+            || self.ff_fetch.is_some() || self.ff_visibility.is_some() || self.ff_captures.iter().any(Option::is_some)
+            || self.address_admission.is_some_and(|op| !preceding_op(fd, op, query))
+            || !self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, left)
+                && preceding_op(fd, load, mask)) {
+            return false;
+        }
+        let mask_op = fd.obank().get(mask).unwrap();
+        reads == 1 && pcode_constant(fd, mask_op.get_in(2), 0x4f3f)
+            && preceding_op(fd, left, retained) && preceding_op(fd, mask, retained)
+            && preceding_op(fd, retained, result) && preceding_op(fd, result, store)
     }
 }
 

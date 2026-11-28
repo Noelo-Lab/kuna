@@ -12677,6 +12677,65 @@ fn carmel_compact_operand_reservations_use_retained_cells() {
 }
 
 #[test]
+fn carmel_compact_alu_separates_address_and_retained_input() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("alu-entry.bin");
+    let source = scratch.path().join("alu-entry.c");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        static volatile unsigned short dst, changed_ptr_word, indexed_data;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (packet, cfg, table, admission, old_right, output, returned, stored)) in [
+        ("8407dd2cbea0", 0x1000, 0xffff, 1, 0x10000, "R0", 0x41, 0x8122),
+        ("8407dd2cbea0", 0x1000, 0x0000, 1, 0x10000, "R6", 0x804b, 0x2519),
+        ("8407dd2cbea0", 0x0000, 0x0000, 0, 0x10000, "R6", 0x8048, 0x2519),
+        ("8407dc2cbe08", 0x0000, 0x0000, 0, 0x10000, "R1", 0x4042, 0x8122),
+    ].into_iter().enumerate() {
+        let specs = scratch.path().join(format!("alu-specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("R0", 0x40), ("RN0", 1), ("R1", 0x4040), ("RN1", 2), ("R2", 0x8045), ("RN2", 3),
+            ("R6", 0x8048), ("RN6", 3), ("R7", 0xc048), ("PACFG", 0), ("EST", 0),
+            ("EST_LIVE_IN", 0), ("ECFG", 0), ("CECFG1", cfg), ("CECFG2", 0),
+            ("CETBL", table), ("CE_ADMISSION_BEFORE_0", admission), ("ALU1_FLAGS_0", 0),
+        ], 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let xml = fs::read_to_string(&pspec).unwrap()
+            .replace("</context_set>", "<set name=\"carmel_entry_wb_empty\" val=\"1\"/></context_set>")
+            .replace("</tracked_set>", &format!("<set name=\"ALU1_RIGHT_0\" val=\"{old_right:#x}\"/></tracked_set>"));
+        fs::write(pspec, xml).unwrap();
+        let hex = format!("{packet}{}2bd8002bec00", "2bec002bec00".repeat(6));
+        let code: Vec<_> = hex.as_bytes().chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
+        fs::write(&image, code).unwrap();
+        let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                "--assert", "data [data,0x40] volatile unsigned short dst",
+                "--assert", "data [data,0x41] volatile unsigned short changed_ptr_word",
+                "--assert", "data [data,0x8048] volatile unsigned short indexed_data",
+            ]));
+        let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &doc["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        let code = function["code"].as_str().unwrap();
+        assert!(!code.contains("halt_") && !code.contains("carmel_read_issue_cell"), "{code}");
+        writeln!(c, "#define sub_0 alu_entry_{i}\n{code}\n#undef sub_0").unwrap();
+        writeln!(checks, "dst=0x2519; changed_ptr_word=0x5bea; indexed_data=0x8123;").unwrap();
+        writeln!(checks, "if (alu_entry_{i}() != {returned} || dst != {stored} || changed_ptr_word != 0x5bea) return {};",
+            i + 1).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &scratch.path().join("alu-entry"), &c);
+}
+
+#[test]
 fn carmel_detached_shift_preserves_full_result_and_live_carry() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

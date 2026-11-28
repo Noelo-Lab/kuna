@@ -3899,6 +3899,14 @@ address port and the second selects `R0`. Reading this descriptor does not
 execute the left issue. The update uses the selected pointer's address mode
 and does not access DATA.
 
+The covered sequential compact `SUB` to DATA samples the destination and
+indexed source addresses before the following `ADDRUPDATE`. Only the
+source reserves a DATA read. The arithmetic instead combines that source
+with the retained right ALU input supplied at a proved function entry. A
+qualified form can update the source pointer even when execution vetoes
+DATA publication. The lift requires drained DATA writeback at entry and
+does not admit a younger DATA operation in the result window.
+
 Parallel roots sample both compact lanes before committing their register
 effects. A Carmel delay is measured in issues, not fetches. For a one-issue
 delay the loader paints the following issue's byte length. For longer delays
