@@ -6984,7 +6984,13 @@ impl PrintC {
             if tok.print1 == "<<" {
                 if let Some(plan) = crate::p9_emit::kuna_armconstantshift::plan_arm_constant_lsl(fd, arch, op)
                     .or_else(|| self.fixed64_shift_plan(fd, arch, op)) {
-                    self.emit_constant_lsl(fd, arch, op, plan);
+                    self.emit_fixed_shift(fd, arch, tok, op, plan);
+                    return;
+                }
+            }
+            if !self.options.nocasts && matches!(tok.print1, "<<" | ">>") {
+                if let Some(plan) = super::kuna_constantshift::plan_wide_literal(fd, arch, op) {
+                    self.emit_fixed_shift(fd, arch, tok, op, plan);
                     return;
                 }
             }
@@ -7175,25 +7181,58 @@ impl PrintC {
         crate::p9_emit::kuna_narrowmultiply::plan(fd, arch, op, |vn| self.printed_operand_type(fd, vn, op))
     }
 
-    /// Emit each fixed-shift operand once, converting the shiftee before LSL.
-    fn emit_constant_lsl(
+    /// Convert the shiftee before the shift, then restore signed result use.
+    fn emit_fixed_shift(
         &mut self,
         fd: &Funcdata,
         arch: &Architecture,
+        token: &'static OpToken,
         op: OpId,
         plan: crate::p9_emit::kuna_constantshift::ConstantLslPlan,
     ) {
         if let Some(result_type) = &plan.signed_result_type {
             self.push_cast_open(result_type, op);
         }
-        self.push_op(&tokens::SHIFT_LEFT, Some(op_key(op)));
-        self.push_cast_open(&plan.unsigned_type, op);
-        self.push_vn_ir(fd, arch, plan.lhs, op);
-        self.push_cast_close(&plan.unsigned_type);
+        self.push_op(token, Some(op_key(op)));
+        if !self.push_unsigned_long_literal(fd, arch, plan.lhs, op, &plan.unsigned_type) {
+            self.push_cast_open(&plan.unsigned_type, op);
+            self.push_vn_ir(fd, arch, plan.lhs, op);
+            self.push_cast_close(&plan.unsigned_type);
+        }
         self.push_vn_ir(fd, arch, plan.count, op);
         if let Some(result_type) = &plan.signed_result_type {
             self.push_cast_close(result_type);
         }
+    }
+
+    /// Spell an integer literal converted to an 8-byte unsigned type with that
+    /// type's suffix, `1UL` rather than `(unsigned long)1L`.
+    fn push_unsigned_long_literal(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        op: OpId,
+        unsigned: &crate::dtype::Datatype,
+    ) -> bool {
+        use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT, TYPE_UNKNOWN};
+        let Some(v) = fd.vbank().get(vn) else { return false };
+        let ct = fd.vn_type_read_facing(vn, op);
+        if unsigned.get_size() != 8 || !v.is_constant() || v.is_annotation() || !self.lang().caps.integer_suffixes
+            || ct.is_enum_type() || ct.is_char_print()
+            || !matches!(ct.get_metatype(), TYPE_INT | TYPE_UINT | TYPE_UNKNOWN)
+            || v.get_size() != 8 || v.get_offset() > i64::MAX as u64
+        {
+            return false;
+        }
+        let mut lit = self.integer_literal(fd, arch, vn, &ct);
+        if lit.display_fmt == display_format::FORCE_CHAR {
+            return false;
+        }
+        lit.suffix_as_long(arch, true);
+        self.push_constant_ir_fmt_sign_flags(v.get_offset(), v.get_size(), op, lit.display_fmt, lit.sign,
+            lit.force_unsigned, lit.force_sized, lit.size_suffix);
+        true
     }
 
     /// (kuna truthycond, DIV-37) For an INT_EQUAL/INT_NOTEQUAL comparison with
