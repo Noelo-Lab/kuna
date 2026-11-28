@@ -1605,10 +1605,11 @@ struct DataIssue {
     clock: Option<OpId>,
     delay_clocks: u8,
     refill: u8,
-    reads: [Option<(OpId, OpId)>; 3],
+    reads: [Option<(OpId, OpId)>; 4],
     store: Option<OpId>,
     query: Option<OpId>,
     faults: [Option<OpId>; 2],
+    entry_admission: Option<OpId>,
     operand_cells: [Option<OpId>; 4],
     alu1_mask: Option<OpId>,
     alu1_reused_result: Option<OpId>,
@@ -1796,6 +1797,11 @@ impl PhaseDecode<'_> {
                             } else {
                                 issue.barrier = true;
                             }
+                        }
+                        Some(index) if self.entry_admission == Some(index)
+                            && op.num_input() == 2 && pcode_size(fd, op.get_out(), 1)
+                            && (pcode_constant(fd, op.get_in(1), 1) || pcode_constant(fd, op.get_in(1), 2)) => {
+                            record_one(&mut issue.entry_admission, id, &mut issue.barrier);
                         }
                         Some(index) if data.older == Some(index) && op.num_input() == 1
                             && pcode_size(fd, op.get_out(), 4) => {
@@ -1996,18 +2002,32 @@ impl DataIssue {
         let cell_reads = self.alu1_mask.into_iter().chain(self.alu1_reused_result).chain(self.io_operand);
         let ff_stages = self.ff_fetch.into_iter().chain(self.ff_captures.iter().flatten().copied())
             .chain(self.ff_visibility);
+        // A qualified packed transaction may bypass all OF operations. Its
+        // one exit is still dominated by the common completion clock.
+        let clock_op = fd.obank().get(clock).unwrap();
+        let packed = self.entry_admission.is_some_and(|admission|
+            matches!(reads, 2 | 4) && self.query.is_some() && self.store.is_none()
+            && !samples_ff && self.alu1_mask.is_none() && self.alu1_result.is_none()
+            && self.operand_cells[3].is_none()
+            && pcode_size(fd, clock_op.get_in(2), 2)
+            && self.alu1_reused_result.is_none() && self.io_operand.is_none() && self.io_result.is_none()
+            && pcode_constant(fd, clock_op.get_in(2), 0x0038)
+            && self.reads.iter().flatten().all(|&(mark, load)|
+                preceding_op(fd, admission, mark) && !preceding_op(fd, clock, load)));
+        if !packed && (reads == 4 || self.entry_admission.is_some()) { return false; }
         if publishes_cells || samples_ff {
             // Only these complete guarded OF shapes can be crossed by
             // deferred DATA writeback. A stop must precede their publication.
-            let clock_op = fd.obank().get(clock).unwrap();
-            if !matches!(reads, 1 | 2) || self.query.is_none() || self.store.is_some()
+            if !(packed || matches!(reads, 1 | 2)) || self.query.is_none() || self.store.is_some()
                 || clock_op.num_input() != 3 || !pcode_size(fd, clock_op.get_in(1), 1)
                 || clock_op.get_out().is_some()
-                || !cell_writes.clone().all(|cell| preceding_op(fd, cell, clock)
+                || !cell_writes.clone().all(|cell| (packed || preceding_op(fd, cell, clock))
                     && self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, cell))) {
                 return false;
             }
-            if pcode_constant(fd, clock_op.get_in(2), 0x0078) {
+            if packed {
+                if !self.operand_cells[..3].iter().any(Option::is_some) { return false; }
+            } else if pcode_constant(fd, clock_op.get_in(2), 0x0078) {
                 if !pcode_size(fd, clock_op.get_in(2), 2) || samples_ff || cell_reads.clone().next().is_some()
                     || self.alu1_result.is_some() || self.io_result.is_some()
                     || !self.operand_cells.iter().all(Option::is_some) {
@@ -2099,7 +2119,7 @@ impl DataIssue {
         }
         (reads >= 2) == pure_guard && self.query.is_some() == mixed_guard
             && (self.query.is_none() || reads != 0)
-            && self.reads.iter().flatten().all(|&(mark, load)| preceding_op(fd, load, clock)
+            && self.reads.iter().flatten().all(|&(mark, load)| (packed || preceding_op(fd, load, clock))
                 && self.query.is_none_or(|query| preceding_op(fd, query, mark)))
     }
 }

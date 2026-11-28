@@ -11207,6 +11207,105 @@ fn carmel_packed_sub2_reads_old_pair_and_writes_the_upper_result_to_a4l() {
 }
 
 #[test]
+fn carmel_packed_data_uses_one_reservation_and_independent_upper_lane() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: &str = "2bec002bec00";
+    const RETURN: &str = "2bd8002bec00";
+    let scratch = tempfile::tempdir().unwrap();
+    let [image, specs, source, exe] = ["packed.xml", "specs", "packed.c", "packed.run"]
+        .map(|name| scratch.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("SP", 0x4400), ("R5", 0x4048), ("RN0", 1), ("PACFG", 0),
+        ("RM4", 0), ("RL4", 0), ("EST", 0), ("EST_LIVE_IN", 0), ("CECFG1", 0x1000),
+        ("CECFG2", 0x1000), ("CETBL", 0xffff), ("CE_ADMISSION_BEFORE_0", 2),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let config = fs::read_to_string(&pspec).unwrap().replace("</context_data>",
+        "<context_set space=\"code\" first=\"0\" last=\"0\">\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+         <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+         </context_set></context_data>");
+    fs::write(&pspec, config).unwrap();
+    let code = format!("55b998c4e874{}{RETURN}", NOP.repeat(6));
+    fs::write(&image, format!("<binaryimage arch=\"Carmel:BE:24:default:default\">\
+        <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+        <symbol space=\"code\" offset=\"0\" name=\"packed_observer\"/></binaryimage>")).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        volatile unsigned short left_lo, left_hi, right_lo, right_hi;\n");
+    for (name, reg) in [("upper", "RN0"), ("pointer", "R5")] {
+        let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["packed_observer", "--target", "Carmel:BE:24:default:default", "--assert-strict",
+                "--assert", &format!("return %{reg} unsigned short"),
+                "--assert", "data [data,0xb998] volatile unsigned short left_lo",
+                "--assert", "data [data,0xb999] volatile unsigned short left_hi",
+                "--assert", "data [data,0x4048] volatile unsigned short right_lo",
+                "--assert", "data [data,0x4049] volatile unsigned short right_hi"]));
+        let emitted = String::from_utf8(output.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        writeln!(c, "#define packed_observer {name}\n{emitted}\n#undef packed_observer").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        left_lo = 0; right_lo = 1; left_hi = 4; right_hi = 9;\n\
+        if (upper() != 0xfffb || pointer() != 0x404a) return 1;\n\
+        left_lo = 0xffff; right_lo = 0;\n\
+        if (upper() != 0xfffb || pointer() != 0x404a) return 2;\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
+fn carmel_right_rmw_uses_retained_left_and_split_writeback() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let [image, specs, source, exe] = ["rmw.xml", "specs", "rmw.c", "rmw.run"]
+        .map(|name| scratch.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("SP", 0x4400), ("R0", 0x8040), ("A0L", 0x2390), ("CARMEL_ISSUE_SLOT", 0),
+        ("EST", 0), ("EST_LIVE_IN", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000),
+        ("CETBL", 0xffff), ("CE_ADMISSION_BEFORE_0", 1), ("ECFG", 0),
+        ("SELECTOR_WB_LOW_AT_ENTRY", 0xf123), ("ALU1_LEFT_0", 1),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let config = fs::read_to_string(&pspec).unwrap().replace("</context_data>",
+        "<context_set space=\"code\" first=\"0\" last=\"0\">\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+         <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+         </context_set></context_data>");
+    fs::write(&pspec, config).unwrap();
+    let code = format!("070345828481{}2bd8002bec00", "2bec002bec00".repeat(6));
+    fs::write(&image, format!("<binaryimage arch=\"Carmel:BE:24:default:default\">\
+        <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+        <symbol space=\"code\" offset=\"0\" name=\"rmw_observer\"/></binaryimage>")).unwrap();
+    let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+        .args(["rmw_observer", "--target", "Carmel:BE:24:default:default", "--assert-strict",
+            "--assert", "return %EST unsigned short",
+            "--assert", "data [data,0x8040] volatile unsigned short input_lo",
+            "--assert", "data [data,0x8041] volatile unsigned short input_hi",
+            "--assert", "data [data,0xf123] volatile unsigned short output_lo",
+            "--assert", "data [data,0x2390] volatile unsigned short output_hi",
+            "--assert", "data [data,0xf124] volatile unsigned short untouched"]));
+    let emitted = String::from_utf8(output.stdout).unwrap();
+    assert!(!emitted.contains("halt_") && !emitted.contains("carmel_read_issue_cell"), "{emitted}");
+    let c = format!("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static _Noreturn void carmel_data_write_conflict(void) {{ abort(); }}\n\
+        volatile unsigned short input_lo = 2, input_hi = 0, output_lo, output_hi, untouched = 17;\n\
+        {emitted}\nint main(void) {{\n\
+        if (rmw_observer() != 0x3010 || output_lo != 0xffff || output_hi != 0xffff) return 1;\n\
+        if (input_lo != 2 || input_hi != 0 || untouched != 17) return 2;\n\
+        return 0;\n}}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_data_of_sees_old_word_until_wb_drains() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

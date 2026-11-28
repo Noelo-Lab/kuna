@@ -209,6 +209,7 @@ define register offset=0x370 size=2 [
     SELECTOR_WB_LOW_AT_ENTRY SELECTOR_WIDE_OF_LOW_AT_ENTRY SELECTOR_WIDE_OF_HIGH_AT_ENTRY
 ];
 define pcodeop carmel_require_wide_load_selectors;
+define pcodeop carmel_require_open_alu_selectors;
 define pcodeop carmel_data_write_conflict;
 
 # The first five consuming issues can sample admission recorded before entry.
@@ -805,6 +806,8 @@ define token wide (48)
     wide_smove_acc_guard = (40,42)
     wide_logic_rmw_op = (18,19)
     wide_logic_rmw_route = (0,17)
+    wide_split_logic_dst_mode = (12,15)
+    wide_split_logic_src_mode = (5,8)
     wide_alias_logic_dst = (10,17)
     wide_alias_logic_lhs = (2,9)
     wide_logic_dst_hi = (10,12)
@@ -8696,6 +8699,58 @@ compact_mixed_square: "MPYUS" is slot_12_22=0x496 { }
 
 define pcodeop carmel_data_read_conflict;
 
+macro data_word_reads_collide(first, second, collision) {
+    local region:2 = first & 0xc000;
+    collision = (((first ^ second) & 0xc001) == 0)
+                && (region == 0x4000 || region == 0x8000);
+}
+
+# VA1 and VA2 sample before either R update. The write port keeps VA1,
+# including when VA2 owns the only pointer update.
+macro wide_split_or(dst, src, dst_rm, dst_rl, dst_shift, src_rm, src_rl, src_shift, dst_step, src_step) {
+    local incoming:2 = EST;
+    local enabled:2;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, enabled);
+    if (enabled == 0 && (CECFG2 & 0x1000) == 0) goto <feedback>;
+    local first:2 = dst;
+    local second:2 = src;
+    modify_ptr(dst, 0:2, dst_rm, dst_rl, dst_shift, dst_step);
+    modify_ptr(src, 0:2, src_rm, src_rl, src_shift, src_step);
+    local collision:1;
+    data_word_reads_collide(first, second, collision);
+    if (!collision) goto <read>;
+  <stopped>
+    carmel_data_read_conflict();
+    goto <stopped>;
+  <read>
+    local lhs:2 = *[data]:2 first;
+    local rhs:2 = *[data]:2 second;
+    if (enabled == 0) goto <feedback>;
+    local result:2 = lhs | rhs;
+    *[data]:2 first = result;
+    commit_logic_flags(zext(result == 0) << 3, 0);
+  <feedback>
+    publish_alu_ce(EST & 0xcfff);
+}
+
+@define WIDE_SPLIT_OR "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & unary_wide_ce_bank=1 & wide_acc_mac_op=0x38 & wide_0_1=3 & short_alu_dst_ptr & short_alu_dst_modulo & short_alu_dst_bound & short_alu_dst_mode_shift & wide_logic_lhs_ptr & wide_logic_lhs_modulo & wide_logic_lhs_bound & wide_logic_lhs_mode_shift"
+
+:OR "CE2" "*"^short_alu_dst_ptr^"++","*"^wide_logic_lhs_ptr is
+    $(WIDE_SPLIT_OR) & wide_split_logic_dst_mode=2 & wide_split_logic_src_mode=0 {
+    wide_split_or(short_alu_dst_ptr, wide_logic_lhs_ptr,
+                  short_alu_dst_modulo, short_alu_dst_bound, short_alu_dst_mode_shift,
+                  wide_logic_lhs_modulo, wide_logic_lhs_bound, wide_logic_lhs_mode_shift, 2:2, 0:2);
+}
+
+:OR "CE2" "*"^short_alu_dst_ptr,"*"^wide_logic_lhs_ptr^"--" is
+    $(WIDE_SPLIT_OR) & wide_split_logic_dst_mode=0 & wide_split_logic_src_mode=3 {
+    wide_split_or(short_alu_dst_ptr, wide_logic_lhs_ptr,
+                  short_alu_dst_modulo, short_alu_dst_bound, short_alu_dst_mode_shift,
+                  wide_logic_lhs_modulo, wide_logic_lhs_bound, wide_logic_lhs_mode_shift, 0:2, 3:2);
+}
+
+@undef WIDE_SPLIT_OR
+
 parallel_shift_source: "FF1" is slot_7_11=22 { export 0:1; }
 parallel_shift_source: "OP1" is slot_7_11=30 { export 1:1; }
 parallel_shift_source: "OP2" is slot_7_11=31 { export 1:1; }
@@ -11795,6 +11850,49 @@ macro mac1_routed_status(exact, carry_source, bitmap, flags, value) {
     if (sample s>= -threshold && sample s<= threshold) goto <done>;
     flags = flags | 0x4000;
   <done>
+}
+
+:MACUS "*R4--","*R2+="^wide_acc_mac_displacement,"*R3++" is
+    carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_mac_prefix=0
+    & wide_acc_mac_op=0x23 & wide_acc_mac_dst=0x1c & wide_acc_mac_first=0x32
+    & wide_0_0=0 & wide_40_45=0x13 & wide_acc_mac_displacement {
+    local destination:2 = R4;
+    local middle_address:2 = R2;
+    local right_address:2 = R3;
+    local displacement:2 = sext(wide_acc_mac_displacement:1);
+    modify_ptr(R4, 0:2, RM4, RL4, 8:4, 3:2);
+    modify_ptr(R2, displacement, RM2, RL2, 4:4, 4:2);
+    modify_ptr(R3, 0:2, RM2, RL2, 6:4, 2:2);
+
+    local first_pair:1;
+    local second_pair:1;
+    local third_pair:1;
+    data_word_reads_collide(destination, middle_address, first_pair);
+    data_word_reads_collide(middle_address, right_address, second_pair);
+    data_word_reads_collide(right_address, destination, third_pair);
+    local same_bus:1 = (((destination ^ middle_address) | (destination ^ right_address)) & 0x8000) == 0;
+    if (!(first_pair || second_pair || third_pair || same_bus)) goto <read>;
+  <stopped>
+    carmel_data_read_conflict();
+    goto <stopped>;
+  <read>
+    local addend:2 = *[data]:2 destination;
+    local middle:2 = *[data]:2 middle_address;
+    local right:2 = *[data]:2 right_address;
+    X1 = middle;
+    local product:8;
+    raw_mac_product(middle, right, 0:1, 1:1, product);
+    local base:2 = addend;
+    if ((ECFG & 1) != 0) goto <aligned>;
+    base = base s>> 15;
+  <aligned>
+    local exact:8 = sext(base) + product;
+    local raw_sum:8 = (sext(base) & 0xffffffffff) + (product & 0xffffffffff);
+    local flags:2 = EST & 0xcfff;
+    local value:8;
+    mac1_routed_status(exact, raw_sum, 0x653f:2, flags, value);
+    *[data]:2 destination = value(2);
+    publish_alu_ce(flags);
 }
 
 macro mac1_known_operands(left, right) {
@@ -15326,6 +15424,321 @@ macro packed_trace(high, low) {
     BTR1 = (BTR1 << 1) | zext(high);
     BTR2 = (BTR2 << 1) | zext(low);
 }
+
+# A long DATA operand reserves two consecutive words before either is fetched.
+macro packed_of_two_pairs(first, second, left_low, left_high, right_low, right_high) {
+    local first_hi:2 = first + 1;
+    local second_hi:2 = second + 1;
+    local upper_words:2 = (first >> 15) + (first_hi >> 15) + (second >> 15) + (second_hi >> 15);
+    if (upper_words != 2) goto <read_conflict>;
+    local collision:1;
+    data_word_reads_collide(first, second, collision);
+    if (collision) goto <read_conflict>;
+    data_word_reads_collide(first, second_hi, collision);
+    if (collision) goto <read_conflict>;
+    data_word_reads_collide(first_hi, second, collision);
+    if (collision) goto <read_conflict>;
+    data_word_reads_collide(first_hi, second_hi, collision);
+    if (!collision) goto <mixed>;
+  <read_conflict>
+    carmel_data_read_conflict();
+    goto <read_conflict>;
+  <mixed>
+    local older:4 = carmel_of_older_wb_word();
+    # Both buses are full; an older WB word cannot coexist with the four reads.
+    if ((older & 0x10000) == 0) goto <fetch>;
+  <write_conflict>
+    carmel_data_read_conflict();
+    goto <write_conflict>;
+  <fetch>
+    phase_of_data_word(first, left_low);
+    phase_of_data_word(first_hi, left_high);
+    phase_of_data_word(second, right_low);
+    phase_of_data_word(second_hi, right_high);
+}
+
+macro packed_alu_record_pair(cell, low, high) {
+    local value:8 = sext(high) * 0x10000 + zext(low);
+    carmel_write_issue_cell(cell, value);
+}
+
+@define PACKED_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0"
+
+:MIN2 "CE1" "RMW sink","long *(R1+"^packed_displacement^")",
+      "long *R7--"
+is $(PACKED_PHASE) & $(PACKED_WIDE_CE1) & packed_opcode=0x8b & packed_dst=0x43
+   & packed_lhs_code=0x21 & wide_40_45=0x1f & wide_0_0=0
+   & packed_displacement & ex_status & ex_status_done {
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    build ex_status;
+    if (admitted == 0) goto <publish>;
+    local first:2 = R1 + sext(packed_displacement:1);
+    local second:2 = R7;
+    modify_ptr_scaled_window(R7, -2:2, RM6, RL6, 14:4, 4:2, 1:2, 0xffff:2);
+    local left_low:2;
+    local left_high:2;
+    local right_low:2;
+    local right_high:2;
+    packed_of_two_pairs(first, second, left_low, left_high, right_low, right_high);
+    packed_alu_record_pair(3:1, left_low, left_high);
+    packed_alu_record_pair(4:1, right_low, right_high);
+    local enabled:2;
+    unary_ce(CECFG1, ex_status, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    packed_trace(left_high s< right_high, left_low s< right_low);
+  <publish>
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    record_issue_cells(0x0038:2);
+}
+
+:SUB2 "CE1" "RMW sink","A5H","long *R5+="^packed_displacement
+is $(PACKED_PHASE) & $(PACKED_WIDE_CE1) & packed_opcode=0x89 & packed_dst=0x44
+   & packed_lhs_code=0x5d & wide_40_45=0x35 & wide_0_0=0 & packed_displacement
+   & ex_status & ex_status_done {
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    build ex_status;
+    if (admitted == 0) goto <publish>;
+    local address:2 = R5;
+    modify_ptr_scaled_window(R5, sext(packed_displacement:1), RM4, RL4, 10:4, 4:2, 1:2, 0xffff:2);
+    local low:2;
+    local high:2;
+    packed_alu_pair_of(address, low, high);
+    packed_alu_record_pair(4:1, low, high);
+    local enabled:2;
+    unary_ce(CECFG1, ex_status, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local left:8 = sext(A5H);
+    carmel_write_issue_cell(3:1, left);
+  <publish>
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    record_issue_cells(0x0038:2);
+}
+
+:SUB2 "CE2" "RN0","long DATA["^bitfield_descriptor^"]","long *R5++"
+is $(PACKED_PHASE) & $(PACKED_WIDE_CE2) & packed_opcode=0x89 & packed_dst=0x68
+   & packed_lhs_code=0x3a & wide_40_45=0x15 & wide_0_0=0 & bitfield_descriptor
+   & ex_status & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local admitted:1 = carmel_read_entry_admission(2:1);
+    build ex_status;
+    if (admitted == 0) goto <publish>;
+    local first:2 = bitfield_descriptor;
+    local second:2 = R5;
+    modify_ptr_scaled_window(R5, 2:2, RM4, RL4, 10:4, 4:2, 1:2, 0xffff:2);
+    local left_low:2;
+    local left_high:2;
+    local right_low:2;
+    local right_high:2;
+    packed_of_two_pairs(first, second, left_low, left_high, right_low, right_high);
+    packed_alu_record_pair(3:1, left_low, left_high);
+    packed_alu_record_pair(4:1, right_low, right_high);
+    carmel_write_issue_cell(5:1, 0x4000:8);
+    local enabled:2;
+    unary_ce(CECFG2, ex_status, CETBL, 1:2, enabled);
+    if (enabled == 0) goto <publish>;
+    RN0 = left_high - right_high;
+  <publish>
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    record_issue_cells(0x0038:2);
+}
+
+:MIN2 "CE1" "A0H","long *R4+="^packed_displacement,"A0"
+is $(PACKED_PHASE) & $(PACKED_WIDE_CE1) & packed_opcode=0x8b & packed_dst=0x58
+   & packed_lhs_code=0x34 & wide_40_45=0x08 & wide_0_0=1 & packed_displacement
+   & ex_status & ex_status_done {
+    carmel_require_isolated_result(3:1);
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    build ex_status;
+    if (admitted == 0) goto <publish>;
+    local address:2 = R4;
+    modify_ptr_scaled_window(R4, sext(packed_displacement:1), RM4, RL4, 8:4, 4:2, 1:2, 0xffff:2);
+    local low:2;
+    local high:2;
+    packed_alu_pair_of(address, low, high);
+    packed_alu_record_pair(3:1, low, high);
+    carmel_write_issue_cell(5:1, 0x4000:8);
+    local enabled:2;
+    unary_ce(CECFG1, ex_status, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local right:8;
+    compact_long_sample(A0L, A0H, GB0, right);
+    right = (right << 24) s>> 24;
+    carmel_write_issue_cell(4:1, right);
+    local take_high:1 = high s< A0H;
+    packed_trace(take_high, low s< A0L);
+    if (take_high == 0) goto <publish>;
+    A0H = high;
+  <publish>
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    record_issue_cells(0x0038:2);
+}
+
+@undef PACKED_PHASE
+
+# The OF warning does not supply a replacement for the unwritten left input.
+macro wide_open_alu_sub(right, borrow_in, bitmap, incoming, result, flags) {
+    local retained:8 = carmel_read_issue_cell(3:1);
+    local left:8 = (retained << 24) s>> 24;
+    local raw:8 = (left & 0xffffffffff) + (~right & 0xffffffffff) + 1 - zext(borrow_in);
+    wide_retained_alu1_finish(raw, left - right - zext(borrow_in), bitmap, incoming, result, flags);
+    carmel_write_issue_cell(10:1, result);
+}
+
+macro wide_open_alu_add(left, right, bitmap, incoming, result, flags) {
+    local raw:8 = (left & 0xffffffffff) + (right & 0xffffffffff);
+    wide_retained_alu1_finish(raw, left + right, bitmap, incoming, result, flags);
+    carmel_write_issue_cell(10:1, result);
+}
+
+@define OPEN_ALU_CE1 "$(PACKED_WIDE_CE1) & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ex_status & ex_status_done"
+
+:ADD "CE1" "INTBASE","DATA[open]","A0L"
+is $(OPEN_ALU_CE1) & wide_alias_add_op=8 & wide_alias_add_dst=0xd6
+   & wide_alias_add_lhs=0x8f & wide_40_45=0x10 & wide_0_0=1 {
+    carmel_require_isolated_result(3:1);
+    carmel_require_open_alu_selectors(1:1);
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    build ex_status;
+    local flags:2 = ex_status;
+    if (admitted == 0) goto <publish>;
+    carmel_single_data_load();
+    local word:2 = *[data]:2 SELECTOR_WIDE_OF_LOW_AT_ENTRY;
+    local left:8 = sext(word) << 16;
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(5:1, 0x483f:8);
+    local enabled:2;
+    unary_ce(CECFG1, flags, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local right:8 = sext(A0L) << 16;
+    carmel_write_issue_cell(4:1, right);
+    local result:8;
+    wide_open_alu_add(left, right, 0x483f:2, ex_status, result, flags);
+    INTBASE = result(2);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, flags);
+    build ex_status_done;
+    record_issue_cells(0x0438:2);
+}
+
+wide_open_rmw_pair: "long *R0" is wide_40_45=6 { export 0:1; }
+wide_open_rmw_pair: "long DATA[open]" is wide_40_45=7 {
+    carmel_require_open_alu_selectors(2:1);
+    export 1:1;
+}
+
+:SUB "CE1" wide_open_rmw_pair,"retained","long *R0"
+is $(OPEN_ALU_CE1) & wide_alias_add_op=1 & wide_alias_add_dst=0x42
+   & wide_alias_add_lhs=0x40 & wide_0_0=1 & wide_open_rmw_pair {
+    carmel_require_isolated_result(3:1);
+    build wide_open_rmw_pair;
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    build ex_status;
+    local flags:2 = ex_status;
+    if (admitted == 0) goto <publish>;
+    local address:2 = R0;
+    local next:2 = address + 1;
+    carmel_single_data_load();
+    local low:2 = *[data]:2 address;
+    carmel_single_data_load();
+    local high:2 = *[data]:2 next;
+    local right:8 = sext(high) * 0x10000 + zext(low);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x8f3f:8);
+    local enabled:2;
+    unary_ce(CECFG1, flags, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local result:8;
+    wide_open_alu_sub(right, 0:1, 0x8f3f:2, ex_status, result, flags);
+    if (wide_open_rmw_pair == 0) goto <store>;
+    address = SELECTOR_WB_LOW_AT_ENTRY;
+    next = A0L;
+    if (address != next) goto <store>;
+  <write_conflict>
+    carmel_data_write_conflict();
+    goto <write_conflict>;
+  <store>
+    *[data]:2 address = result:2;
+    *[data]:2 next = result(2);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, flags);
+    build ex_status_done;
+    record_issue_cells(0x0438:2);
+}
+
+wide_open_rmw_word: "SUB" is wide_alias_add_op=1 & wide_alias_add_dst=0x41 & wide_alias_add_lhs=0x3b { export 0:1; }
+wide_open_rmw_word: "ADDABS" is wide_alias_add_op=0xb & wide_alias_add_dst=0x3d & wide_alias_add_lhs=0x3a { export 1:1; }
+
+:^wide_open_rmw_word "CE1" "DATA[open]","retained","DATA["^bitfield_descriptor^"]"
+is $(OPEN_ALU_CE1) & wide_open_rmw_word & wide_40_45=7 & wide_0_0=1 & bitfield_descriptor {
+    carmel_require_isolated_result(3:1);
+    carmel_require_open_alu_selectors(2:1);
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    build ex_status;
+    local flags:2 = ex_status;
+    if (admitted == 0) goto <publish>;
+    local address:2 = bitfield_descriptor;
+    carmel_single_data_load();
+    local word:2 = *[data]:2 address;
+    local right:8 = sext(word);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x4f3f:8);
+    local enabled:2;
+    unary_ce(CECFG1, flags, CETBL, 0:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local result:8;
+    if (wide_open_rmw_word != 0) goto <absolute>;
+    wide_open_alu_sub(right, 0:1, 0x4f3f:2, ex_status, result, flags);
+    goto <store>;
+  <absolute>
+    local retained:8 = carmel_read_issue_cell(3:1);
+    local left:8 = (retained << 24) s>> 24;
+    if (right s>= 0) goto <add>;
+    right = -right;
+  <add>
+    wide_open_alu_add(left, right, 0x4f3f:2, ex_status, result, flags);
+  <store>
+    *[data]:2 SELECTOR_WB_LOW_AT_ENTRY = result(2);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, flags);
+    build ex_status_done;
+    record_issue_cells(0x0438:2);
+}
+
+:SUBB2 "CE2" "open","*R1+="^packed_displacement,"A0"
+is $(PACKED_WIDE_CE2) & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0
+   & wide_alias_add_op=7 & wide_alias_add_dst=0x31
+   & wide_alias_add_lhs=0x88 & wide_40_45=7 & wide_0_0=1 & packed_displacement {
+    carmel_require_isolated_result(3:1);
+    local admitted:1 = carmel_read_entry_admission(2:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming;
+    if (admitted == 0) goto <publish>;
+    local address:2 = R1;
+    modify_ptr_scaled_window(R1, sext(packed_displacement:1), RM0, RL0, 2:4, 4:2, 1:2, 0xffff:2);
+    packed_alu_va1(address);
+    carmel_write_issue_cell(5:1, 0x083f:8);
+    local enabled:2;
+    unary_ce(CECFG2, flags, CETBL, 1:2, enabled);
+    if (enabled == 0) goto <publish>;
+    local right:8;
+    compact_long_sample(A0L, A0H, GB0, right);
+    right = (right << 24) s>> 24;
+    carmel_write_issue_cell(4:1, right);
+    local result:8;
+    local borrow_in:1 = (incoming & 0x40) == 0;
+    wide_open_alu_sub(right, borrow_in, 0x083f:2, incoming, result, flags);
+    carmel_write_issue_cell(14:1, result);
+  <publish>
+    publish_ce_feedback(flags & 0xcfff, flags);
+    carmel_publish_ex_status();
+    record_issue_cells(0x4478:2);
+}
+
+@undef OPEN_ALU_CE1
 
 macro packed_extrema(dst_lo, dst_hi, dst_guard, lhs_lo, lhs_hi, rhs_lo, rhs_hi, minimum) {
     local take_high:1 = (lhs_hi s< rhs_hi && minimum != 0) || (lhs_hi s> rhs_hi && minimum == 0);

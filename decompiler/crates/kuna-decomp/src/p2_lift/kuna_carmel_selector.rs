@@ -28,6 +28,7 @@ pub(super) struct Ops {
     capture: u64,
     wide_load: Option<u64>,
     repeat_count: Option<u64>,
+    open_alu: Option<u64>,
 }
 
 #[derive(Default)]
@@ -38,6 +39,7 @@ pub(super) struct Samples {
     captures: Vec<(OpId, u64)>,
     wide_loads: Vec<OpId>,
     repeats: Vec<OpId>,
+    open_alus: Vec<OpId>,
 }
 
 struct Sample {
@@ -92,6 +94,7 @@ impl Ops {
             capture: index(b"carmel_selector_capture_pstatus")?,
             wide_load: index(b"carmel_require_wide_load_selectors"),
             repeat_count: index(b"carmel_repeat_selector_at_of"),
+            open_alu: index(b"carmel_require_open_alu_selectors"),
         })
     }
 
@@ -108,6 +111,9 @@ impl Ops {
             false
         } else if Some(index) == self.repeat_count {
             samples.repeats.push(op);
+            false
+        } else if Some(index) == self.open_alu {
+            samples.open_alus.push(op);
             false
         } else {
             return false;
@@ -131,6 +137,10 @@ impl Ops {
         for &marker in &samples.repeats {
             prove_repeat_ingress(phase, fd, marker)?;
             lower_copy(fd, marker, 1);
+        }
+        for marker in samples.open_alus {
+            prove_open_alu_ingress(phase, fd, marker)?;
+            fd.op_destroy(marker);
         }
         let first = samples.fetches.iter().flatten().copied().next()
             .or_else(|| samples.reservations.iter().flatten().next().map(|r| r.0));
@@ -321,4 +331,36 @@ fn prove_wide_load_ingress(
         return Err(failed("implicit LOAD incoming selector words"));
     }
     Ok(slot)
+}
+
+fn prove_open_alu_ingress(phase: &PhaseDecode<'_>, fd: &Funcdata, marker: OpId) -> KunaResult<()> {
+    let op = fd.obank().get(marker).unwrap();
+    let entry = fd.get_address();
+    let failure = |what| sample_error(fd, marker, what);
+    let (incoming, _) = issue_edges(fd);
+    if op.get_addr() != entry || incoming.contains_key(&entry.get_offset())
+        || !phase.arch.with_context_db(|db| {
+            matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", entry), Ok(1))
+        }) {
+        return Err(failure("open ALU selector ingress"));
+    }
+    let has_input = |name: &[u8]| -> Option<u64> {
+        let reg = phase.translate.get_register_varnode(name).ok()?;
+        let space = reg.space?;
+        phase.arch.with_context_db(|db| db.get_tracked_set(entry).iter().find(|t|
+            t.loc.offset == reg.offset && t.loc.size == reg.size
+                && t.loc.space.as_ref().is_some_and(|s| s.get_index() == space.get_index())).map(|t| t.val))
+    };
+    let selector = op.get_in(1).and_then(|id| fd.vbank().get(id))
+        .filter(|vn| vn.is_constant() && vn.get_size() == 1).map(|vn| vn.get_offset());
+    if has_input(b"CARMEL_ISSUE_SLOT") != Some(0)
+        || !match selector {
+            Some(1) => has_input(b"SELECTOR_WIDE_OF_LOW_AT_ENTRY").is_some(),
+            Some(2) => has_input(b"SELECTOR_WB_LOW_AT_ENTRY").is_some(),
+            _ => false,
+        }
+    {
+        return Err(failure("open ALU selector input"));
+    }
+    Ok(())
 }
