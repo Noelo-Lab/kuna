@@ -1108,6 +1108,7 @@ struct DataIssue {
     store: Option<OpId>,
     query: Option<OpId>,
     faults: [Option<OpId>; 2],
+    operand_cells: [Option<OpId>; 4],
     barrier: bool,
 }
 
@@ -1280,6 +1281,17 @@ impl PhaseDecode<'_> {
                         }
                         Some(index) if self.staged_data == Some(index) && op.num_input() == 1
                             && op.get_out().is_none() => {}
+                        Some(index) if self.cells.is_some_and(|cells| cells.write == index)
+                            && op.num_input() == 3 && op.get_out().is_none()
+                            && pcode_size(fd, op.get_in(2), 8) => {
+                            let cell = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
+                            if cell.is_constant() && cell.get_size() == 1 && (3..=6).contains(&cell.get_offset()) {
+                                record_one(&mut issue.operand_cells[cell.get_offset() as usize - 3], id,
+                                    &mut issue.barrier);
+                            } else {
+                                issue.barrier = true;
+                            }
+                        }
                         _ => issue.barrier = true,
                     },
                     OpCode::CPUI_LOAD => issue.barrier |= !issue.reads.iter().flatten().any(|&(_, read)| read == id),
@@ -1382,6 +1394,19 @@ impl DataIssue {
             return false;
         }
         let reads = self.reads.iter().flatten().count();
+        if self.operand_cells.iter().any(Option::is_some) {
+            // Only a guarded DATA route publishing the complete ALU1/VA1
+            // set may carry these writes through the DATA window proof.
+            let clock_op = fd.obank().get(clock).unwrap();
+            if !matches!(reads, 1 | 2) || self.query.is_none() || self.store.is_some()
+                || clock_op.num_input() != 3 || !pcode_size(fd, clock_op.get_in(2), 2)
+                || !pcode_constant(fd, clock_op.get_in(2), 0x0078)
+                || !self.operand_cells.iter().all(|cell| cell.is_some_and(|cell|
+                    preceding_op(fd, cell, clock)
+                        && self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, cell)))) {
+                return false;
+            }
+        }
         let mut pure_guard = false;
         let mut mixed_guard = false;
         for &fault in self.faults.iter().flatten() {
@@ -1389,7 +1414,8 @@ impl DataIssue {
             let edges = fd.bblocks_ref().block(block);
             if fd.bb_op_head(block) != Some(fault) || edges.size_out() != 1 || edges.get_out(0) != block
                 || fault_follows(fd, fault,
-                    self.reads.iter().flatten().map(|&(_, load)| load).chain(self.store)) {
+                    self.reads.iter().flatten().map(|&(_, load)| load).chain(self.store)
+                        .chain(self.operand_cells.iter().flatten().copied())) {
                 return false;
             }
             let seen = if self.query.is_some_and(|query| preceding_op(fd, query, fault)) {

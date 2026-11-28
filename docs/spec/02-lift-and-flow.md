@@ -3985,6 +3985,16 @@ and the instruction restores the live counter and CODE bounds from the
 first saved loop frame. Postmodification applies after sampling the
 address, even if the result predicate is false but address enable is set.
 
+The covered wide indexed `SUB2` updates `R0` by `RN0`, but reads the
+DATA pair at old `R0` and its successor. The packed halves do not share
+a borrow; only the upper difference is written, to `A4L`. The covered
+saved-`LSA1` `ADDC2` uses the full saved address and reads DATA at old
+`R4`; its late result replaces the early update to `R4`. The covered
+`PSTATUS` subtracts sample status at operand fetch, subtract a signed
+DATA word or the whole accumulator, and write the upper result to `RF0`.
+These forms require an isolated issue window. Guarded DATA reads retain
+the old-writeback arbitration and do not publish operands on a bus stop.
+
 Wide extended and unbound guard-source `CALLABS` reads only DATA word
 `0xffff` and zero-extends it to a CODE word address. The encoded literal
 and adjacent DATA word do not drive the target. CE1/CE2 address enable

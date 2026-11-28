@@ -8467,6 +8467,122 @@ macro checked_of_data_word(address, word) {
     phase_of_data_word(address, word);
 }
 
+@define WIDE_ALU_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & wide_right_mode=1"
+@define WIDE_ALU_MARKED "$(WIDE_ALU_PHASE) & carmel_issue=5 & wide_left_mode=1"
+
+macro packed_alu_va1(address) {
+    local cell:8 = zext(address);
+    carmel_write_issue_cell(6:1, cell);
+}
+
+macro packed_alu_pair_of(address, low, high) {
+    local upper:2 = address + 1;
+    compact_pair_read_check(address, upper);
+    local older:4 = carmel_of_older_wb_word();
+    compact_data_mixed_check(older, address, upper);
+    phase_of_data_word(address, low);
+    phase_of_data_word(upper, high);
+}
+
+# D2 uses old R0 and indexed postmodify; the native upper read is at old
+# R0+1, NOT old R0+RN0+1. SUB2 has independent 16-bit lanes. C5 writes
+# A4L even though its input comes from the upper lane.
+:SUB2 "A4L","long *R0+=RN0","RM4" is $(WIDE_ALU_MARKED)
+    & unary_wide_ce_bank=1 & packed_opcode=0x89 & packed_dst=0x54
+    & packed_lhs_code=8 & wide_40_45=0x36 & wide_0_0=1 {
+    carmel_require_isolated_result(3:1);
+    local address:2 = R0;
+    modify_native_agu(R0, RN0, RM0, RL0, RM0_ALIGN, 0:4, 1:2);
+    local low:2;
+    local high:2;
+    packed_alu_pair_of(address, low, high);
+    local left:8 = sext(high) * 0x10000 + zext(low);
+    local right:8 = sext(RM4);
+    packed_alu_va1(address);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x4000:8);
+    A4L = high + zext(right s< 0);
+    clock_ce();
+    record_issue_cells(0x0078:2);
+}
+
+# Both early and late R4 writes are real. P2's isolation guard is
+# required before ordering them within one issue in emitted p-code.
+:ADDC2 "R4","LSA1","*R4+=RN4" is $(WIDE_ALU_MARKED)
+    & logic_ce_bank=0 & wide_alias_add_op=0xd & wide_alias_add_dst=0xa4
+    & wide_alias_add_lhs=0xd2 & wide_40_45=0xc & wide_0_0=0 {
+    carmel_require_isolated_result(3:1);
+    local saved:4 = (zext(LSA1H) << 16) | zext(LSA1L);
+    local address:2 = R4;
+    modify_native_agu(R4, RN4, RM4, RL4, RM4_ALIGN, 8:4, 1:2);
+    local word:2;
+    checked_of_data_word(address, word);
+    local left:8 = sext(saved);
+    local right:8 = sext(word);
+    packed_alu_va1(address);
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x483f:8);
+    local result:4;
+    wide_saved_loop_add(saved, word, 1:1, result);
+    R4 = result(2);
+    record_issue_cells(0x0078:2);
+}
+
+# PSTATUS is an OF input, not an EX operand. Do not generalize the
+# ordinary architectural PSTATUS read outside a proved isolated window.
+macro wide_isolated_rf0_sub(left, right) {
+    local incoming:2 = EST;
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x483f:8);
+    local result:8;
+    local flags:2;
+    wide_routed_arithmetic_flags(left, right, 0:1, 1:1, 1:1, 0:1, result, flags);
+    RF0 = result(2);
+    publish_ce_feedback((incoming & 0xcfc4) | flags, incoming);
+}
+
+@define WIDE_RF0_PSTATUS "logic_ce_bank=0 & wide_alias_add_op=0 & wide_alias_add_dst=0xb8 & wide_alias_add_lhs=0xd5"
+:SUB "RF0","PSTATUS","A3" is $(WIDE_ALU_MARKED) & $(WIDE_RF0_PSTATUS)
+    & wide_40_45=0xb & wide_0_0=1 {
+    carmel_require_isolated_result(3:1);
+    local left:8 = sext(PSTATUS);
+    local right:8 = sext(GB3) * 0x100000000 + zext(A3H) * 0x10000 + zext(A3L);
+    wide_isolated_rf0_sub(left, right);
+    record_issue_cells(0x0038:2);
+}
+
+:SUB "RF0","PSTATUS","*(R2+"^wide_shift_dst_disp^")" is $(WIDE_ALU_MARKED)
+    & $(WIDE_RF0_PSTATUS) & wide_40_45=0x22 & wide_0_0=0 & wide_shift_dst_disp {
+    carmel_require_isolated_result(3:1);
+    local left:8 = sext(PSTATUS);
+    local address:2 = R2 + sext(wide_shift_dst_disp:1);
+    local word:2;
+    checked_of_data_word(address, word);
+    local right:8 = sext(word);
+    packed_alu_va1(address);
+    wide_isolated_rf0_sub(left, right);
+    record_issue_cells(0x0078:2);
+}
+
+:SUB "RF0","PSTATUS","*R1" is $(WIDE_ALU_MARKED) & $(WIDE_RF0_PSTATUS)
+    & wide_40_45=1 & wide_0_0=0 {
+    carmel_require_isolated_result(3:1);
+    local left:8 = sext(PSTATUS);
+    local address:2 = R1;
+    local word:2;
+    checked_of_data_word(address, word);
+    local right:8 = sext(word);
+    packed_alu_va1(address);
+    wide_isolated_rf0_sub(left, right);
+    record_issue_cells(0x0078:2);
+}
+@undef WIDE_RF0_PSTATUS
+@undef WIDE_ALU_MARKED
+@undef WIDE_ALU_PHASE
+
 macro compact_indirect_signed_move(word, lo, hi, guard) {
     local negative:1 = word s< 0;
     lo = word;

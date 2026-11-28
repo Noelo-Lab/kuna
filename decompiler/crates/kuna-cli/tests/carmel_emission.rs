@@ -10689,6 +10689,56 @@ int main(void) {
 }
 
 #[test]
+fn carmel_packed_sub2_reads_old_pair_and_writes_the_upper_result_to_a4l() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let scratch = tempfile::tempdir().unwrap();
+    let [binary, specs, source, exe] = ["packed.bin", "specs", "packed.c", "packed.exe"]
+        .map(|name| scratch.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("SP", 0x4400), ("R0", 0x0040), ("RN0", 3), ("PACFG", 0),
+        ("RM0", 0), ("RL0", 0), ("RM4", 0x8000), ("A4H", 0xf4c5),
+        ("EST", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
+    ], 0, 0);
+    let mut packets = [NOP; 13];
+    packets[6] = [0xf6, 0xb8, 0x02, 0xc4, 0xd4, 0x11];
+    packets[11] = RET;
+    fs::write(&binary, packets.as_flattened()).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        volatile unsigned short old_lo, old_hi, indexed_lo, indexed_hi;\n");
+    for (name, register) in [("result", "A4L"), ("pointer", "R0"), ("untouched_high", "A4H")] {
+        let output = common::process::required_output(
+            Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                    "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+                    "--assert-strict", "--assert", &format!("return %{register} unsigned short"),
+                    "--assert", "data [data,0x40] volatile unsigned short old_lo",
+                    "--assert", "data [data,0x41] volatile unsigned short old_hi",
+                    "--assert", "data [data,0x43] volatile unsigned short indexed_lo",
+                    "--assert", "data [data,0x44] volatile unsigned short indexed_hi",
+                ]),
+        );
+        let emitted = String::from_utf8(output.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        writeln!(c, "#define sub_0 {name}\n{emitted}\n#undef sub_0").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        old_lo = 0x0000; old_hi = 0x7fff; indexed_lo = 0x2222; indexed_hi = 0x4567;\n\
+        if (result() != 0x8000 || pointer() != 0x43 || untouched_high() != 0xf4c5) return 1;\n\
+        if (old_lo != 0 || old_hi != 0x7fff || indexed_lo != 0x2222 || indexed_hi != 0x4567) return 2;\n\
+        old_lo = 0xffff; old_hi = 0xffff;\n\
+        if (result() != 0 || pointer() != 0x43) return 3;\n\
+        if (old_lo != 0xffff || old_hi != 0xffff) return 4;\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_data_of_sees_old_word_until_wb_drains() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
