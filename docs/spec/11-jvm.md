@@ -1471,7 +1471,14 @@ Processing a root class (`ClassesProcessor::process_class`) runs, in order:
    other method of that name and arity (`Object`'s members are fixed by JLS 4.3.2), and only
    when each type argument is within its type parameter's bounds as far as bounds that are
    classes decide and names a class the writing class can name (not anonymous; accessible
-   by its `InnerClasses` entry or class file). A `new` of a class outside the input is left
+   by its `InnerClasses` entry or class file). A top-level class the context lacks is
+   accessible in the writing class's package, in `java/` and `javax/`, and when a method
+   reference of the writing class names it as its class (kuna): javac names there only a
+   class the referencing class can access (JLS 13.1) and the JVM resolves no other (JVMS
+   5.4.3.1). Without it, decompiled without the libraries (as an APK's framework classes
+   are), Spring Boot's `Predicate var5 = var0 -> var0 == null || var0.isEmpty();` for a log4j
+   `ReadOnlyStringMap` stayed uncast and did not compile (case `TestLambdaCastUnknownType`).
+   A `new` of a class outside the input is left
    as it was: its other constructors are unknown. Two more places take the same cast. An
    argument that is cast in any case, to select its method among overloads, was cast to the
    raw interface (`over((Fn) (s -> s.length()))` beside an `over(Pred)`); it is cast to the

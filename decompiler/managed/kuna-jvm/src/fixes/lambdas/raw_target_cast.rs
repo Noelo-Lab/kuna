@@ -257,12 +257,16 @@ pub(crate) fn sole_method(inv: InvocationExprent) -> bool {
 /// anonymous, and it and each class enclosing it accessible by the access
 /// its `InnerClasses` entry, or the class file of a top-level class, gives
 /// it. A top-level class outside the class context is taken as accessible in
-/// the current package and in `java/` and `javax/`.
+/// the current package, in `java/` and `javax/`, and when a method reference
+/// of the current class names it as its class: javac names there only a class
+/// the referencing class can access (JLS 13.1), and the JVM resolves no other
+/// (JVMS 5.4.3.1).
 fn nameable(class: &str) -> bool {
     let ctx = DecompilerContext::get_struct_context();
-    let Some(current) = DecompilerContext::get_current_class_node().map(|n| n.with(|d| d.class_struct).qualified_name()) else {
+    let Some(current_class) = DecompilerContext::get_current_class_node().map(|n| n.with(|d| d.class_struct)) else {
         return false;
     };
+    let current = current_class.qualified_name();
     let same_package = package(class) == package(&current);
     match inner_entry(class) {
         Some((simple, outer, flags)) => {
@@ -276,7 +280,12 @@ fn nameable(class: &str) -> bool {
         }
         None => match ctx.get_class(class) {
             Some(cls) => same_package || cls.has_modifier(CodeConstants::ACC_PUBLIC),
-            None => same_package || class.starts_with("java/") || class.starts_with("javax/"),
+            None => {
+                same_package
+                    || class.starts_with("java/")
+                    || class.starts_with("javax/")
+                    || current_class.get_pool().method_refs().iter().any(|(owner, _, _)| owner == class)
+            }
         },
     }
 }
