@@ -32,11 +32,14 @@ const OLDER_WB: u8 = WB_AGE_ONE | WB_AGE_TWO;
 const STATUS_ENTRY: u8 = 1;
 const STATUS_PUBLISHED: u8 = 2;
 const STATUS_UNKNOWN: u8 = 4;
+const VAR1_CELL: u32 = 18;
 const SLOTTED_CELLS: u32 = 14;
 const SLOTTED_ISSUE_CELLS: u32 = (1 << SLOTTED_CELLS) - 1;
 const GLOBAL_ISSUE_CELLS: u32 = 0x3c000;
 // The global validity bits follow the eight packed slotted banks in Proof.
 const GLOBAL_CELL_SHIFT: u32 = 7 * SLOTTED_CELLS;
+// The four global positions (112–115) precede the eight VAR1 slot bits.
+const VAR1_CELL_SHIFT: u32 = 8 * SLOTTED_CELLS + 4;
 
 #[derive(Clone, Copy)]
 struct FfOps {
@@ -615,12 +618,14 @@ impl<'a> PhaseDecode<'a> {
                         }
                     }
                     Event::Cell(id, cell, read) => {
-                        let slot = if cell >= SLOTTED_CELLS {
+                        let slot = if GLOBAL_ISSUE_CELLS & (1 << cell) != 0 {
                             0
                         } else {
                             proof.slot_offsets.trailing_zeros()
                         };
-                        let address = cells_base.as_ref().unwrap() + i64::from(cell * 64 + slot * 8);
+                        // VAR1 storage begins at 0x800, skipping 0x7c0.
+                        let bank = if cell == VAR1_CELL { 19 } else { cell };
+                        let address = cells_base.as_ref().unwrap() + i64::from(bank * 64 + slot * 8);
                         if read {
                             let source = fd.new_varnode(8, &address, None);
                             fd.op_set_input(id, source, 1)?;
@@ -1375,7 +1380,10 @@ impl Proof {
 
     fn cell_bit(self, cell: u32) -> Option<u128> {
         let mask = 1u32.checked_shl(cell)?;
-        if GLOBAL_ISSUE_CELLS & mask != 0 {
+        if cell == VAR1_CELL {
+            self.slot_offsets.is_power_of_two()
+                .then(|| 1u128 << (VAR1_CELL_SHIFT + self.slot_offsets.trailing_zeros()))
+        } else if GLOBAL_ISSUE_CELLS & mask != 0 {
             Some(u128::from(mask) << GLOBAL_CELL_SHIFT)
         } else {
             (mask & SLOTTED_ISSUE_CELLS != 0 && self.slot_offsets.is_power_of_two())
@@ -1392,6 +1400,9 @@ impl Proof {
                 valid &= !(u128::from(unknown) << (SLOTTED_CELLS * slots.trailing_zeros()));
                 slots &= slots - 1;
             }
+        }
+        if known & (1 << VAR1_CELL) == 0 {
+            valid &= !(u128::from(self.slot_offsets) << VAR1_CELL_SHIFT);
         }
         valid
     }

@@ -246,6 +246,7 @@ define register offset=0x700 size=8 [ EX_VA1_BASE ];
 define register offset=0x740 size=8 [ EX_GB3_HIGH ];
 define register offset=0x780 size=8 [ EX_IOSPACE_WORD ];
 define register offset=0x790 size=2 [ PREG1_LATCH SELECTOR_ZERO_RESULT ];
+define register offset=0x800 size=8 [ VAR1_CELL_0 VAR1_CELL_1 VAR1_CELL_2 VAR1_CELL_3 VAR1_CELL_4 VAR1_CELL_5 VAR1_CELL_6 VAR1_CELL_7 ];
 define pcodeop carmel_read_issue_cell;
 define pcodeop carmel_write_issue_cell;
 define pcodeop carmel_record_cell_admission;
@@ -4943,6 +4944,23 @@ macro wide_load_set_mode(mode, shift) {
     clock_ce();
     build ce_single_tick;
 }
+
+@define WIDE_LOAD_VAR1 "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_13_22=0x213 & wide_0_9=0x28b & wide_40_45=0x17"
+:LOAD "R2","USER_IO",wide_load_mode is $(WIDE_LOAD_VAR1) & wide_load_mode unimpl
+:LOAD "R2","USER_IO",wide_load_mode is $(WIDE_LOAD_VAR1) & wide_load_mode & ex_status & ex_status_done
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & carmel_powerplug_absent=1 {
+    carmel_require_isolated_result(3:1);
+    wide_load_set_mode(wide_load_mode, 4);
+    local retained:8 = carmel_read_issue_cell(18:1);
+    # The early USER_IO port is independent of the execute write to R2.
+    USER_IO = retained:2;
+    R2 = retained:2;
+    build ex_status;
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    record_issue_cells(0x40000:4);
+}
+@undef WIDE_LOAD_VAR1
 
 wide_load_implicit_route: "*R4+disp","R1" is wide_0_9=0x092 & wide_40_45=0x21 { export 0:1; }
 wide_load_implicit_route: "*R4++","R1" is wide_0_9=0x052 & wide_40_45=0x21 { export 1:1; }
@@ -15437,6 +15455,39 @@ macro single_pop_word(prefix, destination, mask, admitted) {
   <level4>
     LC4 = LC;
   <done>
+}
+:POP wide_ce_prefix "LC" is $(STACK_SINGLE) & wide_stack_pop_control=0x28a & wide_0_2=3 & wide_40_45=0x14
+    & carmel_issue=4 & wide_left_mode=0 & unary_wide_ce_bank=0 & ex_status & ex_status_done
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & carmel_powerplug_absent=1 {
+    carmel_require_isolated_result(3:1);
+    local admission:1 = carmel_read_entry_admission(1:1);
+    if (admission == 0) goto <publish>;
+    local address:2 = SP + 1;
+    SP = address;
+    carmel_single_data_load();
+    local word:2 = *[data]:2 address;
+    local retained:8 = zext(word);
+    carmel_write_issue_cell(18:1, retained);
+    LC = word;
+    local depth:2 = PSTATUS & 7;
+    if (depth == 2) goto <level2>;
+    if (depth == 3) goto <level3>;
+    if (depth == 4) goto <level4>;
+    LC1 = word;
+    goto <publish>;
+  <level2>
+    LC2 = word;
+    goto <publish>;
+  <level3>
+    LC3 = word;
+    goto <publish>;
+  <level4>
+    LC4 = word;
+  <publish>
+    build ex_status;
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    record_issue_cells(0x40000:4);
 }
 @undef STACK_SINGLE
 

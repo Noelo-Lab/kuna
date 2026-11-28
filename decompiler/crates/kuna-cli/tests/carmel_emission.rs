@@ -12196,3 +12196,80 @@ fn carmel_retained_data_shift_counts_are_defined_in_emitted_c() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &work.path().join("shifts"), &c);
 }
+
+#[test]
+fn carmel_pop_retains_var1_for_its_own_issue_slot() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const POP: [u8; 6] = [0x14, 0xb9, 0x1c, 0xcb, 0x14, 0x53];
+    const LOAD: [u8; 6] = [0x97, 0x0a, 1, 0xc2, 0x7a, 0x8b];
+    const RETURN: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [binary, specs, source, executable] =
+        ["retained.bin", "specs", "retained.c", "retained.exe"].map(|part| temp.path().join(part));
+    tracked_carmel_entry_specs(&specs, &[
+        ("SP", 0x4000), ("PSTATUS", 0x100), ("PACFG", 0x4000), ("R2", 0x8040),
+        ("USER_IO", 15), ("CECFG1", 0x3000), ("CECFG2", 0), ("CETBL", 0), ("EST", 0),
+        ("CE_ADMISSION_BEFORE_0", 1), ("CE_ADMISSION_BEFORE_1", 1), ("VAR1_CELL_0", 0),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let text = fs::read_to_string(&pspec).unwrap().replace("</context_set>",
+        "<set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set>\
+         <context_set space=\"code\" first=\"0\" last=\"0x80\">\
+         <set name=\"carmel_powerplug_absent\" val=\"1\"/></context_set>");
+    fs::write(pspec, text).unwrap();
+    let decode = |reg: &str| {
+        let output = common::process::output_with_timeout(
+            Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                    "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+                    "--assert-strict", "--assert", &format!("return %{reg} unsigned short"),
+                    "--assert", "data [data,0x4001] volatile unsigned short popped", "--json",
+                ]),
+            Duration::from_secs(10), Duration::from_millis(10),
+        ).unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let mut c = String::from("#include <stdint.h>\n#include <stdbool.h>\n\
+        typedef uint64_t undefined8;\nvolatile unsigned short popped;\n");
+    let mut calls = String::from("int main(void) {\n");
+    let mut issues = [NOP; 15];
+    issues[8] = LOAD;
+    issues[13] = RETURN;
+    for (placement, expected_seed) in [(0, true), (1, false)] {
+        issues[placement] = POP;
+        fs::write(&binary, issues.as_flattened()).unwrap();
+        for (output, init) in [("R2", 0), ("USER_IO", 0), ("PACFG", 0x4020), ("LC1", 0)] {
+            let result = decode(output);
+            let function = &result["functions"][0];
+            assert!(function["error"].is_null(), "{function}");
+            let emitted = function["code"].as_str().unwrap();
+            assert!(!emitted.contains("halt_"), "{emitted}");
+            let projected = if output != "PACFG" && (expected_seed || output == "LC1") {
+                "popped".to_owned()
+            } else {
+                format!("{init:#x}")
+            };
+            let name = format!("port_{placement}_{output}");
+            writeln!(c, "#define sub_0 {name}\n{emitted}\n#undef sub_0").unwrap();
+            writeln!(calls, "popped = 0x248a; if ({name}() != {projected}) return __LINE__;\n\
+                popped = 0xabcd; if ({name}() != {projected}) return __LINE__;").unwrap();
+        }
+        issues[placement] = NOP;
+    }
+    c.push_str(&calls);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &executable, &c);
+
+    let mut rejected = [NOP; 23];
+    rejected[0] = [0x21, 0xac, 0x20, 0x2b, 0xec, 0]; // Unproved writer to the selected physical slot.
+    rejected[7] = POP;
+    rejected[16] = LOAD;
+    rejected[21] = RETURN;
+    fs::write(&binary, rejected.as_flattened()).unwrap();
+    let error = decode("R2")["functions"][0]["error"].to_string();
+    assert!(error.contains("Unproved Carmel issue cell"), "{error}");
+}
