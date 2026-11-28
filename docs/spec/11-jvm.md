@@ -289,7 +289,14 @@ shared with the input, not copied. A member whose content (not its framing) is m
 fails when its class is first used rather than when the input is added.
 `jvm_decompile_generics` decides whether `Signature` attributes are parsed into generic
 descriptors (`decompiler/managed/kuna-jvm/src/p5_types/generic_main.rs`); off, every
-type prints erased. Debug attributes feed naming later: the `LocalVariableTable` and
+type prints erased. The type arguments a class gives each of its supertypes
+(`decompiler/managed/kuna-jvm/src/p1_classfile/struct_class.rs (get_all_generics)`) take the
+arguments it gives a direct supertype substituted into the whole of each entry of that
+supertype's map, all variables at once (kuna); Vineflower replaced only an entry that is a
+bare type variable, so for `Inverse extends PairColl<V, K>` and `PairColl<K, V> extends
+Coll<Pair<K, V>>` the `E` of `Coll` stayed `Pair<K, V>`, and Guava's
+`this.asList().forEach(action)` cast `action` to the swapped type and did not compile
+(case `TestSwappedSupertypeArgs`). Debug attributes feed naming later: the `LocalVariableTable` and
 `LocalVariableTypeTable` (`jvm_use_lvt_names`) and `MethodParameters`.
 
 ## 11.4 Bytecode to a control-flow graph

@@ -502,9 +502,9 @@ fn is_digest(digest: &Option<String>) -> bool {
 #[test]
 fn vendored_corpus_is_complete() {
     let cases = vendored();
-    assert_eq!(cases.len(), 982);
+    assert_eq!(cases.len(), 983);
     assert_eq!(cases.iter().filter(|c| c.set_slug != "kuna-fixes").count(), 591);
-    assert_eq!(cases.iter().filter(|c| c.set_slug == "kuna-fixes").count(), 391);
+    assert_eq!(cases.iter().filter(|c| c.set_slug == "kuna-fixes").count(), 392);
     assert_eq!(
         cases
             .iter()
