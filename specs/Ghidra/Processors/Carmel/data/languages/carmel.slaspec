@@ -193,6 +193,12 @@ define register offset=0x308 size=2 [ __FF1_BEFORE_EX __FF2_BEFORE_EX ];
 define register offset=0x30c size=1 [ CARMEL_ISSUE_SLOT ];
 define pcodeop carmel_sample_issue_slot;
 
+# Incoming low address backing for a proved empty selector-zero slot-zero entry.
+define register offset=0x30e size=2 [ SELECTOR_LOW_AT_ENTRY ];
+define pcodeop carmel_selector_low_at_ra;
+define pcodeop carmel_selector_low_at_of;
+define pcodeop carmel_selector_capture_pstatus;
+
 # The first five consuming issues can sample admission recorded before entry.
 define register offset=0x320 size=1 [ CE_ADMISSION_BEFORE_0 CE_ADMISSION_BEFORE_1
     CE_ADMISSION_BEFORE_2 CE_ADMISSION_BEFORE_3 CE_ADMISSION_BEFORE_4 ];
@@ -209,6 +215,7 @@ define register offset=0x4c0 size=8 [ VA1_CELL_0 VA1_CELL_1 VA1_CELL_2 VA1_CELL_
 define register offset=0x500 size=8 [ VA2_CELL_0 VA2_CELL_1 VA2_CELL_2 VA2_CELL_3 VA2_CELL_4 VA2_CELL_5 VA2_CELL_6 VA2_CELL_7 ];
 define register offset=0x540 size=8 [ VA3_CELL_0 VA3_CELL_1 VA3_CELL_2 VA3_CELL_3 VA3_CELL_4 VA3_CELL_5 VA3_CELL_6 VA3_CELL_7 ];
 define register offset=0x580 size=8 [ VA4_CELL_0 VA4_CELL_1 VA4_CELL_2 VA4_CELL_3 VA4_CELL_4 VA4_CELL_5 VA4_CELL_6 VA4_CELL_7 ];
+define register offset=0x5c0 size=8 [ ALU1_RESULT_0 ALU1_RESULT_1 ALU1_RESULT_2 ALU1_RESULT_3 ALU1_RESULT_4 ALU1_RESULT_5 ALU1_RESULT_6 ALU1_RESULT_7 ];
 define register offset=0x600 size=8 [ ALU2_LEFT_0 ALU2_LEFT_1 ALU2_LEFT_2 ALU2_LEFT_3 ALU2_LEFT_4 ALU2_LEFT_5 ALU2_LEFT_6 ALU2_LEFT_7 ];
 define register offset=0x640 size=8 [ ALU2_RIGHT_0 ALU2_RIGHT_1 ALU2_RIGHT_2 ALU2_RIGHT_3 ALU2_RIGHT_4 ALU2_RIGHT_5 ALU2_RIGHT_6 ALU2_RIGHT_7 ];
 define register offset=0x680 size=8 [ ALU2_FLAGS_0 ALU2_FLAGS_1 ALU2_FLAGS_2 ALU2_FLAGS_3 ALU2_FLAGS_4 ALU2_FLAGS_5 ALU2_FLAGS_6 ALU2_FLAGS_7 ];
@@ -3096,6 +3103,20 @@ compact_status_second: "MOVE" compact_status_ce2 "PSTATUS",compact_status_data i
 :^compact_status_first "||" nop_right is (carmel_issue=1 & slot_mode=0 & compact_status_first); (slot_mode=0 & nop_right) {
     build compact_status_first;
     publish_alu_ce(EST & 0xcfff);
+}
+:"MOVE" compact_status_ce1 "PSTATUS","*R0" "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & slot_6_22=0xc6d5 & slot_4_5=0 & slot_1_3=0 & slot_0_0=1
+     & compact_status_ce1 & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick);
+    (slot_mode=0 & nop_right) {
+    carmel_selector_capture_pstatus(PSTATUS);
+    build compact_status_ce1;
+    if (compact_status_ce1 == 0) goto <done>;
+    carmel_single_data_load();
+    local word:2 = *[data]:2 R0;
+    select_saved_loop_frame(word);
+  <done>
+    publish_alu_ce(EST & 0xcfff);
+    build ce_single_tick;
 }
 :^nop_left "||" compact_status_second is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & compact_status_second) {
     build compact_status_second;
@@ -8991,6 +9012,31 @@ macro wide_or_data_a0(low, high, right) {
     build ce_single_tick;
 }
 @undef WIDE_OR_DATA
+
+@define WIDE_OR_SELECTOR_LOW "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & logic_ce_bank=1 & wide_20_22=6 & wide_logic_rmw_op=0 & wide_alias_logic_dst=0x88 & wide_alias_logic_lhs=0x8f & wide_0_1=2 & wide_40_45=0x11 & wide_load_literal_bits=0xe321"
+:OR "A0","*selector.low","A1L" is $(WIDE_OR_SELECTOR_LOW) & carmel_phase_emit=0 unimpl
+:OR "A0","*selector.low","A1L" is $(WIDE_OR_SELECTOR_LOW)
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
+    local reservation:2 = carmel_selector_low_at_ra();
+    local address:2 = carmel_selector_low_at_of(reservation);
+    carmel_single_data_load();
+    local word:2 = *[data]:2 address;
+    local right:2 = A1L;
+    local result:2 = word | right;
+    local left_cell:8 = zext(word);
+    local right_cell:8 = zext(right);
+    local result_cell:8 = zext(result);
+    carmel_write_issue_cell(3:1, left_cell);
+    carmel_write_issue_cell(4:1, right_cell);
+    carmel_write_issue_cell(5:1, 0x38:8);
+    carmel_write_issue_cell(10:1, result_cell);
+    A0L = result;
+    A0H = 0;
+    GB0 = 0;
+    publish_alu_ce((EST & 0xcfc7) | (zext(result == 0) << 3));
+    record_issue_cells(0x0438:2);
+}
+@undef WIDE_OR_SELECTOR_LOW
 
 :INSERT "*R1+"^wide_shift_dst_disp^":long","*R2++","FF2:FF1" is
     carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1

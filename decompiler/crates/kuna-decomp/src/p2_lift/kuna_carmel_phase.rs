@@ -13,6 +13,9 @@ use crate::{
 
 use super::kuna_carmel_reset::{AddressAdmission, Execute, IssueEffects, Overlap, issue_edges, lower_control};
 
+#[path = "kuna_carmel_selector.rs"]
+mod selector;
+
 const CLOCKS: usize = 5;
 const MATURE_ENTRY: u8 = 1 << CLOCKS;
 const ANY_ENTRY_AGE: u8 = (MATURE_ENTRY << 1) - 1;
@@ -23,7 +26,7 @@ const WB_WINDOW: u8 = 0b111;
 const WB_AGE_ONE: u8 = 0b010;
 const WB_AGE_TWO: u8 = 0b100;
 const OLDER_WB: u8 = WB_AGE_ONE | WB_AGE_TWO;
-const ISSUE_CELLS: u16 = 0x3bff;
+const ISSUE_CELLS: u16 = 0x3fff;
 
 #[derive(Clone, Copy)]
 struct FfOps {
@@ -81,6 +84,7 @@ pub(crate) struct PhaseDecode<'a> {
     ff: Option<FfOps>,
     data: Option<DataOps>,
     cells: Option<CellOps>,
+    selector: Option<selector::Ops>,
 }
 
 impl<'a> PhaseDecode<'a> {
@@ -131,6 +135,7 @@ impl<'a> PhaseDecode<'a> {
             write: index(b"carmel_write_issue_cell")?,
             tick: index(b"carmel_record_cell_admission")?,
         }))();
+        let selector = selector::Ops::resolve(index);
         let (word, bits) = arch.with_context_db(|db| {
             let field = db.get_variable(b"carmel_phase_emit").ok()?;
             Some((field.get_word() as usize, field.get_mask() << field.get_shift()))
@@ -141,7 +146,7 @@ impl<'a> PhaseDecode<'a> {
         Some(Self { arch, translate, word, saved, tick, admission, entry_admission, redirect, delay_tick, delay_mask,
             fixed_read_tick, fixed_load, fixed_store, end_unmodeled, omitted, idle_tick, reset, register_ex, data_ex, address_ex,
             operand_fetch, reset_ex_end,
-            staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result, ff, data, cells })
+            staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result, ff, data, cells, selector })
     }
 
     pub(crate) fn lower(&self, fd: &mut Funcdata, visits: &VisitedMap) -> KunaResult<()> {
@@ -162,6 +167,7 @@ impl<'a> PhaseDecode<'a> {
         let mut repeat_writes = Vec::new();
         let mut repeat_operand_fetches = Vec::new();
         let mut isolated_results = Vec::new();
+        let mut selectors = selector::Samples::default();
         for (_, op_id) in fd.obank().iter_all() {
             let op = fd.obank().get(op_id).unwrap();
             if op.get_parent().is_none() { continue; }
@@ -170,6 +176,8 @@ impl<'a> PhaseDecode<'a> {
             if index == self.tick || Some(index) == self.fixed_read_tick
                 || self.cells.is_some_and(|cells| index == cells.tick) {
                 markers.push((op_id, offset, Mark::Tick));
+            } else if self.selector.is_some_and(|ops| ops.record(&mut selectors, index, op_id, offset)) {
+                continue;
             } else if Some(index) == self.idle_tick {
                 markers.push((op_id, offset, Mark::Idle));
             } else if Some(index) == self.reset {
@@ -244,6 +252,9 @@ impl<'a> PhaseDecode<'a> {
         }
         if !repeat_operand_fetches.is_empty() {
             bind_repeat_operands(fd, visits, &repeat_operand_fetches, self)?;
+        }
+        if let Some(ops) = self.selector {
+            ops.lower(self, fd, visits, &markers, selectors)?;
         }
         for write in repeat_writes {
             lower_copy(fd, write, 1);

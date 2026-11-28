@@ -11241,3 +11241,70 @@ fn carmel_wide_xor_rmw_reserves_all_of_words_before_writeback() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &executable, &c);
 }
+
+#[test]
+fn carmel_selector_zero_reads_after_older_pstatus_publication() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: &str = "2bec002bec00";
+    const STATUS: &str = "31b5412bec00";
+    const CONSUMER: &str = "d1e321e2223e";
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("selector.xml");
+    let source = scratch.path().join("selector.c");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        volatile unsigned short old_status_word = 0x2400, new_status_word = 0x1200;\n");
+    let mut calls = String::from("int main(void) {\n");
+    for (i, (prefix, incoming, expected)) in [
+        (NOP.repeat(4), None, Ok(0x2442)),
+        (NOP.repeat(3) + STATUS, None, Ok(0x1242)),
+        (String::new(), Some(8), Ok(0x1242)),
+        (String::new(), Some(0x10), Ok(0x2442)),
+        (String::new(), None, Err("selector-zero incoming low word")),
+        (NOP.repeat(3), None, Err("selector-zero older address window")),
+    ].into_iter().enumerate() {
+        let specs = scratch.path().join(format!("specs-{i}"));
+        let mut tracked = vec![("CARMEL_ISSUE_SLOT", 0), ("PSTATUS", 0x10), ("R0", 0x100),
+            ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("EST", 0), ("CETBL", 0xffff),
+            ("A1L", 0x42), ("LC1", 0), ("LSA1W", 0), ("LEA1W", 0)];
+        if let Some(address) = incoming { tracked.push(("SELECTOR_LOW_AT_ENTRY", address)); }
+        tracked_carmel_entry_specs(&specs, &tracked, 0, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let contents = fs::read_to_string(&pspec).unwrap();
+        fs::write(&pspec, contents.replace("</context_data>", "\
+            <context_set space=\"code\" first=\"0\" last=\"0\">\
+              <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+            </context_set></context_data>")).unwrap();
+        let tail = NOP.repeat(6);
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">\
+             {prefix}{CONSUMER}{tail}2bd8002bec00</bytechunk>\
+             <bytechunk space=\"data\" offset=\"0x200\" readonly=\"true\">0008</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"selector_word\"/></binaryimage>"
+        )).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["selector_word", "--target", "Carmel:BE:24:default:default",
+                "--option", "readonly", "on", "--assert-strict",
+                "--assert", "return %A0L unsigned short",
+                "--assert", "data [data,0x10] volatile unsigned short old_status_word",
+                "--assert", "data [data,0x8] volatile unsigned short new_status_word"])
+            .output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        if let Ok(expected) = expected {
+            assert!(output.status.success(), "{error}");
+            let emitted = String::from_utf8(output.stdout).unwrap();
+            assert!(!emitted.contains("halt_") && !emitted.contains("carmel_selector_"), "{emitted}");
+            writeln!(c, "#define selector_word selector_{i}\n{emitted}\n#undef selector_word").unwrap();
+            writeln!(calls, "if (selector_{i}() != {expected:#x}) return {};", i + 1).unwrap();
+        } else if let Err(reason) = expected {
+            assert!(!output.status.success() && error.contains(reason), "{error}");
+        }
+    }
+    c.push_str(&calls);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &scratch.path().join("selector"), &c);
+}
