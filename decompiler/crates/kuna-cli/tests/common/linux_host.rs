@@ -33,13 +33,15 @@ const TOOLS: &[&str] = &[
 /// Rewrite `command` to run inside WSL when it is a Linux toolchain or a Linux
 /// program (see the module docs); otherwise leave it untouched. Stdio set
 /// before the call is not carried over, so route a command before setting it.
+///
+/// Go stays native because it cross-compiles on its own: a `go build` gets
+/// `GOOS=linux`, so the fixture it makes is the Linux binary CI decompiles,
+/// and a `go run` of printed Go is left as it is.
 pub fn route(command: &mut Command) {
     if !cfg!(windows) {
         return;
     }
     let program = command.get_program().to_string_lossy().into_owned();
-    // Go cross-compiles on its own: a fixture `go build` makes is a Linux
-    // binary, as on CI, while `go run` of printed Go stays native.
     if program == "go" {
         let build = command.get_args().next().is_some_and(|arg| arg == "build");
         if build && !command.get_envs().any(|(key, _)| key == "GOOS") {
@@ -81,6 +83,10 @@ pub fn route(command: &mut Command) {
 /// whose triple targets Linux or MinGW (`x86_64-w64-mingw32-gcc`,
 /// `arm-linux-gnueabihf-ld`), which CI runs from its Linux packages too. A
 /// bare-metal one (`arm-none-eabi-gcc`) builds the same on any host and stays.
+///
+/// So do a versioned name (`clang-14`, `ld.lld-21`), the LLVM binutils
+/// (`llvm-mc`) and the `qemu-*` user emulators: the replays that need one find
+/// it only on the Windows PATH, and skip there otherwise.
 fn is_tool(program: &str) -> bool {
     if TOOLS.contains(&program) {
         return true;
@@ -113,18 +119,31 @@ fn available(tool: &str) -> bool {
     static KNOWN: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
     let mut known = KNOWN.get_or_init(Default::default).lock().unwrap();
     *known.entry(tool.to_owned()).or_insert_with(|| {
-        let found = wsl()
-            .args(["-e", "sh", "-c", &format!("command -v {tool}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
+        let found = succeeds(wsl().args(["-e", "sh", "-c", &format!("command -v {tool}")]));
         if !found {
             eprintln!("note: `{tool}` is not available in WSL, so tests that need it skip");
         }
         found
     })
+}
+
+/// Can this host run a Linux program a round trip built? Always, off Windows;
+/// on Windows only when WSL does, asked once per process. A missing toolchain
+/// already skips a round trip, so this is for one whose compiler is native
+/// (Go) and that runs the Linux binary it built.
+pub fn runs_programs() -> bool {
+    static RUNS: OnceLock<bool> = OnceLock::new();
+    !cfg!(windows) || *RUNS.get_or_init(|| succeeds(wsl().args(["-e", "true"])))
+}
+
+/// Does `command` exit successfully? Its output is discarded.
+fn succeeds(command: &mut Command) -> bool {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Where WSL mounts the Windows drives (`/mnt/`, unless `/etc/wsl.conf` moved

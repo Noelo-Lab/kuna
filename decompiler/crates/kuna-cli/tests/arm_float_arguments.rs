@@ -916,7 +916,7 @@ fn compiled_arm_and_thumb_sources_preserve_mixed_values_and_declared_order_contr
                 .arg(&image)
                 .arg(&source)
                 .env("TMPDIR", source.parent().unwrap())
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compile.status.success(),

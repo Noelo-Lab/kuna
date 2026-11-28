@@ -1798,8 +1798,6 @@ fn a_dead_writer_stops_a_run_at_jobs(jobs: &str) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Replace `path` with a directory, retrying against the writer's own atomic
-/// rename onto it.
 /// What the OS says when a file is renamed onto a directory, the failure
 /// [`block_with_a_directory`] stages: `Is a directory` on Linux, `Access is
 /// denied` (in the user's language) on Windows.
@@ -1812,6 +1810,8 @@ fn rename_onto_a_directory_error(dir: &std::path::Path) -> String {
     err.to_string()
 }
 
+/// Replace `path` with a directory, retrying against the writer's own atomic
+/// rename onto it.
 fn block_with_a_directory(path: &std::path::Path) {
     for _ in 0..100 {
         let _ = std::fs::remove_file(path);

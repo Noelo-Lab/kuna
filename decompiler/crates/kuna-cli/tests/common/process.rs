@@ -1,5 +1,6 @@
 //! Process handling shared by CLI integration tests.
 
+use super::linux_host::OnLinux;
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
@@ -168,6 +169,7 @@ pub fn probe_sanitizer(compiler: &Path, flags: &[&str], cap: Duration) -> bool {
         && output_with_timeout(
             Command::new(&executable)
                 .env("ASAN_OPTIONS", "detect_leaks=0")
+                .on_linux()
                 .stdin(Stdio::null()),
             cap,
             Duration::from_millis(20),

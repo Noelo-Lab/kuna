@@ -72,6 +72,10 @@ fn widening_precedes_arithmetic_and_keeps_narrow_overflow() {
         }
         Err(error) => panic!("go: {error}"),
     }
+    if !common::linux_host::runs_programs() {
+        eprintln!("no Linux host runs the built fixture; external execution check skipped");
+        return;
+    }
     let source = root().join("tests/fixtures/go-extensions/extensions.go");
     let native = common::scratch_file("goextensions-native", "elf");
     run(crate::common::linux_host::go_build()

@@ -117,7 +117,10 @@ fn decompile(binary: &Path, names: &[&str], options: &[&str]) -> Vec<String> {
     code
 }
 fn run(command: &mut Command) {
-    let output = command.on_linux().output().unwrap();
+    run_on_host(command.on_linux());
+}
+fn run_on_host(command: &mut Command) {
+    let output = command.output().unwrap();
     assert!(
         output.status.success(),
         "{command:?}:\n{}\n{}",
@@ -138,10 +141,12 @@ fn go_available() -> bool {
         Err(error) => panic!("go: {error}"),
     }
 }
+/// The parser is a helper, not a fixture, so it is built for and run on the
+/// host itself.
 fn parse(directory: &Path, code: &[String]) {
-    let parser = directory.join("parser");
-    run(crate::common::linux_host::go_build()
-        .args(["-o"])
+    let parser = directory.join(format!("parser{}", std::env::consts::EXE_SUFFIX));
+    run_on_host(Command::new("go")
+        .args(["build", "-o"])
         .arg(&parser)
         .arg(fixture("parse.go")));
     let mut check = Command::new(parser);
@@ -150,7 +155,7 @@ fn parse(directory: &Path, code: &[String]) {
         std::fs::write(&file, format!("package recovered\n{body}\n")).unwrap();
         check.arg(file);
     }
-    run(&mut check);
+    run_on_host(&mut check);
 }
 
 #[test]

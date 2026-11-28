@@ -555,7 +555,7 @@ fn recovered_pointer_snapshots_execute_with_the_original_old_value() {
     use std::process::Command;
 
     let compilers: Vec<_> = ["cc", "clang"].into_iter().filter(|compiler| {
-        match Command::new(compiler).arg("--version").output() {
+        match Command::new(compiler).arg("--version").on_linux().output() {
             Ok(result) => { assert!(result.status.success()); true }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => panic!("{compiler}: {error}"),
