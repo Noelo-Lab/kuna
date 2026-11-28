@@ -1222,6 +1222,25 @@ so `for (K k : s.items())` for a `Seq<K> s` and `K extends Item` printed `for (K
 of a type variable in scope, to the array of the same dimensions of a class that bounds the
 variable, is not written (`generic_casts::variable_array_erasure`, read by the cast's
 `FunctionExprent::get_inferred_expr_type` before either of its tests), in Java only.
+**A cast that can fail is written (kuna).** Under a generic target, or for a generic
+operand, Vineflower decided whether a `checkcast` is written by the target alone: unwritten
+when the operand's class is a subtype of the target's. That is right for the cast javac
+inserts for an erased value, whose type is the target's, and wrong for a cast the source
+wrote to a narrower class: `Collection<String> c = (ArrayList<String>) list` printed `c =
+list`, `return (ArrayList<String>) list` printed `return list`, `this.kept = (ArrayList<E>)
+list` printed `this.kept = list`, and `Collection<E> c = (ArrayList<E>) s.get()` printed
+`(Collection<E>) s.get()`: text that compiles and no longer throws the
+`ClassCastException` the class file throws for a `LinkedList`. The cast stays written when
+it narrows (`decompiler/managed/kuna-jvm/src/fixes/generic_casts/narrowing_cast.rs (narrows)`):
+the operand's inferred type is a class type and one of the cast's types has more array
+dimensions, or is a class at the same dimensions that the operand's class is not a subtype
+of by the classes known. It is written with the class the instruction names
+(`(ArrayList) list`): a raw type converts to every parameterization of its supertypes (JLS
+5.1.9). A lambda or method reference is of every type of its intersection cast and keeps
+Vineflower's test, as does a cast whose operand or target is a type variable with bounds
+(the assignment's own cast to the variable re-emits it). Case `TestNarrowingCastKept`;
+kotlinc's coroutine state machines hold such a cast, of the completion to the method's
+continuation class (`TestSuspendLoopTry`).
 The pass, like every fix that asks which method a call names before the call is written,
 looks the method up without recording it (`InvocationExprent::find_desc`). The ported
 `get_desc` records what it finds, and a call with a recorded method is written without the

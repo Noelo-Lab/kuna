@@ -2178,3 +2178,5 @@ case	kuna-fixes/pkg/TestForEachWildcardElement	Kuna Fixes	kuna-fixes/classes/pkg
 case	kuna-fixes/pkg/TestSwappedSupertypeArgs	Kuna Fixes	kuna-fixes/classes/pkg/TestSwappedSupertypeArgs
 # kuna-fixes/src/pkg/TestLambdaCastUnknownType.java, javac 21.0.13.1 (-g:none --release 17, against a lib.LambdaShape that is not in the input)
 case	kuna-fixes/pkg/TestLambdaCastUnknownType	Kuna Fixes	kuna-fixes/classes/pkg/TestLambdaCastUnknownType
+# kuna-fixes/src/pkg/TestNarrowingCastKept.java, javac 21.0.13.1 (-g --release 17)
+case	kuna-fixes/pkg/TestNarrowingCastKept	Kuna Fixes	kuna-fixes/classes/pkg/TestNarrowingCastKept

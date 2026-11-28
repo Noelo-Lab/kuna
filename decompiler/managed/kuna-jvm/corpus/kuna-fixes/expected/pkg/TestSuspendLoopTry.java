@@ -50,7 +50,7 @@ public final class TestSuspendLoopTry {
       Continuation $continuation;
       label383: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = $completion;
+            $continuation = (<unrepresentable>)$completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label383;
@@ -237,7 +237,7 @@ public final class TestSuspendLoopTry {
       Continuation $continuation;
       label623: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = $completion;
+            $continuation = (<unrepresentable>)$completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label623;
@@ -495,7 +495,7 @@ public final class TestSuspendLoopTry {
       Continuation $continuation;
       label1050: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = $completion;
+            $continuation = (<unrepresentable>)$completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label1050;

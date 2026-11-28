@@ -510,6 +510,7 @@ impl FunctionExprent {
                 return Some(right);
             }
             let generic_bound = upper_bound.filter(|ub| ub.is_generic() || right.is_generic());
+            let narrows = generic_casts::narrowing_cast::narrows(lst_operands.get(0), &right, &cast);
             if let Some(upper_bound) = generic_bound {
                 let mut upper_bound = upper_bound.clone();
                 let names = self.get_named_generics();
@@ -537,6 +538,7 @@ impl FunctionExprent {
                 } else {
                     self.set_needs_cast(
                         right.type_ == CodeType::Null
+                            || narrows
                             || !instance_of(&right.value, &upper_bound.value)
                             || !FunctionExprent::are_generic_types_same(&right, &upper_bound),
                     );

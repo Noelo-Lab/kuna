@@ -41,7 +41,7 @@ public final class TestKtHeadDefinitionScope {
       Continuation $continuation;
       label48: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = $completion;
+            $continuation = (<unrepresentable>)$completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label48;

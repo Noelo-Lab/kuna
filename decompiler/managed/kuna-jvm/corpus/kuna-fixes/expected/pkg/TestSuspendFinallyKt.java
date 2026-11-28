@@ -47,7 +47,7 @@ public final class TestSuspendFinallyKt {
       Continuation $continuation;
       label99: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = $completion;
+            $continuation = (<unrepresentable>)$completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label99;
@@ -128,7 +128,7 @@ public final class TestSuspendFinallyKt {
       Continuation $continuation;
       label217: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = $completion;
+            $continuation = (<unrepresentable>)$completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label217;
@@ -248,7 +248,7 @@ public final class TestSuspendFinallyKt {
       Continuation $continuation;
       label190: {
          if ($completion instanceof <unrepresentable>) {
-            $continuation = $completion;
+            $continuation = (<unrepresentable>)$completion;
             if (($continuation.label & -2147483648) != 0) {
                $continuation.label -= -2147483648;
                break label190;
