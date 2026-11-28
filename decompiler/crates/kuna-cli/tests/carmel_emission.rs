@@ -11748,3 +11748,73 @@ fn carmel_wide_load_stages_implicit_writeback() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &work.path().join("load"), &c);
 }
+
+#[test]
+fn carmel_qualified_io_address_publishes_after_concurrent_agu() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let image = work.path().join("io-address.xml");
+    let source = work.path().join("io-address.c");
+    let idle = "2bec002bec00";
+    let mut c = String::from(
+        "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+         static volatile unsigned short io_value, data_word;\n\
+         static unsigned io_reads;\n\
+         static volatile unsigned short *read_io(void) { ++io_reads; return &io_value; }\n\
+         #define io_source (*read_io())\n\
+         static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n",
+    );
+    let mut calls = String::from("int main(void) {\n");
+    for (i, (wide, cfg, table, gap, short, ptr, want, reads)) in [
+        ("000102c64680", 0, 0, 0, "31dc902bec00", "R0", "0x4021", 0),
+        ("000102c64680", 0x1000, 0, 0, "31dc902bec00", "R0", "io_value", 1),
+        ("400102c646bc", 0x1000, 0, 1, "31dc9e2bec00", "R7", "0x4021", 1),
+        ("400102c646bc", 0, 0xff00, 2, "31dc9e2bec00", "R7", "0x4020 + io_value", 1),
+    ].into_iter().enumerate() {
+        let specs = work.path().join(format!("specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("CECFG1", cfg), ("CECFG2", cfg), ("CETBL", table), ("EST", 0),
+            ("R0", 0x4020), ("RN0", 1), ("R7", 0x4020), ("RN7", 1), ("PACFG", 0),
+        ], 0, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let context = fs::read_to_string(&pspec).unwrap();
+        fs::write(pspec, context.replace("</context_data>",
+            "<context_set space=\"code\" first=\"0\" last=\"0\">\
+             <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+             <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+             </context_set></context_data>")).unwrap();
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">\
+             {wide}{}{short}{}2bd8002bec00</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"io_address\"/></binaryimage>",
+            idle.repeat(gap), idle.repeat(6),
+        )).unwrap();
+        for (suffix, reg, expected) in [("ptr", ptr, want), ("word", "A2L", "data_word")] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kuna"));
+            command.env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "io_address", "--target", "Carmel:BE:24:default:default", "--assert-strict",
+                "--assert", &format!("return %{reg} unsigned short"),
+                "--assert", "data [io,0x102] volatile unsigned short io_source",
+                "--assert", "data [data,0x4020] volatile unsigned short data_word",
+            ]);
+            let output = common::process::required_output(&mut command);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(!text.contains("halt_") && !text.contains("carmel_publish_io_address"), "{text}");
+            let name = format!("io_address_{i}_{suffix}");
+            writeln!(c, "#define io_address {name}\n{text}\n#undef io_address").unwrap();
+            writeln!(calls,
+                "for (unsigned seed = 4; seed <= 8; seed += 4) {{\n\
+                 io_value = (unsigned short)seed; data_word = 0x8123; io_reads = 0;\n\
+                 if ({name}() != ({expected}) || io_reads != {reads} || \
+                     data_word != 0x8123 || io_value != seed) return {};\n}}", i + 1,
+            ).unwrap();
+        }
+    }
+    c.push_str(&calls);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("io-address"), &c);
+}

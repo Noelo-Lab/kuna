@@ -263,6 +263,8 @@ define pcodeop carmel_capture_ff_before_ex;
 define pcodeop carmel_sample_ff_at_of;
 define pcodeop carmel_sample_ff_at_ex;
 define pcodeop carmel_record_ff_late_admission;
+define pcodeop carmel_publish_io_address;
+define pcodeop carmel_address_generation_end;
 define pcodeop carmel_record_ff_visibility;
 define pcodeop carmel_record_idle_admission;
 define pcodeop carmel_d2_reset;
@@ -3915,7 +3917,7 @@ reset_of_live: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=
 }
 
 :"MOVE" "A2","*"^pair_ptr_1^"++"^pair_rn_1 "||" nop_right is
-    (carmel_issue=1 & slot_mode=0 & slot_6_22=0xc772 & slot_2_5=4 & slot_0_0=0
+    (carmel_issue=1 & slot_mode=0 & slot_6_22=0xc772 & (slot_2_5=4 | slot_1_5=15) & slot_0_0=0
      & pair_ptr_1 & pair_rn_1 & pair_rm_1 & pair_rl_1 & pair_bank_1 & reset_of_live); (slot_mode=0 & nop_right) {
     local address:2 = pair_ptr_1;
     modify_ptr(pair_ptr_1, pair_rn_1, pair_rm_1, pair_rl_1, pair_bank_1, 1:2);
@@ -9000,9 +9002,10 @@ macro wide_isolated_rf0_sub(left, right) {
 @undef WIDE_ALU_MARKED
 @undef WIDE_ALU_PHASE
 
-macro phase_indexed_data_word(ptr, step, lane, lo, hi, guard, bank) {
+macro phase_indexed_data_word(ptr, step, modulo, bound, align, lane, lo, hi, guard, bank) {
     local address:2 = ptr;
-    modify_native_agu(ptr, step, RM0, RL0, RM0_ALIGN, lane, 1:2);
+    modify_native_agu(ptr, step, modulo, bound, align, lane, 1:2);
+    carmel_address_generation_end();
     local live:1 = carmel_operand_fetch_survives(1:1);
     if (live) goto <fetch>;
     goto <canceled>;
@@ -9020,14 +9023,14 @@ macro phase_indexed_data_word(ptr, step, lane, lo, hi, guard, bank) {
 :^indexed_load_first is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0))
     & indexed_load_first & $(PHASE_INDEX_WORD) & $(PHASE_INDEX_LEFT)
     & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick {
-    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, indexed_load_shift,
+    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, RM0, RL0, RM0_ALIGN, indexed_load_shift,
         indexed_load_lo, indexed_load_hi, indexed_load_guard, 0:2);
     build ce_single_tick;
 }
 :^indexed_load_first "||" nop_right is
     (carmel_issue=1 & slot_mode=0 & indexed_load_first & $(PHASE_INDEX_WORD) & $(PHASE_INDEX_LEFT)
      & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick); (slot_mode=0 & nop_right) {
-    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, indexed_load_shift,
+    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, RM0, RL0, RM0_ALIGN, indexed_load_shift,
         indexed_load_lo, indexed_load_hi, indexed_load_guard, 0:2);
     build ce_single_tick;
 }
@@ -9035,8 +9038,14 @@ macro phase_indexed_data_word(ptr, step, lane, lo, hi, guard, bank) {
     (carmel_issue=1 & slot_mode=0 & nop_left & carmel_phase_emit=1 & carmel_single_issue=0
      & hw_loop_actions=0 & ce_single_tick);
     (slot_mode=0 & indexed_load_second & $(PHASE_INDEX_WORD) & slot_6_8=3 & slot_1_5=8) {
-    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, indexed_load_shift,
+    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, RM0, RL0, RM0_ALIGN, indexed_load_shift,
         indexed_load_lo, indexed_load_hi, indexed_load_guard, 1:2);
+    build ce_single_tick;
+}
+:"MOVE" "A2","*R7+=RN7" "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & slot_6_22=0xc772 & slot_1_5=15 & slot_0_0=0
+     & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick); (slot_mode=0 & nop_right) {
+    phase_indexed_data_word(R7, RN7, RM6, RL6, RM6_ALIGN, 14:4, A2L, A2H, GB2, 0:2);
     build ce_single_tick;
 }
 @undef PHASE_INDEX_LEFT
@@ -14508,8 +14517,44 @@ macro io_read_discard(address, config, bank) {
 }
 
 :MOVE "RN7",io_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_0_11=0x6bc & wide_14_22=0x119 & wide_40_45=0x0 & io_word { RN7 = io_word; }
-:MOVE "CE1" "RN7",io_word is carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & peripheral_ce_bank=0 & wide_0_11=0x6bc & wide_14_22=0x119 & wide_40_45=0x0 & io_word { local enabled:2; unary_ce(CECFG1, EST, CETBL, 0, enabled); if (enabled == 0 && ((CECFG1 & 0x1000) == 0)) goto <peripheral_done>; RN7 = io_word; <peripheral_done> }
-:MOVE "CE2" "RN7",io_word is carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & peripheral_ce_bank=1 & wide_0_11=0x6bc & wide_14_22=0x119 & wide_40_45=0x0 & io_word { local enabled:2; unary_ce(CECFG2, EST, CETBL, 1, enabled); if (enabled == 0 && ((CECFG2 & 0x1000) == 0)) goto <peripheral_done>; RN7 = io_word; <peripheral_done> }
+
+io_address_destination: "R0" is wide_0_11=0x680 { export R0; }
+io_address_destination: "RN7" is wide_0_11=0x6bc { export RN7; }
+io_address_config: "CE1" is peripheral_ce_bank=0 { export CECFG1; }
+io_address_config: "CE2" is peripheral_ce_bank=1 { export CECFG2; }
+
+macro sample_io_address(port, config, bank, value, mask) {
+    local enabled:2;
+    unary_ce(config, EST, CETBL, bank, enabled);
+    mask = 0;
+    value = 0;
+    if (enabled == 0 && (config & 0x1000) == 0) goto <done>;
+    value = port;
+    mask = 0xffff;
+  <done>
+}
+
+@define QUALIFIED_IO_ADDRESS "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & wide_14_22=0x119 & wide_40_45=0"
+
+:MOVE io_address_config io_address_destination,io_word is $(QUALIFIED_IO_ADDRESS)
+    & io_address_config & io_address_destination & peripheral_ce_bank & io_word {
+    local value:2;
+    local mask:2;
+    sample_io_address(io_word, io_address_config, peripheral_ce_bank, value, mask);
+    io_address_destination = (io_address_destination & ~mask) | (value & mask);
+}
+
+:MOVE io_address_config io_address_destination,io_word is $(QUALIFIED_IO_ADDRESS)
+    & io_address_config & io_address_destination & peripheral_ce_bank & io_word
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick {
+    local value:2;
+    local mask:2;
+    sample_io_address(io_word, io_address_config, peripheral_ce_bank, value, mask);
+    carmel_publish_io_address(mask, value, io_address_destination);
+    clock_ce();
+    build ce_single_tick;
+}
+@undef QUALIFIED_IO_ADDRESS
 :MOVE io_word,"selector_50" is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_0_9=0x140 & wide_14_22=0x11a & wide_40_45=0x0 & io_word { local stride:2 = 2; transfer_address_word(R0, RM0, RL0, 0, stride, R0); io_word = 0; }
 :MOVE "CE1" io_word,"selector_50" is carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & peripheral_ce_bank=0 & wide_0_9=0x140 & wide_14_22=0x11a & wide_40_45=0x0 & io_word { local enabled:2; unary_ce(CECFG1, EST, CETBL, 0, enabled); if (enabled == 0 && ((CECFG1 & 0x1000) == 0)) goto <peripheral_done>; local stride:2 = 2; transfer_address_word(R0, RM0, RL0, 0, stride, R0); if (enabled == 0) goto <peripheral_done>; io_word = 0; <peripheral_done> }
 :MOVE "CE2" io_word,"selector_50" is carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & peripheral_ce_bank=1 & wide_0_9=0x140 & wide_14_22=0x11a & wide_40_45=0x0 & io_word { local enabled:2; unary_ce(CECFG2, EST, CETBL, 1, enabled); if (enabled == 0 && ((CECFG2 & 0x1000) == 0)) goto <peripheral_done>; local stride:2 = 2; transfer_address_word(R0, RM0, RL0, 0, stride, R0); if (enabled == 0) goto <peripheral_done>; io_word = 0; <peripheral_done> }

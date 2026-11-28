@@ -13,6 +13,9 @@ use crate::{
 
 use super::kuna_carmel_reset::{AddressAdmission, Execute, IssueEffects, Overlap, issue_edges, lower_control};
 
+#[path = "kuna_carmel_io_address.rs"]
+mod io_address;
+
 #[path = "kuna_carmel_selector.rs"]
 mod selector;
 
@@ -96,6 +99,8 @@ pub(crate) struct PhaseDecode<'a> {
     repeat_of: Option<u64>,
     issue_slot: Option<u64>,
     isolated_result: Option<u64>,
+    io_address: Option<u64>,
+    address_generation_end: Option<u64>,
     ff: Option<FfOps>,
     data: Option<DataOps>,
     cells: Option<CellOps>,
@@ -133,6 +138,8 @@ impl<'a> PhaseDecode<'a> {
         let repeat_of = index(b"carmel_repeat_register_at_of");
         let issue_slot = index(b"carmel_sample_issue_slot");
         let isolated_result = index(b"carmel_require_isolated_result");
+        let io_address = index(b"carmel_publish_io_address");
+        let address_generation_end = index(b"carmel_address_generation_end");
         let ff = (|| Some(FfOps {
             capture: index(b"carmel_capture_ff_before_ex")?,
             fetch: index(b"carmel_sample_ff_at_of")?,
@@ -168,7 +175,8 @@ impl<'a> PhaseDecode<'a> {
         Some(Self { arch, translate, word, saved, tick, admission, entry_admission, redirect, delay_tick, delay_mask,
             fixed_read_tick, fixed_load, fixed_store, end_unmodeled, omitted, idle_tick, reset, register_ex, data_ex, address_ex,
             operand_fetch, reset_ex_end,
-            staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result, ff, data, cells,
+            staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result,
+            io_address, address_generation_end, ff, data, cells,
             selector, status })
     }
 
@@ -190,6 +198,8 @@ impl<'a> PhaseDecode<'a> {
         let mut repeat_writes = Vec::new();
         let mut repeat_operand_fetches = Vec::new();
         let mut isolated_results = Vec::new();
+        let mut io_publications = Vec::new();
+        let mut address_ends = Vec::new();
         let mut selectors = selector::Samples::default();
         let mut need_status = false;
         let mut est_restores = Vec::new();
@@ -252,6 +262,10 @@ impl<'a> PhaseDecode<'a> {
                 scheduled_data = true;
             } else if Some(index) == self.isolated_result {
                 isolated_results.push(op_id);
+            } else if Some(index) == self.io_address {
+                io_publications.push(op_id);
+            } else if Some(index) == self.address_generation_end {
+                address_ends.push((offset, op_id));
             } else if self.status.is_some_and(|status| index == status.read) {
                 need_status |= required_status(fd, op);
                 markers.push((op_id, offset, Mark::StatusRead));
@@ -273,12 +287,14 @@ impl<'a> PhaseDecode<'a> {
             }
         }
         reads |= entry_reads;
-        if !isolated_results.is_empty() || !est_restores.is_empty() {
-            let empty_entry = self.arch.with_context_db(|db| {
+        let empty_entry = (!isolated_results.is_empty() || !est_restores.is_empty() || !io_publications.is_empty())
+            && self.arch.with_context_db(|db| {
                 matches!(db.get_variable_value(b"carmel_entry_pipeline_empty", fd.get_address()), Ok(1))
             });
+        if !isolated_results.is_empty() || !est_restores.is_empty() {
             prove_isolated_results(fd, visits, &isolated_results, &markers, empty_entry, &est_restores)?;
         }
+        io_address::lower(fd, visits, &io_publications, &address_ends, &markers, empty_entry)?;
         if !repeat_samples.is_empty() {
             prove_repeat_samples(fd, visits, &repeat_samples, self.repeat_d2_write)?;
         }
@@ -854,18 +870,18 @@ fn prove_isolated_results(
         destinations.push((restore, after));
     }
     for (restore, after) in destinations {
-        lower_pending_est(fd, restore, after)?;
+        lower_pending_word(fd, restore, after)?;
     }
     for &marker in windows { fd.op_destroy(marker); }
     Ok(())
 }
 
-fn lower_pending_est(fd: &mut Funcdata, restore: OpId, before: OpId) -> KunaResult<()> {
+fn lower_pending_word(fd: &mut Funcdata, restore: OpId, before: OpId) -> KunaResult<()> {
     let pending = fd.obank().get(restore).unwrap();
     let mask = pending.get_in(1).unwrap();
     let saved = pending.get_in(2).unwrap();
     let old = pending.get_in(3).unwrap();
-    let est = fd.vbank().get(old).unwrap().get_addr().clone();
+    let destination = fd.vbank().get(old).unwrap().get_addr().clone();
     let addr = pending.get_addr().clone();
     // A pre-heritage read can only have one descendant, even while the
     // old marker is being replaced. Capture the mask once before fan-out.
@@ -877,7 +893,7 @@ fn lower_pending_est(fd: &mut Funcdata, restore: OpId, before: OpId) -> KunaResu
     let mask = fd.new_unique_out(2, capture)?;
     fd.op_insert_before(capture, restore);
     let addr = address_of(fd, before).clone();
-    let old = fd.new_varnode(2, &est, None);
+    let old = fd.new_varnode(2, &destination, None);
     let inverse = fd.new_op(1, addr.clone());
     fd.op_set_opcode(inverse, type_op_for(OpCode::CPUI_INT_NEGATE));
     fd.op_set_input(inverse, mask, 0)?;
@@ -899,7 +915,7 @@ fn lower_pending_est(fd: &mut Funcdata, restore: OpId, before: OpId) -> KunaResu
     fd.op_set_opcode(merge, type_op_for(OpCode::CPUI_INT_OR));
     fd.op_set_input(merge, retained, 0)?;
     fd.op_set_input(merge, selected, 1)?;
-    fd.new_varnode_out(2, &est, merge)?;
+    fd.new_varnode_out(2, &destination, merge)?;
     fd.op_insert_before(merge, before);
     fd.op_destroy(restore);
     Ok(())
