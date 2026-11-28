@@ -2926,21 +2926,27 @@ fn carmel_reset_copy_va2_remains_required_when_observed() {
         ]);
         kuna
     };
-    let rejects_unbound = |output| {
-        let result = command(output).output().unwrap();
+    let rejects_unbound = |output, json| {
+        let mut kuna = command(output);
+        if json {
+            kuna.arg("--json");
+        }
+        let result = kuna.output().unwrap();
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success() && stderr.contains("Unproved Carmel issue cell at CODE 0x1004"),
-            "{stderr}");
+            "{output} (json={json}): {stderr}");
     };
     body.extend([RET, NOP, NOP]);
     fs::write(&binary, body.as_flattened()).unwrap();
-    rejects_unbound("return %VA2_CELL_0 unsigned long long");
+    for json in [false, true] {
+        rejects_unbound("return %VA2_CELL_0 unsigned long long", json);
+    }
     body.truncate(body.len() - 3);
     body.push(POP);
     body.extend([NOP; 4]);
     body.extend([RET, NOP, NOP]);
     fs::write(&binary, body.as_flattened()).unwrap();
-    rejects_unbound("return %A0L unsigned short");
+    rejects_unbound("return %A0L unsigned short", true);
 }
 
 #[test]
@@ -7074,16 +7080,7 @@ fn carmel_wide_divide_absolute_views_execute_in_emitted_c() {
     }
 }
 
-#[test]
-fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
-    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
-        return;
-    }
-    const TARGET: &str = "Carmel:BE:24:default:default";
-    let binary = common::scratch_file("carmel-block-repeat", "bin");
-    let specs = binary.with_extension("specs");
-    let source = binary.with_extension("c");
-    let executable = binary.with_extension("exe");
+fn cold_carmel_loop_specs(specs: &Path, extra: &[(&str, u32)]) {
     let languages = Path::new("Ghidra/Processors/Carmel/data/languages");
     let installed = std::env::var_os("KUNA_SPECS").map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs")).join(languages);
@@ -7093,9 +7090,10 @@ fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
         fs::copy(installed.join(file), fixture.join(file)).unwrap();
     }
     let mut entry = String::from("<context_data><tracked_set space=\"code\">\n");
-    for (name, value) in [("PSTATUS", 0x10), ("LOOP_FRAME", 0), ("LOOP_REDIRECT", 0),
-                          ("LOOP_REDIRECT_AT", 0), ("LOOP_TARGET", 0), ("R7", 0xc048), ("RN7", 4),
-                          ("RM2", 0), ("RL2", 0), ("RM2_ALIGN", 0xffff)] {
+    for (name, value) in [
+        ("PSTATUS", 0x10), ("LOOP_FRAME", 0), ("LOOP_REDIRECT", 0), ("LOOP_REDIRECT_AT", 0),
+        ("LOOP_TARGET", 0),
+    ].into_iter().chain(extra.iter().copied()) {
         writeln!(entry, "<set name=\"{name}\" val=\"{value:#x}\"/>").unwrap();
     }
     for bank in 1..=4 {
@@ -7111,6 +7109,20 @@ fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
     entry.push_str("</tracked_set></context_data>\n</processor_spec>");
     let pspec = fs::read_to_string(installed.join("carmel.pspec")).unwrap();
     fs::write(fixture.join("carmel.pspec"), pspec.replace("</processor_spec>", &entry)).unwrap();
+}
+
+#[test]
+fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const TARGET: &str = "Carmel:BE:24:default:default";
+    let binary = common::scratch_file("carmel-block-repeat", "bin");
+    let specs = binary.with_extension("specs");
+    let source = binary.with_extension("c");
+    let executable = binary.with_extension("exe");
+    cold_carmel_loop_specs(&specs, &[("R7", 0xc048), ("RN7", 4),
+                                    ("RM2", 0), ("RL2", 0), ("RM2_ALIGN", 0xffff)]);
 
     let packet = |[a, b, c]: [u8; 3]| [a, b, c, 0x2b, 0xec, 0];
     let nop = packet([0x2b, 0xec, 0]);
@@ -7340,12 +7352,7 @@ fn carmel_repeat_elides_only_unobserved_inc_slot_writes() {
     let temp = tempfile::tempdir().unwrap();
     let [binary, specs, source, exe] = ["repeat.bin", "specs", "repeat.c", "repeat.exe"]
         .map(|name| temp.path().join(name));
-    tracked_carmel_entry_specs(&specs, &[
-        ("PSTATUS", 0x10), ("LOOP_FRAME", 0), ("LOOP_REDIRECT", 0), ("LOOP_REDIRECT_AT", 0),
-        ("LOOP_TARGET", 0), ("LC1", 0), ("LC2", 0), ("LC3", 0), ("LC4", 0),
-        ("LSA1W", 0), ("LSA2W", 0), ("LSA3W", 0), ("LSA4W", 0),
-        ("LEA1W", 0), ("LEA2W", 0), ("LEA3W", 0), ("LEA4W", 0),
-    ], 0, 0);
+    cold_carmel_loop_specs(&specs, &[]);
     let command = |output: &str| {
         let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
         kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([

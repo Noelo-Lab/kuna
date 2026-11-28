@@ -118,6 +118,23 @@ pub(crate) struct PhaseDecode<'a> {
     entry_fft_request: Option<u64>,
 }
 
+pub(crate) fn seed_explicit_output(
+    arch: &Architecture, fd: &mut Funcdata, pending: Option<&crate::fspec::PrototypePieces>,
+) -> KunaResult<()> {
+    if !arch.archid.starts_with("Carmel:") {
+        return Ok(());
+    }
+    // Flow binds optional physical slots before normal ABI recovery seeds the prototype.
+    if let Some(output) = pending.or_else(|| arch.symboltab.function_proto_pieces_across_scopes(fd.get_address()))
+        .and_then(|pieces| pieces.output_storage.as_ref())
+    {
+        let proto = fd.get_func_proto_mut();
+        proto.attach_internal_store(arch.types().get_type_void()?);
+        proto.set_output(output);
+    }
+    Ok(())
+}
+
 impl<'a> PhaseDecode<'a> {
     pub(crate) fn enter(arch: &'a Architecture) -> Option<Self> {
         if !arch.archid.starts_with("Carmel:") {

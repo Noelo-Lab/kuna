@@ -992,8 +992,22 @@ pub fn build_and_follow_flow_with_override_and_protos(
     flow_overrides: &[(Address, kuna_base::types::uint4)],
     proto_overrides: &[(Address, crate::fspec::PrototypePieces)],
 ) -> KunaResult<Funcdata> {
+    build_and_follow_flow_with_entry_proto(arch, name, entry, size, flow_overrides, proto_overrides, None)
+}
+
+#[allow(clippy::mutable_key_type)]
+fn build_and_follow_flow_with_entry_proto(
+    arch: &mut Architecture,
+    name: &str,
+    entry: Address,
+    size: int4,
+    flow_overrides: &[(Address, kuna_base::types::uint4)],
+    proto_overrides: &[(Address, crate::fspec::PrototypePieces)],
+    pending_proto: Option<&crate::fspec::PrototypePieces>,
+) -> KunaResult<Funcdata> {
     crate::kuna_armfloatreturn::park_float_library_prototypes(arch);
     let mut fd = arch.new_funcdata(name, entry, size)?;
+    crate::p2_lift::kuna_carmel_phase::seed_explicit_output(arch, &mut fd, pending_proto)?;
     for (addr, ty) in flow_overrides {
         fd.get_override_mut().insert_flow_override(addr.clone(), *ty);
     }
@@ -2204,13 +2218,14 @@ fn decompile_func_full_with_objects_inner(
         let entry_addr = funcaddr.clone();
         let mut fd = match prefollowed {
             Some(fd) => fd,
-            None => build_and_follow_flow_with_override_and_protos(
+            None => build_and_follow_flow_with_entry_proto(
                 arch,
                 name,
                 funcaddr.clone(),
                 size,
                 flow_overrides,
                 proto_overrides,
+                pending_proto,
             )?,
         };
         crate::kuna_stackobjectasserts::seed(&mut fd, object_assertions);
