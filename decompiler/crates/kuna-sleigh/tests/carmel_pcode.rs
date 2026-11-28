@@ -3885,10 +3885,37 @@ fn compact_movu_zero_extends_the_connected_source_and_selects_right_ce() {
 
 #[test]
 fn compact_odd_addrupdate_binds_increment_through_the_left_descriptor() {
-    let mut m = Machine::with_root_context(1, &[(0x2cf040, NOP), (NOP, NOP)], &[(0, 3, 0), (1, 1, 6)], None,
-        &[(b"carmel_addrupdate_right_r0", 1), (b"hw_loop_phase", 1)]);
-    m.seed(&[("R0", 0x100), ("R4", 0x144), ("A5", 0x89d1dd24b5)]);
-    m.start(1).unwrap();
-    assert_eq!(m.step(), 6);
-    assert_eq!((m.reg("R0"), m.reg("R4"), m.reg("A5")), (0x101, 0x144, 0x89d1dd24b5));
+    for (word, first, expected) in [
+        (0x2cf040, 0, [0x101, 0x111, 0x122]),
+        (0x2cbe08, 1, [0x100, 0x114, 0x122]),
+        (0x2cbea0, 2, [0x102, 0x111, 0x126]),
+    ] {
+        let mut m = Machine::with_root_context(1, &[(word, NOP), (NOP, NOP)], &[(0, 3, 0), (1, 1, 6)], None,
+            &[(b"carmel_addrupdate_bound", 1), (b"agu_route_0", first), (b"agu_route_2", first), (b"hw_loop_phase", 1)]);
+        m.seed(&[("R0", 0x100), ("RN0", 2), ("R1", 0x111), ("RN1", 3), ("R2", 0x122),
+                 ("RN2", 4), ("A5", 0x89d1dd24b5)]);
+        m.start(1).unwrap();
+        assert_eq!(m.step(), 6);
+        assert_eq!([m.reg("R0"), m.reg("R1"), m.reg("R2")], expected);
+        assert_eq!(m.reg("A5"), 0x89d1dd24b5);
+    }
+}
+
+#[test]
+fn compact_parallel_address_update_uses_the_bound_receiver_not_pacfg() {
+    for (slot, second, r7, expected_a5, expected_r0) in [
+        (0x2cb420, 8, 0xc048, 0xd1d1dd24b5, 0x40),
+        (0x2cf420, 8, 0xba17, 0xa0d1dd24b5, 0x40),
+        (0x2cb440, 8, 0xc048, 0x8ad1dd24b5, 0x40),
+        (0x2cb460, 8, 0xc048, 0x88d1dd24b5, 0x40),
+        (0x2cb420, 0, 0xc048, 0x89d1dd24b5, 0x47),
+    ] {
+        let mut m = Machine::with_root_context(0, &[(NOP, slot), (NOP, NOP)], &[(0, 1, 6), (2, 1, 0)], None,
+            &[(b"carmel_addrupdate_bound", 1), (b"agu_route_1", second)]);
+        m.seed(&[("A5", 0x89d1dd24b5), ("R0", 0x40), ("RN0", 7), ("R7", r7),
+                 ("PACFG", 0xfed4), ("X2", 0x2468)]);
+        m.start(0).unwrap();
+        assert_eq!(m.step(), 6);
+        assert_eq!((m.reg("A5"), m.reg("R0"), m.reg("PACFG")), (expected_a5, expected_r0, 0xfed4));
+    }
 }

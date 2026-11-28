@@ -14,7 +14,10 @@ enum Lane {
     ParallelRight,
 }
 
-fn operation_text(op: &Operation, pc: u32, lane: Lane, previous: Option<&Operation>) -> Option<String> {
+fn operation_text(
+    op: &Operation, pc: u32, lane: Lane, previous: Option<&Operation>,
+    address_receivers: &impl Fn() -> Option<[u32; 4]>,
+) -> Option<String> {
     let sem = op.semantic;
     let operands = op.operands();
     if !op.narrow() && op.left >> 22 == 3 {
@@ -25,6 +28,11 @@ fn operation_text(op: &Operation, pc: u32, lane: Lane, previous: Option<&Operati
             22 if !matches!(operands[0].value, 0x40..=0x7f | 0x88..=0x8e) => return None,
             28 if matches!(operands.last()?.value, 0xc0 | 0xc2..=0xc7) => return None,
             _ => {}
+        }
+    }
+    if control::compact_incomplete_address_update(op) {
+        if let Some(receivers) = address_receivers() {
+            return control::bound_address_updates(op, receivers);
         }
     }
     let mut text = match control::render(op, pc, lane) {
@@ -79,31 +87,51 @@ pub(super) fn compact_fetch_faults(fetch: &[u8; 6], sequential: bool) -> [bool; 
     if sequential { [left, right] } else { [left || right, false] }
 }
 
+pub(super) fn compact_address_update_pair(selector: usize) -> Option<(u8, u8)> {
+    operand::ADDRESS_UPDATE_PAIRS[selector]
+}
+
+pub(super) fn compact_address_update_left_count(word: u32) -> Option<u8> {
+    let op = decode::compact(word)?;
+    if (op.family, op.semantic) != (50, 62) {
+        return None;
+    }
+    let result = match op.operands().first()?.kind {
+        103 => 1, // Short DATA result.
+        113 => 0, // Accumulator result.
+        _ => return None,
+    };
+    Some(result + (word & 1) as u8)
+}
+
 pub(super) fn wide_fetch_fault(fetch: &[u8; 6]) -> bool {
     decode::wide_rejected(fetch_word(fetch), fetch_word(&fetch[3..]))
 }
 
-pub(super) fn print(fetch: &[u8; 6], pc: u32, size: i32, mnemonic: &mut String, body: &mut String) {
+pub(super) fn print(
+    fetch: &[u8; 6], pc: u32, size: i32, mnemonic: &mut String, body: &mut String,
+    address_receivers: impl Fn() -> Option<[u32; 4]>,
+) {
     let left = fetch_word(fetch);
     let right = fetch_word(&fetch[3..]);
     let text = (|| {
         if size == 3 {
             let (raw, previous) = if pc & 1 == 0 { (left, None) } else { (right, decode::compact(left)) };
             let op = decode::compact(raw)?;
-            let mut text = operation_text(&op, pc, Lane::Sequential, previous.as_ref())?;
+            let mut text = operation_text(&op, pc, Lane::Sequential, previous.as_ref(), &address_receivers)?;
             end_statement(&mut text, &op);
             return Some(text);
         }
         if right & 0x800000 != 0 {
             let op = decode::wide(left, right)?;
-            let mut text = operation_text(&op, pc, Lane::Sequential, None)?;
+            let mut text = operation_text(&op, pc, Lane::Sequential, None, &address_receivers)?;
             end_statement(&mut text, &op);
             return Some(text);
         }
         let first = decode::compact(left)?;
         let second = decode::compact(right)?;
-        let mut head = operation_text(&first, pc, Lane::ParallelLeft, None)?;
-        let tail = operation_text(&second, pc + 1, Lane::ParallelRight, Some(&first))?;
+        let mut head = operation_text(&first, pc, Lane::ParallelLeft, None, &address_receivers)?;
+        let tail = operation_text(&second, pc + 1, Lane::ParallelRight, Some(&first), &address_receivers)?;
         head.push_str(if head.is_empty() { "|| " } else { " || " });
         head.push_str(&tail);
         end_statement(&mut head, &second);

@@ -10360,29 +10360,33 @@ fn carmel_secondary_shifter_reserves_physical_preg_reads() {
 #[test]
 fn carmel_sequential_address_update_resolves_the_right_port_from_the_fetch() {
     let binary = common::scratch_file("carmel-sequential-address-update", "bin");
-    for (left, right, implemented) in [
-        ([0xab, 0xec, 0], [0x2c, 0xb4, 0x20], true),
-        ([0xab, 0xec, 0], [0x2c, 0xf4, 0x60], true),
-        ([0xab, 0xec, 0], [0x2c, 0xf0, 0x40], true),
-        ([0xb0, 0x37, 0x80], [0x2c, 0xb4, 0x20], false),
-        ([0x2b, 0xec, 0], [0x2c, 0xb4, 0x20], false),
+    for (left, right, expected) in [
+        ([0xab, 0xec, 0], [0x2c, 0xb4, 0x20], Some((0xd0, "r0+=rn0;"))),
+        ([0xab, 0xec, 0], [0x2c, 0xf4, 0x60], Some((0xd0, "r0--;"))),
+        ([0xab, 0xec, 0], [0x2c, 0xf0, 0x40], Some((0xd0, "r0++;"))),
+        ([0x84, 0x07, 0xdc], [0x2c, 0xbe, 0x08], Some((0xd4, "r1+=rn1;"))),
+        ([0x85, 0x01, 0xed], [0x2c, 0xbe, 0x08], Some((0xd4, "r1+=rn1;"))),
+        ([0xb0, 0x37, 0x80], [0x2c, 0xb4, 0x20], None),
+        ([0xab, 0xec, 0], [0x2c, 0xbe, 0xa0], None),
     ] {
         fs::write(&binary, [left, right, [0x2b, 0xec, 0], [0x2b, 0xec, 0]].as_flattened()).unwrap();
         let (stdout, stderr, status) = common::run_kuna(&[
-            "raw-pcode", binary.to_str().unwrap(), if left[0] == 0x2b { "0x1000" } else { "0x1001" },
+            "raw-pcode", binary.to_str().unwrap(), "0x1001",
             "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0x1000",
             "--count", "1", "--json",
         ]);
         let doc: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}\n{stderr}"));
-        if !implemented {
+        let Some((receiver, spelling)) = expected else {
             assert_eq!(status, 1, "{doc}");
             assert!(doc["instructions"].as_array().unwrap().is_empty(), "{doc}");
             continue;
-        }
+        };
         assert_eq!(status, 0, "{doc}\n{stderr}");
         let [issue] = doc["instructions"].as_array().unwrap().as_slice() else { panic!("{doc}"); };
         assert_eq!(issue["address"], 0x1001, "{doc}");
         assert_eq!(issue["size"], 3, "{doc}");
+        assert_eq!(issue["mnemonic"], spelling);
+        assert_eq!(issue["operands"], "");
         let ops = issue["ops"].as_array().unwrap();
         let mut writes = ops.iter().filter_map(|op| {
             assert!(!matches!(op["opcode"].as_str(), Some("LOAD" | "STORE")), "{doc}");
@@ -10391,8 +10395,18 @@ fn carmel_sequential_address_update_resolves_the_right_port_from_the_fetch() {
         }).collect::<Vec<_>>();
         writes.sort_unstable();
         writes.dedup();
-        assert_eq!(writes, [(0xb4, 2), (0xd0, 2)], "{doc}");
+        assert_eq!(writes, [(0xb4, 2), (receiver, 2)], "{doc}");
     }
+    fs::write(&binary, [0xab, 0xec, 0, 0x2c, 0x80, 0x20]).unwrap();
+    let (stdout, stderr, status) = common::run_kuna(&[
+        "raw-pcode", binary.to_str().unwrap(), "0x1001",
+        "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0x1000",
+        "--count", "1", "--json",
+    ]);
+    let doc: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}\n{stderr}"));
+    assert_eq!(status, 0, "{doc}\n{stderr}");
+    assert_eq!(doc["instructions"][0]["mnemonic"], "r1+=rn1;");
+    assert_eq!(doc["instructions"][0]["operands"], "");
     fs::remove_file(binary).unwrap();
 }
 
@@ -10914,38 +10928,51 @@ fn carmel_indexed_r0_load_requires_a_proved_writeback_window() {
 }
 
 #[test]
-fn carmel_compact_initial_sequential_descriptor_binds_only_its_parallel_neighbor() {
+fn carmel_compact_address_update_uses_mapped_descriptors_not_the_entry_pc() {
     let work = tempfile::tempdir().unwrap();
     let binary = work.path().join("agu.bin");
     let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
-    let owner = [0x2c, 0xb0, 0xc0, 0x2b, 0xec, 0];
-    for (prefix, word, lifted) in [
-        (vec![[0xab, 0xec, 0, 0x2b, 0xec, 0]], "0x22", true),
-        (vec![nop], "0x22", false),
-        (vec![], "0x20", false),
-        (vec![nop, [0xab, 0xec, 0, 0x2b, 0xec, 0]], "0x24", false),
+    let seq_nops = [0xab, 0xec, 0, 0x2b, 0xec, 0];
+    let left = [0x2c, 0xb0, 0xc0, 0x2b, 0xec, 0];
+    let right = [0x2b, 0xec, 0, 0x2c, 0xf4, 0x20];
+    for (prefix, owner, writes, spelling) in [
+        (vec![], left, &[0x38, 0xb4, 0xd0][..], "r0+=rn0, gb5++ || nop;"),
+        (vec![nop], left, &[][..], ""),
+        (vec![seq_nops], left, &[0xb4, 0xd0, 0xe0][..], "r4+=rn4, r0++ || nop;"),
+        (vec![nop, seq_nops], left, &[0xb4, 0xd0, 0xe0][..], "r4+=rn4, r0++ || nop;"),
+        (vec![[0x21, 0xac, 0x20, 0x2b, 0xec, 0]], left, &[][..], ""),
+        (vec![], right, &[0x38, 0xb4][..], "nop || gb5+=r7;"),
+        (vec![nop], right, &[0xb4, 0xd0][..], "nop || r0+=rn0;"),
+        (vec![seq_nops], right, &[0xb4, 0xd0][..], "nop || r0+=rn0;"),
     ] {
+        let base = format!("{:#x}", 0x20 - 2 * prefix.len());
         let mut code = prefix;
         code.extend([owner, nop]);
         fs::write(&binary, code.as_flattened()).unwrap();
         let (stdout, stderr, status) = common::run_kuna(&[
-            "raw-pcode", binary.to_str().unwrap(), word, "--raw-image", "--base", "0x20",
+            "raw-pcode", binary.to_str().unwrap(), "0x20", "--raw-image", "--base", &base,
             "--target", "Carmel:BE:24:default:default", "--count", "1", "--json",
         ]);
         let doc: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}\n{stderr}"));
-        assert_eq!(status, if lifted { 0 } else { 1 }, "{doc}\n{stderr}");
         let instructions = doc["instructions"].as_array().unwrap();
-        if lifted {
-            let [instruction] = instructions.as_slice() else { panic!("{doc}"); };
-            let ops = instruction["ops"].as_array().unwrap();
-            for offset in [0xd0, 0xe0] {
-                assert!(ops.iter().any(|op| op["output"]["space"] == "register"
-                    && op["output"]["offset"] == offset), "{doc}");
-            }
-            assert!(!ops.iter().any(|op| matches!(op["opcode"].as_str(), Some("LOAD" | "STORE"))), "{doc}");
-        } else {
+        if writes.is_empty() {
+            assert_eq!(status, 1, "{doc}\n{stderr}");
             assert!(instructions.is_empty(), "{doc}");
+            continue;
         }
+        assert_eq!(status, 0, "{doc}\n{stderr}");
+        let [instruction] = instructions.as_slice() else { panic!("{doc}"); };
+        assert_eq!(instruction["address"], 0x20);
+        let text = format!("{} {}", instruction["mnemonic"].as_str().unwrap(), instruction["operands"].as_str().unwrap());
+        assert_eq!(text.trim(), spelling, "{doc}");
+        let mut actual = std::collections::BTreeSet::new();
+        for op in instruction["ops"].as_array().unwrap() {
+            assert!(!matches!(op["opcode"].as_str(), Some("LOAD" | "STORE")), "{doc}");
+            if op["output"]["space"] == "register" {
+                actual.insert(op["output"]["offset"].as_u64().unwrap());
+            }
+        }
+        assert!(actual.into_iter().eq(writes.iter().copied()), "{doc}");
     }
 }
 

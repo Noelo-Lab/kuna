@@ -3891,12 +3891,13 @@ on the preceding slot's display fields. Unknown text does not invent
 execution, and recognizing the syntax of an unimplemented form does not let
 flow follow past it.
 
-A sequential right address update may take its register route from the
-paired left CODE word even when flow enters at the odd address. The
-framer resolves the covered indexed, increment, and decrement forms
-with a left `NOP` to the `R0` address port. They use its configured
-address mode without accessing DATA. The parallel encodings and other
-left descriptors are not assigned that route.
+A sequential right `ADDRUPDATE` takes its unresolved pair from the actual
+left CODE descriptor, not from the edge entering the odd slot. The covered
+left `NOP` provides zero; the covered `SUB` descriptor contributes one
+entry per DATA result or execution qualifier. That count selects the first
+address port and the second selects `R0`. Reading this descriptor does not
+execute the left issue. The update uses the selected pointer's address mode
+and does not access DATA.
 
 Parallel roots sample both compact lanes before committing their register
 effects. A Carmel delay is measured in issues, not fetches. For a one-issue
@@ -5800,9 +5801,14 @@ with a zero-extended word at a separate address. It reserves all three
 words before publishing the full accumulator and flags. These forms do
 not cover read/modify/write or mixed writeback schedules.
 
-The initial mapped sequential NOP pair also binds the otherwise open
-receivers of the immediately following covered parallel `ADDRUPDATE`.
-An isolated or later address update has no such binding.
+For the covered parallel `ADDRUPDATE` with an idle peer, an assigned low
+pair also supplies an unassigned high pair. Otherwise the mapped CODE
+boundary binds the low pair to `R0` and the accumulator 5 guard byte.
+The guard byte wraps at eight bits and takes its indexed step from `R7`,
+not `PACFG` or `X2`. A preceding parallel NOP fetch binds both ports to
+`R0`; a sequential NOP pair binds `R4` and `R0`. The mapped descriptor is
+independent of where execution starts. Unknown bindings and duplicate
+active receivers remain unlifted.
 
 The covered split stack stores use both reserved addresses even when
 arithmetic is vetoed. A stack address update alone does not imply a DATA

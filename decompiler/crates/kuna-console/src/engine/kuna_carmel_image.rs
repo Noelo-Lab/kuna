@@ -7,6 +7,7 @@ use kuna_base::{address::Address, error::{KunaError, KunaResult}, space::AddrSpa
 use kuna_sleigh::globalcontext::ContextDatabase;
 use kuna_sleigh::loadimage::LoadImage;
 
+mod addrupdate;
 mod block_repeat;
 mod conditional_return;
 mod pc_store;
@@ -24,8 +25,6 @@ const ISSUE: &str = "carmel_issue";
 const NEXT: &str = "carmel_next_issue_size";
 const BAD_FETCH: &str = "carmel_bad_fetch";
 const IMPLICIT_REPEAT: &str = "carmel_implicit_repeat";
-const ADDRUPDATE_RIGHT_R0: &str = "carmel_addrupdate_right_r0";
-const INITIAL_SEQ_NOPS: &str = "carmel_initial_seq_nops";
 
 enum Specialization {
     PeerRedirect(peer_redirect::Redirect),
@@ -34,7 +33,6 @@ enum Specialization {
     BlockRepeatSelector,
     PcStore(pc_store::PcStore),
     ImplicitRepeat,
-    AddrUpdateRightR0,
 }
 
 const CLIW_FIELDS: [&str; 4] = [
@@ -86,6 +84,17 @@ pub(super) fn listing_size(context: &dyn ContextDatabase, addr: &Address) -> Kun
         }
     }
     Err(KunaError::bad_data(format!("Carmel byte address {offset:#x} is not an issue start")))
+}
+
+pub(super) fn address_update_receivers(context: &dyn ContextDatabase, addr: &Address) -> Option<[u32; 4]> {
+    if context.get_variable_value(addrupdate::Binding::KNOWN.as_bytes(), addr).ok()? != 1 {
+        return None;
+    }
+    let mut receivers = [0; 4];
+    for (receiver, field) in receivers.iter_mut().zip(addrupdate::Binding::ROUTES) {
+        *receiver = context.get_variable_value(field.as_bytes(), addr).ok()?;
+    }
+    Some(receivers)
 }
 
 #[derive(Default)]
@@ -306,13 +315,19 @@ pub(super) fn frame(
     let mut result = Framing::default();
     let mut candidates = Vec::new();
     let mut loop_plans = block_repeat::Plans::default();
+    let mut first_range = true;
     for (start, end) in ranges {
         let mut addr = start.div_ceil(FETCH) * FETCH;
         let end = end.min(CODE_END) / FETCH * FETCH;
         if addr >= end {
             continue;
         }
-        let first_fetch = addr;
+        let mut preceding = if first_range && addr == start {
+            addrupdate::Preceding::ImageBoundary
+        } else {
+            addrupdate::Preceding::Unknown
+        };
+        first_range = false;
         let mut fetch = [0; FETCH as usize];
         let mut next = [0; FETCH as usize];
         loader.load_fill(&mut fetch, &Address::new(Rc::clone(code), addr))?;
@@ -323,13 +338,19 @@ pub(super) fn frame(
             } else {
                 0
             };
-            if addr == first_fetch && following_size != 0 && fetch == [0xab, 0xec, 0, 0x2b, 0xec, 0] {
-                paint(&mut result.specializations, INITIAL_SEQ_NOPS, addr + FETCH, 1);
-            }
             let left = Issue::left(&fetch);
             paint(&mut result.issues, ISSUE, addr, left as u32);
             if matches!(left, Issue::SeqLeft | Issue::Parallel) {
                 let faults = super::kuna_carmel_listing::compact_fetch_faults(&fetch, left == Issue::SeqLeft);
+                if !faults.into_iter().any(|fault| fault) {
+                    if let Some((odd, binding)) = addrupdate::bind(left, &fetch, preceding) {
+                        let at = addr + if odd { SLOT } else { 0 };
+                        paint(&mut result.specializations, addrupdate::Binding::KNOWN, at, 1);
+                        for (field, value) in addrupdate::Binding::ROUTES.into_iter().zip(binding.values()) {
+                            paint(&mut result.specializations, field, at, value);
+                        }
+                    }
+                }
                 for (slot, rejected) in faults.into_iter().enumerate() {
                     if rejected {
                         paint(&mut result.bad_fetches, BAD_FETCH, addr + (slot as u64) * SLOT, 1);
@@ -340,10 +361,6 @@ pub(super) fn frame(
             }
             if left == Issue::SeqLeft {
                 paint(&mut result.issues, ISSUE, addr + SLOT, Issue::SeqRight as u32);
-                if matches!(fetch, [0xab, 0xec, 0, 0x2c, 0xb4 | 0xf4, 0x20 | 0x40 | 0x60]
-                    | [0xab, 0xec, 0, 0x2c, 0xf0, 0x40]) {
-                    candidates.push((addr + SLOT, Specialization::AddrUpdateRightR0));
-                }
                 paint(&mut result.next_sizes, NEXT, addr, SLOT as u32);
                 if following_size != 0 {
                     paint(&mut result.next_sizes, NEXT, addr + SLOT, following_size);
@@ -369,6 +386,7 @@ pub(super) fn frame(
                 candidates.push((addr, Specialization::ImplicitRepeat));
             }
             on_fetch(loader, addr, &fetch)?;
+            preceding = addrupdate::Preceding::from_fetch(&fetch);
             std::mem::swap(&mut fetch, &mut next);
             addr += FETCH;
         }
@@ -415,7 +433,6 @@ pub(super) fn frame(
                 }
                 continue;
             }
-            Specialization::AddrUpdateRightR0 => (ADDRUPDATE_RIGHT_R0, true),
             Specialization::ImplicitRepeat => {
                 // Three issues retire before the restart, but the end is
                 // encoded in fetch units. Only admit a single-issue body.

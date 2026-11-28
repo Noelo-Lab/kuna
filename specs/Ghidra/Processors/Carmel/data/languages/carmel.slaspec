@@ -310,7 +310,7 @@ define context contextreg
     hw_loop_setup = (24,24) noflow
     carmel_implicit_repeat = (25,25) noflow
     carmel_gpp_disconnected = (26,26) noflow
-    carmel_addrupdate_right_r0 = (27,27) noflow
+    carmel_addrupdate_bound = (27,27) noflow
     carmel_direct_repeat = (28,31) noflow
     hw_loop_restart = (128,151) noflow
     hw_loop_prepare_end = (160,183) noflow
@@ -325,7 +325,31 @@ define context contextreg
     carmel_entry_wb_empty = (357,357) noflow
     carmel_entry_pipeline_empty = (358,358) noflow
     carmel_initial_seq_nops = (359,359) noflow
-    carmel_repeat_selector_safe = (360,360) noflow
+    agu_route_0 = (360,363) noflow
+    agu_route_0_r = (360,363) noflow
+    agu_route_0_rn = (360,363) noflow
+    agu_route_0_rm = (360,363) noflow
+    agu_route_0_rl = (360,363) noflow
+    agu_route_0_shift = (360,363) noflow
+    agu_route_1 = (364,367) noflow
+    agu_route_1_r = (364,367) noflow
+    agu_route_1_rn = (364,367) noflow
+    agu_route_1_rm = (364,367) noflow
+    agu_route_1_rl = (364,367) noflow
+    agu_route_1_shift = (364,367) noflow
+    agu_route_2 = (368,371) noflow
+    agu_route_2_r = (368,371) noflow
+    agu_route_2_rn = (368,371) noflow
+    agu_route_2_rm = (368,371) noflow
+    agu_route_2_rl = (368,371) noflow
+    agu_route_2_shift = (368,371) noflow
+    agu_route_3 = (372,375) noflow
+    agu_route_3_r = (372,375) noflow
+    agu_route_3_rn = (372,375) noflow
+    agu_route_3_rm = (372,375) noflow
+    agu_route_3_rl = (372,375) noflow
+    agu_route_3_shift = (372,375) noflow
+    carmel_repeat_selector_safe = (376,376) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -1082,6 +1106,11 @@ attach variables [agu_3_rn] [RN5 RN6 RN7 _ RN6 RN7 RN7 _];
 attach variables [agu_3_rm] [RM4 RM6 RM6 _ RM6 RM6 RM6 _];
 attach variables [agu_3_rl] [RL4 RL6 RL6 _ RL6 RL6 RL6 _];
 attach values [agu_3_shift] [10 12 14 _ 12 14 14 _];
+attach variables [agu_route_0_r agu_route_1_r agu_route_2_r agu_route_3_r] [R0 R1 R2 R3 R4 R5 R6 R7 _ _ _ _ _ _ _ _];
+attach variables [agu_route_0_rn agu_route_1_rn agu_route_2_rn agu_route_3_rn] [RN0 RN1 RN2 RN3 RN4 RN5 RN6 RN7 _ _ _ _ _ _ _ _];
+attach variables [agu_route_0_rm agu_route_1_rm agu_route_2_rm agu_route_3_rm] [RM0 RM0 RM2 RM2 RM4 RM4 RM6 RM6 _ _ _ _ _ _ _ _];
+attach variables [agu_route_0_rl agu_route_1_rl agu_route_2_rl agu_route_3_rl] [RL0 RL0 RL2 RL2 RL4 RL4 RL6 RL6 _ _ _ _ _ _ _ _];
+attach values [agu_route_0_shift agu_route_1_shift agu_route_2_shift agu_route_3_shift] [0 2 4 6 8 10 12 14 _ _ _ _ _ _ _ _];
 attach variables [address_literal_dst] [R0 R1 R2 R3 R4 R5 R6 R7 RN0 RN1 RN2 RN3 RN4 RN5 RN6 RN7];
 attach variables [packed_dst_r] [R0 R1 R2 R3 R4 R5 R6 R7];
 attach variables [wide_move_base wide_move_load_dst wide_logic_lhs_ptr] [R0 R1 R2 R3 R4 R5 R6 R7];
@@ -2798,23 +2827,76 @@ macro clock_ce() {
     publish_ce_feedback(EST & 0xcfff, EST);
 }
 
-:ADDRUPDATE "R4+=RN4","R0++" "||" nop_right is
-    (carmel_issue=1 & slot_mode=0 & carmel_initial_seq_nops=1 & slot_15_22=0x59 &
-     slot_12_14=3 & slot_9_11=0 & agu_modifier_0=1 & agu_modifier_1=2 &
-     agu_modifier_2=0 & agu_modifier_3=0 & slot_0_0=0 & ce_single_tick);
-    (slot_mode=0 & nop_right) {
-    modify_ptr(R4, RN4, RM4, RL4, 8:4, 1:2);
-    modify_ptr(R0, RN0, RM0, RL0, 0:4, 2:2);
+# The shared pair is bound by the mapped CODE descriptors, not by the entry PC.
+# The guard port's indexed source is the low byte of R7, independent of PACFG.
+macro modify_agu_guard(modifier) {
+    local action:1 = modifier;
+    local delta:1 = R7:1;
+    if (action == 1) goto <write>;
+    delta = 5 - 2 * action;
+  <write>
+    GB5 = GB5 + delta;
+}
+
+agu_update_0: is agu_modifier_0=0 { }
+agu_update_0: agu_route_0_r is agu_modifier_0>0 & agu_route_0<8 & agu_route_0_r
+    & agu_route_0_rn & agu_route_0_rm & agu_route_0_rl & agu_route_0_shift & agu_modifier_0 {
+    modify_ptr(agu_route_0_r, agu_route_0_rn, agu_route_0_rm, agu_route_0_rl, agu_route_0_shift, agu_modifier_0);
+}
+
+agu_update_1: is agu_modifier_1=0 { }
+agu_update_1: agu_route_1_r is agu_modifier_1>0 & agu_route_1<8 & agu_route_1_r
+    & agu_route_1_rn & agu_route_1_rm & agu_route_1_rl & agu_route_1_shift & agu_modifier_1 {
+    modify_ptr(agu_route_1_r, agu_route_1_rn, agu_route_1_rm, agu_route_1_rl, agu_route_1_shift, agu_modifier_1);
+}
+agu_update_1: "GB5" is agu_modifier_1>0 & agu_route_1=8 & agu_modifier_1 {
+    modify_agu_guard(agu_modifier_1);
+}
+
+agu_update_2: is agu_modifier_2=0 { }
+agu_update_2: agu_route_2_r is agu_modifier_2>0 & agu_route_2<8 & agu_route_2_r
+    & agu_route_2_rn & agu_route_2_rm & agu_route_2_rl & agu_route_2_shift & agu_modifier_2 {
+    modify_ptr(agu_route_2_r, agu_route_2_rn, agu_route_2_rm, agu_route_2_rl, agu_route_2_shift, agu_modifier_2);
+}
+
+agu_update_3: is agu_modifier_3=0 { }
+agu_update_3: agu_route_3_r is agu_modifier_3>0 & agu_route_3<8 & agu_route_3_r
+    & agu_route_3_rn & agu_route_3_rm & agu_route_3_rl & agu_route_3_shift & agu_modifier_3 {
+    modify_ptr(agu_route_3_r, agu_route_3_rn, agu_route_3_rm, agu_route_3_rl, agu_route_3_shift, agu_modifier_3);
+}
+agu_update_3: "GB5" is agu_modifier_3>0 & agu_route_3=8 & agu_modifier_3 {
+    modify_agu_guard(agu_modifier_3);
+}
+
+agu_bound_ports: agu_update_0 agu_update_1 agu_update_2 agu_update_3
+    is agu_update_0 & agu_update_1 & agu_update_2 & agu_update_3 {
+    build agu_update_0;
+    build agu_update_1;
+    build agu_update_2;
+    build agu_update_3;
+}
+
+@define AGU_SHARED_UPDATE "slot_15_22=0x59 & slot_0_0=0 & carmel_addrupdate_bound=1 & (slot_12_14=3 | slot_12_14=7 | slot_9_11=3 | slot_9_11=7) & agu_bound_ports"
+
+:ADDRUPDATE agu_bound_ports "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & $(AGU_SHARED_UPDATE) & ce_single_tick); (slot_mode=0 & nop_right) {
+    build agu_bound_ports;
+    publish_alu_ce(EST & 0xcfff);
+    build ce_single_tick;
+}
+:^nop_left "||" "ADDRUPDATE" agu_bound_ports is
+    (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & $(AGU_SHARED_UPDATE) & ce_single_tick) {
+    build agu_bound_ports;
+    publish_alu_ce(EST & 0xcfff);
+    build ce_single_tick;
+}
+:ADDRUPDATE agu_bound_ports is carmel_issue=3 & slot_mode=0 & $(AGU_SHARED_UPDATE) & ce_single_tick {
+    build agu_bound_ports;
     publish_alu_ce(EST & 0xcfff);
     build ce_single_tick;
 }
 
-:ADDRUPDATE "R0" is carmel_issue=3 & carmel_addrupdate_right_r0=1 & agu_modifier_1
-    & (slot_raw=0x2cb420 | slot_raw=0x2cb440 | slot_raw=0x2cb460 |
-       slot_raw=0x2cf420 | slot_raw=0x2cf440 | slot_raw=0x2cf460 | slot_raw=0x2cf040) {
-    modify_ptr(R0, RN0, RM0, RL0, 0:4, agu_modifier_1);
-    publish_alu_ce(EST & 0xcfff);
-}
+@undef AGU_SHARED_UPDATE
 
 ce_tick: is (carmel_phase_emit=0 | carmel_single_issue=1 | hw_loop_actions=1) { }
 ce_tick: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 { record_ce_admission(); }
