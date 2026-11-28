@@ -4008,6 +4008,10 @@ update, and publish the count and bounds at execute. Immediate bounds publish
 separately, before any dynamic execute publication at the same issue. The
 Carmel loader plans each phase at a physical issue; the lifted frame owns the
 pending values. Loop bounds and restart targets remain CODE word addresses.
+Immediate `REPEAT` adds the encoded displacement to the issuing CODE word
+before clearing the low address bit of the end bound. Either parallel slot
+uses the fetch's first word as its origin; a sequential right slot uses its
+own odd word.
 For `REPEAT R3`, a zero count stops after publishing the bounds. An odd
 bound only becomes a terminal issue if it is an actual sequential slot.
 The lift admits a following write to `R3` only when classified as a D2

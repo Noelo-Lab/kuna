@@ -33,7 +33,7 @@ impl LoopSetup {
             if idle_peer && (1..0x80).contains(&slot[1]) {
                 return Some(Self {
                     delay: u64::from(slot[2] & 3),
-                    end_words: u64::from((slot[2] >> 2) & !1),
+                    end_words: u64::from(slot[2] >> 2),
                     count: LoopCount::Immediate,
                 });
             }
@@ -54,7 +54,7 @@ impl LoopSetup {
         let delay = u64::from((right >> 11) & 7);
         let end_words = u64::from(u32::from_be_bytes([0, left_low & 0xf, fetch[1], fetch[2]]));
         if right & 0xc400 == 0x0400 {
-            return Some(Self { delay, end_words: end_words & !1, count: LoopCount::Immediate });
+            return Some(Self { delay, end_words, count: LoopCount::Immediate });
         }
         let address_register = (left_low & 0x30 == 0
             && matches!(right & !0x3800, 0x8426 | 0x8766) && issue == Issue::WideMarked)
@@ -71,6 +71,11 @@ impl LoopSetup {
             return Some(Self { delay, end_words, count: LoopCount::AddressStage });
         }
         None
+    }
+
+    fn tail(self, setup: u64) -> u64 {
+        let addr = setup + self.end_words * SLOT;
+        if matches!(self.count, LoopCount::Immediate) { addr / FETCH * FETCH } else { addr }
     }
 }
 
@@ -92,7 +97,7 @@ impl Plans {
     pub(super) fn paint(mut self, result: &mut Framing) {
         // A tail with several possible restart addresses takes the actual bank's
         // target. Coalesce plans in place; address phases themselves do not alias.
-        self.0.sort_unstable_by_key(|(setup, _, plan)| setup + plan.end_words * SLOT);
+        self.0.sort_unstable_by_key(|(setup, _, plan)| plan.tail(*setup));
         let mut tail_plan: Option<(u64, Option<u32>)> = None;
         let finish_tail = |paints: &mut Vec<ContextPaint>, (tail, restart)| {
             if let Some(restart) = restart {
@@ -101,7 +106,8 @@ impl Plans {
                 paint(paints, "hw_loop_indirect", tail, 1);
             }
         };
-        for (setup, issue, LoopSetup { delay, end_words, count }) in self.0 {
+        for (setup, issue, plan) in self.0 {
+            let LoopSetup { delay, count, .. } = plan;
             let dynamic = !matches!(count, LoopCount::Immediate);
             let fallthrough = setup + u64::from(issue.size());
             let fetch = setup / FETCH * FETCH;
@@ -112,7 +118,7 @@ impl Plans {
                     fetch + (delay + u64::from(issue != Issue::SeqLeft)) * FETCH
                 }
             });
-            let tail = setup + end_words * SLOT;
+            let tail = plan.tail(setup);
             let mut following = [0; 5];
             let mut next = fallthrough;
             for at in &mut following {

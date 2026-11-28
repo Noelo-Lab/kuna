@@ -6792,6 +6792,10 @@ fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
     immediate_right[0] = [0x2b, 0xec, 0, 0x2a, 0x24, 0xbe];
     immediate_right[1] = [0xa1, 0xac, 0x20, 0x21, 0xac, 0x62];
     immediate_right[9] = ret;
+    let mut immediate_seq_odd = immediate_right;
+    immediate_seq_odd[0][0] |= 0x80;
+    let mut immediate_seq_even = immediate_seq_odd;
+    immediate_seq_even[0][5] &= !4;
     let delayed_a0h = [[0x80, 0, 0x0a, 0xce, 0xa4, 0x26], a0, a0, a0, a0, a1, ret];
     let far_a0h = [[0x8b, 0x35, 0xb1, 0xce, 0x97, 0x66], nop, nop, nop, nop, nop, ret];
     let far_cecfg2 = [[0xb5, 0xb0, 0xea, 0xce, 0x9f, 0xb0], nop, nop, nop, nop, nop, ret];
@@ -6905,6 +6909,8 @@ fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
         (&immediate_right[..], "0x1000", &[][..], "LC1", &[("", 0x24)][..]),
         (&immediate_right[..], "0x1000", &["A0L", "ECFG"][..], "A0L", &[("2,0", 3)][..]),
         (&immediate_right[..], "0x1000", &["A1L", "ECFG"][..], "A1L", &[("9,0", 10)][..]),
+        (&immediate_seq_odd[..], "0x1000", &[][..], "LEA1L", &[("", 0x1030)][..]),
+        (&immediate_seq_even[..], "0x1000", &[][..], "LEA1L", &[("", 0x102e)][..]),
         (&delayed_a0h[..], "0", &["A0L", "A1L", "A0H", "ECFG"][..], "A1L", &[("0,0,2,0", 2)][..]),
         (&delayed_a0h[..], "0", &["A0L", "A0H", "ECFG"][..], "LSA1L", &[("0,2,0", 10)][..]),
         (&far_a0h[..], "0x1000", &["A0H"][..], "LC1", &[("0x4338", 0x4338)][..]),
