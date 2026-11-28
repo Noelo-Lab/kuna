@@ -96,6 +96,7 @@ pub(crate) struct PhaseDecode<'a> {
     omitted: Option<u64>,
     idle_tick: Option<u64>,
     reset: Option<u64>,
+    reset_admission: Option<u64>,
     register_ex: Option<u64>,
     data_ex: Option<u64>,
     address_ex: Option<u64>,
@@ -136,6 +137,7 @@ impl<'a> PhaseDecode<'a> {
         let omitted = index(b"carmel_omitted_sequential_slot");
         let idle_tick = index(b"carmel_record_idle_admission");
         let reset = index(b"carmel_d2_reset");
+        let reset_admission = index(b"carmel_sample_reset_admission");
         let register_ex = index(b"carmel_register_only_ex");
         let data_ex = index(b"carmel_data_only_ex");
         let address_ex = index(b"carmel_address_only_ex");
@@ -188,7 +190,7 @@ impl<'a> PhaseDecode<'a> {
         translate.set_context_read_override(word, saved.0 | bits, saved.1 | bits);
         Some(Self { arch, translate, word, saved, tick, admission, entry_admission, redirect, delay_tick, delay_mask,
             fixed_read_tick, fixed_load, fixed_store, end_unmodeled, omitted, idle_tick, reset, register_ex, data_ex, address_ex,
-            operand_fetch, reset_ex_end,
+            operand_fetch, reset_admission, reset_ex_end,
             staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result,
             io_address, address_generation_end, ff, data, cells,
             selector, status, entry_fft_request })
@@ -235,6 +237,8 @@ impl<'a> PhaseDecode<'a> {
                 markers.push((op_id, offset, Mark::Idle));
             } else if Some(index) == self.reset {
                 resets.push(op_id);
+            } else if Some(index) == self.reset_admission {
+                markers.push((op_id, offset, Mark::ResetAdmission));
             } else if Some(index) == self.register_ex {
                 markers.push((op_id, offset, Mark::RegisterEx));
             } else if Some(index) == self.data_ex {
@@ -359,6 +363,10 @@ impl<'a> PhaseDecode<'a> {
                     Mark::DataEx => effects.entry(offset).or_default().execute = Some(Execute::Data(id)),
                     Mark::OperandFetch => effects.entry(offset).or_default().operand_fetch = Some(id),
                     Mark::ResetExEnd => effects.entry(offset).or_default().reset_ex_end = Some(id),
+                    Mark::ResetAdmission => effects.entry(offset).or_default().reset_admission = Some(id),
+                    Mark::EndUnmodeled if reset_sites.contains(&offset) => {
+                        effects.entry(offset).or_default().reset_exit = Some(id);
+                    }
                     Mark::StagedData => effects.entry(offset).or_default().staged_data = Some(id),
                     _ => {}
                 }
@@ -368,6 +376,8 @@ impl<'a> PhaseDecode<'a> {
             }
             lower_control(fd, visits, &resets, &effects)?
         };
+        entry_reads |= !overlap.early_admission.is_empty();
+        reads |= entry_reads;
         for (mark, _) in address_ex {
             match overlap.admission.get(&mark) {
                 None => lower_copy(fd, mark, 1),
@@ -397,7 +407,7 @@ impl<'a> PhaseDecode<'a> {
             for (marker, _, kind) in markers {
                 match kind {
                     Mark::Copy | Mark::StatusRead => lower_copy(fd, marker, 1),
-                    Mark::OperandFetch => lower_operand_fetch(fd, marker, overlap.canceled.contains(&marker))?,
+                    Mark::OperandFetch => lower_operand_fetch(fd, marker, overlap.canceled.contains(&marker), None)?,
                     _ => fd.op_destroy(marker),
                 }
             }
@@ -432,9 +442,14 @@ impl<'a> PhaseDecode<'a> {
                 continue;
             }
             if kind == Mark::OperandFetch {
+                let gate = overlap.qualified_fetch.get(&marker).copied();
                 let canceled = overlap.canceled.contains(&marker);
-                pruned_fetch_edge |= prune_direct_operand_fetch(fd, visits, marker, canceled)?;
-                lower_operand_fetch(fd, marker, canceled)?;
+                if gate.is_none() {
+                    pruned_fetch_edge |= prune_direct_operand_fetch(fd, visits, marker, canceled)?;
+                }
+                lower_operand_fetch(fd, marker, canceled, gate)?;
+            } else if kind == Mark::ResetAdmission {
+                continue;
             } else if matches!(kind, Mark::RegisterEx | Mark::DataEx | Mark::ResetExEnd)
                 || modeled == Some(false)
                 || (kind == Mark::Slot && modeled.is_none() && !data_delays.contains_key(&offset)) {
@@ -454,7 +469,7 @@ impl<'a> PhaseDecode<'a> {
                 }
             }
         }
-        if pruned_fetch_edge {
+        if pruned_fetch_edge || overlap.stopped {
             fd.structure_reset();
             fd.remove_unreachable_blocks(false, true)?;
             cleanup.retain(|&op| fd.obank().get(op).is_some_and(|op| op.get_parent().is_some()));
@@ -479,15 +494,15 @@ impl<'a> PhaseDecode<'a> {
         };
         let traces: Vec<_> = blocks.iter().map(|&block| {
             let ports = ff_regs.as_ref().map_or(&[][..], |ports| &ports[..]);
-            self.trace(fd, visits, &known, &delayed, &data_delays, &dual_reads, ports, scheduled_data, &reset_sites,
-                need_status, block)
+            self.trace(fd, visits, &known, &delayed, &data_delays, &dual_reads, ports, scheduled_data,
+                &reset_sites, &overlap.early_admission, need_status, block)
         }).collect();
         let entry_wb_empty = scheduled_data && self.arch.with_context_db(|db| {
             matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
         });
         let inputs = incoming_proofs(fd, visits, &blocks, &traces, issue_cells, entry_wb_empty);
         let mut observes_inc_cells = None;
-        let data_window = if scheduled_data {
+        let mut data_window = if scheduled_data {
             self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces, &data_delays)?
         } else {
             DataWindow::default()
@@ -498,15 +513,16 @@ impl<'a> PhaseDecode<'a> {
                     Event::ReadStatus(op, true) if !matches!(proof.status, STATUS_ENTRY | STATUS_PUBLISHED) => {
                         return Err(sample_error(fd, op, "execution status provenance"));
                     }
-                    Event::Read(op, false) if proof.age != CLOCKS => {
+                    Event::Read(op, false, 0) if proof.age != CLOCKS => {
                         let addr = fd.obank().get(op).unwrap().get_addr();
                         return Err(KunaError::lowlevel(format!(
                             "Unproved Carmel address admission at CODE {:#x}: {} of {CLOCKS} clocks",
                             addr.get_offset() / 3, proof.age,
                         )));
                     }
-                    Event::Read(op, true) if proof.age != CLOCKS
-                        && !(proof.entry_ages.is_power_of_two() && proof.entry_ages < MATURE_ENTRY) => {
+                    Event::Read(op, true, ahead) if proof.age < CLOCKS - ahead
+                        && !(proof.entry_ages.is_power_of_two()
+                            && proof.entry_ages.trailing_zeros() as usize + ahead < CLOCKS) => {
                         return Err(sample_error(fd, op, "incoming address-admission history"));
                     }
                     Event::FfFetch(op) if !matches!(proof.ff, FF_LIVE | FF_OLDER) => {
@@ -521,6 +537,15 @@ impl<'a> PhaseDecode<'a> {
                     Event::OfWord(op) if proof.untyped_wb & OLDER_WB != 0
                         || data_window.reads.get(&op).copied().unwrap_or(0) != proof.typed_wb & OLDER_WB => {
                         return Err(sample_error(fd, op, "DATA operand fetch with older writeback"));
+                    }
+                    Event::OlderWb(op) if (proof.untyped_wb | proof.typed_wb) & WB_AGE_TWO == 0
+                        && !data_window.queries.contains_key(&op)
+                        && overlap.guarded_data.contains(&address_of(fd, op).get_offset())
+                        && fd.obank().get(op).unwrap().num_input() == 1
+                        && pcode_size(fd, fd.obank().get(op).unwrap().get_out(), 4) => {
+                        // A RESET edge invalidates the linear DATA plan; accept
+                        // the reservation only if this path has no age-two WB.
+                        data_window.queries.insert(op, false);
                     }
                     Event::OlderWb(op) if proof.untyped_wb & WB_AGE_TWO != 0
                         || data_window.queries.get(&op).copied() != Some(proof.typed_wb & WB_AGE_TWO != 0) => {
@@ -596,11 +621,11 @@ impl<'a> PhaseDecode<'a> {
                             fd.op_destroy(mark);
                         }
                     }
-                    Event::Read(read, allow_entry) => {
-                        let address = if allow_entry && proof.age < CLOCKS {
-                            entry_history.as_ref().unwrap() + i64::from(proof.entry_ages.trailing_zeros())
+                    Event::Read(read, allow_entry, ahead) => {
+                        let address = if allow_entry && proof.age < CLOCKS - ahead {
+                            entry_history.as_ref().unwrap() + (proof.entry_ages.trailing_zeros() as usize + ahead) as i64
                         } else {
-                            slots.as_ref().unwrap()[CLOCKS - 1].clone()
+                            slots.as_ref().unwrap()[CLOCKS - ahead - 1].clone()
                         };
                         let sample = fd.new_varnode(1, &address, None);
                         fd.op_set_opcode(read, type_op_for(OpCode::CPUI_INT_AND));
@@ -663,7 +688,7 @@ impl<'a> PhaseDecode<'a> {
         &self, fd: &Funcdata, visits: &VisitedMap, known: &BTreeMap<u64, Boundary>, delayed: &BTreeMap<u64, bool>,
         data_delays: &BTreeMap<u64, u8>,
         dual_reads: &BTreeSet<u64>, ff_regs: &[Address], scheduled_data: bool, resets: &BTreeSet<u64>,
-        need_status: bool, block: BlockId,
+        early_reset: &BTreeMap<OpId, usize>, need_status: bool, block: BlockId,
     ) -> Trace {
         let mut trace = Trace::default();
         let mut fixed_bus = None;
@@ -744,7 +769,10 @@ impl<'a> PhaseDecode<'a> {
                 }
                 Some(index) if self.ff.is_some_and(|ff| index == ff.fetch) => trace.events.push(Event::FfFetch(id)),
                 Some(index) if index == self.admission || Some(index) == self.entry_admission => {
-                    trace.events.push(Event::Read(id, index != self.admission));
+                    trace.events.push(Event::Read(id, index != self.admission, 0));
+                }
+                Some(index) if Some(index) == self.reset_admission => {
+                    trace.events.push(Event::Read(id, true, early_reset[&id]));
                 }
                 Some(index) if need_status && self.status.is_some_and(|status| index == status.read) => {
                     trace.events.push(Event::ReadStatus(id, required_status(fd, op)));
@@ -944,7 +972,20 @@ fn prune_direct_operand_fetch(
     Ok(true)
 }
 
-fn lower_operand_fetch(fd: &mut Funcdata, op: OpId, canceled: bool) -> KunaResult<()> {
+fn lower_operand_fetch(fd: &mut Funcdata, op: OpId, canceled: bool, gate: Option<OpId>) -> KunaResult<()> {
+    if let Some(gate) = gate {
+        if !pcode_constant(fd, fd.obank().get(op).unwrap().get_in(1), 1) {
+            return Err(sample_error(fd, op, "RESET operand fetch guard"));
+        }
+        let output = fd.obank().get(gate).unwrap().get_out().unwrap();
+        let address = fd.vbank().get(output).unwrap().get_addr().clone();
+        let admission = fd.new_varnode(1, &address, None);
+        let veto = fd.new_constant(1, 0);
+        fd.op_set_opcode(op, type_op_for(OpCode::CPUI_INT_EQUAL));
+        fd.op_set_input(op, admission, 0)?;
+        fd.op_set_input(op, veto, 1)?;
+        return Ok(());
+    }
     if canceled {
         let veto = fd.new_constant(1, 0);
         fd.op_set_input(op, veto, 1)?;
@@ -1291,6 +1332,7 @@ enum Mark {
     DataEx,
     OperandFetch,
     ResetExEnd,
+    ResetAdmission,
     StagedData,
     Slot,
     Redirect,
@@ -1389,7 +1431,7 @@ enum Event {
     ResetData,
     Tick(OpId, bool, u32),
     DataAdvance(u8),
-    Read(OpId, bool),
+    Read(OpId, bool, usize),
     IssueSlot(OpId),
     FfFetch(OpId),
     FfVisibility(bool),

@@ -278,6 +278,7 @@ define pcodeop carmel_address_generation_end;
 define pcodeop carmel_record_ff_visibility;
 define pcodeop carmel_record_idle_admission;
 define pcodeop carmel_d2_reset;
+define pcodeop carmel_sample_reset_admission;
 define pcodeop carmel_register_only_ex;
 define pcodeop carmel_operand_fetch_survives;
 define pcodeop carmel_d2_end_ex_controls;
@@ -867,6 +868,7 @@ define token wide (48)
     wide_guard_bit_port = (2,4)
 
     wide_0_10 = (0,10)
+    wide_10_12 = (10,12)
     wide_13_22 = (13,22)
     logic_ce_bank = (46,46)
     unary_wide_ce_bank = (46,46)
@@ -4948,6 +4950,18 @@ macro reset_ex_controls() {
     CETBL = 0;
 }
 
+# These are the controls sampled by the concurrent EX stage. The
+# phase pass can place this straight-line, predicated update before EX.
+macro stage_reset_ex_controls(admitted) {
+    local keep:2 = zext(admitted == 0) * 0xffff;
+    local clear:2 = ~keep;
+    EST = EST & keep;
+    ECFG = ECFG & (keep | 0xffc0);
+    CECFG1 = (CECFG1 & (keep | 0xc000)) | (clear & 0x1000);
+    CECFG2 = (CECFG2 & (keep | 0xc000)) | (clear & 0x1000);
+    CETBL = CETBL & keep;
+}
+
 macro reset_other_controls() {
     ESTS = 0;
     ECFGS = 0;
@@ -4974,6 +4988,33 @@ macro reset_other_controls() {
     reset_other_controls();
     carmel_end_unmodeled_issue();
 }
+
+macro qualified_reset(bank) {
+    local admitted:1 = carmel_sample_reset_admission(bank);
+    if (admitted == 0) goto <veto>;
+    carmel_d2_reset();
+    stage_reset_ex_controls(admitted);
+    carmel_d2_end_ex_controls();
+    reset_other_controls();
+    carmel_end_unmodeled_issue();
+    goto <done>;
+  <veto>
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    publish_ce_feedback(incoming & 0xcfff, incoming);
+    carmel_publish_ex_status();
+    record_ce_admission();
+  <done>
+}
+
+@define WIDE_QUALIFIED_RESET "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & wide_14_22=0x129"
+:RESET "CE1" is $(WIDE_QUALIFIED_RESET) & unary_wide_ce_bank=0 & $(LIVE_STATUS_PHASE) {
+    qualified_reset(1:1);
+}
+:RESET "CE2" is $(WIDE_QUALIFIED_RESET) & unary_wide_ce_bank=1 & $(LIVE_STATUS_PHASE) {
+    qualified_reset(2:1);
+}
+:RESET wide_ce_prefix is $(WIDE_QUALIFIED_RESET) & wide_ce_prefix unimpl
+@undef WIDE_QUALIFIED_RESET
 
 # LOAD's fixed word/long stride uses the old mode field, not the
 # newly programmed PACFG field. No RN or reversal port feeds this increment.
@@ -20380,6 +20421,8 @@ cliw_ma2_clear: is cliw_ma2_write=1 { *[data]:2 R6 = 0:2; }
 :CLIW template_index is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & template_index & carmel_cliw_known=1 & wide_0_0=0x0 & wide_3_7=0x18 & wide_10_14=0x18 & wide_20_22=0x5 & wide_34_46=0x318 & wide_8_9<2 & wide_1_2<2 & tpl_73_95=0x3fffff & tpl_24_31=0xff & tpl_32_46=0x3fff & tpl_49_51=0x0 & tpl_0_2=0x0 & tpl_3_23=0xfffff & tpl_67_72=0xf & (tpl_62_63=0 | tpl_62_63=1) & tpl_64_66=0x5 & cliw_alu_62_acc_5_0 & cliw_alu_62_acc_5_1 & cliw_alu_62_acc_5_2 & (tpl_57_61=16 | tpl_57_61=17 | tpl_57_61=18 | tpl_57_61=19 | tpl_57_61=20 | tpl_57_61=21) & cliw_alu_57_acc_0_0 & cliw_alu_57_acc_0_1 & cliw_alu_57_acc_0_2 & (tpl_52_56=16 | tpl_52_56=17 | tpl_52_56=18 | tpl_52_56=19 | tpl_52_56=20 | tpl_52_56=21) & cliw_alu_52_acc_0_0 & cliw_alu_52_acc_0_1 & cliw_alu_52_acc_0_2 { local left:8; cliw_alu_sample(cliw_alu_62_acc_5_0, cliw_alu_62_acc_5_1, cliw_alu_62_acc_5_2, left); local right:8; cliw_alu_sample(cliw_alu_57_acc_0_0, cliw_alu_57_acc_0_1, cliw_alu_57_acc_0_2, right); local result:8; local trace1:2; local trace2:2; cliw_alu_packed(left, right, 1:1, BTR1, BTR2, result, trace1, trace2); cliw_alu_52_acc_0_0 = result:2; cliw_alu_52_acc_0_1 = result(2); cliw_alu_52_acc_0_2 = result(4); BTR1 = trace1; BTR2 = trace2; }
 :CLIW template_index is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & template_index & carmel_cliw_known=1 & wide_0_0=0x0 & wide_3_7=0x18 & wide_10_14=0x18 & wide_20_22=0x5 & wide_34_46=0x318 & wide_8_9<2 & wide_1_2<2 & tpl_73_95=0x3fffff & tpl_24_31=0xff & tpl_32_46=0x3fff & tpl_49_51=0x0 & tpl_0_2=0x0 & tpl_3_23=0xfffff & tpl_67_72=0x1e & (tpl_62_63=0 | tpl_62_63=1 | tpl_62_63=2 | tpl_62_63=3) & tpl_64_66=0x4 & cliw_alu_62_acc_4_0 & cliw_alu_62_acc_4_1 & cliw_alu_62_acc_4_2 & (tpl_57_61=16 | tpl_57_61=17 | tpl_57_61=18 | tpl_57_61=19 | tpl_57_61=20 | tpl_57_61=21) & cliw_alu_57_acc_0_0 & cliw_alu_57_acc_0_1 & cliw_alu_57_acc_0_2 & (tpl_52_56=16 | tpl_52_56=17 | tpl_52_56=18 | tpl_52_56=19 | tpl_52_56=20 | tpl_52_56=21) & cliw_alu_52_acc_0_0 & cliw_alu_52_acc_0_1 & cliw_alu_52_acc_0_2 { local left:8; cliw_alu_sample(cliw_alu_62_acc_4_0, cliw_alu_62_acc_4_1, cliw_alu_62_acc_4_2, left); local right:8; cliw_alu_sample(cliw_alu_57_acc_0_0, cliw_alu_57_acc_0_1, cliw_alu_57_acc_0_2, right); local result:8; local trace1:2; local trace2:2; cliw_alu_packed(left, right, 0:1, BTR1, BTR2, result, trace1, trace2); cliw_alu_52_acc_0_0 = result:2; cliw_alu_52_acc_0_1 = result(2); cliw_alu_52_acc_0_2 = result(4); BTR1 = trace1; BTR2 = trace2; }
 :CLIW template_index is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & template_index & carmel_cliw_known=1 & wide_0_0=0x0 & wide_3_7=0x18 & wide_10_14=0x18 & wide_20_22=0x5 & wide_34_46=0x318 & wide_8_9<2 & wide_1_2<2 & tpl_73_95=0x3fffff & tpl_24_31=0xff & tpl_32_46=0x3fff & tpl_49_51=0x0 & tpl_0_2=0x0 & tpl_3_23=0xfffff & tpl_67_72=0x1e & (tpl_62_63=0 | tpl_62_63=1) & tpl_64_66=0x5 & cliw_alu_62_acc_5_0 & cliw_alu_62_acc_5_1 & cliw_alu_62_acc_5_2 & (tpl_57_61=16 | tpl_57_61=17 | tpl_57_61=18 | tpl_57_61=19 | tpl_57_61=20 | tpl_57_61=21) & cliw_alu_57_acc_0_0 & cliw_alu_57_acc_0_1 & cliw_alu_57_acc_0_2 & (tpl_52_56=16 | tpl_52_56=17 | tpl_52_56=18 | tpl_52_56=19 | tpl_52_56=20 | tpl_52_56=21) & cliw_alu_52_acc_0_0 & cliw_alu_52_acc_0_1 & cliw_alu_52_acc_0_2 { local left:8; cliw_alu_sample(cliw_alu_62_acc_5_0, cliw_alu_62_acc_5_1, cliw_alu_62_acc_5_2, left); local right:8; cliw_alu_sample(cliw_alu_57_acc_0_0, cliw_alu_57_acc_0_1, cliw_alu_57_acc_0_2, right); local result:8; local trace1:2; local trace2:2; cliw_alu_packed(left, right, 0:1, BTR1, BTR2, result, trace1, trace2); cliw_alu_52_acc_0_0 = result:2; cliw_alu_52_acc_0_1 = result(2); cliw_alu_52_acc_0_2 = result(4); BTR1 = trace1; BTR2 = trace2; }
+
+@include "carmel_live_feedback.sinc"
 
 raw_left: slot_raw is slot_raw & slot_mode=0 { }
 raw_right: slot_raw is slot_raw & slot_mode=0 { }

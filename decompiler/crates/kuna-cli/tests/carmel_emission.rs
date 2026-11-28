@@ -2694,6 +2694,101 @@ fn carmel_reset_clears_control_only_after_a_proved_retirement_window() {
 }
 
 #[test]
+fn carmel_qualified_reset_admits_each_bank_before_retirement() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let binary = scratch.path().join("qualified-reset.bin");
+    let source = scratch.path().join("qualified-reset.c");
+    let executable = scratch.path().join("qualified-reset");
+    let specs = scratch.path().join("specs");
+    tracked_carmel_entry_specs(&specs, &[("R1", 0x0130), ("RN1", 1), ("PACFG", 0)], 0x1000, 0);
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let inc = [0x21, 0xac, 0x20, 0x2b, 0xec, 0];
+    let load = [0x31, 0xdc, 0x92, 0x2b, 0xec, 0];
+    let mut generated = String::from(
+        "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+         _Noreturn void halt_unimplemented(void) { abort(); }\nvolatile unsigned short word;\n",
+    );
+    let mut calls = String::new();
+    for (bank, marker) in [(1u8, 0x34), (2, 0x74)] {
+        let reset = [marker, 0xd1, 0x1d, 0xca, 0x74, 0x52];
+        for (i, (prefix, output, inactive, active)) in [
+            (&[][..], "ECFG", 0x3f, 0),
+            (&[nop, inc, nop, nop][..], "A0L", 0x7fff, 0x8000),
+            (&[nop, inc, load, nop][..], "R1", 0x0131, 0x0131),
+            (&[nop, inc, load, nop][..], "A2L", 0x5678, 0xaaaa),
+            (&[nop, inc, load, nop][..], "ECFG", 0x3f, 0),
+        ].into_iter().enumerate() {
+            let mut code = prefix.to_vec();
+            code.push(reset);
+            code.extend([nop; 6]);
+            code.extend([[0x2b, 0xd8, 0, 0x2b, 0xec, 0], nop, nop]);
+            fs::write(&binary, code.as_flattened()).unwrap();
+            let early = format!("CE_ADMISSION_BEFORE_{}", prefix.len());
+            let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+            kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0x1000", "--addr", "--raw-image", "--base", "0x1000", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                "--assert", "data [data,0x0130] volatile unsigned short word",
+            ]);
+            for (n, (register, ty)) in [(early.as_str(), "unsigned char"), ("A0L", "unsigned short"),
+                ("A2L", "unsigned short"), ("ECFG", "unsigned short"), ("EST", "unsigned short"),
+                ("CECFG1", "unsigned short"), ("CECFG2", "unsigned short"), ("CETBL", "unsigned short")]
+                .into_iter().enumerate()
+            {
+                kuna.args(["--assert", &format!("param {n} %{register} {ty} in_{n}")]);
+            }
+            let result = common::process::required_output(&mut kuna);
+            let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+            let fun = &report["functions"][0];
+            assert!(fun["error"].is_null(), "{bank} {output}: {fun}");
+            let text = fun["code"].as_str().unwrap();
+            assert_eq!(text.contains("halt_unimplemented()"), prefix.is_empty(), "{text}");
+            let name = format!("reset_ce_{bank}_{i}");
+            writeln!(generated, "#define sub_1000 {name}\n{text}\n#undef sub_1000").unwrap();
+            let other = 3 ^ bank;
+            writeln!(calls, "word=0x5678; if ({name}({other},0x7fff,0xaaaa,0x3f,0,0,0,0) != {inactive:#x}) return {};", i + 1).unwrap();
+            if !prefix.is_empty() {
+                writeln!(calls, "if ({name}({bank},0x7fff,0xaaaa,0x3f,0,0,0,0) != {active:#x}) return {};", i + 9).unwrap();
+            }
+        }
+        // The INC's new Z reaches RESET only after the fifth gap issue.
+        // The early sample must not use the current, already-published EST.
+        for gap in [4, 5] {
+            let mut code = vec![inc];
+            code.extend(std::iter::repeat_n(nop, gap));
+            code.extend([reset, nop, nop, nop, [0x2b, 0xd8, 0, 0x2b, 0xec, 0], nop, nop]);
+            fs::write(&binary, code.as_flattened()).unwrap();
+            let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+            kuna.arg("decompile").arg(&binary).args([
+                "0x1000", "--addr", "--raw-image", "--base", "0x1000", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", "return %INTBASE unsigned short",
+            ]);
+            for (n, register) in ["A0L", "ECFG", "EST", "CECFG1", "CECFG2", "CETBL", "INTBASE"].into_iter().enumerate() {
+                kuna.args(["--assert", &format!("param {n} %{register} unsigned short in_{n}")]);
+            }
+            let result = common::process::required_output(&mut kuna);
+            let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+            let fun = &report["functions"][0];
+            assert!(fun["error"].is_null(), "{bank} {gap}: {fun}");
+            let text = fun["code"].as_str().unwrap();
+            let name = format!("reset_ce_{bank}_gap_{gap}");
+            writeln!(generated, "#define sub_1000 {name}\n{text}\n#undef sub_1000").unwrap();
+            for sample_z in [false, true] {
+                let table = 1u16 << ((bank - 1) * 8 + if sample_z { 7 } else { 0 });
+                let expected = if sample_z == (gap == 5) { 0xe000 } else { 0xeabc };
+                writeln!(calls, "if ({name}(0xffff,0,0,0x888,0x888,{table:#x},0xeabc) != {expected:#x}) return {};", 20 + gap).unwrap();
+            }
+        }
+    }
+    writeln!(generated, "int main(void) {{\n{calls}\nreturn 0;\n}}").unwrap();
+    fs::write(&source, &generated).unwrap();
+    run_emitted_c(&source, &executable, &generated);
+}
+
+#[test]
 fn carmel_reset_cancels_data_results_but_keeps_older_address_updates() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
@@ -3399,6 +3494,63 @@ fn carmel_carry_branch_uses_ingress_then_the_retired_producer() {
         }
     }
     writeln!(c, "int main(void) {{\n{checks}return 0;\n}}").unwrap();
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
+fn carmel_qualified_inc_uses_early_admission_and_live_rails() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    const INC: [u8; 6] = [0x21, 0xac, 0x21, 0x2b, 0xec, 0];
+    const PAIRED: [u8; 6] = [0x21, 0xac, 0x21, 0x21, 0xac, 0x63];
+    const STATIC: [u8; 6] = [0x80, 0, 1, 0xcd, 0xe6, 0xe0];
+    let work = tempfile::tempdir().unwrap();
+    let [specs, binary, source, exe] = ["specs", "inc.bin", "inc.c", "inc.exe"]
+        .map(|name| work.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("A0L", 5), ("A1L", 11), ("ECFG", 0), ("CECFG1", 0x1222),
+        ("CECFG2", 0x1000), ("CE_ADMISSION_BEFORE_4", 3),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let original = fs::read_to_string(&pspec).unwrap();
+    fs::write(&pspec, original.replacen("</context_data>",
+        "<context_set space=\"code\" first=\"0\" last=\"0\">\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set></context_data>", 1)).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n");
+    for (name, packets, output) in [
+        ("dynamic_inc", [INC, NOP, NOP, NOP, NOP, NOP, NOP, NOP, RET], "A0L"),
+        ("static_left", [STATIC, NOP, NOP, NOP, PAIRED, NOP, NOP, NOP, RET], "A0L"),
+        ("static_right", [STATIC, NOP, NOP, NOP, PAIRED, NOP, NOP, NOP, RET], "A1L"),
+    ] {
+        fs::write(&binary, packets.as_flattened()).unwrap();
+        let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                "--assert", "param 0 %CE_ADMISSION_BEFORE_0 unsigned char admission",
+                "--assert", "param 1 %EST_LIVE_IN unsigned short live",
+                "--assert", "param 2 %EST unsigned short raw",
+                "--assert", "param 3 %CETBL unsigned short table",
+            ]));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &report["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        let code = function["code"].as_str().unwrap();
+        assert!(!code.contains("halt_"), "{function}");
+        writeln!(c, "{}", code.replace("sub_0", name)).unwrap();
+    }
+    c.push_str("
+int main(void) {
+    if (dynamic_inc(0,0,1,1) != 5 || dynamic_inc(1,0,1,1) != 6) return 1;
+    if (dynamic_inc(1,1,0,0x80) != 6 || dynamic_inc(1,0,1,0x80) != 5) return 2;
+    if (static_left(3,0,0x2000,0xffff) != 6 || static_right(3,0,0x2000,0xffff) != 11) return 3;
+    return 0;
+}
+");
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &exe, &c);
 }

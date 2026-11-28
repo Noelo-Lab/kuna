@@ -1,0 +1,162 @@
+# Sample D1 admission and EX qualification separately. AEN can admit the
+# earlier stages without enabling the arithmetic result port.
+macro live_result_enable(gate, cfg, bank, incoming, enabled) {
+    local admitted:1 = carmel_read_entry_admission(gate);
+    local late:2;
+    unary_ce(cfg, incoming, CETBL, bank, late);
+    enabled = admitted != 0 && late != 0;
+}
+
+macro live_feedback_finish(flags, incoming) {
+    publish_ce_feedback(flags & 0xcfff, incoming);
+    carmel_publish_ex_status();
+    record_ce_admission();
+}
+
+macro live_inc_write(destination, staged, shift, flags) {
+    destination = staged:2;
+    flags = (flags & ~(0x3b:2 << shift)) | (staged(2) << shift);
+}
+
+@define LIVE_INC_A0L "slot_10_22=0x86b & slot_6_9=0 & slot_1_5=16"
+@define LIVE_INC_A1L "slot_10_22=0x86b & slot_6_9=1 & slot_1_5=17"
+@define LIVE_INC_A0H "slot_10_22=0x86b & slot_6_9=8 & slot_1_5=24"
+
+:INC "CE1" "A0L","A0L" "||" nop_right is
+    ($(LIVE_STATUS_PHASE) & carmel_issue=1 & slot_mode=0 & $(LIVE_INC_A0L) & slot_0_0=1);
+    (slot_mode=0 & nop_right) {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local flags:2 = incoming;
+    local enabled:1;
+    live_result_enable(1:1, CECFG1, 0:2, incoming, enabled);
+    if (!enabled) goto <publish>;
+    local staged:4;
+    stage_inc(A0L, staged);
+    live_inc_write(A0L, staged, 0, flags);
+  <publish>
+    live_feedback_finish(flags, incoming);
+}
+
+:INC "CE1" "A0L","A0L" "||" "INC CE2" "A1L","A1L" is
+    ($(LIVE_STATUS_PHASE) & carmel_issue=1 & slot_mode=0 & $(LIVE_INC_A0L) & slot_0_0=1);
+    (slot_mode=0 & $(LIVE_INC_A1L) & slot_0_0=1) {
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local left_enabled:1;
+    local right_enabled:1;
+    live_result_enable(1:1, CECFG1, 0:2, incoming, left_enabled);
+    live_result_enable(2:1, CECFG2, 1:2, incoming, right_enabled);
+    local left:4;
+    local right:4;
+    stage_inc(A0L, left);
+    stage_inc(A1L, right);
+    local flags:2 = incoming;
+    if (!left_enabled) goto <right_port>;
+    live_inc_write(A0L, left, 0, flags);
+  <right_port>
+    if (!right_enabled) goto <publish>;
+    live_inc_write(A1L, right, 6, flags);
+  <publish>
+    live_feedback_finish(flags, incoming);
+}
+
+:INC "A0L","A0L" "||" "INC CE2" "A0H","A0H" is
+    ($(LIVE_STATUS_PHASE) & carmel_issue=1 & slot_mode=0 & $(LIVE_INC_A0L) & slot_0_0=0);
+    (slot_mode=0 & $(LIVE_INC_A0H) & slot_0_0=1) {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local right_enabled:1;
+    live_result_enable(2:1, CECFG2, 1:2, incoming, right_enabled);
+    local left:4;
+    stage_inc(A0L, left);
+    if (!right_enabled) goto <left_only>;
+    local right:4;
+    stage_inc(A0H, right);
+    # Both WB writes survive the shared-parent stop; EX flags do not.
+    A0L = left:2;
+    A0H = right:2;
+    EST = incoming;
+    parallel_logic_conflict();
+  <left_only>
+    local flags:2 = incoming;
+    live_inc_write(A0L, left, 0, flags);
+    live_feedback_finish(flags, incoming);
+}
+
+# The held rails are loaded from the incoming execution flags, not the
+# independently readable raw EST register. Sample both before changing it.
+:"LOADCE.NOT" ce_config_value,ce_truth_value is
+    $(LIVE_STATUS_PHASE) & $(WIDE_LOADCE) & wide_left_mode=1 & wide_9_10=3 & wide_7_7=1 {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local config:2 = ce_config_value;
+    local truth:2 = ce_truth_value;
+    CECFG1 = config;
+    CECFG2 = config;
+    CETBL = truth | ((truth ^ 0xff) << 8);
+    local first:2;
+    local second:2;
+    local taps:2 = config & 0x1fff;
+    unary_ce(taps, incoming, CETBL, 0:2, first);
+    unary_ce(taps, incoming, CETBL, 1:2, second);
+    EST = (incoming & 0xcfff) | (first << 12) | (second << 13);
+    carmel_publish_ex_status();
+    record_ce_admission();
+}
+
+# The explicit OF operand comes from raw EST. Only untouched flags and CE
+# evaluation come from execution feedback; adding the disconnected zero is
+# a signed 16-to-40 bit transfer with the primary ALU's normal flag mask.
+:MOVE "A0","EST" is $(LIVE_STATUS_PHASE) & carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
+    & wide_13_22=0x21b & wide_10_12=0 & wide_0_9=0x223 & wide_40_45=1 & wide_load_literal_bits=0x100 {
+    carmel_require_isolated_result(3:1);
+    local source:2 = EST;
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:8 = sext(source);
+    write_accumulator40(A0L, A0H, GB0, result);
+    local flags:2 = (incoming & 0xffc4) | (zext(source == 0) << 3) | (zext(source s< 0) << 4);
+    live_feedback_finish(flags, incoming);
+}
+
+:ROL "A0L","*R0++" "||" nop_right is
+    ($(LIVE_STATUS_PHASE) & carmel_issue=1 & slot_mode=0 & slot_10_22=0x871 & slot_6_9=0 & slot_1_5=16 & slot_0_0=0);
+    (slot_mode=0 & nop_right) {
+    carmel_require_isolated_result(3:1);
+    local address:2 = R0;
+    modify_native_agu(R0, 1:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    carmel_single_data_load();
+    local word:2 = *[data]:2 address;
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:2 = (word << 1) | (incoming & 1);
+    A0L = result;
+    local flags:2 = (incoming & 0xffc6) | (word >> 15) |
+                    (zext(result == 0) << 3) | (zext(result s< 0) << 4);
+    live_feedback_finish(flags, incoming);
+}
+
+# The right source AGU survives; its DATA fetch and shifter are disconnected.
+# The left MAC loads its addend at EX, including the older FF guard byte.
+:MAC "FF12","X1","X1" "||" "SHIFT" "*R3+=RN3" is
+    ($(LIVE_STATUS_PHASE) & carmel_issue=1 & slot_mode=0 & slot_12_22=0x58e & slot_9_11=3
+     & slot_8_10=6 & slot_6_7=1 & slot_1_5=20 & slot_0_0=0);
+    (slot_mode=0 & slot_14_22=0xfa & slot_9_13=0xa & slot_5_9=11 & slot_1_5=27 & slot_0_0=0) {
+    carmel_require_isolated_result(3:1);
+    modify_native_agu(R3, RN3, RM2, RL2, RM2_ALIGN, 6:4, 1:2);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local base:8;
+    compact_long_sample(FF1, FF2, FFG, base);
+    local product:8;
+    raw_mac_product(X1, X1, 1:1, 1:1, product);
+    local sum:8 = (base ^ 0x8000000000) - 0x8000000000 + product;
+    local result:8;
+    local active:2;
+    raw_mac_finish(sum, base + product, 0:1, 0:1, 0:1, result, active);
+    write_ff_pair(result);
+    local flags:2 = incoming;
+    raw_mac_flags(flags, active, 0);
+    live_feedback_finish(flags, incoming);
+}
+
+@undef LIVE_INC_A0L
+@undef LIVE_INC_A1L
+@undef LIVE_INC_A0H
