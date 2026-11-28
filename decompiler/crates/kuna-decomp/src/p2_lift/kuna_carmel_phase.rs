@@ -561,7 +561,7 @@ impl<'a> PhaseDecode<'a> {
             matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
         });
         let inputs = incoming_proofs(fd, visits, &blocks, &traces, issue_cells, entry_wb_empty);
-        let mut observed_optional_cells = [None; 2];
+        let mut observed_optional_cells: [BTreeMap<BlockId, bool>; 2] = Default::default();
         let mut data_window = if scheduled_data {
             self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces, &data_delays, compact_sub_entry)?
         } else {
@@ -617,10 +617,10 @@ impl<'a> PhaseDecode<'a> {
                     Event::OpaqueTransfer(op) if proof.typed_wb != 0 => {
                         return Err(sample_error(fd, op, "DATA writeback before opaque control transfer"));
                     }
-                    Event::Cell(_, cell, CellAccess::OptionalWrite(banks)) if proof.cell_bit(cell).is_none()
+                    Event::Cell(write, cell, CellAccess::OptionalWrite(banks)) if proof.cell_bit(cell).is_none()
                         && banks.cells().contains(&cell)
-                        && !*observed_optional_cells[banks as usize]
-                            .get_or_insert_with(|| self.observes_issue_cells(fd, banks.cells())) => {}
+                        && !self.observes_issue_cells(fd, write, banks.cells(),
+                            &mut observed_optional_cells[banks as usize]) => {}
                     Event::Cell(op, cell, access) if proof.cell_bit(cell)
                         .is_none_or(|bit| access == CellAccess::Read && proof.cells & bit == 0) => {
                         return Err(sample_error(fd, op, "issue cell"));
@@ -921,8 +921,12 @@ impl PhaseDecode<'_> {
 }
 
 impl PhaseDecode<'_> {
-    /// Only tagged producers may omit writes to unbound, unobserved physical cells.
-    fn observes_issue_cells(&self, fd: &Funcdata, cells: &[u32]) -> bool {
+    /// Only tagged producers may omit writes to unbound physical cells, and
+    /// only when neither the returned value nor an operation the write can
+    /// reach observes them. `successors` caches the per-block reachable scan.
+    fn observes_issue_cells(
+        &self, fd: &Funcdata, write: OpId, cells: &[u32], successors: &mut BTreeMap<BlockId, bool>,
+    ) -> bool {
         let Ok(base) = self.translate.get_register_varnode(b"MAC1_MIDDLE_0") else { return true };
         let Some(space) = base.space else { return true };
         let overlaps = |addr: &Address, size: i32| {
@@ -940,13 +944,37 @@ impl PhaseDecode<'_> {
             }
         }
         let read = self.cells.unwrap().read;
-        fd.obank().iter_all().any(|(_, id)| {
+        let observes = |id: OpId| {
             let op = fd.obank().get(id).unwrap();
-            op.get_parent().is_some() && (matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+            matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
                 || (userop(fd, op) == Some(read) && op.get_in(1).and_then(|id| fd.vbank().get(id))
                     .is_none_or(|word| !word.is_constant() || cells.contains(&(word.get_offset() as u32))))
                 || (0..op.num_input()).any(|i| op.get_in(i).and_then(|id| fd.vbank().get(id))
-                    .is_some_and(|vn| overlaps(vn.get_addr(), vn.get_size()))))
+                    .is_some_and(|vn| overlaps(vn.get_addr(), vn.get_size())))
+        };
+        let mut current = fd.bb_op_next(write);
+        while let Some(id) = current {
+            if observes(id) { return true; }
+            current = fd.bb_op_next(id);
+        }
+        // An operation that executes only before the write cannot observe it.
+        let block = fd.obank().get(write).unwrap().get_parent().unwrap();
+        *successors.entry(block).or_insert_with(|| {
+            let graph = fd.bblocks_ref();
+            let edges = graph.block(block);
+            let mut pending: Vec<_> = (0..edges.size_out()).map(|edge| edges.get_out(edge)).collect();
+            let mut seen = BTreeSet::new();
+            while let Some(next) = pending.pop() {
+                if !seen.insert(next) { continue; }
+                let mut current = fd.bb_op_head(next);
+                while let Some(id) = current {
+                    if observes(id) { return true; }
+                    current = fd.bb_op_next(id);
+                }
+                let edges = graph.block(next);
+                pending.extend((0..edges.size_out()).map(|edge| edges.get_out(edge)));
+            }
+            false
         })
     }
 }
