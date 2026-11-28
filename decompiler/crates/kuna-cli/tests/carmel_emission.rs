@@ -3403,6 +3403,7 @@ fn carmel_wide_bank_exchange_preserves_address_and_pending_status() {
     tracked_carmel_entry_specs(&specs, &[
         ("CECFG1", 0), ("CECFG2", 0x1222), ("EST", 0xffff), ("ESTS", 0x0240),
         ("R2", 0x1234), ("R2S", 0x5678), ("ECFG", 0x24), ("ECFGS", 0x11),
+        ("RN4", 1), ("RN4S", 0), ("RN5", 2), ("RN5S", 0),
         ("A1L", 0x1111), ("A1LS", 0x2222),
     ], 0, 0);
     let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
@@ -3413,7 +3414,7 @@ fn carmel_wide_bank_exchange_preserves_address_and_pending_status() {
     let bank = [0x72, 0xf9, 0xb4, 0xcb, 0x75, 0x70];
     fs::write(&binary, [bank, NOP, NOP, NOP, RET].as_flattened()).unwrap();
     let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n");
-    for output in ["R2", "ECFG", "A1L", "ESTS", "EST"] {
+    for output in ["R2", "ECFG", "A1L", "ESTS", "EST", "RN4S", "RN5S"] {
         let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
             .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
                 "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
@@ -3435,6 +3436,8 @@ int main(void) {
         bank_A1L(2,0,0x8000) != 0x1111 || bank_ESTS(2,0,0x8000) != 0x0240) return 2;
     if (bank_A1L(2,1,0x8000) != 0x2222 || bank_ESTS(2,1,0x8000) != 1 ||
         bank_EST(2,1,0x8000) != 0x0240) return 3;
+    if (bank_RN4S(2,0,0) != 1 || bank_RN5S(2,0,0) != 2 ||
+        bank_RN4S(1,0,0) != 0 || bank_RN5S(0,0,0) != 0) return 4;
     return 0;
 }
 ");

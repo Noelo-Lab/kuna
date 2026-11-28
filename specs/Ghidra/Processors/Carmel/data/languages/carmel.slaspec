@@ -3082,7 +3082,7 @@ phased_bank_ports: "BANKXCHG" "0xd01" is slot_14_22=0xae & slot_0_0=1
 
 macro qualified_bank_address(mask, gate) {
     local admitted:1 = carmel_read_entry_admission(gate);
-    if (!admitted) goto <done>;
+    if (admitted == 0) goto <done>;
     compact_bank_ports(mask);
   <done>
 }
@@ -3112,7 +3112,7 @@ qualified_bank_mask: "BANKXCHG" bank_exchange_mask is
     local incoming:2 = carmel_sample_ex_status(EST, 1:1);
     local restore_mask:2 = 0;
     local restore_word:2 = ESTS;
-    if (!admitted) goto <feedback>;
+    if (admitted == 0) goto <feedback>;
     compact_bank_ports(bank_select:2 & 0x0fff);
     swap16(ECFG, ECFGS);
     local enabled:2;
