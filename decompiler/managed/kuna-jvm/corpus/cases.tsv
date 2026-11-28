@@ -2170,3 +2170,5 @@ case	kuna-fixes/pkg/TestDiamondLambdaRaw	Kuna Fixes	kuna-fixes/classes/pkg/TestD
 case	kuna-fixes/pkg/TestUnassignableValue	Kuna Fixes	kuna-fixes/classes/pkg/TestUnassignableValue
 # kuna-fixes/src/pkg/TestParamsOnlyTable.java, javac 21.0.13.1 (-g --release 17), then each LocalVariableTable cut to the declared parameters and each LocalVariableTypeTable dropped (the tables kuna-dex writes for d8 release code)
 case	kuna-fixes/pkg/TestParamsOnlyTable	Kuna Fixes	kuna-fixes/classes/pkg/TestParamsOnlyTable
+# kuna-fixes/src/pkg/TestTypeVariableCopyOrder.java, javac 21.0.13.1 (-g:none --release 17)
+case	kuna-fixes/pkg/TestTypeVariableCopyOrder	Kuna Fixes	kuna-fixes/classes/pkg/TestTypeVariableCopyOrder

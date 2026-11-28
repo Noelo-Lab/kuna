@@ -1140,7 +1140,16 @@ variable of the method's class, given by the receiver's type arguments, when no 
 is of a raw type for a parameter with type arguments (that unchecked conversion erases the
 result, JLS 15.12.2.6: `V v = this.operate(k, v, rawDecisionMaker)` does not compile);
 javac's `checkcast` of such a value to its erasure is a value of the variable
-(`U u = (U)io.mutate(t)`).
+(`U u = (U)io.mutate(t)`). Locals that copy each other are typed together
+(`initializer_local_type::settle`): a value that is another such local counts as that
+local's type, starting from every candidate and dropping any that copies a local outside
+the set, of another type variable, or that the rule refuses, until none does. Every value
+of what remains is `null`, of the variable's type or a copy of such a local, so declaring
+them all with it is sound whatever order the copies come in. Typed one at a time in slot
+order, a local whose value was a later local never was, nor were the three of a swap
+(`X held = low; low = high; high = held;`); d8's release code moves values between
+registers this way, and `Number var5 = this.toX(..)` then made `x.compareTo(var5)` fail
+for an `X x` (Guava's `ToDoubleRounder`; case `TestTypeVariableCopyOrder`).
 A local whose value is a lambda takes the parameterization its `invokedynamic` instantiates
 (section 11.11), and for it a call on the local whose arguments the interface's type
 variables type is also accepted, the common `f.apply(x)`, when the local's class declares
