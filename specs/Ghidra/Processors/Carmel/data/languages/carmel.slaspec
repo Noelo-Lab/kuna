@@ -244,6 +244,7 @@ define register offset=0x680 size=8 [ ALU2_FLAGS_0 ALU2_FLAGS_1 ALU2_FLAGS_2 ALU
 define register offset=0x6c0 size=8 [ EX_OPEN_ACC ];
 define register offset=0x700 size=8 [ EX_VA1_BASE ];
 define register offset=0x740 size=8 [ EX_GB3_HIGH ];
+define register offset=0x780 size=8 [ EX_IOSPACE_WORD ];
 define register offset=0x790 size=2 [ PREG1_LATCH SELECTOR_ZERO_RESULT ];
 define pcodeop carmel_read_issue_cell;
 define pcodeop carmel_write_issue_cell;
@@ -1371,6 +1372,26 @@ ce_single_tick: is carmel_phase_emit=1 & hw_loop_actions=0 & carmel_single_issue
     carmel_delay_slot_admission(sample);
 }
 
+# A lone left INC publishes the full aligned sum in addition to its architectural word.
+inc_slot_sample: is epsilon { }
+inc_slot_sample: is $(LIVE_STATUS_PHASE) & slot_0_22=0x21ac20 {
+    local left:8 = sext(A0L) * 0x10000;
+    local right:8 = 0x10000;
+    local result:8 = left + right;
+    if ((ECFG & 4) == 0 || result != 0x80000000) goto <publish>;
+    result = 0x7fffffff;
+  <publish>
+    carmel_write_issue_cell(3:1, left);
+    carmel_write_issue_cell(4:1, right);
+    carmel_write_issue_cell(5:1, 0x483f:8);
+    carmel_write_issue_cell(10:1, result);
+}
+
+inc_slot_tick: is ce_single_tick { build ce_single_tick; }
+inc_slot_tick: is $(LIVE_STATUS_PHASE) & slot_0_22=0x21ac20 {
+    record_issue_cells(0x3c438:4);
+}
+
 # FF forwarding alone does not prove address-admission clock spacing.
 ff_visible_at_next_of: is (carmel_phase_emit=0 | carmel_single_issue=1 | hw_loop_actions=1) { }
 ff_visible_at_next_of: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
@@ -1779,19 +1800,20 @@ with : hw_loop_phase=1 {
     build ce_single_tick;
 }
 :^complete_left "||" nop_right is
-    (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left & ce_single_tick & register_ex_live
-    & inc_ex_status & inc_ex_status_done);
+    (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left & inc_slot_tick & register_ex_live
+    & inc_ex_status & inc_ex_status_done & inc_slot_sample);
     (slot_mode=0 & nop_right) {
     build register_ex_live;
     build inc_ex_status;
     local incoming:2 = inc_ex_status;
     EST = incoming;
     if (register_ex_live == 0) goto <canceled>;
+    build inc_slot_sample;
     build complete_left;
     publish_ce_feedback(EST & 0xcfff, incoming);
   <canceled>
     build inc_ex_status_done;
-    build ce_single_tick;
+    build inc_slot_tick;
 }
 :^nop_left "||" complete_right is (carmel_issue=1 & slot_mode=0 & nop_left & ce_single_tick);
     (slot_mode=0 & $(COMPACT_COMPUTE) & complete_right & register_ex_live) {
@@ -13472,6 +13494,256 @@ macro wide_bitlogic_feedback(adder, raw, bitmap, incoming, result, status) {
 }
 
 @undef WIDE_BITLOGIC_PHASE
+
+@define WIDE_SHIFT_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & wide_right_mode=1 & carmel_issue=5 & wide_left_mode=1"
+
+macro shift40_signed(bits, result) {
+    result = (bits & 0x7fffffffff) - (bits & 0x8000000000);
+}
+
+# Drop the high limbs before the shift, so even a signed host literal can
+# represent every intermediate of this truncated 40-bit operation.
+macro shift_left40(source, count, value) {
+    value = (source & (0xffffffffff:8 >> count)) << count;
+}
+
+# Arithmetic 16 and 40 use the same retained ALU1 cells but different left carry taps.
+# Decode the direction before forming a distance: C must not widen a wrapped
+# 32-bit negative exponent to an unsigned host long.
+macro retained_arithmetic_shift(source, word, bitmap, incoming, full, result, status) {
+    local count:4 = zext(word & 0x7f);
+    local value:8 = source;
+    local carry_bit:2 = incoming & 1;
+    if (count == 0) goto <shifted>;
+    if (count >= 64) goto <right>;
+    carry_bit = 0;
+    if (count >= 40) goto <wide_left_carry>;
+    shift_left40(source, count, value);
+    if (full == 0) goto <word_left_carry>;
+    carry_bit = zext(((source >> (40 - count)) & 1) != 0);
+    goto <shifted>;
+  <word_left_carry>
+    if (count >= 32) goto <shifted>;
+    carry_bit = zext(((source >> (32 - count)) & 1) != 0);
+    goto <shifted>;
+  <wide_left_carry>
+    value = 0;
+    if (full == 0) goto <shifted>;
+    carry_bit = zext((source & 1) != 0);
+    goto <shifted>;
+  <right>
+    local distance:4 = 128 - count;
+    local bounded:4 = distance - zext(distance == 64);
+    value = source s>> bounded;
+    if (full != 0) goto <full_right_carry>;
+    carry_bit = zext(((value >> 15) & 1) != 0);
+    goto <shifted>;
+  <full_right_carry>
+    carry_bit = zext(((source >> (distance - 1)) & 1) != 0);
+    if ((bitmap & 0x4000) == 0) goto <shifted>;
+    carry_bit = zext(((value >> 15) & 1) != 0);
+  <shifted>
+    local raw:8;
+    shift40_signed(value, raw);
+    local before:2 = (incoming & 0xfffe) | carry_bit;
+    local mask:2 = bitmap;
+    if ((ECFG & 4) == 0 || (mask & 0x800) == 0) goto <saturation>;
+    if (raw s>= -0x80000000 && raw s<= 0x7fffffff) goto <saturation>;
+    raw = 0x7fffffff - zext(raw s< 0) * 0xffffffff;
+    before = before | 0x24;
+    mask = mask & 0xffdf;
+  <saturation>
+    if ((ECFG & 0x28) != 8 || (mask & 0x200) == 0) goto <feedback>;
+    mask = mask | 4;
+  <feedback>
+    wide_bitlogic_feedback(raw & 0xffffffffff, raw, mask, before, result, status);
+}
+
+macro retained_logical_shift(source, word, bitmap, incoming, result, status) {
+    local count:4 = zext(word & 0x7f);
+    local raw:8 = source;
+    local carry_bit:2 = incoming & 1;
+    if (count == 0) goto <shifted>;
+    if (count >= 64) goto <right>;
+    raw = 0;
+    if (count >= 40) goto <left_carry>;
+    shift_left40(source, count, raw);
+  <left_carry>
+    carry_bit = zext((source & 1) != 0);
+    if (count >= 32) goto <shifted>;
+    carry_bit = zext(((source >> (32 - count)) & 1) != 0);
+    goto <shifted>;
+  <right>
+    local distance:4 = 128 - count;
+    raw = zext(source:4) >> (distance - zext(distance == 64));
+    carry_bit = 0;
+    if (distance > 48) goto <shifted>;
+    carry_bit = zext(((source >> (distance + 15)) & 1) != 0);
+  <shifted>
+    wide_bitlogic_feedback(raw, raw, bitmap, (incoming & 0xfffe) | carry_bit, result, status);
+}
+
+macro shift_sample_operands(source, word) {
+    local count:8 = sext(word);
+    carmel_write_issue_cell(3:1, source);
+    carmel_write_issue_cell(4:1, count);
+}
+
+macro publish_shift_status(status, incoming) {
+    publish_ce_feedback(status & 0xcfff, incoming);
+    carmel_publish_ex_status();
+}
+
+:ASHIFT "discard","A0","A1L" is $(WIDE_SHIFT_PHASE) & wide_40_45=0x11 & wide_0_22=0x730511 {
+    local source:8 = sext(GB0) * 0x100000000 + zext(A0H) * 0x10000 + zext(A0L);
+    shift_sample_operands(source, A1L);
+    local bitmap:8 = carmel_read_issue_cell(5:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:8;
+    local status:2;
+    retained_arithmetic_shift(source, A1L, bitmap:2, incoming, 1:1, result, status);
+    carmel_write_issue_cell(10:1, result);
+    publish_shift_status(status, incoming);
+    record_issue_cells(0x3c438:4);
+}
+
+:ASHIFT "A0","open","A1L" is $(WIDE_SHIFT_PHASE) & wide_40_45=0x11 & wide_0_22=0x7311cd {
+    local backing:8 = carmel_read_issue_cell(14:1);
+    local source:8;
+    shift40_signed(backing, source);
+    shift_sample_operands(source, A1L);
+    carmel_write_issue_cell(5:1, 0x0838:8);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:8;
+    local status:2;
+    retained_arithmetic_shift(source, A1L, 0x0838:2, incoming, 1:1, result, status);
+    carmel_write_issue_cell(10:1, result);
+    A0L = result:2;
+    A0H = result(2);
+    GB0 = result(4);
+    publish_shift_status(status, incoming);
+    record_issue_cells(0x3c438:4);
+}
+
+:LSHIFT "discard","RN2","*R1++" is $(WIDE_SHIFT_PHASE) & wide_40_45=0x11
+    & (wide_0_22=0x71ab54 | wide_0_22=0x71af54) {
+    local address:2 = R1;
+    modify_native_agu(R1, 1:2, RM0, RL0, RM0_ALIGN, 2:4, 4:2);
+    local word:2;
+    checked_of_data_word(address, word);
+    local source:8 = zext(RN2);
+    shift_sample_operands(source, word);
+    local bitmap:8 = carmel_read_issue_cell(5:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:8;
+    local status:2;
+    retained_logical_shift(source, word, bitmap:2, incoming, result, status);
+    carmel_write_issue_cell(10:1, result);
+    publish_shift_status(status, incoming);
+    record_issue_cells(0x34438:4);
+}
+
+:ASHIFT "discard","A0L","*R7+=RN7" is $(WIDE_SHIFT_PHASE) & wide_40_45=0xf & wide_0_22=0x73af20 {
+    local address:2 = R7;
+    modify_native_agu(R7, RN7, RM6, RL6, RM6_ALIGN, 14:4, 1:2);
+    local word:2;
+    checked_of_data_word(address, word);
+    local source:8 = sext(A0L);
+    shift_sample_operands(source, word);
+    local bitmap:8 = carmel_read_issue_cell(5:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:8;
+    local status:2;
+    retained_arithmetic_shift(source, word, bitmap:2, incoming, 0:1, result, status);
+    carmel_write_issue_cell(10:1, result);
+    publish_shift_status(status, incoming);
+    record_issue_cells(0x34438:4);
+}
+
+macro shift_saved_bound(first, second, third, fourth, bound) {
+    local depth:2 = PSTATUS & 7;
+    bound = first;
+    if (depth < 2) goto <selected>;
+    bound = second;
+    if (depth == 2) goto <selected>;
+    bound = third;
+    if (depth == 3) goto <selected>;
+    bound = fourth;
+  <selected>
+    bound = bound & 0xffffff;
+}
+
+shift_saved_source: "LSA" is wide_shift_source_tail=0x1a4 | wide_shift_source_tail=0x1c4 {
+    local bound:4;
+    shift_saved_bound(LSA1W, LSA2W, LSA3W, LSA4W, bound);
+    export bound;
+}
+shift_saved_source: "LEA" is wide_shift_source_tail=0x1a6 {
+    local bound:4;
+    shift_saved_bound(LEA1W, LEA2W, LEA3W, LEA4W, bound);
+    export bound;
+}
+
+macro sample_reused_shift(bound, result, incoming) {
+    local word:2;
+    checked_of_data_word(R1, word);
+    local source:8 = zext(bound);
+    shift_sample_operands(source, word);
+    carmel_write_issue_cell(5:1, 0x4038:8);
+    result = carmel_read_issue_cell(10:1);
+    incoming = carmel_sample_ex_status(EST, 1:1);
+}
+
+@define WIDE_SHIFT_REUSE "$(WIDE_SHIFT_PHASE) & wide_40_45=1 & wide_shift_opcode=0x38 & bitfield_descriptor=0"
+:LSHIFT "FF1",shift_saved_source,"*R1" is $(WIDE_SHIFT_REUSE) & wide_shift_destination=0xbe
+    & (wide_shift_source_tail=0x1a4 | wide_shift_source_tail=0x1a6) & shift_saved_source
+    & ff_capture_before_write & ff_visible_after_wb {
+    carmel_require_isolated_result(3:1);
+    local result:8;
+    local incoming:2;
+    sample_reused_shift(shift_saved_source, result, incoming);
+    build ff_capture_before_write;
+    FF1 = result(2);
+    publish_shift_status(incoming, incoming);
+    record_issue_cells(0x34438:4);
+    build ff_visible_after_wb;
+}
+
+:LSHIFT "open",shift_saved_source,"*R1" is $(WIDE_SHIFT_REUSE) & wide_shift_destination=0xd8
+    & (wide_shift_source_tail=0x1a6 | wide_shift_source_tail=0x1c4) & shift_saved_source {
+    carmel_require_isolated_result(3:1);
+    local result:8;
+    local incoming:2;
+    sample_reused_shift(shift_saved_source, result, incoming);
+    local word:2 = result(2);
+    local backing:8 = zext(word);
+    carmel_write_issue_cell(17:1, backing);
+    publish_shift_status(incoming, incoming);
+    record_issue_cells(0x34438:4);
+}
+
+:LSHIFT "FF1","open","*R1" is $(WIDE_SHIFT_REUSE) & wide_shift_destination=0xbe & wide_shift_source_tail=0x1b0
+    & ff_capture_before_write & ff_visible_after_wb {
+    carmel_require_isolated_result(3:1);
+    local word:2;
+    checked_of_data_word(R1, word);
+    local backing:8 = carmel_read_issue_cell(17:1);
+    local source:8 = zext(backing:2) << 16;
+    shift_sample_operands(source, word);
+    carmel_write_issue_cell(5:1, 0x4038:8);
+    local incoming:2 = carmel_sample_ex_status(EST, 1:1);
+    local result:8;
+    local status:2;
+    retained_logical_shift(source, word, 0x4038:2, incoming, result, status);
+    carmel_write_issue_cell(10:1, result);
+    build ff_capture_before_write;
+    FF1 = result(2);
+    publish_shift_status(status, incoming);
+    record_issue_cells(0x34438:4);
+    build ff_visible_after_wb;
+}
+@undef WIDE_SHIFT_REUSE
+@undef WIDE_SHIFT_PHASE
 
 macro selector_extract_short(qualified) {
     local admitted:1 = 1;

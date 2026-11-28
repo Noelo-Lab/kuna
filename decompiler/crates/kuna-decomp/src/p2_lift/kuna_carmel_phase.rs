@@ -34,7 +34,7 @@ const STATUS_PUBLISHED: u8 = 2;
 const STATUS_UNKNOWN: u8 = 4;
 const SLOTTED_CELLS: u32 = 14;
 const SLOTTED_ISSUE_CELLS: u32 = (1 << SLOTTED_CELLS) - 1;
-const GLOBAL_ISSUE_CELLS: u32 = 0x1c000;
+const GLOBAL_ISSUE_CELLS: u32 = 0x3c000;
 // The global validity bits follow the eight packed slotted banks in Proof.
 const GLOBAL_CELL_SHIFT: u32 = 7 * SLOTTED_CELLS;
 
@@ -1541,7 +1541,10 @@ struct DataIssue {
     faults: [Option<OpId>; 2],
     operand_cells: [Option<OpId>; 4],
     alu1_mask: Option<OpId>,
+    alu1_reused_result: Option<OpId>,
     alu1_result: Option<OpId>,
+    io_operand: Option<OpId>,
+    io_result: Option<OpId>,
     ff_fetch: Option<OpId>,
     ff_captures: [Option<OpId>; 2],
     ff_visibility: Option<OpId>,
@@ -1768,6 +1771,16 @@ impl PhaseDecode<'_> {
                             && pcode_constant(fd, op.get_in(1), 5) && pcode_size(fd, op.get_out(), 8) => {
                             record_one(&mut issue.alu1_mask, id, &mut issue.barrier);
                         }
+                        Some(index) if self.cells.is_some_and(|cells| cells.read == index)
+                            && op.num_input() == 2 && pcode_size(fd, op.get_in(1), 1)
+                            && pcode_size(fd, op.get_out(), 8) => {
+                            let cell = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
+                            match (cell.is_constant(), cell.get_offset()) {
+                                (true, 10) => record_one(&mut issue.alu1_reused_result, id, &mut issue.barrier),
+                                (true, 17) => record_one(&mut issue.io_operand, id, &mut issue.barrier),
+                                _ => issue.barrier = true,
+                            }
+                        }
                         Some(index) if self.cells.is_some_and(|cells| cells.write == index)
                             && op.num_input() == 3 && op.get_out().is_none()
                             && pcode_size(fd, op.get_in(2), 8) => {
@@ -1777,6 +1790,8 @@ impl PhaseDecode<'_> {
                                     &mut issue.barrier);
                             } else if cell.is_constant() && cell.get_size() == 1 && cell.get_offset() == 10 {
                                 record_one(&mut issue.alu1_result, id, &mut issue.barrier);
+                            } else if cell.is_constant() && cell.get_size() == 1 && cell.get_offset() == 17 {
+                                record_one(&mut issue.io_result, id, &mut issue.barrier);
                             } else {
                                 issue.barrier = true;
                             }
@@ -1903,10 +1918,12 @@ impl DataIssue {
         }
         let reads = self.reads.iter().flatten().count();
         let publishes_cells = self.operand_cells.iter().any(Option::is_some)
-            || self.alu1_result.is_some() || self.alu1_mask.is_some();
+            || self.alu1_result.is_some() || self.alu1_mask.is_some()
+            || self.alu1_reused_result.is_some() || self.io_operand.is_some() || self.io_result.is_some();
         let samples_ff = self.ff_fetch.is_some() || self.ff_visibility.is_some()
             || self.ff_captures.iter().any(Option::is_some);
-        let cell_writes = self.operand_cells.iter().flatten().copied().chain(self.alu1_result);
+        let cell_writes = self.operand_cells.iter().flatten().copied().chain(self.alu1_result).chain(self.io_result);
+        let cell_reads = self.alu1_mask.into_iter().chain(self.alu1_reused_result).chain(self.io_operand);
         let ff_stages = self.ff_fetch.into_iter().chain(self.ff_captures.iter().flatten().copied())
             .chain(self.ff_visibility);
         if publishes_cells || samples_ff {
@@ -1915,17 +1932,22 @@ impl DataIssue {
             let clock_op = fd.obank().get(clock).unwrap();
             if !matches!(reads, 1 | 2) || self.query.is_none() || self.store.is_some()
                 || clock_op.num_input() != 3 || !pcode_size(fd, clock_op.get_in(1), 1)
-                || !pcode_size(fd, clock_op.get_in(2), 2) || clock_op.get_out().is_some()
+                || clock_op.get_out().is_some()
                 || !cell_writes.clone().all(|cell| preceding_op(fd, cell, clock)
                     && self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, cell))) {
                 return false;
             }
             if pcode_constant(fd, clock_op.get_in(2), 0x0078) {
-                if samples_ff || self.alu1_mask.is_some() || self.alu1_result.is_some()
+                if !pcode_size(fd, clock_op.get_in(2), 2) || samples_ff || cell_reads.clone().next().is_some()
+                    || self.alu1_result.is_some() || self.io_result.is_some()
                     || !self.operand_cells.iter().all(Option::is_some) {
                     return false;
                 }
             } else if pcode_constant(fd, clock_op.get_in(2), 0x0438) {
+                if !pcode_size(fd, clock_op.get_in(2), 2) || self.alu1_reused_result.is_some()
+                    || self.io_operand.is_some() || self.io_result.is_some() {
+                    return false;
+                }
                 let [Some(left), Some(right), None, None] = self.operand_cells else { return false };
                 let (Some(mask), Some(result)) = (self.alu1_mask, self.alu1_result) else { return false };
                 if ![left, right, mask].into_iter().all(|op| preceding_op(fd, op, result))
@@ -1946,6 +1968,38 @@ impl DataIssue {
                 } else if samples_ff {
                     return false;
                 }
+            } else if pcode_constant(fd, clock_op.get_in(2), 0x34438) {
+                let [Some(left), Some(right), mask, None] = self.operand_cells else { return false };
+                let capture = self.alu1_result.or(self.alu1_reused_result);
+                let Some(capture) = capture else { return false };
+                if !pcode_size(fd, clock_op.get_in(2), 4) || reads != 1
+                    || self.alu1_result.is_some() == self.alu1_reused_result.is_some()
+                    || self.alu1_mask.is_some() == mask.is_some()
+                    || self.ff_fetch.is_some()
+                    || ![Some(left), Some(right), mask, self.alu1_mask].into_iter().flatten()
+                        .all(|sample| preceding_op(fd, sample, capture))
+                    || !cell_reads.clone().all(|read| preceding_op(fd, read, clock)
+                        && self.reads.iter().flatten().all(|&(_, load)| preceding_op(fd, load, read))) {
+                    return false;
+                }
+                if let Some(mask) = mask {
+                    let op = fd.obank().get(mask).unwrap();
+                    if !pcode_constant(fd, op.get_in(2), 0x4038) { return false; }
+                }
+                if self.io_result.is_some_and(|io| !preceding_op(fd, capture, io))
+                    || self.io_operand.is_some_and(|io| !preceding_op(fd, io, left)) {
+                    return false;
+                }
+                if samples_ff {
+                    let ([Some(first), Some(second)], Some(visibility)) =
+                        (self.ff_captures, self.ff_visibility) else { return false };
+                    if ![first, second].into_iter().all(|ff| preceding_op(fd, capture, ff)
+                        && preceding_op(fd, ff, clock))
+                        || !preceding_op(fd, clock, visibility)
+                        || (visibility != tail && !preceding_op(fd, visibility, tail)) {
+                        return false;
+                    }
+                }
             } else {
                 return false;
             }
@@ -1958,7 +2012,7 @@ impl DataIssue {
             if fd.bb_op_head(block) != Some(fault) || edges.size_out() != 1 || edges.get_out(0) != block
                 || fault_follows(fd, fault,
                     self.reads.iter().flatten().map(|&(_, load)| load).chain(self.store)
-                        .chain(cell_writes.clone()).chain(self.alu1_mask).chain(ff_stages.clone())) {
+                        .chain(cell_writes.clone()).chain(cell_reads.clone()).chain(ff_stages.clone())) {
                 return false;
             }
             let seen = if self.query.is_some_and(|query| preceding_op(fd, query, fault)) {

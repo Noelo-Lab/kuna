@@ -12006,3 +12006,193 @@ fn carmel_compact_operand_reservations_use_retained_cells() {
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &scratch.path().join("operand"), &c);
 }
+
+#[test]
+fn carmel_detached_shift_preserves_full_result_and_live_carry() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let [image, specs, source] = ["shift.xml", "specs", "shift.c"]
+        .map(|name| work.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("CARMEL_ISSUE_SLOT", 0), ("EST", 0x6000), ("CETBL", 0xffff), ("ECFG", 0),
+        ("CECFG1", 0), ("CECFG2", 0), ("FFTV", 0),
+    ], 0, 0);
+    let code = format!("918000f30511{}2bd8002bec00", "2bec002bec00".repeat(6));
+    fs::write(&image, format!(
+        "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+         <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+         <symbol space=\"code\" offset=\"0\" name=\"shift_observer\"/></binaryimage>"
+    )).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        typedef uint64_t undefined8; typedef uint32_t undefined3;\n\
+        #define CONCAT12(h,l) (((uint32_t)(uint8_t)(h) << 16) | (uint16_t)(l))\n\
+        #define CONCAT14(h,l) (((uint64_t)(uint8_t)(h) << 32) | (uint32_t)(l))\n\
+        #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n");
+    for (name, output) in [
+        ("shift_value", "ALU1_RESULT_0 unsigned long long"), ("shift_status", "EST unsigned short"),
+    ] {
+        let out = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "shift_observer", "--assert-strict", "--assert", &format!("return %{output}"),
+                "--assert", "param 0 %A0L unsigned short lo",
+                "--assert", "param 1 %A0H unsigned short hi",
+                "--assert", "param 2 %GB0 unsigned char guard",
+                "--assert", "param 3 %A1L unsigned short count",
+                "--assert", "param 4 %EST_LIVE_IN unsigned short incoming",
+                "--assert", "param 5 %ALU1_FLAGS_0 unsigned long long bitmap",
+            ]));
+        let emitted = String::from_utf8(out.stdout).unwrap();
+        assert!(!emitted.contains("halt_"), "{emitted}");
+        writeln!(c, "#define shift_observer {name}\n{emitted}\n#undef shift_observer").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        if (shift_value(1,0,0,32,0,0) != UINT64_C(0x100000000)) return 1;\n\
+        if (shift_value(1,0,0,40,0,0) != 0 || shift_status(1,0,0,40,0,0) != 0x3001) return 2;\n\
+        if (shift_value(0xfffd,0xffff,0xff,0x7f,0,0) != UINT64_MAX - 1) return 3;\n\
+        if (shift_value(1,0,0x80,0x40,0,0) != UINT64_MAX) return 4;\n\
+        if (shift_status(1,0,0,0,1,0) != 0x3001 || shift_status(1,0,0,40,0,8) != 0x3009) return 5;\n\
+        for (unsigned n = 0; n < 128; ++n) {\n\
+            const uint64_t mask = UINT64_C(0xffffffffff), src = UINT64_C(0x8087654321);\n\
+            uint64_t bits;\n\
+            unsigned carry;\n\
+            if (n < 64) {\n\
+                bits = (src << n) & mask;\n\
+                carry = n == 0 ? 1 : (src >> (n >= 40 ? 0 : 40 - n)) & 1;\n\
+            } else {\n\
+                unsigned d = 128 - n;\n\
+                bits = d >= 40 ? mask : (src >> d) | (mask ^ (mask >> d));\n\
+                carry = d >= 40 || ((src >> (d - 1)) & 1);\n\
+            }\n\
+            uint64_t expected = (bits >> 39) ? (bits | ~mask) : bits;\n\
+            if (shift_value(0x4321,0x8765,0x80,n,1,0) != expected ||\n\
+                (shift_status(0x4321,0x8765,0x80,n,1,0) & 1) != carry) return 6;\n\
+        }\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("shift"), &c);
+}
+
+#[test]
+fn carmel_disconnected_shift_consumes_a_result_only_at_the_same_slot_age() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let [image, specs, source] = ["reuse.xml", "specs", "reuse.c"]
+        .map(|name| work.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("R1", 0x4040), ("CARMEL_ISSUE_SLOT", 0), ("EST", 0),
+        ("EST_LIVE_IN", 0), ("CETBL", 0xffff), ("ECFG", 0), ("PSTATUS", 0),
+        ("CECFG1", 0), ("CECFG2", 0), ("FFTV", 0), ("ALU1_RESULT_5", 0),
+    ], 0, 0);
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        typedef uint64_t undefined8; typedef uint32_t undefined3;\n\
+        volatile unsigned short shift_count;\n");
+    const NOP: &str = "2bec002bec00";
+    for (name, age, consumer, tail) in [
+        ("cold", 4, "c10000f17da4", NOP.repeat(6)),
+        ("reused", 7, "c10000f17da4", NOP.repeat(6)),
+        ("forwarded", 7, "c10000f1b1c4", format!("{}c10000f17db0{}", NOP.repeat(4), NOP.repeat(6))),
+    ] {
+        let code = format!("21ac202bec00{}{consumer}{tail}2bd8002bec00", NOP.repeat(age));
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"reuse_observer\"/></binaryimage>"
+        )).unwrap();
+        let out = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "reuse_observer", "--assert-strict", "--assert", "return %FF1 unsigned short",
+                "--assert", "param 0 %A0L unsigned short lo",
+                "--assert", "data [data,0x4040] volatile unsigned short shift_count",
+            ]));
+        let emitted = String::from_utf8(out.stdout).unwrap();
+        assert!(!emitted.contains("halt_") && emitted.contains("shift_count"), "{emitted}");
+        writeln!(c, "#define reuse_observer {name}\n{emitted}\n#undef reuse_observer").unwrap();
+    }
+    c.push_str("int main(void) {\n\
+        shift_count = 1;\n\
+        if (cold(0x9234) != 0 || reused(0x9234) != 0x9235) return 1;\n\
+        if (forwarded(0x9234) != 0x246a || shift_count != 1) return 2;\n\
+        return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("reuse"), &c);
+}
+
+#[test]
+fn carmel_retained_data_shift_counts_are_defined_in_emitted_c() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let [image, specs, source] = ["shifts.xml", "specs", "shifts.c"]
+        .map(|name| work.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("R1", 0x4040), ("R7", 0xc040), ("RN7", 4), ("A0L", 0x8123), ("RN2", 0x8123),
+        ("RM0", 0), ("RL0", 0), ("RM6", 0), ("RL6", 0), ("PACFG", 0),
+        ("CARMEL_ISSUE_SLOT", 0), ("EST", 0), ("EST_LIVE_IN", 1), ("CETBL", 0xffff),
+        ("ECFG", 0), ("CECFG1", 0), ("CECFG2", 0), ("FFTV", 0), ("ALU1_FLAGS_0", 0),
+        ("EX_IOSPACE_WORD", 0x8123),
+    ], 0, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let configuration = fs::read_to_string(&pspec).unwrap()
+        .replace("</tracked_set>", "<set name=\"EX_OPEN_ACC\" val=\"0x8087654321\"/></tracked_set>")
+        .replace("</context_data>", "<context_set space=\"code\" first=\"0\" last=\"0\">\
+             <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+             <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+             </context_set></context_data>");
+    fs::write(&pspec, configuration).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        typedef uint64_t undefined8; typedef uint32_t undefined3;\n\
+        volatile unsigned short shift_count;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (packet, count_assertion, args, original, arith, wide)) in [
+        ("918000f311cd", "param 0 %A1L unsigned short count", "n", "0xffffff8087654321", true, true),
+        ("8f0000f3af20", "data [data,0xc040] volatile unsigned short shift_count", "", "0xffffffffffff8123", true, false),
+        ("918000f1af54", "data [data,0x4040] volatile unsigned short shift_count", "", "0x8123", false, false),
+        ("c10000f17db0", "data [data,0x4040] volatile unsigned short shift_count", "", "0x81230000", false, false),
+    ].into_iter().enumerate() {
+        let code = format!("{packet}{}2bd8002bec00", "2bec002bec00".repeat(6));
+        fs::write(&image, format!(
+            "<binaryimage arch=\"Carmel:BE:24:default:default\">\
+             <bytechunk space=\"code\" offset=\"0\" readonly=\"true\">{code}</bytechunk>\
+             <symbol space=\"code\" offset=\"0\" name=\"count_observer\"/></binaryimage>"
+        )).unwrap();
+        for (name, output) in [("cell", "ALU1_RESULT_0 unsigned long long"), ("status", "EST unsigned short")] {
+            let out = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                    "count_observer", "--assert-strict", "--assert", &format!("return %{output}"),
+                    "--assert", count_assertion,
+                ]));
+            let emitted = String::from_utf8(out.stdout).unwrap();
+            assert!(!emitted.contains("halt_"), "{emitted}");
+            writeln!(c, "#define count_observer {name}_{i}\n{emitted}\n#undef count_observer").unwrap();
+        }
+        let left_bits = if wide { 40 } else { 32 };
+        writeln!(checks, "for (unsigned n = 0; n < 128; ++n) {{\n\
+            const uint64_t mask = UINT64_C(0xffffffffff), src = UINT64_C({original});\n\
+            uint64_t bits;\n\
+            unsigned carry;\n\
+            shift_count = n;\n\
+            if (n == 0) {{ bits = src & mask; carry = 1; }}\n\
+            else if (n < 64) {{\n\
+                bits = (src << n) & mask;\n\
+                carry = n >= {left_bits} ? ((!{arith} || {wide}) && (src & 1)) : (src >> ({left_bits} - n)) & 1;\n\
+            }} else {{\n\
+                unsigned d = 128 - n;\n\
+                bits = d >= 40 ? ({arith} ? mask : 0) :\n\
+                    ((src & mask) >> d) | ({arith} ? (mask ^ (mask >> d)) : 0);\n\
+                carry = {arith} ? ({wide} ? (src >> (d - 1)) & 1 : (bits >> 15) & 1) :\n\
+                    d <= 48 && ((src >> (d + 15)) & 1);\n\
+            }}\n\
+            if ({arith} && (bits >> 39)) bits |= ~mask;\n\
+            if (cell_{i}({args}) != bits || (status_{i}({args}) & 1) != carry) return {};\n\
+        }}", i + 1).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("shifts"), &c);
+}

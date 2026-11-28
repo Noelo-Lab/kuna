@@ -4024,6 +4024,15 @@ high-word FF2 write. Status uses the issue's retained input bitmap. DATA
 reservation can stop the issue before either result becomes visible.
 Detached signed `EXTRACTS` also produces an issue-cell result without an
 architectural register destination.
+The covered detached shifts likewise publish a full result while using
+the selected slot's retained bitmap. Arithmetic carry is independent
+of the bitmap's ordinary flag writes. A shift through the open
+accumulator port samples its global 40-bit backing instead of a slot.
+The disconnected saved-bound word forms still fetch the count from
+DATA, but do not run a shifter. Their writeback takes the high word of
+the previous result in the same issue slot, to FF1 or to the separate
+IOSPACE descriptor word. The connected IOSPACE source reads that word
+and shifts it; it does not read USER_IO.
 
 Wide extended and unbound guard-source `CALLABS` reads only DATA word
 `0xffff` and zero-extends it to a CODE word address. The encoded literal
