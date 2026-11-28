@@ -5565,6 +5565,12 @@ next issue. An accepted nested entry writes its own frame below the older
 frame, leaving the older return address intact. Skipping an issue never
 changes the value written to the link.
 
+A non-vectored source 2 immediately after a proved omitted right slot
+stacks the compacted next IP, not the physical CODE word of the next
+issue. Its redirect still names the physical issue it enters, including
+an odd sequential target. The lift admits this only in a bounded,
+increment-and-idle corridor with no intervening DATA dependencies.
+
 Lifted absolute peripheral moves use separate `io` and `ext` spaces
 with 16-bit words. Neither aliases a `data` word at the same numeric address.
 The covered long-DATA I/O source does not drive a DATA value onto the bus.

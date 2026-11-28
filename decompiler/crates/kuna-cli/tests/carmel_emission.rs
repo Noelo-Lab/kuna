@@ -8326,6 +8326,56 @@ fn carmel_trap_flushes_the_next_issue_or_follows_its_vector_and_stacks_the_resum
 }
 
 #[test]
+fn carmel_compacted_trap_stacks_logical_link_and_enters_physical_odd_target() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let specs = work.path().join("specs");
+    let image = work.path().join("trap.bin");
+    let source = work.path().join("trap.c");
+    tracked_carmel_entry_specs(&specs, &[
+        ("SP", 0x4040), ("TRAPCTX", 0), ("INTBASE", 2), ("EST", 0), ("ECFG", 0),
+        ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0),
+        ("A0L", 2), ("A1L", 9), ("A2L", 18),
+    ], 0x10800, 0);
+    let mut code = vec![
+        [0xa1, 0xac, 0x20, 0x23, 0x44, 0x91],
+        [0x2b, 0xd0, 0x02, 0x2b, 0xec, 0],
+        [0xa1, 0xac, 0x62, 0x21, 0xac, 0xa4],
+    ];
+    code.extend([[0x2b, 0xec, 0, 0x2b, 0xec, 0]; 6]);
+    code.push([0x2b, 0xd8, 0, 0x2b, 0xec, 0]);
+    fs::write(&image, code.as_flattened()).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        static volatile unsigned short link_lo, link_hi;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (output, expected)) in [("A0L", 3), ("A1L", 9), ("A2L", 19), ("EST", 0), ("SP", 0x4040)]
+        .into_iter().enumerate()
+    {
+        let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "0x10800", "--addr", "--raw-image", "--base", "0x10800", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} unsigned short"),
+                "--assert", "data [data,0x403f] volatile unsigned short link_lo",
+                "--assert", "data [data,0x4040] volatile unsigned short link_hi",
+            ]));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &report["functions"][0];
+        let text = function["code"].as_str().unwrap();
+        assert!(function["error"].is_null() && !text.contains("halt_"), "{function}");
+        writeln!(c, "#define sub_10800 trap_{i}\n{text}\n#undef sub_10800").unwrap();
+        writeln!(checks, "link_lo=0xabcd; link_hi=0x5678;\
+            if (trap_{i}() != {expected} || link_lo != 0x0803 || link_hi != 1) return {};",
+            i + 1).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &work.path().join("trap"), &c);
+}
+
+#[test]
 fn carmel_compact_alu_x_selector_follows_the_physical_lane() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

@@ -100,6 +100,7 @@ pub(crate) struct PhaseDecode<'a> {
     fixed_store: Option<u64>,
     end_unmodeled: Option<u64>,
     omitted: Option<u64>,
+    compact_trap: Option<u64>,
     idle_tick: Option<u64>,
     reset: Option<u64>,
     reset_admission: Option<u64>,
@@ -160,6 +161,7 @@ impl<'a> PhaseDecode<'a> {
         let fixed_store = index(b"carmel_single_data_store");
         let end_unmodeled = index(b"carmel_end_unmodeled_issue");
         let omitted = index(b"carmel_omitted_sequential_slot");
+        let compact_trap = index(b"carmel_prove_compact_trap");
         let idle_tick = index(b"carmel_record_idle_admission");
         let reset = index(b"carmel_d2_reset");
         let reset_admission = index(b"carmel_sample_reset_admission");
@@ -217,7 +219,7 @@ impl<'a> PhaseDecode<'a> {
         let saved = translate.set_context_read_override(word, 0, 0);
         translate.set_context_read_override(word, saved.0 | bits, saved.1 | bits);
         Some(Self { arch, translate, word, saved, tick, admission, entry_admission, redirect, delay_tick, delay_mask,
-            fixed_read_tick, fixed_load, fixed_store, end_unmodeled, omitted, idle_tick, reset, register_ex, data_ex, address_ex,
+            fixed_read_tick, fixed_load, fixed_store, end_unmodeled, omitted, compact_trap, idle_tick, reset, register_ex, data_ex, address_ex,
             operand_fetch, reset_admission, reset_ex_end,
             staged_data, repeat_r3, repeat_d2_write, repeat_of, issue_slot, isolated_result,
             io_address, program_pairs, speculative_delay, address_generation_end, ff, data, cells,
@@ -313,6 +315,8 @@ impl<'a> PhaseDecode<'a> {
                 markers.push((op_id, offset, Mark::EndUnmodeled));
             } else if Some(index) == self.omitted {
                 markers.push((op_id, offset, Mark::Omitted));
+            } else if Some(index) == self.compact_trap {
+                markers.push((op_id, offset, Mark::CompactTrap));
             } else if Some(index) == self.fixed_load || Some(index) == self.fixed_store {
                 markers.push((op_id, offset, Mark::FixedAccess));
             } else if Some(index) == self.delay_mask {
@@ -399,8 +403,12 @@ impl<'a> PhaseDecode<'a> {
         for write in repeat_writes {
             lower_copy(fd, write, 1);
         }
-        if let Some(&(_, offset, _)) = markers.iter().find(|(_, _, kind)| *kind == Mark::Omitted) {
-            prove_omitted_prefix(fd, visits, &markers, offset)?;
+        let omitted = markers.iter().find_map(|&(_, offset, kind)| (kind == Mark::Omitted).then_some(offset));
+        let trap = markers.iter().find_map(|&(_, offset, kind)| (kind == Mark::CompactTrap).then_some(offset));
+        if let Some(offset) = omitted {
+            prove_omitted_prefix(fd, visits, &markers, offset, trap)?;
+        } else if let Some(offset) = trap {
+            return Err(KunaError::lowlevel(format!("Unproved Carmel compact TRAP prefix at CODE {:#x}", offset / 3)));
         }
         let reset_sites: BTreeSet<_> = resets.iter()
             .map(|&op| fd.obank().get(op).unwrap().get_addr().get_offset()).collect();
@@ -515,7 +523,7 @@ impl<'a> PhaseDecode<'a> {
                 cleanup.push(marker);
             } else {
                 known.entry(offset).or_default().address = true;
-                if matches!(kind, Mark::EndUnmodeled | Mark::FixedAccess | Mark::Omitted)
+                if matches!(kind, Mark::EndUnmodeled | Mark::FixedAccess | Mark::Omitted | Mark::CompactTrap)
                     || (kind == Mark::Slot && data_delays.contains_key(&offset)) {
                     cleanup.push(marker);
                 }
@@ -1465,6 +1473,7 @@ enum Mark {
     FixedAccess,
     FfVisibility,
     Omitted,
+    CompactTrap,
     DataSchedule,
     Copy,
     StatusRead,
@@ -1472,7 +1481,7 @@ enum Mark {
 }
 
 fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u64, Mark)],
-                        omitted: u64) -> KunaResult<()> {
+                        omitted: u64, trap: Option<u64>) -> KunaResult<()> {
     let unproved = || KunaError::lowlevel(format!(
         "Unproved Carmel control flow after omitted sequential slot at CODE {:#x}", omitted / 3,
     ));
@@ -1480,12 +1489,22 @@ fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u6
     if omitted <= entry || markers.iter().any(|&(_, _, kind)| matches!(kind, Mark::Redirect | Mark::Slot)) {
         return Err(unproved());
     }
+    if let Some(trap) = trap {
+        if omitted != entry + 3 || trap != omitted + 3
+            || markers.iter().filter(|&&(_, _, kind)| kind == Mark::Omitted).count() != 1
+            || markers.iter().filter(|&&(_, _, kind)| kind == Mark::CompactTrap).count() != 1 {
+            return Err(unproved());
+        }
+    }
+    let linear = |from: &Address, to: &Address| contiguous(visits, from, to)
+        || trap.is_some_and(|trap| from.get_offset() == trap && to.get_offset() == trap + 9);
     let modeled: BTreeSet<_> = markers.iter().filter_map(|&(_, offset, kind)|
-        matches!(kind, Mark::Tick | Mark::Idle | Mark::Omitted).then_some(offset)).collect();
+        matches!(kind, Mark::Tick | Mark::Idle | Mark::Omitted | Mark::CompactTrap).then_some(offset)).collect();
     let mut returned = None;
     let mut unknown = None;
     let mut first = u64::MAX;
     let mut last = 0;
+    let mut stores = 0;
     let graph = fd.bblocks_ref();
     for n in 0..fd.bblocks_get_size() {
         let block = fd.bblocks_get_block(n);
@@ -1496,6 +1515,15 @@ fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u6
             let op = fd.obank().get(id).unwrap();
             let addr = op.get_addr();
             let offset = addr.get_offset();
+            if let Some(trap) = trap {
+                if op.code() == OpCode::CPUI_STORE {
+                    if offset != trap { return Err(unproved()); }
+                    stores += 1;
+                }
+                if offset <= trap + 9 && op.code() == OpCode::CPUI_LOAD {
+                    return Err(unproved());
+                }
+            }
             if op.get_halt_type() != 0 || matches!(op.code(),
                 OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
                 || previous.is_some_and(|from| !contiguous(visits, from, addr))
@@ -1518,11 +1546,19 @@ fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u6
         for edge in 0..edges.size_out() {
             let Some(head) = fd.bb_op_head(edges.get_out(edge)) else { return Err(unproved()) };
             let to = fd.obank().get(head).unwrap().get_addr();
-            if !contiguous(visits, from, to) { return Err(unproved()) }
+            if !linear(from, to) { return Err(unproved()) }
         }
     }
     if first != entry || returned != Some(last) || unknown.is_some_and(|offset| offset != last) {
         return Err(unproved());
+    }
+    if let Some(trap) = trap {
+        let idle: BTreeSet<_> = markers.iter().filter_map(|&(_, offset, kind)|
+            (kind == Mark::Idle).then_some(offset)).collect();
+        if stores != 2 || last <= trap + 9
+            || modeled.range(trap + 10..last).any(|offset| !idle.contains(offset)) {
+            return Err(unproved());
+        }
     }
     Ok(())
 }

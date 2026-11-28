@@ -338,6 +338,7 @@ pub(super) fn frame(
         loader.load_fill(&mut fetch, &Address::new(Rc::clone(code), addr))?;
         let mut logical_omissions = Vec::new();
         let mut relative_gotos = Vec::new();
+        let mut trap_prefix = false;
         while addr < end {
             let following_size = if addr + FETCH < end {
                 loader.load_fill(&mut next, &Address::new(Rc::clone(code), addr + FETCH))?;
@@ -393,6 +394,12 @@ pub(super) fn frame(
                 paint(&mut result.next_sizes, NEXT, addr, following_size);
             }
             if left == Issue::Parallel {
+                if trap_prefix && following_size == SLOT as u32
+                    && logical_omissions.as_slice() == [addr - SLOT]
+                    && compact_target::trap_link(&fetch, &next)
+                {
+                    paint(&mut result.specializations, compact_target::TRAP, addr, 1);
+                }
                 if let Some(logical) = compact_target::logical_target(addr, &fetch)
                     .filter(|target| (start..end).contains(target))
                 {
@@ -424,6 +431,7 @@ pub(super) fn frame(
             }
             on_fetch(loader, addr, &fetch)?;
             preceding = addrupdate::Preceding::from_fetch(&fetch);
+            trap_prefix = compact_target::trap_prefix(&fetch);
             std::mem::swap(&mut fetch, &mut next);
             addr += FETCH;
         }

@@ -272,6 +272,7 @@ define pcodeop carmel_sample_program_pairs;
 define pcodeop carmel_prove_speculative_delay;
 define pcodeop carmel_end_unmodeled_issue;
 define pcodeop carmel_omitted_sequential_slot;
+define pcodeop carmel_prove_compact_trap;
 define pcodeop carmel_capture_ff_before_ex;
 define pcodeop carmel_sample_ff_at_of;
 define pcodeop carmel_sample_ff_at_ex;
@@ -361,6 +362,7 @@ define context contextreg
     carmel_immutable_code = (409,409) noflow
     carmel_speculative_delay_mapped = (410,410) noflow
     carmel_compact_sub_agu = (416,416) noflow
+    carmel_compact_trap = (417,417) noflow
     carmel_horizon_break_mapped = (432,432) noflow
     carmel_sequential_repeat_peer = (424,424) noflow
     carmel_block_repeat_peer = (425,427) noflow
@@ -18985,13 +18987,33 @@ macro trap_vector_word(vector, target) {
     goto [target];
     <ignored>
 }
-:"TRAP 2" "||" nop_right is ((carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd002); (slot_mode=0 & nop_right)) & link_2_0 & trap_resume {
+:"TRAP 2" "||" nop_right is ((carmel_issue=1 & slot_mode=0 & carmel_compact_trap=0 & slot_0_22=0x2bd002); (slot_mode=0 & nop_right)) & link_2_0 & trap_resume {
     local duplicate:1;
     trap_duplicate(2:1, duplicate);
     if (duplicate) goto <ignored>;
     push_trap(link_2_0, 2:1);
     goto trap_resume;
     <ignored>
+}
+
+compact_trap_proof: is (carmel_phase_emit=0 | carmel_single_issue=1 | hw_loop_actions=1) { }
+compact_trap_proof: is $(LIVE_STATUS_PHASE) { carmel_prove_compact_trap(); }
+
+:"TRAP 2" "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & carmel_compact_trap=1 & slot_0_22=0x2bd002
+     & link_1_0 & trap_resume & compact_trap_proof & ex_status & ex_status_done & ce_idle_tick);
+    (slot_mode=0 & nop_right) {
+    build compact_trap_proof;
+    local duplicate:1;
+    trap_duplicate(2:1, duplicate);
+    if (duplicate) goto <ignored>;
+    build ex_status;
+    push_trap(link_1_0, 2:1);
+    publish_ce_feedback(ex_status & 0xcfff, ex_status);
+    build ex_status_done;
+    build ce_idle_tick;
+    goto trap_resume;
+  <ignored>
 }
 :"TRAP 3" "||" nop_right is ((carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd003); (slot_mode=0 & nop_right)) & link_2_0 & trap_resume {
     if (TRAPCTX != 0) goto <ignored>;
