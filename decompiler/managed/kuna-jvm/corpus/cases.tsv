@@ -2172,3 +2172,5 @@ case	kuna-fixes/pkg/TestUnassignableValue	Kuna Fixes	kuna-fixes/classes/pkg/Test
 case	kuna-fixes/pkg/TestParamsOnlyTable	Kuna Fixes	kuna-fixes/classes/pkg/TestParamsOnlyTable
 # kuna-fixes/src/pkg/TestTypeVariableCopyOrder.java, javac 21.0.13.1 (-g:none --release 17)
 case	kuna-fixes/pkg/TestTypeVariableCopyOrder	Kuna Fixes	kuna-fixes/classes/pkg/TestTypeVariableCopyOrder
+# kuna-fixes/src/pkg/TestForEachWildcardElement.java, javac 21.0.13.1 (-g:none --release 17)
+case	kuna-fixes/pkg/TestForEachWildcardElement	Kuna Fixes	kuna-fixes/classes/pkg/TestForEachWildcardElement

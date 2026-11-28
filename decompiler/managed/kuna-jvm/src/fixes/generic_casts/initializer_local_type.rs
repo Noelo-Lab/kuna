@@ -496,7 +496,8 @@ fn names_only(t: &VarType, vars: &[VarType]) -> bool {
 
 /// The variable and element type of each for-each loop of `root` whose
 /// iterable's type gives one: an array's component or the argument it gives
-/// `Iterable`.
+/// `Iterable`, of `? extends T` its bound `T` (the element's type is the
+/// capture of the wildcard, which `T` accepts, JLS 14.14.2).
 fn for_each_elements(root: RootStatement) -> Vec<(VarExprent, VarType)> {
     let mut loops: Vec<DoStatement> = Vec::new();
     collect_for_each(root.0, &mut loops);
@@ -518,6 +519,11 @@ fn for_each_elements(root: RootStatement) -> Vec<(VarExprent, VarType)> {
         } else {
             None
         };
+        let element = element.and_then(|e| match e.try_as_generic().map(|g| g.get_wildcard()) {
+            Some(GenericType::WILDCARD_EXTENDS) => Some(GenericType::with_wildcard(&e, GenericType::WILDCARD_NO)),
+            Some(GenericType::WILDCARD_NO) | None => Some(e),
+            Some(_) => None,
+        });
         if let Some(element) = element {
             out.push((item, element));
         }

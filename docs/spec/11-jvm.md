@@ -1119,7 +1119,10 @@ the value's own, so every accepted read compiles as it did. The type is the loca
 every inference that reads it (`raw_receiver_erasure` included). A local (not compounded)
 every value of which has one type variable's type (or is `null`, the local itself or a
 conditional of such), and the variable of a for-each whose iterable's element type is a
-type variable, is declared with that variable when it is in scope (the method's or, for an
+type variable (for an `Iterable<? extends T>` it is `T`: the element is of the wildcard's
+capture, which `T` accepts, JLS 14.14.2; Guava's `for (Object var4 : keys)` over an
+`Iterable<? extends K> keys` then failed at `this.get(var4)`, case
+`TestForEachWildcardElement`; `? super T` and `?` give `Object`), is declared with that variable when it is in scope (the method's or, for an
 instance method, the class's) and erases to the local's type: `for (N item : source)
 map.put(item.toString(), item)` for a `List<N> source` and a `Map<String, N> map` printed
 `for (Number var3 : var1)`, which does not compile. A variable of a type variable accepts
