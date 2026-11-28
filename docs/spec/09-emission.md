@@ -1927,11 +1927,17 @@ objects from `tests/fixtures/wide-integer-emission/`; `kuna-cli/tests/wide_shift
 executes the emitted C at O0/O2 under UBSan over signed boundary bit patterns.
 
 **(kuna) Variable shifts of small 64-bit constants in C.** Constant folding
-can turn the shiftee of a 64-bit logical shift into an integer literal that C
-would evaluate at 32 bits. `p9_emit/kuna_constantshift.rs (plan_wide_literal)`
-converts the literal before either direction of variable shift and restores
-the declared result's signedness if needed. Widening only the result cannot
-repair the shift at counts from 32 to 63.
+can leave a literal of at most 32 bits as the shiftee of a 64-bit logical
+shift by a variable count, and C shifts the literal at its own type: a signed
+`long` overflows at large left counts (`1L << 63` is undefined), and a literal
+without the 64-bit suffix, such as an enumerator, is shifted at 32 bits.
+`p9_emit/kuna_constantshift.rs (plan_wide_literal)` converts the literal to
+the unsigned 64-bit type before the shift and restores the declared result's
+signedness if needed. It leaves the shifts C already computes for every count
+as they are: a right shift of a suffixed literal, which is nonnegative, an
+unsigned suffixed literal, and a signed one that the count's known bits cannot
+carry past bit 62 (`1L << (n & 0x1f)`). Widening only the result cannot
+repair the shift.
 
 **(kuna) Wrapping widened additions — `option wrapadd`.** A four-byte addition
 whose result a wider sign extension observes, such as MIPS `addiu` or RISC-V

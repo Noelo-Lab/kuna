@@ -150,7 +150,11 @@ fn wide_literal_shifts_execute_before_result_conversion() {
                 .args(["--assert-strict", "--assert",
                        &format!("prototype {name} unsigned long long {name}(unsigned int count)")]),
         );
-        code.push_str(&String::from_utf8(output.stdout).unwrap());
+        let text = String::from_utf8(output.stdout).unwrap();
+        if name == "literal_right" {
+            assert!(!text.contains("(unsigned long)"), "{text}");
+        }
+        code.push_str(&text);
         code.push('\n');
     }
     code.push_str("int main(void) {\n\
