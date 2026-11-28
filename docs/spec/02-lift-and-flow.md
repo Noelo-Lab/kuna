@@ -5722,9 +5722,21 @@ has elapsed. Without the assertion the incoming writeback window is unknown.
 The assertion does not seed issue cells, remove port-conflict checks, or
 apply at an internal edge or to later writebacks.
 
-The parallel-left signed `MOVE A2/A3,*R0` with an idle peer reserves one
-DATA word without updating `R0`. It writes the entire sign-filled guard
-byte. Its phase-checked path arbitrates against a same-clock older store.
+The covered unqualified indexed moves read one word from the incoming
+pointer, apply the corresponding `RN` update, and sign-extend the word
+into the full accumulator and guard byte. The update precedes the read
+port check. A same-clock older store can reserve a port before its value
+becomes visible; the first two younger issue positions still read the
+old word when both accesses fit. Sequential slots count separately.
+
+The isolated compact DATA `OR` captures two independent word addresses
+before either postincrement. Its `CE1` form can veto both reservations
+and updates before a separate result gate is reached. The isolated wide
+DATA `OR` combines the low and wrapping high words of one long operand
+with a zero-extended word at a separate address. It reserves all three
+words before publishing the full accumulator and flags. These forms do
+not cover read/modify/write or mixed writeback schedules.
+
 The initial mapped sequential NOP pair also binds the otherwise open
 receivers of the immediately following covered parallel `ADDRUPDATE`.
 An isolated or later address update has no such binding.

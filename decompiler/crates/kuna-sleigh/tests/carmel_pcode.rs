@@ -517,7 +517,7 @@ fn compact_data_move_reads_the_old_address_and_uses_the_new_signed_increment() {
 }
 
 #[test]
-fn compact_indirect_signed_move_uses_the_unmodified_r0_and_sign_extends() {
+fn compact_indexed_signed_move_loads_the_old_r0_and_postincrements() {
     for (packet, dest, peer, word, result, flags) in [
         (0x31dc90, "A2", "A3", 0xabcd, 0xffffffabcd, 0x14),
         (0x31dcd0, "A3", "A2", 0, 0, 0xc),
@@ -531,7 +531,7 @@ fn compact_indirect_signed_move_uses_the_unmodified_r0_and_sign_extends() {
         m.start(0).unwrap();
         assert_eq!(m.step(), 6);
         assert_eq!((m.reg(dest), m.reg(peer), m.reg("EST")), (result, old_peer, flags));
-        assert_eq!((m.reg("R0"), m.reg("RN0"), m.data(0x4100)), (0x4100, 3, word));
+        assert_eq!((m.reg("R0"), m.reg("RN0"), m.data(0x4100)), (0x4103, 3, word));
     }
 }
 

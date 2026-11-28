@@ -2211,7 +2211,8 @@ fn carmel_parallel_short_stores_reserve_ports_before_result_veto() {
     }
     const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
     const INC: [u8; 6] = [0x21, 0xac, 0x62, 0x2b, 0xec, 0];
-    const MOVE_PAIR: [u8; 6] = [0x31, 0x50, 0x11, 0x31, 0x50, 0x33];
+    const QUALIFIED: [u8; 6] = [0x31, 0x50, 0x11, 0x31, 0x50, 0x33];
+    const UNQUALIFIED: [u8; 6] = [0x31, 0x50, 0x10, 0x31, 0x50, 0x32];
     const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
     let scratch = tempfile::tempdir().unwrap();
     let binary = scratch.path().join("paired-store.bin");
@@ -2221,21 +2222,23 @@ fn carmel_parallel_short_stores_reserve_ports_before_result_veto() {
         static jmp_buf conflict;\nstatic void carmel_data_write_conflict(void) { longjmp(conflict, 1); }\n\
         static volatile unsigned short mem_left, mem_right;\n");
     let mut checks = String::new();
-    for (i, (left, right, gap, cfg1, cfg2, table, ecfg, expected)) in [
-        (0x40, 0x40, 0, 0x1000, 0x1000, 0, 0, Some((0xa12b, 0x783c, 0))),
-        (0x40, 0x40, 0, 0x1000, 0x1000, 0xffff, 0, None),
-        (0x4040, 0x4042, 0, 0x1000, 0x1000, 0, 0, None),
-        (0x4040, 0x4041, 0, 0x1000, 0x1000, 0xffff, 32, Some((0xc091, 0x32a1, 0x3000))),
-        (0x4040, 0x8040, 0, 0x1000, 0x1000, 0xff00, 0, Some((0xa12b, 0x6543, 0x2000))),
-        (0x4040, 0x8040, 3, 0x1888, 0x0888, 0x8080, 0, Some((0x8123, 0x783c, 0x3009))),
-        (0x4040, 0x8040, 5, 0x0888, 0x0888, 0x8080, 0, Some((0x8123, 0x6543, 0x3009))),
+    for (i, (packet, left, right, gap, cfg1, cfg2, table, ecfg, expected)) in [
+        (QUALIFIED, 0x40, 0x40, 0, 0x1000, 0x1000, 0, 0, Some((0xa12b, 0x783c, 0))),
+        (QUALIFIED, 0x40, 0x40, 0, 0x1000, 0x1000, 0xffff, 0, None),
+        (QUALIFIED, 0x4040, 0x4042, 0, 0x1000, 0x1000, 0, 0, None),
+        (QUALIFIED, 0x4040, 0x4041, 0, 0x1000, 0x1000, 0xffff, 32, Some((0xc091, 0x32a1, 0x3000))),
+        (QUALIFIED, 0x4040, 0x8040, 0, 0x1000, 0x1000, 0xff00, 0, Some((0xa12b, 0x6543, 0x2000))),
+        (QUALIFIED, 0x4040, 0x8040, 3, 0x1888, 0x0888, 0x8080, 0, Some((0x8123, 0x783c, 0x3009))),
+        (QUALIFIED, 0x4040, 0x8040, 5, 0x0888, 0x0888, 0x8080, 0, Some((0x8123, 0x6543, 0x3009))),
+        (UNQUALIFIED, 0x4100, 0x4101, 0, 0, 0, 0, 0, Some((0x8123, 0x6543, 0))),
+        (UNQUALIFIED, 0x4100, 0x8100, 0, 0, 0, 0, 0, Some((0x8123, 0x6543, 0))),
     ].into_iter().enumerate() {
         let mut code = vec![NOP; 6];
         if gap != 0 {
             code.push(INC);
             code.extend(std::iter::repeat_n(NOP, gap));
         }
-        code.extend([MOVE_PAIR, NOP, NOP, NOP, NOP, NOP, RET, NOP]);
+        code.extend([packet, NOP, NOP, NOP, NOP, NOP, RET, NOP]);
         fs::write(&binary, code.as_flattened()).unwrap();
         let specs = scratch.path().join(format!("paired-store-specs-{i}"));
         tracked_carmel_entry_specs(&specs, &[
@@ -2243,6 +2246,18 @@ fn carmel_parallel_short_stores_reserve_ports_before_result_veto() {
             ("A0H", 0x8123), ("A1H", 0x6543), ("A1L", 0xffff),
             ("CECFG1", cfg1), ("CECFG2", cfg2), ("CETBL", table), ("ECFG", ecfg),
         ], 0, 0);
+        if packet == UNQUALIFIED {
+            let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", &specs).arg("raw-pcode").arg(&binary).args([
+                    "0xc", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+                    "--base", "0", "--count", "1", "--json",
+                ]));
+            let raw: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let [issue] = raw["instructions"].as_array().unwrap().as_slice() else { panic!("{raw}"); };
+            assert_eq!(issue["bytes"], "315010315032", "{issue}");
+            assert_eq!(issue["ops"].as_array().unwrap().iter()
+                .filter(|op| op["opcode"] == "STORE").count(), 2, "{issue}");
+        }
         let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
         kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
             "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
@@ -8830,6 +8845,142 @@ fn carmel_wide_load_execution_ports_and_retired_status_execute_in_emitted_c() {
 }
 
 #[test]
+fn carmel_explicit_indexed_data_reads_respect_wb() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    const STORE: [u8; 6] = [0x80, 0x24, 0x68, 0xc6, 0x40, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [specs, binary, source, exe] = ["specs", "indexed.bin", "indexed.c", "indexed.exe"]
+        .map(|name| temp.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("A0H", 0x2468), ("A1L", 0x17), ("R0", 0x0300), ("RN0", 0), ("R1", 0x0301), ("RN1", 2),
+        ("R3", 0x0300), ("PACFG", 0), ("ECFG", 0), ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0), ("EST", 0),
+    ], 0, 0);
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        static volatile unsigned short cell, other;\n");
+    let mut checks = String::new();
+    for (i, (body, projections, final_cell)) in [
+        (
+            &[[0xb1, 0x52, 0x70, 0x31, 0xdc, 0x50], [0xb1, 0xdc, 0x90, 0x31, 0xdc, 0xd0]][..],
+            &[("A1L", 0xabcd), ("A2L", 0xabcd), ("A3L", 0x2468), ("R3", 0x0301)][..],
+            0x2468u16,
+        ),
+        (
+            &[STORE, [0x80, 0x9a, 0xbc, 0xc6, 0x40, 0],
+              [0x31, 0xdc, 0x50, 0x2b, 0xec, 0], [0x31, 0xdc, 0x90, 0x2b, 0xec, 0],
+              [0x2b, 0xec, 0, 0x31, 0xdc, 0xd0]][..],
+            &[("A1L", 0xabcd), ("A2L", 0x2468), ("A3L", 0x9abc)][..],
+            0x9abc,
+        ),
+        (
+            &[STORE, [0x21, 0xac, 0x62, 0x2b, 0xec, 0], [0x31, 0xdc, 0x92, 0x2b, 0xec, 0]][..],
+            &[("A1L", 0x18), ("A2L", 0x1357), ("R1", 0x0303)][..],
+            0x2468,
+        ),
+    ].into_iter().enumerate() {
+        let mut code = vec![NOP; 3];
+        code.extend_from_slice(body);
+        code.extend([NOP; 6]);
+        code.push(RET);
+        fs::write(&binary, code.as_flattened()).unwrap();
+        for &(reg, expected) in projections {
+            let out = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                    "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                    "--json", "--assert-strict", "--assert", &format!("return %{reg} unsigned short"),
+                    "--assert", "data [data,0x0300] volatile unsigned short cell",
+                    "--assert", "data [data,0x0301] volatile unsigned short other",
+                ]));
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let function = &report["functions"][0];
+            assert!(function["error"].is_null(), "{function}");
+            let body = function["code"].as_str().unwrap();
+            assert!(!body.contains("halt_"), "{body}");
+            let name = format!("indexed_{i}_{reg}");
+            writeln!(c, "#define sub_0 {name}\n{body}\n#undef sub_0").unwrap();
+            writeln!(checks,
+                "cell = 0xabcd; other = 0x1357; \
+                 if ({name}() != {expected:#x} || cell != {final_cell:#x} || other != 0x1357) return {};",
+                i + 1).unwrap();
+        }
+    }
+    writeln!(c, "int main(void) {{\n{checks}\nreturn 0;\n}}").unwrap();
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
+fn carmel_data_or_uses_independent_long_and_word_addresses() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [binary, source, exe] = ["or.bin", "or.c", "or.exe"].map(|name| temp.path().join(name));
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+        static _Noreturn void carmel_data_read_conflict(void) { abort(); }\n\
+        static volatile unsigned short left = 0x0130, high = 0x8123, right = 0x4005;\n");
+    let mut checks = String::new();
+    for (i, (packet, left, right, projections)) in [
+        ([0x69, 0xa4, 0x23, 0x2b, 0xec, 0], 0x4040, 0x4042,
+         &[("A4L", 0x5151), ("R0", 0x4040), ("R1", 0x4042), ("EST", 0)][..]),
+        ([0x69, 0xa4, 0x22, 0x2b, 0xec, 0], 0x4040, 0x4041,
+         &[("A4L", 0x4135), ("R0", 0x4041), ("R1", 0x4042), ("EST", 0)][..]),
+        ([0x81, 0, 0, 0xe2, 0x21, 0], 0x0040, 0x8040,
+         &[("A0L", 0x4135), ("A0H", 0x8123), ("GB0", 0), ("EST", 0x20)][..]),
+    ].into_iter().enumerate() {
+        let specs = temp.path().join(format!("or-specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("R0", left), ("R1", right), ("A4L", 0x5151), ("GB0", 0x37),
+            ("PACFG", 0), ("EST", 0), ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0),
+            ("ECFG", 0), ("CE_ADMISSION_BEFORE_0", 0),
+        ], 0, 0);
+        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+        let original = fs::read_to_string(&pspec).unwrap();
+        fs::write(&pspec, original.replacen("</context_data>",
+            "<context_set space=\"code\" first=\"0\" last=\"0\">\
+             <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+             <set name=\"carmel_entry_wb_empty\" val=\"1\"/></context_set></context_data>", 1)).unwrap();
+        let mut code = vec![packet];
+        code.extend([NOP; 6]);
+        code.push(RET);
+        fs::write(&binary, code.as_flattened()).unwrap();
+        for &(reg, expected) in projections {
+            let ctype = if reg == "GB0" { "unsigned char" } else { "unsigned short" };
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuna"));
+            cmd.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{reg} {ctype}"),
+                "--assert", &format!("data [data,{left:#x}] volatile unsigned short left"),
+                "--assert", &format!("data [data,{right:#x}] volatile unsigned short right"),
+            ]);
+            if i == 2 {
+                cmd.args(["--assert", "data [data,0x0041] volatile unsigned short high"]);
+            }
+            let out = common::process::required_output(&mut cmd);
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let function = &report["functions"][0];
+            assert!(function["error"].is_null(), "{function}");
+            let body = function["code"].as_str().unwrap();
+            assert!(!body.contains("halt_"), "{body}");
+            let name = format!("or_{i}_{reg}");
+            writeln!(c, "#define sub_0 {name}\n{body}\n#undef sub_0").unwrap();
+            writeln!(checks,
+                "if ({name}() != {expected:#x} || left != 0x0130 || high != 0x8123 || right != 0x4005) return {};",
+                i + 1).unwrap();
+        }
+    }
+    writeln!(c, "int main(void) {{\n{checks}\nreturn 0;\n}}").unwrap();
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
 fn carmel_wide_limit_source_lanes_execute_in_emitted_c() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
@@ -10418,7 +10569,7 @@ fn carmel_cliw_entry_read_requires_empty_older_writeback() {
 }
 
 #[test]
-fn carmel_signed_r0_load_requires_a_proved_writeback_window() {
+fn carmel_indexed_r0_load_requires_a_proved_writeback_window() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
     }
@@ -10430,8 +10581,8 @@ fn carmel_signed_r0_load_requires_a_proved_writeback_window() {
     let arch = "Carmel:BE:24:default:default";
     let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
     tracked_carmel_entry_specs(&specs, &[
-        ("R0", 0x4148), ("RN0", 3), ("EST", 0), ("CECFG1", 0),
-        ("CECFG2", 0), ("CETBL", 0), ("ECFG", 0),
+        ("R0", 0x4148), ("RN0", 3), ("PACFG", 0), ("EST", 0), ("CECFG1", 0), ("CECFG2", 0),
+        ("CETBL", 0), ("ECFG", 0),
     ], 0, 0);
     fs::write(&image, format!(
         "<binaryimage arch=\"{arch}\">\

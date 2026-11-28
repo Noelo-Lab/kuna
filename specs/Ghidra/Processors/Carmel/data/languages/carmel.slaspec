@@ -361,6 +361,7 @@ define context contextreg
 define token slot (24)
     slot_raw = (0,23) hex
     slot_mode = (23,23)
+    slot_1_22 = (1,22)
     slot_18_22 = (18,22)
     slot_14_17 = (14,17)
     inc_source = (1,5)
@@ -7834,6 +7835,17 @@ macro compact_r3_store(source, qualified, cfg, bank) {
 :^compact_store_first is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & compact_store_first & move_store_left & move_store_left_ce {
     compact_r3_store(move_store_left, move_store_left_ce, CECFG1, 0:2);
 }
+:^compact_store_first is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0))
+    & compact_store_first & move_store_left & move_store_left_ce=0
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick {
+    local address:2 = R3;
+    modify_native_agu(R3, 1:2, RM2, RL2, RM2_ALIGN, 6:4, 4:2);
+    local source:2 = move_store_left;
+    local word:2 = source s>> ((ECFG >> 5) & 1);
+    phase_wb_data_word(address, word);
+    clock_ce();
+    build ce_single_tick;
+}
 :^compact_store_first "||" nop_right is (carmel_issue=1 & slot_mode=0 & compact_store_first & move_store_left & move_store_left_ce); (slot_mode=0 & nop_right) {
     compact_r3_store(move_store_left, move_store_left_ce, CECFG1, 0:2);
 }
@@ -7920,6 +7932,16 @@ indexed_load_first: "MOVE" "CE1" indexed_load_acc,"*"^indexed_load_ptr^"+="^inde
 indexed_load_second: "MOVE" indexed_load_acc,"*"^indexed_load_ptr^"+="^indexed_load_inc is $(COMPACT_INDEXED_WORD) & slot_0_0=0 { }
 indexed_load_second: "MOVE" "CE2" indexed_load_acc,"*"^indexed_load_ptr^"+="^indexed_load_inc is $(COMPACT_INDEXED_WORD) & slot_0_0=1 { }
 
+macro compact_indexed_word_result(word, lo, hi, guard, bank, flags) {
+    local negative:1 = word s< 0;
+    lo = word;
+    hi = 0 - zext(negative);
+    guard = 0 - negative;
+    local shift:2 = bank * 6;
+    local nz:2 = (zext(word == 0) << 3) | (zext(negative) << 4);
+    flags = (flags & ~(0x3b:2 << shift)) | (nz << shift);
+}
+
 macro compact_indexed_word_load(ptr, step, lane, lo, hi, guard, qualified, cfg, bank) {
     local enabled:2 = 1;
     local check:1 = qualified;
@@ -7932,13 +7954,7 @@ macro compact_indexed_word_load(ptr, step, lane, lo, hi, guard, qualified, cfg, 
     modify_ptr(ptr, step, RM0, RL0, lane, 1:2);
     local word:2 = *[data]:2 address;
     if (enabled == 0) goto <publish>;
-    local negative:1 = word >= 0x8000;
-    lo = word;
-    hi = zext(negative) * 0xffff;
-    guard = negative * 0xff;
-    local shift:2 = bank * 6;
-    local nz:2 = (zext(word == 0) << 3) | (zext(negative) << 4);
-    flags = (flags & ~(0x3b:2 << shift)) | (nz << shift);
+    compact_indexed_word_result(word, lo, hi, guard, bank, flags);
   <publish>
     publish_alu_ce(flags);
 }
@@ -8583,41 +8599,107 @@ macro wide_isolated_rf0_sub(left, right) {
 @undef WIDE_ALU_MARKED
 @undef WIDE_ALU_PHASE
 
-macro compact_indirect_signed_move(word, lo, hi, guard) {
-    local negative:1 = word s< 0;
-    lo = word;
-    hi = 0 - zext(negative);
-    guard = 0 - negative;
-    local flags:2 = (zext(word == 0) << 3) | (zext(negative) << 4);
-    publish_alu_ce((EST & 0xcfc4) | flags);
-}
-
-@define COMPACT_INDIRECT_SIGNED_MOVE "carmel_issue=1 & slot_mode=0 & slot_9_22=0x18ee & slot_1_5=8 & slot_0_0=0 & (slot_6_8=2 | slot_6_8=3) & indexed_load_acc"
-@define COMPACT_INDIRECT_SIGNED_PORTS "indexed_load_lo & indexed_load_hi & indexed_load_guard"
-
-:MOVE indexed_load_acc,"*R0" "||" nop_right is
-    ($(COMPACT_INDIRECT_SIGNED_MOVE)); (slot_mode=0 & nop_right) unimpl
-
-:MOVE indexed_load_acc,"*R0" "||" nop_right is
-    ($(COMPACT_INDIRECT_SIGNED_MOVE) & $(COMPACT_INDIRECT_SIGNED_PORTS) & carmel_phase_emit=0);
-    (slot_mode=0 & nop_right) {
-    local word:2 = *[data]:2 R0;
-    compact_indirect_signed_move(word, indexed_load_lo, indexed_load_hi, indexed_load_guard);
-}
-
-:MOVE indexed_load_acc,"*R0" "||" nop_right is
-    ($(COMPACT_INDIRECT_SIGNED_MOVE) & $(COMPACT_INDIRECT_SIGNED_PORTS) & carmel_phase_emit=1
-     & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick);
-    (slot_mode=0 & nop_right) {
-    local address:2 = R0;
+macro phase_indexed_data_word(ptr, step, lane, lo, hi, guard, bank) {
+    local address:2 = ptr;
+    modify_native_agu(ptr, step, RM0, RL0, RM0_ALIGN, lane, 1:2);
     local word:2;
     checked_of_data_word(address, word);
-    compact_indirect_signed_move(word, indexed_load_lo, indexed_load_hi, indexed_load_guard);
-    build ce_single_tick;
+    local flags:2 = EST & 0xcfff;
+    compact_indexed_word_result(word, lo, hi, guard, bank, flags);
+    publish_alu_ce(flags);
 }
 
-@undef COMPACT_INDIRECT_SIGNED_PORTS
-@undef COMPACT_INDIRECT_SIGNED_MOVE
+@define PHASE_INDEX_WORD "indexed_load_ptr & indexed_load_inc & indexed_load_shift & indexed_load_lo & indexed_load_hi & indexed_load_guard & slot_0_0=0"
+@define PHASE_INDEX_LEFT "((slot_6_8>=1 & slot_6_8<=3 & slot_1_5=8) | (slot_6_8=2 & slot_1_5=9))"
+:^indexed_load_first is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0))
+    & indexed_load_first & $(PHASE_INDEX_WORD) & $(PHASE_INDEX_LEFT)
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick {
+    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, indexed_load_shift,
+        indexed_load_lo, indexed_load_hi, indexed_load_guard, 0:2);
+    build ce_single_tick;
+}
+:^indexed_load_first "||" nop_right is
+    (carmel_issue=1 & slot_mode=0 & indexed_load_first & $(PHASE_INDEX_WORD) & $(PHASE_INDEX_LEFT)
+     & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick); (slot_mode=0 & nop_right) {
+    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, indexed_load_shift,
+        indexed_load_lo, indexed_load_hi, indexed_load_guard, 0:2);
+    build ce_single_tick;
+}
+:^nop_left "||" indexed_load_second is
+    (carmel_issue=1 & slot_mode=0 & nop_left & carmel_phase_emit=1 & carmel_single_issue=0
+     & hw_loop_actions=0 & ce_single_tick);
+    (slot_mode=0 & indexed_load_second & $(PHASE_INDEX_WORD) & slot_6_8=3 & slot_1_5=8) {
+    phase_indexed_data_word(indexed_load_ptr, indexed_load_inc, indexed_load_shift,
+        indexed_load_lo, indexed_load_hi, indexed_load_guard, 1:2);
+    build ce_single_tick;
+}
+@undef PHASE_INDEX_LEFT
+@undef PHASE_INDEX_WORD
+
+macro memory_or_flags(low, high) {
+    local incoming:2 = EST;
+    local flags:2 = (incoming & 0xcfc7) | (zext((low | high) == 0) << 3) | (zext(high >= 0x8000) << 5);
+    publish_ce_feedback(flags, incoming);
+}
+
+compact_data_or_ce: is slot_0_0=0 { export 3:1; }
+compact_data_or_ce: "CE1" is slot_0_0=1 {
+    local admitted:1 = carmel_read_entry_admission(1:1);
+    local enabled:2;
+    unary_ce(CECFG1, EST, CETBL, 0:2, enabled);
+    local gates:1 = admitted | (enabled:1 << 1);
+    export gates;
+}
+
+macro compact_or_data_addresses(first, second) {
+    first = R0;
+    second = R1;
+    modify_native_agu(R0, 1:2, RM0, RL0, RM0_ALIGN, 0:4, 4:2);
+    modify_native_agu(R1, 1:2, RM0, RL0, RM0_ALIGN, 2:4, 4:2);
+    compact_pair_read_check(first, second);
+}
+
+@define COMPACT_TWO_DATA_OR "carmel_issue=1 & slot_mode=0 & slot_1_22=0x34d211 & compact_data_or_ce"
+:OR compact_data_or_ce "A4L","*R0++","*R1++" "||" nop_right is
+    ($(COMPACT_TWO_DATA_OR) & carmel_phase_emit=0); (slot_mode=0 & nop_right) {
+    build compact_data_or_ce;
+    if ((compact_data_or_ce & 1) == 0) goto <veto>;
+    local first:2;
+    local second:2;
+    compact_or_data_addresses(first, second);
+    local a:2 = *[data]:2 first;
+    local b:2 = *[data]:2 second;
+    if ((compact_data_or_ce & 2) == 0) goto <veto>;
+    A4L = a | b;
+    memory_or_flags(A4L, 0:2);
+    goto <done>;
+  <veto>
+    clock_ce();
+  <done>
+}
+:OR compact_data_or_ce "A4L","*R0++","*R1++" "||" nop_right is
+    ($(COMPACT_TWO_DATA_OR) & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick);
+    (slot_mode=0 & nop_right) {
+    carmel_require_isolated_result(3:1);
+    build compact_data_or_ce;
+    if ((compact_data_or_ce & 1) == 0) goto <veto>;
+    local first:2;
+    local second:2;
+    compact_or_data_addresses(first, second);
+    local a:2;
+    local b:2;
+    phase_of_data_word(first, a);
+    phase_of_data_word(second, b);
+    if ((compact_data_or_ce & 2) == 0) goto <veto>;
+    A4L = a | b;
+    memory_or_flags(A4L, 0:2);
+    goto <done>;
+  <veto>
+    clock_ce();
+  <done>
+    build ce_single_tick;
+}
+@undef COMPACT_TWO_DATA_OR
 
 macro compact_word_subtract_address(first, second) {
     first = R1;
@@ -8868,6 +8950,43 @@ macro wide_mixed_word_pair_reads(older, first, low, high) {
     goto <stopped>;
   <done>
 }
+
+macro wide_or_data_a0(low, high, right) {
+    A0L = low | right;
+    A0H = high;
+    GB0 = 0;
+    memory_or_flags(A0L, high);
+}
+
+@define WIDE_OR_DATA "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_0_22=0x622100 & wide_40_45=1 & wide_shift_count_disp=0 & wide_move_displacement"
+:OR "A0","*(R0+"^wide_move_displacement^"):long","*R1" is $(WIDE_OR_DATA) & carmel_phase_emit=0 {
+    local low:2 = R0 + sext(wide_move_displacement:1);
+    local high:2 = low + 1;
+    local word:2 = R1;
+    wide_check_word_and_pair_reads(word, low, high);
+    local l:2 = *[data]:2 low;
+    local h:2 = *[data]:2 high;
+    local r:2 = *[data]:2 word;
+    wide_or_data_a0(l, h, r);
+}
+:OR "A0","*(R0+"^wide_move_displacement^"):long","*R1" is $(WIDE_OR_DATA)
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick {
+    carmel_require_isolated_result(3:1);
+    local low:2 = R0 + sext(wide_move_displacement:1);
+    local high:2 = low + 1;
+    local word:2 = R1;
+    wide_check_word_and_pair_reads(word, low, high);
+    local l:2;
+    local h:2;
+    local r:2;
+    phase_of_data_word(low, l);
+    phase_of_data_word(high, h);
+    phase_of_data_word(word, r);
+    wide_or_data_a0(l, h, r);
+    build ce_single_tick;
+}
+@undef WIDE_OR_DATA
+
 :INSERT "*R1+"^wide_shift_dst_disp^":long","*R2++","FF2:FF1" is
     carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
     & wide_0_22=0x78c225 & wide_40_45=0x23 & wide_shift_dst_disp {
@@ -9271,7 +9390,8 @@ macro compact_pair_addabs_word(left, right, store, raw, result, flags) {
 define pcodeop carmel_data_write_conflict;
 
 compact_direct_store_ce1: is move_store_left_ce=0 { export 3:1; }
-compact_direct_store_ce1: "CE1" is move_store_left_ce=1 {
+compact_direct_store_ce1: "CE1" is move_store_left_ce=1
+    & carmel_phase_emit=1 & carmel_single_issue=0 {
     local admitted:1 = carmel_read_address_admission(1:1);
     local enabled:2;
     unary_ce(CECFG1, EST, CETBL, 0:2, enabled);
@@ -9279,7 +9399,8 @@ compact_direct_store_ce1: "CE1" is move_store_left_ce=1 {
     export gates;
 }
 compact_direct_store_ce2: is move_store_right_ce=0 { export 3:1; }
-compact_direct_store_ce2: "CE2" is move_store_right_ce=1 {
+compact_direct_store_ce2: "CE2" is move_store_right_ce=1
+    & carmel_phase_emit=1 & carmel_single_issue=0 {
     local admitted:1 = carmel_read_address_admission(2:1);
     local enabled:2;
     unary_ce(CECFG2, EST, CETBL, 1:2, enabled);
@@ -9288,13 +9409,17 @@ compact_direct_store_ce2: "CE2" is move_store_right_ce=1 {
 }
 
 @define COMPACT_DIRECT_HIGH_STORE "slot_mode=0 & slot_8_22=0x3150 & move_store_direct=1 & slot_1_3<6"
+compact_direct_store_finish: is carmel_phase_emit=0 { }
+compact_direct_store_finish: is carmel_phase_emit=1 & carmel_single_issue=0 {
+    carmel_end_unmodeled_issue();
+}
 
 # D2 admits each address independently of the EX write veto. Two ongoing
 # reservations for the same interleaved port conflict even if neither retires.
 :MOVE compact_direct_store_ce1 "*"^move_store_left_ptr,move_store_left "||"
     "MOVE" compact_direct_store_ce2 "*"^move_store_right_ptr,move_store_right is
-    (carmel_issue=1 & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 &
-     $(COMPACT_DIRECT_HIGH_STORE) & compact_direct_store_ce1 & move_store_left_ptr & move_store_left);
+    (carmel_issue=1 & hw_loop_actions=0 & $(COMPACT_DIRECT_HIGH_STORE)
+     & compact_direct_store_ce1 & move_store_left_ptr & move_store_left & compact_direct_store_finish);
     ($(COMPACT_DIRECT_HIGH_STORE) & compact_direct_store_ce2 & move_store_right_ptr & move_store_right) {
     build compact_direct_store_ce1;
     build compact_direct_store_ce2;
@@ -9318,7 +9443,7 @@ compact_direct_store_ce2: "CE2" is move_store_right_ce=1 {
     compact_store_word(right, move_store_right);
   <feedback>
     clock_ce();
-    carmel_end_unmodeled_issue();
+    build compact_direct_store_finish;
 }
 
 macro compact_store_scale_40(bits, result) {
