@@ -328,6 +328,8 @@ define context contextreg
     carmel_entry_wb_empty = (357,357) noflow
     carmel_entry_pipeline_empty = (358,358) noflow
     carmel_initial_seq_nops = (359,359) noflow
+    carmel_compact_relative_kind = (377,378) noflow
+    carmel_compact_relative_target = (384,407) noflow
     agu_route_0 = (360,363) noflow
     agu_route_0_r = (360,363) noflow
     agu_route_0_rn = (360,363) noflow
@@ -17548,7 +17550,8 @@ macro retire_trap() {
     TRAPCTX = TRAPCTX >> 2;
 }
 
-direct_target: word_address is rel_words [ word_address = (inst_start + rel_words) & 0xffffff; ] { export *[code]:3 word_address; }
+direct_target: word_address is carmel_compact_relative_kind=0 & rel_words [ word_address = (inst_start + rel_words) & 0xffffff; ] { export *[code]:3 word_address; }
+direct_target: word_address is carmel_compact_relative_kind=1 & rel_words [ word_address = carmel_compact_relative_target; ] { export *[code]:3 word_address; }
 link_1_0: word_address is epsilon [ word_address = (inst_start + 1) & 0xffffff; ] { export *[const]:3 word_address; }
 link_1_1: word_address is epsilon [ word_address = (inst_start + 3) & 0xffffff; ] { export *[const]:3 word_address; }
 link_1_2: word_address is epsilon [ word_address = (inst_start + 5) & 0xffffff; ] { export *[const]:3 word_address; }

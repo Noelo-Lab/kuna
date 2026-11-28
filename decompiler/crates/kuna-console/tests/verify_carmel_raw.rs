@@ -116,6 +116,62 @@ fn direct_flow_preserves_odd_code_word_targets() {
 }
 
 #[test]
+fn compact_relative_goto_inverts_verified_omissions_in_canonical_code() {
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let omit_opcode = [0xa1, 0xac, 0x20, 0x23, 0x44, 0x91];
+    let omit_operands = [0xa1, 0xac, 0x20, 0x31, 0xad, 0x00];
+    let omit_second = [0xa1, 0xac, 0xa4, 0x26, 0xfb, 0x82];
+    let valid = [0xa1, 0xac, 0x20, 0x21, 0xac, 0x62];
+    let valid_forward = [0xa1, 0xac, 0xa4, 0x21, 0xac, 0xe6];
+    let invalid_forward = [0x21, 0xac, 0xa4, 0x2b, 0xec, 0];
+    let inc_a1 = [0x21, 0xac, 0x62, 0x2b, 0xec, 0];
+    let back = [0x2b, 0x1f, 0xf8, 0x2b, 0xec, 0];
+    let back_two = [0x2b, 0x1f, 0xf0, 0x2b, 0xec, 0];
+    let forward = [0x2b, 0, 0x20, 0x2b, 0xec, 0];
+    let forward_right = [0x2b, 0xec, 0, 0x2b, 0, 0x20];
+    for base in [0, 0x1000] {
+        for (bytes, source_slot, target_slot, listed_slot, right) in [
+            ([omit_opcode, back].concat(), 2, Some(2), 1, false),
+            ([nop, omit_operands, back].concat(), 4, Some(4), 3, false),
+            ([nop, omit_opcode, inc_a1, omit_second, back_two].concat(), 8, Some(8), 6, false),
+            ([valid, back].concat(), 2, Some(1), 1, false),
+            ([forward, omit_opcode, valid_forward].concat(), 0, Some(5), 4, false),
+            ([forward_right, omit_opcode, valid_forward].concat(), 0, Some(5), 4, true),
+            ([forward, omit_opcode, invalid_forward].concat(), 0, None, 4, false),
+        ] {
+            let branch = 3 * (base + source_slot);
+            let program = raw(&bytes, base, &[base + source_slot]).unwrap();
+            if let Some(target_slot) = target_slot {
+                let target = base + target_slot;
+                let (size, ops) = program.raw_pcode_at(branch).unwrap();
+                assert_eq!(size, 6);
+                assert!(ops.iter().any(|op| op.opcode == "BRANCH" && op.inputs[0].space == "code"
+                    && op.inputs[0].offset == 3 * target));
+                let flow = program.insn_flow(branch).unwrap();
+                assert_eq!(flow.kind, FlowKind::Jump);
+                assert_eq!(flow.targets, [3 * target]);
+            } else {
+                assert!(program.raw_pcode_at(branch).is_err());
+                assert!(program.insn_flow(branch).is_none());
+            }
+            // CrossView prints the encoded relative operand, not the native
+            // verifier's compacted control-flow destination.
+            let listed = base + listed_slot;
+            let listing = if right {
+                ("nop".into(), format!("|| goto CODE:{listed:#x};"))
+            } else {
+                ("goto".into(), format!("CODE:{listed:#x} || nop;"))
+            };
+            assert_eq!(program.disassemble_at(branch).unwrap(), (6, listing.0, listing.1));
+        }
+    }
+    for fetch in [omit_opcode, omit_operands] {
+        let program = raw(&fetch, 0x1000, &[0x1000]).unwrap();
+        assert_eq!(program.disassemble_at(0x3003).unwrap(), (3, "???;".into(), String::new()));
+    }
+}
+
+#[test]
 fn a_delay_needs_one_mapped_issue_with_supported_effects() {
     let goto = [0x2b, 0, 0x22, 0x2b, 0xec, 0];
     let ret = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];

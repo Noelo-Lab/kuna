@@ -9,6 +9,7 @@ use kuna_sleigh::loadimage::LoadImage;
 
 mod addrupdate;
 mod block_repeat;
+mod compact_target;
 mod conditional_return;
 mod pc_store;
 mod peer_redirect;
@@ -320,6 +321,8 @@ pub(super) fn frame(
         let mut fetch = [0; FETCH as usize];
         let mut next = [0; FETCH as usize];
         loader.load_fill(&mut fetch, &Address::new(Rc::clone(code), addr))?;
+        let mut logical_omissions = Vec::new();
+        let mut relative_gotos = Vec::new();
         while addr < end {
             let following_size = if addr + FETCH < end {
                 loader.load_fill(&mut next, &Address::new(Rc::clone(code), addr + FETCH))?;
@@ -330,7 +333,11 @@ pub(super) fn frame(
             let left = Issue::left(&fetch);
             paint(&mut result.issues, ISSUE, addr, left as u32);
             if matches!(left, Issue::SeqLeft | Issue::Parallel) {
-                let faults = super::kuna_carmel_listing::compact_fetch_faults(&fetch, left == Issue::SeqLeft);
+                let (faults, omits_right) =
+                    super::kuna_carmel_listing::compact_fetch_faults(&fetch, left == Issue::SeqLeft);
+                if omits_right {
+                    logical_omissions.push(addr + SLOT - logical_omissions.len() as u64 * SLOT);
+                }
                 if !faults.into_iter().any(|fault| fault) {
                     if let Some((odd, binding)) = addrupdate::bind(left, &fetch, preceding) {
                         let at = addr + if odd { SLOT } else { 0 };
@@ -357,6 +364,13 @@ pub(super) fn frame(
             } else if following_size != 0 {
                 paint(&mut result.next_sizes, NEXT, addr, following_size);
             }
+            if left == Issue::Parallel {
+                if let Some(logical) = compact_target::logical_target(addr, &fetch)
+                    .filter(|target| (start..end).contains(target))
+                {
+                    relative_gotos.push((addr, logical));
+                }
+            }
             if block_repeat::uses_count_selector(&fetch) {
                 candidates.push((addr, Specialization::BlockRepeatSelector));
             } else {
@@ -379,6 +393,7 @@ pub(super) fn frame(
             std::mem::swap(&mut fetch, &mut next);
             addr += FETCH;
         }
+        compact_target::paint_extent(&mut result, end, &logical_omissions, relative_gotos);
     }
     for (start, candidate) in candidates {
         let mut fetch_at = |at| {

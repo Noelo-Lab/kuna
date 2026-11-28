@@ -1522,6 +1522,35 @@ fn negative_goto_displacement_is_relative_to_the_odd_issue() {
 }
 
 #[test]
+fn self_goto_with_three_idle_delay_issues_still_publishes_ce() {
+    let base = 0x1000;
+    let mut m = Machine::new(
+        base, &[(goto(0, 3, false), NOP), (NOP, NOP), (NOP, NOP), (NOP, NOP)],
+        &[(0, 1, 6), (2, 1, 6), (4, 1, 6), (6, 1, 0)], None,
+    );
+    m.seed(&[("EST", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff), ("A0L", 7)]);
+    m.start(base).unwrap();
+    for _ in 0..2 {
+        let n = m.emulator.num_current_ops();
+        for i in 0..n {
+            let op = m.emulator.get_op_by_index(i).get_opcode();
+            assert!(!matches!(op, OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_CALLOTHER));
+        }
+        // The backedge returns to the same PC. Observe the new issue
+        // boundary through p-code steps, not by waiting for a PC change.
+        for _ in 0..n {
+            m.emulator.execute_current_op().unwrap();
+            if m.emulator.is_instruction_start() {
+                break;
+            }
+        }
+        assert!(m.emulator.is_instruction_start());
+        assert_eq!(m.emulator.get_execute_address().get_offset(), 3 * base);
+        assert_eq!((m.reg("EST"), m.reg("A0L")), (0x3000, 7));
+    }
+}
+
+#[test]
 fn goto_delay_consumes_one_sequential_slot_or_one_wide_issue() {
     for (size, mode, delay, right_mode, expected_a0) in [
         (3, 2, (SEQUENTIAL | INC_A0, INC_A1), 3, 8),

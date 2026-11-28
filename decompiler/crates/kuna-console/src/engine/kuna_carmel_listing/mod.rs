@@ -67,16 +67,21 @@ fn fetch_word(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]])
 }
 
-/// A missing right family poisons a sequential fetch before either slot issues.
-/// A resolved reserved operand poisons its own slot, or the entire parallel issue.
-pub(super) fn compact_fetch_faults(fetch: &[u8; 6], sequential: bool) -> [bool; 2] {
-    let right = decode::compact_rejection(fetch_word(&fetch[3..]));
-    if sequential && right.is_none() {
-        return [true, true];
+/// A missing right family poisons both slots; a missing descriptor is omitted.
+/// A resolved reserved operand instead poisons its own slot or parallel issue.
+pub(super) fn compact_fetch_faults(fetch: &[u8; 6], sequential: bool) -> ([bool; 2], bool) {
+    use decode::CompactAdmission::*;
+    let right = decode::compact_admission(fetch_word(&fetch[3..]), sequential);
+    if sequential && right == NoFamily {
+        return ([true, true], false);
     }
-    let left = decode::compact_rejection(fetch_word(fetch)) == Some(true);
-    let right = right == Some(true);
-    if sequential { [left, right] } else { [left || right, false] }
+    let left = decode::compact_admission(fetch_word(fetch), sequential && right == NoDescriptor);
+    let faults = if sequential {
+        [left == ReservedOperand, right == ReservedOperand]
+    } else {
+        [left == ReservedOperand || right == ReservedOperand, false]
+    };
+    (faults, sequential && right == NoDescriptor && left == Admitted)
 }
 
 pub(super) fn compact_address_update_pair(selector: usize) -> Option<(u8, u8)> {

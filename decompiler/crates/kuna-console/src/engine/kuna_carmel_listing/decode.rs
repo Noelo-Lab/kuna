@@ -134,21 +134,31 @@ fn compact_family(word: u32) -> Option<&'static Family24> {
         .find(|f| f.gate.matches(u64::from(word)))
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum CompactAdmission {
+    NoFamily,
+    NoDescriptor,
+    ReservedOperand,
+    Admitted,
+}
+
 /// Native operand admission, distinct from the CrossView rendering.
-/// `None` means that no compact family matches the word.
-pub(super) fn compact_rejection(word: u32) -> Option<bool> {
-    let family = compact_family(word)?;
-    if !matches!(family.id, 16 | 35 | 40 | 41 | 45 | 49) {
-        return Some(false);
+pub(super) fn compact_admission(word: u32, check_descriptor: bool) -> CompactAdmission {
+    let Some(family) = compact_family(word) else { return CompactAdmission::NoFamily; };
+    let check_reserved = matches!(family.id, 16 | 35 | 40 | 41 | 45 | 49);
+    if !check_descriptor && !check_reserved {
+        return CompactAdmission::Admitted;
     }
     let payload = u64::from(word);
-    Some(compact_rule(family, payload).is_some_and(|(_, rule)| {
-        rule.operands.iter().any(|op| match op.kind {
-            107 => matches!(op.field.read(payload), 21 | 28 | 29),
-            141 => matches!(op.field.read(payload), 0 | 1 | 3 | 6),
-            _ => false,
-        })
-    }))
+    let Some((_, rule)) = compact_rule(family, payload) else { return CompactAdmission::NoDescriptor; };
+    if check_reserved && rule.operands.iter().any(|op| match op.kind {
+        107 => matches!(op.field.read(payload), 21 | 28 | 29),
+        141 => matches!(op.field.read(payload), 0 | 1 | 3 | 6),
+        _ => false,
+    }) {
+        return CompactAdmission::ReservedOperand;
+    }
+    CompactAdmission::Admitted
 }
 
 fn compact_rule(family: &Family24, payload: u64) -> Option<(u16, &Rule)> {
