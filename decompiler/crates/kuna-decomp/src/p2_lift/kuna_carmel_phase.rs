@@ -40,6 +40,7 @@ const GLOBAL_ISSUE_CELLS: u32 = 0x3c000;
 const GLOBAL_CELL_SHIFT: u32 = 7 * SLOTTED_CELLS;
 // The four global positions (112–115) precede the eight VAR1 slot bits.
 const VAR1_CELL_SHIFT: u32 = 8 * SLOTTED_CELLS + 4;
+const INC_ISSUE_CELLS: [u32; 4] = [3, 4, 5, 10];
 
 #[derive(Clone, Copy)]
 struct FfOps {
@@ -73,6 +74,7 @@ struct StatusOps {
 struct CellOps {
     read: u64,
     write: u64,
+    write_inc: Option<u64>,
     tick: u64,
 }
 
@@ -166,6 +168,7 @@ impl<'a> PhaseDecode<'a> {
         let cells = (|| Some(CellOps {
             read: index(b"carmel_read_issue_cell")?,
             write: index(b"carmel_write_issue_cell")?,
+            write_inc: index(b"carmel_write_inc_issue_cell"),
             tick: index(b"carmel_record_cell_admission")?,
         }))();
         let selector = selector::Ops::resolve(index);
@@ -308,7 +311,7 @@ impl<'a> PhaseDecode<'a> {
             } else if self.data.is_some_and(|data| index == data.reserve || index == data.commit) {
                 scheduled_data = true;
                 markers.push((op_id, offset, Mark::DataSchedule));
-            } else if self.cells.is_some_and(|cells| index == cells.read || index == cells.write) {
+            } else if self.cells.is_some_and(|cells| cells.access(index).is_some()) {
                 issue_cells = true;
             } else if index == self.admission {
                 reads = true;
@@ -483,6 +486,7 @@ impl<'a> PhaseDecode<'a> {
             matches!(db.get_variable_value(b"carmel_entry_wb_empty", fd.get_address()), Ok(1))
         });
         let inputs = incoming_proofs(fd, visits, &blocks, &traces, issue_cells, entry_wb_empty);
+        let mut observes_inc_cells = None;
         let data_window = if scheduled_data {
             self.plan_data_window(fd, visits, &blocks, &reset_sites, &traces, &data_delays)?
         } else {
@@ -528,8 +532,11 @@ impl<'a> PhaseDecode<'a> {
                     Event::OpaqueTransfer(op) if proof.typed_wb != 0 => {
                         return Err(sample_error(fd, op, "DATA writeback before opaque control transfer"));
                     }
-                    Event::Cell(op, cell, read) if proof.cell_bit(cell)
-                        .is_none_or(|bit| read && proof.cells & bit == 0) => {
+                    Event::Cell(_, cell, CellAccess::IncWrite) if proof.cell_bit(cell).is_none()
+                        && INC_ISSUE_CELLS.contains(&cell)
+                        && !*observes_inc_cells.get_or_insert_with(|| self.observes_inc_cells(fd)) => {}
+                    Event::Cell(op, cell, access) if proof.cell_bit(cell)
+                        .is_none_or(|bit| access == CellAccess::Read && proof.cells & bit == 0) => {
                         return Err(sample_error(fd, op, "issue cell"));
                     }
                     _ => {}
@@ -617,7 +624,10 @@ impl<'a> PhaseDecode<'a> {
                             fd.op_set_input(read, offset, 0)?;
                         }
                     }
-                    Event::Cell(id, cell, read) => {
+                    Event::Cell(id, cell, CellAccess::IncWrite) if proof.cell_bit(cell).is_none() => {
+                        fd.op_destroy(id);
+                    }
+                    Event::Cell(id, cell, access) => {
                         let slot = if GLOBAL_ISSUE_CELLS & (1 << cell) != 0 {
                             0
                         } else {
@@ -626,7 +636,7 @@ impl<'a> PhaseDecode<'a> {
                         // VAR1 storage begins at 0x800, skipping 0x7c0.
                         let bank = if cell == VAR1_CELL { 19 } else { cell };
                         let address = cells_base.as_ref().unwrap() + i64::from(bank * 64 + slot * 8);
-                        if read {
+                        if access == CellAccess::Read {
                             let source = fd.new_varnode(8, &address, None);
                             fd.op_set_input(id, source, 1)?;
                             lower_copy(fd, id, 1);
@@ -743,10 +753,11 @@ impl<'a> PhaseDecode<'a> {
                     trace.events.push(Event::StatusPublish);
                 }
                 Some(index) if Some(index) == self.issue_slot => trace.events.push(Event::IssueSlot(id)),
-                Some(index) if self.cells.is_some_and(|cells| index == cells.read || index == cells.write) => {
+                Some(index) if self.cells.is_some_and(|cells| cells.access(index).is_some()) => {
                     let cell = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
                     debug_assert!(cell.is_constant() && cell.get_size() == 1);
-                    trace.events.push(Event::Cell(id, cell.get_offset() as u32, self.cells.unwrap().read == index));
+                    let access = self.cells.unwrap().access(index).unwrap();
+                    trace.events.push(Event::Cell(id, cell.get_offset() as u32, access));
                 }
                 Some(index) if self.data.is_some_and(|data| index == data.reserve) => {
                     trace.events.push(Event::OfWord(id));
@@ -817,6 +828,38 @@ impl PhaseDecode<'_> {
         fd.op_set_input(id, input, 0)?;
         fd.op_set_opcode(id, type_op_for(OpCode::CPUI_COPY));
         Ok(())
+    }
+}
+
+impl PhaseDecode<'_> {
+    /// INC's slot writes are private unless a reachable operation reads them
+    /// or a prototype observes one of the physical words.
+    fn observes_inc_cells(&self, fd: &Funcdata) -> bool {
+        let Ok(base) = self.translate.get_register_varnode(b"MAC1_MIDDLE_0") else { return true };
+        let Some(space) = base.space else { return true };
+        let overlaps = |addr: &Address, size: i32| {
+            size > 0 && addr.get_space().is_some_and(|s| s.get_index() == space.get_index())
+                && INC_ISSUE_CELLS.into_iter().any(|cell| {
+                    let start = base.offset + u64::from(cell) * 64;
+                    addr.get_offset() < start + 64 && start < addr.get_offset().saturating_add(size as u64)
+                })
+        };
+        let proto = fd.get_func_proto();
+        if proto.has_store() {
+            let output = proto.get_output();
+            if overlaps(&output.get_address(), output.get_size()) {
+                return true;
+            }
+        }
+        let read = self.cells.unwrap().read;
+        fd.obank().iter_all().any(|(_, id)| {
+            let op = fd.obank().get(id).unwrap();
+            op.get_parent().is_some() && (matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+                || (userop(fd, op) == Some(read) && op.get_in(1).and_then(|id| fd.vbank().get(id))
+                    .is_none_or(|word| !word.is_constant() || INC_ISSUE_CELLS.contains(&(word.get_offset() as u32))))
+                || (0..op.num_input()).any(|i| op.get_in(i).and_then(|id| fd.vbank().get(id))
+                    .is_some_and(|vn| overlaps(vn.get_addr(), vn.get_size()))))
+        })
     }
 }
 
@@ -1324,6 +1367,22 @@ struct Boundary {
     status: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellAccess {
+    Read,
+    Write,
+    IncWrite,
+}
+
+impl CellOps {
+    fn access(self, index: u64) -> Option<CellAccess> {
+        if index == self.read { Some(CellAccess::Read) }
+        else if index == self.write { Some(CellAccess::Write) }
+        else if Some(index) == self.write_inc { Some(CellAccess::IncWrite) }
+        else { None }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Event {
     Barrier(bool),
@@ -1340,7 +1399,7 @@ enum Event {
     DataStore(bool),
     OlderWb(OpId),
     OpaqueTransfer(OpId),
-    Cell(OpId, u32, bool),
+    Cell(OpId, u32, CellAccess),
     ReadStatus(OpId, bool),
     StatusPublish,
     StatusUnknown,
@@ -1445,7 +1504,7 @@ impl Event {
                 typed_wb: proof.typed_wb | u8::from(typed),
                 ..proof
             },
-            Self::Cell(_, cell, false) => Proof {
+            Self::Cell(_, cell, CellAccess::Write | CellAccess::IncWrite) => Proof {
                 cells: proof.cells | proof.cell_bit(cell).unwrap_or(0),
                 ..proof
             },

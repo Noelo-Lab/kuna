@@ -7137,6 +7137,53 @@ fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
 }
 
 #[test]
+fn carmel_repeat_elides_only_unobserved_inc_slot_writes() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const LOOP: [u8; 6] = [0x90, 0, 0x0a, 0xce, 0x84, 2];
+    const A0: [u8; 6] = [0x21, 0xac, 0x20, 0x2b, 0xec, 0];
+    const A1: [u8; 6] = [0x21, 0xac, 0x62, 0x2b, 0xec, 0];
+    const READ: [u8; 6] = [0x8f, 0x10, 0, 0xf5, 0x07, 0x15];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let temp = tempfile::tempdir().unwrap();
+    let [binary, specs, source, exe] = ["repeat.bin", "specs", "repeat.c", "repeat.exe"]
+        .map(|name| temp.path().join(name));
+    tracked_carmel_entry_specs(&specs, &[
+        ("PSTATUS", 0x10), ("LOOP_FRAME", 0), ("LOOP_REDIRECT", 0), ("LOOP_REDIRECT_AT", 0),
+        ("LOOP_TARGET", 0), ("LC1", 0), ("LC2", 0), ("LC3", 0), ("LC4", 0),
+        ("LSA1W", 0), ("LSA2W", 0), ("LSA3W", 0), ("LSA4W", 0),
+        ("LEA1W", 0), ("LEA2W", 0), ("LEA3W", 0), ("LEA4W", 0),
+    ], 0, 0);
+    let command = |output: &str| {
+        let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+            "0", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+            "--addr", "--assert-strict", "--assert", output, "--assert", "param 0 %A0L unsigned short in_0",
+            "--assert", "param 1 %ECFG unsigned short in_1", "--assert", "param 2 %R1 unsigned short in_2",
+        ]);
+        kuna
+    };
+    fs::write(&binary, [LOOP, A0, A1, A0, A1, A0, RET].as_flattened()).unwrap();
+    let output = common::process::required_output(&mut command("return %A0L unsigned short"));
+    let emitted = String::from_utf8(output.stdout).unwrap();
+    assert!(!emitted.contains("halt_"), "{emitted}");
+    let c = format!("#include <stdbool.h>\n#include <stdint.h>\n{emitted}\
+        \nint main(void) {{ return sub_0(10, 0, 1) != 13 || sub_0(10, 0, 3) != 19; }}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &exe, &c);
+    let rejects_unproved = |output: &str| {
+        let result = command(output).output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && stderr.contains("Unproved Carmel issue cell at CODE 0x2"),
+                "{output}: {stderr}");
+    };
+    rejects_unproved("return %ALU1_RESULT_0 unsigned long long");
+    fs::write(&binary, [LOOP, A0, A1, A0, A1, A0, READ, RET].as_flattened()).unwrap();
+    rejects_unproved("return %A0L unsigned short");
+}
+
+#[test]
 fn carmel_compact_ff12_data_and_stack_select_physical_words() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

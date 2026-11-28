@@ -249,6 +249,7 @@ define register offset=0x790 size=2 [ PREG1_LATCH SELECTOR_ZERO_RESULT ];
 define register offset=0x800 size=8 [ VAR1_CELL_0 VAR1_CELL_1 VAR1_CELL_2 VAR1_CELL_3 VAR1_CELL_4 VAR1_CELL_5 VAR1_CELL_6 VAR1_CELL_7 ];
 define pcodeop carmel_read_issue_cell;
 define pcodeop carmel_write_issue_cell;
+define pcodeop carmel_write_inc_issue_cell;
 define pcodeop carmel_record_cell_admission;
 define pcodeop carmel_record_admission;
 define pcodeop carmel_read_address_admission;
@@ -1384,10 +1385,10 @@ inc_slot_sample: is $(LIVE_STATUS_PHASE) & slot_0_22=0x21ac20 {
     if ((ECFG & 4) == 0 || result != 0x80000000) goto <publish>;
     result = 0x7fffffff;
   <publish>
-    carmel_write_issue_cell(3:1, left);
-    carmel_write_issue_cell(4:1, right);
-    carmel_write_issue_cell(5:1, 0x483f:8);
-    carmel_write_issue_cell(10:1, result);
+    carmel_write_inc_issue_cell(3:1, left);
+    carmel_write_inc_issue_cell(4:1, right);
+    carmel_write_inc_issue_cell(5:1, 0x483f:8);
+    carmel_write_inc_issue_cell(10:1, result);
 }
 
 inc_slot_tick: is ce_single_tick { build ce_single_tick; }
