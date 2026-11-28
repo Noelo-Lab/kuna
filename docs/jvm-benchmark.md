@@ -82,15 +82,15 @@ cannot find or parse. Timings are in `docs/jvm.md`, "Performance and limits".
 
 | Project | Methods | Perfect on all metrics | Structure perfect | Types perfect | Bytes exact | Classes recompile | Methods lost |
 |---|--:|---|---|---|---|---|---|
-| guava | 12,167 | 91.86% → 98.79% | 98.19% → 99.88% | 99.64% → 99.97% | 91.92% → 98.85% | 84.04% → 94.55% | 0 |
+| guava | 12,167 | 91.86% → 98.80% | 98.19% → 99.88% | 99.64% → 99.97% | 91.92% → 98.86% | 84.04% → 94.75% | 0 |
 | spring-boot | 3,967 | 88.98% → 99.34% | 97.09% → 99.97% | 99.41% → 99.95% | 89.01% → 99.37% | 95.04% → 97.16% | 1 → 0 |
 | spring-framework | 13,874 | 90.83% → 99.14% | 97.45% → 99.90% | 99.36% → 99.92% | 90.88% → 99.24% | 95.75% → 98.88% | 2 → 0 |
 | ghidra | 18,153 | 80.05% → 98.72% | 90.60% → 99.79% | 98.56% → 99.83% | 80.18% → 98.88% | 98.09% → 99.73% | 0 |
-| elasticsearch | 62,077 | 84.20% → 98.92% | 96.80% → 99.83% | 99.62% → 99.93% | 84.26% → 99.03% | 91.82% → 97.67% | 14 → 0 |
-| **all** | 110,238 | 85.37% → 98.92% | 96.02% → 99.84% | 99.41% → 99.92% | 85.44% → 99.02% | 93.29% → 98.03% | 17 → 0 |
+| elasticsearch | 62,077 | 84.20% → 98.93% | 96.80% → 99.83% | 99.62% → 99.93% | 84.26% → 99.03% | 91.82% → 97.70% | 14 → 0 |
+| **all** | 110,238 | 85.37% → 98.92% | 96.02% → 99.84% | 99.41% → 99.92% | 85.44% → 99.03% | 93.29% → 98.05% | 17 → 0 |
 
-109,044 methods are perfect on every metric instead of 94,106, every method is decompiled, and
-386 more classes recompile (7,994 of 8,155 instead of 7,608). Most of the gain in perfect
+109,046 methods are perfect on every metric instead of 94,106, every method is decompiled, and
+388 more classes recompile (7,996 of 8,155 instead of 7,608). Most of the gain in perfect
 methods comes from laying code out as javac laid out the bytecode: Vineflower writes two
 returns as one `return c ? a : b`, negates ifs and swaps their branches against the bytecode's
 order, and folds an early `return;` or `continue;` into a negated `if` around the rest, all of
@@ -102,7 +102,7 @@ an expression, enums without the `;` before their members, and the casts and typ
 generic inference needs. Every class that recompiles from Vineflower's output also recompiles
 from kuna's.
 
-Method by method, 15,393 methods score better than Vineflower's on some metric and worse on
+Method by method, 15,395 methods score better than Vineflower's on some metric and worse on
 none, and 23 score worse on at least one. By the verdicts described under `heldout2` below,
 in 15 kuna's text is the source's reading or an equally right one and another difference in
 the method shifts a metric: nine follow the code where Vineflower rewrites it (seven of them
@@ -127,20 +127,20 @@ reads:
 | Project | Methods | Perfect on all metrics | Structure perfect | Types perfect | Bytes exact | Classes recompile | Methods lost |
 |---|--:|---|---|---|---|---|---|
 | antlr4 | 1,447 | 83.07% → 97.44% | 95.12% → 99.08% | 98.65% → 99.93% | 83.41% → 98.13% | 98.62% → 99.31% | 0 |
-| h2 | 12,095 | 78.45% → 89.14% | 94.94% → 99.09% | 91.38% → 93.76% | 81.97% → 93.74% | 86.55% → 98.23% | 76 → 0 |
+| h2 | 12,095 | 78.45% → 89.14% | 94.94% → 99.09% | 91.38% → 93.77% | 81.97% → 93.74% | 86.55% → 98.23% | 76 → 0 |
 | httpcore5 | 5,138 | 91.32% → 96.96% | 97.51% → 99.78% | 99.66% → 99.96% | 91.48% → 97.04% | 99.40% → 99.80% | 0 |
 | fastjson2 | 6,645 | 67.96% → 93.27% | 88.50% → 98.50% | 98.86% → 99.74% | 68.16% → 93.56% | 91.14% → 98.41% | 0 |
 | tink | 4,384 | 90.10% → 99.59% | 98.41% → 99.80% | 99.75% → 99.85% | 90.21% → 99.70% | 98.21% → 100.00% | 3 |
-| janino | 4,095 | 51.36% → 95.82% | 97.16% → 98.54% | 98.00% → 98.49% | 51.65% → 96.34% | 95.50% → 98.20% | 40 → 38 |
+| janino | 4,095 | 51.36% → 95.85% | 97.16% → 98.54% | 98.00% → 98.49% | 51.65% → 96.36% | 95.50% → 98.20% | 40 → 38 |
 | rhino | 6,178 | 85.22% → 97.72% | 95.34% → 99.34% | 99.29% → 99.80% | 85.45% → 97.94% | 95.80% → 99.10% | 0 |
 | joda-time | 3,910 | 86.85% → 97.77% | 97.87% → 99.90% | 98.00% → 98.57% | 87.24% → 98.24% | 95.74% → 99.29% | 0 |
 | commons-math3 | 8,073 | 87.44% → 97.08% | 97.85% → 99.89% | 99.54% → 99.97% | 87.48% → 97.09% | 96.38% → 97.32% | 4 → 1 |
 | jenetics | 1,915 | 91.49% → 97.28% | 99.41% → 99.95% | 99.41% → 99.89% | 91.85% → 97.39% | 88.51% → 92.53% | 2 → 0 |
 | nashorn | 9,309 | 87.94% → 97.97% | 96.48% → 98.97% | 99.71% → 99.87% | 88.24% → 98.52% | 93.42% → 95.18% | 1 |
-| **all** | 63,189 | 81.68% → 95.49% | 95.80% → 99.28% | 97.69% → 98.52% | 82.52% → 96.60% | 94.12% → 98.09% | 126 → 43 |
+| **all** | 63,189 | 81.68% → 95.49% | 95.80% → 99.28% | 97.69% → 98.52% | 82.52% → 96.61% | 94.12% → 98.09% | 126 → 43 |
 
-60,341 methods perfect instead of 51,610, and 4,256 of 4,339 classes recompile instead of
-4,084. 9,961 methods score better than Vineflower's and 81 worse. h2 and joda-time ship
+60,342 methods perfect instead of 51,610, and 4,256 of 4,339 classes recompile instead of
+4,084. 9,962 methods score better than Vineflower's and 81 worse. h2 and joda-time ship
 without local-variable tables, which is where the types column stays lowest for both tools.
 
 ### Ten projects nothing had been tuned against (`heldout2`)
@@ -253,8 +253,8 @@ Of the text that does not compile, what is left is four sources whose types the
 class file states only in part (generic casts javac compiles to no instruction, a raw
 `new` that looks like a diamond) and two structures (a switch expression as the argument
 of `this(..)`, which Vineflower's own expected text gets wrong the same way, and a local
-class written twice). On kuna's own corpus sources (198 compile) the same command gives
-162 / 35 / 0 with debug information and 142 / 53 / 2 without; one more source carries a
+class written twice). On kuna's own corpus sources (203 compile) the same command gives
+167 / 35 / 0 with debug information and 146 / 54 / 2 without; one more source carries a
 failure comment in both.
 
 ## What the recompiled projects refer to
@@ -317,7 +317,7 @@ loses the reference's null check.
 ## From DEX
 
 The same five projects compiled to DEX with d8 and decompiled from the DEX are scored by the
-same harness against jadx 1.5.3: 72.91% of methods perfect from debug builds (jadx 44.31%)
-and 58.82% from release builds (jadx 38.57%), kuna ahead on each project in both.
+same harness against jadx 1.5.3: 73.08% of methods perfect from debug builds (jadx 44.31%)
+and 59.10% from release builds (jadx 38.57%), kuna ahead on each project in both.
 `docs/jvm.md`, "Android: DEX and APK input", has the per-project tables and what a DEX costs relative to
 the class files.
