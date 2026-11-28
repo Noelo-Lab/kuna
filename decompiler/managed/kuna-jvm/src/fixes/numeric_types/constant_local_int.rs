@@ -27,7 +27,8 @@ use crate::var_versions_processor::VarVersionsProcessor;
 
 /// Retypes in `types` the locals of `method` (its body `graph`) whose slot
 /// only constants define; `previous` maps the graph's variables to their
-/// slots after the first pass.
+/// slots after the first pass. Only a version of a narrow integer type in a
+/// candidate slot can be retyped, so without one the body is not walked.
 pub fn widen(
     types: VarTypeProcessor,
     graph: DirectGraph,
@@ -45,6 +46,11 @@ pub fn widen(
     let md = MethodDescriptor::parse_descriptor(&method.get_descriptor());
     let params: i32 = md.params.iter().map(|p| p.stack_size).sum::<i32>()
         + i32::from(!method.has_modifier(ACC_STATIC));
+    let lower = types.get_lower_bounds();
+    let candidate = |slot: i32| slot >= params && !named.contains(&slot);
+    if !lower.borrow().iter().any(|(pair, t)| narrow(t) && candidate(slot_of(pair.var))) {
+        return;
+    }
     let mut constant: JHashMap<i32, bool> = JHashMap::new();
     let mut versions: JHashMap<VarVersionPair, ()> = JHashMap::new();
     let mut uses: JHashMap<i32, Use> = JHashMap::new();
@@ -55,7 +61,7 @@ pub fn widen(
             if let Some(assign) = parent.try_as_assignment() {
                 if let Some(var) = assign.get_left().try_as_var() {
                     let slot = slot_of(var.get_index());
-                    let all = constant.get_cloned(&slot).unwrap_or(slot >= params && !named.contains(&slot))
+                    let all = constant.get_cloned(&slot).unwrap_or(candidate(slot))
                         && assign.get_right().is_const();
                     constant.put(slot, all);
                     versions.put(VarVersionPair::from_var(var), ());
@@ -83,7 +89,6 @@ pub fn widen(
         }
         0
     });
-    let lower = types.get_lower_bounds();
     let mut retyped: Vec<(VarVersionPair, VarType)> = Vec::new();
     for pair in versions.key_vec() {
         let slot = slot_of(pair.var);
@@ -98,16 +103,7 @@ pub fn widen(
         let Some(current) = lower.borrow().get_cloned(&pair) else {
             continue;
         };
-        if current.array_dim != 0
-            || !matches!(
-                current.type_,
-                CodeType::Byte
-                    | CodeType::Short
-                    | CodeType::Char
-                    | CodeType::Bytechar
-                    | CodeType::Shortchar
-            )
-            || !target.higher_equal_in_lattice_than(&current)
+        if !narrow(&current) || !target.higher_equal_in_lattice_than(&current)
         {
             constant.put(slot, false);
             continue;
@@ -119,6 +115,13 @@ pub fn widen(
             lower.borrow_mut().put(pair, target);
         }
     }
+}
+
+/// Whether `t` is a `byte`, `short` or `char`, or one of the lattice's
+/// types for a constant that fits two of them.
+fn narrow(t: &VarType) -> bool {
+    t.array_dim == 0
+        && matches!(t.type_, CodeType::Byte | CodeType::Short | CodeType::Char | CodeType::Bytechar | CodeType::Shortchar)
 }
 
 /// The local an increment or decrement (`n++`, `--n`) writes, if `exprent`
