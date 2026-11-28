@@ -3985,15 +3985,19 @@ and the instruction restores the live counter and CODE bounds from the
 first saved loop frame. Postmodification applies after sampling the
 address, even if the result predicate is false but address enable is set.
 
-For the isolated wide `OR A0,DATA,A1L` selector-zero route, the address
+For the covered wide logic and extract selector-zero routes, the address
 reservation and operand fetch sample the same physical issue slot, not
-necessarily the same address. Slot four takes the address from `PSTATUS`.
+necessarily the same address. Slot four takes the low address from `PSTATUS`.
 An immediately older covered compact status load publishes between those
 samples: the reservation uses a capture before that load, and the read uses
 the newly published status. At an empty slot-zero entry the corresponding
 low address requires explicit tracked state (`SELECTOR_LOW_AT_ENTRY`);
-there is no implicit reset address. The one-word read is lowered only
-when the surrounding issues prove that no DATA writeback can contend.
+there is no implicit reset address. A paired request samples its upper
+address separately rather than adding one. At empty slot zero the covered
+selector-zero upper word reads `A0L`; an independent encoded upper request
+instead requires its own tracked address. Early address admission can let
+the pointer updates and reads proceed even when late CE vetoes the result.
+The lift requires an issue window that rules out contending writeback.
 
 The covered wide indexed `SUB2` updates `R0` by `RN0`, but reads the
 DATA pair at old `R0` and its successor. The packed halves do not share

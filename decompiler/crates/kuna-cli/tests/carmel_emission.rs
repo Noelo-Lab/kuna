@@ -1483,6 +1483,11 @@ fn carmel_original_wide_bitfield_ports_execute_in_emitted_c() {
     let binary = common::scratch_file("carmel-original-wide-bits", "bin");
     let source = binary.with_extension("c");
     let executable = binary.with_extension("exe");
+    let selector_specs = tempfile::tempdir().unwrap();
+    tracked_carmel_entry_specs(selector_specs.path(), &[
+        ("CARMEL_ISSUE_SLOT", 0), ("SELECTOR_LOW_AT_ENTRY", 0xffff), ("R0", 0x40),
+    ], 0, 0);
+    mark_carmel_empty_selector_entry(selector_specs.path(), 0);
     let mut emitted = String::from(
         "#include <stdbool.h>\n#include <stdint.h>\n\
          #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n\
@@ -1519,18 +1524,26 @@ fn carmel_original_wide_bitfield_ports_execute_in_emitted_c() {
     ];
     for (route, (packet, pointer, inputs, cells, outputs)) in routes.into_iter().enumerate() {
         let mut code = Vec::new();
-        if let Some((r, address)) = pointer {
-            let [hi, lo] = address.to_be_bytes();
-            code.extend([0x80, hi, lo, 0xc6, 0x42, 0x80 + 4 * r]);
+        let selector = matches!(route, 1 | 3);
+        if !selector {
+            if let Some((r, address)) = pointer {
+                let [hi, lo] = address.to_be_bytes();
+                code.extend([0x80, hi, lo, 0xc6, 0x42, 0x80 + 4 * r]);
+            }
         }
         code.extend(packet);
-        if route == 6 {
+        if selector {
+            code.extend([0x2b, 0xec, 0, 0x2b, 0xec, 0].repeat(3));
+        } else if route == 6 {
             code.extend([0x2b, 0xec, 0, 0x2b, 0xec, 0]); // Sample CETBL on the next issue.
         }
         code.extend([0x2b, 0xd8, 0, 0x2b, 0xec, 0]);
         fs::write(&binary, code).unwrap();
         for reg in outputs {
             let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+            if selector {
+                kuna.env("KUNA_SPECS", selector_specs.path());
+            }
             kuna.arg("decompile").arg(&binary).args([
                 "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
                 "--base", "0", "--json", "--assert-strict",
@@ -11349,6 +11362,18 @@ fn carmel_wide_xor_rmw_reserves_all_of_words_before_writeback() {
     run_emitted_c(&source, &executable, &c);
 }
 
+fn mark_carmel_empty_selector_entry(specs: &Path, word: u32) {
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let contents = fs::read_to_string(&pspec).unwrap();
+    let offset = word * 3;
+    let context = format!(
+        "<context_set space=\"code\" first=\"{offset:#x}\" last=\"{offset:#x}\">\
+         <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+         </context_set></context_data>"
+    );
+    fs::write(pspec, contents.replace("</context_data>", &context)).unwrap();
+}
+
 #[test]
 fn carmel_selector_zero_reads_after_older_pstatus_publication() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
@@ -11377,12 +11402,7 @@ fn carmel_selector_zero_reads_after_older_pstatus_publication() {
             ("A1L", 0x42), ("LC1", 0), ("LSA1W", 0), ("LEA1W", 0)];
         if let Some(address) = incoming { tracked.push(("SELECTOR_LOW_AT_ENTRY", address)); }
         tracked_carmel_entry_specs(&specs, &tracked, 0, 0);
-        let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
-        let contents = fs::read_to_string(&pspec).unwrap();
-        fs::write(&pspec, contents.replace("</context_data>", "\
-            <context_set space=\"code\" first=\"0\" last=\"0\">\
-              <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
-            </context_set></context_data>")).unwrap();
+        mark_carmel_empty_selector_entry(&specs, 0);
         let tail = NOP.repeat(6);
         fs::write(&image, format!(
             "<binaryimage arch=\"Carmel:BE:24:default:default\">\
@@ -11526,4 +11546,65 @@ fn carmel_detached_data_extract_preserves_early_postmodify_and_slot_feedback() {
         return 0;\n}\n");
     fs::write(&source, &c).unwrap();
     run_emitted_c(&source, &exe, &c);
+}
+
+#[test]
+fn carmel_qualified_selector_reserves_both_data_requests_before_late_ce() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("qualified.bin");
+    let source = scratch.path().join("qualified.c");
+    let packet = [0x6d, 0x21, 0x9b, 0xe5, 0x3b, 0xed];
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let ret = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let cells = [(0x7fff, "encoded_lo"), (0x8000, "encoded_hi"), (0x9001, "implicit_lo"),
+        (0x0120, "implicit_hi"), (0x8048, "result_lo"), (0x8049, "result_hi")];
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        #define CONCAT22(h,l) (((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l))\n\
+        volatile unsigned short encoded_lo = 0x7a15, encoded_hi = 0x51ec,\
+            implicit_lo = 0xd2a1, implicit_hi = 0xbeef, result_lo, result_hi;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (mode, cfg, table, bind, r6, lo, hi)) in [
+        (0xe5, 0x1000, 0xffff, true, 0x804b, 0x5201, 0x10ec),
+        (0xe5, 0x1000, 0, true, 0x804b, 0x1234, 0x5678),
+        (0xe5, 0, 0, true, 0x8048, 0x1234, 0x5678),
+        (0xe5, 0x1000, 0xffff, false, 0, 0, 0),
+        (0xe4, 0x1000, 0xffff, true, 0x804b, 0x5201, 0x5678),
+    ].into_iter().enumerate() {
+        let mut packet = packet;
+        packet[3] = mode;
+        fs::write(&image, [packet, nop, nop, nop, nop, ret].as_flattened()).unwrap();
+        let specs = scratch.path().join(format!("specs-{i}"));
+        let mut tracked = vec![("CARMEL_ISSUE_SLOT", 0), ("A0L", 0x0120), ("R5", 0x7ffd),
+            ("RN5", 2), ("R6", 0x8048), ("RN6", 3), ("RM6", 0), ("RL6", 0),
+            ("PACFG", 0), ("CECFG1", 0), ("CECFG2", cfg), ("CETBL", table), ("EST", 0)];
+        if bind { tracked.push(("SELECTOR_LOW_AT_ENTRY", 0x9001)); }
+        tracked_carmel_entry_specs(&specs, &tracked, 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        let mut decompile = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        decompile.env("KUNA_SPECS", &specs).arg("decompile").arg(&image)
+            .args(["0", "--addr", "--raw-image", "--base", "0", "--assert-strict",
+                "--target", "Carmel:BE:24:default:default", "--assert", "return %R6 unsigned short"]);
+        for (addr, name) in cells {
+            decompile.args(["--assert", &format!("data [data,{addr:#x}] volatile unsigned short {name}")]);
+        }
+        let output = decompile.output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        if !bind {
+            assert!(!output.status.success() && error.contains("selector-zero incoming low word"), "{error}");
+            continue;
+        }
+        assert!(output.status.success(), "{error}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("halt_") && !text.contains("carmel_selector_"), "{text}");
+        writeln!(c, "#define sub_0 issue_{i}\n{text}\n#undef sub_0").unwrap();
+        writeln!(checks, "result_lo = 0x1234; result_hi = 0x5678;\
+            if (issue_{i}() != {r6:#x} || result_lo != {lo:#x} || result_hi != {hi:#x}) return {};", i + 1).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &scratch.path().join("qualified"), &c);
 }

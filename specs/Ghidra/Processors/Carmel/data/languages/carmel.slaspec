@@ -193,10 +193,15 @@ define register offset=0x308 size=2 [ __FF1_BEFORE_EX __FF2_BEFORE_EX ];
 define register offset=0x30c size=1 [ CARMEL_ISSUE_SLOT ];
 define pcodeop carmel_sample_issue_slot;
 
-# Incoming low address backing for a proved empty selector-zero slot-zero entry.
+# Incoming address backing for a proved empty selector issue.
 define register offset=0x30e size=2 [ SELECTOR_LOW_AT_ENTRY ];
+define register offset=0x310 size=2 [ SELECTOR_PAIR_HIGH_AT_ENTRY ];
 define pcodeop carmel_selector_low_at_ra;
 define pcodeop carmel_selector_low_at_of;
+define pcodeop carmel_selector_high_at_ra;
+define pcodeop carmel_selector_high_at_of;
+define pcodeop carmel_pair_high_at_ra;
+define pcodeop carmel_pair_high_at_of;
 define pcodeop carmel_selector_capture_pstatus;
 
 # The first five consuming issues can sample admission recorded before entry.
@@ -9130,30 +9135,258 @@ macro wide_or_data_a0(low, high, right) {
 }
 @undef WIDE_OR_DATA
 
-@define WIDE_OR_SELECTOR_LOW "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & logic_ce_bank=1 & wide_20_22=6 & wide_logic_rmw_op=0 & wide_alias_logic_dst=0x88 & wide_alias_logic_lhs=0x8f & wide_0_1=2 & wide_40_45=0x11 & wide_load_literal_bits=0xe321"
-:OR "A0","*selector.low","A1L" is $(WIDE_OR_SELECTOR_LOW) & carmel_phase_emit=0 unimpl
-:OR "A0","*selector.low","A1L" is $(WIDE_OR_SELECTOR_LOW)
-    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
-    local reservation:2 = carmel_selector_low_at_ra();
-    local address:2 = carmel_selector_low_at_of(reservation);
+macro selector_data_word(address, word) {
     carmel_single_data_load();
-    local word:2 = *[data]:2 address;
-    local right:2 = A1L;
-    local result:2 = word | right;
-    local left_cell:8 = zext(word);
+    word = *[data]:2 address;
+}
+
+macro selector_low_word(reservation, word) {
+    local address:2 = carmel_selector_low_at_of(reservation);
+    selector_data_word(address, word);
+}
+
+macro selector_high_word(reservation, word) {
+    local address:2 = carmel_selector_high_at_of(reservation);
+    selector_data_word(address, word);
+}
+
+macro selector_word_pair_check(word, low, high) {
+    compact_pair_read_check(low, high);
+    wide_check_word_and_pair_reads(word, low, high);
+}
+
+macro selector_two_pairs_check(first, second, low, high) {
+    selector_word_pair_check(first, low, high);
+    selector_word_pair_check(second, low, high);
+    if (((first ^ second) | (first ^ low)) < 0x8000) goto <stop>;
+    if (((first ^ second) | (first ^ high)) >= 0x8000) goto <done>;
+  <stop>
+    carmel_data_read_conflict();
+    goto <stop>;
+  <done>
+    compact_pair_read_check(first, second);
+}
+
+macro selector_ce2_address(admitted) {
+    local early:2;
+    unary_ce(CECFG2, EST, CETBL, 1:2, early);
+    admitted = early != 0 || (CECFG2 & 0x1000) != 0;
+}
+
+macro selector_ce2_result(enabled) {
+    unary_ce(CECFG2, EST, CETBL, 1:2, enabled);
+}
+
+macro selector_logic_agu(width, dest, addr) {
+    dest = R6;
+    addr = R5 + RN5;
+    modify_ptr_scaled_window(R6, RN6, RM6, RL6, 12:4, 1:2, width, 0xffff:2);
+}
+
+macro selector_logic_feedback(result) {
+    local flags:2 = (zext(result == 0) << 3) | (zext(result s< 0) << 5);
+    publish_alu_ce((EST & 0xcfc7) | flags);
+}
+
+macro selector_logic_long_result(dest, first, second, op) {
+    local result:4;
+    wide_logic_bitop(op, first, second, result);
+    *[data]:2 dest = result:2;
+    local upper:2 = dest + 1;
+    *[data]:2 upper = result(2);
+    selector_logic_feedback(result);
+}
+
+macro selector_logic_long_pair(op) {
+    local admitted:1;
+    selector_ce2_address(admitted);
+    if (admitted == 0) goto <inactive>;
+    local dest:2;
+    local first:2;
+    selector_logic_agu(2:2, dest, first);
+    local second:2 = first + 1;
+    local low:2 = carmel_selector_low_at_ra();
+    local high:2 = carmel_selector_high_at_ra();
+    selector_two_pairs_check(first, second, low, high);
+    local encoded_low:2;
+    local encoded_high:2;
+    local implicit_low:2;
+    local implicit_high:2;
+    selector_data_word(first, encoded_low);
+    selector_data_word(second, encoded_high);
+    selector_low_word(low, implicit_low);
+    selector_high_word(high, implicit_high);
+    local enabled:2;
+    selector_ce2_result(enabled);
+    if (enabled == 0) goto <inactive>;
+    local a:4 = zext(encoded_low) | (zext(encoded_high) << 16);
+    local b:4 = zext(implicit_low) | (zext(implicit_high) << 16);
+    selector_logic_long_result(dest, a, b, op);
+    goto <done>;
+  <inactive>
+    clock_ce();
+  <done>
+}
+
+macro selector_logic_word_pair(op) {
+    local admitted:1;
+    selector_ce2_address(admitted);
+    if (admitted == 0) goto <inactive>;
+    local dest:2;
+    local first:2;
+    selector_logic_agu(1:2, dest, first);
+    local low:2 = carmel_selector_low_at_ra();
+    local high:2 = carmel_selector_high_at_ra();
+    selector_word_pair_check(first, low, high);
+    local encoded:2;
+    local implicit_low:2;
+    local implicit_high:2;
+    selector_data_word(first, encoded);
+    selector_low_word(low, implicit_low);
+    selector_high_word(high, implicit_high);
+    local enabled:2;
+    selector_ce2_result(enabled);
+    if (enabled == 0) goto <inactive>;
+    local a:4 = zext(encoded);
+    local b:4 = zext(implicit_low) | (zext(implicit_high) << 16);
+    local result:4;
+    wide_logic_bitop(op, a, b, result);
+    *[data]:2 dest = result:2;
+    selector_logic_feedback(result);
+    goto <done>;
+  <inactive>
+    clock_ce();
+  <done>
+}
+
+macro selector_logic_pair_word(op) {
+    local admitted:1;
+    selector_ce2_address(admitted);
+    if (admitted == 0) goto <inactive>;
+    local dest:2;
+    local first:2;
+    selector_logic_agu(2:2, dest, first);
+    local second:2 = first + 1;
+    local low:2 = carmel_selector_low_at_ra();
+    selector_word_pair_check(low, first, second);
+    local implicit_low:2;
+    local encoded_low:2;
+    local encoded_high:2;
+    selector_low_word(low, implicit_low);
+    selector_data_word(first, encoded_low);
+    selector_data_word(second, encoded_high);
+    local enabled:2;
+    selector_ce2_result(enabled);
+    if (enabled == 0) goto <inactive>;
+    local a:4 = zext(implicit_low);
+    local b:4 = zext(encoded_low) | (zext(encoded_high) << 16);
+    selector_logic_long_result(dest, a, b, op);
+    goto <done>;
+  <inactive>
+    clock_ce();
+  <done>
+}
+
+@define WIDE_SELECTOR_LOGIC "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & logic_ce_bank=1 & wide_20_22=6 & wide_0_1=1 & wide_40_45=0x2d & wide_logic_rmw_operator"
+@define WIDE_SELECTOR_EXT "wide_alias_logic_lhs=0xeb | wide_alias_logic_lhs=0xfb"
+@define WIDE_SELECTOR_PHASE "carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 & ce_single_tick"
+
+:^wide_logic_rmw_operator "CE2" "long *R6+=RN6","selector.pair","long *(R5+RN5)" is
+    $(WIDE_SELECTOR_LOGIC) & wide_alias_logic_dst=0x4e & ($(WIDE_SELECTOR_EXT))
+    & (wide_logic_rmw_op=1 | wide_logic_rmw_op=2) & carmel_phase_emit=0 unimpl
+:^wide_logic_rmw_operator "CE2" "long *R6+=RN6","selector.pair","long *(R5+RN5)" is
+    $(WIDE_SELECTOR_LOGIC) & wide_alias_logic_dst=0x4e & ($(WIDE_SELECTOR_EXT))
+    & (wide_logic_rmw_op=1 | wide_logic_rmw_op=2) & $(WIDE_SELECTOR_PHASE) {
+    selector_logic_long_pair(wide_logic_rmw_operator);
+    build ce_single_tick;
+}
+
+:^wide_logic_rmw_operator "CE2" "*R6+=RN6","selector.pair","long *(R5+RN5)" is
+    $(WIDE_SELECTOR_LOGIC) & wide_alias_logic_dst=0x0e & ($(WIDE_SELECTOR_EXT))
+    & wide_logic_rmw_op=1 & carmel_phase_emit=0 unimpl
+:^wide_logic_rmw_operator "CE2" "*R6+=RN6","selector.pair","long *(R5+RN5)" is
+    $(WIDE_SELECTOR_LOGIC) & wide_alias_logic_dst=0x0e & ($(WIDE_SELECTOR_EXT))
+    & wide_logic_rmw_op=1 & $(WIDE_SELECTOR_PHASE) {
+    selector_logic_word_pair(wide_logic_rmw_operator);
+    build ce_single_tick;
+}
+
+:^wide_logic_rmw_operator "CE2" "long *R6+=RN6","selector.low","long *(R5+RN5)" is
+    $(WIDE_SELECTOR_LOGIC) & wide_alias_logic_dst=0x4e & wide_alias_logic_lhs=0x8f
+    & wide_logic_rmw_op=1 & carmel_phase_emit=0 unimpl
+:^wide_logic_rmw_operator "CE2" "long *R6+=RN6","selector.low","long *(R5+RN5)" is
+    $(WIDE_SELECTOR_LOGIC) & wide_alias_logic_dst=0x4e & wide_alias_logic_lhs=0x8f
+    & wide_logic_rmw_op=1 & $(WIDE_SELECTOR_PHASE) {
+    selector_logic_pair_word(wide_logic_rmw_operator);
+    build ce_single_tick;
+}
+
+@undef WIDE_SELECTOR_LOGIC
+@undef WIDE_SELECTOR_EXT
+
+macro wide_or_selector_publish(left, right) {
+    local a:4 = zext(left);
+    local result:4 = a | right;
+    local left_cell:8 = zext(a);
     local right_cell:8 = zext(right);
     local result_cell:8 = zext(result);
     carmel_write_issue_cell(3:1, left_cell);
     carmel_write_issue_cell(4:1, right_cell);
     carmel_write_issue_cell(5:1, 0x38:8);
     carmel_write_issue_cell(10:1, result_cell);
-    A0L = result;
-    A0H = 0;
+    A0L = result:2;
+    A0H = result(2);
     GB0 = 0;
-    publish_alu_ce((EST & 0xcfc7) | (zext(result == 0) << 3));
+    publish_alu_ce((EST & 0xcfc7) | (zext(result == 0) << 3) | (zext(result s< 0) << 5));
     record_issue_cells(0x0438:2);
 }
+
+@define WIDE_OR_SELECTOR "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & logic_ce_bank=1 & wide_20_22=6 & wide_logic_rmw_op=0 & wide_alias_logic_dst=0x88 & wide_alias_logic_lhs=0x8f"
+@define WIDE_OR_SELECTOR_LOW "$(WIDE_OR_SELECTOR) & wide_0_1=2 & wide_40_45=0x11 & wide_load_literal_bits=0xe321"
+:OR "A0","*selector.low","A1L" is $(WIDE_OR_SELECTOR_LOW) & carmel_phase_emit=0 unimpl
+:OR "A0","*selector.low","A1L" is $(WIDE_OR_SELECTOR_LOW)
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
+    local reservation:2 = carmel_selector_low_at_ra();
+    local word:2;
+    selector_low_word(reservation, word);
+    local right:4 = zext(A1L);
+    wide_or_selector_publish(word, right);
+}
+
+@define WIDE_OR_SELECTOR_LITERAL "$(WIDE_OR_SELECTOR) & wide_0_1=2 & wide_40_45=0xf & wide_load_literal_bits"
+:OR "A0","*selector.low",wide_load_literal_bits is
+    $(WIDE_OR_SELECTOR_LITERAL) & carmel_phase_emit=0 unimpl
+:OR "A0","*selector.low",wide_load_literal_bits is
+    $(WIDE_OR_SELECTOR_LITERAL) & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
+    local reservation:2 = carmel_selector_low_at_ra();
+    local word:2;
+    selector_low_word(reservation, word);
+    local literal:2 = wide_load_literal_bits;
+    local right:4 = zext(literal);
+    wide_or_selector_publish(word, right);
+}
+
+@define WIDE_OR_SELECTOR_PAIR "$(WIDE_OR_SELECTOR) & wide_0_1=1 & wide_40_45=0 & wide_load_literal_bits=0xe321"
+:OR "A0","*selector.low","long *R0" is $(WIDE_OR_SELECTOR_PAIR) & carmel_phase_emit=0 unimpl
+:OR "A0","*selector.low","long *R0" is $(WIDE_OR_SELECTOR_PAIR)
+    & carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
+    local first:2 = R0;
+    local second:2 = first + 1;
+    local reservation:2 = carmel_selector_low_at_ra();
+    selector_word_pair_check(reservation, first, second);
+    local word:2;
+    local low:2;
+    local high:2;
+    selector_low_word(reservation, word);
+    selector_data_word(first, low);
+    selector_data_word(second, high);
+    local right:4 = zext(low) | (zext(high) << 16);
+    wide_or_selector_publish(word, right);
+}
+@undef WIDE_OR_SELECTOR
 @undef WIDE_OR_SELECTOR_LOW
+@undef WIDE_OR_SELECTOR_LITERAL
+@undef WIDE_OR_SELECTOR_PAIR
 
 :INSERT "*R1+"^wide_shift_dst_disp^":long","*R2++","FF2:FF1" is
     carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1
@@ -12764,6 +12997,101 @@ macro wide_bitlogic_feedback(adder, raw, bitmap, incoming, result, status) {
 
 @undef WIDE_BITLOGIC_PHASE
 
+macro selector_extract_short(qualified) {
+    local admitted:1 = 1;
+    if (qualified == 0) goto <address>;
+    selector_ce2_address(admitted);
+  <address>
+    if (admitted == 0) goto <inactive>;
+    local dest:2 = R3;
+    local source_addr:2 = R6;
+    modify_ptr_scaled_window(R3, 0:2, RM2, RL2, 6:4, 2:2, 1:2, 0xffff:2);
+    modify_ptr_scaled_window(R6, 0:2, RM6, RL6, 12:4, 2:2, 2:2, 0xffff:2);
+    local low:2 = carmel_selector_low_at_ra();
+    local high:2 = carmel_selector_high_at_ra();
+    selector_word_pair_check(source_addr, low, high);
+    local source:2;
+    local width:2;
+    local offset:2;
+    selector_data_word(source_addr, source);
+    selector_low_word(low, width);
+    selector_high_word(high, offset);
+    if (qualified == 0) goto <extract>;
+    local enabled:2;
+    selector_ce2_result(enabled);
+    if (enabled == 0) goto <inactive>;
+  <extract>
+    local result:4;
+    wide_extract_zero(sext(source), width, offset, result);
+    if (qualified == 0) goto <write>;
+    local count:4 = zext(width & 31);
+    local sign:4 = 1 << ((count - 1) & 31);
+    result = (result ^ sign) - sign;
+  <write>
+    *[data]:2 dest = result:2;
+    local flags:2 = (zext(result == 0) << 3) | (zext(result s< 0) << 4);
+    publish_alu_ce((EST & 0xcfe7) | flags);
+    goto <done>;
+  <inactive>
+    clock_ce();
+  <done>
+}
+
+@define WIDE_SELECTOR_EXTRACTS "carmel_issue=4 & wide_left_mode=0 & wide_right_mode=1 & unary_wide_ce_bank=1 & packed_opcode=0xe8 & wide_40_45=0x16 & wide_0_22=0x7427d2"
+@define WIDE_SELECTOR_EXTRACTZ "carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & packed_opcode=0xec & wide_40_45=0x16 & wide_0_22=0x7627d2"
+:EXTRACTS "CE2" "*R3++","*R6++","selector.pair" is
+    $(WIDE_SELECTOR_EXTRACTS) & carmel_phase_emit=0 unimpl
+:EXTRACTS "CE2" "*R3++","*R6++","selector.pair" is
+    $(WIDE_SELECTOR_EXTRACTS) & $(WIDE_SELECTOR_PHASE) {
+    selector_extract_short(1:1);
+    build ce_single_tick;
+}
+:EXTRACTZ "*R3++","*R6++","selector.pair" is
+    $(WIDE_SELECTOR_EXTRACTZ) & carmel_phase_emit=0 unimpl
+:EXTRACTZ "*R3++","*R6++","selector.pair" is
+    $(WIDE_SELECTOR_EXTRACTZ) & $(WIDE_SELECTOR_PHASE) {
+    selector_extract_short(0:1);
+    build ce_single_tick;
+}
+@undef WIDE_SELECTOR_EXTRACTS
+@undef WIDE_SELECTOR_EXTRACTZ
+
+macro selector_extract_literal(descriptor, result) {
+    local reservation:2 = carmel_selector_low_at_ra();
+    local word:2;
+    selector_low_word(reservation, word);
+    local field:2 = descriptor;
+    wide_extract_zero(sext(word), field >> 8, field, result);
+}
+
+@define WIDE_EXTRACT_SELECTOR_LITERAL "$(WIDE_ORIGINAL_BITS) & wide_40_45=0xf & bitfield_descriptor"
+:EXTRACTZ "A0","*selector.low",bitfield_descriptor is
+    $(WIDE_EXTRACT_SELECTOR_LITERAL) & wide_0_22=0x77111f & carmel_phase_emit=0 unimpl
+:EXTRACTZ "A0","*selector.low",bitfield_descriptor is
+    $(WIDE_EXTRACT_SELECTOR_LITERAL) & wide_0_22=0x77111f & $(WIDE_SELECTOR_PHASE) {
+    local result:4;
+    selector_extract_literal(bitfield_descriptor, result);
+    A0L = result:2;
+    A0H = result(2);
+    GB0 = 0;
+    publish_alu_ce((EST & 0xcfe7) | (zext(result == 0) << 3));
+    build ce_single_tick;
+}
+:EXTRACTZ "long *R2","*selector.low",bitfield_descriptor is
+    $(WIDE_EXTRACT_SELECTOR_LITERAL) & wide_0_22=0x76851f & carmel_phase_emit=0 unimpl
+:EXTRACTZ "long *R2","*selector.low",bitfield_descriptor is
+    $(WIDE_EXTRACT_SELECTOR_LITERAL) & wide_0_22=0x76851f & $(WIDE_SELECTOR_PHASE) {
+    local dest:2 = R2;
+    local upper:2 = dest + 1;
+    local result:4;
+    selector_extract_literal(bitfield_descriptor, result);
+    *[data]:2 dest = result:2;
+    *[data]:2 upper = result(2);
+    publish_alu_ce((EST & 0xcfe7) | (zext(result == 0) << 3));
+    build ce_single_tick;
+}
+@undef WIDE_EXTRACT_SELECTOR_LITERAL
+
 :ASHIFT "LC1","A0","A1L" is $(WIDE_ORIGINAL_BITS)
     & wide_40_45=0x11 & wide_0_22=0x73a911 & ce_tick {
     local incoming:2 = EST;
@@ -13357,8 +13685,10 @@ macro wide_extract_btr2(source, signed_result) {
     EST = flags | (enable << 12) | (second << 13);
 }
 
-macro wide_shift_fallback_word(dest, count) {
-    local word:2 = *[data]:2 0xffff:2;
+macro wide_shift_selector_word(dest, count) {
+    local reservation:2 = carmel_selector_low_at_ra();
+    local word:2;
+    selector_low_word(reservation, word);
     local input:8 = sext(word) * 0x10000;
     local result:8;
     local flags:2;
@@ -13368,18 +13698,55 @@ macro wide_shift_fallback_word(dest, count) {
     publish_alu_ce((EST & 0xcfc6) | flags);
 }
 
-:ASHIFT "*R0+=RN0","*0xffff","RL0" is $(WIDE_ORIGINAL_BITS) & wide_40_45=0x30 & wide_0_22=0x7211fb {
+@define WIDE_SHIFT_SELECTOR_RN0 "$(WIDE_ORIGINAL_BITS) & wide_40_45=0x30 & wide_0_22=0x7211fb"
+:ASHIFT "*R0+=RN0","selector.low","RL0" is $(WIDE_SHIFT_SELECTOR_RN0) & carmel_phase_emit=0 unimpl
+:ASHIFT "*R0+=RN0","selector.low","RL0" is $(WIDE_SHIFT_SELECTOR_RN0) & $(WIDE_SELECTOR_PHASE) {
     local dest:2 = R0;
     local count:2 = RL0;
     modify_ptr_scaled_window(R0, RN0, RM0, RL0, 0, 1, 1:2, 0xffff:2);
-    wide_shift_fallback_word(dest, count);
+    wide_shift_selector_word(dest, count);
+    build ce_single_tick;
 }
 
-:ASHIFT "*R0++","*0xffff","RN2" is $(WIDE_ORIGINAL_BITS) & wide_40_45=0x2a & wide_0_22=0x7221e9 {
+@define WIDE_SHIFT_SELECTOR_RN2 "$(WIDE_ORIGINAL_BITS) & wide_40_45=0x2a & wide_0_22=0x7221e9"
+:ASHIFT "*R0++","selector.low","RN2" is $(WIDE_SHIFT_SELECTOR_RN2) & carmel_phase_emit=0 unimpl
+:ASHIFT "*R0++","selector.low","RN2" is $(WIDE_SHIFT_SELECTOR_RN2) & $(WIDE_SELECTOR_PHASE) {
     local dest:2 = R0;
     modify_ptr_scaled_window(R0, 0:2, RM0, RL0, 0, 2, 1:2, 0xffff:2);
-    wide_shift_fallback_word(dest, RN2);
+    wide_shift_selector_word(dest, RN2);
+    build ce_single_tick;
 }
+
+@define WIDE_SHIFT_SELECTOR_PAIR "$(WIDE_ORIGINAL_BITS) & wide_40_45=0 & wide_0_22=0x72a1ee"
+:ASHIFT "long *R0++","long *R0","selector.low" is $(WIDE_SHIFT_SELECTOR_PAIR) & carmel_phase_emit=0 unimpl
+:ASHIFT "long *R0++","long *R0","selector.low" is $(WIDE_SHIFT_SELECTOR_PAIR) & $(WIDE_SELECTOR_PHASE) {
+    local dest:2 = R0;
+    local upper:2 = dest + 1;
+    modify_ptr_scaled_window(R0, 0:2, RM0, RL0, 0:4, 2:2, 2:2, 0xffff:2);
+    local source_high_at_ra:2 = carmel_pair_high_at_ra();
+    local count_at_ra:2 = carmel_selector_low_at_ra();
+    selector_word_pair_check(count_at_ra, dest, source_high_at_ra);
+    local low:2;
+    local high:2;
+    local count:2;
+    selector_data_word(dest, low);
+    local source_high_at_of:2 = carmel_pair_high_at_of(source_high_at_ra);
+    selector_data_word(source_high_at_of, high);
+    selector_low_word(count_at_ra, count);
+    local input:8 = sext(high) * 0x10000 + zext(low);
+    local result:8;
+    local flags:2;
+    wide_shift_ports(input, count, 32:4, 0:4, 1:1, result, flags);
+    shift_limit(result, flags);
+    *[data]:2 dest = result:2;
+    *[data]:2 upper = result(2);
+    publish_alu_ce((EST & 0xcfc6) | flags);
+    build ce_single_tick;
+}
+@undef WIDE_SHIFT_SELECTOR_RN0
+@undef WIDE_SHIFT_SELECTOR_RN2
+@undef WIDE_SHIFT_SELECTOR_PAIR
+@undef WIDE_SELECTOR_PHASE
 
 macro wide_shift_carry_flags(input, count, flags) {
     local result:8;

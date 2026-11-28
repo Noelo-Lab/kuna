@@ -785,7 +785,10 @@ fn lower_operand_fetch(fd: &mut Funcdata, op: OpId, canceled: bool) -> KunaResul
 }
 
 fn sample_error(fd: &Funcdata, op: OpId, sample: &str) -> KunaError {
-    let addr = fd.obank().get(op).unwrap().get_addr();
+    sample_error_at(address_of(fd, op), sample)
+}
+
+fn sample_error_at(addr: &Address, sample: &str) -> KunaError {
     KunaError::lowlevel(format!("Unproved Carmel {sample} at CODE {:#x}", addr.get_offset() / 3))
 }
 
