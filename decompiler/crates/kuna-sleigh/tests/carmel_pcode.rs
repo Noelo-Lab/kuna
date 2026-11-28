@@ -2400,6 +2400,51 @@ fn wide_short_callabs_zero_extends_and_gates_stack_publish() {
 }
 
 #[test]
+fn guarded_absolute_call_samples_one_word_before_five_mixed_width_issues() {
+    let base = 0x1000;
+    let target = base + 0x30;
+    let mut code = [(NOP, NOP); 26];
+    code[0] = (0x0776ef, 0xcf773a);
+    code[1] = (INC_A0 | SEQUENTIAL, INC_A0);
+    code[2] = (INC_A0, NOP);
+    code[3] = (INC_A0 | SEQUENTIAL, INC_A0);
+    code[4] = (INC_A1, NOP);
+    let issues = [(0, 4, 3), (2, 2, 3), (3, 3, 6), (4, 1, 3), (6, 2, 3), (7, 3, 6),
+                  (8, 1, 6), (14, 1, 6), (0x30, 1, 6), (0x32, 1, 0)];
+    for (table, saved_low, saved_high) in [(0, 0x5678, 0x1234), (0xffff, 0x100e, 0)] {
+        let mut m = Machine::new(base, &code, &issues, None);
+        m.seed(&[("SP", 0x4040), ("A0L", 11), ("A1L", 17), ("CECFG1", 0x1000), ("CETBL", table)]);
+        for (word, value) in [(0xffff, target), (0, 0x42), (0x76ef, 0x1018), (0x76f0, 1),
+                               (0x403f, 0x5678), (0x4040, 0x1234)] {
+            m.seed_data(word, value);
+        }
+        m.start(base).unwrap();
+        assert_eq!(m.step(), 3 * target);
+        assert_eq!((m.reg("A0L"), m.reg("A1L"), m.reg("SP")), (16, 17, 0x403e));
+        assert_eq!((m.data(0x403f), m.data(0x4040)), (saved_low, saved_high));
+    }
+}
+
+#[test]
+fn pop_lc_publishes_the_reserved_word_under_address_enable() {
+    for (config, table, sp, count) in [
+        (0, 0, 0x4040, 0x1234),
+        (0x1000, 0, 0x4041, 0x8abc),
+        (0, 0xffff, 0x4041, 0x8abc),
+    ] {
+        let mut m = Machine::new(0, &[(0x14b91c, 0xcb1453), (NOP, NOP)], &[(0, 4, 6), (2, 1, 0)], None);
+        m.seed(&[("SP", 0x4040), ("PSTATUS", 0x10), ("LC", 0x1234), ("LC1", 0x1234),
+                 ("LC2", 0x5678), ("CECFG1", config), ("CETBL", table)]);
+        m.seed_data(0x4041, 0x8abc);
+        m.seed_data(0x4042, 0xf234);
+        m.start(0).unwrap();
+        assert_eq!(m.step(), 6);
+        assert_eq!((m.reg("SP"), m.reg("LC"), m.reg("LC1"), m.reg("LC2")), (sp, count, count, 0x5678));
+        assert_eq!((m.data(0x4041), m.data(0x4042), m.reg("PSTATUS")), (0x8abc, 0xf234, 0x10));
+    }
+}
+
+#[test]
 fn compact_callabs_selects_its_encoded_source_before_delay_updates_a0() {
     let base = 0x11000;
     let issues = [(0, 1, 6), (2, 1, 6), (4, 1, 6), (6, 1, 6),

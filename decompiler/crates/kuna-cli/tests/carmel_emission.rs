@@ -6798,6 +6798,14 @@ fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
     let mut far_cecfg2_ce1 = far_cecfg2;
     far_cecfg2_ce1[0][0] &= 0x7f;
     let control_inputs = &["EST", "CECFG1", "CECFG2", "CETBL"][..];
+    let active_odd_tail = [
+        [0x80, 0, 7, 0xce, 0x84, 0x26],
+        [0xa1, 0xac, 0x20, 0x21, 0xac, 0x62],
+        packet([0x21, 0xac, 0xa4]),
+        [0xa1, 0xac, 0xe6, 0x21, 0xad, 0x28],
+        nop,
+        ret,
+    ];
     let dynamic = [[0x90, 0, 0x0a, 0xce, 0x84, 2], a0, a1, a0, a1, a0, ret];
     let mut register = [nop; 11];
     register[0] = packet([0x2a, 0xa6, 0x7b]); // REPEAT R3, word 15, delay 3
@@ -6913,6 +6921,11 @@ fn carmel_block_repeat_publishes_each_bank_and_retires_nested_tails() {
         (&count_data[..], "0", data_inputs, "R0", &[(data_closed, 0x4043), (data_early_open, 0x4044),
                                                      (data_aen, 0x4040), (data_modulo, 0x4040)][..]),
         (&unreachable_odd_tail[..], "0", &["R3"][..], "LC1", &[("2", 2)][..]),
+        (&active_odd_tail[..], "0x1000", &["A0L", "A0H", "ECFG"][..], "A0L", &[("10,3,0", 13), ("10,5,0", 15)][..]),
+        (&active_odd_tail[..], "0x1000", &["A4L", "A0H", "ECFG"][..], "A4L", &[("10,3,0", 13), ("10,5,0", 15)][..]),
+        (&active_odd_tail[..], "0x1000", &["A0H"][..], "LC1", &[("3", 0), ("5", 0)][..]),
+        (&active_odd_tail[..], "0x1000", &["A0H"][..], "LSA1L", &[("3", 0x1002)][..]),
+        (&active_odd_tail[..], "0x1000", &["A0H"][..], "LEA1L", &[("3", 0x1007)][..]),
         (&paired_left[..], "0", multiply_inputs, "LC1", &[(disabled, 0xc040), (address_only, 0xc041), (enabled, 0xc041)][..]),
         (&paired_left[..], "0", multiply_inputs, "X1", &[(disabled, 0x54ad), (address_only, 0x1234)][..]),
         (&paired_left[..], "0", multiply_inputs, "A5H", &[(address_only, 0x1795), (enabled, 0xffff)][..]),

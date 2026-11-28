@@ -161,6 +161,20 @@ fn compact_dual_redirect_counts_only_retired_peers() {
     assert!(program.insn_flow(3 * base).is_none());
 }
 
+
+#[test]
+fn ordinary_return_advances_stack_before_reading_two_reserved_words() {
+    let program = raw(&[0x2b, 0xd8, 0, 0x2b, 0xec, 0, 0x2b, 0xec, 0, 0x2b, 0xec, 0], 0, &[0]).unwrap();
+    let (len, ops) = program.raw_pcode_at(0).unwrap();
+    assert_eq!(len, 6);
+    let reads: Vec<_> = ops.iter().enumerate().filter(|(_, op)| op.opcode == "LOAD").collect();
+    assert_eq!(reads.len(), 2);
+    let sp = program.arch().translate().get_register_varnode(b"SP").unwrap();
+    let update = ops.iter().position(|op| op.output.as_ref().is_some_and(|out|
+        out.space == "register" && out.offset == sp.offset && out.size == sp.size)).unwrap();
+    assert!(update < reads[0].0);
+    assert_eq!(ops.last().unwrap().opcode, "RETURN");
+}
 #[test]
 fn conditional_return_veto_skips_stack_reads_after_six_retired_increments() {
     let base = 0x1000;

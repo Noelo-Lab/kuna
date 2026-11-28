@@ -14455,13 +14455,24 @@ macro push_link(saved_pc) {
     store_link(old_sp, saved_pc);
 }
 
-macro pop_link(target) {
-    local low_address:2 = SP + 1;
-    local high_address:2 = SP + 2;
+macro load_link(low_address, high_address, target) {
     local low_word:2 = *[data]:2 low_address;
     local high_word:2 = *[data]:2 high_address;
     target = zext(low_word) | (zext(high_word) << 16);
+}
+
+macro pop_link(target) {
+    local low_address:2 = SP + 1;
+    local high_address:2 = SP + 2;
+    load_link(low_address, high_address, target);
     SP = high_address;
+}
+
+macro pop_link_at_d2(target) {
+    local low_address:2 = SP + 1;
+    local high_address:2 = SP + 2;
+    SP = high_address;
+    load_link(low_address, high_address, target);
 }
 
 # TRAPCTX holds nested trap sources, newest in the two low bits.
@@ -14555,8 +14566,8 @@ resume_2_7: word_address is epsilon [ word_address = (inst_start + 16) & 0xfffff
 :"CALL" direct_target "delay 3" is (((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_0_2=0x6 & slot_13_22=0x159 & direct_target) & link_1_3 & resume_1_3 [ carmel_counted_delay=1; ] { push_link(link_1_3); delayslot(3); call direct_target; goto resume_1_3; }
 :"CALL" direct_target "delay 3" "||" nop_right is ((carmel_issue=1 & slot_mode=0 & slot_0_2=0x6 & slot_13_22=0x159 & direct_target); (slot_mode=0 & nop_right)) & link_2_3 & resume_2_3 [ carmel_counted_delay=1; ] { push_link(link_2_3); delayslot(3); call direct_target; goto resume_2_3; }
 :^nop_left "||" "CALL" direct_target "delay 3" is ((carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_2=0x6 & slot_13_22=0x159 & direct_target)) & link_2_3 & resume_2_3 [ carmel_counted_delay=1; ] { push_link(link_2_3); delayslot(3); call direct_target; goto resume_2_3; }
-:"RETURN" is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_0_22=0x2bd800 { local target:3; pop_link(target); return [target]; }
-:"RETURN" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd800); (slot_mode=0 & nop_right) { local target:3; pop_link(target); return [target]; }
+:"RETURN" is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_0_22=0x2bd800 { local target:3; pop_link_at_d2(target); return [target]; }
+:"RETURN" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd800); (slot_mode=0 & nop_right) { local target:3; pop_link_at_d2(target); return [target]; }
 :"RETURN" "||" complete_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd800); (slot_mode=0 & $(COMPACT_COMPUTE) & complete_right) { local target:3; pop_link(target); build complete_right; return [target]; }
 :^nop_left "||" "RETURN" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2bd800) { local target:3; pop_link(target); return [target]; }
 :^complete_left "||" "RETURN" is (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left); (slot_mode=0 & slot_0_22=0x2bd800) { local target:3; pop_link(target); build complete_left; return [target]; }
@@ -16610,23 +16621,20 @@ compact_insert_secondary: "INSERT CE2" "A2","*R1++","*R5+=RN5:long" is
 
 @define COMPACT_DIRECT_LONG_R0 "slot_10_22=0xc76 & slot_7_9=0 & indexed_peer_shift_count=0 & slot_0_0=0"
 
-macro compact_direct_long_r0(result) {
-    local address:2 = R0;
-    local upper:2 = address + 1;
-    local low:2 = *[data]:2 address;
-    local high:2 = *[data]:2 upper;
-    local dword:4 = (zext(high) << 16) | zext(low);
-    result = sext(dword);
-}
-
 :MOVE "A0","*R0:long" "||" compact_insert_secondary is
     (carmel_issue=1 & slot_mode=0 & $(COMPACT_DIRECT_LONG_R0)); (slot_mode=0 & compact_insert_secondary) {
     local incoming:2 = EST;
+    local address:2 = R0;
+    local upper:2 = address + 1;
     build compact_insert_secondary;
-    local value:5;
-    compact_direct_long_r0(value);
-    A0 = value;
-    local flags:2 = (incoming & 0xcfc4) | (zext(value == 0) << 3) | (zext(value s< 0) << 4);
+    local low:2 = *[data]:2 address;
+    local high:2 = *[data]:2 upper;
+    local negative:1 = high s< 0;
+    A0L = low;
+    A0H = high;
+    GB0 = 0 - negative;
+    local flags:2 = (incoming & 0xcfc4) |
+        (zext((high | low) == 0) << 3) | (zext(negative) << 4);
     publish_ce_feedback(flags, incoming);
 }
 
@@ -16776,8 +16784,8 @@ macro compact_ports_postmodify_packet(action) {
     compact_pair_read_check(primary_right, product_left);
     compact_pair_read_check(primary_right, product_right);
     compact_pair_read_check(product_left, product_right);
-    local left:2 = *[data]:2 primary_left;
     local right:2 = *[data]:2 primary_right;
+    local left:2 = *[data]:2 primary_left;
     local x:2 = *[data]:2 product_left;
     local y:2 = *[data]:2 product_right;
     X2 = x;
@@ -16786,7 +16794,7 @@ macro compact_ports_postmodify_packet(action) {
     local result:8;
     local active:2;
     raw_mac_finish(product, product & 0xffffffffff, 0:1, 0:1, 0:1, result, active);
-    A4 = result:5;
+    write_accumulator40(A4L, A4H, GB4, result);
     raw_mac_flags(flags, active, 6:4);
     compact_ports_abs_store(destination, left, right, flags);
     publish_ce_feedback(flags, incoming);
@@ -16990,7 +16998,7 @@ compact_ports_subb_addr: "*R6+=RN6","*R7++" is slot_11_14=14 & slot_1_5=23 {
     local result:8;
     local active:2;
     raw_mac_finish(product, product & 0xffffffffff, 0:1, 0:1, 0:1, result, active);
-    A4 = result:5;
+    write_accumulator40(A4L, A4H, GB4, result);
     raw_mac_flags(flags, active, 0:4);
     publish_ce_feedback(flags, incoming);
 }
@@ -17019,6 +17027,14 @@ compact_ports_subb_addr: "*R6+=RN6","*R7++" is slot_11_14=14 & slot_1_5=23 {
     local a:8 = sext(first) & 0xffffffffff;
     carmel_write_issue_cell(3:1, a);
     carmel_write_issue_cell(5:1, 0x083f:8);
+    local c:8 = 0;
+    if (right_access == 0) goto <execute>;
+    carmel_single_data_load();
+    local second:2 = *[data]:2 peer;
+    c = zext(second);
+    carmel_write_issue_cell(11:1, c);
+    carmel_write_issue_cell(13:1, 0x38:8);
+  <execute>
     local b:8 = carmel_read_issue_cell(4:1) & 0xffffffffff;
     local carry_bit:8 = zext(incoming & 1);
     local signed_a:8 = (a ^ 0x8000000000) - 0x8000000000;
@@ -17026,18 +17042,13 @@ compact_ports_subb_addr: "*R6+=RN6","*R7++" is slot_11_14=14 & slot_1_5=23 {
     local result:8;
     local active:2;
     raw_mac_finish(signed_a + signed_b + carry_bit, a + b + carry_bit, 0:1, 0:1, 0:1, result, active);
-    A0 = result:5;
+    write_accumulator40(A0L, A0H, GB0, result);
     raw_mac_flags(flags, active, 0:4);
     if (right_access == 0) goto <publish>;
-    carmel_single_data_load();
-    local second:2 = *[data]:2 peer;
-    local c:8 = zext(second);
-    carmel_write_issue_cell(11:1, c);
-    carmel_write_issue_cell(13:1, 0x38:8);
     if (right_result == 0) goto <publish>;
     local d:8 = carmel_read_issue_cell(12:1) & 0xffffffffff;
     local logic:8 = c | d;
-    A1 = logic:5;
+    write_accumulator40(A1L, A1H, GB1, logic);
     local zero:2 = zext(logic == 0) << 3;
     local negative:2 = zext((logic & 0x8000000000) != 0) << 4;
     local extended:2 = zext(logic > 0x7fffffff && logic < 0xff80000000) << 5;

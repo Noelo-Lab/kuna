@@ -5446,10 +5446,17 @@ and transfer unless execution or address enable is set. A taken `RETI`
 releases the newest active trap source without changing `PSTATUS`; with
 no active trap it clears bit four of `PSTATUS`. Ordinary `RETURN` does not
 consume trap state.
+The ordinary stack pop forms both addresses from old `SP`. Its early
+stack update does not change either reserved address; the two DATA reads
+then supply the low and high words independently of the transfer.
 The saved link is a CODE word address: `RETI` loads the low half at
 `SP+1` and the high half at `SP+2`, advances `SP` by two, and returns
 indirectly to the assembled link. An odd link can name a real sequential
 right slot; it is not rounded down to the fetch root.
+
+An admitted compact parallel issue captures its old address before its peer
+executes. The indexed lanes preserve the physical DATA fetch order; the ALU
+publishes a signed long result as separate low, high, and guard fields.
 
 `TRAPCTX` is lift state, not an encoded register operand. The compact
 `TRAP 1` through `TRAP 3` forms with an inactive right lane and a following
