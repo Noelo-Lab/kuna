@@ -1438,6 +1438,12 @@ impl PhaseDecode<'_> {
                         }
                         Some(index) if self.staged_data == Some(index) && op.num_input() == 1
                             && op.get_out().is_none() => {}
+                        Some(index) if self.status.is_some_and(|status| status.publish == index)
+                            && op.num_input() == 1 && op.get_out().is_none() => {}
+                        Some(index) if self.status.is_some_and(|status| status.read == index)
+                            && op.num_input() == 3 && pcode_size(fd, op.get_in(1), 2)
+                            && pcode_size(fd, op.get_out(), 2)
+                            && (pcode_constant(fd, op.get_in(2), 0) || pcode_constant(fd, op.get_in(2), 1)) => {}
                         Some(index) if self.ff.is_some_and(|ff| ff.fetch == index)
                             && op.num_input() == 3 && pcode_size(fd, op.get_in(1), 2)
                             && pcode_size(fd, op.get_in(2), 2) && pcode_size(fd, op.get_out(), 2) => {
