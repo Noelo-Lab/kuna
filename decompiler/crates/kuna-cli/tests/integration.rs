@@ -998,3 +998,6 @@ mod bounds_checked_prototypes;
 
 #[path = "post_call_resume.rs"]
 mod post_call_resume;
+
+#[path = "avr_ptr_machine_cast.rs"]
+mod avr_ptr_machine_cast;

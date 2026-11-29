@@ -8071,6 +8071,16 @@ impl PrintC {
                 if self.push_rust_integer_conversion(fd, arch, vn, op, ct, true) { return; }
             }
         }
+        if let (Some(ct), Some(vn)) = (
+            cast_ty.as_ref(),
+            fd.obank().get(op).and_then(|o| o.get_in(0)),
+        ) {
+            if self.out_lang == crate::kuna_lang::OutLang::C
+                && self.push_ptr_machine_int_cast(fd, arch, op, vn, ct)
+            {
+                return;
+            }
+        }
         if let Some(ct) = &cast_ty {
             self.push_cast_open(ct, op);
         }
@@ -8084,6 +8094,75 @@ impl PrintC {
         if let Some(ct) = &cast_ty {
             self.push_cast_close(ct);
         }
+    }
+
+    /// (kuna `ptrintcast`) Pointer-to-integer conversion of a pointer formed
+    /// from a named object in a space that is not host-addressed — the space is
+    /// word-addressed, or it is not the default data space.  `(T)p` converts the
+    /// host pointer the object reference printed as, so it truncates the host
+    /// address instead of giving the machine value.  Print the machine value in
+    /// the space's own address units: the object's base address plus the
+    /// distance from the object, which C computes from the two pointers.
+    fn push_ptr_machine_int_cast(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        op: OpId,
+        vn: VarnodeId,
+        target: &std::rc::Rc<crate::dtype::Datatype>,
+    ) -> bool {
+        use crate::dtype::TypeFactory;
+        if !matches!(
+            target.get_metatype(),
+            type_metatype::TYPE_INT | type_metatype::TYPE_UINT
+        ) {
+            return false;
+        }
+        let in_ty = fd.vn_type_read_facing(vn, op);
+        if in_ty.get_metatype() != type_metatype::TYPE_PTR {
+            return false;
+        }
+        let ptr_space = in_ty.get_pointer_space();
+        let Some(base) = crate::p9_emit::kuna_ptrcastext::machine_base(fd, arch, ptr_space.as_ref())
+        else {
+            return false;
+        };
+        if !crate::p9_emit::kuna_ptrcastext::needs_machine_value(arch, &base.space) {
+            return false;
+        }
+        let types = arch.types_rc();
+        let ptr_size = fd
+            .vbank()
+            .get(vn)
+            .map(|v| v.get_size())
+            .unwrap_or(base.space.get_addr_size() as int4);
+        let Ok(byte) = types.get_base(1, type_metatype::TYPE_INT) else { return false };
+        let Ok(byteptr) = types.get_type_pointer(ptr_size, byte, base.space.get_word_size()) else {
+            return false;
+        };
+        // Push the operators before their operands (the printer builds the
+        // infix tree from the precedence stack): (T)((p - base) + addr).
+        self.push_cast_open(target, op);
+        self.push_op(&tokens::BINARY_PLUS, Some(op_key(op)));
+        self.push_op(&tokens::BINARY_MINUS, Some(op_key(op)));
+        self.push_cast_open(&byteptr, op);
+        self.push_vn_ir(fd, arch, vn, op);
+        self.push_cast_close(&byteptr);
+        self.push_cast_open(&byteptr, op);
+        if base.address_of {
+            self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        }
+        self.push_atom(&Atom::with_op_vn(
+            base.name.clone(),
+            TagType::VarToken,
+            crate::printlanguage::SyntaxHighlight::global_color,
+            op_key(op),
+            vn_key(base.vn),
+        ));
+        self.push_cast_close(&byteptr);
+        self.push_constant_ir_fmt_sign(base.addr, target.get_size(), op, display_format::NONE, false);
+        self.push_cast_close(target);
+        true
     }
 
     /// C++ `PrintC::checkAddressOfCast` (printc.cc:396-438): check that the output

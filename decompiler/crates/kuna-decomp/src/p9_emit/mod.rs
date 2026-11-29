@@ -49,6 +49,7 @@ pub mod kuna_callerstack;
 pub mod kuna_bitcast;
 pub(crate) mod kuna_floatstore;
 pub mod kuna_pointerstorecast;
+pub(crate) mod kuna_ptrcastext; // (kuna `ptrintcast`) machine value of a pointer-to-integer cast
 pub(crate) mod kuna_floatslice;
 pub mod kuna_aggregatecast;
 pub(crate) mod kuna_memberbase;
