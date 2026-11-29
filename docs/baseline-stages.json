@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5826,
-    5826
+    5835,
+    5835
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1663,6 +1663,15 @@
     "data:ITEREGION AUTO #5: with iteregion on pick prints an if without an else (pass 2)",
     "data:ITEREGION AUTO #6: with iteregion on flag folds into a conditional (pass 2)",
     "data:ITEREGION AUTO #7: with iteregion on arg keeps its if/else (pass 2)",
+    "data:ITEREGION CHAIN #1: chain prints its select over the whole test (pass 1)",
+    "data:ITEREGION CHAIN #2: either passes the select it was written with (pass 1)",
+    "data:ITEREGION CHAIN #3: chain_if keeps its if/else (pass 1), as chain does with iteregion on (pass 2)",
+    "data:ITEREGION CHAIN #4: pair prints its first select (pass 1)",
+    "data:ITEREGION CHAIN #5: pair prints its second select (pass 1)",
+    "data:ITEREGION CHAIN #6: pair_if keeps its branches (pass 1)",
+    "data:ITEREGION CHAIN #7: with iteregion on either keeps its if (pass 2)",
+    "data:ITEREGION CHAIN #8: with iteregion on pair merges its two selects into one if/else (pass 2)",
+    "data:ITEREGION CHAIN #9: one if/else for pair_if (pass 1) and for pair with iteregion on (pass 2)",
     "data:ITEREGION TRUTHSELECT #1: pick's flag chooses a string (pass 1)",
     "data:ITEREGION TRUTHSELECT #2: size's test chooses a string it does not read (pass 1)",
     "data:ITEREGION TRUTHSELECT #3: lim's test compares a value and keeps its if (pass 1)",
