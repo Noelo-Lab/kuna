@@ -153,3 +153,50 @@ fn a_code_word_pointer_cast_uses_the_word_address() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "128");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The same table walk preceded by an unrelated SRAM pointer: the argument in
+/// `r25:r24` is copied to X, dereferenced with `ld`, and its bit 6 tested.  Only
+/// a pointer formed from `tbl` is measured from `tbl`; the argument is not, so
+/// its cast keeps the plain spelling.
+const UNRELATED_IMAGE: [u8; 80] = [
+    0xdc, 0x01, 0x3c, 0x91, 0xa6, 0xff, 0x33, 0x95, 0xe0, 0xe4, 0xf0, 0xe0, 0x94, 0x91, 0xe6, 0xff,
+    0x01, 0xc0, 0x23, 0x95, 0x31, 0x96, 0x80, 0xe0, 0xe0, 0x38, 0xf8, 0x07, 0xb9, 0xf7, 0x83, 0x2d,
+    0x08, 0x95, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+];
+
+#[test]
+fn an_unrelated_pointer_is_not_measured_from_the_object() {
+    let path = common::scratch_file("avr-ptr-unrelated-cast", "bin");
+    std::fs::write(&path, UNRELATED_IMAGE).unwrap();
+    let binary = path.to_string_lossy().into_owned();
+    let sp = common::repo_root().join("specs");
+    let sp = sp.to_str().unwrap();
+    let (stdout, stderr, code) = common::run_kuna(&[
+        "decompile",
+        &binary,
+        "0x0",
+        "--addr",
+        "--raw-image",
+        "--target",
+        "avr8:LE:16:default:gcc",
+        "--base",
+        "0",
+        "--assert",
+        "data [codebyte,0x40] unsigned char tbl[16]",
+        "--sleighpath",
+        sp,
+    ]);
+    assert_eq!(code, 0, "decompile failed: {stderr}");
+    assert!(stdout.contains(MACHINE_CAST), "the table pointer lost its machine value:\n{stdout}");
+    assert!(
+        stdout.contains("(unsigned short)R25R24 & 0x40"),
+        "the unrelated argument is no longer a plain cast:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("(char *)R25R24 - (char *)tbl"),
+        "the unrelated argument is measured from tbl:\n{stdout}"
+    );
+    let _ = std::fs::remove_file(&path);
+}

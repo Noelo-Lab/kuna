@@ -94,7 +94,10 @@ pub(crate) fn machine_base(
         ) else {
             continue;
         };
-        let sym = arch.symboltab.symbol(arch.symboltab.entry(scope, eref).symbol);
+        let entry = arch.symboltab.entry(scope, eref);
+        let start = entry.addr.get_offset().wrapping_sub(entry.offset as u64);
+        let addr = AddrSpace::byte_to_address(start, space.get_word_size());
+        let sym = arch.symboltab.symbol(entry.symbol);
         let name = sym.get_display_name().to_string();
         let address_of = sym.dtype.as_ref().is_none_or(|t| {
             !matches!(t.get_metatype(), type_metatype::TYPE_ARRAY | type_metatype::TYPE_CODE)
@@ -107,4 +110,67 @@ pub(crate) fn machine_base(
         }
     }
     found
+}
+
+/// Whether every value `vn` can hold is a pointer formed from `base`: the
+/// walk follows copies, casts, phis and pointer arithmetic back to a `PTRSUB`
+/// of `base`'s object, and fails on any other origin (a parameter, a load,
+/// another object), so an unrelated pointer is never measured from `base`.
+pub(crate) fn derives_from(fd: &Funcdata, vn: VarnodeId, base: &MachineBase) -> bool {
+    let mut pending = vec![vn];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(cur) = pending.pop() {
+        if !seen.insert(cur) {
+            continue;
+        }
+        if seen.len() > 256 {
+            return false;
+        }
+        let Some(def) = fd.vbank().get(cur).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) else {
+            return false;
+        };
+        let first = def.get_in(0);
+        match def.code() {
+            OpCode::CPUI_PTRSUB => {
+                let Some(inner) = first else { return false };
+                if !fd.vbank().get(inner).is_some_and(|v| v.is_spacebase()) {
+                    pending.push(inner);
+                    continue;
+                }
+                let space = fd
+                    .vn_type_def_facing(inner)
+                    .get_ptr_to()
+                    .and_then(|sb| sb.spacebase_parts())
+                    .and_then(|(space, _)| space);
+                let names_base = def.get_out() == Some(base.vn)
+                    || space.is_some_and(|s| s.get_index() == base.space.get_index())
+                        && def
+                            .get_in(1)
+                            .and_then(|o| fd.vbank().get(o))
+                            .is_some_and(|o| o.get_offset() == base.addr);
+                if !names_base {
+                    return false;
+                }
+            }
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT | OpCode::CPUI_PTRADD => {
+                let Some(inner) = first else { return false };
+                pending.push(inner);
+            }
+            OpCode::CPUI_MULTIEQUAL => pending.extend((0..def.num_input()).filter_map(|i| def.get_in(i))),
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {
+                let is_const = |slot| {
+                    def.get_in(slot).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.is_constant())
+                };
+                let moved = match (is_const(0), is_const(1)) {
+                    (false, true) => first,
+                    (true, false) if def.code() == OpCode::CPUI_INT_ADD => def.get_in(1),
+                    _ => None,
+                };
+                let Some(inner) = moved else { return false };
+                pending.push(inner);
+            }
+            _ => return false,
+        }
+    }
+    true
 }

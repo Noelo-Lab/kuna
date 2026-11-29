@@ -8127,7 +8127,9 @@ impl PrintC {
         else {
             return false;
         };
-        if !crate::p9_emit::kuna_ptrcastext::needs_machine_value(arch, &base.space) {
+        if !crate::p9_emit::kuna_ptrcastext::needs_machine_value(arch, &base.space)
+            || !crate::p9_emit::kuna_ptrcastext::derives_from(fd, vn, &base)
+        {
             return false;
         }
         let types = arch.types_rc();

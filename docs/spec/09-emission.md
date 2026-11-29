@@ -1556,9 +1556,13 @@ in a space other than the default data space, or in a word-addressed space,
 prints the machine value rather than converting the host pointer the object
 reference spells. The cast is `(T)(((char *)p - (char *)base) + base_addr)`,
 where `base` is the single object of that space the function takes the address
-of and `base_addr` is its address in the space's own units; C's pointer
+of and `base_addr` is its start address in the space's own units; C's pointer
 difference supplies the distance from the object, so the result does not
-depend on where the host placed the object. A pointer that names no such
+depend on where the host placed the object. The pointer must be formed from
+that object: every value it can hold reaches the object's `PTRSUB` through
+copies, casts, phis, `PTRADD`, or the addition of a constant
+(`kuna_ptrcastext.rs (derives_from)`), so an unrelated pointer such as an
+argument is never measured from it. A pointer that is not formed from such an
 object, or a space that is byte-addressed and the default data space, keeps the
 existing `(T)p`. The gate is `printc.rs (push_ptr_machine_int_cast)`, with the
 object recovered by `kuna_ptrcastext.rs (machine_base)`.
