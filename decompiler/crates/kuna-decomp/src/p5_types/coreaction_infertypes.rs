@@ -1655,7 +1655,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // PropagationState: (vn, descend index, op, slot, inslot).
     struct PState {
         vn: VarnodeId,
-        descend: Vec<OpId>,
+        descend: smallvec::SmallVec<[OpId; 4]>,
         d_idx: usize,
         op: Option<OpId>,
         slot: int4,
@@ -1666,7 +1666,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // the Varnode has descendants start at the first; else start at the def with
     // inslot=-1.
     fn make_state(data: &Funcdata, vn: VarnodeId) -> PState {
-        let descend: Vec<OpId> =
+        let descend: smallvec::SmallVec<[OpId; 4]> =
             data.vbank().get(vn).map(|v| v.descend_iter().collect()).unwrap_or_default();
         let mut st = PState { vn, descend, d_idx: 0, op: None, slot: 0, inslot: -1 };
         if !st.descend.is_empty() {
