@@ -247,6 +247,8 @@ define register offset=0x700 size=8 [ EX_VA1_BASE ];
 define register offset=0x740 size=8 [ EX_GB3_HIGH ];
 define register offset=0x780 size=8 [ EX_IOSPACE_WORD ];
 define register offset=0x790 size=2 [ PREG1_LATCH SELECTOR_ZERO_RESULT ];
+# The right-lane copy latch; consumers are not lifted yet.
+define register offset=0x794 size=2 [ PREG2_LATCH ];
 define register offset=0x800 size=8 [ VAR1_CELL_0 VAR1_CELL_1 VAR1_CELL_2 VAR1_CELL_3 VAR1_CELL_4 VAR1_CELL_5 VAR1_CELL_6 VAR1_CELL_7 ];
 define pcodeop carmel_read_issue_cell;
 define pcodeop carmel_write_issue_cell;
@@ -9180,6 +9182,66 @@ macro compact_of_sub_move(bank, left_cell, right_cell, subtract_flags_cell, move
 :SUB "CE1" "*R1","OP1","*R2+=RN2" "||" "MOVE" "A2","*R0++" is
     ($(COMPACT_OF_PAIR) & $(COMPACT_OF_SUB)); ($(COMPACT_OF_MOVE)) {
     compact_of_sub_move(0:4, 3:1, 4:1, 5:1, 11:1, 12:1, 13:1);
+}
+
+@define COMPACT_OF_LONG_MOVE "slot_mode=0 & slot_10_22=0xc76 & slot_7_9=0 & indexed_peer_shift_count=0 & slot_0_0=0"
+
+# The long read owns only the long DATA port, so the peer CE2 SUB keeps its
+# short-word reservation. The SUB's left operand and the PReg2 copy come from
+# latches written before this issue, so require a proved cold entry pipeline.
+macro compact_of_long_sub() {
+    carmel_require_isolated_result(3:1);
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    local prewrite:2;
+    local admitted:1;
+    unary_ce(CECFG2, incoming, CETBL, 1:2, prewrite);
+    admitted = carmel_read_entry_admission(2:1);
+    local destination:2 = R1;
+    local sub_address:2 = R2;
+    modify_native_agu(R2, RN2, RM2, RL2, RM2_ALIGN, 4:4, 1:2);
+    # The copy address is the VA2 descriptor latched before this boundedly
+    # proven empty entry, so it is an entry input here, not a D2 result.
+    local va2_cell:8 = VA2_CELL_0;
+    local va2_address:2 = va2_cell:2;
+    carmel_single_data_load();
+    PREG2_LATCH = *[data]:2 va2_address;
+    carmel_single_data_load();
+    local low:2 = *[data]:2 R0;
+    local upper:2 = R0 + 1;
+    local high:2 = *[data]:2 upper;
+    local negative:1 = high s< 0;
+    local move_value:8 = (sext(high) << 16) | zext(low);
+    local mov_flags:2 = (zext((low | high) == 0) << 3) | (zext(negative) << 4);
+    local flags:2 = (incoming & 0xcfc4) | mov_flags;
+    # ALU1's left/right/flags latches are optional writes: kept when a
+    # later issue observes them, dropped when it provably does not.
+    carmel_write_inc_issue_cell(3:1, 0:8);
+    carmel_write_inc_issue_cell(4:1, move_value);
+    carmel_write_inc_issue_cell(5:1, 0x3f:8);
+    if (admitted == 0) goto <publish_move>;
+    carmel_single_data_load();
+    local rhs_word:2 = *[data]:2 sub_address;
+    local right:8 = sext(rhs_word) * 0x10000;
+    if (prewrite == 0) goto <publish_move>;
+    local left:8 = ALU2_LEFT_0;
+    local result:8;
+    local active:2;
+    wide_routed_arithmetic_flags(left, right, 0:1, 1:1, 1:1, 1:1, result, active);
+    local shifted:8 = ((result ^ 0x8000000000) - 0x8000000000) s>> ((ECFG >> 5) & 1);
+    carmel_single_data_store();
+    *[data]:2 destination = shifted(2);
+    raw_mac_flags(flags, active, 6);
+  <publish_move>
+    write_accumulator40(A0L, A0H, GB0, move_value);
+    publish_ce_feedback(flags, incoming);
+    carmel_publish_ex_status();
+    record_issue_cells(0x38:2);
+}
+
+:MOVE "A0","*R0:long" "||" "SUB CE2" "*R1","OP1","*R2+=RN2" is
+    (carmel_issue=1 & slot_mode=0 & carmel_entry_pipeline_empty=1 &
+     $(COMPACT_OF_LONG_MOVE)); (slot_mode=0 & $(COMPACT_OF_SUB)) {
+    compact_of_long_sub();
 }
 
 compact_of_ff: "FF1" is slot_6_10=22 { export FF1; }
@@ -19401,7 +19463,6 @@ macro moveu_flags(value) { EST = (EST & 0xffc4) | (zext(value == 0) << 3); }
 # EX samples the retained ALU1 RHS of the current physical issue slot.
 macro wide_movu_retained_rhs(result, flags) {
     local right:8 = carmel_read_issue_cell(4:1) & 0xffffffffff;
-    carmel_write_issue_cell(3:1, 0:8);
     carmel_write_issue_cell(5:1, 0x003b:8);
     wide_retained_alu1_finish(right, right, 0x003b:2, EST, result, flags);
     carmel_write_issue_cell(10:1, result);

@@ -13189,6 +13189,103 @@ fn carmel_compact_operand_reservations_use_retained_cells() {
 }
 
 #[test]
+fn carmel_compact_long_move_peer_reserves_no_short_word_port() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: &str = "2bec002bec00";
+    const RETURN: &str = "2bd8002bec00";
+    const PACKET: &str = "31d800000f95";
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("long-move.bin");
+    let source = scratch.path().join("long-move.c");
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n\
+        static volatile unsigned short move_low, move_high, sub_word, destination, copy_word;\n");
+    let mut calls = String::from("int main(void) {\n");
+    for (i, (output, kind, want)) in [
+        ("A0L", "unsigned short", 0x3456),
+        ("A0H", "unsigned short", 0x1234),
+        ("GB0", "unsigned char", 0x00),
+        ("R0", "unsigned short", 0x4040),
+        ("R2", "unsigned short", 0xc063),
+        ("EST", "unsigned short", 0x3400),
+    ].into_iter().enumerate() {
+        let specs = scratch.path().join(format!("long-move-specs-{i}"));
+        tracked_carmel_entry_specs(&specs, &[
+            ("R0", 0x4040), ("R1", 0x4050), ("R2", 0xc060), ("RN2", 3), ("PACFG", 0),
+            ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
+            ("CE_ADMISSION_BEFORE_0", 3), ("ECFG", 0), ("EST", 0), ("EST_LIVE_IN", 0),
+            ("ALU2_LEFT_0", 0), ("VA2_CELL_0", 0),
+        ], 0, 0);
+        mark_carmel_empty_selector_entry(&specs, 0);
+        let hex = format!("{PACKET}{}{RETURN}", NOP.repeat(6));
+        let code: Vec<_> = hex.as_bytes().chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
+        fs::write(&image, code).unwrap();
+        let result = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+                "--json", "--assert-strict", "--assert", &format!("return %{output} {kind}"),
+                "--assert", "data [data,0x4040] volatile unsigned short move_low",
+                "--assert", "data [data,0x4041] volatile unsigned short move_high",
+                "--assert", "data [data,0xc060] volatile unsigned short sub_word",
+                "--assert", "data [data,0x4050] volatile unsigned short destination",
+                "--assert", "data [data,0x0] volatile unsigned short copy_word",
+            ]));
+        let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &doc["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        let lifted = function["code"].as_str().unwrap();
+        assert!(!lifted.contains("halt_"), "{lifted}");
+        writeln!(c, "#define sub_0 long_move_{i}\n{lifted}\n#undef sub_0").unwrap();
+        writeln!(calls, "move_low=0x3456; move_high=0x1234; sub_word=0x1234; destination=0x3210; copy_word=0x0;").unwrap();
+        writeln!(calls, "if (long_move_{i}() != {want:#x} || destination != 0xedcc || \
+            move_low != 0x3456 || move_high != 0x1234 || sub_word != 0x1234 || copy_word != 0) return {};", i + 1).unwrap();
+    }
+    c.push_str(&calls);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &scratch.path().join("long-move"), &c);
+}
+
+#[test]
+fn carmel_compact_long_move_refuses_an_unproved_preg2_descriptor() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: &str = "2bec002bec00";
+    const RETURN: &str = "2bd8002bec00";
+    const PACKET: &str = "31d800000f95";
+    let scratch = tempfile::tempdir().unwrap();
+    let image = scratch.path().join("long-move-unproved.bin");
+    let specs = scratch.path().join("long-move-unproved-specs");
+    // No carmel_entry_pipeline_empty proof, so VA2 is not an accepted entry
+    // input and the pair must refuse rather than guess the copy descriptor.
+    tracked_carmel_entry_specs(&specs, &[
+        ("R0", 0x4040), ("R1", 0x4050), ("R2", 0xc060), ("RN2", 3), ("PACFG", 0),
+        ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
+        ("CE_ADMISSION_BEFORE_0", 3), ("ECFG", 0), ("EST", 0), ("EST_LIVE_IN", 0),
+        ("ALU2_LEFT_0", 0), ("VA2_CELL_0", 0),
+    ], 0, 0);
+    let hex = format!("{PACKET}{}{RETURN}", NOP.repeat(6));
+    let code: Vec<_> = hex.as_bytes().chunks_exact(2)
+        .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
+    fs::write(&image, code).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+            "0", "--addr", "--raw-image", "--base", "0", "--target", "Carmel:BE:24:default:default",
+            "--json", "--assert-strict", "--assert", "return %A0L unsigned short",
+            "--assert", "data [data,0x4050] volatile unsigned short destination",
+        ]).output().unwrap();
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let function = &doc["functions"][0];
+    let lifted = function["code"].as_str().unwrap_or("");
+    assert!(lifted.contains("halt_unimplemented"), "{function}");
+    assert!(function["warnings"].as_array().is_some_and(|list| list.iter()
+        .any(|warning| warning["kind"] == "unimplemented-instruction")), "{function}");
+}
+
+#[test]
 fn carmel_compact_alu_separates_address_and_retained_input() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;
