@@ -8143,9 +8143,16 @@ impl PrintC {
             return false;
         };
         // Push the operators before their operands (the printer builds the
-        // infix tree from the precedence stack): (T)((p - base) + addr).
+        // infix tree from the precedence stack).  The printed pointer values
+        // are host addresses, so a word-addressed space's byte distance is
+        // divided by its word size: (T)(((p - base) / ws) + addr).  A
+        // byte-addressed space keeps the distance as it is.
+        let word_size = base.space.get_word_size();
         self.push_cast_open(target, op);
         self.push_op(&tokens::BINARY_PLUS, Some(op_key(op)));
+        if word_size > 1 {
+            self.push_op(&tokens::DIVIDE, Some(op_key(op)));
+        }
         self.push_op(&tokens::BINARY_MINUS, Some(op_key(op)));
         self.push_cast_open(&byteptr, op);
         self.push_vn_ir(fd, arch, vn, op);
@@ -8162,6 +8169,9 @@ impl PrintC {
             vn_key(base.vn),
         ));
         self.push_cast_close(&byteptr);
+        if word_size > 1 {
+            self.push_constant_ir_fmt_sign(word_size as uintb, 4, op, display_format::NONE, false);
+        }
         self.push_constant_ir_fmt_sign(base.addr, target.get_size(), op, display_format::NONE, false);
         self.push_cast_close(target);
         true

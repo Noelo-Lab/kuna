@@ -112,10 +112,11 @@ pub(crate) fn machine_base(
     found
 }
 
-/// Whether every value `vn` can hold is a pointer formed from `base`: the
-/// walk follows copies, casts, phis and pointer arithmetic back to a `PTRSUB`
-/// of `base`'s object, and fails on any other origin (a parameter, a load,
-/// another object), so an unrelated pointer is never measured from `base`.
+/// Whether every value `vn` can hold is a host pointer formed from `base`: the
+/// walk follows copies, phis, `PTRADD` and casts between pointer types back to a
+/// `PTRSUB` of `base`'s object, and fails on any other origin (a parameter, a
+/// load, another object, or a pointer rebuilt from an integer, which already
+/// holds a machine value), so no other pointer is measured from `base`.
 pub(crate) fn derives_from(fd: &Funcdata, vn: VarnodeId, base: &MachineBase) -> bool {
     let mut pending = vec![vn];
     let mut seen = std::collections::HashSet::new();
@@ -152,23 +153,24 @@ pub(crate) fn derives_from(fd: &Funcdata, vn: VarnodeId, base: &MachineBase) -> 
                     return false;
                 }
             }
-            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT | OpCode::CPUI_PTRADD => {
+            OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT | OpCode::CPUI_PTRADD => {
                 let Some(inner) = first else { return false };
                 pending.push(inner);
             }
-            OpCode::CPUI_MULTIEQUAL => pending.extend((0..def.num_input()).filter_map(|i| def.get_in(i))),
-            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {
-                let is_const = |slot| {
-                    def.get_in(slot).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.is_constant())
-                };
-                let moved = match (is_const(0), is_const(1)) {
-                    (false, true) => first,
-                    (true, false) if def.code() == OpCode::CPUI_INT_ADD => def.get_in(1),
-                    _ => None,
-                };
-                let Some(inner) = moved else { return false };
+            OpCode::CPUI_CAST => {
+                // Only a cast between pointer types keeps a host pointer: a
+                // pointer rebuilt from an integer already holds a machine value.
+                let Some(inner) = first else { return false };
+                if !fd
+                    .vbank()
+                    .get(inner)
+                    .is_some_and(|v| v.get_type().get_metatype() == type_metatype::TYPE_PTR)
+                {
+                    return false;
+                }
                 pending.push(inner);
             }
+            OpCode::CPUI_MULTIEQUAL => pending.extend((0..def.num_input()).filter_map(|i| def.get_in(i))),
             _ => return false,
         }
     }
