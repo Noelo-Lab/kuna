@@ -54,6 +54,56 @@ fn carmel_odd_eq_has_two_delay_issues_and_skips_the_rest_only_when_taken() {
 }
 
 #[test]
+fn carmel_delayed_conditional_return_keeps_the_delay_issue_on_both_paths() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    for (label, reti, kind) in [("return", false, 0xe0u8), ("reti", true, 0xe2u8)] {
+        let opcode = if reti { 0x2be271u32 } else { 0x2be071 };
+        let returning = [
+            0x2b, kind, opcode as u8 & 0xff, 0x2b, 0xec, 0,
+        ];
+        let mut code = Vec::new();
+        code.extend_from_slice(&[0x20, 0x9a, 2, 0x2b, 0xec, 0]); // CMP A0L,A1L
+        code.extend_from_slice(&returning);
+        code.extend_from_slice(&[0x21, 0xac, 0x20, 0x2b, 0xec, 0]); // delay: INC A0L
+        code.extend_from_slice(&[0x21, 0xac, 0x62, 0x2b, 0xec, 0]); // fallthrough: INC A1L
+        code.extend_from_slice(&[0x2b, 0xd8, 0, 0x2b, 0xec, 0]);    // RETURN
+        let binary = common::scratch_file(&format!("carmel-delayed-{label}-return"), "bin");
+        fs::write(&binary, &code).unwrap();
+        let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        kuna.arg("decompile").arg(&binary).args([
+            "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+            "--base", "0", "--json", "--assert-strict",
+            "--assert", "return %A1L unsigned short",
+            "--assert", "param 0 %A0L unsigned short in_a0l",
+            "--assert", "param 1 %A1L unsigned short in_a1l",
+            "--assert", "param 2 %SP unsigned short in_sp",
+            "--assert", "param 3 %ECFG unsigned short in_ecfg",
+        ]);
+        let output = common::process::required_output(&mut kuna);
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let function = &json["functions"][0];
+        assert!(function["error"].is_null(), "{label}: {function}");
+        let emitted = function["code"].as_str().unwrap();
+        let source = binary.with_extension("c");
+        let executable = binary.with_extension("exe");
+        fs::write(&source, format!(
+            "#include <stdbool.h>\n#include <stdint.h>\nvolatile unsigned short word_4001 = 0x1018;\n\
+             volatile unsigned short word_4002 = 0;\n{emitted}\n\
+             int main(void) {{\n\
+               if (sub_0(1, 2, 0x4000, 0) != 3) return 1;\n\
+               return sub_0(1, 1, 0x4000, 0) != 1;\n\
+             }}\n"
+        )).unwrap();
+        run_emitted_c(&source, &executable, emitted);
+        for file in [binary, source, executable] {
+            fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+#[test]
 fn carmel_delay_refuses_unmodeled_data_order_without_discarding_the_slot() {
     let nop = [0x2b, 0xec, 0];
     let store = [[0x80, 0x56, 0x78], [0xc6, 0x40, 0]];

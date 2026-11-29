@@ -17750,6 +17750,17 @@ macro pop_link_at_d2(target) {
     load_link(low_address, high_address, target);
 }
 
+# A delayed conditional return reserves and reads both link words on the taken
+# and the veto path; only the SP publication and the redirect are conditional.
+# The EQ1 sample is taken before the delay issues, as the native return issue
+# samples EST at its EX stage.
+macro conditional_link_probe(taken, target, new_sp) {
+    taken = (EST & 8) != 0;
+    local low_address:2;
+    reserve_link(low_address, new_sp);
+    load_link(low_address, new_sp, target);
+}
+
 # TRAPCTX holds nested trap sources, newest in the two low bits.
 macro retire_trap() {
     local active:2 = zext(TRAPCTX != 0);
@@ -18979,13 +18990,13 @@ wide_smove_latch_source: "*"^wide_move_base^"--" is wide_smove_src_mode=3
   <return_veto>
     goto inst_next;
 }
-:"RETURN EQ1" "delay 1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be071); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(1); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
-:"RETURN EQ1" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be072); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(2); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
-:"RETURN EQ1" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be073); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(3); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
-:"RETURN EQ1" "delay 4" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be074); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(4); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
-:"RETURN EQ1" "delay 5" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be075); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(5); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
-:"RETURN EQ1" "delay 6" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be076); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(6); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
-:"RETURN EQ1" "delay 7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be077); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(6); if (!taken) goto <return_veto>; local target:3; pop_link(target); return [target]; <return_veto> goto inst_next; }
+:"RETURN EQ1" "delay 1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be071); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:3; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(1); if (!taken) goto <return_veto>; SP = new_sp; return [target]; <return_veto> goto inst_next; }
+:"RETURN EQ1" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be072); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:3; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(2); if (!taken) goto <return_veto>; SP = new_sp; return [target]; <return_veto> goto inst_next; }
+:"RETURN EQ1" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be073); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:3; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(3); if (!taken) goto <return_veto>; SP = new_sp; return [target]; <return_veto> goto inst_next; }
+:"RETURN EQ1" "delay 4" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be074); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:3; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(4); if (!taken) goto <return_veto>; SP = new_sp; return [target]; <return_veto> goto inst_next; }
+:"RETURN EQ1" "delay 5" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be075); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:3; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(5); if (!taken) goto <return_veto>; SP = new_sp; return [target]; <return_veto> goto inst_next; }
+:"RETURN EQ1" "delay 6" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be076); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:3; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(6); if (!taken) goto <return_veto>; SP = new_sp; return [target]; <return_veto> goto inst_next; }
+:"RETURN EQ1" "delay 7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be077); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:3; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(6); if (!taken) goto <return_veto>; SP = new_sp; return [target]; <return_veto> goto inst_next; }
 :"RETI EQ1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be270); (slot_mode=0 & nop_right) {
     local taken:1 = (EST & 8) != 0;
     local low_address:2;
@@ -19000,13 +19011,13 @@ wide_smove_latch_source: "*"^wide_move_base^"--" is wide_smove_src_mode=3
   <return_veto>
     goto inst_next;
 }
-:"RETI EQ1" "delay 1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be271); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(1); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
-:"RETI EQ1" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be272); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(2); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
-:"RETI EQ1" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be273); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(3); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
-:"RETI EQ1" "delay 4" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be274); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(4); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
-:"RETI EQ1" "delay 5" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be275); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(5); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
-:"RETI EQ1" "delay 6" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be276); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(6); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
-:"RETI EQ1" "delay 7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be277); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1 = (EST & 8) != 0; delayslot(6); if (!taken) goto <return_veto>; local target:4; pop_link(target); retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "delay 1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be271); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:4; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(1); if (!taken) goto <return_veto>; SP = new_sp; retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be272); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:4; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(2); if (!taken) goto <return_veto>; SP = new_sp; retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be273); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:4; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(3); if (!taken) goto <return_veto>; SP = new_sp; retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "delay 4" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be274); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:4; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(4); if (!taken) goto <return_veto>; SP = new_sp; retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "delay 5" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be275); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:4; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(5); if (!taken) goto <return_veto>; SP = new_sp; retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "delay 6" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be276); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:4; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(6); if (!taken) goto <return_veto>; SP = new_sp; retire_trap(); return [target]; <return_veto> goto inst_next; }
+:"RETI EQ1" "delay 7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & carmel_conditional_return_safe=1 & slot_0_22=0x2be277); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local taken:1; local target:4; local new_sp:2; conditional_link_probe(taken, target, new_sp); delayslot(6); if (!taken) goto <return_veto>; SP = new_sp; retire_trap(); return [target]; <return_veto> goto inst_next; }
 
 # Compact RETURN: the link uses DATA words SP+1 and SP+2.
 :"RETURN" "delay 2" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bd804); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] { local target:3; pop_link(target); delayslot(2); return [target]; }

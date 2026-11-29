@@ -316,7 +316,7 @@ fn whole_accumulator_stack_uses_a_separate_upper_address_cell() {
 }
 
 #[test]
-fn conditional_return_veto_skips_stack_reads_after_six_retired_increments() {
+fn conditional_return_veto_reserves_stack_reads_after_six_retired_increments() {
     let base = 0x1000;
     let entry = base + 2;
     let compare = [0x20, 0x9a, 2, 0x2b, 0xec, 0];
@@ -335,10 +335,15 @@ fn conditional_return_veto_skips_stack_reads_after_six_retired_increments() {
         let end = ops.iter().position(|op| op.opcode == "RETURN").unwrap();
         let veto = end + 1;
         assert!(first < second && second < end);
-        assert!(ops[..first].iter().enumerate().any(|(i, op)| {
+        let sp = program.arch().translate().get_register_varnode(b"SP").unwrap();
+        let update = ops.iter().position(|op| op.output.as_ref().is_some_and(|out|
+            out.space == "register" && out.offset == sp.offset && out.size == sp.size)).unwrap();
+        let test = ops.iter().enumerate().position(|(i, op)| {
             op.opcode == "CBRANCH" && op.inputs[0].space == "const"
                 && op.inputs[0].offset == (veto - i) as u64
-        }), "no conditional edge skips both stack reads and return");
+        }).unwrap_or_else(|| panic!("no conditional edge guards the publication and return"));
+        assert!(second < test && test < update && update < end,
+                "reads at {first}/{second}, guard {test}, SP {update}, return {end}");
         assert_eq!(ops[end].inputs[0].size, target_width);
         assert_eq!(ops[veto].opcode, "BRANCH");
         assert_eq!(ops[veto].inputs[0].offset, 3 * (entry + 14));
