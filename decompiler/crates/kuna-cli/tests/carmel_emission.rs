@@ -2611,6 +2611,110 @@ fn carmel_omits_unallocated_right_alu_without_inventing_a_clock() {
 }
 
 #[test]
+fn carmel_divergent_redirect_reenters_its_proved_omitted_prefix() {
+    let scratch = tempfile::tempdir().unwrap();
+    let binary = scratch.path().join("divergent.bin");
+    let specs = scratch.path().join("specs");
+    tracked_carmel_entry_specs(&specs, &[("EST", 0), ("ECFG", 0), ("CECFG1", 0), ("CECFG2", 0),
+        ("CETBL", 0xffff), ("A0L", 2)], 0x1000, 0);
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    let decompile = |code: &[[u8; 6]]| {
+        fs::write(&binary, code.as_flattened()).unwrap();
+        let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+            "0x1000", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+            "--base", "0x1000", "--json",
+        ]);
+        common::process::output_with_timeout(&mut kuna, Duration::from_secs(15), Duration::from_millis(10)).unwrap()
+    };
+    // INC A0L, one omitted right slot, then the compact GOTO whose canonical
+    // target inverts that omission back onto its own issue: the loop re-enters
+    // only the issue the prefix already proved, so the prefix stays closed.
+    let mut looped = vec![
+        [0xa1, 0xac, 0x20, 0x23, 0x44, 0x91],
+        [0x2b, 0x1f, 0xf8, 0x2b, 0xec, 0x00],
+    ];
+    looped.extend([NOP; 8]);
+    let output = decompile(&looped);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let function = &report["functions"][0];
+    let text = function["code"].as_str().unwrap();
+    assert!(function["error"].is_null() && !text.contains("halt_"), "{function}");
+    assert!(text.contains("while( true )"), "{text}");
+    // The same redirect aimed outside the proved tail keeps the refusal: the
+    // entry precedes the omitted slot, and a forward target leaves the corridor.
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let mut onto_entry = vec![
+        [0xa1, 0xac, 0x20, 0x23, 0x44, 0x91],
+        [0x2b, 0x1f, 0xf0, 0x2b, 0xec, 0x00],
+    ];
+    onto_entry.extend([NOP; 4]);
+    let mut past_tail = vec![
+        [0xa1, 0xac, 0x20, 0x23, 0x44, 0x91],
+        [0x2b, 0x00, 0x28, 0x2b, 0xec, 0x00],
+    ];
+    past_tail.extend([NOP, NOP, RET, NOP, NOP]);
+    for (target, escaped) in [(0x1000u32, &onto_entry), (0x1008, &past_tail)] {
+        let failed = decompile(escaped);
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(!failed.status.success()
+            && error.contains("Unproved Carmel control flow after omitted sequential slot"),
+            "{target:#x}: {error}");
+    }
+}
+
+#[test]
+fn carmel_compact_accumulator_and_publishes_the_low_half_and_status() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let binary = scratch.path().join("acc-and.bin");
+    let source = scratch.path().join("acc-and.c");
+    let executable = scratch.path().join("acc-and");
+    let specs = scratch.path().join("specs");
+    tracked_carmel_entry_specs(&specs, &[
+        ("A2L", 0x4b74), ("A2H", 0xb008), ("GB2", 0x87),
+        ("A5L", 0x24b5), ("A5H", 0xdd24), ("GB5", 0x89),
+        ("A3L", 0x9f26), ("A3H", 0x0def), ("GB3", 0x8d),
+        ("EST", 0), ("ECFG", 0), ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0xffff),
+        ("PSTATUS", 0x10),
+    ], 0, 0);
+    // AND A2L,A5,A3 in the left lane with the shared delay-3 continuation in the
+    // right lane: three idle delay issues, then the return at word 8.
+    let continue_word = 0x2b_4000u32 | 8 << 3 | 6;
+    let mut slots = vec![[0x63, 0x29, 0x56], [(continue_word >> 16) as u8, (continue_word >> 8) as u8, continue_word as u8]];
+    slots.extend([[0x2b, 0xec, 0]; 6]);
+    slots.push([0x2b, 0xd8, 0]);
+    slots.extend([[0x2b, 0xec, 0]; 9]);
+    fs::write(&binary, slots.as_flattened()).unwrap();
+    let mut c = String::from("#include <stdbool.h>\n#include <stdint.h>\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (i, (output, expected, kind)) in [("A2L", 0x0424u16, "unsigned short"),
+        ("A2H", 0xb008, "unsigned short"), ("GB2", 0x87, "unsigned char"),
+        ("EST", 0x3030, "unsigned short")].into_iter().enumerate()
+    {
+        let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        kuna.env("KUNA_SPECS", &specs).arg("decompile").arg(&binary).args([
+            "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+            "--json", "--assert-strict", "--assert", &format!("return %{output} {kind}"),
+        ]);
+        let result = common::process::required_output(&mut kuna);
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let function = &report["functions"][0];
+        let text = function["code"].as_str().unwrap();
+        assert!(function["error"].is_null() && !text.contains("halt_"), "{function}");
+        writeln!(c, "#define sub_0 acc_and_{i}\n{text}\n#undef sub_0").unwrap();
+        writeln!(checks, "if (acc_and_{i}() != {expected}) return {};", i + 1).unwrap();
+    }
+    c.push_str(&checks);
+    c.push_str("return 0;\n}\n");
+    fs::write(&source, &c).unwrap();
+    run_emitted_c(&source, &executable, &c);
+}
+
+#[test]
 fn carmel_reset_clears_control_only_after_a_proved_retirement_window() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

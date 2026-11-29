@@ -1514,7 +1514,16 @@ fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u6
         "Unproved Carmel control flow after omitted sequential slot at CODE {:#x}", omitted / 3,
     ));
     let entry = fd.get_address().get_offset();
-    if omitted <= entry || markers.iter().any(|&(_, _, kind)| matches!(kind, Mark::Redirect | Mark::Slot)) {
+    let delayed = markers.iter().any(|&(_, _, kind)| kind == Mark::Slot);
+    let redirects: Vec<u64> = markers.iter().filter_map(|&(_, offset, kind)|
+        (kind == Mark::Redirect).then_some(offset)).collect();
+    // One redirect may close a divergent loop that re-enters only the issues
+    // this prefix already proved; that shape is checked after the walk.  Any
+    // other redirect keeps the blanket refusal, a delayed transfer leaves
+    // issues after the redirect and so fails the corridor check, and a trap
+    // prefix has no exit to close.
+    let closing = (redirects.len() == 1 && trap.is_none()).then(|| redirects[0]);
+    if omitted <= entry || (closing.is_none() && (delayed || !redirects.is_empty())) {
         return Err(unproved());
     }
     if let Some(trap) = trap {
@@ -1530,6 +1539,7 @@ fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u6
         matches!(kind, Mark::Tick | Mark::Idle | Mark::Omitted | Mark::CompactTrap).then_some(offset)).collect();
     let mut returned = None;
     let mut unknown = None;
+    let mut backedge = Vec::new();
     let mut first = u64::MAX;
     let mut last = 0;
     let mut stores = 0;
@@ -1574,10 +1584,33 @@ fn prove_omitted_prefix(fd: &Funcdata, visits: &VisitedMap, markers: &[(OpId, u6
         for edge in 0..edges.size_out() {
             let Some(head) = fd.bb_op_head(edges.get_out(edge)) else { return Err(unproved()) };
             let to = fd.obank().get(head).unwrap().get_addr();
+            if Some(from.get_offset()) == closing {
+                // Validated against the proved range once the walk is complete.
+                backedge.push(to.get_offset());
+                continue;
+            }
             if !linear(from, to) { return Err(unproved()) }
         }
     }
-    if first != entry || returned != Some(last) || unknown.is_some_and(|offset| offset != last) {
+    if first != entry || unknown.is_some_and(|offset| offset != last) {
+        return Err(unproved());
+    }
+    if closing.is_some() {
+        // The redirect must be the function's last proved issue, must carry no
+        // return, and must land back inside the issue range this prefix already
+        // proved and past the omitted slot, so the loop re-enters modeled code
+        // only and never the omitted slot itself.
+        let in_corridor = |to: u64| to > omitted && to <= last
+            && visits.keys().any(|at| at.get_offset() == to);
+        let closed = returned.is_none() && Some(last) == closing
+            && !backedge.is_empty() && backedge.iter().all(|&to| in_corridor(to));
+        if !closed {
+            return Err(KunaError::lowlevel(format!(
+                "Unproved Carmel control flow after omitted sequential slot at CODE {:#x} (redirect leaves the proved corridor)",
+                omitted / 3,
+            )));
+        }
+    } else if returned != Some(last) {
         return Err(unproved());
     }
     if let Some(trap) = trap {

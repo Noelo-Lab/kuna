@@ -465,6 +465,9 @@ define token slot (24)
     slot_5_22 = (5,22)
     slot_0_22 = (0,22)
     slot_10_22 = (10,22)
+    slot_20_23 = (20,23)
+    slot_18_19 = (18,19)
+    slot_11_17 = (11,17)
     cmp_lhs = (5,9)
     slot_7_9 = (7,9)
     slot_6_9 = (6,9)
@@ -18052,6 +18055,70 @@ macro loop_break() {
 
 :CONTINUE direct_target "delay 3" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_13_22=0x15a & slot_0_2=6 & direct_target); (slot_mode=0 & nop_right) [ carmel_counted_delay=1; ] {
     local next:4; local repeating:1;
+    loop_continue(next, repeating);
+    delayslot(3);
+    if (!repeating) goto direct_target;
+    goto [next];
+}
+
+# Family 48 register-only AND: the 40-bit AND of two accumulator sources, with
+# the low 16 bits published to the selected half of the third.  Native probes
+# of 0x632956 and its half-select and source variants fix the untouched guard
+# and unwritten half, the 40-bit flag set and the CE rail publication.
+@define COMPACT_ACC_AND "slot_mode=0 & slot_20_23=0x6 & slot_18_19=0 & slot_11_17=0x65 & slot_0_0=0"
+
+acc_and_dst: "A0L" is slot_7_10=0x0 { export A0L; }
+acc_and_dst: "A1L" is slot_7_10=0x1 { export A1L; }
+acc_and_dst: "A2L" is slot_7_10=0x2 { export A2L; }
+acc_and_dst: "A3L" is slot_7_10=0x3 { export A3L; }
+acc_and_dst: "A4L" is slot_7_10=0x4 { export A4L; }
+acc_and_dst: "A5L" is slot_7_10=0x5 { export A5L; }
+acc_and_dst: "A0H" is slot_7_10=0x8 { export A0H; }
+acc_and_dst: "A1H" is slot_7_10=0x9 { export A1H; }
+acc_and_dst: "A2H" is slot_7_10=0xa { export A2H; }
+acc_and_dst: "A3H" is slot_7_10=0xb { export A3H; }
+acc_and_dst: "A4H" is slot_7_10=0xc { export A4H; }
+acc_and_dst: "A5H" is slot_7_10=0xd { export A5H; }
+
+acc_and_lhs: "A0" is slot_4_6=0x0 { local bits:8; compact_long_sample(A0L, A0H, GB0, bits); export bits; }
+acc_and_lhs: "A1" is slot_4_6=0x1 { local bits:8; compact_long_sample(A1L, A1H, GB1, bits); export bits; }
+acc_and_lhs: "A2" is slot_4_6=0x2 { local bits:8; compact_long_sample(A2L, A2H, GB2, bits); export bits; }
+acc_and_lhs: "A3" is slot_4_6=0x3 { local bits:8; compact_long_sample(A3L, A3H, GB3, bits); export bits; }
+acc_and_lhs: "A4" is slot_4_6=0x4 { local bits:8; compact_long_sample(A4L, A4H, GB4, bits); export bits; }
+acc_and_lhs: "A5" is slot_4_6=0x5 { local bits:8; compact_long_sample(A5L, A5H, GB5, bits); export bits; }
+
+acc_and_rhs: "A0" is slot_1_3=0x0 { local bits:8; compact_long_sample(A0L, A0H, GB0, bits); export bits; }
+acc_and_rhs: "A1" is slot_1_3=0x1 { local bits:8; compact_long_sample(A1L, A1H, GB1, bits); export bits; }
+acc_and_rhs: "A2" is slot_1_3=0x2 { local bits:8; compact_long_sample(A2L, A2H, GB2, bits); export bits; }
+acc_and_rhs: "A3" is slot_1_3=0x3 { local bits:8; compact_long_sample(A3L, A3H, GB3, bits); export bits; }
+acc_and_rhs: "A4" is slot_1_3=0x4 { local bits:8; compact_long_sample(A4L, A4H, GB4, bits); export bits; }
+acc_and_rhs: "A5" is slot_1_3=0x5 { local bits:8; compact_long_sample(A5L, A5H, GB5, bits); export bits; }
+
+# Both sources are sampled before the half and the flags are published, so a
+# destination that is also a source keeps the old value.
+macro compact_acc_and(destination, left, right) {
+    local result:8 = left & right;
+    destination = result:2;
+    local flags:2 = (zext(result == 0) << 3) | (zext(result >= 0x8000000000) << 4)
+                  | (zext(result > 0x7fffffff && result < 0xff80000000) << 5);
+    publish_alu_ce(flags);
+}
+
+:"AND" acc_and_dst,acc_and_lhs,acc_and_rhs is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & $(COMPACT_ACC_AND) & acc_and_dst & acc_and_lhs & acc_and_rhs {
+    compact_acc_and(acc_and_dst, acc_and_lhs, acc_and_rhs);
+}
+
+:"AND" acc_and_dst,acc_and_lhs,acc_and_rhs "||" nop_right is (carmel_issue=1 & slot_mode=0 & $(COMPACT_ACC_AND) & acc_and_dst & acc_and_lhs & acc_and_rhs); (slot_mode=0 & nop_right) {
+    compact_acc_and(acc_and_dst, acc_and_lhs, acc_and_rhs);
+}
+
+:"AND" acc_and_dst,acc_and_lhs,acc_and_rhs "||" "CONTINUE" direct_target "delay 3" is
+    (carmel_issue=1 & slot_mode=0 & $(COMPACT_ACC_AND) & acc_and_dst & acc_and_lhs & acc_and_rhs);
+    (slot_mode=0 & slot_13_22=0x15a & slot_0_2=6 & direct_target)
+    [ carmel_counted_delay=1; ] {
+    compact_acc_and(acc_and_dst, acc_and_lhs, acc_and_rhs);
+    local next:4;
+    local repeating:1;
     loop_continue(next, repeating);
     delayslot(3);
     if (!repeating) goto direct_target;
