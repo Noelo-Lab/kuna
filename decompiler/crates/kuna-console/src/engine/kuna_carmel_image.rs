@@ -116,6 +116,16 @@ fn covered(paints: &[ContextPaint], addr: u64) -> bool {
     next != 0 && addr < paints[next - 1].end.unwrap()
 }
 
+/// A raw image's declared entry is the boundary where analysis begins.
+/// At a call target, the first DATA issue already observes a store made by
+/// the call's last delay issue, so an entry is modelled as having no older
+/// writeback in flight.
+pub(super) fn entry_wb_empty(entries: impl IntoIterator<Item = u64>) -> impl Iterator<Item = ContextPaint> {
+    entries.into_iter().map(|addr| ContextPaint {
+        addr, end: Some(addr + SLOT), var: "carmel_entry_wb_empty", value: 1,
+    })
+}
+
 pub(super) fn immutable_code(extents: impl IntoIterator<Item = (u64, u64)>) -> impl Iterator<Item = ContextPaint> {
     extents.into_iter().filter_map(|(addr, end)| {
         (addr < end).then_some(ContextPaint { addr, end: Some(end), var: IMMUTABLE_CODE, value: 1 })

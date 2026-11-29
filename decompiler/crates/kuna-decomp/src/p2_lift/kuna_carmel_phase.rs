@@ -227,6 +227,7 @@ impl<'a> PhaseDecode<'a> {
     }
 
     pub(crate) fn lower(&self, fd: &mut Funcdata, visits: &VisitedMap) -> KunaResult<()> {
+        seed_modulo_alignment(fd, self.translate)?;
         let mut markers = Vec::new();
         let mut delay_queries = Vec::new();
         let mut slot_clocks = BTreeMap::<u64, usize>::new();
@@ -761,7 +762,11 @@ impl<'a> PhaseDecode<'a> {
             if trace.last.as_ref() != Some(addr) {
                 let boundary = known.get(&addr.get_offset()).copied().unwrap_or_default();
                 let discontinuity = trace.last.as_ref().is_some_and(|previous| !contiguous(visits, previous, addr));
-                if !boundary.address || discontinuity {
+                // The function entry proof already describes the pipeline at
+                // this address; a missing marker for an unmodeled first issue
+                // must not replace it with the opaque-barrier window.
+                let entry = trace.last.is_none() && addr == fd.get_address();
+                if (!boundary.address && !entry) || discontinuity {
                     trace.events.push(Event::Barrier(boundary.ff && !discontinuity));
                 }
                 if need_status && (!boundary.status || discontinuity) {
@@ -1985,6 +1990,61 @@ fn pcode_constant(fd: &Funcdata, vn: Option<VarnodeId>, value: u64) -> bool {
 fn same_word(fd: &Funcdata, a: Option<VarnodeId>, b: Option<VarnodeId>) -> bool {
     a.and_then(|id| fd.vbank().get(id)).zip(b.and_then(|id| fd.vbank().get(id)))
         .is_some_and(|(a, b)| a.get_size() == 2 && b.get_size() == 2 && a.get_addr() == b.get_addr())
+}
+
+/// An incoming `RMx` register carries a modulo window whose derived alignment
+/// (`RMx_ALIGN`) is otherwise an undefined caller-side input. Recompute it at
+/// the function entry when the function reads it, so the emitted C has a
+/// defined value for the implicit-window path.
+fn seed_modulo_alignment(fd: &mut Funcdata, translate: &dyn EngineTranslate) -> KunaResult<()> {
+    let Some(first) = fd.obank().iter_all().filter_map(|(_, id)| {
+        let op = fd.obank().get(id)?;
+        (op.get_parent().is_some() && op.get_addr() == fd.get_address()).then_some(id)
+    }).min() else { return Ok(()) };
+    let Some(root) = fd.obank().get(first).and_then(|op| op.get_parent()) else { return Ok(()) };
+    let Some(head) = fd.bb_op_head(root) else { return Ok(()) };
+    for (modulus, alignment) in [(b"RM0", b"RM0_ALIGN"), (b"RM2", b"RM2_ALIGN"),
+        (b"RM4", b"RM4_ALIGN"), (b"RM6", b"RM6_ALIGN")] {
+        let aligned = translate.get_register_varnode(alignment)
+            .map_err(|_| KunaError::lowlevel("Carmel modulo alignment register is missing"))?;
+        let read = fd.obank().iter_all().any(|(_, id)| {
+            let op = fd.obank().get(id).unwrap();
+            (0..op.num_input()).any(|slot| op.get_in(slot).and_then(|vn| fd.vbank().get(vn))
+                .is_some_and(|vn| vn.get_space().get_name() == "register"
+                    && vn.get_size() == 2 && vn.get_offset() == aligned.offset))
+        });
+        if !read { continue; }
+        let modulo = translate.get_register_varnode(modulus)
+            .map_err(|_| KunaError::lowlevel("Carmel modulo register is missing"))?;
+        let space = modulo.space.ok_or_else(|| KunaError::lowlevel("Carmel modulo register has no space"))?;
+        let at = fd.get_address().clone();
+        let address = || Address::new(Rc::clone(&space), modulo.offset);
+        let mut folded = fd.new_varnode(2, &address(), None);
+        for (index, shift) in [1u64, 2, 4, 8].into_iter().enumerate() {
+            let amount = fd.new_constant(2, shift);
+            let right = fd.new_op(2, at.clone());
+            fd.op_set_opcode(right, type_op_for(OpCode::CPUI_INT_RIGHT));
+            fd.op_set_input(right, folded, 0)?;
+            fd.op_set_input(right, amount, 1)?;
+            let shifted = fd.new_unique_out(2, right)?;
+            fd.op_insert_before(right, head);
+            // The first folded word is a free register read, so each use needs
+            // its own free copy; later folds have a defining op.
+            let left = if index == 0 { fd.new_varnode(2, &address(), None) } else { folded };
+            let combine = fd.new_op(2, at.clone());
+            fd.op_set_opcode(combine, type_op_for(OpCode::CPUI_INT_OR));
+            fd.op_set_input(combine, left, 0)?;
+            fd.op_set_input(combine, shifted, 1)?;
+            folded = fd.new_unique_out(2, combine)?;
+            fd.op_insert_before(combine, head);
+        }
+        let negate = fd.new_op(1, at);
+        fd.op_set_opcode(negate, type_op_for(OpCode::CPUI_INT_NEGATE));
+        fd.op_set_input(negate, folded, 0)?;
+        fd.new_varnode_out(2, &Address::new(space, aligned.offset), negate)?;
+        fd.op_insert_before(negate, head);
+    }
+    Ok(())
 }
 
 impl PhaseDecode<'_> {

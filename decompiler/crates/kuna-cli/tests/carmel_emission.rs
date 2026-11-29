@@ -597,6 +597,30 @@ fn carmel_postmodify_returns_the_word_index_not_the_host_object_address() {
 }
 
 #[test]
+fn carmel_opaque_transfer_refuses_an_in_flight_data_writeback() {
+    let binary = common::scratch_file("carmel-opaque-wb", "bin");
+    // A modeled literal store immediately before a direct CALL. The call is an
+    // opaque transfer; its target cannot hide a writeback that is still in flight.
+    let mut code = vec![
+        0x80, 0x24, 0x68, 0xc6, 0x40, 0x00, // MOVE *R0, 0x2468
+        0x28, 0x82, 0x5b, 0x2b, 0xec, 0x00, // CALL target || nop
+        0x2b, 0xd8, 0x00, 0x2b, 0xec, 0x00, // RETURN || nop
+    ];
+    code.extend_from_slice(&[0x2b, 0xec, 0x00, 0x2b, 0xec, 0x00].repeat(8));
+    fs::write(&binary, code).unwrap();
+    let (out, err, status) = common::run_kuna(&[
+        "decompile", binary.to_str().unwrap(), "0x1000", "--addr", "--raw-image",
+        "--target", "Carmel:BE:24:default:default", "--base", "0x1000", "--json",
+        "--assert-strict", "--assert", "return %R0 unsigned short",
+    ]);
+    let text = format!("{out}\n{err}");
+    assert!(status != 0, "{text}");
+    assert!(text.contains("DATA writeback before opaque control transfer")
+        || text.contains("DATA age-two writeback reservation"), "{text}");
+    fs::remove_file(binary).unwrap();
+}
+
+#[test]
 fn carmel_predicated_call_keeps_its_encoded_resume_inside_the_caller() {
     let nop = [0x2b, 0xec, 0x00];
     let inc = [0x21, 0xac, 0x20];

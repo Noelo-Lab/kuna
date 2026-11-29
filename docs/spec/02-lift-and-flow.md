@@ -5800,10 +5800,15 @@ bound to a proved writer in the same physical issue slot. Templates with
 only one assigned ALU operand use the same rule. The lift does not infer a
 zero address or operand.
 
-For a known entry with no in-flight older DATA writeback, the processor
-specification may set `carmel_entry_wb_empty=1` at that CODE entry. This
-permits a phase-checked operand fetch before the ordinary writeback window
-has elapsed. Without the assertion the incoming writeback window is unknown.
+A declared function entry has no in-flight older DATA writeback. Native
+witnesses with a store in the last transfer delay issue show the target's
+first DATA issue reading the newly stored word; a GOTO target sees the same
+retirement. The rule therefore rests on the delay-issue store retiring before
+the target's first read, not on anything special about CALL. Raw-image
+declared entries assert `carmel_entry_wb_empty=1` accordingly, and a processor
+specification may set the same assertion at a known entry. A phase-checked
+operand fetch before the ordinary writeback window has elapsed is then permitted.
+Without the assertion at an internal edge the incoming writeback window is unknown.
 The assertion does not seed issue cells, remove port-conflict checks, or
 apply at an internal edge or to later writebacks.
 

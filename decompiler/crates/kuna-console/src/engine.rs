@@ -4854,6 +4854,8 @@ pub(crate) fn bootstrap_raw_image(
         framing.require_entries(pending_synthetic_entries.iter().map(Address::get_offset))?;
         let mut paints = framing.into_paints();
         paints.extend(kuna_carmel_image::immutable_code([(image_base, image_end)]));
+        paints.extend(kuna_carmel_image::entry_wb_empty(
+            pending_synthetic_entries.iter().map(Address::get_offset)));
         install_input_context(raw.sleigh().base().unwrap(), &code_space, &paints)?;
         input_context_paints.extend(paints);
     }
