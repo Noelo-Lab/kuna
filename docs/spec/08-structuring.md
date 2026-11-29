@@ -2001,6 +2001,19 @@ distinguishes them. Its per-edge narrowings — `earlyreturn` (DIV-23) and
 `switchreturn` (DIV-25) — remain separate options: they reach the mixed
 const/variable diamonds this whole-block gate rejects outright.
 
+A shared RETURN that a jump-table switch reaches only through its case arms
+stays shared when the table recovered neither a default target
+(`JumpTable::get_default_block` is -1) nor a range guard on its index
+(`jumptable.rs (JumpTable::kuna_guard_count)` is 0, as for a stated
+`override jumptable`). C lets a selector value that matches no `case` leave
+the `switch`, so the printed function needs that return after it; splitting
+it into the arms would let a non-void function fall off its end. Both
+`returndup` and the per-edge peel that `earlyreturn` and `switchreturn` share
+decline such a block (`funcdata_block.rs
+(Funcdata::returndup_switch_implicit_exit)`). A guarded table sends
+out-of-range values through the guard edge, and a recovered default arm
+covers them, so both keep the per-case returns.
+
 ### returndup calls — one call per path for a cross-jumped call tail
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_returndupcalls.rs
