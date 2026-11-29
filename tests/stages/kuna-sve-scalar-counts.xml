@@ -1,0 +1,79 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!-- GNU as
+.arch armv8.2-a+sve
+.text
+byte_count:
+ cntb x0
+ ret
+half_count:
+ cnth x0, vl4, mul #3
+ ret
+word_count:
+ cntw x9, mul3, mul #16
+ mov x0, x9
+ ret
+double_count:
+ cntd x0, vl8, mul #2
+ ret
+increment:
+ incb x0, all, mul #2
+ ret
+decrement:
+ decb x0, vl4, mul #3
+ ret
+offset_count:
+ cntb x1
+ add x0, x0, x1
+ ret
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+e0e32004c0035fd6
+80e06204c0035fd6
+c9e3af04e00309aac0035fd6
+00e1e104c0035fd6
+e0e33104c0035fd6
+80e43204c0035fd6
+e1e320040000018bc0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="byte_count"/>
+<symbol space="ram" offset="0x1008" name="half_count"/>
+<symbol space="ram" offset="0x1010" name="word_count"/>
+<symbol space="ram" offset="0x101c" name="double_count"/>
+<symbol space="ram" offset="0x1024" name="increment"/>
+<symbol space="ram" offset="0x102c" name="decrement"/>
+<symbol space="ram" offset="0x1034" name="offset_count"/>
+</binaryimage>
+<script>
+  <com>lo fu byte_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu half_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu word_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu double_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu increment</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu decrement</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu offset_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SVE scalar counts: the byte query takes no function arguments" min="1" max="1">byte_count\(void\)</stringmatch>
+<stringmatch name="SVE scalar counts: byte count uses the default pattern and multiplier" min="1" max="1">return SVE_cntb\(0x1f,1\);</stringmatch>
+<stringmatch name="SVE scalar counts: halfword count uses VL4 and multiplier three" min="1" max="1">return SVE_cnth\(4,3\);</stringmatch>
+<stringmatch name="SVE scalar counts: word count overwrites a scratch register" min="1" max="1">return SVE_cntw\(0x1e,0x10\);</stringmatch>
+<stringmatch name="SVE scalar counts: doubleword count preserves VL8 and multiplier two" min="1" max="1">return SVE_cntd\(8,2\);</stringmatch>
+<stringmatch name="SVE scalar counts: increment reads the incoming value" min="1" max="1">return SVE_incb\(a0,0x1f,2\);</stringmatch>
+<stringmatch name="SVE scalar counts: decrement reads the incoming value" min="1" max="1">return SVE_decb\(a0,4,3\);</stringmatch>
+<stringmatch name="SVE scalar counts: the argument added to a count stays live" min="1" max="1">return a0 \+ SVE_cntb\(0x1f,1\);</stringmatch>
+</decompilertest>

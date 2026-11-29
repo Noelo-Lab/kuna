@@ -253,6 +253,12 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+The AArch64 SVE scalar counts `CNTB`, `CNTH`, `CNTW` and `CNTD` overwrite
+the destination X register. Each element width has its own user operation
+taking the encoded predicate pattern and the decoded multiplier. The active
+vector length stays implicit in that operation. Scalar increments and
+decrements also take the previous value of the destination.
+
 The unpredicated SVE2 `EOR3 Zdn.D, Zdn.D, Zm.D, Zk.D` reads the old
 destination and both other Z registers, even when register numbers coincide.
 It lifts to two bitwise XORs over the full Z register in the language model.

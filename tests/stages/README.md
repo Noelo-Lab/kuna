@@ -1092,6 +1092,10 @@ or as a register its body only stores. The wrapper still takes the pointer in
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
 
+`kuna-sve-scalar-counts.xml` checks all four SVE scalar count widths.
+It covers a scratch destination, a live argument used beside a count, and
+the incoming values consumed by the neighboring increment and decrement.
+
 `kuna-sve-xor-three.xml` checks the destructive SVE2 `EOR3` operand order,
 the three-input XOR reaching a predicated store, and the scalar return after
 it. Repeating a source preserves the old destination. The neighboring

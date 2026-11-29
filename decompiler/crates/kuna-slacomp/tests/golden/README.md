@@ -113,6 +113,10 @@ The SVE2 three-input XOR constructor also changes the AArch64 entry.
 Ghidra's native SLEIGH compiler reproduces the previous digest on the
 original sources, and `slacomp` agrees on the updated digest.
 
+The scalar SVE count instructions change the AArch64 entry again. The native
+compiler reproduces the previous digest on the original sources and agrees
+with the Rust compiler on the updated two-input count operations.
+
 The RISC-V entry includes the Zcmp/Zcmt constructors (`riscv.zc.sinc`), the
 `Zcmp` context bit and the `c.fsdsp` guard on it. Its digest was regenerated
 with `slacomp`, which reproduces the previous RISC-V digest on the unmodified

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5843,
-    5843
+    5851,
+    5851
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3090,6 +3090,14 @@
     "data:SVE XOR: reaches the return after the store",
     "data:SVE XOR: repeats the destination and names both other sources in encoded order",
     "data:SVE XOR: stores the XOR of all three loaded vectors",
+    "data:SVE scalar counts: byte count uses the default pattern and multiplier",
+    "data:SVE scalar counts: decrement reads the incoming value",
+    "data:SVE scalar counts: doubleword count preserves VL8 and multiplier two",
+    "data:SVE scalar counts: halfword count uses VL4 and multiplier three",
+    "data:SVE scalar counts: increment reads the incoming value",
+    "data:SVE scalar counts: the argument added to a count stays live",
+    "data:SVE scalar counts: the byte query takes no function arguments",
+    "data:SVE scalar counts: word count overwrites a scratch register",
     "data:SWIFTSTROBJ #10: and the bias stays on the literal",
     "data:SWIFTSTROBJ #1: pick's set-path object prints as its address",
     "data:SWIFTSTROBJ #2: level's case-0 object prints as its address",
