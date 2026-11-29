@@ -219,8 +219,11 @@ pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatc
     // CBRANCH.  Leading statements are allowed (e.g. the `flags &= ~IFF_x` that
     // precedes each `_PF` diamond) — the printer emits them normally *before* the
     // ternary, so nothing is lost.
-    let cbranch = cond_cbranch(data, cond_block)?;
     use crate::p8_structure::kuna_o0select::{form_of, Form};
+    let cbranch = match cond_cbranch(data, cond_block) {
+        Some(op) => op,
+        None => chain_cbranch(data, cond_block).filter(|&op| form_of(data, op) == Some(Form::Value))?,
+    };
     let form = form_of(data, cbranch);
     let value = form == Some(Form::Value);
     if form == Some(Form::Statement) {
@@ -297,6 +300,16 @@ fn cond_cbranch(data: &Funcdata, id: BlockId) -> Option<OpId> {
         return None;
     }
     Some(op)
+}
+
+/// The terminal `CBRANCH` of a condition component that is a folded `&&`/`||`
+/// chain ([`crate::p8_structure::kuna_iteboolean::cond_terminal_cbranch`]).
+fn chain_cbranch(data: &Funcdata, id: BlockId) -> Option<OpId> {
+    let tail = crate::p8_structure::kuna_itecondlist::cond_list_tail(data, id);
+    if data.sblocks_ref().block(tail).get_type() != BlockType::Condition {
+        return None;
+    }
+    crate::p8_structure::kuna_iteboolean::cond_terminal_cbranch(data, tail, 0)
 }
 
 /// If the structured leaf `id` is an arm whose single printed op is a pure
