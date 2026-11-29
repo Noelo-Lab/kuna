@@ -1216,6 +1216,108 @@ fn carmel_wide_unary_fetch_updates_only_the_connected_status_and_address() {
 }
 
 #[test]
+fn carmel_signed_address_literal_wider_than_a_data_word_is_not_a_move() {
+    const TARGET: &str = "Carmel:BE:24:default:default";
+    let binary = common::scratch_file("carmel-signed-address-literal-range", "bin");
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    // A signed MOVE into an address register takes a one-word literal. The
+    // 24-bit field holding more is the encoding the vendor verifier rejects
+    // before the issue retires, so it must read as the unrendered fetch and
+    // must not lift the truncated write.
+    for (raw, listed, lifts) in [
+        ([0x80, 0x81, 0x80, 0xc6, 0x52, 0x80], "r0 = -0x7e80;", true),
+        ([0x92, 0x81, 0x80, 0xc6, 0x52, 0x80], "???;", false),
+        ([0x12, 0xb6, 0x79, 0xc6, 0x52, 0x80], "???;", false),
+        ([0x92, 0x81, 0x80, 0xc6, 0x52, 0x84], "???;", false),
+        ([0x12, 0xb6, 0x79, 0xc6, 0x52, 0x84], "???;", false),
+    ] {
+        fs::write(&binary, [raw, nop, nop].as_flattened()).unwrap();
+        let (stdout, stderr, status) = common::run_kuna(&[
+            "disassemble", binary.to_str().unwrap(), "0", "--raw-image", "--target", TARGET,
+            "--base", "0", "--count", "1", "--json",
+        ]);
+        assert_eq!(status, 0, "{stdout}\n{stderr}");
+        let listing: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(listing["instructions"][0]["text"], listed, "{raw:02x?}");
+        assert_eq!(listing["instructions"][0]["size"], 6, "{raw:02x?}");
+        let (stdout, stderr, status) = common::run_kuna(&[
+            "raw-pcode", binary.to_str().unwrap(), "0", "--raw-image", "--target", TARGET,
+            "--base", "0", "--count", "1", "--json",
+        ]);
+        let lifted: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}\n{stderr}"));
+        if lifts {
+            assert_eq!(status, 0, "{lifted}\n{stderr}");
+            let ops = lifted["instructions"][0]["ops"].as_array().unwrap();
+            assert!(ops.len() == 1 && ops[0]["opcode"] == "COPY"
+                && ops[0]["output"]["space"] == "register" && ops[0]["output"]["offset"] == 0xd0
+                && ops[0]["inputs"][0]["space"] == "const" && ops[0]["inputs"][0]["offset"] == 0x8180,
+                "{lifted}");
+        } else {
+            // The vendor verifier rejects the wide literal before it retires, so the
+            // fetch is held: a Carmel-scoped non-returning stop, not a false move.
+            assert_eq!(status, 0, "{lifted}\n{stderr}");
+            let ops = lifted["instructions"][0]["ops"].as_array().unwrap();
+            assert_eq!(ops.len(), 2, "{lifted}");
+            assert_eq!(ops[0]["opcode"], "CALLOTHER", "{lifted}");
+            assert_eq!(ops[0]["inputs"].as_array().unwrap().len(), 1, "{lifted}");
+            assert_eq!(ops[1]["opcode"], "BRANCH", "{lifted}");
+        }
+    }
+    fs::remove_file(binary).unwrap();
+}
+
+#[test]
+fn carmel_signed_address_literal_stop_keeps_the_older_issue_in_emitted_c() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const TARGET: &str = "Carmel:BE:24:default:default";
+    // The older INC at 0x1000 commits before the held fetch at 0x1002; an entry
+    // with only the rejected fetch has no older issue at all. The stop takes no
+    // argument: the hold itself publishes no register (its EST CE feedback is a
+    // separate stage effect), so an older register write stays unobserved exactly
+    // as it does for the zero-argument conflict stops.
+    for (i, (raw, seed)) in [
+        ("21ac202bec0012b679c65280", 5_u16),
+        ("928180c65280", 2468),
+    ].into_iter().enumerate() {
+        let binary = common::scratch_file(&format!("carmel-held-literal-{i}"), "bin");
+        let specs = binary.with_extension("specs");
+        let source = binary.with_extension("c");
+        let executable = binary.with_extension("exe");
+        let code: Vec<u8> = raw.as_bytes().chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        fs::write(&binary, code).unwrap();
+        tracked_carmel_entry_specs(&specs, &[
+            ("A0L", seed), ("EST", 0), ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0), ("ECFG", 0),
+        ], 0, 0);
+        let out = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs)
+            .arg("decompile").arg(&binary).args([
+                "0", "--addr", "--raw-image", "--target", TARGET, "--base", "0", "--json",
+            ]));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let function = &doc["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        let body = function["code"].as_str().unwrap();
+        assert!(body.contains("carmel_signed_address_literal_stop()"), "{body}");
+        let c = format!(
+            "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\
+             static _Noreturn void carmel_signed_address_literal_stop(void) {{ _Exit(0); }}\n\
+             #define sub_0 held_{i}\n{body}\n#undef sub_0\n\
+             int main(void) {{ held_{i}(); return 1; }}\n"
+        );
+        fs::write(&source, &c).unwrap();
+        run_emitted_c(&source, &executable, &c);
+        for file in [binary, source, executable] {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir_all(specs).unwrap();
+    }
+}
+
+#[test]
 fn carmel_compact_bank_exchange_executes_in_emitted_c() {
     const TARGET: &str = "Carmel:BE:24:default:default";
     let binary = common::scratch_file("carmel-compact-bank-exchange", "bin");
@@ -11032,7 +11134,7 @@ fn carmel_boundary_guest_effects_execute_in_emitted_c() {
 fn carmel_signed_address_literal_refuses_the_nonadvancing_native_form() {
     let file = common::scratch_file("carmel-signed-address-literal", "bin");
     let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
-    for (high, expected) in [(0, 0), (0x12, 1)] {
+    for (high, stop) in [(0, false), (0x12, true)] {
         let packet = [0x80 | high, 0x81, 0x80, 0xc6, 0x52, 0x80];
         fs::write(&file, [packet, nop].as_flattened()).unwrap();
         let (out, err, status) = common::run_kuna(&[
@@ -11040,12 +11142,17 @@ fn carmel_signed_address_literal_refuses_the_nonadvancing_native_form() {
             "--target", "Carmel:BE:24:default:default", "--base", "0x1000", "--count", "1", "--json",
         ]);
         let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}\n{err}"));
-        assert_eq!(status, expected, "{doc}");
-        if expected == 0 {
-            assert_eq!(doc["instructions"][0]["bytes"], "808180c65280");
+        assert_eq!(status, 0, "{doc}");
+        let ops = doc["instructions"][0]["ops"].as_array().unwrap();
+        if stop {
+            // The wider literal never advances the fetch; it is a known stop, not a move.
+            assert_eq!(ops.len(), 2, "{doc}");
+            assert_eq!(ops[0]["opcode"], "CALLOTHER", "{doc}");
+            assert_eq!(ops[0]["inputs"].as_array().unwrap().len(), 1, "{doc}");
+            assert_eq!(ops[1]["opcode"], "BRANCH", "{doc}");
         } else {
-            assert_eq!(doc["error"]["address"], 0x1000);
-            assert!(doc["instructions"].as_array().unwrap().is_empty(), "{doc}");
+            assert_eq!(ops[0]["opcode"], "COPY", "{doc}");
+            assert_eq!(doc["instructions"][0]["bytes"], "808180c65280");
         }
     }
     fs::remove_file(file).unwrap();

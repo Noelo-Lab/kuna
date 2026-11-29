@@ -3,9 +3,24 @@ use std::fmt::Write as _;
 use super::operand::{self, condition, register_name, sign_extend, A, ADDRESS_UPDATE_PAIRS, R, RN};
 use super::{Lane, Operation};
 
+/// Selectors whose signed-literal MOVE writes an address register. Its literal is
+/// one DATA word wide, so the vendor verifier rejects the encoding when the
+/// 24-bit field carries more, before the issue can retire.
+fn signed_address_literal_rejected(op: &Operation) -> bool {
+    if op.semantic != 145 || op.narrow() {
+        return false;
+    }
+    let [destination, literal, ..] = op.operands() else { return false };
+    let address_limited = matches!(destination.value, 0xa0..=0xb1 | 0xb4 | 0xb5 | 0xb8 | 0xbb | 0xbc);
+    destination.kind == 128 && address_limited && literal.kind == 157 && literal.value > 0xffff
+}
+
 /// None means another renderer owns this semantic; Some(None) means CrossView rejects it.
 pub(super) fn render(op: &Operation, pc: u32, lane: Lane) -> Option<Option<String>> {
     let sem = op.semantic;
+    if signed_address_literal_rejected(op) {
+        return Some(None);
+    }
     Some(match sem {
         104..=106 | 108..=110 | 113 | 114 => flow(op, pc, lane),
         100 | 101 | 164..=169 => repeat(op, pc, lane),

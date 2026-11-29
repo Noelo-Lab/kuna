@@ -19161,28 +19161,49 @@ literal_word: literal is wide_immediate_0 & wide_immediate_22 [ literal = wide_i
     & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word & carmel_phase_emit=1 {
     R0 = carmel_repeat_d2_write(literal_word);
 }
-:MOVE "R1",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa1 & wide_14_22=0x119 & literal_word { R1 = literal_word; }
-:MOVE "R2",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa2 & wide_14_22=0x119 & literal_word { R2 = literal_word; }
-:MOVE "R3",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa3 & wide_14_22=0x119 & literal_word { R3 = literal_word; }
+:MOVE "R1",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa1 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { R1 = literal_word; }
+:MOVE "R2",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa2 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { R2 = literal_word; }
+:MOVE "R3",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa3 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { R3 = literal_word; }
 :MOVE "R3",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa3
-    & wide_14_22=0x119 & literal_word & carmel_phase_emit=1 & hw_loop_capture_count=1 {
+    & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word & carmel_phase_emit=1 & hw_loop_capture_count=1 {
     R3 = carmel_repeat_d2_write(literal_word);
 }
-:MOVE "R4",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa4 & wide_14_22=0x119 & literal_word { R4 = literal_word; }
-:MOVE "R5",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa5 & wide_14_22=0x119 & literal_word { R5 = literal_word; }
-:MOVE "R6",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa6 & wide_14_22=0x119 & literal_word { R6 = literal_word; }
-:MOVE "R7",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa7 & wide_14_22=0x119 & literal_word { R7 = literal_word; }
-:MOVE "RN0",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa8 & wide_14_22=0x119 & literal_word { RN0 = literal_word; }
-:MOVE "RN4",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xac & wide_14_22=0x119 & literal_word { RN4 = literal_word; }
-:MOVE "RF0",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xb8 & wide_14_22=0x119 & literal_word { RF0 = literal_word; }
-:MOVE "RF4",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xbc & wide_14_22=0x119 & literal_word { RF4 = literal_word; }
-:MOVE "RN3",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xab & wide_14_22=0x119 & literal_word { RN3 = literal_word; }
-:MOVE "RN5",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xad & wide_14_22=0x119 & literal_word { RN5 = literal_word; }
-:MOVE "RN6",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xae & wide_14_22=0x119 & literal_word { RN6 = literal_word; }
-:MOVE "RN7",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xaf & wide_14_22=0x119 & literal_word {
+:MOVE "R4",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa4 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { R4 = literal_word; }
+:MOVE "R5",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa5 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { R5 = literal_word; }
+:MOVE "R6",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa6 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { R6 = literal_word; }
+:MOVE "R7",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa7 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { R7 = literal_word; }
+:MOVE "RN0",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xa8 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { RN0 = literal_word; }
+:MOVE "RN4",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xac & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { RN4 = literal_word; }
+:MOVE "RF0",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xb8 & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { RF0 = literal_word; }
+:MOVE "RF4",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xbc & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { RF4 = literal_word; }
+:MOVE "RN3",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xab & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { RN3 = literal_word; }
+:MOVE "RN5",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xad & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { RN5 = literal_word; }
+:MOVE "RN6",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xae & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word { RN6 = literal_word; }
+:MOVE "RN7",literal_word is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_11=0xaf & wide_14_22=0x119 & wide_40_45=0 & wide_0_1=0 & literal_word {
     RN7 = literal_word;
     publish_alu_ce(EST & 0xcfff);
 }
+# The vendor verifier rejects a signed-literal MOVE into an address register
+# when the encoded literal is wider than one DATA word, before the issue can
+# retire. The fetch is then held forever while older issues stay committed, so
+# this is a known non-returning stop, not an unimplemented instruction. The
+# stop takes the older architectural results as arguments: that keeps their
+# writeback live in emitted C, where the stop carries them out.
+define pcodeop carmel_signed_address_literal_stop;
+
+:MOVE "address",literal_word is ((carmel_issue=4 & wide_left_mode=0) | (carmel_issue=5 & wide_left_mode=1)) & wide_right_mode=1
+    & (wide_2_11=0xa0 | wide_2_11=0xa1 | wide_2_11=0xa2 | wide_2_11=0xa3
+       | wide_2_11=0xa4 | wide_2_11=0xa5 | wide_2_11=0xa6 | wide_2_11=0xa7
+       | wide_2_11=0xa8 | wide_2_11=0xa9 | wide_2_11=0xaa | wide_2_11=0xab
+       | wide_2_11=0xac | wide_2_11=0xad | wide_2_11=0xae | wide_2_11=0xaf
+       | wide_2_11=0xb0 | wide_2_11=0xb1 | wide_2_11=0xb4 | wide_2_11=0xb5
+       | wide_2_11=0xb8 | wide_2_11=0xbb | wide_2_11=0xbc)
+    & wide_14_22=0x119 & wide_40_45!=0 & literal_word {
+  <held>
+    carmel_signed_address_literal_stop();
+    goto <held>;
+}
+
 staged_wb_data: is epsilon { }
 staged_wb_data: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=0 {
     carmel_staged_wb_data();
