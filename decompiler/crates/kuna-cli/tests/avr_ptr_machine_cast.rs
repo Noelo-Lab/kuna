@@ -96,15 +96,16 @@ fn a_codebyte_pointer_cast_uses_the_machine_address() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The AVR8 `code` space is word-addressed.  A function pointer printed as
-/// `target` is a host pointer; its machine value is a code word address, so the
-/// same object-relative form must use the space's units, not bytes.
+/// The AVR8 `code` space is word-addressed.  `Z` starts at `target` and steps
+/// by two words through `(void *)((short)Z + 2)`, a pointer rebuilt from an
+/// integer: it holds machine values, not host addresses, so its cast is not
+/// measured from `target` and keeps the plain spelling.
 const CODE_IMAGE: [u8; 14] = [
     0xe0, 0xe8, 0xf0, 0xe0, 0x09, 0x95, 0xe7, 0xff, 0xfd, 0xcf, 0x32, 0x96, 0xfb, 0xcf,
 ];
 
 #[test]
-fn a_code_word_pointer_cast_uses_the_word_address() {
+fn a_code_word_pointer_stepped_as_an_integer_keeps_the_plain_cast() {
     let path = common::scratch_file("avr-code-ptr-cast", "bin");
     std::fs::write(&path, CODE_IMAGE).unwrap();
     let binary = path.to_string_lossy().into_owned();
@@ -126,31 +127,58 @@ fn a_code_word_pointer_cast_uses_the_word_address() {
         sp,
     ]);
     assert_eq!(code, 0, "decompile failed: {stderr}");
-    let wanted = "(unsigned short)(((char *)Z - (char *)target) + 0x80)";
-    assert!(stdout.contains(wanted), "code-space cast is not in space units:\n{stdout}");
-    assert!(!stdout.contains("(unsigned short)Z &"), "{stdout}");
+    assert!(stdout.contains("(unsigned short)Z & 0x80"), "{stdout}");
+    assert!(
+        !stdout.contains("(char *)Z - (char *)target"),
+        "a pointer rebuilt from an integer step is measured from target:\n{stdout}"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The AVR8 `code` space with a nonzero distance: `Z` is five words past `obj`,
+/// built as the object's machine word address plus 5.  That inner conversion of
+/// `obj` divides its byte distance by the two-byte word, and the later test of
+/// `Z` (already a machine value) stays a plain cast; the C reads back 133.
+const CODE_OFFSET_IMAGE: [u8; 14] = [
+    0xe5, 0xe8, 0xf0, 0xe0, 0x09, 0x95, 0xe7, 0xff, 0xfd, 0xcf, 0x32, 0x96, 0xfb, 0xcf,
+];
+
+#[test]
+fn a_code_word_object_address_is_in_word_units() {
+    let path = common::scratch_file("avr-code-offset-cast", "bin");
+    std::fs::write(&path, CODE_OFFSET_IMAGE).unwrap();
+    let binary = path.to_string_lossy().into_owned();
+    let sp = common::repo_root().join("specs");
+    let sp = sp.to_str().unwrap();
+    let (stdout, stderr, code) = common::run_kuna(&[
+        "decompile", &binary, "0x0", "--addr", "--raw-image", "--target",
+        "avr8:LE:16:default:gcc", "--base", "0",
+        "--assert", "data [code,0x80] unsigned char obj[16]", "--sleighpath", sp,
+    ]);
+    assert_eq!(code, 0, "decompile failed: {stderr}");
+    let wanted = "Z = (void *)((short)(((char *)obj - (char *)obj) / 2 + 0x80) + 5);";
+    assert!(stdout.contains(wanted), "the object's word address is not in space units:\n{stdout}");
+    assert!(stdout.contains("(unsigned short)Z & 0x80"), "{stdout}");
+    assert!(!stdout.contains("(char *)Z - (char *)obj"), "a machine-valued Z is measured from obj:\n{stdout}");
     let _ = std::fs::remove_file(&path);
     if Command::new("cc").arg("--version").output().is_err() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("kuna-avr-code-cast-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kuna-avr-code-offset-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let c = dir.join("roundtrip.c");
     let exe = dir.join("roundtrip");
     std::fs::write(
         &c,
-        "#include <stdio.h>\nvoid target(void) {}\nint main(void)\n{\n  void *Z = (void *)target;\n  printf(\"%u\\n\", (unsigned short)(((char *)Z - (char *)target) + 0x80));\n  return 0;\n}\n",
+        "#include <stdio.h>\nunsigned char obj[16];\nint main(void)\n{\n  void *Z = (void *)((short)(((char *)obj - (char *)obj) / 2 + 0x80) + 5);\n  printf(\"%u\\n\", (unsigned short)Z);\n  return 0;\n}\n",
     )
     .unwrap();
     let build = Command::new("cc")
-        .args(["-std=gnu11", "-w", "-o"])
-        .arg(&exe)
-        .arg(&c)
-        .output()
-        .expect("spawn cc");
+        .args(["-std=gnu11", "-w", "-o"]).arg(&exe).arg(&c)
+        .output().expect("spawn cc");
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
     let run = Command::new(&exe).output().expect("run round trip");
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "128");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "133");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
