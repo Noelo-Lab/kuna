@@ -16597,6 +16597,30 @@ macro compact_frame_leave(frame_reg, qualified) {
 :LEAVE "CE1" "R6" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2c580d); (slot_mode=0 & nop_right) { compact_frame_leave(R6, 1:2); }
 :LINK "R7",compact_frame_delta "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1627 & compact_frame_delta); (slot_mode=0 & nop_right) { compact_frame_link(R7, compact_frame_delta); }
 :LEAVE "R7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2c580e); (slot_mode=0 & nop_right) { compact_frame_leave(R7, 0:2); }
+:^nop_left "||" "LEAVE R0" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5800) { compact_frame_leave(R0, 0:2); }
+:^nop_left "||" "LEAVE CE1 R0" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5801) { compact_frame_leave(R0, 1:2); }
+:^nop_left "||" "LEAVE R1" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5802) { compact_frame_leave(R1, 0:2); }
+:^nop_left "||" "LEAVE CE1 R1" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5803) { compact_frame_leave(R1, 1:2); }
+:^nop_left "||" "LEAVE R2" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5804) { compact_frame_leave(R2, 0:2); }
+:^nop_left "||" "LEAVE CE1 R2" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5805) { compact_frame_leave(R2, 1:2); }
+:^nop_left "||" "LEAVE R3" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5806) { compact_frame_leave(R3, 0:2); }
+:^nop_left "||" "LEAVE CE1 R3" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5807) { compact_frame_leave(R3, 1:2); }
+:^nop_left "||" "LEAVE R4" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5808) { compact_frame_leave(R4, 0:2); }
+:^nop_left "||" "LEAVE CE1 R4" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c5809) { compact_frame_leave(R4, 1:2); }
+:^nop_left "||" "LEAVE R5" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c580a) { compact_frame_leave(R5, 0:2); }
+:^nop_left "||" "LEAVE CE1 R5" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c580b) { compact_frame_leave(R5, 1:2); }
+:^nop_left "||" "LEAVE R6" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c580c) { compact_frame_leave(R6, 0:2); }
+:^nop_left "||" "LEAVE CE1 R6" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c580d) { compact_frame_leave(R6, 1:2); }
+:^nop_left "||" "LEAVE R7" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c580e) { compact_frame_leave(R7, 0:2); }
+:^nop_left "||" "LEAVE CE1 R7" is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2c580f) { compact_frame_leave(R7, 1:2); }
+:^nop_left "||" "LINK R0",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1620 & compact_frame_delta) { compact_frame_link(R0, compact_frame_delta); }
+:^nop_left "||" "LINK R1",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1621 & compact_frame_delta) { compact_frame_link(R1, compact_frame_delta); }
+:^nop_left "||" "LINK R2",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1622 & compact_frame_delta) { compact_frame_link(R2, compact_frame_delta); }
+:^nop_left "||" "LINK R3",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1623 & compact_frame_delta) { compact_frame_link(R3, compact_frame_delta); }
+:^nop_left "||" "LINK R4",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1624 & compact_frame_delta) { compact_frame_link(R4, compact_frame_delta); }
+:^nop_left "||" "LINK R5",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1625 & compact_frame_delta) { compact_frame_link(R5, compact_frame_delta); }
+:^nop_left "||" "LINK R6",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1626 & compact_frame_delta) { compact_frame_link(R6, compact_frame_delta); }
+:^nop_left "||" "LINK R7",compact_frame_delta is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_0=0x0 & slot_9_22=0x1627 & compact_frame_delta) { compact_frame_link(R7, compact_frame_delta); }
 :LEAVE "CE1" "R7" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x2c580f); (slot_mode=0 & nop_right) { compact_frame_leave(R7, 1:2); }
 
 frame_displacement: encoded is wide_frame_delta_0 & wide_frame_delta_22 [ encoded = wide_frame_delta_0 | (wide_frame_delta_22 << 22); ] { export *[const]:2 encoded; }
@@ -18092,6 +18116,7 @@ macro complete_short_call(mode, old_sp, target, link, resume) {
 :"CALLABS A0" "delay 2" "||" nop_right is ((carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bcb04); (slot_mode=0 & nop_right)) & link_2_2 & resume_2_2 [ carmel_counted_delay=1; ] { local target:4 = A0:4; push_link(link_2_2); delayslot(2); call [target]; goto resume_2_2; }
 :"CALLABS A0" "delay 3" "||" nop_right is ((carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bcb06); (slot_mode=0 & nop_right)) & link_2_3 & resume_2_3 [ carmel_counted_delay=1; ] { local target:4 = A0:4; push_link(link_2_3); delayslot(3); call [target]; goto resume_2_3; }
 :"CALLABS A0 CE1" "||" nop_right is ((carmel_issue=1 & slot_mode=0 & slot_0_22=0x2bcb01); (slot_mode=0 & nop_right)) & link_2_0 { local enabled:2; unary_ce(CECFG1, EST, CETBL, 0, enabled); local target:4 = A0:4; if (enabled == 0) goto <without_execution>; push_link(link_2_0); call [target]; goto <done>; <without_execution> if ((CECFG1 & 0x1000) == 0) goto <done>; SP = SP - 2; goto [target]; <done> }
+:^nop_left "||" "CALLABS (R0)" is ((carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_22=0x2bca00)) & link_2_0 { local low:2 = *[data]:2 R0; local high_addr:2 = R0 + 1; local high:2 = *[data]:2 high_addr; local target:4 = zext(low) | (zext(high) << 16); push_link(link_2_0); call [target]; }
 
 conditional_target: word_address is conditional_words [ word_address = (inst_start + conditional_words) & 0xffffff; ] { export *[code]:3 word_address; }
 

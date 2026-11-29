@@ -104,6 +104,88 @@ fn carmel_delayed_conditional_return_keeps_the_delay_issue_on_both_paths() {
 }
 
 #[test]
+fn carmel_right_slot_leave_leaves_memory_untouched_when_ce1_is_disabled() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let code = [
+        0x2b, 0xec, 0, 0x2c, 0x58, 1, // NOP || LEAVE CE1 R0
+        0x2b, 0xd8, 0, 0x2b, 0xec, 0, // RETURN
+        0x2b, 0xec, 0, 0x2b, 0xec, 0,
+        0x2b, 0xec, 0, 0x2b, 0xec, 0,
+    ];
+    let binary = common::scratch_file("carmel-right-slot-leave", "bin");
+    fs::write(&binary, code).unwrap();
+    let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+    kuna.arg("decompile").arg(&binary).args([
+        "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+        "--base", "0", "--json", "--assert-strict",
+        "--assert", "return %SP unsigned short",
+        "--assert", "param 0 %R0 unsigned short in_r0",
+        "--assert", "param 1 %SP unsigned short in_sp",
+        "--assert", "param 2 %ECFG unsigned short in_ecfg",
+        "--assert", "param 3 %EST unsigned short in_est",
+        "--assert", "param 4 %CECFG1 unsigned short in_cecfg1",
+        "--assert", "param 5 %CECFG2 unsigned short in_cecfg2",
+        "--assert", "param 6 %CETBL unsigned short in_cetbl",
+    ]);
+    let output = common::process::required_output(&mut kuna);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let function = &json["functions"][0];
+    assert!(function["error"].is_null(), "{function}");
+    let emitted = function["code"].as_str().unwrap();
+    let source = binary.with_extension("c");
+    let executable = binary.with_extension("exe");
+    fs::write(&source, format!(
+        "#include <stdbool.h>\n#include <stdint.h>\n{emitted}\n\
+         int main(void) {{\n\
+           return sub_0(0x1000, 0x4300, 0, 0, 0, 0, 0) != 0x4302;\n\
+         }}\n"
+    )).unwrap();
+    run_emitted_c(&source, &executable, emitted);
+    for file in [binary, source, executable] {
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn carmel_compact_callabs_returns_with_the_native_stack_adjustment() {
+    // CALLABS (R0) || NOP, then RETURN. The callee pops the two-word link and
+    // the function's own RETURN pops the caller's link: SP = in_sp + 2. The
+    // old four-byte extrapop counted four SP units, producing in_sp + 4.
+    let code = [
+        0x2b, 0xca, 0, 0x2b, 0xec, 0,
+        0x2b, 0xd8, 0, 0x2b, 0xec, 0,
+        0x2b, 0xec, 0, 0x2b, 0xec, 0,
+        0x2b, 0xec, 0, 0x2b, 0xec, 0,
+    ];
+    let binary = common::scratch_file("carmel-callabs-stack", "bin");
+    fs::write(&binary, code).unwrap();
+    let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+    kuna.arg("decompile").arg(&binary).args([
+        "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+        "--base", "0", "--json", "--assert-strict",
+        "--assert", "return %SP unsigned short",
+        "--assert", "param 0 %SP unsigned short in_sp",
+        "--assert", "param 1 %R0 unsigned short in_r0",
+        "--assert", "data [data,0x1000] volatile unsigned short word_1000",
+        "--assert", "data [data,0x1001] volatile unsigned short word_1001",
+    ]);
+    let output = common::process::required_output(&mut kuna);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let function = &json["functions"][0];
+    assert!(function["error"].is_null(), "{function}");
+    let emitted = function["code"].as_str().unwrap();
+    let returned = emitted.lines().find(|line| line.trim_start().starts_with("return "))
+        .unwrap_or_else(|| panic!("no return in {emitted}"));
+    assert!(returned.contains("+ 4"), "CALLABS stack adjustment: {returned}\n{emitted}");
+    assert!(!returned.contains("+ 6"), "CALLABS stack adjustment: {returned}\n{emitted}");
+    assert!(emitted.contains("= 2;"), "saved return word missing\n{emitted}");
+    assert!(emitted.contains("CONCAT22"), "long target missing\n{emitted}");
+    fs::remove_file(binary).unwrap();
+}
+
+#[test]
 fn carmel_delay_refuses_unmodeled_data_order_without_discarding_the_slot() {
     let nop = [0x2b, 0xec, 0];
     let store = [[0x80, 0x56, 0x78], [0xc6, 0x40, 0]];

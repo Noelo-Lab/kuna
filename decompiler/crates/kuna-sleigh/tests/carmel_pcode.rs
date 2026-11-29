@@ -3506,6 +3506,38 @@ fn compact_frames_publish_ce_feedback() {
 }
 
 #[test]
+fn right_slot_compact_callabs_pushes_the_link_before_the_target() {
+    let target = 12;
+    let mut fetches = [(NOP, NOP); 14];
+    fetches[0] = (NOP, 0x2bca00);
+    fetches[6] = (RETURN, NOP);
+    let issues = [(0, 1, 6), (2, 1, 6), (12, 1, 0)];
+    let mut m = Machine::new(0, &fetches, &issues, None);
+    m.seed(&[("R0", 0x4200), ("SP", 0x4100)]);
+    m.seed_data(0x4200, target & 0xffff);
+    m.seed_data(0x4201, target >> 16);
+    m.seed_data(0x4100, 0x1234);
+    m.start(0).unwrap();
+    assert_eq!(m.step(), 3 * target);
+    assert_eq!((m.reg("SP"), m.data(0x40ff), m.data(0x4100)),
+               (0x40fe, 0x0002, 0), "NOP || CALLABS (R0)");
+}
+
+#[test]
+fn right_slot_compact_leave_pops_the_frame_word_and_advances_the_stack() {
+    let packets = [(NOP, 0x2c5800), (NOP, NOP)];
+    let issues = [(0, 1, 6), (2, 1, 0)];
+    let mut m = Machine::new(0, &packets, &issues, None);
+    m.seed(&[("R0", 0x1000), ("SP", 0x4300), ("EST", 0), ("ECFG", 0x10),
+             ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0)]);
+    m.seed_data(0x1001, 0x5003);
+    m.start(0).unwrap();
+    assert_eq!(m.step(), 3 * 2);
+    assert_eq!((m.reg("R0"), m.reg("SP"), m.reg("EST")),
+               (0x5003, 0x1001, 0), "NOP || LEAVE R0");
+}
+
+#[test]
 fn wide_link_publishes_ce_after_frame_address_phase() {
     let packets = [
         (0xbffffc, 0xc60283), (NOP, NOP), (0x3ffffc, 0xc60283), (NOP, NOP),

@@ -12,7 +12,7 @@
   <!-- TASKING addone and its separate caller pass and return int in A0L.
        The return PC occupies two DATA words. Other prototype classes are unverified. -->
   <default_proto>
-    <prototype name="default" extrapop="4" stackshift="4">
+    <prototype name="default" extrapop="2" stackshift="4">
       <input>
         <pentry minsize="1" maxsize="2"><register name="A0L"/></pentry>
       </input>
