@@ -47,7 +47,7 @@ fn partial_global_writes_reach_aliasing_loads_before_whole_writes() {
         !compilers.is_empty(),
         "the round trip requires a C compiler"
     );
-    let binary = common::scratch_file("partial-global-native", "exe");
+    let binary = common::scratch_file("partial-global-native", "elf");
     let emitted = common::scratch_file("partial-global-emitted", "c");
     let rebuilt = common::scratch_file("partial-global-rebuilt", "exe");
     let parts = regex::Regex::new(r"(\w+)\._(\d+)_(\d+)_").unwrap();
@@ -145,7 +145,7 @@ fn partial_global_writes_reach_aliasing_loads_before_whole_writes() {
 fn memory_and_call_roots_keep_the_existing_partial_store_behavior() {
     let source = common::fixture("partial_global_excluded_x86_64.c");
     let callback = common::scratch_file("partial-global-excluded-callback", "c");
-    let binary = common::scratch_file("partial-global-excluded", "exe");
+    let binary = common::scratch_file("partial-global-excluded", "elf");
     std::fs::write(
         &callback,
         "unsigned long *excluded_give(void) { return 0; }\n",

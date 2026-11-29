@@ -204,6 +204,41 @@ fn drive_paths_are_spelled_for_the_linux_host() {
     }
 }
 
+/// On Windows a Linux link named `*.exe` lands in WSL's own filesystem: the
+/// Windows path holds a note that a routed command follows, so no antivirus
+/// reads the program. A MinGW link writes nothing ahead of the linker.
+#[test]
+fn a_run_only_linux_program_is_kept_off_the_windows_disk() {
+    use common::process::Capped;
+    let source = common::scratch_file("kept-in-wsl", "c");
+    let program = source.with_extension("exe");
+    std::fs::write(&source, "int main(void) { return 7; }\n").unwrap();
+
+    let mut mingw = Command::new("x86_64-w64-mingw32-gcc");
+    mingw.arg(&source).arg("-o").arg(&program);
+    common::linux_host::route(&mut mingw);
+    assert!(!program.exists(), "a MinGW link target is not replaced by a note");
+
+    let built = match Command::new("cc").arg(&source).arg("-o").arg(&program).capped_output() {
+        Ok(built) => built,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping: no `cc` on the Linux host");
+            std::fs::remove_file(source).unwrap();
+            return;
+        }
+        Err(error) => panic!("cannot run cc: {error}"),
+    };
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let on_disk = std::fs::read(&program).unwrap();
+    assert_eq!(on_disk.starts_with(b"\x7fELF"), !cfg!(windows));
+    for _ in 0..2 {
+        assert_eq!(Command::new(&program).capped_status().unwrap().code(), Some(7));
+    }
+    for file in [source, program] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// Only a toolchain name or a Linux program is routed: kuna itself, and any
 /// other Windows program, always runs natively.
 #[test]

@@ -4832,7 +4832,7 @@ pub(crate) fn bootstrap_image(
         let _load = enter_load(options, from_env);
         bootstrap_mz_bytes(path, &bytes, target, languages, isa)
     } else {
-        bootstrap_object(path, target, languages, isa, options, from_env)
+        bootstrap_object(path, None, target, languages, isa, options, from_env)
     }
 }
 
@@ -5177,9 +5177,12 @@ pub fn bootstrap_from_object_with_isa(
 /// they publish the image's Go toolchain version in
 /// [`GOVERSION_ENV`](kuna_decomp::kuna_goreg::GOVERSION_ENV) (cleared for a
 /// non-Go image). An explicit-options load leaves the environment alone and
-/// never reads it. The options are in force from the first byte read.
+/// never reads it. The options are in force from the first byte read. `read`
+/// is the file's bytes when the caller already holds them; `path` then only
+/// names the image.
 pub(crate) fn bootstrap_object(
     path: &str,
+    read: Option<Vec<u8>>,
     target: &str,
     languages: &(impl Languages + ?Sized),
     isa: Option<ArmIsa>,
@@ -5190,15 +5193,22 @@ pub(crate) fn bootstrap_object(
     let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
     let registry = build_registry();
 
-    let (bytes, load_notes) = match kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)? {
+    let mapped = match read {
+        Some(_) => None,
+        None => kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)?,
+    };
+    let (bytes, load_notes) = match mapped {
         Some(bytes) => (bytes, Vec::new()),
         None => {
             // Read the image bytes once: reused for the loader AND the analysis-pass
             // object::File view (the analyzers need a parsed object the loader drops).
-            let bytes = match kuna_analysis::loader::kuna_dyldcache::read_selected_image(Path::new(path)) {
-                Some(image) => image.map_err(|e| KunaError::lowlevel(format!("{path}: {e}")))?,
-                None => std::fs::read(path)
-                    .map_err(|e| KunaError::lowlevel(format!("Unable to open image file: {path}: {e}")))?,
+            let bytes = match read {
+                Some(bytes) => bytes,
+                None => match kuna_analysis::loader::kuna_dyldcache::read_selected_image(Path::new(path)) {
+                    Some(image) => image.map_err(|e| KunaError::lowlevel(format!("{path}: {e}")))?,
+                    None => std::fs::read(path)
+                        .map_err(|e| KunaError::lowlevel(format!("Unable to open image file: {path}: {e}")))?,
+                },
             };
             // (kuna `kernelcache`) IMG4 / IM4P / LZFSE / complzss unwrapping and MH_FILESET
             // entry selection, ahead of every other normalization.

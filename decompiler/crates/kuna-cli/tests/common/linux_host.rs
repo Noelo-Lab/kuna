@@ -17,11 +17,19 @@
 //! that fails with `NotFound`, the way a missing tool fails on Linux, so the
 //! round trips' existing "optional toolchain" skips apply unchanged.
 //!
+//! A Linux program a round trip links and only runs is named `*.exe`. On
+//! Windows the linker writes it to WSL's own filesystem, and the Windows path
+//! holds a one-line note naming that file ([`keep_in_wsl`]), which a routed
+//! command follows. Windows antivirus reads every new program on a Windows
+//! disk and takes some of these for malware. A linked ELF that kuna reads
+//! must therefore not be named `*.exe`; a MinGW link stays where it is.
+//!
 //! `KUNA_TEST_WSL_DISTRO` names the distribution; unset, WSL's default is used.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// The Linux toolchain programs a round trip may run by bare name.
@@ -50,7 +58,8 @@ pub fn route(command: &mut Command) {
         return;
     }
     let tool = is_tool(&program);
-    if !tool && !is_elf(Path::new(&program)) {
+    let kept = if tool { None } else { kept_in_wsl(Path::new(&program)) };
+    if !tool && kept.is_none() && !is_elf(Path::new(&program)) {
         return;
     }
     let mut routed = wsl();
@@ -74,9 +83,70 @@ pub fn route(command: &mut Command) {
         *command = Command::new(format!("kuna-test-wsl-lacks-{program}"));
         return;
     }
-    routed.arg(to_linux(&program));
-    routed.args(command.get_args().map(|arg| to_linux(&arg.to_string_lossy())));
+    routed.arg(kept.unwrap_or_else(|| to_linux(&program)));
+    let links_linux = tool && !program.contains("-mingw32");
+    let mut names_output = false;
+    for arg in command.get_args() {
+        let arg = arg.to_string_lossy();
+        let output = std::mem::replace(&mut names_output, arg == "-o");
+        let kept = if !is_program_name(&arg) {
+            None
+        } else if output && links_linux {
+            keep_in_wsl(Path::new(&*arg))
+        } else {
+            kept_in_wsl(Path::new(&*arg))
+        };
+        routed.arg(kept.unwrap_or_else(|| to_linux(&arg)));
+    }
     *command = routed;
+}
+
+/// The first line of the note left where a program kept in WSL was asked for.
+const KEPT_IN_WSL: &str = "kuna test program kept in WSL";
+
+/// Does `arg` name a file by the `*.exe` a run-only program carries?
+fn is_program_name(arg: &str) -> bool {
+    Path::new(arg).extension().is_some_and(|extension| extension == "exe")
+}
+
+/// The WSL file to link the program asked for at `path` into, after leaving
+/// the note naming it at `path`. A path linked before keeps its file. `None`,
+/// which links to `path` itself, when WSL has no directory for it.
+fn keep_in_wsl(path: &Path) -> Option<String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if let Some(kept) = kept_in_wsl(path) {
+        return Some(kept);
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let kept = format!("{}/{}-{name}", wsl_scratch()?, NEXT.fetch_add(1, Ordering::Relaxed));
+    std::fs::write(path, format!("{KEPT_IN_WSL}\n{kept}\n")).ok()?;
+    Some(kept)
+}
+
+/// The WSL file the note at `path` names, if `path` holds one.
+fn kept_in_wsl(path: &Path) -> Option<String> {
+    if std::fs::metadata(path).ok()?.len() > 1024 {
+        return None;
+    }
+    let note = std::fs::read_to_string(path).ok()?;
+    let (first, kept) = note.split_once('\n')?;
+    (first == KEPT_IN_WSL).then(|| kept.trim_end().to_owned())
+}
+
+/// This process's directory for programs kept in WSL, made once. Making it
+/// also removes the directories that processes of earlier days left.
+fn wsl_scratch() -> Option<&'static str> {
+    static SCRATCH: OnceLock<Option<String>> = OnceLock::new();
+    SCRATCH
+        .get_or_init(|| {
+            let root = "/tmp/kuna-test-programs";
+            let own = std::process::id().to_string();
+            let script = format!(
+                "mkdir -p {root}/{own} && find {root} -mindepth 1 -maxdepth 1 -mtime +0 ! -name {own} -exec rm -rf {{}} +"
+            );
+            succeeds(wsl().args(["-e", "sh", "-c", &script])).then(|| format!("{root}/{own}"))
+        })
+        .as_deref()
 }
 
 /// A Linux toolchain program by bare name: one of [`TOOLS`], or a cross tool
