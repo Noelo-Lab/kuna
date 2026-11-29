@@ -13994,3 +13994,33 @@ fn carmel_cold_or_break_reads_both_ports_before_redirect() {
     assert!(missing["error"].is_string()
         || missing["code"].as_str().is_some_and(|s| s.contains("halt_unimplemented")), "{missing}");
 }
+
+#[test]
+fn carmel_older_result_window_rejects_an_alu_producer_before_loadce_not() {
+    let binary = common::scratch_file("carmel-older-alu-producer", "bin");
+    let code: [[u8; 6]; 8] = [
+        [0x80, 0x00, 0x04, 0xc6, 0x42, 0xac],
+        [0x80, 0x00, 0x02, 0xc6, 0x42, 0xb4],
+        [0x80, 0x80, 0x40, 0xc6, 0x42, 0x88],
+        [0x80, 0xc0, 0x40, 0xc6, 0x42, 0x8c],
+        // A real ALU producer one issue before LOADCE.NOT.
+        [0x09, 0x00, 0x00, 0xc4, 0x4a, 0x91],
+        [0x80, 0x00, 0xff, 0xcd, 0xe6, 0xc0],
+        [0x2b, 0xec, 0x00, 0x2b, 0xec, 0x00],
+        [0x2b, 0xd8, 0x00, 0x2b, 0xec, 0x00],
+    ];
+    fs::write(&binary, code.as_flattened()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .arg("decompile")
+        .arg(&binary)
+        .args([
+            "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+            "--json", "--assert-strict", "--assert", "return %R2 unsigned short",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("older result window"), "{stderr}");
+    fs::remove_file(binary).unwrap();
+}

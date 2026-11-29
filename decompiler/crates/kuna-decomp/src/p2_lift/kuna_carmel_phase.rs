@@ -771,7 +771,25 @@ impl<'a> PhaseDecode<'a> {
                 if (!boundary.address && !entry) || discontinuity {
                     trace.events.push(Event::Barrier(boundary.ff && !discontinuity));
                 }
-                if need_status && (!boundary.status || discontinuity) {
+                // Status provenance survives an issue that provably leaves EST
+                // untouched. A control discontinuity, or an EST write/status
+                // publication without its own status marker, still drops it.
+                let touches_est = self.translate.get_register_varnode(b"EST").ok().is_some_and(|est| {
+                    let address = est.get_addr();
+                    fd.obank().iter_all().any(|(_, id)| {
+                        let op = fd.obank().get(id).unwrap();
+                        if op.get_parent().is_none() || op.get_addr() != addr { return false; }
+                        let marker = userop(fd, op);
+                        if self.status.is_some_and(|status|
+                            marker == Some(status.read) || marker == Some(status.publish))
+                        {
+                            return true;
+                        }
+                        op.get_out().and_then(|out| fd.vbank().get(out))
+                            .is_some_and(|out| out.overlap_range(&address, est.size as i32) >= 0)
+                    })
+                });
+                if need_status && (discontinuity || (!boundary.status && touches_est)) {
                     trace.events.push(Event::StatusUnknown);
                 }
                 trace.first.get_or_insert_with(|| addr.clone());
@@ -1108,10 +1126,46 @@ fn prove_isolated_results(
     let (incoming, outgoing) = issue_edges(fd);
     let idle: BTreeSet<_> = markers.iter().filter_map(|&(_, offset, mark)|
         (mark == Mark::Idle).then_some(offset)).collect();
+    // A setup issue that reaches no result marker (or only the CE clock and
+    // feedback bookkeeping) cannot contend with the isolated result. The
+    // isolated-result proof now reaches such predecessors; accept them
+    // alongside explicit idle issues, but never an issue that carries a
+    // result-producing marker.
+    let address_bank: BTreeSet<u64> = ["R", "RN", "RM", "RL"].into_iter().flat_map(|prefix| {
+        (0..8).filter_map(move |i| {
+            phase.translate.get_register_varnode(format!("{prefix}{i}").as_bytes()).ok()
+                .and_then(|reg| reg.space.map(|space| (space.get_index(), reg.offset)))
+        })
+    }).map(|(_, offset)| offset).collect();
+    // A predecessor that reaches no result/status/DATA/CE marker and whose
+    // p-code writes only address-bank registers from literals or AGU updates
+    // cannot contend with the isolated result. Classify it by its effects.
+    let quiet = |offset: u64| {
+        if markers.iter().any(|&(_, at, mark)| at == offset && !matches!(mark, Mark::Tick | Mark::StatusRead | Mark::StatusPublish)) {
+            return false;
+        }
+        fd.obank().iter_all().filter_map(|(_, id)| {
+            let op = fd.obank().get(id).unwrap();
+            (op.get_parent().is_some() && op.get_addr().get_offset() == offset).then_some(op)
+        }).all(|op| {
+            match op.code() {
+                OpCode::CPUI_STORE | OpCode::CPUI_LOAD | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND
+                | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND
+                | OpCode::CPUI_RETURN | OpCode::CPUI_CALLOTHER => return false,
+                _ => {}
+            }
+            op.get_out().and_then(|out| fd.vbank().get(out)).is_none_or(|out| {
+                let space = out.get_space();
+                space.get_name() == "unique"
+                    || (space.get_name() == "register" && address_bank.contains(&out.get_offset()))
+            })
+        })
+    };
     let previous = |at: &Address| {
         let prior = incoming.get(&at.get_offset()).copied().flatten()?;
         (outgoing.get(&prior.get_offset()) == Some(&Some(at))
-            && contiguous(visits, prior, at) && idle.contains(&prior.get_offset())).then_some(prior)
+            && contiguous(visits, prior, at)
+            && (idle.contains(&prior.get_offset()) || quiet(prior.get_offset()))).then_some(prior)
     };
     let next_issue = |at: &Address| {
         let next = outgoing.get(&at.get_offset()).copied().flatten()?;
