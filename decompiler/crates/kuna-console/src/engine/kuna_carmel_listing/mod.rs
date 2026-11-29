@@ -27,10 +27,8 @@ fn operation_text(op: &Operation, pc: u32, lane: Lane, previous: Option<&Operati
             _ => {}
         }
     }
-    let mut text = match control::render(op, pc, lane) {
-        Some(text) => text?,
-        None => alu::render(op, pc, lane, previous)?,
-    };
+    let mut text = control::render(op, pc, lane)
+        .or_else(|| alu::render(op, pc, lane, previous))?;
     if alu::suppress_predicate(op, lane) {
         return Some(text);
     }

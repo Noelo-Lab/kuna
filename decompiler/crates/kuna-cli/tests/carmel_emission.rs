@@ -1366,20 +1366,48 @@ fn carmel_wide_unary_fetch_updates_only_the_connected_status_and_address() {
 }
 
 #[test]
+fn carmel_declared_entry_lists_a_signed_address_literal_fetch() {
+    const TARGET: &str = "Carmel:BE:24:default:default";
+    let binary = common::scratch_file("carmel-entry-signed-address-literal", "bin");
+    // A declared entry whose first fetch is a wide signed address-literal MOVE:
+    // the vendor listing keeps both fetch slots and renders the truncated
+    // literal, then advances to the compact peer at the next CODE word.
+    let packet = [0x14, 0x61, 0xd4, 0xc6, 0x52, 0xd6];
+    let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    fs::write(&binary, [packet, nop].as_flattened()).unwrap();
+    let (stdout, stderr, status) = common::run_kuna(&[
+        "disassemble", binary.to_str().unwrap(), "0x100", "--raw-image", "--target", TARGET,
+        "--base", "0x100", "--count", "2", "--json",
+    ]);
+    assert_eq!(status, 0, "{stdout}\n{stderr}");
+    let listing: Value = serde_json::from_str(&stdout).unwrap();
+    let rows = listing["instructions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{listing}");
+    assert_eq!(rows[0]["address"], 0x100, "{listing}");
+    assert_eq!(rows[0]["size"], 6, "{listing}");
+    assert_eq!(rows[0]["bytes"], "1461d4c652d6", "{listing}");
+    assert_eq!(rows[0]["text"], "ifexe(ce1) rl6 = 0x61d4;", "{listing}");
+    assert_eq!(rows[1]["address"], 0x102, "{listing}");
+    assert_eq!(rows[1]["size"], 6, "{listing}");
+    assert_eq!(rows[1]["text"], "nop || nop;", "{listing}");
+    fs::remove_file(binary).unwrap();
+}
+
+#[test]
 fn carmel_signed_address_literal_wider_than_a_data_word_is_not_a_move() {
     const TARGET: &str = "Carmel:BE:24:default:default";
     let binary = common::scratch_file("carmel-signed-address-literal-range", "bin");
     let nop = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
-    // A signed MOVE into an address register takes a one-word literal. The
-    // 24-bit field holding more is the encoding the vendor verifier rejects
-    // before the issue retires, so it must read as the unrendered fetch and
-    // must not lift the truncated write.
+    // A signed MOVE into an address register prints its literal as one DATA
+    // word. A 24-bit field holding more keeps the fetch address unchanged at
+    // execution, but the vendor listing still renders the encoding, so the
+    // truncated literal must remain visible while the write stays unproved.
     for (raw, listed, lifts) in [
         ([0x80, 0x81, 0x80, 0xc6, 0x52, 0x80], "r0 = -0x7e80;", true),
-        ([0x92, 0x81, 0x80, 0xc6, 0x52, 0x80], "???;", false),
-        ([0x12, 0xb6, 0x79, 0xc6, 0x52, 0x80], "???;", false),
-        ([0x92, 0x81, 0x80, 0xc6, 0x52, 0x84], "???;", false),
-        ([0x12, 0xb6, 0x79, 0xc6, 0x52, 0x84], "???;", false),
+        ([0x92, 0x81, 0x80, 0xc6, 0x52, 0x80], "r0 = -0x7e80;", false),
+        ([0x12, 0xb6, 0x79, 0xc6, 0x52, 0x80], "ifexe(ce1) r0 = -0x4987;", false),
+        ([0x92, 0x81, 0x80, 0xc6, 0x52, 0x84], "r1 = -0x7e80;", false),
+        ([0x12, 0xb6, 0x79, 0xc6, 0x52, 0x84], "ifexe(ce1) r1 = -0x4987;", false),
     ] {
         fs::write(&binary, [raw, nop, nop].as_flattened()).unwrap();
         let (stdout, stderr, status) = common::run_kuna(&[
