@@ -5427,6 +5427,99 @@ fn tracked_carmel_entry_specs(destination: &Path, tracked: &[(&str, u16)], site:
     fs::write(fixture.join("carmel.pspec"), processor_spec.replace("</processor_spec>", &entry)).unwrap();
 }
 
+/// Track only the entry values that the credited wide-NOT observer paints; no
+/// route or pipeline tag is supplied, because the warm idle prefix establishes
+/// the admission history by itself.
+fn tracked_carmel_values(destination: &Path, tracked: &[(&str, u16)]) {
+    let languages = Path::new("Ghidra/Processors/Carmel/data/languages");
+    let installed = std::env::var_os("KUNA_SPECS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs"))
+        .join(languages);
+    let fixture = destination.join(languages);
+    fs::create_dir_all(&fixture).unwrap();
+    for file in ["carmel.ldefs", "carmel.cspec", "carmel.sla", "carmel.pspec"] {
+        fs::copy(installed.join(file), fixture.join(file)).unwrap();
+    }
+    let processor_spec = fs::read_to_string(installed.join("carmel.pspec")).unwrap();
+    let mut entry = String::from("<context_data><tracked_set space=\"code\" first=\"0x0\" last=\"0x0\">\n");
+    for (register, value) in tracked {
+        writeln!(entry, "<set name=\"{register}\" val=\"{value:#x}\"/>").unwrap();
+    }
+    entry.push_str("</tracked_set></context_data>\n</processor_spec>");
+    fs::write(fixture.join("carmel.pspec"), processor_spec.replace("</processor_spec>", &entry)).unwrap();
+}
+
+#[test]
+fn carmel_wide_not_inert_ports_clear_flags_and_advance_r3() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RETURN: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let work = tempfile::tempdir().unwrap();
+    let [specs, source, executable] = ["specs", "wide-not.c", "wide-not"]
+        .map(|name| work.path().join(name));
+    tracked_carmel_values(&specs, &[("R3", 0xc040), ("SP", 0x4400)]);
+    let mut c = String::from("#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n\
+        typedef uint64_t undefined8; typedef uint32_t undefined4; typedef uint16_t undefined2;\n\
+        volatile unsigned short word;\n");
+    let mut checks = String::from("int main(void) {\n");
+    for (encoding, fetch) in [
+        ("user_io", [0x13, 0x34, 0x68, 0xc2, 0x2f, 0x5c]),
+        ("pstatus", [0x13, 0x34, 0x68, 0xc2, 0x2f, 0x54]),
+    ] {
+        let mut code = Vec::new();
+        for _ in 0..6 { code.extend_from_slice(&NOP); }
+        code.extend_from_slice(&fetch);
+        for _ in 0..6 { code.extend_from_slice(&NOP); }
+        code.extend_from_slice(&RETURN);
+        for _ in 0..32 { code.extend_from_slice(&NOP); }
+        let binary = work.path().join(format!("wide-not-{encoding}.bin"));
+        fs::write(&binary, &code).unwrap();
+        for storage in ["EST", "R3"] {
+            let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .env("KUNA_SPECS", &specs)
+                .arg("decompile").arg(&binary).args([
+                    "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+                    "--base", "0", "--json", "--assert-strict",
+                    "--assert", "param 0 %EST unsigned short est",
+                    "--assert", "param 1 %PACFG unsigned short pacfg",
+                    "--assert", "param 2 %RM2 unsigned short rm2",
+                    "--assert", "param 3 %RL2 unsigned short rl2",
+                    "--assert", "param 4 %CECFG1 unsigned short cecfg1",
+                    "--assert", "param 5 %CECFG2 unsigned short cecfg2",
+                    "--assert", "param 6 %CETBL unsigned short cetbl",
+                    "--assert", "param 7 %USER_IO unsigned short user_io",
+                    "--assert", &format!("return %{storage} unsigned short"),
+                    "--assert", "data [data,0xc040] volatile unsigned short word",
+                ]));
+            let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let function = document["functions"][0]["code"].as_str().unwrap();
+            assert!(!function.contains("halt_"), "{} {storage}: {function}", encoding);
+            c.push_str(&function.replace("sub_0", &format!("observe_{encoding}_{storage}")));
+            c.push('\n');
+            for word in [0xffffu16, 0x1234] {
+                checks.push_str(&format!(
+                    "word = {word:#x}; printf(\"%u\\n\", observe_{encoding}_{storage}(0x1212,0,0,0,0x1000,0,0,0x6542));\n",
+                ));
+            }
+        }
+    }
+    checks.push_str("return 0; }\n");
+    fs::write(&source, c + &checks).unwrap();
+    for opt in ["-O0", "-O2"] {
+        common::process::required_output(Command::new("cc").args([
+            opt, "-std=c11", "-Werror=implicit-function-declaration", "-Werror=uninitialized",
+            "-fsanitize=undefined", "-fno-sanitize-recover=undefined",
+        ]).arg(&source).arg("-o").arg(&executable));
+        let output = common::process::required_output(&mut Command::new(&executable));
+        let values: Vec<u32> = String::from_utf8(output.stdout).unwrap()
+            .lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(values, [0, 0, 0xc041, 0xc041, 0, 0, 0xc041, 0xc041], "{opt}");
+    }
+}
+
 #[test]
 fn carmel_swap_uses_issue_slot_and_both_qualifiers() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {

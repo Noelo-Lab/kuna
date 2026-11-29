@@ -14664,6 +14664,20 @@ shift_saved_source: "LEA" is wide_shift_source_tail=0x1a6 {
     export bound;
 }
 
+# The open reuse destination accepts exactly the LEA and LSA tails.  Keep the
+# two tails in the source table so neither constructor depends on an
+# intersection between a parent disjunction and a subtable disjunction.
+shift_open_source: "LSA" is wide_shift_source_tail=0x1c4 {
+    local bound:4;
+    shift_saved_bound(LSA1W, LSA2W, LSA3W, LSA4W, bound);
+    export bound;
+}
+shift_open_source: "LEA" is wide_shift_source_tail=0x1a6 {
+    local bound:4;
+    shift_saved_bound(LEA1W, LEA2W, LEA3W, LEA4W, bound);
+    export bound;
+}
+
 macro sample_reused_shift(bound, result, incoming) {
     local word:2;
     checked_of_data_word(R1, word);
@@ -14689,12 +14703,12 @@ macro sample_reused_shift(bound, result, incoming) {
     build ff_visible_after_wb;
 }
 
-:LSHIFT "open",shift_saved_source,"*R1" is $(WIDE_SHIFT_REUSE) & wide_shift_destination=0xd8
-    & (wide_shift_source_tail=0x1a6 | wide_shift_source_tail=0x1c4) & shift_saved_source {
+:LSHIFT "open",shift_open_source,"*R1" is $(WIDE_SHIFT_REUSE) & wide_shift_destination=0xd8
+    & shift_open_source {
     carmel_require_isolated_result(3:1);
     local result:8;
     local incoming:2;
-    sample_reused_shift(shift_saved_source, result, incoming);
+    sample_reused_shift(shift_open_source, result, incoming);
     local word:2 = result(2);
     local backing:8 = zext(word);
     carmel_write_issue_cell(17:1, backing);
@@ -16174,13 +16188,18 @@ wide_not_inert_destination: "USER_IO" is wide_2_9=0xd7 { }
     & wide_10_22=0x108b & wide_0_1=0
     & wide_not_inert_destination & wide_ce_prefix & ce_address_mask & ce_tick {
     local admitted:1 = carmel_read_address_admission(ce_address_mask);
-    if (admitted == 0) goto <publish>;
+    local incoming:2 = EST;
+    if (admitted == 0) goto <skip>;
     local address:2 = R3;
     transfer_address_word(R3, RM2, RL2, 6:2, 1:2, R3);
     carmel_single_data_load();
     local word:2 = *[data]:2 address;
-  <publish>
+    local inverted:2 = ~word;
+    publish_ce_feedback(0:2, incoming);
+    goto <done>;
+  <skip>
     clock_ce();
+  <done>
     build ce_tick;
 }
 qualified_transfer_r2_src: "INTBASE" is wide_2_22=0x102b22 { export INTBASE; }
