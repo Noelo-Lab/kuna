@@ -111,13 +111,24 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// Load an object-format binary: ELF, PE, Mach-O or COFF, as
     /// [`bootstrap_from_object`](crate::engine::bootstrap_from_object) does.
     pub fn object(&self, path: &str) -> KunaResult<ConsoleProgram> {
+        self.load_object(path, None)
+    }
+
+    /// Load an object-format binary from `bytes`, the contents of the file
+    /// `path` names, without reading `path`.
+    pub fn object_bytes(&self, path: &str, bytes: &[u8]) -> KunaResult<ConsoleProgram> {
+        self.load_object(path, Some(bytes.to_vec()))
+    }
+
+    fn load_object(&self, path: &str, read: Option<Vec<u8>>) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         match self.options {
             Some(options) => {
-                bootstrap_object(path, self.target, self.languages, isa, options, false)
+                bootstrap_object(path, read, self.target, self.languages, isa, options, false)
             }
             None => bootstrap_object(
                 path,
+                read,
                 self.target,
                 self.languages,
                 isa,

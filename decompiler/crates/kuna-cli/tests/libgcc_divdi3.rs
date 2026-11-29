@@ -119,7 +119,7 @@ int main(void) {{
     .unwrap();
     for cc in &compilers {
         for opt in ["-O0", "-O2"] {
-            let executable = root.path().join(format!("{cc}-{opt}"));
+            let executable = root.path().join(format!("{cc}-{opt}.exe"));
             let built = Command::new(cc)
                 .args(["-std=c11", opt, "-Werror=uninitialized"])
                 .arg(&source)

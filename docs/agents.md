@@ -62,6 +62,9 @@ Windows kuna still runs natively, but the test helpers (`tests/common/linux_host
 built inside WSL. Install the toolchain there once, e.g.
 `sudo apt-get install build-essential clang lld gfortran gcc-mingw-w64`; without WSL
 those tests skip. `KUNA_TEST_WSL_DISTRO` picks a distribution other than the default.
+A Linux program a test links and only runs is named `*.exe`; on Windows it is kept in
+WSL's own filesystem, where antivirus does not take it for malware. One kuna reads is
+not named `*.exe`.
 
 Python tooling unit tests run with `make test-tools` and are also required by CI.
 They use temporary state directories, not the live pipeline inventory.
