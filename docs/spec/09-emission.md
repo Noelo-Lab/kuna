@@ -1561,10 +1561,12 @@ the function takes the address of and `base_addr` is its start address in the
 space's own units. C's pointer difference is the host byte distance, so a
 word-addressed space divides it by the word size before adding the object's
 address; the result does not depend on where the host placed the object. The pointer must be formed from
-that object: every value it can hold reaches the object's `PTRSUB` through
-copies, casts, phis, `PTRADD`, or the addition of a constant
+that object as a host pointer: every value it can hold reaches the object's
+`PTRSUB` through copies, phis, `PTRADD` and casts between pointer types
 (`kuna_ptrcastext.rs (derives_from)`), so an unrelated pointer such as an
-argument is never measured from it. A pointer that is not formed from such an
+argument is never measured from it. A pointer rebuilt from an integer, such as
+`(void *)((short)Z + 2)`, already holds the machine value the integer step
+computed, so its own cast stays `(T)p`. A pointer that is not formed from such an
 object, or a space that is byte-addressed and the default data space, keeps the
 existing `(T)p`. The gate is `printc.rs (push_ptr_machine_int_cast)`, with the
 object recovered by `kuna_ptrcastext.rs (machine_base)`.
