@@ -1586,6 +1586,9 @@ pub struct PrintC {
     /// (kuna `tailform`) The `RETURN` of the leaf being emitted that the leaf
     /// leaves out ([`crate::p8_structure::kuna_tailform::skipped_return`]).
     tailform_skip: Option<OpId>,
+    /// (kuna `iteregion auto`) The condition leaves' assignments the selects
+    /// being emitted print as their `:` values.
+    select_skip: Vec<OpId>,
     /// (kuna `voidtailreturn`) The `default:` arm (switch, case index) of the
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
@@ -1705,6 +1708,7 @@ impl PrintC {
             commsorter: crate::comment::CommentSorter::new(),
             void_tail_return: None,
             tailform_skip: None,
+            select_skip: Vec::new(),
             void_tail_default: None,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
@@ -5469,7 +5473,12 @@ impl PrintC {
         // clean condition (only the CBRANCH) this emits nothing.
         self.context.push_mod();
         self.context.set_mod(modifiers::NO_BRANCH);
+        let hoisted = m.else_op.filter(|_| m.hoisted);
+        self.select_skip.extend(hoisted);
         self.emit_block(fd, arch, m.cond_block);
+        if hoisted.is_some() {
+            self.select_skip.pop();
+        }
         self.context.pop_mod();
         self.emit_comment_block_tree(fd, m.cond_block);
 
@@ -6279,7 +6288,7 @@ impl PrintC {
             // and a structural divergence.  Elided only when
             // `elidable_void_tail_return` proved it is the LAST statement of a void
             // function reached on exactly one structured path.
-            if Some(inst) == self.void_tail_return || Some(inst) == self.tailform_skip {
+            if Some(inst) == self.void_tail_return || Some(inst) == self.tailform_skip || self.select_skip.contains(&inst) {
                 continue;
             }
             if o.is_branch() {
