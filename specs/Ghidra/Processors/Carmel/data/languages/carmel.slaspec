@@ -4085,9 +4085,19 @@ reset_of_live: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=
     export live;
 }
 
+# The incoming execution status for a compact load. The phase model samples
+# the live EX status; the raw model reads the entry status storage, which is
+# zero at a cold entry, so a debugger seed in EST cannot reach retired flags.
+load_status_base: is carmel_phase_emit=0 { export EST_LIVE_IN; }
+load_status_base: is $(LIVE_STATUS_PHASE) {
+    local incoming:2 = carmel_sample_ex_status(EST, 0:1);
+    export incoming;
+}
+
 :"MOVE" "A2","*"^pair_ptr_1^"++"^pair_rn_1 "||" nop_right is
     (carmel_issue=1 & slot_mode=0 & slot_6_22=0xc772 & (slot_2_5=4 | slot_1_5=15) & slot_0_0=0
-     & pair_ptr_1 & pair_rn_1 & pair_rm_1 & pair_rl_1 & pair_bank_1 & reset_of_live); (slot_mode=0 & nop_right) {
+     & pair_ptr_1 & pair_rn_1 & pair_rm_1 & pair_rl_1 & pair_bank_1 & reset_of_live
+     & load_status_base); (slot_mode=0 & nop_right) {
     local address:2 = pair_ptr_1;
     modify_ptr(pair_ptr_1, pair_rn_1, pair_rm_1, pair_rl_1, pair_bank_1, 1:2);
     build reset_of_live;
@@ -4095,7 +4105,9 @@ reset_of_live: is carmel_phase_emit=1 & carmel_single_issue=0 & hw_loop_actions=
     local value:2 = *[data]:2 address;
     local negative:1 = value s< 0;
     A2 = sext(value);
-    local flags:2 = (EST & 0x3fc4) | (zext(value == 0) << 3) | (zext(negative) << 4);
+    # A signed compact load replaces only its own lane's Z/M; sticky L and the
+    # other lane's flags come from the incoming live status.
+    local flags:2 = (load_status_base & 0xfc4) | (zext(value == 0) << 3) | (zext(negative) << 4);
     local first:2;
     local second:2;
     unary_ce(CECFG1, flags, CETBL, 0, first);
@@ -8481,13 +8493,17 @@ macro compact_indexed_word_result(word, lo, hi, guard, bank, flags) {
     flags = (flags & ~(0x3b:2 << shift)) | (nz << shift);
 }
 
-macro compact_indexed_word_load(ptr, step, lane, lo, hi, guard, qualified, cfg, bank) {
+macro compact_indexed_word_load(ptr, step, lane, lo, hi, guard, qualified, cfg, bank, base) {
     local enabled:2 = 1;
     local check:1 = qualified;
     if (check == 0) goto <prepare>;
     unary_ce(cfg, EST, CETBL, bank, enabled);
   <prepare>
-    local flags:2 = EST & 0xcfff;
+    # A signed compact DATA load replaces its own lane's Z/M and keeps sticky L
+    # plus the other lane's flags from the incoming live status.
+    local shift:2 = bank * 6;
+    local other:2 = 6 - shift;
+    local flags:2 = base & ((0x4:2 << shift) | (0x3f:2 << other));
     if (enabled == 0 && (cfg & 0x1000) == 0) goto <publish>;
     local address:2 = ptr;
     modify_ptr(ptr, step, RM0, RL0, lane, 1:2);
@@ -8500,14 +8516,14 @@ macro compact_indexed_word_load(ptr, step, lane, lo, hi, guard, qualified, cfg, 
 
 @define INDEXED_WORD_LANES "indexed_load_ptr & indexed_load_inc & indexed_load_shift & indexed_load_lo & indexed_load_hi & indexed_load_guard & slot_0_0"
 
-:^indexed_load_first is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & indexed_load_first & $(INDEXED_WORD_LANES) {
-    compact_indexed_word_load(indexed_load_ptr, indexed_load_inc, indexed_load_shift, indexed_load_lo, indexed_load_hi, indexed_load_guard, slot_0_0, CECFG1, 0:2);
+:^indexed_load_first is ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & indexed_load_first & $(INDEXED_WORD_LANES) & load_status_base {
+    compact_indexed_word_load(indexed_load_ptr, indexed_load_inc, indexed_load_shift, indexed_load_lo, indexed_load_hi, indexed_load_guard, slot_0_0, CECFG1, 0:2, load_status_base);
 }
-:^indexed_load_first "||" nop_right is (carmel_issue=1 & slot_mode=0 & indexed_load_first & $(INDEXED_WORD_LANES)); (slot_mode=0 & nop_right) {
-    compact_indexed_word_load(indexed_load_ptr, indexed_load_inc, indexed_load_shift, indexed_load_lo, indexed_load_hi, indexed_load_guard, slot_0_0, CECFG1, 0:2);
+:^indexed_load_first "||" nop_right is (carmel_issue=1 & slot_mode=0 & indexed_load_first & $(INDEXED_WORD_LANES) & load_status_base); (slot_mode=0 & nop_right) {
+    compact_indexed_word_load(indexed_load_ptr, indexed_load_inc, indexed_load_shift, indexed_load_lo, indexed_load_hi, indexed_load_guard, slot_0_0, CECFG1, 0:2, load_status_base);
 }
-:^nop_left "||" indexed_load_second is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & indexed_load_second & $(INDEXED_WORD_LANES)) {
-    compact_indexed_word_load(indexed_load_ptr, indexed_load_inc, indexed_load_shift, indexed_load_lo, indexed_load_hi, indexed_load_guard, slot_0_0, CECFG2, 1:2);
+:^nop_left "||" indexed_load_second is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & indexed_load_second & $(INDEXED_WORD_LANES) & load_status_base) {
+    compact_indexed_word_load(indexed_load_ptr, indexed_load_inc, indexed_load_shift, indexed_load_lo, indexed_load_hi, indexed_load_guard, slot_0_0, CECFG2, 1:2, load_status_base);
 }
 
 :MOVE "*R6+RN6:long","LSA1" "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_22=0x31e4c4); (slot_mode=0 & nop_right) {
@@ -15421,13 +15437,22 @@ macro wide_extract_btr2(source, signed_result) {
 
 @define WIDE_EXTRACT_BTR2 "$(WIDE_ORIGINAL_BITS) & packed_dst=0xe & packed_lhs_group=8 & wide_0_0=1 & (wide_40_45=0x3c | wide_40_45=0x3e) & wide_bitfield_data"
 
+# The descriptor word selects the count/offset source. Native binds the FF
+# pair for the ordinary encodings; a register descriptor (rf4/ff12, word
+# 0x8961) has no bound count/offset pair and must not issue as a raw
+# instruction. The pipeline model keeps the encoding decodable so an
+# invalid-fetch stop still has a complete function to structure.
 :EXTRACTS "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xeb {
     wide_extract_btr2(wide_bitfield_data, 1:1);
 }
+:EXTRACTS "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xeb
+    & carmel_phase_emit=0 & bitfield_descriptor=0x8961 unimpl
 
 :EXTRACTZ "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xef {
     wide_extract_btr2(wide_bitfield_data, 0:1);
 }
+:EXTRACTZ "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xef
+    & carmel_phase_emit=0 & bitfield_descriptor=0x8961 unimpl
 
 @undef WIDE_EXTRACT_BTR2
 

@@ -4155,6 +4155,71 @@ fn carmel_compact_logic_rmw_routes_execute_in_emitted_c() {
 }
 
 #[test]
+fn carmel_compact_signed_load_keeps_live_status_not_a_debugger_seed() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let binary = common::scratch_file("carmel-signed-load-live-status", "bin");
+    let source = binary.with_extension("c");
+    let executable = binary.with_extension("exe");
+    let mut emitted = String::from(
+        "#include <stdbool.h>\n#include <stdint.h>\nvolatile unsigned short cell_c042;\n",
+    );
+    let mut calls = String::from("int main(void) {\n");
+    // Pointer setup does not touch flags. The producer is an INC A0L in the
+    // left or right lane, the load reads the word through it: a signed
+    // compact load replaces only its own lane's Z/M, so the INC's sticky L
+    // and the other lane's flags survive.
+    for (index, (pointer, producer, load, expected)) in [
+        ([0x80u8, 0xc0, 0x42, 0xc6, 0x42, 0x80],
+         [0x21u8, 0xac, 0x20, 0x2b, 0xec, 0x00],
+         [0x31u8, 0xdc, 0x90, 0x2b, 0xec, 0x00], 0x14u16),
+        ([0x80u8, 0xc0, 0x42, 0xc6, 0x42, 0x84],
+         [0x2bu8, 0xec, 0x00, 0x21, 0xac, 0x20],
+         [0x31u8, 0xdc, 0x92, 0x2b, 0xec, 0x00], 0x910u16),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        const NOP_FETCH: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+        let code = [pointer, producer, NOP_FETCH, NOP_FETCH, NOP_FETCH, load,
+                    [0x2b, 0xd8, 0, 0x2b, 0xec, 0]];
+        fs::write(&binary, code.as_flattened()).unwrap();
+        let name = format!("signed_load_{index}");
+        let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+        kuna.arg("decompile").arg(&binary).args([
+            "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+            "--json", "--assert-strict", "--assert", "return %EST unsigned short",
+            "--assert", "data [data,0xc042] volatile unsigned short cell_c042",
+        ]);
+        for (i, reg) in [
+            "A0L", "A2", "CECFG1", "CECFG2", "CETBL", "ECFG", "PACFG", "RM0", "RL0", "RN0", "RN1", "EST",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            kuna.args(["--assert", &format!("param {i} %{reg} unsigned short in_{}", reg.to_ascii_lowercase())]);
+        }
+        let output = common::process::required_output(&mut kuna);
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let function = &json["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        writeln!(emitted, "{}", function["code"].as_str().unwrap().replace("sub_0", &name)).unwrap();
+        writeln!(calls,
+            "cell_c042=0x9abc;\n             if ({name}(0x7fff,0xaaaa,0x1000,0x1000,0,0,0,0,0,2,2,0) != {expected:#x}) return {};",
+            index + 1,
+        ).unwrap();
+    }
+    emitted.push_str(&calls);
+    emitted.push_str("cell_c042=0x9abc;\n return 0;\n}\n");
+    fs::write(&source, &emitted).unwrap();
+    run_emitted_c(&source, &executable, &emitted);
+    for file in [binary, source, executable] {
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
 fn carmel_packed_short_results_and_extrema_sinks_preserve_independent_lanes() {
     if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
         return;

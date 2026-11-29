@@ -519,9 +519,11 @@ fn compact_data_move_reads_the_old_address_and_uses_the_new_signed_increment() {
 
 #[test]
 fn compact_indexed_signed_move_loads_the_old_r0_and_postincrements() {
+    // A compact signed load does not take its flags from a debugger-seeded
+    // EST: it publishes only its lane's Z/M, so 0x14/0xC become 0x10/0x8.
     for (packet, dest, peer, word, result, flags) in [
-        (0x31dc90, "A2", "A3", 0xabcd, 0xffffffabcd, 0x14),
-        (0x31dcd0, "A3", "A2", 0, 0, 0xc),
+        (0x31dc90, "A2", "A3", 0xabcd, 0xffffffabcd, 0x10),
+        (0x31dcd0, "A3", "A2", 0, 0, 0x8),
     ] {
         let mut m = Machine::new(0, &[(packet, NOP), (NOP, NOP)], &[(0, 1, 6), (2, 1, 0)], None);
         m.seed(&[("R0", 0x4100), ("RN0", 3), ("A2", 0x1200010002),
