@@ -253,6 +253,13 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
+compare the first register against the doubleword at the base address and
+the second against the doubleword at base plus eight, in both byte orders.
+On a match the replacement pair is stored in that same order. Both outcomes
+write the old words back to the expected pair. When a pair ends in XZR,
+that operand reads as zero and discards writeback.
+
 The AArch64 SVE scalar counts `CNTB`, `CNTH`, `CNTW` and `CNTD` overwrite
 the destination X register. Each element width has its own user operation
 taking the encoded predicate pattern and the decoded multiplier. The active

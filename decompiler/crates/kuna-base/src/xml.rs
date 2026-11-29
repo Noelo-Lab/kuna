@@ -2368,7 +2368,8 @@ mod tests {
         // and kuna-o0detect / an epilogue's register zeroing and a frame pointer setup mean unoptimized code
         // and kuna-returndup-switch-default / a switch with no default or guard keeps its shared return
         // and kuna-sve-scalar-counts / scalar counts overwrite their destination
-        assert_eq!(count, 973, "corpus file count drifted");
+        // and kuna-casp-pairs / kuna-casp-pairs-be / AArch64 compare-and-swap register pairs
+        assert_eq!(count, 975, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

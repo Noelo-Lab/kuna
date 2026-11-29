@@ -1092,6 +1092,10 @@ or as a register its body only stores. The wrapper still takes the pointer in
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
 
+`kuna-casp-pairs.xml` and `kuna-casp-pairs-be.xml` check the comparison,
+replacement and observed values of AArch64 doubleword pairs in both byte
+orders, including XZR in either pair.
+
 `kuna-sve-scalar-counts.xml` checks all four SVE scalar count widths.
 It covers a scratch destination, a live argument used beside a count, and
 the incoming values consumed by the neighboring increment and decrement.
