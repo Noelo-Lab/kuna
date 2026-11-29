@@ -2370,7 +2370,8 @@ mod tests {
         // and kuna-sve-scalar-counts / scalar counts overwrite their destination
         // and kuna-casp-pairs / kuna-casp-pairs-be / AArch64 compare-and-swap register pairs
         // and kuna-sve-whilelo / predicate generation supplies the following condition
-        assert_eq!(count, 976, "corpus file count drifted");
+        // and kuna-sve-ld1w / contiguous zeroing word loads overwrite their destination
+        assert_eq!(count, 977, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

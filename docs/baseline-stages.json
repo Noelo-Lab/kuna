@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5878,
-    5878
+    5890,
+    5890
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -850,6 +850,8 @@
     "data:DEVIRTUALIZE-SOUND #8: f_tbl, the table element is loaded",
     "data:DEVIRTUALIZE-SOUND #9: f_tbl, the found path stays",
     "data:DOS chooses the segment an MZ executable runs at",
+    "data:DUP: a live broadcast supplies the stored vector",
+    "data:DUP: the word broadcast can be stored directly",
     "data:DUPLABELS #1: the first copy keeps the address label",
     "data:DUPLABELS #2: the second copy has its own label",
     "data:DUPLABELS #3: the first copy calls intarith",
@@ -1883,6 +1885,16 @@
     "data:LATCHJOIN #2: count is one while loop; the sum stays in the if, the step after it (pass 1)",
     "data:LATCHJOIN #3: sendall keeps its busy-wait inside the outer loop (passes 1 and 2)",
     "data:LATCHJOIN #4: dedupitetail on prints visit and count as a while loop inside a do loop (pass 2)",
+    "data:LD1W: an unused memory load can still fault",
+    "data:LD1W: base and predicate reach the stored zeroing load",
+    "data:LD1W: base-only load drops the seed argument",
+    "data:LD1W: gather keeps the destination as its vector index",
+    "data:LD1W: index one reads the stack buffer written by the store",
+    "data:LD1W: merging arithmetic keeps its scalar seed",
+    "data:LD1W: negative VL displacement is sign extended",
+    "data:LD1W: scalar base and full-width word index reach the load",
+    "data:LD1W: the merging add result reaches the store",
+    "data:LD1W: word index stays live and the fifth argument disappears",
     "data:LIBCTYPES #10: glibc off, a MINTED stream shell has no members, so the refill body reads an offset",
     "data:LIBCTYPES #11: glibc on, the same two accesses are the published field",
     "data:LIBCTYPES #12: glibc off, a MINTED stat shell reads its size through a cast at an offset",

@@ -121,6 +121,10 @@ The single-predicate WHILELO constructors update the AArch64 entry for
 predicate and NZCV writes. The pinned native compiler reproduces the base
 digest and agrees with the Rust compiler on the changed spec.
 
+The contiguous SVE word loads and scalar word broadcast change the AArch64
+entry. The pinned native compiler reproduces the base digest and agrees
+with the Rust compiler on the updated spec.
+
 The X-register CASP constructor changes the AArch64 entry for register-pair
 order and XZR handling. The native compiler reproduces the prior digest
 on the base and agrees with the Rust compiler on the corrected spec.
