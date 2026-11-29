@@ -1,0 +1,92 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna p3_dataflow/kuna_unoptimized.rs: the per-function detector whose
+    verdict gates the options that print what unoptimized code has
+    (`returndup auto`, `guardarm auto`, ...). No option of its own.
+
+    unget is gcc 11 -O0 -fzero-call-used-regs=used (-fno-pic
+    -fno-stack-protector -fcf-protection=none):
+        struct buf { char *data; long len; long pos; };
+        int unget(int c, struct buf *bp)
+        {
+          if (c == -1 || bp == 0 || bp->pos == 0)
+            return -1;
+          bp->data[DEC(bp->pos)] = c;
+          return c;
+        }
+    (DEC is the C pre-decrement operator.) Its prologue stores both argument
+    registers to the frame and the body reloads them; the epilogue then
+    zeroes edx, ecx, esi and edi with an exclusive or of each with itself
+    before the ret. That reads the incoming registers but computes nothing,
+    so unget is unoptimized.
+
+    onsig is gcc 11 -O0 of
+        volatile int state;  void stop(void);
+        void onsig(int sig) { if (state == 1 || state == 3) return; stop(); }
+    It stores sig to the frame and never loads it back, and addresses no
+    local through rbp, but its prologue is push rbp; mov rbp, rsp: a frame
+    pointer pointed at the slot its own incoming value was saved to, which
+    an optimizing compiler sets up only for a variable-size frame.
+
+    mode is gcc 11 -O2 -fno-inline of
+        extern sigjmp_buf top;  extern int level;
+        const char *mode(int a, char **v)
+        { if (sigsetjmp(top, 0)) return v[a]; return level ? "on" : "off"; }
+    Its parameters live across the setjmp in frame slots, but it loads the
+    zero argument with xor esi, esi before the call, which no unoptimizing
+    compiler does, so it stays optimized and keeps the optimizer's arm order.
+    stop and __sigsetjmp are linked in.
+
+    Pass 1 (defaults): unget prints its flat guard (#1), onsig its guard
+    clause (#3), mode tests level for "on" first (#5). Pass 2 (option
+    returndup on, option guardarm off: the treatment of an optimized function):
+    unget nests its body under the negated guard (#2) and onsig calls stop
+    under the negated test (#4). Pass 3 (option guardarm on): the layout
+    decides mode's arm order too (#6).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc488975f0837dfcff741448837df000740d488b45f0488b40104885c07507b8ffffffffeb2e488b45f0488b08488b45f0488b4010488d50ff488b45f048895010488b45f0488b40104801c88b55fc88108b45fc5d31d231c931f631ffc3554889e54883ec10897dfc8b058b10000083f80174128b058010000083f8037407e866000000eb0190c9c3904883ec18897c2404bf20111000488974240831f6e85700000085c075238b05ad110000ba0301100085c0b807011000480f44c24883c418c30f1f8400000000004863442404488b4c2408488b04c14883c418c3662e0f1f8400000000000f1f00c7050610000000000000c30f1f44000089f0c36f6666006f6e00</bytechunk>
+<bytechunk space="ram" offset="0x101100">000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x100000" name="unget"/>
+<symbol space="ram" offset="0x100064" name="onsig"/>
+<symbol space="ram" offset="0x100090" name="mode"/>
+<symbol space="ram" offset="0x1000f0" name="stop"/>
+<symbol space="ram" offset="0x100100" name="__sigsetjmp"/>
+</binaryimage>
+<script>
+  <com>lo fu unget</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu onsig</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mode</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option returndup on</com>
+  <com>option guardarm off</com>
+  <com>lo fu unget</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu onsig</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option guardarm on</com>
+  <com>lo fu mode</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="O0DETECT #1: by default unget, whose epilogue zeroes its parameter registers, prints its flat guard (pass 1)" min="1" max="1">^  if \(\(\(a0 == -1\) \|\| \([^()]*a1[^()]*\)\) \|\| \(!a1->field_0x10\)\)
+^    return -1;</stringmatch>
+<stringmatch name="O0DETECT #2: under the optimized treatment unget nests its body under the negated guard (pass 2)" min="1" max="1">^  if \(\(\(a0 != -1\) &amp;&amp; \([^()]*a1[^()]*\)\) &amp;&amp; \(a1->field_0x10\)\) \{</stringmatch>
+<stringmatch name="O0DETECT #3: by default onsig, which only sets up a frame pointer, prints its guard clause (pass 1)" min="1" max="1">^  if \(\([a-z_0-9]+ == 1\) \|\| \([a-z_0-9]+ == 3\)\)
+^    return;
+^  stop\(\);</stringmatch>
+<stringmatch name="O0DETECT #4: under the optimized treatment onsig calls stop under the negated test (pass 2)" min="1" max="1">^  if \(\([a-z_0-9]+ != 1\) &amp;&amp; \([a-z_0-9]+ != 3\)\)
+^    stop\(\);</stringmatch>
+<stringmatch name="O0DETECT #5: by default mode, which loads a zero with xor before its call, stays optimized and tests for &quot;on&quot; first (pass 1)" min="1" max="1">^  if \([a-z_0-9]+\)
+^    return 0x100107;</stringmatch>
+<stringmatch name="O0DETECT #6: with guardarm on the layout decides mode's arm order (pass 3)" min="1" max="1">^  if \(![a-z_0-9]+\)
+^    return 0x100103;</stringmatch>
+</decompilertest>

@@ -1,7 +1,11 @@
 use super::*;
 
 fn ev(spilled: u32, stored: u32, live: u32, frame_pointer: u32, callee_saved: u32) -> Evidence {
-    Evidence { spilled, stored, live, frame_pointer, callee_saved }
+    Evidence { spilled, stored, live, frame_pointer, callee_saved, frame_setup: false }
+}
+
+fn setup(spilled: u32, stored: u32, live: u32, frame_pointer: u32, callee_saved: u32) -> Evidence {
+    Evidence { frame_setup: true, ..ev(spilled, stored, live, frame_pointer, callee_saved) }
 }
 
 #[test]
@@ -28,6 +32,22 @@ fn without_parameters_a_frame_pointer_decides() {
     assert!(!ev(0, 0, 0, 4, 1).unoptimized());
     assert!(!ev(0, 0, 0, 0, 0).unoptimized());
     assert!(!ev(0, 1, 0, 4, 0).unoptimized());
+}
+
+#[test]
+fn a_frame_pointer_setup_without_a_reused_register_means_unoptimized() {
+    assert!(setup(0, 0, 0, 0, 0).unoptimized());
+    assert!(setup(0, 1, 0, 0, 0).unoptimized());
+    assert!(setup(0, 2, 0, 6, 0).unoptimized());
+}
+
+#[test]
+fn a_frame_pointer_setup_grants_nothing_against_other_evidence() {
+    assert!(!setup(0, 0, 1, 3, 0).unoptimized());
+    assert!(!setup(0, 0, 0, 3, 1).unoptimized());
+    assert!(!setup(0, 1, 0, 3, 2).unoptimized());
+    assert!(!setup(2, 0, 0, 5, 2).unoptimized());
+    assert!(setup(2, 0, 0, 5, 1).unoptimized());
 }
 
 #[test]
