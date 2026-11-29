@@ -992,8 +992,22 @@ pub fn build_and_follow_flow_with_override_and_protos(
     flow_overrides: &[(Address, kuna_base::types::uint4)],
     proto_overrides: &[(Address, crate::fspec::PrototypePieces)],
 ) -> KunaResult<Funcdata> {
+    build_and_follow_flow_with_entry_proto(arch, name, entry, size, flow_overrides, proto_overrides, None)
+}
+
+#[allow(clippy::mutable_key_type)]
+fn build_and_follow_flow_with_entry_proto(
+    arch: &mut Architecture,
+    name: &str,
+    entry: Address,
+    size: int4,
+    flow_overrides: &[(Address, kuna_base::types::uint4)],
+    proto_overrides: &[(Address, crate::fspec::PrototypePieces)],
+    pending_proto: Option<&crate::fspec::PrototypePieces>,
+) -> KunaResult<Funcdata> {
     crate::kuna_armfloatreturn::park_float_library_prototypes(arch);
     let mut fd = arch.new_funcdata(name, entry, size)?;
+    crate::p2_lift::kuna_carmel_phase::seed_explicit_output(arch, &mut fd, pending_proto)?;
     for (addr, ty) in flow_overrides {
         fd.get_override_mut().insert_flow_override(addr.clone(), *ty);
     }
@@ -1147,6 +1161,7 @@ fn generate_flow_once(
     for line in recovered.iter().flat_map(|body| &body.header) {
         fd.warning_header(line);
     }
+    let carmel_phase = crate::p2_lift::kuna_carmel_phase::PhaseDecode::enter(env.arch());
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
     if let Some((baddr, eaddr)) = range {
@@ -1213,6 +1228,9 @@ fn generate_flow_once(
     // `ActionStart` is a stub, so it is driven here, exactly as the C++
     // `followFlow`→`startProcessing` order runs it before the action pipeline).
     data.structure_reset();
+    if let Some(phase) = carmel_phase {
+        phase.lower(&mut data, &target_snapshot)?;
+    }
     // C++ startProcessing also calls sortCallSpecs() (dominance order for the
     // call-spec list); now that qlst exists, sort it.
     data.sort_call_specs();
@@ -2200,13 +2218,14 @@ fn decompile_func_full_with_objects_inner(
         let entry_addr = funcaddr.clone();
         let mut fd = match prefollowed {
             Some(fd) => fd,
-            None => build_and_follow_flow_with_override_and_protos(
+            None => build_and_follow_flow_with_entry_proto(
                 arch,
                 name,
                 funcaddr.clone(),
                 size,
                 flow_overrides,
                 proto_overrides,
+                pending_proto,
             )?,
         };
         crate::kuna_stackobjectasserts::seed(&mut fd, object_assertions);
