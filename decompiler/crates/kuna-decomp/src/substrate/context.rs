@@ -883,6 +883,8 @@ pub struct ArchContext {
     /// ([`USEROP_NAMES`](crate::kuna_roundingops::USEROP_NAMES)), typed float in
     /// and out by [`kuna_roundingops`](crate::kuna_roundingops).
     pub float_rounding_userops: Vec<kuna_base::types::uint4>,
+    /// The native AArch64 vector byte-count query, resolved from the loaded language.
+    pub sve_cntb_userop: Option<kuna_base::types::uint4>,
     /// (kuna) `returnbranch`, default-on: a RETURN whose target the entry
     /// prefix proves constant flows as an indirect branch
     /// ([`crate::kuna_returnbranch`]). Off keeps the spec's RETURN.
@@ -1741,6 +1743,7 @@ impl ArchContext {
             x87_float_to_int_userops: Vec::new(),
             x87_integer_userops: Vec::new(),
             float_rounding_userops: Vec::new(),
+            sve_cntb_userop: None,
             return_branch: false,        // returnbranch
             recover_array_stride: false, // GH-8724 arraystride
             memset_recover: false,       // GH-9230/1537 memsetrecover

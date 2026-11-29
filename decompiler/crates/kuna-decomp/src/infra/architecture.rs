@@ -3772,6 +3772,12 @@ impl Architecture {
                 self.userops.get_op_by_name(name).map(|u| (u.get_index() as kuna_base::types::uint4, width))
             })
             .collect();
+        if self.archid.starts_with("AARCH64:") {
+            ctx.sve_cntb_userop = self.userops
+                .get_op_by_name(b"SVE_cntb")
+                .filter(|op| op.is_unspecialized())
+                .map(|op| op.get_index() as u32);
+        }
         ctx.float_rounding_userops = crate::kuna_roundingops::USEROP_NAMES
             .iter()
             .filter_map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))

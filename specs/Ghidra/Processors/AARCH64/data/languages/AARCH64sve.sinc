@@ -7305,13 +7305,25 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315
 	Pd.T = SVE_whilele(Pd.T, Rn_GPR32, Rm_GPR32);
 }
 
+# Active elements form a prefix. Compare its length with the current lane
+# count rather than incrementing a bound that can wrap at the scalar width.
+macro sveWhilelo(pd, first, limit, size) {
+	pd = SVE_whilelo(first, limit, size);
+	NG = first < limit;
+	ZR = !NG;
+	local bytes:8 = SVE_cntb(0x1f:1, 1:1);
+	local distance = limit - first;
+	CY = ZR || (zext(distance) < (bytes >> size));
+	OV = 0;
+}
+
 # whilelo_p_p_rr.xml: WHILELO variant SVE
 # PATTERN x25200c00/mask=xff20ec10
 
 :whilelo Pd.T, Rn_GPR64, Rm_GPR64
 is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315=0b000 & sve_sf_12=1 & sve_b_11=1 & sve_b_10=1 & sve_rn_0509 & sve_b_04=0 & sve_pd_0003 & Pd.T & Rn_GPR64 & Rm_GPR64
 {
-	Pd.T = SVE_whilelo(Pd.T, Rn_GPR64, Rm_GPR64);
+	sveWhilelo(Pd.T, Rn_GPR64, Rm_GPR64, sve_size_2223:1);
 }
 
 # whilelo_p_p_rr.xml: WHILELO variant SVE
@@ -7320,7 +7332,7 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315
 :whilelo Pd.T, Rn_GPR32, Rm_GPR32
 is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315=0b000 & sve_sf_12=0 & sve_b_11=1 & sve_b_10=1 & sve_rn_0509 & sve_b_04=0 & sve_pd_0003 & Pd.T & Rn_GPR32 & Rm_GPR32
 {
-	Pd.T = SVE_whilelo(Pd.T, Rn_GPR32, Rm_GPR32);
+	sveWhilelo(Pd.T, Rn_GPR32, Rm_GPR32, sve_size_2223:1);
 }
 
 # whilels_p_p_rr.xml: WHILELS variant SVE

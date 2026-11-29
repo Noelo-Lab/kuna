@@ -2243,6 +2243,21 @@ fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
     }
 }
 
+/// A native AArch64 CNTB reads the current vector length and writes only its
+/// result. Like a rounding user op, it can be removed if that result is dead.
+fn dc_discardable_call(data: &Funcdata, op: OpId) -> bool {
+    if crate::kuna_roundingops::is_pure_call(data, op) {
+        return true;
+    }
+    let Some(id) = data.get_arch().sve_cntb_userop else { return false };
+    let o = data.obank().get(op).expect("deadcode: stale op");
+    o.code() == OpCode::CPUI_CALLOTHER
+        && o.num_input() == 3
+        && o.get_out().and_then(|vn| data.vbank().get(vn)).is_some_and(|vn| vn.get_size() == 8)
+        && o.get_in(0).and_then(|vn| data.vbank().get(vn))
+            .is_some_and(|vn| vn.is_constant() && vn.get_offset() == u64::from(id))
+}
+
 /// C++ `ActionDeadCode::neverConsumed` (coreaction.cc:3971): a Varnode none of
 /// whose bits are consumed is eliminated — every reader's input is replaced
 /// with a zero constant, and its defining op is destroyed (calls keep the op
@@ -2264,7 +2279,7 @@ fn dc_never_consumed(data: &mut Funcdata, vn: VarnodeId) -> bool {
         data.op_set_input(op, zero, slot).expect("neverConsumed: opSetInput");
     }
     let op = data.vbank().get(vn).expect("neverConsumed: stale vn").get_def().expect("def");
-    if data.obank().get(op).expect("neverConsumed: stale op").is_call() && !crate::kuna_roundingops::is_pure_call(data, op) {
+    if data.obank().get(op).expect("neverConsumed: stale op").is_call() && !dc_discardable_call(data, op) {
         data.op_unset_output(op);
     } else {
         data.op_destroy(op);
@@ -2564,7 +2579,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
         data.obank_mut().get_mut(op).expect("deadcode: stale op").clear_indirect_source();
         let (is_call, is_assignment, opc, n) = {
             let o = data.obank().get(op).expect("deadcode: stale op");
-            (o.is_call() && !crate::kuna_roundingops::is_pure_call(data, op), o.is_assignment(), o.code(), o.num_input())
+            (o.is_call() && !dc_discardable_call(data, op), o.is_assignment(), o.code(), o.num_input())
         };
         if is_call {
             if data.obank().get(op).expect("stale op").is_call_without_spec() {
@@ -2688,7 +2703,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
                 // Not even vacuously consumed -> remove the defining op.
                 let op = data.vbank().get(vn).expect("sweep: stale vn").get_def().expect("def");
                 changecount += 1;
-                if data.obank().get(op).expect("sweep: stale op").is_call() && !crate::kuna_roundingops::is_pure_call(data, op) {
+                if data.obank().get(op).expect("sweep: stale op").is_call() && !dc_discardable_call(data, op) {
                     data.op_unset_output(op);
                 } else {
                     data.op_destroy(op);

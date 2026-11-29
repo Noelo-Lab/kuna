@@ -266,6 +266,15 @@ taking the encoded predicate pattern and the decoded multiplier. The active
 vector length stays implicit in that operation. Scalar increments and
 decrements also take the previous value of the destination.
 
+Single-predicate `WHILELO` takes two unsigned W or X bounds and the
+encoded element size (log2 bytes). Its predicate user operation overwrites
+the destination. N is set when the first bound is below the limit, Z is its
+inverse, and V is clear. C is set when the active prefix does not fill the
+vector. The lift compares the unsigned distance between the bounds with
+the current lane count, obtained from `CNTB ALL` and the element size.
+Dead-code removal drops the native AArch64 byte-count query when its
+result is unused. A live count still reads the current vector length.
+
 The unpredicated SVE2 `EOR3 Zdn.D, Zdn.D, Zm.D, Zk.D` reads the old
 destination and both other Z registers, even when register numbers coincide.
 It lifts to two bitwise XORs over the full Z register in the language model.

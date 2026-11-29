@@ -117,6 +117,10 @@ The scalar SVE count instructions change the AArch64 entry again. The native
 compiler reproduces the previous digest on the original sources and agrees
 with the Rust compiler on the updated two-input count operations.
 
+The single-predicate WHILELO constructors update the AArch64 entry for
+predicate and NZCV writes. The pinned native compiler reproduces the base
+digest and agrees with the Rust compiler on the changed spec.
+
 The X-register CASP constructor changes the AArch64 entry for register-pair
 order and XZR handling. The native compiler reproduces the prior digest
 on the base and agrees with the Rust compiler on the corrected spec.
