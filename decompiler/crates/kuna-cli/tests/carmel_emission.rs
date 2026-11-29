@@ -12213,8 +12213,6 @@ fn carmel_qualified_msu_samples_old_address_and_publishes_only_enabled_result() 
         ("ECFG", 0), ("EST", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000),
         ("PACFG", 0), ("RM2", 0), ("RM4", 0), ("RL2", 0), ("RL4", 0), ("MAC1_FLAGS_0", 0),
     ], 0, 0);
-    let spec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
-    let original = fs::read_to_string(&spec).unwrap();
     let mut issues = [NOP; 12];
     issues[0] = ISSUE;
     issues[10] = RETURN;
@@ -12231,12 +12229,10 @@ fn carmel_qualified_msu_samples_old_address_and_publishes_only_enabled_result() 
         ]);
         cmd.output().unwrap()
     };
+    // A raw image entry is proved drained: the native entry snapshot has an
+    // empty pipeline, so the first issue needs no older-window predecessor.
     let cold_required = decompile("R3");
-    let error = String::from_utf8_lossy(&cold_required.stderr);
-    assert!(!cold_required.status.success() && error.contains("older result window"), "{error}");
-    let context = "<context_set space=\"code\" first=\"0\" last=\"0\">\
-        <set name=\"carmel_entry_pipeline_empty\" val=\"1\"/></context_set>";
-    fs::write(&spec, original.replace("</context_data>", &format!("{context}</context_data>"))).unwrap();
+    assert!(cold_required.status.success(), "{}", String::from_utf8_lossy(&cold_required.stderr));
     let mut c = String::from("#include <stdint.h>\n#include <stdbool.h>\n\
         volatile unsigned short left_word = 0x4000, right_word = 0x8000;\n");
     for (name, register) in [("result", "R3"), ("pointer", "R5"), ("latch", "X1")] {
@@ -14254,6 +14250,59 @@ fn carmel_unbound_register_transfer_publishes_ce_at_writeback() {
          }}\n"
     )).unwrap();
     run_emitted_c(&source, &executable, &format!("{est}\n{r2}"));
+    for file in [binary, source, executable] {
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn carmel_entry_ce_configuration_executes_from_the_declared_entry() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const CE: [u8; 6] = [0xc8, 0x00, 0x01, 0xcd, 0xe6, 0xc9];
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let binary = common::scratch_file("carmel-entry-ce-configuration", "bin");
+    fs::write(&binary, [CE, NOP, NOP, NOP, NOP, RET].as_flattened()).unwrap();
+    let mut emitted = String::from("#include <stdbool.h>\n#include <stdint.h>\n");
+    // Native clock trace for this image: CECFG1=CECFG2=0x3248, CETBL=0xfe01,
+    // EST=0x1000 after the entry issue retires.
+    for (name, reg, expected) in [
+        ("cecfg1", "CECFG1", 0x3248_u16),
+        ("cecfg2", "CECFG2", 0x3248),
+        ("cetbl", "CETBL", 0xfe01),
+        ("est", "EST", 0x1000),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .arg("decompile")
+            .arg(&binary)
+            .args([
+                "0x1000", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+                "--base", "0x1000", "--json", "--assert-strict",
+                "--assert", &format!("return %{reg} unsigned short"),
+                "--assert", "param 0 %CECFG1 unsigned short in_cecfg1",
+                "--assert", "param 1 %CECFG2 unsigned short in_cecfg2",
+                "--assert", "param 2 %CETBL unsigned short in_cetbl",
+                "--assert", "param 3 %EST unsigned short in_est",
+                "--assert", "param 4 %EST_LIVE_IN unsigned short in_est_live",
+            ])
+            .output()
+            .unwrap();
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let function = &json["functions"][0];
+        assert!(function["error"].is_null(), "{function}");
+        writeln!(emitted, "#define sub_1000 {name}\n{}\n#undef sub_1000",
+                 function["code"].as_str().unwrap()).unwrap();
+        writeln!(emitted, "static int check_{name}(void) {{\n\
+            return {name}(0x1000, 0x1000, 0, 0, 0) != {expected:#x};\n}}").unwrap();
+    }
+    emitted.push_str("int main(void) {\n\
+        return check_cecfg1() | check_cecfg2() | check_cetbl() | check_est();\n}\n");
+    let source = binary.with_extension("c");
+    let executable = binary.with_extension("exe");
+    fs::write(&source, &emitted).unwrap();
+    run_emitted_c(&source, &executable, &emitted);
     for file in [binary, source, executable] {
         fs::remove_file(file).unwrap();
     }

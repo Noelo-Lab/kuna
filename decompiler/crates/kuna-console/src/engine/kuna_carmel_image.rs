@@ -118,12 +118,17 @@ fn covered(paints: &[ContextPaint], addr: u64) -> bool {
 
 /// A raw image's declared entry is the boundary where analysis begins.
 /// At a call target, the first DATA issue already observes a store made by
-/// the call's last delay issue, so an entry is modelled as having no older
-/// writeback in flight.
-pub(super) fn entry_wb_empty(entries: impl IntoIterator<Item = u64>) -> impl Iterator<Item = ContextPaint> {
-    entries.into_iter().map(|addr| ContextPaint {
+/// the call's last delay issue, so an entry has no older writeback in flight.
+/// A declared entry is also entered with an empty pipeline: the native entry
+/// snapshot shows every pipeline register as `0xffffffff`, and the first
+/// issue runs alone in the entry clock. Both facts are evidence about state
+/// older than the entry, so neither can be inferred from the issue stream.
+pub(super) fn entry_drained(entries: impl IntoIterator<Item = u64>) -> impl Iterator<Item = ContextPaint> {
+    entries.into_iter().flat_map(|addr| [ContextPaint {
         addr, end: Some(addr + SLOT), var: "carmel_entry_wb_empty", value: 1,
-    })
+    }, ContextPaint {
+        addr, end: Some(addr + SLOT), var: "carmel_entry_pipeline_empty", value: 1,
+    }])
 }
 
 pub(super) fn immutable_code(extents: impl IntoIterator<Item = (u64, u64)>) -> impl Iterator<Item = ContextPaint> {
