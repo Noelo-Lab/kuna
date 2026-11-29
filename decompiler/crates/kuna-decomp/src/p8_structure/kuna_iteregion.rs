@@ -200,8 +200,8 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
 /// Under `iteregion auto` the branch's record in an unoptimized function
 /// decides ([`crate::p8_structure::kuna_o0select`]): a recorded statement never
 /// matches, and a recorded conditional value matches with computed arms, with
-/// arms that write the same variable through different storage, and as an `if`
-/// without an `else` (`v = c ? A : v`).
+/// arms that write the same variable through different storage, as an `if`
+/// without an `else` (`v = c ? A : v`), and over a folded `&&`/`||` condition.
 pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
     let g = data.sblocks_ref();
     let blk = g.block(n);

@@ -18,10 +18,13 @@
 //! conditional value (whatever else the arms do, as in `c ? i++ : j`), and a
 //! branch whose arms each write memory and join nothing is a statement.  The
 //! record keys each decided branch by the address of its `CBRANCH`, which
-//! every later copy of that branch keeps.  A value that is only returned is
-//! left to [`crate::p8_structure::kuna_o0returns`].  clang does not separate
-//! the forms (at `-O0` it stores a value that crosses a branch to a stack
-//! slot in each arm), so an image the container says clang built is not read.
+//! every later copy of that branch keeps; a value whose test is an `&&`/`||`
+//! chain is recorded at every branch of the chain ([`compound`]), and two
+//! recorded branches on one test stay apart ([`apart`]).  A value that is
+//! only returned is left to [`crate::p8_structure::kuna_o0returns`].  clang
+//! does not separate the forms (at `-O0` it stores a value that crosses a
+//! branch to a stack slot in each arm), so an image the container says clang
+//! built is not read.
 
 use kuna_base::space::spacetype;
 use kuna_num::opcodes::OpCode;
@@ -121,7 +124,8 @@ fn compound(fd: &Funcdata, c: BlockId) -> Option<(Vec<u64>, Form)> {
     let mut next = 0;
     let mut heads = 0;
     let inside = |x: BlockId, region: &[BlockId]| x == t || x == e || region.contains(&x);
-    let mut pending: Vec<BlockId> = (0..tb.size_in()).map(|k| tb.get_in(k)).chain((0..eb.size_in()).map(|k| eb.get_in(k))).collect();
+    let mut pending: Vec<BlockId> =
+        (0..tb.size_in()).map(|k| tb.get_in(k)).chain((0..eb.size_in()).map(|k| eb.get_in(k))).collect();
     loop {
         while let Some(p) = pending.pop() {
             if region.contains(&p) {
@@ -148,7 +152,7 @@ fn compound(fd: &Funcdata, c: BlockId) -> Option<(Vec<u64>, Form)> {
             .copied()
             .filter(|&q| {
                 let qb = g.block(q);
-                qb.size_out() == 2 && cbranch_at(fd, q).is_some() && (0..2).all(|k| inside(qb.get_out(k), &region) || qb.get_out(k) == r)
+                qb.size_out() == 2 && cbranch_at(fd, q).is_some() && (0..2).all(|k| inside(qb.get_out(k), &region))
             })
             .collect();
         if feeders.is_empty() || chained.len() != feeders.len() {

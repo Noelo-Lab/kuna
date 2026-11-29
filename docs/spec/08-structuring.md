@@ -1513,6 +1513,14 @@ have one successor, the same join:
   or global address; the return address a call instruction pushes does not
   count), the branch is a *statement*.
 
+A conditional value whose test is an `&&`/`||` chain has an arm entered from
+more than one branch: `x = (a && b) ? 4 : 5;` jumps to the `5` arm from both
+tests. `kuna_o0select.rs (compound)` reads it from the chain's last branch,
+whose two successors are the arms: every way into the arms must come from a
+branch of the chain, every branch of the chain must lead only to another
+branch of it or to an arm, and the chain must have one entry. The arms are
+then read as above, and the form is recorded at every branch of the chain.
+
 Each decided branch is recorded by the address of its CBRANCH, which every
 later copy of the branch keeps. `kuna_iteregion.rs (match_ite_assignment)`
 asks the record for the CBRANCH of the `if` it matches: a recorded statement
@@ -1525,6 +1533,18 @@ the arm it selects, as the branch did, so the fold moves each arm's
 computation into the expression unchanged. Unrecorded branches keep the shape
 rule, and so does every branch of an optimized function except the selects of
 the next section; `option iteregion on` restores the shape rule everywhere.
+The structurer folds a chain into one condition block, which the shape rule
+never matches; `match_ite_assignment` accepts it when the condition's last
+branch (`kuna_iteboolean.rs (cond_terminal_cbranch)`) is a recorded
+conditional value, and prints `x = ((a) && (b)) ? 4 : 5;`.
+
+Two conditional values on one test, `use2(c ? 10 : 20, c ? 1 : 2)`, re-test a
+condition the first branch already decided, and conditional execution
+(chapter 03, §3.4) would merge the second branch into the first one's arms:
+one `if`/`else` that assigns both values in each arm. `kuna_o0select.rs
+(apart)` keeps the two apart when both are recorded and one is a conditional
+value, so each prints as its own `?:`; two recorded statements still merge.
+Keeping a branch the binary has changes no value.
 
 clang does not separate the two forms: at `-O0` it keeps any value that
 crosses a branch in a stack slot, so a conditional value is stored in each arm
