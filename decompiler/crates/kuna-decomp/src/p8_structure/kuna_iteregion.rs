@@ -101,6 +101,9 @@ pub struct IteAssignMatch {
     pub else_op: Option<OpId>,
     /// The assignment target (`true_op`'s output; storage-equal to `else_op`'s).
     pub dest: VarnodeId,
+    /// `else_op` is the condition leaf's last statement, which the select
+    /// replaces ([`crate::p8_structure::kuna_truthselect`]).
+    pub hoisted: bool,
 }
 
 /// \brief Rewrite a two-arm assignment diamond to a `?:` ternary (a port of angr's
@@ -220,14 +223,17 @@ pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatc
     use crate::p8_structure::kuna_o0select::{form_of, Form};
     let form = form_of(data, cbranch);
     let value = form == Some(Form::Value);
-    if form == Some(Form::Statement) || blk.get_size() == 2 && !value {
+    if form == Some(Form::Statement) {
         return None;
+    }
+    if blk.get_size() == 2 && !value {
+        return crate::p8_structure::kuna_truthselect::matched(data, cond_block, cbranch, true_clause);
     }
 
     // Each arm: a single leaf whose only printed op is a pure value assignment.
     let (true_op, dest_true) = single_assign_arm(data, true_clause, value)?;
     if blk.get_size() == 2 {
-        return Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: None, dest: dest_true });
+        return Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: None, dest: dest_true, hoisted: false });
     }
     let (else_op, dest_else) = single_assign_arm(data, blk.get_block(2), value)?;
 
@@ -237,7 +243,7 @@ pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatc
         return None;
     }
 
-    Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: Some(else_op), dest: dest_true })
+    Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: Some(else_op), dest: dest_true, hoisted: false })
 }
 
 fn same_high(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
