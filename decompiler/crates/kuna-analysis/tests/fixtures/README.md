@@ -2934,3 +2934,41 @@ does not. Used by `tests/stages/kuna-repframecopy.xml` (#14-#21).
 vmrs APSR_nzcv, fpscr`, and `a32_cs_zero` on `cs` after `vcmpe.f32 s0, #0`; each
 returns 5 when the branch is taken and 3 otherwise. Used by
 `tests/stages/kuna-vcmp-carry.xml`.
+
+### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
+
+`copiedconst_a64_le.so` (4880 bytes, SHA-256
+`9262b59492df63413a910fd81592839b6791be9965481d8c658a8c1a07000dfd`) and `copiedconst_a64_be.so`
+(4880 bytes, SHA-256 `3ba183117f4ad1d74bb04fa48bc86cf9d5e3f4807c345e4fbe41cc0173738c0e`) are
+AArch64 shared objects built from `copiedconst_a64.s` (`llvm-mc -triple=aarch64`, or
+`aarch64_be`, `-filetype=obj`, then `ld.lld -shared --no-relax`, with `-EB` for big
+endian; LLVM and LLD 21.1.8). `copiedconst_t32.so` (2384 bytes, SHA-256
+`ebe13e70ce6379246d6e591021b7b852ec23a25bc51bd8380d3b3188fa98692b`) is the Thumb-2 twin from
+`copiedconst_t32.s` (`-triple=thumbv7a-linux-gnueabihf`, `ld.lld -shared`), and
+`copiedconst_a64_le.o` (2576 bytes, SHA-256
+`1aa20e7da5d39b788b659391ce30010dcc1db304442bac255ca72f2271e7cbcb`) is the little-endian
+relocatable object before the link. `ext1` to `ext5` are undefined, so each is a PLT import
+(an undefined function of the object), and take one to five arguments. `twice`
+passes 64 twice as GCC -O2 does (`mov x3,#64; mov w2,#0; mov x1,x3`), and `twice_word`
+passes 17 twice in 32-bit registers. The other functions put a value in a later argument
+register and copy it into an earlier one where the later register is scratch: a
+tail-duplicated call (`merged`), a value held across a call to the hidden system-call stub
+`local1` (`kept`), a swap (`swap`), a staged load (`staged`), a constant behind unset
+registers (`hole`), a constant also stored (`stored`), an address `adrp` and `add` build
+(`built`), a constant waiting in x2 while x1 moves into x0 (`ordered`), 1 << 32 in x3 of
+which `mov w1,w3` copies only the low half (`narrow`), two literal-pool
+words staged through r2 and r3 (`pooled`), and GCC -O0's own instructions for `*p = 1;
+return accept(fd, NULL, NULL);`, which stage the first NULL through r3 for glibc's
+transparent union (`optnull`). `sctty`, in ARM state in the Thumb-2 image, is the
+`ioctl(0, TIOCSCTTY, 0)` GCC -O2 gives a caller that ignores the result: `ioctl` is a libc
+variadic kuna knows the prototype of, and its third argument is the constant in r2. `lowered` is Clang 21 -O0's own instructions for a
+three-way switch on a parameter, one arm of which passes 64 twice (`mov w4,#64; mov
+w3,w4`) and one reads the global `g` through the GOT, which kuna re-rolls from its compare
+tree. `widths` is GCC 7.5 -O1's own instructions for `if (e == -3) return ext4(p, 5,
+(unsigned)e, (unsigned long)e); return 0;` with `e` the fourth parameter: it sets -3 in x3 and
+copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
+`copiedconst_x64.so` (2576 bytes, SHA-256
+`d5a1b91c170dd88b0ceb2bde318add2a26b473d912c4997fcc9f50cc36b40b6f`), from `copiedconst_x64.s`
+(`llvm-mc -triple=x86_64`, `ld.lld -shared`), is GCC 15.2's `-O0 -fomit-frame-pointer` code for
+`open("f", h)`, which stages the literal's address through rdx: x86-64 is not a target the rule
+serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.

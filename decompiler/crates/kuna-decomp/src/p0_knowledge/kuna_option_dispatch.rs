@@ -204,6 +204,7 @@ kuna_options! { self, p1;
     "switchselector" => on_off!(switch_selector_guard, "Lowered-switch in-function-selector restriction"),
     "stackaddrargtrial" => on_off!(stack_addr_arg_trial, "Stack-address input trials"),
     "calleefilledarg" => on_off!(callee_filled_arg, "Callee-filled argument slots"),
+    "copiedconst" => on_off!(copied_const, "Constants passed twice"),
     "callwide" => {
         let enabled = on_or_off(p1)?;
         self.kuna_callwide.clear();
