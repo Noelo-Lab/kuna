@@ -2366,7 +2366,8 @@ mod tests {
         // and kuna-ptradd-absolute-index / an index on an absolute base is an unsigned pointer-width offset
         // and kuna-iteregion-chain / an unoptimized function keeps the ?: over a short-circuit test or a shared test
         // and kuna-o0detect / an epilogue's register zeroing and a frame pointer setup mean unoptimized code
-        assert_eq!(count, 971, "corpus file count drifted");
+        // and kuna-returndup-switch-default / a switch with no default or guard keeps its shared return
+        assert_eq!(count, 972, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

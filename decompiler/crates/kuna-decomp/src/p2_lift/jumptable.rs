@@ -5769,6 +5769,9 @@ pub struct JumpTable {
     /// The out-edge corresponding to the \e default switch destination (-1 =
     /// undefined) (C++ `defaultBlock`).
     default_block: int4,
+    /// Number of CBRANCH guards the recovered model recorded on the switch
+    /// index (kuna; 0 when no range guard bounds the table).
+    kuna_guard_count: int4,
     /// Block out-edge corresponding to last entry in the address table.
     last_block: int4,
     /// Number of times recovery attempted on \b this table (C++ `recoverCount`).
@@ -5845,6 +5848,7 @@ impl JumpTable {
             indirect: None,
             switch_var_consume: !0u64,
             default_block: -1,
+            kuna_guard_count: 0,
             last_block: -1,
             recover_count: 0,
             display_format: 0,
@@ -5893,6 +5897,7 @@ impl JumpTable {
             indirect: None,
             switch_var_consume: !0u64,
             default_block: -1,
+            kuna_guard_count: 0,
             last_block: op2.last_block,
             recover_count: op2.recover_count,
             display_format: op2.display_format,
@@ -6169,6 +6174,12 @@ impl JumpTable {
     /// (C++ `getDefaultBlock`).
     pub fn get_default_block(&self) -> int4 {
         self.default_block
+    }
+
+    /// (kuna) The number of CBRANCH guards the recovered model recorded on the
+    /// switch index; 0 when the table is not bounded by a range guard.
+    pub fn kuna_guard_count(&self) -> int4 {
+        self.kuna_guard_count
     }
 
     /// Get the address of the BRANCHIND for the switch (C++ `getOpAddress`).
@@ -6649,6 +6660,7 @@ impl JumpTable {
         // Stash the basic model's path-meld for model 2's piggyback.
         let basic_path = jbasic.get_path_meld().clone();
         if basic_ok {
+            self.kuna_guard_count = jbasic.selectguards.len() as int4;
             self.jmodel = Some(Box::new(jbasic));
             return Ok(());
         }
@@ -6666,6 +6678,7 @@ impl JumpTable {
             return Ok(());
         }
         if m2_ok {
+            self.kuna_guard_count = jbasic2.selectguards.len() as int4;
             self.jmodel = Some(Box::new(jbasic2));
             return Ok(());
         }
