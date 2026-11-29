@@ -2364,7 +2364,8 @@ mod tests {
         // and kuna-arm-variadic-double / an ARM hard-float double handed on in a core pair is a parameter
         // and kuna-sve-xor-three / the destructive SVE2 XOR reaches its vector store
         // and kuna-ptradd-absolute-index / an index on an absolute base is an unsigned pointer-width offset
-        assert_eq!(count, 969, "corpus file count drifted");
+        // and kuna-iteregion-chain / an unoptimized function keeps the ?: over a short-circuit test or a shared test
+        assert_eq!(count, 970, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

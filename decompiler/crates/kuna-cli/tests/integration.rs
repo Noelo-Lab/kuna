@@ -366,6 +366,8 @@ mod tailform_noreturn_round_trip;
 mod fatalchain_round_trip;
 #[path = "flag_select_round_trip.rs"]
 mod flag_select_round_trip;
+#[path = "chain_select_round_trip.rs"]
+mod chain_select_round_trip;
 
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;

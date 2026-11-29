@@ -3409,6 +3409,13 @@ satisfy the two-block merge condition
    pulled back into the predecessors (`test_multi_read` — a RETURN reader only
    in value position, an in-iblock reader only if COPY/SUBPIECE).
 
+In a function whose branches `iteregion auto` records (chapter 08), a
+candidate is also declined when its CBRANCH and the initblock's are both
+recorded and one of them is a conditional value
+(`decompiler/crates/kuna-decomp/src/p8_structure/kuna_o0select.rs (apart)`):
+the source tested the condition once for each `?:`, and the two branches print
+as two selects.
+
 If verification passes, `condexe.rs (ConditionalExecution::execute)` rewires
 the data-flow — each iblock op's output is replaced per consuming block, with
 pulled-back MULTIEQUALs materialized in the post-blocks as needed

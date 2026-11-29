@@ -39,6 +39,14 @@ if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
 conditional and the computed arm keeps its `if`.
 
+`kuna-iteregion-chain.xml` checks option `iteregion` (default `auto`) on gcc
+-O0 x86-64: a conditional value whose test is a `&&` or `||` chain prints as
+one `?:` over the whole test, as an assignment and as a call argument, and the
+two conditional values of `use2(c ? 10 : 20, c ? 1 : 2)` print as two `?:`;
+the same functions written with if/else keep their branches. Under `option
+iteregion on` the chains print as branches and the two selects on one test
+merge into one if/else.
+
 `kuna-iteregion-truthselect.xml` checks option `iteregion` (default `auto`) on
 gcc -O2 x86-64: a flag choosing between two strings, and a test that reads
 neither of two strings it chooses between, print as `?:`; a choice between two

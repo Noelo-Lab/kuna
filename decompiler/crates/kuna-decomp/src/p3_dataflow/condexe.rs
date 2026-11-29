@@ -652,6 +652,12 @@ impl ConditionalExecution {
         if !self.verify_same_condition(fd) {
             return false;
         }
+        let init_cbranch = self.initblock.and_then(|b| fd.bb_op_tail(b));
+        if let (Some(a), Some(b)) = (init_cbranch, self.cbranch) {
+            if crate::p8_structure::kuna_o0select::apart(fd, a, b) {
+                return false;
+            }
+        }
 
         let iblock = self.iblock.expect("verify: no iblock");
         // Cache some useful values
