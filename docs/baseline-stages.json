@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5835,
-    5835
+    5841,
+    5841
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2286,6 +2286,12 @@
     "data:No O64 Octeon image ends in bad instruction data",
     "data:No field offset prints as a subscript of a function",
     "data:No scalar writes to the whole structure",
+    "data:O0DETECT #1: by default unget, whose epilogue zeroes its parameter registers, prints its flat guard (pass 1)",
+    "data:O0DETECT #2: under the optimized treatment unget nests its body under the negated guard (pass 2)",
+    "data:O0DETECT #3: by default onsig, which only sets up a frame pointer, prints its guard clause (pass 1)",
+    "data:O0DETECT #4: under the optimized treatment onsig calls stop under the negated test (pass 2)",
+    "data:O0DETECT #5: by default mode, which loads a zero with xor before its call, stays optimized and tests for \"on\" first (pass 1)",
+    "data:O0DETECT #6: with guardarm on the layout decides mode's arm order (pass 3)",
     "data:O32 aggregate: byte member retains its value",
     "data:O32 aggregate: declared value argument",
     "data:O32 aggregate: no residual placement shift",

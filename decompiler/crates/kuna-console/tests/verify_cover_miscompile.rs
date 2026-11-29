@@ -42,6 +42,11 @@ fn fixture() -> PathBuf {
 
 /// Bootstrap the fixture and decompile `func`, returning the printed C.
 fn decompile(func: &str) -> String {
+    decompile_with(func, &[])
+}
+
+/// [`decompile`] after the console commands `before`.
+fn decompile_with(func: &str, before: &[&str]) -> String {
     let root = repo_root();
     let specs = root.join("specs");
     let spec_roots = vec![specs.to_str().unwrap().to_string()];
@@ -50,8 +55,11 @@ fn decompile(func: &str) -> String {
     let prog = bootstrap_from_object(&bin, "", &spec_roots)
         .expect("bootstrap fixture with built processor specs");
 
-    let cmds: Vec<String> =
-        [format!("load function {func}"), "decompile".into(), "print C".into()].to_vec();
+    let cmds: Vec<String> = before
+        .iter()
+        .map(|c| c.to_string())
+        .chain([format!("load function {func}"), "decompile".into(), "print C".into()])
+        .collect();
     let count = cmds.len();
     let mut status = ConsoleCommands::into_status(cmds);
     register_decomp_commands(&mut status);
@@ -128,7 +136,9 @@ int main(void) {{
 
 #[test]
 fn independent_selects_do_not_share_one_variable() {
-    let c = decompile("two_selects");
+    // The fixture is unoptimized, where `iteregion auto` prints the source's
+    // `?:`; `on` keeps the two diamonds the over-merge needs.
+    let c = decompile_with("two_selects", &["option iteregion on"]);
     eprintln!("---- two_selects ----\n{c}");
 
     // Sanity: both selects must still render as assignment diamonds (this is the
