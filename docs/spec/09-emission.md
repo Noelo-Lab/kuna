@@ -1554,11 +1554,13 @@ it) or inside a field (`((int *)&a0->field_0x10)[1]`, the upper half of an
 A pointer-to-integer conversion whose pointer is formed from a named object
 in a space other than the default data space, or in a word-addressed space,
 prints the machine value rather than converting the host pointer the object
-reference spells. The cast is `(T)(((char *)p - (char *)base) + base_addr)`,
-where `base` is the single object of that space the function takes the address
-of and `base_addr` is its start address in the space's own units; C's pointer
-difference supplies the distance from the object, so the result does not
-depend on where the host placed the object. The pointer must be formed from
+reference spells. The cast is `(T)(((char *)p - (char *)base) + base_addr)` in
+a byte-addressed space and `(T)((((char *)p - (char *)base) / ws) + base_addr)`
+in a space with word size `ws`, where `base` is the single object of that space
+the function takes the address of and `base_addr` is its start address in the
+space's own units. C's pointer difference is the host byte distance, so a
+word-addressed space divides it by the word size before adding the object's
+address; the result does not depend on where the host placed the object. The pointer must be formed from
 that object: every value it can hold reaches the object's `PTRSUB` through
 copies, casts, phis, `PTRADD`, or the addition of a constant
 (`kuna_ptrcastext.rs (derives_from)`), so an unrelated pointer such as an
