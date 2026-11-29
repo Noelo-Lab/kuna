@@ -371,7 +371,7 @@ pub fn method_name(method: u8) -> &'static str {
 mod tests {
     use super::*;
 
-    /// The vendored UPX 3.96 witness (see its `.provenance` sidecar): the same
+    /// The vendored UPX witness (see its `.provenance` sidecar): the same
     /// binary that made `kuna functions` report zero functions.
     fn fixture() -> Vec<u8> {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -382,8 +382,8 @@ mod tests {
     #[test]
     fn detects_the_vendored_witness() {
         let info = detect(&fixture()).expect("fixture is UPX-packed");
-        assert_eq!(info.pack_header_offset, 0x2c40);
-        assert_eq!(info.version, 13);
+        assert_eq!(info.pack_header_offset, 0x2de0);
+        assert_eq!(info.version, 14);
         assert_eq!(info.format, 22);
         assert_eq!(info.format_name(), "linux/amd64");
         assert_eq!(info.method, 2);
