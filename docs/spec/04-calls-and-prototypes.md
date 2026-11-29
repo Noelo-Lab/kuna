@@ -6890,6 +6890,19 @@ is refused outright wherever the caller holds evidence the fold cannot weigh
   by a byte tail (`*(uint64_t *)(b + i) ^= k` stepping `i` by 8, then `b[i] ^= 1`)
   keeps the vote; refusing it printed the buffer as a `long`.
 
+These refusals are asked again for every stated call input on every pass of the
+type inference, and many of them walk the same values: at -O0 one stack
+variable's phi web is the family of every call it is passed to, and a stated
+call result (`callrettype`) takes its family three times. Inside one pass of
+`build_localtypes` the data-flow graph and the local scope cannot change: every
+vote reads the function through a shared reference, and the pass writes only
+temporary types. So within the pass a varnode's family, whether it is a frame
+address, the frame regions, and whether a frame varnode lies inside an
+aggregate or an indexed region are each computed once and then reused
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_votememo.rs`). Nothing is
+remembered from one pass to the next, so every vote gets the answer the walks
+would give it.
+
 The callee's recovered RETURN type is not stated. It has no competing evidence at
 the caller — the call's result is a new value — so a wrong one spreads through
 every comparison it meets into the caller's own parameters: expr's `mbslen`

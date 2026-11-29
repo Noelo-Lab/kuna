@@ -795,3 +795,202 @@ fn overflowing_pointee_access_is_not_a_one_object_access() {
         assert_eq!(reaches_past_the_pointee(&fd, base, &ptr_to(int8())), outside, "single pointee, offset={offset}");
     }
 }
+
+/// [`addresses_a_frame_object`] as it was first written: the reference the
+/// cheaper walk is held to.
+fn frame_walk_old(data: &Funcdata, vn: VarnodeId) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let mut work = vec![vn];
+    let mut seen: Vec<VarnodeId> = Vec::new();
+    while let Some(v) = work.pop() {
+        if seen.contains(&v) || seen.len() >= 32 {
+            continue;
+        }
+        seen.push(v);
+        let Some(node) = data.vbank().get(v) else { continue };
+        if node.is_spacebase() && !node.is_constant() {
+            return true;
+        }
+        let Some(o) = node.get_def().and_then(|d| data.obank().get(d)) else { continue };
+        let inputs: &[int4] = match o.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_PTRSUB | OpCode::CPUI_PTRADD
+            | OpCode::CPUI_INT_SUB => &[0],
+            OpCode::CPUI_INT_ADD => &[0, 1],
+            OpCode::CPUI_MULTIEQUAL => &[0, 1, 2, 3],
+            _ => &[],
+        };
+        work.extend(inputs.iter().filter_map(|&i| o.get_in(i)));
+    }
+    false
+}
+
+/// [`value_family`] as it was first written: the reference the cheaper walk is
+/// held to.
+fn family_walk_old(data: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
+    use kuna_num::opcodes::OpCode;
+    let joins = |o: &crate::op::PcodeOp| {
+        matches!(
+            o.code(),
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT
+        )
+    };
+    let mut family = vec![vn];
+    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = crate::kuna_fasthash::FxHashSet::from_iter([vn]);
+    let mut at = 0;
+    while at < family.len() && family.len() < 128 {
+        let Some(node) = data.vbank().get(family[at]) else { break };
+        at += 1;
+        let mut next: Vec<VarnodeId> = Vec::new();
+        if let Some(o) = node.get_def().and_then(|d| data.obank().get(d)).filter(|o| joins(o)) {
+            let n = if o.code() == OpCode::CPUI_INDIRECT { 1 } else { o.num_input() };
+            next.extend((0..n).filter_map(|i| o.get_in(i)));
+        }
+        for r in node.descend_iter() {
+            if let Some(out) = data.obank().get(r).filter(|o| joins(o)).and_then(|o| o.get_out()) {
+                next.push(out);
+            }
+        }
+        for v in next {
+            if data.vbank().get(v).is_none_or(|n| n.is_constant()) || !seen.insert(v) {
+                continue;
+            }
+            family.push(v);
+        }
+    }
+    family
+}
+
+/// A random function body for [`value_walks_agree_with_the_reference_walks`]:
+/// inputs (some of them stack pointers), constants, and ops whose inputs are
+/// drawn from every varnode, so loops and self-references are common.
+fn random_body(next: &mut impl FnMut(u64) -> u64, ops: u64) -> (Funcdata, Vec<VarnodeId>) {
+    use kuna_base::space::{addrspace_flags, ConstantSpace, UniqueSpace};
+    use kuna_num::opcodes::OpCode;
+    use crate::context::{ArchContext, TypeOp};
+    let mut manager = AddrSpaceManager::new();
+    manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+    manager.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+    let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, addrspace_flags::hasphysical, 1, 1));
+    manager.insert_space(Rc::clone(&ram)).unwrap();
+    let context = Rc::new(ArchContext::new(manager));
+    let mut fd = Funcdata::new("walks", "walks", context, Address::new(Rc::clone(&ram), 0x1000), 0x1000_0000, 0x40).unwrap();
+    let root = fd.bblocks_ref().root.unwrap();
+    let block = fd.bblocks_mut().new_block_basic(root);
+    let mut pool = Vec::new();
+    for i in 0..2 + next(6) {
+        let v = fd.new_varnode(8, &Address::new(Rc::clone(&ram), 0x10 + 8 * i), None);
+        let v = fd.set_input_varnode(v).unwrap();
+        if next(4) == 0 {
+            fd.vbank_mut().get_mut(v).unwrap().set_spacebase();
+        }
+        pool.push(v);
+    }
+    for _ in 0..next(4) {
+        let c = fd.new_constant(8, next(64));
+        pool.push(c);
+    }
+    let codes = [
+        OpCode::CPUI_COPY, OpCode::CPUI_CAST, OpCode::CPUI_MULTIEQUAL, OpCode::CPUI_MULTIEQUAL, OpCode::CPUI_INDIRECT,
+        OpCode::CPUI_INT_ADD, OpCode::CPUI_INT_SUB, OpCode::CPUI_PTRSUB, OpCode::CPUI_PTRADD, OpCode::CPUI_LOAD,
+        OpCode::CPUI_INT_MULT,
+    ];
+    let mut made = Vec::new();
+    for k in 0..ops {
+        let code = codes[next(codes.len() as u64) as usize];
+        let inputs = match code {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => 1,
+            OpCode::CPUI_MULTIEQUAL => 2 + next(5) as int4,
+            OpCode::CPUI_PTRADD => 3,
+            _ => 2,
+        };
+        let op = fd.new_op(inputs, Address::new(Rc::clone(&ram), 0x1000 + 4 * k));
+        fd.op_set_opcode(op, TypeOp::new(code, 0, format!("{code:?}")));
+        fd.op_insert(op, block, None);
+        let out = fd.new_varnode_out(8, &Address::new(Rc::clone(&ram), 0x10_0000 + 8 * k), op).unwrap();
+        if next(16) == 0 {
+            fd.vbank_mut().get_mut(out).unwrap().set_spacebase();
+        }
+        pool.push(out);
+        made.push((op, inputs));
+    }
+    for (op, inputs) in made {
+        for slot in 0..inputs {
+            let v = pool[next(pool.len() as u64) as usize];
+            fd.op_set_input(op, v, slot).unwrap();
+        }
+    }
+    (fd, pool)
+}
+
+/// Does a stack pointer reach `vn` over the edges [`addresses_a_frame_object`]
+/// follows, with no limit on the walk?
+fn reaches_a_frame_object(data: &Funcdata, vn: VarnodeId) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let mut work = vec![vn];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        if node.is_spacebase() && !node.is_constant() {
+            return true;
+        }
+        let Some(o) = node.get_def().and_then(|d| data.obank().get(d)) else { continue };
+        let inputs: &[int4] = match o.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_PTRSUB | OpCode::CPUI_PTRADD
+            | OpCode::CPUI_INT_SUB => &[0],
+            OpCode::CPUI_INT_ADD => &[0, 1],
+            OpCode::CPUI_MULTIEQUAL => &[0, 1, 2, 3],
+            _ => &[],
+        };
+        work.extend(inputs.iter().filter_map(|&i| o.get_in(i)));
+    }
+    false
+}
+
+#[test]
+fn value_walks_agree_with_the_reference_walks() {
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n.max(1)
+    };
+    let (mut framed, mut cut_short, mut full_families, mut memo_hits) = (0, 0, 0, 0);
+    for round in 0..240u64 {
+        let ops = 4 + next(if round % 3 == 0 { 400 } else { 48 });
+        let (mut fd, pool) = random_body(&mut next, ops);
+        for &v in &pool {
+            let frame = addresses_a_frame_object(&fd, v);
+            assert_eq!(frame, frame_walk_old(&fd, v), "frame walk, round {round}, {v:?}");
+            framed += frame as u32;
+            cut_short += (!frame && reaches_a_frame_object(&fd, v)) as u32;
+            let family = value_family(&fd, v);
+            assert_eq!(family, family_walk_old(&fd, v), "value family, round {round}, {v:?}");
+            full_families += (family.len() >= 128) as u32;
+        }
+        let (other, other_pool) = random_body(&mut next, 24);
+        let pass = crate::kuna_votememo::begin(&fd);
+        for _ in 0..2 {
+            for &v in &pool {
+                assert_eq!(addresses_a_frame_object(&fd, v), frame_walk_old(&fd, v), "memo frame, round {round}");
+                assert_eq!(value_family(&fd, v), family_walk_old(&fd, v), "memo family, round {round}");
+            }
+            for &v in &other_pool {
+                assert_eq!(value_family(&other, v), family_walk_old(&other, v), "other function, round {round}");
+            }
+        }
+        memo_hits += pool.len() as u32;
+        drop(pass);
+        let (Some(&first), Some(&last)) = (pool.first(), pool.last()) else { continue };
+        let Some(def) = fd.vbank().get(last).and_then(|n| n.get_def()) else { continue };
+        fd.op_set_input(def, first, 0).unwrap();
+        for &v in &pool {
+            assert_eq!(value_family(&fd, v), family_walk_old(&fd, v), "after the pass, round {round}");
+            assert_eq!(addresses_a_frame_object(&fd, v), frame_walk_old(&fd, v), "after the pass, round {round}");
+        }
+    }
+    assert!(framed > 100 && cut_short > 10 && full_families > 10 && memo_hits > 1000, "{framed} {cut_short} {full_families} {memo_hits}");
+}
