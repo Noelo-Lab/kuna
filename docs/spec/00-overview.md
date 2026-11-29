@@ -3413,14 +3413,18 @@ may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps);
 at least one executable region is present; and at least one entry seeds discovery. All regions attach
 to the default code space (unified-space targets; Harvard architectures with
 separate data spaces are not modeled). Addresses arrive in target address units
-and scale by the code space's word size into byte offsets (which `MappedBytes`
-reports); 32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA
-paints the executable ranges.
-Read-only and literal-pool folding apply only to byte-backed regions without
-write access, so zero-filled RAM or ROM regions never fold to zero, while
-volatile regions mark their address ranges with `volatil` so every peripheral
-access survives. Entries carry optional names that win over generated
-`sub_<hex>` names at `read symbols`.
+and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
+executable ranges. Read-only and literal-pool folding apply only to byte-backed
+regions without write access, so zero-filled RAM or ROM regions never fold to
+zero, while volatile regions mark their address ranges with `volatil` so every
+peripheral access survives. Entries carry optional names that win over
+generated `sub_<hex>` names at `read symbols`.
+A memory-map program exposes its regions through
+`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
+the view-based reference and string queries, including
+`decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
+`string_uses_in`, and `data_uses_in`.
 
 ## 0.3 The IR substrate
 

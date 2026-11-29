@@ -287,6 +287,11 @@ impl MappedLoadImage {
         self.bytes.regions()
     }
 
+    /// The bytes the image serves, shared with every reader of the image.
+    pub fn bytes(&self) -> &Arc<MappedBytes> {
+        &self.bytes
+    }
+
     /// The `(address, size, section_flags)` of every region, matching
     /// `ObjectLoadImage::section_snapshot`.
     pub fn section_snapshot(&self) -> Vec<(u64, u64, u32)> {
@@ -413,6 +418,14 @@ mod tests {
         let mut tail = [0xffu8; 4];
         assert_eq!(bytes.fill_span(&mut tail, 0x1002), 0);
         assert_eq!(tail, [4, 5, 0, 0]);
+    }
+
+    #[test]
+    fn region_bytes_are_the_slice_or_none_for_zero_fill() {
+        let bytes = flash_and_ram();
+        let [flash, ram] = bytes.regions() else { panic!("two regions") };
+        assert_eq!(flash.as_bytes(), Some(&[2u8, 3, 4, 5][..]));
+        assert_eq!(ram.as_bytes(), None);
     }
 
     #[test]

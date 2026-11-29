@@ -38,6 +38,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kuna_base::address::Address;
 use kuna_base::error::{KunaError, KunaResult};
@@ -59,6 +60,7 @@ use kuna_num::pcoderaw::VarnodeData;
 
 use kuna_sleigh::kuna_mappedimage::{MappedBytes, MappedLoadImage};
 use kuna_sleigh::loadimage::{section_flags, LoadImage, LoadImageFunc, LoadImageSection};
+use kuna_analysis::kuna_imageview::{object_architecture, MappedView};
 use kuna_analysis::loadimage_object::{is_arm32_language, ObjectLoadImage, PE_MACHINES};
 use kuna_analysis::loadimage_mz::{is_mz_dos_image, MzImage, MZ_LANGUAGE};
 use kuna_analysis::flirt::kuna_rustprofiles::{ImageReport as RustProfileReport, Request as RustProfileRequest};
@@ -746,6 +748,9 @@ pub struct ConsoleProgram {
     pending_prototypes: BTreeMap<String, kuna_decomp::fspec::PrototypePieces>,
     /// Raw-input address-unit width and whether bit zero is an ARM state bit.
     raw_address_units: Option<(u64, bool)>,
+    /// (kuna) A memory map's bytes; `None` unless the program was loaded from
+    /// a memory map.
+    memory_map: Option<Arc<MappedBytes>>,
     /// (kuna) The loader's **import pointer slots** as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words, read off
     /// `ObjectLoadImage::import_slot_ranges` at bootstrap.
@@ -863,6 +868,22 @@ impl ConsoleProgram {
     /// The loaded image's file name, as the loader reports it.
     fn image_path(&self) -> String {
         self.arch().translate().loader_rc().borrow().get_file_name().to_string()
+    }
+
+    /// (kuna) The image a whole-image walk reads
+    /// ([`kuna_analysis::listing::xrefs::build_in`]) for a program loaded from
+    /// a memory map: its regions, with the language's architecture and byte
+    /// order. `None` for other programs (callers with an `object::File` pass it
+    /// to the object entry points or wrap it in
+    /// [`kuna_analysis::kuna_imageview::ObjectView`]).
+    pub fn image_view(&self) -> Option<MappedView<'_>> {
+        let bytes = self.memory_map.as_ref()?;
+        let translate = self.arch().translate();
+        Some(MappedView::new(
+            bytes,
+            object_architecture(&self.arch().archid),
+            !translate.is_big_endian(),
+        ))
     }
 
     /// Scale a user-facing raw address to the engine's byte offset without
@@ -4674,6 +4695,7 @@ fn empty_program(
         assertion_outcomes: Vec::new(),
         pending_prototypes: BTreeMap::new(),
         raw_address_units: None,
+        memory_map: None,
         import_slots: Default::default(),
         function_address_aliases: BTreeMap::new(),
         symbol_underscore_prefix: false,
@@ -4887,12 +4909,18 @@ pub(crate) fn bootstrap_memory_map(
             "memory-map ARM32 input requires an ISA, arm or thumb",
         ));
     }
-    let plan = crate::kuna_memorymap::plan(map, word_size, code_space.get_highest(), arm32)
-        .map_err(|e| KunaError::lowlevel(format!("memory map: {e}")))?;
+    let plan = crate::kuna_memorymap::plan(
+        map,
+        word_size,
+        code_space.get_highest(),
+        arm32,
+    )
+    .map_err(|e| KunaError::lowlevel(format!("memory map: {e}")))?;
     let bytes = MappedBytes::new(plan.regions)
         .map_err(|e| KunaError::lowlevel(format!("memory map: {e}")))?;
     let mut image = MappedLoadImage::new(label, bytes);
     image.attach_to_space(Rc::clone(&code_space));
+    let mapped = Arc::clone(image.bytes());
 
     let input_context_paints = install_input_isa(
         raw.sleigh_mut().base_mut().unwrap(),
@@ -4964,6 +4992,7 @@ pub(crate) fn bootstrap_memory_map(
     prog.pending_analysis = input_isa_stash(input_context_paints);
     prog.analysis_code_space = Some(code_space);
     prog.raw_address_units = Some((word_size, arm32));
+    prog.memory_map = Some(mapped);
     Ok(prog)
 }
 

@@ -5,11 +5,14 @@
 
 use std::path::PathBuf;
 
+use kuna_analysis::analyzers::strings::kuna_stringinv::{self, Query, Termination};
+use kuna_analysis::kuna_imageview::{ImageRegion, ImageView, ObjectView};
+use kuna_analysis::listing::xrefs::{self, XrefKind};
 use kuna_console::decompile_step::{decompile_one, DecompileSeed};
 use kuna_console::engine::{
     language_database, ArmIsa, Bootstrap, ConsoleProgram, LoadEntry, LoadMap, LoadRegion,
 };
-use kuna_console::inspect::section_rows;
+use kuna_console::inspect::{data_uses_in, function_xrefs_in, section_rows, string_uses_in};
 use kuna_decomp::decompile_drive::print_c;
 use kuna_decomp::kuna_loadoptions::{environment_fallbacks, LoadOptions};
 use kuna_decomp::kuna_memoryspecs::SpecRoot;
@@ -78,6 +81,25 @@ fn flash() -> Vec<u8> {
     words.iter().flat_map(|half| half.to_le_bytes()).collect()
 }
 
+/// `flash()` followed by `get_msg`, which returns the address of a string
+/// stored after its literal pool.
+const GET_MSG: u64 = 0x64;
+const MESSAGE: u64 = 0x6c;
+const TEXT: &str = "hello from flash";
+
+fn flash_with_message() -> Vec<u8> {
+    let mut bytes = flash();
+    assert_eq!(bytes.len() as u64, GET_MSG);
+    // ldr r0,[pc,#0]; bx lr; .word FLASH+MESSAGE
+    for half in [0x4800u16, 0x4770] {
+        bytes.extend(half.to_le_bytes());
+    }
+    bytes.extend(((FLASH + MESSAGE) as u32).to_le_bytes());
+    bytes.extend(TEXT.as_bytes());
+    bytes.push(0);
+    bytes
+}
+
 fn entry(offset: u64, name: &str) -> LoadEntry {
     LoadEntry::new(FLASH + offset + 1).named(name)
 }
@@ -116,6 +138,17 @@ fn decompile(prog: &mut ConsoleProgram, func: &str) -> String {
         .result
         .expect("decompile succeeds");
     print_c(prog.arch_mut(), &fd)
+}
+
+/// The firmware with `get_msg` and its string, `get_msg` an entry.
+fn loaded_with_message() -> ConsoleProgram {
+    let mut map = firmware_map();
+    map.regions[0] = LoadRegion::bytes(FLASH, flash_with_message()).executable(true);
+    let map = map.entry(entry(GET_MSG, "get_msg"));
+    let mut prog = load(&map).expect("bootstrap the memory map");
+    prog.commit_pending_analysis()
+        .expect("analysis commit succeeds");
+    prog
 }
 
 fn loaded() -> ConsoleProgram {
@@ -306,6 +339,96 @@ fn a_language_database_loads_the_same_program() {
 }
 
 #[test]
+fn the_reference_walk_finds_a_direct_call_in_a_memory_map() {
+    let prog = loaded_with_message();
+    let view = prog.image_view().expect("a memory-map program has an image view");
+    let entries: Vec<u64> = prog
+        .function_entries_canonical()
+        .iter()
+        .map(|e| e.addr.get_offset())
+        .collect();
+    let seeds = xrefs::discovery_seeds_in(&view, &entries, prog.arch().analysis_funcstart_patterns);
+    let index = xrefs::build_in(&view, prog.arch(), prog.arch().translate(), &seeds);
+    let calls: Vec<(u64, XrefKind)> = index
+        .refs_to(FLASH + 0x60)
+        .iter()
+        .map(|r| (r.from, r.kind))
+        .collect();
+    assert_eq!(calls, vec![(FLASH + 0x52, XrefKind::Call)]);
+    assert_eq!(index.function_containing(FLASH + 0x52), Some(FLASH + 0x50));
+    assert!(index.unread_tables_in(&view, prog.arch(), None).is_empty());
+}
+
+#[test]
+fn the_inventory_finds_a_string_in_flash_and_the_load_that_uses_it() {
+    let prog = loaded_with_message();
+    let view = prog.image_view().expect("a memory-map program has an image view");
+    let query = Query {
+        min_len: 5,
+        ascii: true,
+        utf8: false,
+        utf16: false,
+        section: None,
+        termination: Termination::Nul,
+    };
+    let inventory = kuna_stringinv::inventory_in(&view, &query);
+    assert!(inventory.regions.is_empty());
+    let found = inventory
+        .strings
+        .iter()
+        .find(|s| s.text == TEXT)
+        .expect("the string in flash is found");
+    assert_eq!((found.addr, found.section.as_deref()), (FLASH + MESSAGE, None));
+    let uses = string_uses_in(&prog, &view, &[(found.addr, u64::from(found.byte_len))]);
+    let sites: Vec<(u64, Option<&str>)> = uses[0]
+        .iter()
+        .map(|u| (u.row.site, u.row.name.as_deref()))
+        .collect();
+    assert_eq!(sites, vec![(FLASH + GET_MSG, Some("get_msg"))]);
+
+    let xrefs = function_xrefs_in(&prog, &view, FLASH + 0x60);
+    assert_eq!(xrefs.callers.len(), 1);
+    assert_eq!(xrefs.callers[0].name.as_deref(), Some("main"));
+    assert_eq!(xrefs.callers[0].site, FLASH + 0x52);
+
+    let data_uses = data_uses_in(
+        &prog,
+        &view,
+        FLASH + MESSAGE,
+        FLASH + MESSAGE + TEXT.len() as u64 + 1,
+        &[FLASH + MESSAGE],
+    );
+    assert!(
+        data_uses
+            .iter()
+            .any(|(to, u)| *to == FLASH + MESSAGE && u.row.site == FLASH + GET_MSG),
+        "expected get_msg to reference the flash message: {data_uses:?}"
+    );
+}
+
+#[test]
+fn a_memory_map_view_states_the_target_and_regions() {
+    let prog = loaded();
+    let view = prog.image_view().expect("a memory-map program has an image view");
+    assert_eq!(view.architecture(), object::Architecture::Arm);
+    assert!(view.is_little_endian());
+    let spans: Vec<(u64, bool, bool)> = view
+        .regions()
+        .iter()
+        .map(|r| (r.address, r.code, r.write))
+        .collect();
+    assert_eq!(
+        spans,
+        vec![
+            (FLASH, true, false),
+            (SRAM, false, true),
+            (ROM, false, false),
+            (PERIPH, false, true),
+        ]
+    );
+}
+
+#[test]
 fn sanitizes_entry_names_on_commit() {
     let map = LoadMap::new()
         .region(LoadRegion::bytes(FLASH, flash()).executable(true))
@@ -341,6 +464,46 @@ fn sanitizes_entry_names_on_commit() {
     assert_eq!(col_prog.find_entry_at(FLASH).unwrap().name, default_second);
     let second = col_prog.find_entry_at(FLASH + 0x08).unwrap();
     assert_eq!(second.name, format!("{default_second}_2"));
+}
+
+#[test]
+fn sixteen_bit_memory_map_runs_image_view_walks_without_panicking() {
+    // MSP430 `ret` (0x4130) at 0xc000, string at 0xd000, 16-bit pointer to it at 0xd010.
+    let mut rodata = b"hello msp430\0\0\0\0".to_vec();
+    rodata.extend(0xd000u16.to_le_bytes());
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0xc000, [0x30, 0x41]).executable(true))
+        .region(LoadRegion::bytes(0xd000, rodata))
+        .entry(LoadEntry::new(0xc000).named("start"));
+    let options = LoadOptions::default();
+    let mut prog = Bootstrap::new(&specs())
+        .target("TI_MSP430:LE:16:default")
+        .options(&options)
+        .memory_map("msp430.bin", &map)
+        .expect("bootstrap 16-bit memory map");
+    prog.commit_pending_analysis().expect("commit");
+    let view = prog.image_view().expect("image view");
+    assert_eq!(view.architecture(), object::Architecture::Msp430);
+    let seeds = xrefs::discovery_seeds_in(&view, &[0xc000], true);
+    let index = xrefs::build_in(&view, prog.arch(), prog.arch().translate(), &seeds);
+    assert!(index.is_decoded(0xc000));
+    assert!(index.unread_tables_in(&view, prog.arch(), None).is_empty());
+    let query = Query {
+        min_len: 5,
+        ascii: true,
+        utf8: false,
+        utf16: false,
+        section: None,
+        termination: Termination::Nul,
+    };
+    let inventory = kuna_stringinv::inventory_in(&view, &query);
+    let found = inventory
+        .strings
+        .iter()
+        .find(|s| s.text == "hello msp430")
+        .expect("16-bit map string found");
+    let uses = string_uses_in(&prog, &view, &[(found.addr, u64::from(found.byte_len))]);
+    assert_eq!(uses.len(), 1);
 }
 
 #[test]
@@ -455,4 +618,74 @@ fn large_executable_zero_filled_region_is_not_swept_by_raw_discovery() {
     assert_ne!(sdram_flags & section_flags::CODE, 0);
     assert_ne!(sdram_flags & section_flags::NOLOAD, 0);
     assert_eq!(sdram_flags & section_flags::READONLY, 0);
+}
+
+#[test]
+fn real_elf_through_non_object_image_view_matches_object_walks() {
+    struct NoObjectView<'a, 'd>(ObjectView<'a, 'd>);
+    impl ImageView for NoObjectView<'_, '_> {
+        fn architecture(&self) -> object::Architecture {
+            self.0.architecture()
+        }
+        fn is_little_endian(&self) -> bool {
+            self.0.is_little_endian()
+        }
+        fn regions(&self) -> Vec<ImageRegion<'_>> {
+            self.0.regions()
+        }
+    }
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../kuna-analysis/tests/fixtures/poolref_arm_le32");
+    let raw = std::fs::read(&path).expect("read fixture");
+    let file = object::File::parse(&*raw).expect("parse ELF");
+    let options = LoadOptions::default();
+    let mut prog = Bootstrap::new(&specs())
+        .options(&options)
+        .image(path.to_str().unwrap())
+        .expect("bootstrap fixture");
+    prog.commit_pending_analysis().expect("commit");
+
+    let no_obj = NoObjectView(ObjectView::new(&file));
+    let query = Query {
+        min_len: 4,
+        ascii: true,
+        utf8: false,
+        utf16: false,
+        section: None,
+        termination: Termination::Nul,
+    };
+    let obj_strings: Vec<(u64, String)> = kuna_stringinv::inventory(&file, &query)
+        .strings
+        .into_iter()
+        .map(|s| (s.addr, s.text))
+        .collect();
+    let view_strings: Vec<(u64, String)> = kuna_stringinv::inventory_in(&no_obj, &query)
+        .strings
+        .into_iter()
+        .map(|s| (s.addr, s.text))
+        .collect();
+    assert_eq!(view_strings, obj_strings);
+
+    let entries: Vec<u64> = prog
+        .function_entries_canonical()
+        .iter()
+        .map(|e| e.addr.get_offset())
+        .collect();
+    let obj_index = xrefs::build(&file, prog.arch(), prog.arch().translate(), &entries);
+    let view_index = xrefs::build_in(&no_obj, prog.arch(), prog.arch().translate(), &entries);
+    assert_eq!(view_index.instruction_count(), obj_index.instruction_count());
+    for &entry in &entries {
+        let obj_refs: Vec<(u64, u64, XrefKind)> = obj_index
+            .refs_from_function(entry)
+            .into_iter()
+            .map(|r| (r.from, r.to, r.kind))
+            .collect();
+        let view_refs: Vec<(u64, u64, XrefKind)> = view_index
+            .refs_from_function(entry)
+            .into_iter()
+            .map(|r| (r.from, r.to, r.kind))
+            .collect();
+        assert_eq!(view_refs, obj_refs, "entry 0x{entry:x}");
+    }
 }
