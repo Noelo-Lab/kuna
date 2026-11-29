@@ -4175,7 +4175,7 @@ fn carmel_compact_logic_rmw_routes_execute_in_emitted_c() {
                 for address in [0x4048, 0x404a, 0x8040, 0xc044] {
                     kuna.args(["--assert", &format!("data [data,{address:#x}] volatile unsigned short cell_{address:x}")]);
                 }
-                for (i, reg) in ["A2L", "A4H", "FF1", "RN2", "EST", "ECFG", "PACFG", "RM4", "RL4"].into_iter().enumerate() {
+                for (i, reg) in ["A2L", "A4H", "FF1", "RN2", "EST", "ECFG", "PACFG", "RM4", "RL4", "EST_LIVE_IN"].into_iter().enumerate() {
                     kuna.args(["--assert", &format!("param {i} %{reg} unsigned short in_{}", reg.to_ascii_lowercase())]);
                 }
                 let output = common::process::required_output(&mut kuna);
@@ -4187,7 +4187,7 @@ fn carmel_compact_logic_rmw_routes_execute_in_emitted_c() {
                 let right_data = if route == 7 && enabled == 1 { 0x9274 } else { 0x1234 };
                 writeln!(calls,
                     "cell_4048=0x71bb; cell_404a=0x5dda; cell_8040=0x7c4b; cell_c044=0x1234;\n\
-                     if ({name}(0x4b74,0xf4c5,0x1234,3,0,0,0,0,0) != {expected:#x} || \
+                     if ({name}(0x4b74,0xf4c5,0x1234,3,0,0,0,0,0,0) != {expected:#x} || \
                      cell_4048 != {left_data:#x} || cell_c044 != {right_data:#x} || \
                      cell_404a != 0x5dda || cell_8040 != 0x7c4b) return {};",
                     1 + route * 2 + enabled,
@@ -14335,5 +14335,79 @@ fn carmel_older_result_window_rejects_an_alu_producer_before_loadce_not() {
     assert!(!output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("older result window"), "{stderr}");
+    fs::remove_file(binary).unwrap();
+}
+fn loadce_not_with_follower(follower: [u8; 6]) -> std::process::Output {
+    let binary = common::scratch_file("carmel-after-loadce-not", "bin");
+    let code: [[u8; 6]; 8] = [
+        [0x80, 0x00, 0x04, 0xc6, 0x42, 0xac],
+        [0x80, 0x00, 0x02, 0xc6, 0x42, 0xb4],
+        [0x80, 0x80, 0x40, 0xc6, 0x42, 0x88],
+        [0x80, 0xc0, 0x40, 0xc6, 0x42, 0x8c],
+        [0x80, 0x40, 0x48, 0xc6, 0x42, 0x94],
+        [0x80, 0x00, 0xff, 0xcd, 0xe6, 0xc0],
+        follower,
+        [0x2b, 0xd8, 0x00, 0x2b, 0xec, 0x00],
+    ];
+    fs::write(&binary, code.as_flattened()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .arg("decompile")
+        .arg(&binary)
+        .args([
+            "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+            "--json", "--assert-strict", "--assert", "return %R2 unsigned short",
+        ])
+        .output()
+        .unwrap();
+    fs::remove_file(binary).unwrap();
+    output
+}
+
+#[test]
+fn carmel_younger_result_window_rejects_a_consumer_after_loadce_not() {
+    // A CE-gated load at the first younger issue writes CECFG/EST, so it is
+    // still an address-admission consumer for the younger window.
+    let output = loadce_not_with_follower([0x8c, 0x00, 0x01, 0xcd, 0xe4, 0xb3]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("younger result window"), "{stderr}");
+}
+
+#[test]
+fn carmel_younger_result_window_rejects_a_conditional_return_after_loadce_not() {
+    let output = loadce_not_with_follower([0x2b, 0xe0, 0x70, 0x2b, 0xec, 0x00]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("younger result window"), "{stderr}");
+}
+
+#[test]
+fn carmel_younger_result_window_admits_a_ce_gated_result_after_loadce_not() {
+    let binary = common::scratch_file("carmel-ce-result-after-loadce-not", "bin");
+    let code: [[u8; 6]; 8] = [
+        [0x80, 0x00, 0x04, 0xc6, 0x42, 0xac],
+        [0x80, 0x00, 0x02, 0xc6, 0x42, 0xb4],
+        [0x80, 0x80, 0x40, 0xc6, 0x42, 0x88],
+        [0x80, 0xc0, 0x40, 0xc6, 0x42, 0x8c],
+        [0x80, 0x40, 0x48, 0xc6, 0x42, 0x94],
+        [0x80, 0x00, 0xff, 0xcd, 0xe6, 0xc0],
+        [0x00, 0x12, 0x34, 0xc6, 0x42, 0x40],
+        [0x2b, 0xd8, 0x00, 0x2b, 0xec, 0x00],
+    ];
+    fs::write(&binary, code.as_flattened()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .arg("decompile")
+        .arg(&binary)
+        .args([
+            "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+            "--json", "--assert-strict", "--assert", "return %A0L unsigned short",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let function = &json["functions"][0];
+    assert!(function["error"].is_null(), "{function}");
+    assert!(function["code"].as_str().unwrap().contains("0x1234"), "{function}");
     fs::remove_file(binary).unwrap();
 }

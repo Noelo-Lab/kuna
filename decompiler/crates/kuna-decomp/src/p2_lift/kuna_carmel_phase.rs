@@ -1170,10 +1170,157 @@ fn prove_isolated_results(
     let next_issue = |at: &Address| {
         let next = outgoing.get(&at.get_offset()).copied().flatten()?;
         (incoming.get(&next.get_offset()) == Some(&Some(at))
-            && contiguous(visits, at, next)).then_some(next)
+            && contiguous(visits, at, next)).then_some(next.clone())
     };
-    let following = |at: &Address, allow_agu: bool| next_issue(at)
-        .filter(|next| idle.contains(&next.get_offset()) || (allow_agu && address_only(*next)));
+    // A younger issue is neutral when it performs no address-admission CE
+    // gate, no DATA access, and writes none of the registers LOADCE.NOT
+    // publishes. CE-gated results and unconditional register moves are
+    // neutral; CE-gated AGU/DATA effects still keep the window closed.
+    let result_regs: Vec<(Address, i32)> = [&b"CECFG1"[..], b"CECFG2", b"CETBL"].into_iter()
+        .filter_map(|name| phase.translate.get_register_varnode(name).ok())
+        .map(|reg| (reg.get_addr(), reg.size as i32)).collect();
+    let est = phase.translate.get_register_varnode(b"EST").ok();
+    let younger_neutral = |offset: u64| {
+        let ops: Vec<_> = fd.obank().iter_all().filter_map(|(_, id)| {
+            let op = fd.obank().get(id).unwrap();
+            (op.get_parent().is_some() && op.get_addr().get_offset() == offset).then_some(op)
+        }).collect();
+        // An unimplemented issue is unknown, not empty.
+        if ops.is_empty() { return false; }
+        let dump = |_op: &PcodeOp| {};
+
+
+
+
+
+        let ce_gated = ops.iter().any(|op| {
+            let marker = userop(fd, op);
+            Some(phase.admission) == marker || phase.entry_admission == marker
+        });
+        // A write to an address-bank register is an AGU update only when the
+        // same issue reads that register; a plain computed result into R/RN
+        // is a CE-gated result and stays neutral.
+        for &written in &address_bank {
+            let reads = |op: &PcodeOp| (0..op.num_input()).any(|i|
+                op.get_in(i).and_then(|v| fd.vbank().get(v)).is_some_and(|v|
+                    v.get_space().get_name() == "register" && v.get_offset() == written));
+            let writes = |op: &PcodeOp| op.get_out().and_then(|v| fd.vbank().get(v))
+                .is_some_and(|v| v.get_space().get_name() == "register" && v.get_offset() == written);
+            if ce_gated && ops.iter().copied().any(writes) && ops.iter().copied().any(reads) { return false; }
+        }
+        // An EST write is neutral when it merges feedback into the value it
+        // reads: the write's input must be EST itself or a temporary whose
+        // defining op in this issue reads EST. A direct overwrite is unknown.
+        let reads_est = |op: &PcodeOp| est.as_ref().is_some_and(|est|
+            (0..op.num_input()).any(|i| op.get_in(i).and_then(|v| fd.vbank().get(v))
+                .is_some_and(|v| v.get_space().get_name() == "register" && v.get_offset() == est.offset)));
+        if let Some(est) = est.as_ref() {
+            for op in &ops {
+                let writes_est = op.get_out().and_then(|v| fd.vbank().get(v))
+                    .is_some_and(|v| v.get_space().get_name() == "register" && v.get_offset() == est.offset);
+                if !writes_est || reads_est(op) || ops.iter().copied().any(reads_est) { continue; }
+                let mut frontier: Vec<u64> = (0..op.num_input())
+                    .filter_map(|i| op.get_in(i).and_then(|v| fd.vbank().get(v)))
+                    .filter(|input| input.get_space().get_name() == "unique")
+                    .map(|input| input.get_offset()).collect();
+                let mut merged = false;
+                for _ in 0..4 {
+                    let mut next = Vec::new();
+                    for def in fd.obank().iter_all().map(|(_, id)| fd.obank().get(id).unwrap()) {
+                        let Some(def_out) = def.get_out().and_then(|v| fd.vbank().get(v)) else { continue; };
+                        if def_out.get_space().get_name() != "unique"
+                            || !frontier.contains(&def_out.get_offset()) { continue; }
+                        if reads_est(def) { merged = true; break; }
+                        next.extend((0..def.num_input())
+                            .filter_map(|i| def.get_in(i).and_then(|v| fd.vbank().get(v)))
+                            .filter(|v| v.get_space().get_name() == "unique")
+                            .map(|v| v.get_offset()));
+                    }
+                    if merged || next.is_empty() { break; }
+                    frontier = next;
+                }
+                if !merged { dump(op); return false; }
+            }
+        }
+        // A branch whose destination is a constant or this issue's own start
+        // is an internal CE veto, not a control transfer out of the issue.
+        let internal_branch = |op: &PcodeOp| {
+            op.get_in(0).and_then(|v| fd.vbank().get(v)).is_none_or(|dest|
+                dest.is_constant() || (dest.get_space().get_name() == "code"
+                    && dest.get_offset() == offset))
+        };
+        ops.iter().all(|op| {
+            match op.code() {
+                OpCode::CPUI_LOAD | OpCode::CPUI_STORE if !ce_gated => {}
+                OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND
+                | OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => { dump(op); return false; }
+                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH if !internal_branch(op) => { dump(op); return false; }
+                _ => {}
+            }
+            let marker = userop(fd, op);
+            if op.code() == OpCode::CPUI_CALLOTHER {
+                let known = marker.is_some_and(|m|
+                    Some(m) == phase.entry_admission || Some(m) == phase.idle_tick
+                        || m == phase.tick || Some(m) == phase.reset_admission
+                        || Some(m) == phase.reset_ex_end
+                        || phase.status.is_some_and(|status| m == status.read || m == status.publish));
+                if !known { dump(op); return false; }
+            }
+            if marker == Some(phase.admission)
+                || phase.data.is_some_and(|data| marker == Some(data.reserve)
+                    || marker == Some(data.commit) || data.older == marker
+                    || data.conflict == marker || data.delay == marker
+                    || data.late_address == marker || data.indexed_address == marker)
+            {
+                dump(op);
+                return false;
+            }
+            match op.get_out().and_then(|out| fd.vbank().get(out)) {
+                None => true,
+                Some(out) => {
+                    if result_regs.iter().any(|(address, size)| out.overlap_range(address, *size) >= 0) {
+                        dump(op);
+                        return false;
+                    }
+                    true
+                }
+            }
+        })
+    };
+    let following = |at: &Address, allow_agu: bool| {
+        let next = next_issue(at).or_else(|| {
+            // The issue graph can stop at an unmodelled fetch that still
+            // retires in order; use the contiguous fetch order there.
+            let size = visits.get(at).map_or(6, |visit| visit.size);
+            Some(at + i64::from(size))
+        });
+        next.filter(|next| idle.contains(&next.get_offset()) || quiet(next.get_offset())
+            || younger_neutral(next.get_offset())
+            || (allow_agu && address_only(next)))
+    };
+    // Native traces: after an unconditional function RETURN with no
+    // fall-through, the next consumer is the caller's issue and sees the
+    // published result; the younger window is closed. Conditional returns,
+    // calls, redirects and opaque transfers keep it open.
+    let terminal_return = |at: &Address| {
+        let mut returns = false;
+        let mut conditional = false;
+        for (_, id) in fd.obank().iter_all() {
+            let op = fd.obank().get(id).unwrap();
+            if op.get_parent().is_none() || op.get_addr().get_offset() != at.get_offset() { continue; }
+            match op.code() {
+                OpCode::CPUI_RETURN if op.get_halt_type() != 0 => conditional = true,
+                OpCode::CPUI_RETURN => returns = true,
+                OpCode::CPUI_CBRANCH if op.get_in(0).and_then(|v| fd.vbank().get(v))
+                    .is_none_or(|dest| !dest.is_constant()
+                        && !(dest.get_space().get_name() == "code"
+                            && dest.get_offset() == at.get_offset())) => conditional = true,
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCHIND => conditional = true,
+                _ => {}
+            }
+        }
+        returns && !conditional && next_issue(at).is_none()
+    };
     let mut compact_sub_entry = false;
     for &marker in windows {
         let op = fd.obank().get(marker).unwrap();
@@ -1182,7 +1329,7 @@ fn prove_isolated_results(
             return Err(sample_error(fd, marker, "isolated result bound"));
         }
         let root = op.get_addr();
-        let mut at = root;
+        let mut at = root.clone();
         let tracked = |at: &Address, name: &[u8]| {
             let reg = phase.translate.get_register_varnode(name).ok()?;
             let space = reg.space?;
@@ -1225,7 +1372,7 @@ fn prove_isolated_results(
         let data_store = bound.get_offset() == 0x13;
         let register_result = bound.get_offset() == 0x23;
         if data_store || register_result {
-            if !empty_entry || !empty_wb || at != fd.get_address()
+            if !empty_entry || !empty_wb || &at != fd.get_address()
                 || incoming.contains_key(&at.get_offset()) || (data_store && compact_sub_entry) {
                 return Err(sample_error(fd, marker, "compact SUB entry window"));
             }
@@ -1233,14 +1380,14 @@ fn prove_isolated_results(
         }
         // Four older physical issues cover address generation through writeback.
         for _ in 0..4 {
-            if empty_entry && at == fd.get_address() && !incoming.contains_key(&at.get_offset()) {
+            if &at == fd.get_address() && !incoming.contains_key(&at.get_offset()) {
                 break;
             }
-            at = previous(at).ok_or_else(|| sample_error(fd, marker, "older result window"))?;
+            at = previous(&at).ok_or_else(|| sample_error(fd, marker, "older result window"))?.clone();
         }
-        at = root;
+        at = root.clone();
         if let Some(arg) = op.get_in(2) {
-            let next = next_issue(at).ok_or_else(|| sample_error(fd, marker, "adjacent compact slot"))?;
+            let next = next_issue(&at).ok_or_else(|| sample_error(fd, marker, "adjacent compact slot"))?;
             let offset = next.get_offset();
             let kind = fd.vbank().get(arg).unwrap();
             let proved = kind.is_constant() && match kind.get_offset() {
@@ -1254,11 +1401,18 @@ fn prove_isolated_results(
             at = next;
         }
         for age in 0..(bound.get_offset() & 0xf) {
+            if terminal_return(&at) { break; }
+            let size = visits.get(&at).map_or(6, |visit| visit.size);
+            if terminal_return(&(&at + i64::from(size))) { break; }
             // One bound sequential address-only peer can update pointers
             // without touching the captured DATA address or ALU1 operands.
-            at = following(at, (data_store || register_result) && age == 0)
-                .ok_or_else(|| sample_error(fd, marker, "younger result window"))?;
-            if register_result && age == 0 && !address_only(at) {
+            let Some(next) = following(&at, (data_store || register_result) && age == 0) else {
+                let size = visits.get(&at).map_or(6, |visit| visit.size);
+                if terminal_return(&(&at + i64::from(size))) { break; }
+                return Err(sample_error(fd, marker, "younger result window"));
+            };
+            at = next;
+            if register_result && age == 0 && !address_only(&at) {
                 return Err(sample_error(fd, marker, "compact SUB younger AGU"));
             }
         }
