@@ -3153,6 +3153,10 @@ macro compact_bank_ports(selected) {
   <done>
 }
 
+# A mask of zero exchanges no pointer bank. Keep that form free of RMx writes
+# (and of the derived alignment refresh) instead of relying on untaken branches.
+compact_bank_address: "BANKXCHG" is
+    (slot_0_22=0x2b8000 | slot_0_22=0x2b8002) { }
 compact_bank_address: "BANKXCHG" bank_exchange_mask is slot_14_22=0xae & slot_0_0=0 & bank_exchange_mask {
     compact_bank_ports(bank_exchange_mask);
 }
