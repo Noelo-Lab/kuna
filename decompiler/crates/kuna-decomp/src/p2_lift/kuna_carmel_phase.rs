@@ -227,7 +227,7 @@ impl<'a> PhaseDecode<'a> {
     }
 
     pub(crate) fn lower(&self, fd: &mut Funcdata, visits: &VisitedMap) -> KunaResult<()> {
-        seed_modulo_alignment(fd, self.translate)?;
+        seed_modulo_alignment(fd, self.translate, self.arch)?;
         let mut markers = Vec::new();
         let mut delay_queries = Vec::new();
         let mut slot_clocks = BTreeMap::<u64, usize>::new();
@@ -2055,7 +2055,8 @@ fn same_word(fd: &Funcdata, a: Option<VarnodeId>, b: Option<VarnodeId>) -> bool 
 /// (`RMx_ALIGN`) is otherwise an undefined caller-side input. Recompute it at
 /// the function entry when the function reads it, so the emitted C has a
 /// defined value for the implicit-window path.
-fn seed_modulo_alignment(fd: &mut Funcdata, translate: &dyn EngineTranslate) -> KunaResult<()> {
+fn seed_modulo_alignment(fd: &mut Funcdata, translate: &dyn EngineTranslate,
+    arch: &Architecture) -> KunaResult<()> {
     let Some(first) = fd.obank().iter_all().filter_map(|(_, id)| {
         let op = fd.obank().get(id)?;
         (op.get_parent().is_some() && op.get_addr() == fd.get_address()).then_some(id)
@@ -2066,6 +2067,18 @@ fn seed_modulo_alignment(fd: &mut Funcdata, translate: &dyn EngineTranslate) -> 
         (b"RM4", b"RM4_ALIGN"), (b"RM6", b"RM6_ALIGN")] {
         let aligned = translate.get_register_varnode(alignment)
             .map_err(|_| KunaError::lowlevel("Carmel modulo alignment register is missing"))?;
+        // The derived alignment is a separate architectural register: a
+        // caller can leave any value in it, and a tracked entry supplies the
+        // live one. Only synthesize the derivation when the entry leaves the
+        // register untracked.
+        let tracked = aligned.space.as_ref().is_some_and(|space| {
+            arch.with_context_db(|db| db.get_tracked_set(fd.get_address()).iter().any(|value| {
+                value.loc.offset == aligned.offset && value.loc.size == aligned.size
+                    && value.loc.space.as_ref()
+                        .is_some_and(|tracked| tracked.get_index() == space.get_index())
+            }))
+        });
+        if tracked { continue; }
         let read = fd.obank().iter_all().any(|(_, id)| {
             let op = fd.obank().get(id).unwrap();
             (0..op.num_input()).any(|slot| op.get_in(slot).and_then(|vn| fd.vbank().get(vn))
