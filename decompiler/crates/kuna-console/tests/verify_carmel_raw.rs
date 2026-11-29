@@ -456,15 +456,32 @@ fn a_reserved_compact_operand_stops_its_issue_before_any_peer_executes() {
 
 #[test]
 fn an_unbound_wide_extract_descriptor_cannot_issue() {
-    for (selector, rejected) in [(0xfc, false), (0xfd, true), (0xfe, false), (0xff, true)] {
+    // The 0x3d/0x3f selector variants have no bound FF descriptor pair and
+    // stop before issue; the 0x3c/0x3e variants are checked below.
+    for selector in [0xfd, 0xff] {
         let program = raw(&[selector, 0x89, 0x61, 0xf7, 0x8e, 0x8b], 0, &[0]).unwrap();
         assert_eq!(program.disassemble_at(0).unwrap().0, 6);
-        let result = program.raw_pcode_at(0);
-        if rejected {
-            assert!(matches!(result, Err(KunaError::BadData { .. })));
-        } else {
-            assert!(matches!(result, Err(KunaError::Unimpl { .. })));
-        }
+        assert!(matches!(program.raw_pcode_at(0), Err(KunaError::BadData { .. })));
+    }
+}
+
+#[test]
+fn bounded_wide_extract_lifts_the_ff_descriptor_pair() {
+    // The 0x3c/0x3e variants bind the FF count/offset pair: two DATA word
+    // loads (the long source plus its high word) and BTR2/EST publication.
+    for selector in [0xfc, 0xfe] {
+        let program = raw(&[selector, 0x89, 0x61, 0xf7, 0x8e, 0x8b], 0, &[0]).unwrap();
+        assert_eq!(program.disassemble_at(0).unwrap().0, 6);
+        let (len, ops) = program.raw_pcode_at(0).expect("bounded extract lifts");
+        assert_eq!(len, 6);
+        assert_eq!(ops.iter().filter(|op| op.opcode == "LOAD").count(), 2);
+        let writes = |offset: u64| {
+            ops.iter().any(|op| {
+                op.output.as_ref().is_some_and(|v| v.space == "register" && v.offset == offset && v.size == 2)
+            })
+        };
+        assert!(writes(0x84), "BTR2 is published");
+        assert!(writes(0xb4), "EST is published");
     }
 }
 

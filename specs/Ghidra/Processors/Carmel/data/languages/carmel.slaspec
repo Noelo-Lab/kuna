@@ -15437,22 +15437,16 @@ macro wide_extract_btr2(source, signed_result) {
 
 @define WIDE_EXTRACT_BTR2 "$(WIDE_ORIGINAL_BITS) & packed_dst=0xe & packed_lhs_group=8 & wide_0_0=1 & (wide_40_45=0x3c | wide_40_45=0x3e) & wide_bitfield_data"
 
-# The descriptor word selects the count/offset source. Native binds the FF
-# pair for the ordinary encodings; a register descriptor (rf4/ff12, word
-# 0x8961) has no bound count/offset pair and must not issue as a raw
-# instruction. The pipeline model keeps the encoding decodable so an
-# invalid-fetch stop still has a complete function to structure.
+# The 0x3c/0x3e selector variants bind the FF count/offset pair and execute.
+# The 0x3d/0x3f variants have no bound descriptor constructor and stop before
+# issue.
 :EXTRACTS "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xeb {
     wide_extract_btr2(wide_bitfield_data, 1:1);
 }
-:EXTRACTS "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xeb
-    & carmel_phase_emit=0 & bitfield_descriptor=0x8961 unimpl
 
 :EXTRACTZ "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xef {
     wide_extract_btr2(wide_bitfield_data, 0:1);
 }
-:EXTRACTZ "BTR2",wide_bitfield_data,"FF2:FF1" is $(WIDE_EXTRACT_BTR2) & packed_opcode=0xef
-    & carmel_phase_emit=0 & bitfield_descriptor=0x8961 unimpl
 
 @undef WIDE_EXTRACT_BTR2
 
