@@ -1472,6 +1472,30 @@ The printer then renders the `PTRADD` like any other (§9.2, §9.5):
 `&((T *)p)[k]` as a value, or `(T *)p + k` with `arraynotation off`, so the one
 spelling decision stays with that option.
 
+The index of a byte-stride `PTRADD` whose base is an absolute location (a
+constant address, or a `PTRSUB` off a constant such as the global spacebase;
+`printc.rs (absolute_location_base)`) is an unsigned byte offset of the
+pointer's width when it carries a constant that, read unsigned at that width
+and added to the base address without passing the pointer width, lands inside
+a known object (`printc.rs (index_offset_names_object)`). A register base, the
+stack or frame pointer included, is a variable, so `((char *)v4)[-4]` keeps its
+sign; so does a wider element, whose index counts elements, not bytes. On a two-byte-int
+target `0x8040` names that address, while the same bits printed as `-0x7fc0`
+name a different one once the host widens them. `op_ptradd_ir` pushes such an
+index with the `ABSOLUTE_INDEX` modifier, which keeps its constants unsigned,
+and casts a non-constant index to the pointer-width unsigned integer. The
+modifier covers only the index's own sum (`INT_ADD`, `INT_SUB`, `INT_MULT`,
+`COPY`, `CAST`): `push_vn_ir_body` clears it for any other operation inside the
+index, so a nested load, call, comparison or division keeps its signed
+constants (`mem[(unsigned short)(gp[-1] + 0x8040)]`, not `gp[0xffff]`).
+`mem[a0 + 0x8040]` prints as `mem[(unsigned short)(a0 + 0x8040)]`, because the
+machine wraps the sum and C does not. A constant index cannot wrap and keeps
+its bare spelling. A constant that names no object stays a signed delta
+(`p[-1]`, `myarr[i + -1]`). The cast keeps the bits the operation keeps, so no
+computed value changes, and the rule has no option. Only the C printer applies
+it: the Rust and Go printers still render such an index signed
+(`i16::wrapping_add(a0,-0x7fc0) as usize`, `a0 + -32704`), as they did before.
+
 The computed value is unchanged: `k * sizeof(T)` is the original offset, the
 base is converted pointer to pointer with no integer in between (or, under a
 shared cast, from the integer the integer form converted too), the element

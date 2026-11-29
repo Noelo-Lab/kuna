@@ -823,6 +823,9 @@ mod intermediate_float_rounding;
 #[path = "pointer_slot_casts.rs"]
 mod pointer_slot_casts;
 
+#[path = "ptradd_absolute_index.rs"]
+mod ptradd_absolute_index;
+
 #[path = "implied_word_casts.rs"]
 mod implied_word_casts;
 

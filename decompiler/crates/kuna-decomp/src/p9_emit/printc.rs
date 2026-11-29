@@ -9471,7 +9471,24 @@ impl PrintC {
                 // defOp->getOpcode()->push(this,defOp,op): `op` is the reading op
                 // (the C++ `readOp`), threaded so opIntSext/opIntZext can test
                 // isExtensionCastImplied against the surrounding expression.
+                let leaves_index = self.context.is_set(modifiers::ABSOLUTE_INDEX)
+                    && !matches!(
+                        fd.obank().get(defop).map(|o| o.code()),
+                        Some(
+                            OpCode::CPUI_INT_ADD
+                                | OpCode::CPUI_INT_SUB
+                                | OpCode::CPUI_INT_MULT
+                                | OpCode::CPUI_COPY
+                                | OpCode::CPUI_CAST
+                        )
+                    );
+                if leaves_index {
+                    self.context.unset_mod(modifiers::ABSOLUTE_INDEX);
+                }
                 self.op_push_ir(fd, arch, defop, Some(op));
+                if leaves_index {
+                    self.context.set_mod(modifiers::ABSOLUTE_INDEX);
+                }
                 return;
             }
         }
@@ -10453,6 +10470,38 @@ impl PrintC {
         if let Some(in0) = in0 {
             self.push_vn_ir_m(fd, arch, in0, op, m);
         }
+        // (kuna) An index into an absolute location is an unsigned byte offset
+        // of the pointer's width; an index into a variable base stays a signed
+        // delta (`p[-1]`).  When the offset can carry the sum past the pointer
+        // width, reduce the sum there: the machine wraps, C does not.
+        let byte_stride = fd
+            .obank()
+            .get(op)
+            .and_then(|o| o.get_in(2))
+            .and_then(|v| fd.vbank().get(v))
+            .is_some_and(|v| v.is_constant() && v.get_offset() == 1);
+        let absolute = in0.filter(|_| byte_stride).and_then(|base| Self::absolute_location_base(fd, base));
+        let address_index = match (absolute, in0.and_then(|b| fd.vbank().get(b)).map(|b| b.get_size()), in1) {
+            (Some(base), Some(size), Some(index)) if size > 0 => {
+                Self::index_offset_names_object(fd, arch, index, size, base)
+            }
+            _ => false,
+        };
+        let index_mods = if address_index { m | modifiers::ABSOLUTE_INDEX } else { m };
+        let wrap = if address_index && self.out_lang == crate::kuna_lang::OutLang::C {
+            let constant = in1.is_some_and(|i| fd.vbank().get(i).is_some_and(|v| v.is_constant()));
+            match in0.and_then(|b| fd.vbank().get(b)).map(|b| b.get_size()) {
+                Some(size) if !constant => {
+                    arch.types().get_base(size, crate::dtype::type_metatype::TYPE_UINT).ok()
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(utype) = &wrap {
+            self.push_cast_open(utype, op);
+        }
         if let Some(in1) = in1 {
             if self.out_lang == crate::kuna_lang::OutLang::Rust
                 && !self.options.nocasts
@@ -10461,8 +10510,104 @@ impl PrintC {
             {
                 return;
             }
-            self.push_vn_ir_m(fd, arch, in1, op, m);
+            self.push_vn_ir_m(fd, arch, in1, op, index_mods);
         }
+        if let Some(utype) = &wrap {
+            self.push_cast_close(utype);
+        }
+    }
+
+    /// (kuna) Does the index expression `vn` carry a constant whose
+    /// pointer-width representative, added to the absolute `base` address
+    /// without leaving the pointer width, names an address inside a known
+    /// object?  Such a constant is an absolute byte offset (it prints unsigned,
+    /// and a sum carrying it can leave the pointer width, so it is reduced
+    /// there); any other constant is a signed delta (`p[-1]`).
+    fn index_offset_names_object(
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        ptr_size: int4,
+        base: u64,
+    ) -> bool {
+        let bits = 8 * ptr_size as u32;
+        if !(8..=64).contains(&bits) {
+            return false;
+        }
+        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let top = 1u64 << (bits - 1);
+        let mut pending = vec![vn];
+        let mut visited = 0usize;
+        while let Some(cur) = pending.pop() {
+            visited += 1;
+            if visited > 16 {
+                return false;
+            }
+            let Some(v) = fd.vbank().get(cur) else { continue };
+            if v.is_constant() {
+                let off = v.get_offset() & mask;
+                if off & top == 0 {
+                    continue;
+                }
+                let Some(target) = base.checked_add(off).filter(|t| *t <= mask) else { continue };
+                let Some(data) = arch.manage().get_default_data_space() else { continue };
+                let address = Address::new(data.clone(), target);
+                if fd.get_arch().query_container_global(&address, 1, &Address::new_invalid()).is_some() {
+                    return true;
+                }
+                continue;
+            }
+            let Some(def) = v.get_def().and_then(|d| fd.obank().get(d)) else { continue };
+            if matches!(
+                def.code(),
+                OpCode::CPUI_COPY
+                    | OpCode::CPUI_CAST
+                    | OpCode::CPUI_INT_ADD
+                    | OpCode::CPUI_INT_SUB
+                    | OpCode::CPUI_INT_MULT
+                    | OpCode::CPUI_INT_LEFT
+                    | OpCode::CPUI_INT_RIGHT
+                    | OpCode::CPUI_INT_ZEXT
+                    | OpCode::CPUI_INT_SEXT
+                    | OpCode::CPUI_PTRADD
+            ) {
+                for i in 0..def.num_input() {
+                    if let Some(x) = def.get_in(i) {
+                        pending.push(x);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// (kuna) The address of `vn` when it is an absolute location — a constant
+    /// address or a `PTRSUB` off a constant (the global spacebase) — so an index
+    /// into it is an unsigned byte offset of the pointer's width rather than a
+    /// signed delta from a variable.  A register base, the stack pointer
+    /// included, is a variable and yields `None`.
+    fn absolute_location_base(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
+        let mut cur = vn;
+        for _ in 0..4 {
+            let v = fd.vbank().get(cur)?;
+            if v.is_constant() {
+                return Some(v.get_offset());
+            }
+            let def = v.get_def().and_then(|d| fd.obank().get(d))?;
+            match def.code() {
+                OpCode::CPUI_PTRSUB => {
+                    let base = def.get_in(0).and_then(|b| fd.vbank().get(b))?;
+                    let off = def.get_in(1).and_then(|o| fd.vbank().get(o))?;
+                    return (base.is_constant() && off.is_constant())
+                        .then(|| base.get_offset().wrapping_add(off.get_offset()));
+                }
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
+                    cur = def.get_in(0)?;
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// C++ `PrintC::pushPartialSymbol` (printc.cc:2019-2141), the STRUCT / UNION /
@@ -12688,7 +12833,11 @@ impl PrintC {
         // integer constant rendered here is signed exactly when its type is
         // TYPE_INT — which is what makes a negative `recv_signed(int4)` convert
         // constant print `-512` instead of its unsigned bit pattern.
-        let sign = ct.get_metatype() == crate::dtype::type_metatype::TYPE_INT;
+        // (kuna) An index into an absolute location is an unsigned byte offset:
+        // `0x8040` names that address, while `-0x7fc0` (the same two's
+        // complement bits) is a different address in host-width arithmetic.
+        let sign = ct.get_metatype() == crate::dtype::type_metatype::TYPE_INT
+            && !self.context.is_set(modifiers::ABSOLUTE_INDEX);
         // C++ `push_integer` (printc.cc:1378-1379) reads the explicit-print
         // flags off the Varnode: `isUnsignedPrint()` -> a `U` suffix,
         // `isLongPrint()` -> the `sizeSuffix` ("LL"/"L").  These are set by

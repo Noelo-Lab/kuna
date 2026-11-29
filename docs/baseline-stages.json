@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5815,
-    5815
+    5818,
+    5818
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2522,6 +2522,9 @@
     "data:PROTORANGES HOMESLOT #2: the home slot is declared as a local",
     "data:PROTORANGES HOMESLOT #3: worker_proc is stored into that local",
     "data:PROTORANGES HOMESLOT #4: the same local is passed to consume",
+    "data:PTRADD-ABS-INDEX #1: an absolute base indexes with the unsigned offset reduced to the pointer width",
+    "data:PTRADD-ABS-INDEX #2: no host-width negative address",
+    "data:PTRADD-ABS-INDEX #3: the reduction is present, not the bare sum",
     "data:PTRAUTHTRAP #10: an x0 bit test (arm64e image and the x30 forgery, which reads a0) is not the return-address check",
     "data:PTRAUTHTRAP #11: the x0 bit test keeps its brk #0xc472 trap",
     "data:PTRAUTHTRAP #12: the real check on plain AArch64 is cut",
