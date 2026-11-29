@@ -11,7 +11,10 @@
 //! right after the first heritage pass, when the registers are in SSA form but
 //! the stack is not yet: a spill is still the raw `STORE` of an incoming
 //! register to the entry stack pointer plus a constant, and a reload the raw
-//! `LOAD` from the same offset.
+//! `LOAD` from the same offset. A pass over a switch `loweredswitch` re-rolled
+//! from the compiler's compare tree keeps the verdict of the pass that read the
+//! tree ([`keep`]): the installed switch reads the selector wherever the tree's
+//! value reached its head, and the tree's own reloads are gone.
 //!
 //! The verdict reads no symbol and no type; a function with no parameter
 //! evidence and no frame pointer is not called unoptimized.
@@ -68,7 +71,8 @@ impl Evidence {
     }
 }
 
-/// Compute and cache the verdict once, right after the first heritage pass.
+/// Compute and cache the verdict once, right after the first heritage pass,
+/// unless the pass already [`keep`]s one.
 pub(crate) fn detect(fd: &mut Funcdata) {
     if fd.get_heritage_pass() != 1 || fd.kuna_unoptimized.is_some() {
         return;
@@ -78,13 +82,29 @@ pub(crate) fn detect(fd: &mut Funcdata) {
     fd.kuna_frame_pointer = ev.is_some_and(|e| e.frame_pointer > 0);
 }
 
-/// The cached verdict; `false` before the first heritage pass.
+/// The verdict and frame-pointer reading this pass decided, if it has.
+pub(crate) fn verdict(fd: &Funcdata) -> Option<(bool, bool)> {
+    fd.kuna_unoptimized.map(|u| (u, fd.kuna_frame_pointer))
+}
+
+/// Before the first heritage pass, keep `verdict` from an earlier pass of the
+/// same function, the one that read the code this pass has rewritten, unless
+/// this pass already holds one.
+pub(crate) fn keep(fd: &mut Funcdata, verdict: Option<(bool, bool)>) {
+    if let (None, Some((unoptimized, frame_pointer))) = (fd.kuna_unoptimized, verdict) {
+        (fd.kuna_unoptimized, fd.kuna_frame_pointer) = (Some(unoptimized), frame_pointer);
+    }
+}
+
+/// The cached verdict; `false` until the first heritage pass decides it or a
+/// re-rolled switch's install [`keep`]s one.
 pub fn is_unoptimized(fd: &Funcdata) -> bool {
     fd.kuna_unoptimized == Some(true)
 }
 
-/// Whether the first heritage pass saw the function address its frame through
-/// a frame pointer, which optimizing compilers rarely keep; `false` before it.
+/// Whether the function addresses its frame through a frame pointer, which
+/// optimizing compilers rarely keep, as the verdict's pass saw it; `false`
+/// until there is a verdict.
 pub fn frame_pointer(fd: &Funcdata) -> bool {
     fd.kuna_frame_pointer
 }

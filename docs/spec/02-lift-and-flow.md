@@ -3201,7 +3201,10 @@ strand phi state:
   `JumpTable` (signed labels recorded from the cascade's controlling comparisons)
   carrying a `JumpModelTrivial`, and sweeps the orphaned compare spine via
   unreachable-block removal. Heritage then rebuilds SSA over the corrected CFG
-  and the ordinary structurer/printer emit the switch.
+  and the ordinary structurer/printer emit the switch. The record also keeps the
+  `kuna_unoptimized` verdict of the pass that read the compare tree, and the
+  install hands it to the restarted pass before heritage (chapter 03), since
+  that pass's own evidence would describe the rewrite.
 
   Label interpretation is recovered with the structure rather than inferred
   later from case bits. `INT_SLESS`/`INT_SLESSEQUAL` range nodes prove signed

@@ -167,6 +167,11 @@ pub struct KunaLoweredSwitchRecord {
     /// (kuna) Recorded on the retry after a withdrawal: the compare-only
     /// cascade the previous recogniser chose.
     pub retry: bool,
+    /// (kuna) The [`kuna_unoptimized`](crate::p3_dataflow::kuna_unoptimized)
+    /// verdict of the pass that read the compare tree, which the passes over
+    /// the installed switch keep. It lasts as long as the record, so a later
+    /// decompile of the function in the same session keeps it too.
+    pub compiled: Option<(bool, bool)>,
 }
 
 /// Side-table key: identifies a function without holding clearable handles
@@ -1172,6 +1177,7 @@ fn recover_cascade(
         shape_without: None,
         base_shape,
         retry: false,
+        compiled: crate::p3_dataflow::kuna_unoptimized::verdict(data),
     })
 }
 
@@ -1660,6 +1666,7 @@ impl ActionLowerSwitchInstall {
                 r.linear,
             ) {
                 Ok(Some((_idx, read_head_operand, strict))) => {
+                    crate::p3_dataflow::kuna_unoptimized::keep(data, r.compiled);
                     if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {
                         rec.value.read_head_operand = read_head_operand;
                         rec.base_shape &= strict;
