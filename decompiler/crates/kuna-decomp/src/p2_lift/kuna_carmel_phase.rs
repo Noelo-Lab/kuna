@@ -768,8 +768,13 @@ impl<'a> PhaseDecode<'a> {
                 // this address; a missing marker for an unmodeled first issue
                 // must not replace it with the opaque-barrier window.
                 let entry = trace.last.is_none() && addr == fd.get_address();
-                if (!boundary.address && !entry) || discontinuity {
-                    trace.events.push(Event::Barrier(boundary.ff && !discontinuity));
+                if discontinuity {
+                    trace.events.push(Event::Barrier(false));
+                } else if !boundary.address && !entry {
+                    // A contiguous issue without its own admission marker
+                    // leaves the pipeline age unproved, but an issue that
+                    // has not issued a DATA store cannot leave one in flight.
+                    trace.events.push(Event::Boundary(boundary.ff));
                 }
                 // Status provenance survives an issue that provably leaves EST
                 // untouched. A control discontinuity, or an EST write/status
@@ -1881,6 +1886,10 @@ impl CellOps {
 #[derive(Clone, Copy)]
 enum Event {
     Barrier(bool),
+    /// A contiguous issue with no admission marker. It resets the clock proof
+    /// but only keeps the DATA writeback window if this path has issued a
+    /// store; otherwise no writeback can be in flight.
+    Boundary(bool),
     ResetData,
     Tick(OpId, bool, u32),
     DataAdvance(u8),
@@ -1908,15 +1917,19 @@ struct Proof {
     slot_offsets: u8,
     untyped_wb: u8,
     typed_wb: u8,
+    /// Some issue on this path has issued a DATA store, so an unproved
+    /// pipeline age may still hide its writeback.
+    store_seen: bool,
     cells: u128,
     status: u8,
 }
 
 impl Proof {
     const ENTRY: Self = Self { age: 0, entry_ages: ANY_ENTRY_AGE, ff: FF_UNKNOWN,
-        slot_offsets: u8::MAX, untyped_wb: OLDER_WB, typed_wb: 0, cells: 0, status: STATUS_UNKNOWN };
+        slot_offsets: u8::MAX, untyped_wb: OLDER_WB, typed_wb: 0, store_seen: true, cells: 0,
+        status: STATUS_UNKNOWN };
     const TOP: Self = Self { age: CLOCKS, entry_ages: 0, ff: 0,
-        slot_offsets: 0, untyped_wb: 0, typed_wb: 0, cells: u128::MAX, status: 0 };
+        slot_offsets: 0, untyped_wb: 0, typed_wb: 0, store_seen: false, cells: u128::MAX, status: 0 };
 
     fn join(self, other: Self) -> Self {
         // Status is either the entry input or a proved published EST on
@@ -1925,6 +1938,7 @@ impl Proof {
             slot_offsets: self.slot_offsets | other.slot_offsets,
             untyped_wb: self.untyped_wb | other.untyped_wb,
             typed_wb: self.typed_wb | other.typed_wb,
+            store_seen: self.store_seen || other.store_seen,
             cells: self.cells & other.cells,
             status: match self.status | other.status {
                 status @ (0 | STATUS_ENTRY | STATUS_PUBLISHED) => status,
@@ -1967,7 +1981,8 @@ impl Event {
         match self {
             // lower_control proved the window and already placed the surviving
             // EX and WB effects. No canceled RA/OF DATA accesses reach here.
-            Self::ResetData => Proof { untyped_wb: 0, typed_wb: 0, ..Self::Barrier(false).advance(proof) },
+            Self::ResetData => Proof { untyped_wb: 0, typed_wb: 0, store_seen: false,
+                ..Self::Barrier(false).advance(proof) },
             Self::Barrier(keep_ff) => Proof {
                 age: 0,
                 entry_ages: ANY_ENTRY_AGE,
@@ -1975,6 +1990,18 @@ impl Event {
                 slot_offsets: u8::MAX,
                 untyped_wb: WB_WINDOW,
                 typed_wb: proof.typed_wb,
+                store_seen: true,
+                cells: 0,
+                status: proof.status,
+            },
+            Self::Boundary(keep_ff) => Proof {
+                age: 0,
+                entry_ages: ANY_ENTRY_AGE,
+                ff: if keep_ff { proof.ff } else { FF_UNKNOWN | (proof.ff & FF_OLDER) },
+                slot_offsets: u8::MAX,
+                untyped_wb: if proof.store_seen { WB_WINDOW } else { proof.untyped_wb },
+                typed_wb: proof.typed_wb,
+                store_seen: proof.store_seen,
                 cells: 0,
                 status: proof.status,
             },
@@ -1986,6 +2013,7 @@ impl Event {
                 slot_offsets: proof.slot_offsets.rotate_left(1),
                 untyped_wb: (proof.untyped_wb << 1) & WB_WINDOW,
                 typed_wb: (proof.typed_wb << 1) & WB_WINDOW,
+                store_seen: proof.store_seen,
                 cells: proof.invalidate_current_cells(known_cells),
                 status: proof.status,
             },
@@ -1997,6 +2025,7 @@ impl Event {
             Self::DataStore(typed) => Proof {
                 untyped_wb: proof.untyped_wb | u8::from(!typed),
                 typed_wb: proof.typed_wb | u8::from(typed),
+                store_seen: true,
                 ..proof
             },
             Self::Cell(_, cell, CellAccess::Write | CellAccess::OptionalWrite(_)) => Proof {
@@ -2045,6 +2074,7 @@ fn incoming_proofs(
             // unlike an unproved intra-function redirect or loop backedge.
             Proof { entry_ages: 1, ff: FF_LIVE, slot_offsets: 1,
                 untyped_wb: if entry_wb_empty { 0 } else { OLDER_WB },
+                store_seen: !entry_wb_empty,
                 cells: if issue_cells { u128::MAX } else { 0 }, status: STATUS_ENTRY, ..Proof::ENTRY }
         } else if i == 0 || block.size_in() == 0 {
             Proof::ENTRY
@@ -2057,7 +2087,8 @@ fn incoming_proofs(
                     exits[predecessor]
                 } else if prior.data_refilled {
                     Proof { untyped_wb: exits[predecessor].untyped_wb,
-                        typed_wb: exits[predecessor].typed_wb, ..Proof::ENTRY }
+                        typed_wb: exits[predecessor].typed_wb,
+                        store_seen: exits[predecessor].store_seen, ..Proof::ENTRY }
                 } else {
                     match prior.last.as_ref().zip(trace.first.as_ref()) {
                         Some((from, to)) if contiguous(visits, from, to) => exits[predecessor],

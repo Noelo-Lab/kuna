@@ -647,6 +647,82 @@ fn carmel_postmodify_returns_the_word_index_not_the_host_object_address() {
 }
 
 #[test]
+fn carmel_address_prefix_without_a_store_keeps_the_data_window_closed() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    // The compact address update has no DATA access and no admission marker.
+    // Native execution still shows no DATA writeback in flight, so its
+    // boundary must not widen the age-two window for the following load.
+    let code = [
+        0x80, 0x41, 0x48, 0xc6, 0x42, 0x84, // MOVE R1,0x4148
+        0x31, 0x13, 0xd1, 0x2b, 0xec, 0x00, // ifexe RN1,-0x18 || nop
+        0x31, 0xdc, 0x92, 0x2b, 0xec, 0x00, // MOVE A2,*R1++RN1
+        0x2b, 0xd8, 0x00, 0x2b, 0xec, 0x00,
+    ];
+    let binary = common::scratch_file("carmel-prefix-window", "bin");
+    fs::write(&binary, code).unwrap();
+    let specs = binary.with_extension("specs");
+    tracked_carmel_entry_specs(&specs, &[
+        ("CECFG1", 0), ("CECFG2", 0), ("CETBL", 0), ("EST", 0),
+    ], 0, 0);
+    let mut kuna = Command::new(env!("CARGO_BIN_EXE_kuna"));
+    kuna.env("KUNA_SPECS", &specs);
+    kuna.arg("decompile").arg(&binary).args([
+        "0", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default", "--base", "0",
+        "--json", "--assert-strict", "--assert", "return %R1 unsigned short",
+        "--assert", "data [data,0x4148] volatile unsigned short word_4148",
+        "--assert", "param 0 %RN1 unsigned short step",
+        "--assert", "param 1 %PACFG unsigned short cfg",
+        "--assert", "param 2 %RM0 unsigned short bound",
+        "--assert", "param 3 %RL0 unsigned short lower",
+    ]);
+    let output = common::process::required_output(&mut kuna);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let function = &json["functions"][0];
+    assert!(function["error"].is_null(), "{function}");
+    let emitted = function["code"].as_str().unwrap();
+    let source = binary.with_extension("c");
+    let executable = binary.with_extension("exe");
+    fs::write(&source, format!(
+        "#include <stdbool.h>\nvolatile unsigned short word_4148 = 0x3333;\n{emitted}\n\
+         int main(void) {{\n\
+           if (sub_0(3, 0, 0, 0) != 0x414b) return 1;\n\
+           return word_4148 != 0x3333;\n\
+         }}\n"
+    )).unwrap();
+    run_emitted_c(&source, &executable, emitted);
+    let _ = fs::remove_dir_all(&specs);
+    for file in [binary, source, executable] {
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn carmel_address_prefix_keeps_a_real_data_writeback_in_flight() {
+    // A store immediately before the same marker-less prefix is still in
+    // flight when the following load samples DATA, so the proof must refuse.
+    let code = [
+        0x80, 0x56, 0x78, 0xc6, 0x40, 0x00, // MOVE *R0,0x5678
+        0x31, 0x13, 0xd1, 0x2b, 0xec, 0x00, // ifexe RN1,-0x18 || nop
+        0x31, 0xdc, 0x92, 0x2b, 0xec, 0x00, // MOVE A2,*R1++RN1
+        0x2b, 0xd8, 0x00, 0x2b, 0xec, 0x00,
+    ];
+    let binary = common::scratch_file("carmel-prefix-store-window", "bin");
+    fs::write(&binary, code).unwrap();
+    let (out, err, status) = common::run_kuna(&[
+        "decompile", binary.to_str().unwrap(), "0", "--addr", "--raw-image",
+        "--target", "Carmel:BE:24:default:default", "--base", "0", "--json",
+        "--assert-strict", "--assert", "return %R1 unsigned short",
+    ]);
+    let text = format!("{out}\n{err}");
+    assert!(status != 0, "{text}");
+    assert!(text.contains("DATA age-two writeback reservation")
+        || text.contains("DATA operand fetch with older writeback"), "{text}");
+    fs::remove_file(binary).unwrap();
+}
+
+#[test]
 fn carmel_opaque_transfer_refuses_an_in_flight_data_writeback() {
     let binary = common::scratch_file("carmel-opaque-wb", "bin");
     // A modeled literal store immediately before a direct CALL. The call is an
