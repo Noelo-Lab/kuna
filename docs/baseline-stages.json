@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5818,
-    5818
+    5826,
+    5826
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1663,6 +1663,14 @@
     "data:ITEREGION AUTO #5: with iteregion on pick prints an if without an else (pass 2)",
     "data:ITEREGION AUTO #6: with iteregion on flag folds into a conditional (pass 2)",
     "data:ITEREGION AUTO #7: with iteregion on arg keeps its if/else (pass 2)",
+    "data:ITEREGION TRUTHSELECT #1: pick's flag chooses a string (pass 1)",
+    "data:ITEREGION TRUTHSELECT #2: size's test chooses a string it does not read (pass 1)",
+    "data:ITEREGION TRUTHSELECT #3: lim's test compares a value and keeps its if (pass 1)",
+    "data:ITEREGION TRUTHSELECT #4: the clamp keeps its if",
+    "data:ITEREGION TRUTHSELECT #5: the lone conditional update keeps its if",
+    "data:ITEREGION TRUTHSELECT #6: with iteregion on pick copies the first string (pass 2)",
+    "data:ITEREGION TRUTHSELECT #7: with iteregion on pick's branch replaces it (pass 2)",
+    "data:ITEREGION TRUTHSELECT #8: with iteregion on size keeps its if (pass 2)",
     "data:Immutable GOT graph resolution keeps the existing named C call",
     "data:Immutable GOT graph resolution keeps writable C calls indirect",
     "data:JNI array length is called through the registered environment",

@@ -39,6 +39,14 @@ if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
 conditional and the computed arm keeps its `if`.
 
+`kuna-iteregion-truthselect.xml` checks option `iteregion` (default `auto`) on
+gcc -O2 x86-64: a flag choosing between two strings, and a test that reads
+neither of two strings it chooses between, print as `?:`; a choice between two
+numbers whose test compares against one of them, a clamp `if (x > max) x =
+max;` and a lone conditional update keep their `if`. Under `option iteregion
+on` the two selects print as the copy of one value and the `if` that replaces
+it.
+
 `kuna-loopcontinue-auto.xml` checks option `loopcontinue` (default `auto`) on
 gcc -O0 x86-64, and `kuna-loopcontinue-auto-thumb.xml` on gcc -O0 Thumb: in a
 `for` loop whose first two tests share one bare `continue;` and whose third

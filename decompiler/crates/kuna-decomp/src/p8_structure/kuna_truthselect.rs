@@ -61,6 +61,13 @@ pub(crate) fn matched(
         return None;
     }
     let (_, y) = assignment(fd, else_op)?;
+    let mut between = fd.bb_op_next(else_op);
+    while let Some(op) = between.filter(|&op| op != cbranch) {
+        if crate::kuna_stackbytes::assignment(fd, op).is_some() {
+            return None;
+        }
+        between = fd.bb_op_next(op);
+    }
     let dest = fd.obank().get(true_op)?.get_out()?;
     let other = fd.obank().get(else_op)?.get_out()?;
     let high = |v: VarnodeId| fd.vbank().get(v).and_then(|v| v.get_high());
@@ -181,20 +188,27 @@ fn constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
     fd.vbank().get(vn).filter(|v| v.is_constant()).map(|v| v.get_offset())
 }
 
-/// Whether the constant `vn` is the value `c` of `size` bytes, zero- or
-/// sign-extended.
+/// Whether the constant `vn` is the value `c` of `size` bytes.
 fn same_constant(fd: &Funcdata, vn: VarnodeId, c: u64, size: int4) -> bool {
-    let Some(v) = fd.vbank().get(vn).filter(|v| v.is_constant()) else { return false };
-    let widen = |x: u64, s: int4| {
+    fd.vbank()
+        .get(vn)
+        .filter(|v| v.is_constant())
+        .is_some_and(|v| same_value((v.get_offset(), v.get_size()), (c, size)))
+}
+
+/// Whether two constants of the given sizes are one number, zero- or
+/// sign-extended (`-1` in four bytes and in eight).
+fn same_value(a: (u64, int4), b: (u64, int4)) -> bool {
+    let widen = |(x, s): (u64, int4)| {
         let bits = 8 * s.clamp(1, 8) as u32;
         let zext = if bits == 64 { x } else { x & ((1u64 << bits) - 1) };
         let sext = (((zext << (64 - bits)) as i64) >> (64 - bits)) as u64;
         (zext, sext)
     };
-    let (az, as_) = widen(v.get_offset(), v.get_size());
-    let (bz, bs) = widen(c, size);
-    az == bz || as_ == bs
+    let ((az, asx), (bz, bsx)) = (widen(a), widen(b));
+    az == bz || asx == bsx
 }
+
 
 /// Collect the varnodes the printed expression `vn` reads; `false` when it
 /// calls, or is deeper than `depth`.
@@ -236,5 +250,19 @@ fn truth(fd: &Funcdata, mut vn: VarnodeId) -> bool {
             }
             _ => return false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_value;
+
+    #[test]
+    fn a_constant_is_the_same_number_at_any_width() {
+        assert!(same_value((0xffff_ffff, 4), (u64::MAX, 8)));
+        assert!(same_value((10, 4), (10, 8)));
+        assert!(same_value((0xff, 1), (0xff, 4)));
+        assert!(!same_value((10, 4), (3, 4)));
+        assert!(!same_value((0x1_0000_000a, 8), (10, 8)));
     }
 }
