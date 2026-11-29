@@ -13446,15 +13446,17 @@ fn carmel_compact_long_move_refuses_an_unproved_preg2_descriptor() {
     let scratch = tempfile::tempdir().unwrap();
     let image = scratch.path().join("long-move-unproved.bin");
     let specs = scratch.path().join("long-move-unproved-specs");
-    // No carmel_entry_pipeline_empty proof, so VA2 is not an accepted entry
-    // input and the pair must refuse rather than guess the copy descriptor.
+    // The pair is reached at a non-entry issue: the raw-image model proves
+    // only the declared entry's pipeline empty, so no latch written before
+    // this issue is an accepted input.  VA2 is therefore unproven and the
+    // pair must refuse rather than guess the copy descriptor.
     tracked_carmel_entry_specs(&specs, &[
         ("R0", 0x4040), ("R1", 0x4050), ("R2", 0xc060), ("RN2", 3), ("PACFG", 0),
         ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
         ("CE_ADMISSION_BEFORE_0", 3), ("ECFG", 0), ("EST", 0), ("EST_LIVE_IN", 0),
         ("ALU2_LEFT_0", 0), ("VA2_CELL_0", 0),
     ], 0, 0);
-    let hex = format!("{PACKET}{}{RETURN}", NOP.repeat(6));
+    let hex = format!("{NOP}{PACKET}{}{RETURN}", NOP.repeat(5));
     let code: Vec<_> = hex.as_bytes().chunks_exact(2)
         .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
     fs::write(&image, code).unwrap();
