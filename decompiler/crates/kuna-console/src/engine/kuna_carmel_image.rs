@@ -35,6 +35,7 @@ enum Specialization {
     ConditionalReturn(conditional_return::ReturnDelay),
     SpeculativeDelay(speculative_delay::Delay),
     HorizonBreak(horizon_break::Break),
+    RepeatDataStop,
     DirectRepeat(single_repeat::DirectRepeat),
     BlockRepeatSelector,
     BlockRepeatPeer(block_repeat::Peer),
@@ -439,6 +440,8 @@ pub(super) fn frame(
                 candidates.push((addr, Specialization::SpeculativeDelay(delay)));
             } else if let Some(branch) = horizon_break::Break::parse(&fetch) {
                 candidates.push((addr, Specialization::HorizonBreak(branch)));
+            } else if single_repeat::data_stop_pair(&fetch) {
+                candidates.push((addr, Specialization::RepeatDataStop));
             } else if let Some(repeat) = single_repeat::DirectRepeat::parse(&fetch) {
                 candidates.push((addr, Specialization::DirectRepeat(repeat)));
             } else if fetch[0] & 0x80 != 0 && fetch[3] == 0xcf && fetch[4] == 0x18 && fetch[5] & 2 != 0 {
@@ -468,6 +471,7 @@ pub(super) fn frame(
             Specialization::ConditionalReturn(delay) => (conditional_return::CONTEXT, delay.admissible(start, fetch_at)?),
             Specialization::SpeculativeDelay(delay) => (speculative_delay::CONTEXT, delay.admissible(start, fetch_at)?),
             Specialization::HorizonBreak(branch) => (horizon_break::CONTEXT, branch.admissible(start, fetch_at)?),
+            Specialization::RepeatDataStop => (single_repeat::DATA_STOP, single_repeat::data_stop_window(start, fetch_at)?),
             Specialization::DirectRepeat(repeat) => {
                 if let Some(plan) = repeat.plan(start, |at| result.issue_size_at(at)) {
                     if repeat.selector_count {

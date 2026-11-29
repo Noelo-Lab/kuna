@@ -296,6 +296,7 @@ define pcodeop carmel_repeat_d2_write;
 define pcodeop carmel_repeat_register_at_of;
 define pcodeop carmel_repeat_selector_at_of;
 define pcodeop carmel_zero_repeat_count;
+define pcodeop carmel_repeat_data_read_conflict;
 define register offset=0x160 size=56 [ contextreg ];
 define context contextreg
     carmel_issue = (0,2) noflow
@@ -368,6 +369,7 @@ define context contextreg
     carmel_horizon_break_mapped = (432,432) noflow
     carmel_sequential_repeat_peer = (424,424) noflow
     carmel_block_repeat_peer = (425,427) noflow
+    carmel_horizon_repeat_mapped = (433,433) noflow
     carmel_of_route = (22,23) noflow
     carmel_cliw_95_64 = (32,63) noflow
     carmel_cliw_63_32 = (64,95) noflow
@@ -18560,7 +18562,7 @@ macro sample_compact_carry(condition, taken) {
 :"GOTO LT2" conditional_target "||" nop_right is (carmel_issue=1 & slot_mode=0 & slot_0_1=0x0 & slot_9_22=0x1432 & conditional_target); (slot_mode=0 & nop_right) { if ((((EST ^ (EST << 3)) & 0x400) != 0)) goto conditional_target; }
 :^nop_left "||" "GOTO LT2" conditional_target is (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_0_1=0x0 & slot_9_22=0x1432 & conditional_target) { if ((((EST ^ (EST << 3)) & 0x400) != 0)) goto conditional_target; }
 
-:"REP" repeat_count is carmel_next_issue_size=3 & ((carmel_issue=2 & slot_mode=1) | (carmel_issue=3 & slot_mode=0)) & slot_10_22=0xaf0 & repeat_count { clock_ce(); local count:2 = repeat_count; if (count != 0) goto <again>; clock_ce(); goto <exit>; <again> delayslot(3); count = count - 1; if (count != 0) goto <again>; <exit> }
+:"REP" repeat_count is carmel_next_issue_size=3 & ((carmel_issue=2 & slot_mode=1 & carmel_horizon_repeat_mapped=0) | (carmel_issue=3 & slot_mode=0)) & slot_10_22=0xaf0 & repeat_count { clock_ce(); local count:2 = repeat_count; if (count != 0) goto <again>; clock_ce(); goto <exit>; <again> delayslot(3); count = count - 1; if (count != 0) goto <again>; <exit> }
 :"REP" repeat_count "||" nop_right is carmel_next_issue_size=3 & (carmel_issue=1 & slot_mode=0 & slot_10_22=0xaf0 & repeat_count); (slot_mode=0 & nop_right) { clock_ce(); local count:2 = repeat_count; if (count != 0) goto <again>; clock_ce(); goto <exit>; <again> delayslot(3); count = count - 1; if (count != 0) goto <again>; <exit> }
 :^nop_left "||" "REP" repeat_count is carmel_next_issue_size=3 & (carmel_issue=1 & slot_mode=0 & nop_left); (slot_mode=0 & slot_10_22=0xaf0 & repeat_count) { clock_ce(); local count:2 = repeat_count; if (count != 0) goto <again>; clock_ce(); goto <exit>; <again> delayslot(3); count = count - 1; if (count != 0) goto <again>; <exit> }
 :^complete_left "||" "REP" repeat_count is carmel_next_issue_size=3 & (carmel_issue=1 & slot_mode=0 & $(COMPACT_COMPUTE) & complete_left); (slot_mode=0 & slot_10_22=0xaf0 & repeat_count) { build complete_left; local count:2 = repeat_count; if (count == 0) goto <exit>; <again> delayslot(3); count = count - 1; if (count != 0) goto <again>; <exit> }

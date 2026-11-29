@@ -14489,3 +14489,42 @@ fn carmel_younger_result_window_admits_a_ce_gated_result_after_loadce_not() {
     assert!(function["code"].as_str().unwrap().contains("0x1234"), "{function}");
     fs::remove_file(binary).unwrap();
 }
+
+#[test]
+fn carmel_cold_repeat_proves_a_real_data_bus_stop() {
+    let work = tempfile::tempdir().unwrap();
+    let specs = work.path().join("specs");
+    let image = work.path().join("repeat.bin");
+    tracked_carmel_entry_specs(&specs, &[
+        ("PACFG", 0), ("PSTATUS", 0x10), ("R2", 0x8000), ("R5", 0x4048), ("RN5", 2),
+        ("EST", 0), ("ECFG", 0), ("CECFG1", 0x1000), ("CECFG2", 0x1000), ("CETBL", 0xffff),
+    ], 0x1000, 0);
+    let pspec = specs.join("Ghidra/Processors/Carmel/data/languages/carmel.pspec");
+    let text = fs::read_to_string(&pspec).unwrap().replace("</context_set>",
+        "<set name=\"carmel_entry_pipeline_empty\" val=\"1\"/>\
+         <set name=\"carmel_entry_wb_empty\" val=\"1\"/>\
+         <set name=\"carmel_powerplug_absent\" val=\"1\"/></context_set>");
+    fs::write(pspec, text).unwrap();
+    let lift = |fetch: [u8; 6], mapped: bool| {
+        let mut code = [[0x2b, 0xec, 0, 0x2b, 0xec, 0]; 3];
+        code[0] = fetch;
+        fs::write(&image, code[..if mapped { 3 } else { 2 }].as_flattened()).unwrap();
+        let out = common::process::output_with_timeout(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .env("KUNA_SPECS", &specs).arg("decompile").arg(&image).args([
+                "0x1000", "--addr", "--json", "--raw-image", "--target", "Carmel:BE:24:default:default",
+                "--base", "0x1000",
+            ]), Duration::from_secs(30), Duration::from_millis(10)).unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["functions"][0].clone()
+    };
+    let fetch = [0xab, 0xc2, 0x6c, 0x36, 0xbd, 0x7a];
+    let bounded = lift(fetch, true);
+    assert!(bounded["error"].is_null(), "{bounded}");
+    let emitted = bounded["code"].as_str().unwrap();
+    assert!(emitted.contains("carmel_repeat_data_read_conflict(") && !emitted.contains("halt_")
+        && !emitted.contains("return"), "{bounded}");
+    let short = lift([0xab, 0xc0, 5, 0x36, 0xbd, 0x7a], true);
+    assert!(short["error"].as_str().is_some_and(|e| e.contains("repeat DATA conflict window")), "{short}");
+    let unmapped = lift(fetch, false);
+    assert!(unmapped["error"].is_string()
+        || unmapped["code"].as_str().is_some_and(|s| s.contains("halt_")), "{unmapped}");
+}

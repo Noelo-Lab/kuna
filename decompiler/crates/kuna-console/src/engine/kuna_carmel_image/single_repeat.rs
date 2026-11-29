@@ -1,9 +1,29 @@
 //! Planned wide REP resumes after three issues, but its end is a fetch address.
 
+use kuna_base::error::KunaResult;
+
 use super::{FETCH, Fetch};
 
 pub(super) const DIRECT: &str = "carmel_direct_repeat";
 pub(super) const SELECTOR_SAFE: &str = "carmel_repeat_selector_safe";
+pub(super) const DATA_STOP: &str = "carmel_horizon_repeat_mapped";
+
+pub(super) fn data_stop_pair(&[a, b, _, d, e, f]: &Fetch) -> bool {
+    // Compact immediate REP and the sequential short EXTRACTZ destination
+    // R2-- with A3H and the long R5++ descriptor.
+    a == 0xab && b & 0xfc == 0xc0 && [d, e, f] == [0x36, 0xbd, 0x7a]
+}
+
+pub(super) fn data_stop_window(
+    start: u64, mut fetch_at: impl FnMut(u64) -> KunaResult<Option<Fetch>>,
+) -> KunaResult<bool> {
+    const IDLE: Fetch = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    // Two post-REP fetches are prefetched before the stop. Do not infer
+    // their harmlessness (or their presence) merely from the REP encoding.
+    Ok(fetch_at(start)?.is_some_and(|fetch| data_stop_pair(&fetch))
+        && fetch_at(start + FETCH)? == Some(IDLE)
+        && fetch_at(start + 2 * FETCH)? == Some(IDLE))
+}
 
 pub(super) struct DirectRepeat {
     delay: u8,

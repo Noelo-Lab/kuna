@@ -32,3 +32,37 @@
 
 @undef HORIZON_OR
 @undef HORIZON_BREAK
+
+# The mapped sequential right slot is consumed as a hardware replay, not
+# decoded as an ordinary delay directive on this path. Keep the left REP
+# at its three-byte CODE boundary and never allow fall-through to the right.
+@define REPEAT_DATA_STOP "carmel_issue=2 & slot_mode=1 & slot_10_22=0xaf0 & repeat_count & carmel_next_issue_size=3 & carmel_horizon_repeat_mapped=1"
+:REP repeat_count is $(REPEAT_DATA_STOP) unimpl
+:REP repeat_count is $(REPEAT_DATA_STOP) & $(LIVE_STATUS_PHASE) & carmel_powerplug_absent=1 {
+    carmel_require_isolated_result(0x30:1, repeat_count:2);
+    clock_ce();
+  <published_visit>
+    local destination:2 = R2;
+    local descriptor:2 = R5;
+    R2 = destination - 1;
+    R5 = descriptor + 2;
+    carmel_single_data_load();
+    local width:2 = *[data]:2 descriptor;
+    carmel_single_data_load();
+    local offset:2 = *[data]:2 (descriptor + 1);
+    local incoming:2 = EST;
+    local result:4;
+    compact_extract_bits(A3H, width, offset, 0:1, result);
+    carmel_single_data_store();
+    *[data]:2 destination = result:2;
+    publish_ce_feedback(EST & 0xcfff, incoming);
+    if ((destination & 0x8000) != 0) goto <published_visit>;
+    # At the next WB the younger OF pair reserves both words of the same
+    # half-bus. WB and OF are vetoed but four younger RA updates survive.
+    R2 = R2 - 4;
+    R5 = R5 + 8;
+  <stop>
+    carmel_repeat_data_read_conflict(R2, R5, EST);
+    goto <stop>;
+}
+@undef REPEAT_DATA_STOP

@@ -1330,7 +1330,7 @@ fn prove_isolated_results(
     for &marker in windows {
         let op = fd.obank().get(marker).unwrap();
         let bound = fd.vbank().get(op.get_in(1).unwrap()).unwrap();
-        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13 | 0x20 | 0x23 | 0x33 | 0x43 | 0x53) {
+        if !bound.is_constant() || !matches!(bound.get_offset(), 3 | 5 | 0x13 | 0x20 | 0x23 | 0x30 | 0x33 | 0x43 | 0x53) {
             return Err(sample_error(fd, marker, "isolated result bound"));
         }
         let root = op.get_addr();
@@ -1343,6 +1343,33 @@ fn prove_isolated_results(
                     && v.loc.space.as_ref().is_some_and(|s| s.get_index() == space.get_index())
             }).map(|v| v.val))
         };
+        if bound.get_offset() == 0x30 {
+            if !empty_entry || !empty_wb || root != fd.get_address()
+                || incoming.contains_key(&root.get_offset())
+                || tracked(root, b"PSTATUS").is_none_or(|v| v & 8 != 0)
+            {
+                return Err(sample_error(fd, marker, "cold control entry window"));
+            }
+            let count = op.get_in(2).and_then(|id| fd.vbank().get(id))
+                .filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).unwrap_or(0);
+            // The first low-half write is 7fff. Four more visits must
+            // reach RA, and neither descriptor range nor published
+            // stores may alias in the admitted linear window.
+            let publishes = tracked(root, b"R2").filter(|&v| v >= 0x8000).map(|v| v - 0x7ffe);
+            let bounded = publishes.is_some_and(|words| count >= words + 4
+                && tracked(root, b"R5").is_some_and(|v| v >= 0x4000 && v.is_multiple_of(2)
+                    && v + 2 * (words + 4) <= 0x7ffe));
+            if !bounded || tracked(root, b"PACFG").is_none_or(|v| v & 0x0c30 != 0)
+                || tracked(root, b"PSTATUS") != Some(0x10)
+                || tracked(root, b"ECFG") != Some(0) || tracked(root, b"EST") != Some(0)
+                || tracked(root, b"RN5") != Some(2)
+                || tracked(root, b"CECFG1") != Some(0x1000) || tracked(root, b"CECFG2") != Some(0x1000)
+                || !matches!(tracked(root, b"CETBL"), Some(0 | 0xffff))
+            {
+                return Err(sample_error(fd, marker, "repeat DATA conflict window"));
+            }
+            continue;
+        }
         if bound.get_offset() == 0x20 {
             if !empty_entry || !empty_wb || root != fd.get_address()
                 || incoming.contains_key(&root.get_offset())
