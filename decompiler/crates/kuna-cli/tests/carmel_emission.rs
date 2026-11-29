@@ -13996,6 +13996,58 @@ fn carmel_cold_or_break_reads_both_ports_before_redirect() {
 }
 
 #[test]
+fn carmel_unbound_register_transfer_publishes_ce_at_writeback() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    const NOP: [u8; 6] = [0x2b, 0xec, 0, 0x2b, 0xec, 0];
+    const RET: [u8; 6] = [0x2b, 0xd8, 0, 0x2b, 0xec, 0];
+    let binary = common::scratch_file("carmel-unbound-transfer-ce", "bin");
+    let mut code = vec![0x81, 0x7f, 0xd7, 0xc0, 0xc0, 0x88];
+    for _ in 0..4 {
+        code.extend_from_slice(&NOP);
+    }
+    code.extend_from_slice(&RET);
+    fs::write(&binary, &code).unwrap();
+    let lift = |result: &str| {
+        let output = common::process::required_output(Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .arg("decompile").arg(&binary).args([
+                "0x1000", "--addr", "--raw-image", "--target", "Carmel:BE:24:default:default",
+                "--base", "0x1000", "--json", "--assert-strict",
+                "--assert", "param 0 %CECFG1 unsigned short in_cecfg1",
+                "--assert", "param 1 %CECFG2 unsigned short in_cecfg2",
+                "--assert", "param 2 %CETBL unsigned short in_cetbl",
+                "--assert", "param 3 %EST unsigned short in_est",
+                "--assert", &format!("return %{result} unsigned short"),
+            ]));
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let function = json["functions"][0].clone();
+        assert!(function["error"].is_null(), "{function}");
+        assert_eq!(function["name"], "sub_1000");
+        assert!(function["warnings"].as_array().unwrap().is_empty(), "{function}");
+        function["code"].as_str().unwrap().to_string()
+    };
+    let est = lift("EST");
+    let r2 = lift("R2");
+    let source = binary.with_extension("c");
+    let executable = binary.with_extension("exe");
+    fs::write(&source, format!(
+        "#include <stdbool.h>\n#include <stdint.h>\n\
+         #define sub_1000 observe_est\n{est}\n#undef sub_1000\n\
+         #define sub_1000 observe_r2\n{r2}\n#undef sub_1000\n\
+         int main(void) {{\n\
+           if ((observe_est(0, 0, 0xffff, 0) & 0x3000) != 0x3000) return 1;\n\
+           if (observe_r2(0, 0, 0xffff, 0) != 0x7fd6) return 2;\n\
+           return 0;\n\
+         }}\n"
+    )).unwrap();
+    run_emitted_c(&source, &executable, &format!("{est}\n{r2}"));
+    for file in [binary, source, executable] {
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
 fn carmel_older_result_window_rejects_an_alu_producer_before_loadce_not() {
     let binary = common::scratch_file("carmel-older-alu-producer", "bin");
     let code: [[u8; 6]; 8] = [

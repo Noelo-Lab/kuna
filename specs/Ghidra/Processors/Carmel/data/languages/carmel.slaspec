@@ -16252,7 +16252,7 @@ is qualified_transfer_r3_dst & transfer_roles_imm {
 :TRANSFER "R2","open",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x1003a2 & transfer_roles_imm { R2 = 0xffff + transfer_roles_imm; }
 :TRANSFER "R2","open",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x100722 & transfer_roles_imm { R2 = 0xffff + transfer_roles_imm; }
 :TRANSFER "R2","open",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x1007a2 & transfer_roles_imm { R2 = 0xffff + transfer_roles_imm; }
-:TRANSFER "R2","open",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x103022 & transfer_roles_imm { R2 = 0xffff + transfer_roles_imm; }
+:TRANSFER "R2","open",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x103022 & transfer_roles_imm { R2 = 0xffff + transfer_roles_imm; clock_ce(); }
 :TRANSFER "R2","open",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x103fa2 & transfer_roles_imm { R2 = 0xffff + transfer_roles_imm; }
 :TRANSFER "A0L","R3",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x101188 & transfer_roles_imm { local delta:2 = transfer_roles_imm; transfer_address_word(R3, RM2, RL2, 6, delta, A0L); }
 :TRANSFER "A1L","R3",transfer_roles_imm is carmel_issue=5 & wide_left_mode=1 & wide_right_mode=1 & wide_2_22=0x101189 & transfer_roles_imm { local delta:2 = transfer_roles_imm; transfer_address_word(R3, RM2, RL2, 6, delta, A1L); }
