@@ -1477,7 +1477,12 @@ constant address, or a `PTRSUB` off a constant such as the global spacebase;
 `printc.rs (absolute_location_base)`) is an unsigned byte offset of the
 pointer's width when it carries a constant that, read unsigned at that width
 and added to the base address without passing the pointer width, lands inside
-a known object (`printc.rs (index_offset_names_object)`). A register base, the
+a known object (`printc.rs (index_offset_names_object)`). That lookup uses the
+space the base points into, not the default data space: the space of the
+spacebase's type for a `PTRSUB` off one, otherwise the base pointer's own
+address space, and the default data space only when the type carries none
+(`printc.rs (pointer_value_space)`), so a target whose default space is code
+still finds an object its data space names. A register base, the
 stack or frame pointer included, is a variable, so `((char *)v4)[-4]` keeps its
 sign; so does a wider element, whose index counts elements, not bytes. On a two-byte-int
 target `0x8040` names that address, while the same bits printed as `-0x7fc0`

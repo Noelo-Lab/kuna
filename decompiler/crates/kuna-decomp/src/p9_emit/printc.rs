@@ -10490,10 +10490,15 @@ impl PrintC {
             .and_then(|v| fd.vbank().get(v))
             .is_some_and(|v| v.is_constant() && v.get_offset() == 1);
         let absolute = in0.filter(|_| byte_stride).and_then(|base| Self::absolute_location_base(fd, base));
-        let address_index = match (absolute, in0.and_then(|b| fd.vbank().get(b)).map(|b| b.get_size()), in1) {
-            (Some(base), Some(size), Some(index)) if size > 0 => {
-                Self::index_offset_names_object(fd, arch, index, size, base)
-            }
+        let address_index = match (absolute, in0, in1) {
+            (Some(base), Some(base_vn), Some(index)) => fd
+                .vbank()
+                .get(base_vn)
+                .map(|b| b.get_size())
+                .filter(|size| *size > 0)
+                .is_some_and(|size| {
+                    Self::index_offset_names_object(fd, arch.manage(), base_vn, index, size, base)
+                }),
             _ => false,
         };
         let index_mods = if address_index { m | modifiers::ABSOLUTE_INDEX } else { m };
@@ -10526,6 +10531,42 @@ impl PrintC {
         }
     }
 
+    /// (kuna) The address space a pointer-valued base addresses, so a constant
+    /// index can be resolved against the object table of the space the pointer
+    /// actually points into.  A `PTRSUB` off a spacebase carries the space on
+    /// the spacebase's pointer type (the `TypeSpacebase` stand-in for
+    /// `Varnode::getSpaceFromConst`); a constant base uses its own pointer
+    /// type's address space.  `None` when the type is gone, so the caller keeps
+    /// the default data space.
+    fn pointer_value_space(fd: &Funcdata, vn: VarnodeId) -> Option<std::rc::Rc<AddrSpace>> {
+        let mut cur = vn;
+        for _ in 0..4 {
+            let v = fd.vbank().get(cur)?;
+            let ty = v.get_type();
+            if ty.get_metatype() == type_metatype::TYPE_PTR {
+                if let Some(spc) = ty.get_pointer_space() {
+                    return Some(spc);
+                }
+                if let Some((Some(spc), _)) = ty.get_ptr_to().and_then(|to| to.spacebase_parts()) {
+                    return Some(spc);
+                }
+            }
+            if v.is_constant() || v.is_spacebase() {
+                return None;
+            }
+            let def = v.get_def().and_then(|d| fd.obank().get(d))?;
+            match def.code() {
+                OpCode::CPUI_PTRSUB
+                | OpCode::CPUI_COPY
+                | OpCode::CPUI_CAST
+                | OpCode::CPUI_INDIRECT
+                | OpCode::CPUI_PTRADD => cur = def.get_in(0)?,
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// (kuna) Does the index expression `vn` carry a constant whose
     /// pointer-width representative, added to the absolute `base` address
     /// without leaving the pointer width, names an address inside a known
@@ -10534,7 +10575,8 @@ impl PrintC {
     /// there); any other constant is a signed delta (`p[-1]`).
     fn index_offset_names_object(
         fd: &Funcdata,
-        arch: &Architecture,
+        manage: &kuna_base::space::AddrSpaceManager,
+        base_vn: VarnodeId,
         vn: VarnodeId,
         ptr_size: int4,
         base: u64,
@@ -10545,6 +10587,8 @@ impl PrintC {
         }
         let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
         let top = 1u64 << (bits - 1);
+        let space = Self::pointer_value_space(fd, base_vn)
+            .or_else(|| manage.get_default_data_space().map(std::rc::Rc::clone));
         let mut pending = vec![vn];
         let mut visited = 0usize;
         while let Some(cur) = pending.pop() {
@@ -10559,8 +10603,8 @@ impl PrintC {
                     continue;
                 }
                 let Some(target) = base.checked_add(off).filter(|t| *t <= mask) else { continue };
-                let Some(data) = arch.manage().get_default_data_space() else { continue };
-                let address = Address::new(data.clone(), target);
+                let Some(space) = space.clone() else { continue };
+                let address = Address::new(space, target);
                 if fd.get_arch().query_container_global(&address, 1, &Address::new_invalid()).is_some() {
                     return true;
                 }
