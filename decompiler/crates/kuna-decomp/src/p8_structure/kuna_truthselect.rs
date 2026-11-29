@@ -39,14 +39,6 @@ enum Value {
     Constant(u64, int4),
     /// A variable read by name.
     Variable(VarnodeId),
-    /// TEMP measurement: a read through a pointer.
-    Deref,
-}
-
-/// TEMP measurement switch: `KUNA_TS_DEREF=1` admits dereferenced values.
-fn deref_ok() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("KUNA_TS_DEREF").is_some())
 }
 
 /// The select an `if` without an `else` prints as, if it is one: `true_op` is
@@ -121,11 +113,7 @@ fn assignment(fd: &Funcdata, op: OpId) -> Option<(OpId, Value)> {
     let value = match o.code() {
         OpCode::CPUI_COPY => value(fd, o.get_in(0)?)?,
         OpCode::CPUI_PTRSUB => Value::Constant(address(fd, op)?, out.get_size()),
-        OpCode::CPUI_LOAD => match global(fd, op) {
-            Some(g) => Value::Variable(g),
-            None if deref_ok() => Value::Deref,
-            None => return None,
-        },
+        OpCode::CPUI_LOAD => Value::Variable(global(fd, op)?),
         _ => return None,
     };
     Some((op, value))
@@ -146,11 +134,7 @@ fn value(fd: &Funcdata, vn: VarnodeId) -> Option<Value> {
     match op.code() {
         OpCode::CPUI_COPY => value(fd, op.get_in(0)?),
         OpCode::CPUI_PTRSUB => Some(Value::Constant(address(fd, def)?, v.get_size())),
-        OpCode::CPUI_LOAD => match global(fd, def) {
-            Some(g) => Some(Value::Variable(g)),
-            None if deref_ok() => Some(Value::Deref),
-            None => None,
-        },
+        OpCode::CPUI_LOAD => Some(Value::Variable(global(fd, def)?)),
         _ => None,
     }
 }
