@@ -612,10 +612,12 @@ impl<'a> PhaseDecode<'a> {
                         || data_window.queries.get(&op).copied() != Some(proof.typed_wb & WB_AGE_TWO != 0) => {
                         return Err(sample_error(fd, op, "DATA age-two writeback reservation"));
                     }
-                    Event::RawLoad(op) if proof.typed_wb & OLDER_WB != 0 => {
+                    Event::RawLoad(op) if proof.typed_wb & OLDER_WB != 0
+                        && data_window.reads.get(&op).copied().unwrap_or(0) != proof.typed_wb & OLDER_WB => {
                         return Err(sample_error(fd, op, "DATA read with older writeback"));
                     }
-                    Event::OpaqueTransfer(op) if proof.typed_wb != 0 => {
+                    Event::OpaqueTransfer(op) if proof.typed_wb != 0
+                        && !data_window.terminals.contains(&op) => {
                         return Err(sample_error(fd, op, "DATA writeback before opaque control transfer"));
                     }
                     Event::Cell(write, cell, CellAccess::OptionalWrite(banks)) if proof.cell_bit(cell).is_none()
@@ -1907,6 +1909,8 @@ struct DataIssue {
     ff_fetch: Option<OpId>,
     ff_captures: [Option<OpId>; 2],
     ff_visibility: Option<OpId>,
+    raw_loads: Vec<OpId>,
+    terminal_return: Option<OpId>,
     barrier: bool,
 }
 
@@ -1915,6 +1919,7 @@ struct DataWindow {
     // The abstract age proof must agree with the concrete reaching STOREs.
     reads: BTreeMap<OpId, u8>,
     queries: BTreeMap<OpId, bool>,
+    terminals: BTreeSet<OpId>,
     moves: Vec<(OpId, OpId, Option<OpId>)>,
 }
 
@@ -2079,8 +2084,8 @@ impl PhaseDecode<'_> {
         compact_sub_entry: bool,
     ) -> KunaResult<DataWindow> {
         let mut plan = DataWindow::default();
-        if !traces.iter().any(|trace| trace.events.iter()
-            .any(|event| matches!(event, Event::OfWord(_) | Event::OlderWb(_)))) {
+        if !traces.iter().any(|trace| trace.events.iter().any(|event| matches!(
+            event, Event::OfWord(_) | Event::OlderWb(_) | Event::DataStore(true)))) {
             return Ok(plan);
         }
         let data = self.data.unwrap();
@@ -2226,8 +2231,15 @@ impl PhaseDecode<'_> {
                         }
                         _ => issue.barrier = true,
                     },
-                    OpCode::CPUI_LOAD => issue.barrier |= !issue.reads.iter().flatten().any(|&(_, read)| read == id),
+                    OpCode::CPUI_LOAD => {
+                        issue.raw_loads.push(id);
+                        issue.barrier |= !issue.reads.iter().flatten().any(|&(_, read)| read == id);
+                    }
                     OpCode::CPUI_STORE => issue.barrier |= issue.store != Some(id),
+                    OpCode::CPUI_RETURN => {
+                        issue.terminal_return = Some(id);
+                        issue.barrier = true;
+                    }
                     _ => {}
                 }
                 previous = current;
@@ -2299,6 +2311,29 @@ impl PhaseDecode<'_> {
             }
             let [one, Some(two)] = window else {
                 if ordered { return Err(sample_error(fd, store, "ordered DATA writeback drain")); }
+                // The next issue can be a terminal RETURN with no clock of its
+                // own. Its D2 link reads still precede the older store's WB in
+                // hardware, so publish the store behind those raw loads.
+                if window.iter().all(Option::is_none) && !issue.joined && issue.refill == 0 {
+                    if let Some((tail, head)) = issue.outgoing {
+                        let younger = issues.get(&address_of(fd, head).get_offset()).unwrap();
+                        if address_of(fd, tail).get_offset() < address_of(fd, head).get_offset()
+                            && younger.incoming == Some((tail, head))
+                            && younger.terminal_return.is_some()
+                            && younger.reads.iter().all(Option::is_none) && younger.store.is_none()
+                            && !younger.raw_loads.is_empty()
+                            && younger.raw_loads.iter().all(|&load| preceding_op(fd, store, load))
+                        {
+                            for &load in &younger.raw_loads {
+                                *plan.reads.entry(load).or_default() |= WB_AGE_ONE;
+                            }
+                            let terminal = younger.terminal_return.unwrap();
+                            plan.terminals.insert(terminal);
+                            plan.moves.push((store, terminal, None));
+                            continue;
+                        }
+                    }
+                }
                 continue;
             };
             if !ordered && one.is_none_or(|one| one.reads[0].is_none()) && two.reads[0].is_none() { continue; }

@@ -185,6 +185,31 @@ fn raw_carmel_store_uses_the_declared_data_word_not_the_code_word() {
 }
 
 #[test]
+fn raw_carmel_store_at_the_link_word_does_not_feed_the_d2_pop() {
+    // The same program with the store aimed at SP+1 (=0x4001). Native retires
+    // and the RETURN at D2 pops the old link word, before the store's WB, so
+    // the lift must publish the store behind both link reads instead of
+    // rejecting them as an older-writeback hazard.
+    let fixture = RawFixture::new("raw-carmel-link", &[
+        0x80, 0x40, 0x01, 0xc6, 0x42, 0x80, // MOVE R0,0x4001
+        0x80, 0x56, 0x78, 0xc6, 0x40, 0x00, // MOVE *R0,0x5678
+        0x2b, 0xd8, 0x00, 0x2b, 0xec, 0x00, // RETURN || NOP
+    ]);
+    let path = fixture.0.to_string_lossy();
+    let mut program = bootstrap_from_raw(
+        &path, "Carmel:BE:24:default:default", 0, &[0], None, &specs(),
+    ).expect("bootstrap word-addressed Carmel fixture");
+    program.commit_pending_analysis().unwrap();
+    let entry = program.find_entry_at(0).unwrap();
+    let results = decompile_targets(&mut program, vec![entry], true, false, false);
+    assert!(results[0].error.is_none(), "{:?}", results[0].error);
+    let code = results[0].code.as_deref().expect("decompiled Carmel link store");
+    assert!(code.contains("0x5678"), "the store value must survive: {code}");
+    assert!(!code.contains("goto 0x5678") && !code.contains("return 0x5678"),
+        "the D2 pop must not read the deferred store: {code}");
+}
+
+#[test]
 fn word_addressed_targets_scale_base_and_entries_to_byte_offsets() {
     let fixture = RawFixture::new("raw-avr-nops", &[0, 0, 0, 0]);
     let path = fixture.0.to_string_lossy();
