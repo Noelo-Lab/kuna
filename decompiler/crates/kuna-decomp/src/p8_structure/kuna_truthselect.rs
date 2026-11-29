@@ -21,6 +21,7 @@
 //! one value after the test computes what the two statements did.  Unoptimized
 //! functions keep the decision [`crate::p8_structure::kuna_o0select`] records.
 
+use kuna_base::space::spacetype;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
@@ -71,7 +72,10 @@ pub(crate) fn matched(
     let dest = fd.obank().get(true_op)?.get_out()?;
     let other = fd.obank().get(else_op)?.get_out()?;
     let high = |v: VarnodeId| fd.vbank().get(v).and_then(|v| v.get_high());
-    if high(dest).is_none() || high(dest) != high(other) {
+    if high(dest).is_none() || high(dest) != high(other) || !register(fd, dest) || !register(fd, other) {
+        return None;
+    }
+    if high(dest).and_then(|h| fd.high_bank().get(h)).is_none_or(|h| global_variable(fd, h)) {
         return None;
     }
     if [x, y].iter().any(|v| matches!(v, Value::Variable(w) if high(*w) == high(dest))) {
@@ -169,6 +173,24 @@ fn global(fd: &Funcdata, op: OpId) -> Option<VarnodeId> {
     }
     let def = fd.obank().get(a.get_def().filter(|_| a.is_implied())?)?;
     (def.code() == OpCode::CPUI_PTRSUB && address(fd, a.get_def()?).is_some()).then_some(addr)
+}
+
+/// Whether `vn` is a register or a temporary, as a conditional move writes:
+/// two stores to a variable in memory are the source's own statements.
+fn register(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = fd.vbank().get(vn) else { return false };
+    let s = v.get_space();
+    match s.get_type() {
+        spacetype::IPTR_INTERNAL => true,
+        spacetype::IPTR_PROCESSOR => s.get_name() == "register",
+        _ => false,
+    }
+}
+
+/// Whether the variable `h` is a global: the compiler kept its value in a
+/// register and stored it once, after the source's statements.
+fn global_variable(fd: &Funcdata, h: &crate::variable::HighVariable) -> bool {
+    h.kuna_global() || (0..h.num_instances()).any(|i| fd.vbank().get(h.get_instance(i)).is_some_and(|v| v.is_persist()))
 }
 
 fn constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
