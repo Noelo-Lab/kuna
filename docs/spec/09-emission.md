@@ -536,7 +536,72 @@ is itself the second clause of another chain, where `COMMA_SEPARATE` is set.
 `emit_block_condition` names the chain's operator in `range_chain_head` while
 its first clause prints, and `kuna_rangetest.rs (PrintC::emit_range_split)`
 wraps a split in parentheses there when that operator binds tighter than the
-split's own, so `(x < A || C < x) && (y != 5)` keeps its grouping.
+split's own, so `(x < A || C < x) && (y != 5)` keeps its grouping. The same
+clause gets the same parentheses for any test that binds more loosely than
+the chain's operator, as the next paragraphs describe; a split that wraps
+itself clears that request so it is not wrapped twice.
+
+**Chain grouping (P9/`condition-form`, `option chainassoc`).** The
+structurer recovers a short-circuit condition as a tree of two-clause
+conditions, and an expression `&&`/`||` is a tree of `BOOL_AND`/`BOOL_OR`
+operations. Upstream prints a right operand of the same operator in
+parentheses of its own, `a && (b && c)`: `printlanguage.rs (parentheses)`
+treats `&&` and `||` as non-associative, and
+`printc.rs (PrintC::emit_block_condition)` wraps a condition's second clause
+in parentheses and a condition in its own. C groups `a && b && c` as
+`(a && b) && c`, so the source's chains read left-nested, and a graph built
+from the C text differs between the two spellings because the right-nested
+operand's exit is a merge point of its own. The spellings are the same
+program: `&&` evaluates its right operand only when its left one is true, so
+both evaluate `a`, then `b` when `a` holds, then `c` when `b` holds, and both
+yield 1 exactly when all three are non-zero; `||` is the same with false for
+true. Under `option chainassoc`, whose default is `flat`, the C printer
+prints such a right operand without those parentheses; `tree` keeps them.
+Other output languages keep the tree.
+
+For an expression, `printc.rs (PrintC::parentheses_top)` leaves a token bare
+when `kuna_chainassoc.rs (same_chain_right)` finds it opening the right
+operand (the second stage) of the same `&&` or `||` token; a left operand
+keeps its parentheses, which C's grouping makes redundant but harmless. For
+a structured condition, `emit_block_condition` prints its clauses through
+`kuna_chainassoc.rs (PrintC::emit_chain_clauses)`. A second clause prints
+inline, with no parentheses, in two cases. It is a condition of the same
+operator whose first clause is a condition (which prints in parentheses of
+its own) or a leaf printing nothing but its test
+(`kuna_chainassoc.rs (PrintC::inline_condition)`): its clauses then print in
+place, and since its first clause now sits to the right of the operator it
+is flattened the same way when it is itself such a condition. Or it is a
+leaf whose test is printed in place from a `BOOL_AND`/`BOOL_OR` or an
+unsigned comparison (`kuna_chainassoc.rs (PrintC::clause_leaf)`), which
+`rangetest` may print as a `&&`/`||` pair; whether that test needs its
+parentheses is known only at its first printed token, so the leaf hands the
+operator stack a `kuna_chainassoc.rs (ChainSlot)` with `clause` set and
+`printc.rs (PrintC::push_op)` opens them unless that token is the chain's own
+operator (`kuna_chainassoc.rs (ChainSlot::paren)`); a test that is a single
+leaf keeps them in `push_atom`. `printc.rs (PrintC::chain_leaf_branch)`
+decides that a leaf prints only its test by skipping exactly the ops
+`emit_basic_block_ops` skips. A clause that prints statements before its
+test is a comma expression and keeps its parentheses, as does a clause of
+the other operator, so `a || (b && c)` and `a && (v = f(), v)` print as
+before.
+
+A first clause printed under `COMMA_SEPARATE` has no parentheses of its own,
+and that is also where a flattened clause's first clause lands. It gets the
+same kind of `ChainSlot` without `clause`, armed in `PrintC.chain_clause`
+and moved onto the operator stack only at its branch, so the statements
+before the test do not take it: its test is parenthesized when its first
+token binds more loosely than the chain's operator. This holds under both
+values. Without it the second clause of a chain nested in a comma-separated
+clause printed `s, a || (b || c) && (t, d)`, which C reads as
+`s, (a || ((b || c) && (t, d)))` rather than the
+`(s, a || b || c) && (t, d)` the blocks compute (u-boot's
+`net_process_received_packet` skipped its fragment test when the address
+test's first operand held).
+
+The values are exercised by `tests/stages/kuna-chainassoc.xml`, and
+`kuna-cli/tests/chainassoc_round_trip.rs` compiles the printed C of both
+values under gcc and clang and compares the order of the operands' calls and
+the result with the source for every combination of operand values.
 
 `auto` splits everywhere except in two places, which the decbench corpus
 measured as the merged form's own (`kuna_rangetest.rs (PrintC::range_split_site)`).

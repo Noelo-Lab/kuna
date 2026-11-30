@@ -613,6 +613,10 @@ fn option_values_live_value_present_for_78() {
                             // (`merged|split|auto`) over an enum field; its
                             // live value is `Architecture::range_test`.
                             | "rangetest"
+                            // (kuna) `chainassoc` takes a MODE (`tree|flat`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::chain_assoc`.
+                            | "chainassoc"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is

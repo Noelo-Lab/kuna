@@ -1689,6 +1689,9 @@ pub struct PrintC {
     /// (kuna `chainassoc`) The chain operator the next expression prints to the
     /// right of, with no parentheses of its own around it.
     pub(crate) chain_slot: Option<crate::kuna_chainassoc::ChainSlot>,
+    /// (kuna `chainassoc`) The slot of the chain clause printing, armed at its
+    /// branch.
+    pub(crate) chain_clause: Option<crate::kuna_chainassoc::ChainSlot>,
 }
 
 impl Default for PrintC {
@@ -1748,6 +1751,7 @@ impl PrintC {
             range_entry: None,
             range_chain_head: None,
             chain_slot: None,
+            chain_clause: None,
         }
     }
 
@@ -6764,6 +6768,9 @@ impl PrintC {
                 // grouping token still opens so line breaking is unchanged.
                 let yesparen = !self.context.is_set(modifiers::COMMA_SEPARATE)
                     && self.lang().caps.paren_conditions;
+                if !yesparen {
+                    self.chain_slot = self.chain_clause.take();
+                }
                 let mut booleanflip = fd.obank().get(op).map(|o| o.is_boolean_flip()).unwrap_or(false);
                 let in1 = fd.obank().get(op).and_then(|o| o.get_in(1));
                 let id = if yesparen {
@@ -6799,6 +6806,7 @@ impl PrintC {
                     self.push_vn_ir(fd, arch, vn, op);
                 }
                 self.context.pop_mod();
+                self.chain_slot = None;
                 // recurse() drains the stack: direct resolution above already
                 // drained it (the RPN engine unwinds on the final push_atom), so
                 // the paren can close now.

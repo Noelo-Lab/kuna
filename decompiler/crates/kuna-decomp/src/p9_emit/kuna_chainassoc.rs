@@ -24,7 +24,7 @@ use crate::context::BlockId;
 use crate::funcdata::Funcdata;
 use crate::prettyprint::Emit;
 use crate::printc::{tokens, PrintC};
-use crate::printlanguage::{modifiers, parentheses, OpToken, ReversePolish};
+use crate::printlanguage::{modifiers, OpToken, ReversePolish};
 
 /// The `chainassoc` values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -71,22 +71,15 @@ pub(crate) fn same_chain_right(top: &ReversePolish, op2: &OpToken) -> bool {
         && (std::ptr::eq(op2, &tokens::BOOLEAN_AND) || std::ptr::eq(op2, &tokens::BOOLEAN_OR))
 }
 
-/// Whether the first token `op2` of an expression printed as the right operand
-/// of the chain operator `chain` needs parentheses.
-pub(crate) fn chain_operand_paren(chain: &'static OpToken, op2: &OpToken) -> bool {
-    let top = ReversePolish { tok: chain, visited: 1, paren: false, op: None, id: 0, id2: 0 };
-    !same_chain_right(&top, op2) && parentheses(&top, op2, None)
-}
-
-/// An expression about to print to the right of the chain operator `tok` with
-/// no parentheses opened around it: the RPN engine decides them at its first
+/// A clause's test about to print next to the chain operator `tok` with no
+/// parentheses opened around it: the RPN engine decides them at its first
 /// token.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChainSlot {
     pub tok: &'static OpToken,
-    /// A clause that kept its own parentheses (`a && (b)`): they go only for a
-    /// same-operator expression. Otherwise a clause that printed bare, which
-    /// takes them only when it binds more loosely than `tok`.
+    /// A second clause that kept its own parentheses (`a && (b)`): they go only
+    /// for a same-operator expression. Otherwise a clause that prints bare,
+    /// which takes them when it binds more loosely than `tok`.
     pub clause: bool,
 }
 
@@ -96,7 +89,7 @@ impl ChainSlot {
         if self.clause {
             !std::ptr::eq(op2, self.tok)
         } else {
-            chain_operand_paren(self.tok, op2)
+            op2.precedence < self.tok.precedence
         }
     }
 }
@@ -164,8 +157,9 @@ impl PrintC {
         if right && self.inline_condition(fd, b0, opc) {
             self.emit_chain_clauses(fd, arch, b0, tok, true);
         } else {
-            let bare = right && fd.sblocks_ref().block(b0).get_type() == BlockType::Copy;
-            self.emit_chain_operand(fd, arch, b0, bare.then_some(ChainSlot { tok, clause: false }));
+            let leaf = self.out_lang == crate::kuna_lang::OutLang::C
+                && fd.sblocks_ref().block(b0).get_type() == BlockType::Copy;
+            self.emit_chain_operand(fd, arch, b0, leaf.then_some(ChainSlot { tok, clause: false }));
         }
         self.range_chain_head = head;
         self.context.pop_mod();
@@ -197,11 +191,12 @@ impl PrintC {
         self.context.pop_mod();
     }
 
-    /// One clause, with the parentheses `slot` decides when it has one.
+    /// One clause; `slot` decides the parentheses of its test when the test
+    /// prints with none of its own (`comma_separate`).
     fn emit_chain_operand(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, slot: Option<ChainSlot>) {
-        self.chain_slot = slot;
+        self.chain_clause = slot;
         self.emit_block(fd, arch, blk);
-        self.chain_slot = None;
+        self.chain_clause = None;
     }
 }
 

@@ -27,25 +27,6 @@ fn only_a_same_operator_right_operand_is_a_chain_continuation() {
     assert!(!same_chain_right(&rpn(&BINARY_PLUS, 1), &BINARY_PLUS));
 }
 
-#[test]
-fn an_operand_next_to_the_chain_operator_is_parenthesized_only_when_it_binds_looser() {
-    use tokens::{
-        ASSIGNMENT, BOOLEAN_AND, BOOLEAN_NOT, BOOLEAN_OR, COMMA, CONDITIONAL, EQUAL, FUNCTION_CALL, LESS_THAN,
-        TYPECAST,
-    };
-    for same in [&BOOLEAN_AND, &BOOLEAN_OR] {
-        assert!(!chain_operand_paren(same, same));
-        for tighter in [&EQUAL, &LESS_THAN, &BOOLEAN_NOT, &TYPECAST, &FUNCTION_CALL] {
-            assert!(!chain_operand_paren(same, tighter), "{} {}", same.print1, tighter.print1);
-        }
-        for looser in [&CONDITIONAL, &ASSIGNMENT, &COMMA] {
-            assert!(chain_operand_paren(same, looser), "{} {}", same.print1, looser.print1);
-        }
-    }
-    assert!(chain_operand_paren(&BOOLEAN_AND, &BOOLEAN_OR));
-    assert!(!chain_operand_paren(&BOOLEAN_OR, &BOOLEAN_AND));
-}
-
 /// Evaluate `a && (b && c)` or `(a && b) && c` (`||` when `or`) the way C
 /// does, logging which operands were read.
 fn eval(vals: [bool; 3], or: bool, right_nested: bool, log: &mut Vec<usize>) -> bool {
@@ -88,6 +69,24 @@ fn a_clause_that_kept_its_parentheses_drops_them_only_for_the_same_operator() {
     for other in [&BOOLEAN_OR, &EQUAL, &LESS_EQUAL, &BOOLEAN_NOT] {
         assert!(clause.paren(other), "{}", other.print1);
     }
-    let bare = ChainSlot { tok: &BOOLEAN_AND, clause: false };
-    assert!(!bare.paren(&BOOLEAN_AND) && !bare.paren(&EQUAL) && bare.paren(&BOOLEAN_OR));
+}
+
+#[test]
+fn a_bare_clause_is_parenthesized_only_when_it_binds_looser_than_the_chain() {
+    use tokens::{
+        ASSIGNMENT, BOOLEAN_AND, BOOLEAN_NOT, BOOLEAN_OR, COMMA, CONDITIONAL, EQUAL, FUNCTION_CALL, LESS_THAN,
+        TYPECAST,
+    };
+    for tok in [&BOOLEAN_AND, &BOOLEAN_OR] {
+        let bare = ChainSlot { tok, clause: false };
+        assert!(!bare.paren(tok));
+        for tighter in [&EQUAL, &LESS_THAN, &BOOLEAN_NOT, &TYPECAST, &FUNCTION_CALL] {
+            assert!(!bare.paren(tighter), "{} {}", tok.print1, tighter.print1);
+        }
+        for looser in [&CONDITIONAL, &ASSIGNMENT, &COMMA] {
+            assert!(bare.paren(looser), "{} {}", tok.print1, looser.print1);
+        }
+    }
+    assert!(ChainSlot { tok: &BOOLEAN_AND, clause: false }.paren(&BOOLEAN_OR));
+    assert!(!ChainSlot { tok: &BOOLEAN_OR, clause: false }.paren(&BOOLEAN_AND));
 }
