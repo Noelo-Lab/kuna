@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5896,
-    5896
+    5897,
+    5897
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2320,6 +2320,7 @@
     "data:O0DETECT #4: under the optimized treatment onsig calls stop under the negated test (pass 2)",
     "data:O0DETECT #5: by default mode, which loads a zero with xor before its call, stays optimized and tests for \"on\" first (pass 1)",
     "data:O0DETECT #6: with guardarm on the layout decides mode's arm order (pass 3)",
+    "data:O0DETECT #7: by default pick, whose re-rolled switch reads the incoming selector, stays unoptimized and its arms assign and break (pass 1)",
     "data:O32 aggregate: byte member retains its value",
     "data:O32 aggregate: declared value argument",
     "data:O32 aggregate: no residual placement shift",
