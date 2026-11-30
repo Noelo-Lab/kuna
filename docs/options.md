@@ -19,6 +19,15 @@ Three tiers:
 | one unsigned comparison of a subtraction where the source compares the same variable twice | [`rangetest`](#rangetest----merged--split--auto-default-auto) |
 | range check printed as x - A < B | [`rangetest`](#rangetest----merged--split--auto-default-auto) |
 | need the merged range comparison the binary performs (sub/cmp/ja) instead of two comparisons | [`rangetest`](#rangetest----merged--split--auto-default-auto) |
+| a short-circuit condition whose right half is wrapped in its own parentheses: a && (b && c) | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+| x  | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+|  ((y  | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+|  (z))) where the source writes x  | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+|  y  | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+|  z | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+| && /  | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+|  chain printed right-nested instead of left-to-right | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+| need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | a string or buffer loop prints v = *p; p = &p[1]; instead of v = *p++; | [`postinc`](#postinc----on--off-default-on) |
 | the signature says FILE * or struct_0 * and nothing says what the fields are | [`structdefs`](#structdefs----on--off-default-off) |
 | a field access like f->_flags with no layout anywhere in the output | [`structdefs`](#structdefs----on--off-default-off) |
@@ -999,6 +1008,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** AUTO by default: a compiler folds `c >= '0' && c <= '9'` and `n < 1 || n > 30` into one unsigned subtract-and-compare (gcc does at -O0 too), and the source wrote the two comparisons far more often than the subtraction. The merged form is the source's own for a run of `switch` case labels that share one body, for an ISDIGIT-style macro and for a loop test, so auto keeps it in loop conditions and in a stand-alone condition of at most 16 values; a returned or assigned test and an operand of && / || split whatever the range. Flip to merged to see the comparison the binary performs (for example to match it against the disassembly's `sub`/`cmp`/`ja`), or to split to split every exact site.
 - **Where / provenance:** P9/condition-form · kuna · presentation-default · rangetest
 - **Example:** `option rangetest merged`
+
+### `chainassoc` -- tree | flat, default `flat`
+
+- **Symptoms:** a short-circuit condition whose right half is wrapped in its own parentheses: a && (b && c); x ; ;  ((y ; ;  (z))) where the source writes x ; ;  y ; ;  z; && / ; ;  chain printed right-nested instead of left-to-right; need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain.
+- **What it does:** Print a `&&` / `||` chain whose right operand is itself a chain of the same operator without the parentheses that make that operand a subtree: `a && b && c` rather than `a && (b && c)`, for a structured condition whose second clause is a condition of the same operator or a test whose expression is one, and for a `&&` / `||` expression. Both spellings evaluate the same operands in the same order with the same short-circuit and value; only the grouping C reads differs. A clause that prints a comma expression, and a right operand of the other operator, keep their parentheses. Under both values a clause that prints with no parentheses of its own takes them when it binds more loosely than the chain's operator. `tree` keeps the tree kuna recovered.
+- **When to flip:** FLAT by default: authors write `a && b && c`, which C groups as `(a && b) && c`, and almost never `a && (b && c)`; a graph built from the C text (the decbench CFG extractor) differs for the two because the right-nested operand's exit is its own merge point. Flip to tree to see the nesting of the recovered condition blocks.
+- **Where / provenance:** P9/condition-form · kuna · presentation-default · flatchain
+- **Example:** `option chainassoc tree`
 
 ### `postinc` -- on | off, default `on`
 
