@@ -2202,16 +2202,20 @@ funcsym stream:
   is named at both entries.
   GNU ld writes the TOC form without `addis` whenever the slot is within 32 KiB
   of the TOC, which is every stub of most libraries; lld writes the `addis` form.
-  An image without a `.got` has only pc-relative stubs. A stub is named only
+  Without a `.got`, the loader can resolve only pc-relative stubs. A stub is named only
   when its slot carries an `R_PPC64_JMP_SLOT` relocation, since a GOT entry
   holding a function's address loads with the same instructions, and never at
   or inside a defined function of either symbol table (lld's local `__plt_*`
   stub symbols aside): GCC writes the `pld` sequence itself for a Power10
   `-fno-plt` sibling call, and naming that function after its callee would
-  replace its own name. Every stub is named, so an import that several stub
-  groups call carries its name at each. The TOC forms assume one TOC; a later
-  TOC group of a multi-TOC image computes its slots from the first and
-  normally names nothing. ELFv1 function descriptors resolve separately.
+  replace its own name. Multiple stubs can carry the same import name.
+  For an r2-relative stub, the loader requires a readable, terminated
+  `PT_DYNAMIC` table with `PPC64_OPT_MULTI_TOC` clear in `DT_PPC64_OPT`
+  (or the tag absent). When the linker sets this bit, the caller's TOC
+  can differ from the first group's. Using the first TOC may reach another
+  import's valid jump slot, so the loader leaves r2-relative stubs unnamed.
+  PC-relative and Power10 `pld` stubs still identify their slots directly.
+  ELFv1 function descriptors resolve separately.
   Two ABIs need special handling: PowerPC (ELFv2 `.plt` is a NOBITS data table, not
   decodable code; PPC32 uses its own secure-PLT stub shape), and **MIPS**, which
   has no PLT and no jump-slot relocations at all — its resolver walks the
