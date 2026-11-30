@@ -110,6 +110,17 @@ fn a_forward_tag_then_its_definition_gives_the_layout() {
 }
 
 #[test]
+fn a_record_keeps_the_layout_its_alignment_and_packing_state() {
+    let image = fixture("layout.so");
+    let header = fixture("layout.h");
+    let (c, stderr, code) = common::run_kuna(&["decompile-all", &image, "--types", &header, "--assert-strict"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert!(c.contains("return p->value;"), "{c}");
+    assert!(c.contains("return w->len;"), "{c}");
+}
+
+#[test]
 fn an_assertion_outranks_the_header() {
     let (c, stderr, code) = decompile(&[
         "--assert",
