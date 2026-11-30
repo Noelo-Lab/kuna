@@ -799,6 +799,19 @@ fn a_register_the_convention_does_not_preserve_keeps_the_callee_s_value() {
     assert!(r.lines.iter().any(|l| l.contains("machine  RAX = 0x0000000000000007")), "{}", r.render());
 }
 
+/// `h` returns with `pop rcx; jmp rcx`, an indirect jump to its return
+/// address, as ARM's `ldr pc, [sp], #8` does. The machine took that jump as a
+/// branch inside the callee and ran the rest of `g` there, so `g`'s `pop rbx`
+/// looked like `h` changing RBX.
+#[test]
+fn a_callee_that_jumps_to_its_return_address_returns() {
+    let text = [0x53, 0xbb, 5, 0, 0, 0, 0xe8, 4, 0, 0, 0, 0x89, 0xd8, 0x5b, 0xc3, 0x59, 0xff, 0xe1];
+    let path = object("jmp_return", &text, &[("g", 0, 15), ("h", 15, 3)], &[]);
+    let r = &check(&path, &["g"], &Options::default())[0];
+    assert!(r.verdict.label().starts_with("AGREES"), "{}", r.render());
+    assert!(!r.render().contains("changes RBX"), "{}", r.render());
+}
+
 /// `skip`: `add rsp, 8; ret` returns past the harness's return address, to
 /// whatever the stack holds above it. That is not the return kuna's C makes.
 #[test]

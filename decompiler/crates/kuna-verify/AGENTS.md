@@ -100,3 +100,12 @@ entry that no longer applies can be removed.
   pointer (Go, `kuna-gobounds`), and refusing those broke pinned verdicts. Do not "fix"
   the runs this leaves by stubbing every indirect call to a non-entry: that also stubs
   real pointers the image holds and import slots (README §9).
+- 2026-11-30 · Claude Opus 5.5 · PR #1830
+  Put back after a callee every register the cspec lists as `unaffected`. ARM's lists
+  `lr` and `pc`, so a callee's own `bl` or return read as changing them, and about a
+  hundred ARM functions became `UNKNOWN(abi-violation)`. The link register and the
+  program counter are left out. Of the rest, 28 were a callee returning with
+  `ldr pc, [sp], #8`: the machine took that indirect branch to the call's continuation
+  as a jump inside the callee and ran the caller on as the callee, epilogue included. A
+  jump to the continuation is a return now. That also moved `_dtoa_r` from `AGREES` to
+  `UNKNOWN(budget)`: its body had been running on the callee's step pool.

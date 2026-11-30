@@ -83,10 +83,15 @@ ins16  DIFFERS  (run 1 of 256)
   the machine puts back only the registers the convention's model lists as
   `unaffected` (on x86-64: RBX, RBP, R12-R15), not every register kuna's prototype does
   not list as killed: the x86-64 cspec names only RAX, RDX and XMM0 killed, so the
-  argument and scratch registers keep what the callee left, as on the hardware. When a
+  argument and scratch registers keep what the callee left, as on the hardware. The
+  link register and the program counter are left out even where the cspec lists them
+  (ARM does): the call writes the one and the return the other. When a
   callee at a function entry changes an `unaffected` register, the run is repeated with
   the change kept; if that changes what the run does, it is `UNKNOWN(abi-violation)`,
-  otherwise the change is a suspect line.
+  otherwise the change is a suspect line. A callee returns when it jumps to its call's
+  continuation, by a `RETURN` or an indirect branch (ARM's `ldr pc, [sp], #8`,
+  x86's `pop rcx; jmp rcx`); the machine does not run the caller's code on as part
+  of the callee.
 - **Stack arguments on x86-32 `cdecl`.** For a recovered prototype, the checker
   tracks the mapped stack argument bytes a concrete callee reads before overwriting
   them. If kuna passes different values there, the checker reruns the machine with
@@ -338,6 +343,16 @@ run yet.
   known function entry fixes those, but it also stubs real pointers the image stores
   (the x86-32 `kuna-stackcookie` functions) and calls through an unrelocated import slot
   (`kuna-chkstkdarwin`); telling the two kinds of pointer apart comes first.
+- **A callee that breaks the convention only because of made-up state.** On ARM
+  firmware most `UNKNOWN(abi-violation)`s left are not callees that fail to save a
+  register. Either a length or count the harness made up makes the callee overrun its
+  own frame and the saved copies with it (`crazyflie` `vl53l0xSetVcselPulsePeriod`,
+  a `memcpy` into a one-byte buffer; `u-boot` `flash_isset`), or an RTOS context switch
+  moves the stack pointer to another thread's stack and pops that thread's registers
+  (`chibios` `__port_switch`). `UNKNOWN` claims nothing false there, but those functions
+  go unchecked. To tell them apart from a real violation, the machine would have to
+  note that a callee's own saved copy was overwritten, or that the stack pointer moved
+  to another stack, before the callee's epilogue.
 - **The caller's stack.** Memory compared at exit is everything outside the stack
   region. Above the return address lie the incoming stack arguments, which the callee
   owns and kuna may fold into variables, and then the caller's frame; a write there is

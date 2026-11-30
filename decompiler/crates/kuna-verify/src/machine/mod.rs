@@ -975,6 +975,9 @@ fn exec_body(m: &mut Machine, entry: u64, mode: Mode, depth: u32, back: Option<C
                 if tail(addr, target) {
                     return m.tail_call(addr, target, true);
                 }
+                if !top && back.as_ref().is_some_and(|c| returns_to(target, c.at)) {
+                    return Ok(Exit::Return);
+                }
                 if top && !env.code_mapped(target) {
                     if env.explicit.is_none() && env.ret_addr.is_none_or(|r| r == target) {
                         return Ok(Exit::Return);

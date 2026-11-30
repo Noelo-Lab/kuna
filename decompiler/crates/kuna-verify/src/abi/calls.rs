@@ -322,8 +322,15 @@ fn no_effect(env: &Env, insn: &crate::machine::Insn) -> bool {
 /// The registers a stub for `proto` kills: those its effect list says a call
 /// kills, the call's own overrides first (what kuna proved about the callee),
 /// and its output registers, unless the call is known to leave them alone.
+/// The model's `unaffected` registers, less the link register and the program
+/// counter: a cspec may list them (ARM does), but the call itself rewrites the
+/// one and a return the other, so no caller holds a value in them.
 fn preserved(env: &Env, proto: &FuncProto) -> Vec<(u64, u32)> {
     let reg = env.register.get_index();
+    let control = |off: u64, size: u32| {
+        let name = Storage::new(&env.register, off, size).name(env.prog).to_ascii_lowercase();
+        matches!(name.as_str(), "lr" | "pc" | "ra" | "x30")
+    };
     let mut out: Vec<(u64, u32)> = proto
         .model()
         .effect_list()
@@ -333,6 +340,7 @@ fn preserved(env: &Env, proto: &FuncProto) -> Vec<(u64, u32)> {
             let a = e.get_address();
             (a.get_space()?.get_index() == reg).then(|| (a.get_offset(), e.get_size() as u32))
         })
+        .filter(|&(off, size)| !control(off, size))
         .collect();
     out.sort_unstable();
     out.dedup();
