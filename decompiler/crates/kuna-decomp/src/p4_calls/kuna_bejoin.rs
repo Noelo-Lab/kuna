@@ -1564,7 +1564,7 @@ fn entry_value_within(data: &Funcdata, vn: VarnodeId, reg: &Address, choices: u3
 
 /// The space index and stack offset `vn` is loaded from, through copies: a
 /// LOAD from [`stack_offset`].
-fn stack_load(data: &Funcdata, vn: VarnodeId) -> Option<(u64, i64)> {
+pub(super) fn stack_load(data: &Funcdata, vn: VarnodeId) -> Option<(u64, i64)> {
     let mut cur = vn;
     for _ in 0..64 {
         let op = data.obank().get(data.vbank().get(cur)?.get_def()?)?;
@@ -1586,7 +1586,7 @@ fn stack_load(data: &Funcdata, vn: VarnodeId) -> Option<(u64, i64)> {
 /// (PowerPC's `mr 31,1` is `or 31,1,1`) or a choice whose inputs all hold
 /// the same address, through the indirect effects a SPARC `save` puts on
 /// `%sp` (one per register it spills).
-fn stack_offset(data: &Funcdata, vn: VarnodeId) -> Option<i64> {
+pub(super) fn stack_offset(data: &Funcdata, vn: VarnodeId) -> Option<i64> {
     stack_offset_within(data, vn, 4)
 }
 

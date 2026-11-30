@@ -486,6 +486,8 @@ struct FuncSym {
 pub struct ElfFunctionProvenance {
     pub definitions: HashSet<u64>,
     pub imports: HashSet<u64>,
+    /// Defined functions visible to callers outside the linked image.
+    exports: HashSet<u64>,
     /// The MIPS imports whose symbol version binds them to glibc, by name.
     pub glibc_imports: std::collections::HashMap<u64, String>,
 }
@@ -750,6 +752,11 @@ impl ObjectLoadImage {
     pub fn elf_function_provenance(&self) -> &ElfFunctionProvenance {
         &self.elf_functions
     }
+    fn in_code_space(&self, entry: &Address) -> bool {
+        self.spaceid.as_ref().zip(entry.get_space())
+            .is_some_and(|(image, space)| image.get_index() == space.get_index())
+    }
+
     /// Open an ELF file as a [`LoadImage`] (the analog of
     /// `LoadImageBfd::LoadImageBfd` + `open()`).
     ///
@@ -1185,13 +1192,22 @@ impl ObjectLoadImage {
                 continue; // UND import placeholder (mirrors source #1)
             }
             let addr = elfv1.code_address(sym.address());
-            if is_elf { elf_functions.definitions.insert(if arm32_decoder { addr & !1 } else { addr }); }
+            let code = if arm32_decoder { addr & !1 } else { addr };
+            if is_elf { elf_functions.definitions.insert(code); }
             let name = match sym.name_bytes() {
                 Ok(n) if !n.is_empty() => crate::loader::elf_plt::strip_version(n),
                 _ => continue,
             };
             if name.is_empty() {
                 continue;
+            }
+            if let object::SymbolFlags::Elf { st_info, st_other } = sym.flags() {
+                use object::elf::{STB_GLOBAL, STB_WEAK, STV_DEFAULT, STV_PROTECTED};
+                if matches!(st_info >> 4, STB_GLOBAL | STB_WEAK)
+                    && matches!(st_other & 3, STV_DEFAULT | STV_PROTECTED)
+                {
+                    elf_functions.exports.insert(code);
+                }
             }
             let name = demangle_funcsym_name(name, namechars);
             let size = sym.size();
@@ -1738,6 +1754,16 @@ impl ObjectLoadImage {
 }
 
 impl LoadImage for ObjectLoadImage {
+    fn is_elf_exported_function(&self, entry: &Address) -> bool {
+        self.in_code_space(entry) && self.elf_functions.exports.contains(&entry.get_offset())
+    }
+
+    fn is_elf_import_entry(&self, entry: &Address) -> bool {
+        self.in_code_space(entry)
+            && self.elf_functions.imports.contains(&entry.get_offset())
+            && !self.elf_functions.definitions.contains(&entry.get_offset())
+    }
+
     fn arm_vfp_args(&self) -> bool { self.arm_vfp_args }
 
     fn float_arg_registers(&self) -> Option<bool> { self.float_arg_registers }
@@ -1906,6 +1932,8 @@ impl LoadImage for ObjectLoadImage {
         }
         self.elfv1.adjust_vma(badjust);
         self.elf_functions.definitions = self.elf_functions.definitions.drain()
+            .map(|addr| addr.wadd(badjust)).collect();
+        self.elf_functions.exports = self.elf_functions.exports.drain()
             .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.imports = self.elf_functions.imports.drain()
             .map(|addr| addr.wadd(badjust)).collect();

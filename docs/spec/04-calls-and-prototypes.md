@@ -7996,6 +7996,23 @@ also repeats its callee's recovered type, so the nuttx callers of `getopt`
 compare against `0xffffffff` because `getopt_common` is recovered as returning
 `unsigned int`. No MIPS corpus with DWARF was measured.
 
+For a wrapper exported by the linked ELF dynamic symbol table, with one call
+and one normal RETURN, the final trial can read the declared scalar result of
+a fixed-arity import. A direct call needs an ELF import entry or a marked
+external slot. An indirect call needs a literal external slot. A format call
+remains variadic after the format fixes its argument count. If the import takes arguments,
+the wrapper must forward at least one of its own. Before stack heritage this
+can be a same-width copy from an incoming stack parameter into the outgoing
+slot. A bounded walk back to entry verifies that the incoming bytes survive
+until the copy. An unknown store or a control-flow join ends the search.
+
+The trial must read the call's own value in its declared register and width.
+An injected self-copy preserves it, including the MIPS return-mode switch.
+A join, an intervening store or user operation, a locked wrapper result, or
+an independently active return trial precludes this fallback. A source-void
+wrapper that discards the result can have identical code. Its own declaration
+takes precedence. Without one, `passthrough off` suppresses this inference.
+
 ### (kuna) A call through a stub the image binds to its own definition (`kuna_pltlocal.rs`)
 
 A shared library calls its own default-visibility functions through

@@ -163,6 +163,9 @@ use crate::funcdata::Funcdata;
 use crate::p0_knowledge::options::on_or_off;
 use crate::varnode::Varnode;
 
+mod import_result;
+pub(super) use import_result::recover_declared_result;
+
 /// Marshaling element `<passthrough>` (kuna 4000+ range).
 pub const ELEM_PASSTHROUGH: ElementId = ElementId::new("passthrough", 4177);
 
@@ -1277,13 +1280,21 @@ const RETURN_WALK_BLOCKS: usize = 4;
 /// single predecessors above it. `None` when a join, an indirect call or the
 /// entry comes first.
 pub(crate) fn producing_call(data: &Funcdata, ret: OpId) -> Option<OpId> {
+    preceding_call(data, ret, |o| o.code() == OpCode::CPUI_CALLIND)
+}
+
+fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp) -> bool) -> Option<OpId> {
     let mut cur = data.op_previous_op(ret);
     let mut bl = data.obank().get(ret)?.get_parent()?;
     for _ in 0..RETURN_WALK_BLOCKS {
         while let Some(op) = cur {
-            match data.obank().get(op)?.code() {
-                OpCode::CPUI_CALL => return Some(op),
-                OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER => return None,
+            let o = data.obank().get(op)?;
+            if stops(o) {
+                return None;
+            }
+            match o.code() {
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => return Some(op),
+                OpCode::CPUI_CALLOTHER => return None,
                 _ => cur = data.op_previous_op(op),
             }
         }
@@ -1524,11 +1535,7 @@ pub fn returns_tail_result(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
     if v.get_addr() != addr || v.get_size() != size {
         return false;
     }
-    let mut def = v.get_def();
-    while let Some(d) = def.filter(|&d| is_injected_noop(data, d) || is_low_piece(data, d)) {
-        def = data.obank().get(d).and_then(|o| o.get_in(0)).and_then(|i| data.vbank().get(i)).and_then(|i| i.get_def());
-    }
-    let Some(def) = def.and_then(|d| data.obank().get(d)) else { return false };
+    let Some(def) = result_definition(data, vn, true).and_then(|d| data.obank().get(d)) else { return false };
     if !def.is_indirect_creation() {
         return false;
     }
@@ -1537,6 +1544,17 @@ pub fn returns_tail_result(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
     data.kuna_passthrough_claims()
         .iter()
         .any(|c| c.addr == *addr && c.size == size && c.ret_owners.contains(&call))
+}
+
+/// The operation producing a return trial, through incidental self-copies.
+fn result_definition(data: &Funcdata, mut value: VarnodeId, allow_low_piece: bool) -> Option<OpId> {
+    loop {
+        let def = data.vbank().get(value)?.get_def()?;
+        if !is_injected_noop(data, def) && !(allow_low_piece && is_low_piece(data, def)) {
+            return Some(def);
+        }
+        value = data.obank().get(def)?.get_in(0)?;
+    }
 }
 
 /// Is `op` a SUBPIECE taking the least significant bytes of its input: the

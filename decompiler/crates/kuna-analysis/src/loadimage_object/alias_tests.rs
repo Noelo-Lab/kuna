@@ -56,6 +56,26 @@ fn elf_alias_names_survive_both_symbol_tables_and_rebasing() {
     }
 }
 
+#[test]
+fn exported_wrapper_and_import_addresses_follow_rebasing() {
+    let bytes = include_bytes!("../../../../../tests/fixtures/import-result/wrappers.so");
+    let mut image = ObjectLoadImage::from_bytes("wrappers.so", bytes).unwrap();
+    let functions = image.func_symbols();
+    let named = |name: &str| functions.iter().find(|(_, n)| n == name).unwrap().0;
+    let ram = Rc::clone(super::tests::manager().get_default_code_space().unwrap());
+    image.attach_to_space(Rc::clone(&ram));
+    for delta in [0, 0x10000] {
+        image.adjust_vma(delta);
+        let addr = |name| Address::new(Rc::clone(&ram), named(name) + delta as u64);
+        assert!(image.is_elf_exported_function(&addr("regular")));
+        assert!(!image.is_elf_exported_function(&addr("discard_callback")));
+        assert!(!image.is_elf_exported_function(&addr("strlen")));
+        assert!(image.is_elf_import_entry(&addr("strlen")));
+        assert!(!image.is_elf_import_entry(&addr("regular")));
+    }
+    assert!(!image.is_elf_exported_function(&Address::new(ram, named("regular"))));
+}
+
 /// (GH #1357) A Mach-O or PE name the address dedup drops is an alias, as on
 /// ELF: the second `nlist` label at an entry, local or external, and a MinGW
 /// COFF pair. The export stream's C spelling of a Mach-O name is not a second
