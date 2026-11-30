@@ -1564,7 +1564,7 @@ fn entry_value_within(data: &Funcdata, vn: VarnodeId, reg: &Address, choices: u3
 
 /// The space index and stack offset `vn` is loaded from, through copies: a
 /// LOAD from [`stack_offset`].
-pub(super) fn stack_load(data: &Funcdata, vn: VarnodeId) -> Option<(u64, i64)> {
+fn stack_load(data: &Funcdata, vn: VarnodeId) -> Option<(u64, i64)> {
     let mut cur = vn;
     for _ in 0..64 {
         let op = data.obank().get(data.vbank().get(cur)?.get_def()?)?;

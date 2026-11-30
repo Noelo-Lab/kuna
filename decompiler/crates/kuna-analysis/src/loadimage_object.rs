@@ -488,6 +488,8 @@ pub struct ElfFunctionProvenance {
     pub imports: HashSet<u64>,
     /// Defined functions visible to callers outside the linked image.
     exports: HashSet<u64>,
+    bound_import_stubs: HashSet<u64>,
+    bound_import_slots: HashSet<u64>,
     /// The MIPS imports whose symbol version binds them to glibc, by name.
     pub glibc_imports: std::collections::HashMap<u64, String>,
 }
@@ -1153,7 +1155,33 @@ impl ObjectLoadImage {
         // anyway; it is a second name only where this stream named the address.
         let mut named_by_imports: HashSet<u64> = HashSet::new();
         let glibc_names = if is_elf { crate::loader::elf_plt::mips_glibc_import_names(&file) } else { HashSet::new() };
-        for p in fmt.resolve_imports(&file, bytes) {
+        let mips_linkage = crate::loader::kuna_mipsstubs::linkage(&file);
+        let mut segment_stubs = false;
+        let names = if is_elf {
+            let (stubs, from_segments) = crate::loader::elf_plt::resolve_with_source(&file, bytes);
+            segment_stubs = from_segments;
+            if let Some(linkage) = &mips_linkage {
+                elf_functions.bound_import_stubs.extend(linkage.stub_entries());
+            } else {
+                if file.dynamic_symbol_table().is_none() && file.sections().next().is_none() {
+                    let bindings = crate::loader::elf_dynseg::bindings(&file, bytes);
+                    elf_functions.bound_import_slots = bindings.slots;
+                    elf_functions.exports = bindings.exports;
+                    elf_functions.definitions.extend(bindings.definitions);
+                } else {
+                    elf_functions.bound_import_slots = crate::loader::elf_plt::undefined::slots(&file);
+                }
+                for stub in &stubs {
+                    if stub.slot.is_some_and(|slot| elf_functions.bound_import_slots.contains(&slot)) {
+                        elf_functions.bound_import_stubs.insert(if arm32_decoder {stub.addr & !1} else {stub.addr});
+                    }
+                }
+            }
+            stubs.into_iter().map(Into::into).collect()
+        } else {
+            fmt.resolve_imports(&file, bytes)
+        };
+        for p in names {
             if is_elf { elf_functions.imports.insert(if arm32_decoder { p.addr & !1 } else { p.addr }); }
             if glibc_names.contains(&p.name) {
                 elf_functions.glibc_imports.insert(p.addr, String::from_utf8_lossy(&p.name).into_owned());
@@ -1202,10 +1230,7 @@ impl ObjectLoadImage {
                 continue;
             }
             if let object::SymbolFlags::Elf { st_info, st_other } = sym.flags() {
-                use object::elf::{STB_GLOBAL, STB_WEAK, STV_DEFAULT, STV_PROTECTED};
-                if matches!(st_info >> 4, STB_GLOBAL | STB_WEAK)
-                    && matches!(st_other & 3, STV_DEFAULT | STV_PROTECTED)
-                {
+                if crate::loader::elf_plt::undefined::exported_function(st_info, st_other) {
                     elf_functions.exports.insert(code);
                 }
             }
@@ -1232,11 +1257,14 @@ impl ObjectLoadImage {
         let const_ranges = fmt.const_ranges(&file, bytes);
 
         let plt_local = fmt.local_import_targets(&file, bytes);
-        let mips_linkage = crate::loader::kuna_mipsstubs::linkage(&file);
 
         // (kuna) The import pointer slots the funcsym walk above just registered
         // names at — recorded as addresses so the enumeration can tell a pointer
         // word from a function entry. Empty off-PE.
+        if segment_stubs {
+            // The segment scanner can also decode a defined wrapper's GOT jump.
+            elf_functions.bound_import_stubs.retain(|stub| !elf_functions.definitions.contains(stub));
+        }
         let import_slots = fmt.import_slots(&file, bytes);
 
         // (kuna `dynrelocs`) A linked image's `PT_LOAD` bytes are the LINKER's,
@@ -1759,9 +1787,11 @@ impl LoadImage for ObjectLoadImage {
     }
 
     fn is_elf_import_entry(&self, entry: &Address) -> bool {
-        self.in_code_space(entry)
-            && self.elf_functions.imports.contains(&entry.get_offset())
-            && !self.elf_functions.definitions.contains(&entry.get_offset())
+        self.in_code_space(entry) && self.elf_functions.bound_import_stubs.contains(&entry.get_offset())
+    }
+
+    fn is_elf_import_slot(&self, entry: &Address) -> bool {
+        self.in_code_space(entry) && self.elf_functions.bound_import_slots.contains(&entry.get_offset())
     }
 
     fn arm_vfp_args(&self) -> bool { self.arm_vfp_args }
@@ -1937,6 +1967,9 @@ impl LoadImage for ObjectLoadImage {
             .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.imports = self.elf_functions.imports.drain()
             .map(|addr| addr.wadd(badjust)).collect();
+        for set in [&mut self.elf_functions.bound_import_stubs, &mut self.elf_functions.bound_import_slots] {
+            *set = set.drain().map(|addr| addr.wadd(badjust)).collect();
+        }
         self.elf_functions.glibc_imports = self.elf_functions.glibc_imports.drain()
             .map(|(addr, name)| (addr.wadd(badjust), name)).collect();
         for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases) {

@@ -7998,17 +7998,28 @@ compare against `0xffffffff` because `getopt_common` is recovered as returning
 
 For a wrapper exported by the linked ELF dynamic symbol table, with one call
 and one normal RETURN, the final trial can read the declared scalar result of
-a fixed-arity import. A direct call needs an ELF import entry or a marked
-external slot. An indirect call needs a literal external slot. A format call
-remains variadic after the format fixes its argument count. If the import takes arguments,
-the wrapper must forward at least one of its own. Before stack heritage this
-can be a same-width copy from an incoming stack parameter into the outgoing
-slot. A bounded walk back to entry verifies that the incoming bytes survive
-until the copy. An unknown store or a control-flow join ends the search.
+an import whose input list and result are both locked. A PLT stub or literal
+import slot must bind an undefined dynamic symbol. MIPS uses the external GOT
+entry's dynamic symbol and the matching executable resolver sequence for a
+lazy stub. Two GOT symbols claiming the same stub preclude this inference.
+PowerPC code stubs carry their decoded relocation slot. When section headers
+are absent, a dynamic hash table bounds the ELF symbol table used to identify
+exports and the bindings of relocated slots. A jump at a known function
+definition in an executable-segment scan belongs to that function. A format call remains variadic after
+the format fixes its argument count. If the import takes arguments, the
+wrapper must forward at least one of its own. An unchanged incoming stack
+slot can feed a register, remain in place or reach the outgoing slot through
+a same-width copy. The bounded walk examines each load at the operation that
+captured its bytes. An unknown store or a control-flow join ends the search.
+Dead returns and recognized no-return halts contribute no normal return.
+Other unresolved exits preclude the inference.
 
 The trial must read the call's own value in its declared register and width.
+An intervening instruction that consumes that register, including a memory
+address calculation, precludes forwarding.
 An injected self-copy preserves it, including the MIPS return-mode switch.
-A join, an intervening store or user operation, a locked wrapper result, or
+A join, a post-call conditional or computed branch, an intervening store or
+user operation, a locked wrapper result, or
 an independently active return trial precludes this fallback. A source-void
 wrapper that discards the result can have identical code. Its own declaration
 takes precedence. Without one, `passthrough off` suppresses this inference.
