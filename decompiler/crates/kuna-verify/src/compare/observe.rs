@@ -182,6 +182,16 @@ pub(crate) fn compare_calls(prog: &ConsoleProgram, env: &Env, run: u32, calls: &
             );
             return differs(vec![l], suspects);
         }
+        if !site.locked && mc.live_in.is_none() {
+            for (i, st) in site.input_storage.iter().enumerate() {
+                let st = site.args.get(i).and_then(Option::as_ref).map(|a| &a.storage).or(st.as_ref());
+                let Some(l) = st.and_then(|st| narrowed(prog, mc, i, st)) else { continue };
+                let s = format!("call {n} to {}, argument {}: {l}", target(gc.target), i + 1);
+                if !suspects.contains(&s) {
+                    suspects.push(s);
+                }
+            }
+        }
         for (i, ((ma, ka), arg)) in mc.args.iter().zip(&gc.args).zip(&site.args).enumerate() {
             let Some(st) = arg.as_ref().map(|a| &a.storage) else { continue };
             if ma & mask(st.size) == ka & mask(st.size) {
@@ -215,6 +225,33 @@ pub(crate) fn compare_calls(prog: &ConsoleProgram, env: &Env, run: u32, calls: &
     }
     CallCompare { differs: None, declared, stop, suspects }
 }
+
+/// When kuna passes argument `i` in part of a register and the machine's
+/// register holds more than that part extended: the bytes kuna's C drops, which
+/// a stub callee never reads, so the comparison never sees them.
+fn narrowed(prog: &ConsoleProgram, mc: &Record, i: usize, st: &Storage) -> Option<String> {
+    let (r, v) = mc.whole.get(i)?.as_ref()?;
+    if !r.covers(st) {
+        return None;
+    }
+    let be = st.space.is_big_endian();
+    let low = if be { r.off + u64::from(r.size) == st.off + u64::from(st.size) } else { r.off == st.off };
+    if !low || r.size > 16 {
+        return None;
+    }
+    let part = v & mask(st.size);
+    let high = (v & mask(r.size)) >> (8 * st.size);
+    let ones = mask(r.size - st.size);
+    let negative = part >> (8 * st.size - 1) & 1 == 1;
+    if high == 0 || (negative && high == ones) {
+        return None;
+    }
+    Some(format!("kuna passes {} bytes of {}, {NARROWED}", st.size, r.name(prog)))
+}
+
+/// How a narrowed argument's suspect ends. It is a lead, not a doubt: a run
+/// that differs after it still differs, since kuna's cut can be the cause.
+pub(crate) const NARROWED: &str = "whose other bytes the machine sets";
 
 /// Compare the recorded effects of two completed runs of the same callee.
 pub(super) fn callee_differs(

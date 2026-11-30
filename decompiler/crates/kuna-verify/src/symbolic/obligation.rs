@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn real_z3_checks_domain_then_observation_and_returns_the_witness() {
-        if Command::new("z3").arg("-version").output().is_err() {
+        if crate::symbolic::z3_missing() {
             return;
         }
         let mut z3 = Command::new("z3");

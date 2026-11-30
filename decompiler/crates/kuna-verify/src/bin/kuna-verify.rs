@@ -227,11 +227,38 @@ fn spec_roots(sleighpath: Option<&str>) -> Vec<String> {
             }
         }
     }
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs");
-    if let Ok(p) = repo.canonicalize() {
-        roots.push(p.to_string_lossy().into_owned());
+    for dir in spec_search_dirs() {
+        let p = dir.to_string_lossy().into_owned();
+        if dir.join("Ghidra").join("Processors").is_dir() && !roots.contains(&p) {
+            roots.push(p);
+        }
     }
     roots
+}
+
+/// Where specs are looked for, as `kuna` looks: the checkout's `specs/` when
+/// this binary runs from its `decompiler/target/`, then `specs/` beside the
+/// binary, beside its directory, and in the current directory. Never the
+/// directory it was built in.
+fn spec_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()) {
+        let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        let target = dir.ancestors().find(|d| {
+            d.file_name().is_some_and(|n| n == "target") && d.parent().and_then(Path::file_name).is_some_and(|n| n == "decompiler")
+        });
+        if let Some(root) = target.and_then(Path::parent).and_then(Path::parent) {
+            dirs.push(root.join("specs"));
+        }
+        dirs.push(dir.join("specs"));
+        if let Some(parent) = dir.parent() {
+            dirs.push(parent.join("specs"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd.join("specs"));
+    }
+    dirs
 }
 
 fn run_check(a: &Args) -> Result<ExitCode, String> {
@@ -253,6 +280,9 @@ fn run_check(a: &Args) -> Result<ExitCode, String> {
     } else {
         (named.to_vec(), named.chunks(CHUNK).map(<[String]>::to_vec).collect())
     };
+    if functions.is_empty() && a.all {
+        return cannot("no functions found to check".to_string());
+    }
     if functions.is_empty() {
         return Err(USAGE.to_string());
     }

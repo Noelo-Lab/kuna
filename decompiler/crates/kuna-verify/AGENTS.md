@@ -109,3 +109,9 @@ entry that no longer applies can be removed.
   as a jump inside the callee and ran the caller on as the callee, epilogue included. A
   jump to the continuation is a return now. That also moved `_dtoa_r` from `AGREES` to
   `UNKNOWN(budget)`: its body had been running on the callee's step pool.
+- 2026-11-30 · Claude Opus 5.5 · PR #1830
+  Checked a narrowed argument (`(int4)p` in `x0`) only where `Site::args` has a
+  storage. A recovered callee's argument is a trial with no prototype parameter, so
+  `args` holds `None` there and the review's AArch64 veneer still agreed silently; the
+  check reads `input_storage` too. A first version also counted that suspect as a
+  doubt, which would have turned a run that differs because of the cut into `UNKNOWN`.

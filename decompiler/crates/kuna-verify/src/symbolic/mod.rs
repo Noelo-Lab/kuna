@@ -10,6 +10,16 @@ mod raw_function;
 mod solver;
 mod terms;
 
+/// Whether `z3` cannot run, so a solver test has nothing to check. With
+/// `KUNA_REQUIRE_Z3` set, as CI sets it, a missing solver fails the test
+/// instead of letting it pass.
+#[cfg(test)]
+pub(crate) fn z3_missing() -> bool {
+    let missing = std::process::Command::new("z3").arg("-version").output().is_err();
+    assert!(!(missing && std::env::var_os("KUNA_REQUIRE_Z3").is_some()), "KUNA_REQUIRE_Z3 is set and z3 does not run");
+    missing
+}
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;

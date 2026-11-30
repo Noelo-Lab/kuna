@@ -163,12 +163,18 @@ def unmodeled_environment(code):
     return None
 
 
+CR4_SSE = 0x600
+"""CR4's OSFXSR and OSXMMEXCPT bits. Unicorn 2.1.4 leaves CR4 at 0 after
+`ctl_set_cpu_model`, and every SSE instruction then traps."""
+
+
 class UnicornBackend:
     """One execution backend for the versioned function case."""
 
     def run(self, case):
         machine = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_64)
         machine.ctl_set_cpu_model(x86.UC_CPU_X86_QEMU64)
+        machine.reg_write(x86.UC_X86_REG_CR4, machine.reg_read(x86.UC_X86_REG_CR4) | CR4_SSE)
         for region in case.regions:
             mask = sum(PERMISSIONS[p] for p in region.permissions)
             machine.mem_map(region.start, region.size, mask)

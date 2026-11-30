@@ -255,6 +255,7 @@ fn step_runs_one_instruction_from_the_named_registers() {
 #[test]
 fn concolic_inputs_reach_a_branch_random_runs_miss() {
     if Command::new("z3").arg("-version").output().is_err() {
+        assert!(std::env::var_os("KUNA_REQUIRE_Z3").is_none(), "KUNA_REQUIRE_Z3 is set and z3 does not run");
         return;
     }
     let text = [
@@ -425,6 +426,27 @@ ac24a00000000f29b424b00000000f29bc24c0000000488d8424e0000000488d\
     assert_eq!(res.error, None);
     let labels: Vec<String> = res.reports.iter().map(|r| r.verdict.label()).collect();
     assert_eq!(labels, ["AGREES(32)", "AGREES(32)"], "{}", res.reports.iter().map(|r| r.render()).collect::<String>());
+}
+
+/// An AArch64 veneer whose `char *p` kuna passes on as `(int4)p` to a stub
+/// callee. Only the low word was compared, so the call agreed with nothing to
+/// say; the bytes of `x0` kuna drops are a suspect now.
+#[test]
+fn an_argument_cut_to_part_of_its_register_is_a_suspect() {
+    let xml = "<decompilertest><binaryimage arch=\"AARCH64:LE:64:v8A\">\
+<bytechunk space=\"ram\" offset=\"0x1000\" readonly=\"true\">100000b0110240f91002009120021fd6</bytechunk>\
+<bytechunk space=\"ram\" offset=\"0x2000\">0000000000000000</bytechunk>\
+<symbol space=\"ram\" offset=\"0x1000\" name=\"veneer\"/></binaryimage><script>\
+<com>parse line extern unsigned int veneer(char *p);</com>\
+<com>lo fu veneer</com><com>decompile</com><com>print C</com><com>quit</com></script></decompilertest>";
+    let dir = std::env::temp_dir().join(format!("kuna-verify-guards-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("veneer.xml");
+    std::fs::write(&path, xml).unwrap();
+    let res = kuna_verify::check_datatest(&path.to_string_lossy(), &[specs()], &Options { runs: 32, ..Options::default() });
+    assert_eq!(res.error, None);
+    let r = &res.reports[0];
+    assert_eq!(r.suspects, ["call 1 to 0x0, argument 1: kuna passes 4 bytes of x0, whose other bytes the machine sets"], "{}", r.render());
 }
 
 /// A call the machine makes through a register and kuna prints direct

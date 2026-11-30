@@ -243,8 +243,7 @@ mod tests {
         use std::process::Command;
         use std::time::{Duration, Instant};
 
-        let mut z3 = Command::new("z3");
-        if z3.arg("-version").output().is_err() {
+        if crate::symbolic::z3_missing() {
             return;
         }
         let inputs = [

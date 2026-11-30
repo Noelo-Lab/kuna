@@ -489,7 +489,7 @@ fn check_runs(
             unknown.get_or_insert(Halt::Undefined("a call the model let write the frame changed the stack canary".into()));
             continue;
         }
-        let suspect = !cc.suspects.is_empty();
+        let suspect = cc.suspects.iter().any(|s| !s.ends_with(super::observe::NARROWED));
         let argument_doubt = cc.suspects.iter().find(|s| s.ends_with("may not take it")).cloned();
         let narrowing = mo.narrowed && {
             env.stub_recovered.set(true);

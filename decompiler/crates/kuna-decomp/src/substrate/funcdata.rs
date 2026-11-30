@@ -2531,13 +2531,13 @@ impl Funcdata {
         self.heritage.num_heritage_passes(spc)
     }
 
-    /// Overall count of heritage passes (C++ `Funcdata::getHeritagePass`,
-    /// `funcdata.hh:239` — `heritage.getPass()`).
     /// (kuna `varargsave`) The register-save stores the fold removed.
     pub fn vararg_folded(&self) -> Option<&crate::kuna_varargsave::Folded> {
         self.kuna_vararg_folded.as_ref()
     }
 
+    /// Overall count of heritage passes (C++ `Funcdata::getHeritagePass`,
+    /// `funcdata.hh:239` — `heritage.getPass()`).
     pub fn get_heritage_pass(&self) -> int4 {
         self.heritage.get_pass()
     }

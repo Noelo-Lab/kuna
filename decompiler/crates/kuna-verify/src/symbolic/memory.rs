@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn whole_width_access_respects_endian_and_private_initialization() {
-        if Command::new("z3").arg("-version").output().is_err() {
+        if crate::symbolic::z3_missing() {
             return;
         }
         let window = Window {

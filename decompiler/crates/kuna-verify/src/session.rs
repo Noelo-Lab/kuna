@@ -125,6 +125,16 @@ pub fn run_steps(
             failures.push((idx - 1, msg));
             console.inerror = false;
             console.done = false;
+        } else if command == "load" && dcp(&console).is_some_and(|d| d.conf.is_none()) {
+            let said: Vec<&str> = console.optr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            let why = said.iter().rev().find(|l| **l != "Could not create architecture").copied().unwrap_or("no message");
+            let msg = format!("`{line}` loaded no image: {why}");
+            stale = true;
+            if !keep_going {
+                break Err(msg);
+            }
+            on_step(Step::Failed { line: idx - 1, msg: &msg });
+            failures.push((idx - 1, msg));
         } else if command == "load" {
             stale = false;
         } else if command == "decompile" && !stale {

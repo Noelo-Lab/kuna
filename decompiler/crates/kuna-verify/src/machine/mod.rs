@@ -451,7 +451,19 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
         for st in &self.calls.pointer_regs {
             given.push(self.state.read_storage(&st.space, st.off, st.size)?);
         }
-        let r = Record { at, target, indirect, args: args.clone(), writes: self.state.writes_at_call(&given, target.is_some_and(|t| self.env.code_mapped(t))), effect: None, frame_reads: None, live_in: None, stack_in: None };
+        let mut whole = Vec::with_capacity(site.input_storage.len());
+        for (i, a) in site.input_storage.iter().enumerate() {
+            let st = match site.args.get(i).and_then(Option::as_ref) {
+                Some(a) => (!a.callee_frame).then_some(&a.storage),
+                None => a.as_ref(),
+            };
+            let r = st.and_then(|st| self.calls.int_regs.iter().find(|r| r.covers(st) && r.size > st.size));
+            let live = self.state.live.take();
+            whole.push(r.and_then(|r| Some((r.clone(), self.state.read_storage(&r.space, r.off, r.size).ok()?))));
+            self.state.live = live;
+        }
+        let writes = self.state.writes_at_call(&given, target.is_some_and(|t| self.env.code_mapped(t)));
+        let r = Record { at, target, indirect, args: args.clone(), writes, effect: None, frame_reads: None, live_in: None, stack_in: None, whole };
         crate::calls::record(&mut self.records, r)?;
         if let Some(o) = self.with_args.filter(|o| o.call == Some(self.records.len() - 1)) {
             let register = std::rc::Rc::clone(&self.env.register);

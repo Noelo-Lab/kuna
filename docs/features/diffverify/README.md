@@ -42,7 +42,14 @@ ins16  DIFFERS  (run 1 of 256)
 
 - **Checked:** the final `Funcdata`, after every rule and action, against the function's
   own SLEIGH p-code. Calls are compared one by one: where they are made from, their
-  target, their arguments, and the memory a callee could read at that moment. At the end,
+  target, their arguments, and the memory a callee could read at that moment. An
+  argument is compared at the width kuna passes it. When kuna passes only part of an
+  argument register to a stub callee with a recovered prototype, and the machine's
+  register holds more than that part zero- or sign-extended, the run names the dropped
+  bytes as a suspect (`kuna passes 4 bytes of x0, whose other bytes the machine sets`):
+  a stub never reads them, so no comparison would see a pointer kuna cut to `(int4)p`.
+  It is a lead only: an agreeing run still agrees, and unlike a prototype suspect it does
+  not turn a run that differs into `UNKNOWN`, since kuna's cut can be why it differs. At the end,
   the memory written outside the frame and the return value are compared. The return
   value is compared under the calling convention, and under the real return type when a
   C prototype is given (`--contract FILE.c`). A `_Bool` contract compares zero or

@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn multiequal_uses_the_incoming_edge_order() {
-        if Command::new("z3").arg("-version").output().is_err() {
+        if crate::symbolic::z3_missing() {
             return;
         }
         let byte = |value| Arg {

@@ -9,7 +9,10 @@ independently of the sampled Tier C verdicts.
 ## Reproduce
 
 Use an installed Clang and LLD with the x86-64 ELF target, built SLEIGH specs,
-and Python 3.11 or later with `unicorn==2.1.2`.
+and Python 3.11 or later with `unicorn==2.1.2`. Newer Unicorn releases leave `CR4`
+at 0 after the CPU model is chosen, which traps every SSE instruction; the backend sets
+`CR4.OSFXSR` and `CR4.OSXMMEXCPT` itself, so a `trap` is the code's. `make
+test-diffverify-tools` runs these scripts' tests, as CI does with `z3` installed.
 
 ```sh
 (cd decompiler && cargo build --release -p kuna-verify)

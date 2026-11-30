@@ -202,6 +202,9 @@ pub struct Record {
     /// the machine's values: what kuna's call must pass there.
     pub live_in: Option<Vec<(u64, u8)>>,
     pub(crate) stack_in: Option<crate::state::StackInputs>,
+    /// The machine side's whole argument register, per argument kuna passes
+    /// in only part of one: the bytes it leaves out.
+    pub(crate) whole: Vec<Option<(Storage, u128)>>,
 }
 
 impl Site {

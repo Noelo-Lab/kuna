@@ -1,5 +1,9 @@
 import struct
 import unittest
+from unittest import mock
+
+import unicorn as uc
+from unicorn import x86_const as x86
 
 from function_oracle import Case, UnicornBackend
 
@@ -60,6 +64,18 @@ class FunctionOracleTests(unittest.TestCase):
         result = self.execute(request("f30f7f02c3", RDX=DATA, XMM0=value))
         self.assertEqual(result["status"], "returned")
         self.assertEqual(bytes.fromhex(result["memory"][0]["bytes"])[:16], bytes(range(16)))
+
+    def test_sse_runs_when_the_cpu_model_leaves_cr4_clear(self):
+        chosen = uc.Uc.ctl_set_cpu_model
+
+        def as_2_1_4(machine, model):
+            chosen(machine, model)
+            machine.reg_write(x86.UC_X86_REG_CR4, 0)
+
+        value = int.from_bytes(bytes(range(16)), "little")
+        with mock.patch.object(uc.Uc, "ctl_set_cpu_model", as_2_1_4):
+            result = self.execute(request("f30f7f02c3", RDX=DATA, XMM0=value))
+        self.assertEqual(result["status"], "returned")
 
     def test_x87_state_is_initialized_and_reported(self):
         result = self.execute(request("d9e8c3"))

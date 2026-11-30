@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn preserves_sat_and_unsat_from_z3() {
-        if Command::new("z3").arg("-version").output().is_err() {
+        if crate::symbolic::z3_missing() {
             return;
         }
         let mut command = Command::new("z3");

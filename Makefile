@@ -17,7 +17,7 @@ PYTHON  ?= python3
 # (inside target/, which is gitignored, so a failed run leaves no repo litter).
 GHIDRA_SIM_LOG := $(ENGINE)/target/ghidra-sim.log
 
-.PHONY: all binaries specs test test-stages verify-corpus test-cli test-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
+.PHONY: all binaries specs test test-stages verify-corpus test-cli test-tools test-diffverify-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
 
 all: binaries specs
 
@@ -102,6 +102,13 @@ test-cli:
 test-tools:
 	$(PYTHON) $(ROOT)/scripts/check_test_layout.py
 	PYTHONPATH=$(ROOT) $(PYTHON) -m unittest discover -s $(ROOT)/scripts/tests -p 'test_*.py'
+
+# diffverify's oracle, replay and proof scripts (scripts/diffverify/). They need
+# `unicorn==2.1.2` in $(PYTHON), `z3` on PATH, and the release kuna-verify and
+# slacomp; CI installs all of them (docs/features/diffverify/function-oracle.md).
+test-diffverify-tools:
+	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-verify -p kuna-slacomp
+	PYTHONPATH=$(ROOT)/scripts/diffverify $(PYTHON) -m unittest discover -s $(ROOT)/scripts/diffverify -p 'test_*.py'
 
 # Print the repo version as MAJOR.MINOR (VERSION file + release count -- the
 # scheme release CI tags with; see docs/release.md).
