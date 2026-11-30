@@ -44,6 +44,26 @@ d-register input read only in halves keeps that input whole.
 keeps its two words, because the same instructions hand a double's bits to a
 64-bit integer parameter (`hash64(bits(d))`). Little-endian images only.
 
+A whole d-register input that a printf-style call takes in a stack argument
+slot for a floating conversion is one input typed `double`
+(`kuna_vfpstackvararg.rs`). The base standard passes a variadic double on the
+stack when the core register its aligned pair would start at is taken:
+`show(int n, double d) { printf("n=%d v=%lf\n", n, d); }` stores `d0` with
+`vstr d0,[sp]` for `__printf_chk(2, fmt, n, d)`. That 8-byte store is the
+input's only use, so it took the integer type of the store. The store does not
+say the register held a double, since a NEON vector or a double's bits handed
+to `%llx` reach the slot the same way; the call's format string does. The call
+is read as `varargformat` reads one: a locked `...` prototype whose last named
+parameter is a `char *`, not a scanf, and a constant format whose bytes cannot
+change, so a format in writable data is no evidence. Its conversions are laid
+out by the soft-float model after the named parameters, and the input is a
+double when the conversion that lands on its slot is `%a`, `%e`, `%f` or `%g`.
+A format with positional `%N$` or a conversion the reading does not know says
+nothing. The slot must take one 8-byte input: two floats packed into it stay two
+parameters. A register the function also reads in part as a float keeps that
+reading. A caller that computes the double then passes it; a callee nothing
+describes does not take the stack slot at all.
+
 An 8-byte VFP input that no reader takes as a double is not a parameter
 (`kuna_armfloatargs.rs (stray_vector_input)`): followed through copies, merges
 and bitwise lane edits, its value reaches only its own low word and vector user
