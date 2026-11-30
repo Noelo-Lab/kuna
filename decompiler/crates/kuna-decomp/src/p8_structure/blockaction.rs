@@ -3935,29 +3935,19 @@ impl Action for ActionBlockStructure {
         let saved = data.kuna_o0jumps.is_some().then(|| o0j::orientation(data));
         self.region_failed = [false; 2];
         o0j::set_gate(true);
-        let start = saved.is_some().then(|| crate::p8_structure::kuna_o0fold::Fold::save(data));
-        let count = self.base.count;
-        crate::p8_structure::kuna_o0fold::t_phase_set(1);
         let res = self.structure_granted(data, ctx);
         if let Some(saved) = saved {
             let gated = if o0j::refused() && !ctx.deadline_expired() { o0j::gotos(data) } else { 0 };
             if gated > 0 {
-                let first = crate::p8_structure::kuna_o0fold::Structured::take(data, self.base.count - count);
                 data.sblocks_clear();
                 o0j::restore_orientation(data, &saved);
                 o0j::set_gate(false);
-                crate::p8_structure::kuna_o0fold::t_phase_set(2);
                 self.structure_granted(data, ctx);
                 if o0j::gotos(data) >= gated {
-                    if start.is_some_and(|s| s.same(data)) && !crate::p8_structure::kuna_o0fold::t_noreplay() {
-                        self.base.count += first.restore(data);
-                    } else {
-                        data.sblocks_clear();
-                        o0j::restore_orientation(data, &saved);
-                        o0j::set_gate(true);
-                        crate::p8_structure::kuna_o0fold::t_phase_set(3);
-                        self.structure_granted(data, ctx);
-                    }
+                    data.sblocks_clear();
+                    o0j::restore_orientation(data, &saved);
+                    o0j::set_gate(true);
+                    self.structure_granted(data, ctx);
                 }
             }
         }
@@ -3968,68 +3958,35 @@ impl Action for ActionBlockStructure {
 
 impl ActionBlockStructure {
     /// (kuna `condfold auto`) An unoptimized function folds a chain into an
-    /// ordinary block only when that removes a goto the source did not write
+    /// ordinary block only where that removes a goto the source did not write
     /// ([`crate::p8_structure::kuna_o0fold`]).  Such a fold has already paid for
     /// itself, so it does not ask the drive for a decompile without it.
     fn structure_granted(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         use crate::p8_structure::kuna_o0fold as o0f;
         data.set_chainfold_granted(false);
-        let drops = if data.sblocks_get_size() != 0 { None } else { crate::p8_structure::kuna_fatalchain::may_grant(data) };
+        let drops = if data.sblocks_get_size() == 0 { crate::p8_structure::kuna_fatalchain::may_grant(data) } else { None };
         let Some(drops) = drops else {
             return self.structure_held(data, ctx);
         };
         let start = o0f::Start::save(data);
         let count = self.base.count;
-        let region_failed = self.region_failed;
-        if o0f::t_count() {
-            eprintln!("O0F eligible {}", data.get_name());
-        }
-        o0f::t_held_set(false);
         let res = self.structure_held(data, ctx);
-        let plain_held = o0f::t_held();
         let unrelaxed = !self.relaxed;
         let (written, unwritten) = o0f::gotos(data);
-        let exact = unrelaxed && start.fresh(&drops) && !o0f::t_nowcut();
-        if unwritten == 0 || (written > 0 && exact) || ctx.deadline_expired() {
-            if o0f::t_count() && unwritten > 0 && written > 0 && exact {
-                eprintln!("O0F wcut {}", data.get_name());
-            }
+        if unwritten == 0 || (written > 0 && unrelaxed && start.fresh(&drops)) || ctx.deadline_expired() {
             return res;
         }
-        if o0f::t_count() {
-            eprintln!("O0F trial {} phase={}", data.get_name(), o0f::t_phase());
-        }
         let plain = o0f::Structured::take(data, self.base.count - count);
-        let plain_failed = self.region_failed;
+        let region_failed = self.region_failed;
         start.restore(data, true);
-        o0f::t_held_set(false);
-        let hold = !unrelaxed || o0f::t_nocut();
-        let granted = self.structure_relaxed(data, ctx, hold);
-        let (kept, left) = if granted.is_some() { o0f::gotos(data) } else { (0, unwritten) };
-        if o0f::t_count() {
-            eprintln!(
-                "O0F res ph={} pu={} gh={} cut={} keep={} w={written} u={unwritten} k={kept} l={left} n={}",
-                plain_held as u8,
-                unrelaxed as u8,
-                o0f::t_held() as u8,
-                granted.is_none() as u8,
-                (left < unwritten && kept >= written) as u8,
-                data.bblocks_get_size()
-            );
-        }
-        if let Some(granted) = granted.filter(|_| left < unwritten && kept >= written) {
-            if o0f::t_count() {
-                eprintln!("O0F kept {}", data.get_name());
+        if let Some(granted) = self.structure_relaxed(data, ctx, !unrelaxed) {
+            let (kept, left) = o0f::gotos(data);
+            if left < unwritten && kept >= written {
+                data.set_chainfold_any(start.any());
+                return granted;
             }
-            data.set_chainfold_any(start.any());
-            return granted;
         }
-        if o0f::t_third() {
-            self.region_failed = region_failed;
-            start.restore(data, false);
-            return self.structure_held(data, ctx);
-        }
-        self.region_failed = plain_failed;
+        self.region_failed = region_failed;
         self.base.count += plain.restore(data);
         res
     }
@@ -4069,7 +4026,6 @@ impl ActionBlockStructure {
         o0j::restore_orientation(data, &saved);
         data.set_fatalchain_relaxed(relaxed);
         data.set_chainfold_any(any);
-        crate::p8_structure::kuna_o0fold::t_held_set(true);
         data.set_fatalchain_hold(true);
         let held = self.structure_once(data, ctx);
         data.set_fatalchain_hold(false);

@@ -77,7 +77,6 @@ pub(crate) fn may_grant(data: &Funcdata) -> Option<Vec<Address>> {
         || data.chainfold_withdrawn()
         || data.fatalchain_held()
         || !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
-        || crate::p8_structure::kuna_o0fold::t_off()
     {
         return None;
     }
