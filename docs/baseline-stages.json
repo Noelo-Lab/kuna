@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5928,
-    5928
+    5936,
+    5936
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2321,6 +2321,14 @@
     "data:O0DETECT #5: by default mode, which loads a zero with xor before its call, stays optimized and tests for \"on\" first (pass 1)",
     "data:O0DETECT #6: with guardarm on the layout decides mode's arm order (pass 3)",
     "data:O0DETECT #7: by default pick, whose re-rolled switch reads the incoming selector, stays unoptimized and its arms assign and break (pass 1)",
+    "data:O0FOLD #1: noreturn prints show's chain as two nested ifs",
+    "data:O0FOLD #2: noreturn reaches show's shared arm through a goto",
+    "data:O0FOLD #3: auto prints show's chain as one condition",
+    "data:O0FOLD #4: both print show's two arms once each",
+    "data:O0FOLD #5: both print show's other arm once each",
+    "data:O0FOLD #6: add keeps the author's goto cleanup under both values",
+    "data:O0FOLD #7: add keeps its third goto cleanup under both values",
+    "data:O0FOLD #8: add's tests never fold into one condition",
     "data:O32 aggregate: byte member retains its value",
     "data:O32 aggregate: declared value argument",
     "data:O32 aggregate: no residual placement shift",
