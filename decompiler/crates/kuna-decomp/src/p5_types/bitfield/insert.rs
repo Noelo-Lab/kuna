@@ -792,14 +792,9 @@ impl BitFieldInsertTransform {
     /// Try to mark PTRSUB as part of INSERT (C++ `foldPtrsub`,
     /// bitfield.cc:726-741).
     fn fold_ptrsub(&self, data: &mut Funcdata, load_op: OpId) {
-        let vn = data.obank().get(load_op).unwrap().get_in(1).unwrap();
-        if !data.vbank().get(vn).map(|v| v.is_written()).unwrap_or(false) {
+        let Some((vn, ptrsub)) = self.base.storage_ptrsub(data, load_op) else {
             return;
-        }
-        let ptrsub = data.vbank().get(vn).unwrap().get_def().unwrap();
-        if data.obank().get(ptrsub).unwrap().code() != OpCode::CPUI_PTRSUB {
-            return;
-        }
+        };
         let descend: Vec<OpId> = data.vbank().get(vn).unwrap().descend_iter().collect();
         for op in descend {
             let o = data.obank().get(op).unwrap();

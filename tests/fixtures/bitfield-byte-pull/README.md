@@ -36,3 +36,14 @@ stores, so the read must print before them. `rmw-mipsbe.o` is
 -mno-abicalls -fdebug-prefix-map=$PWD=. -c rmw.c -o rmw-mipsbe.o` with gcc
 10.3.0 (Ubuntu 10.3.0-1ubuntu1), SHA-256
 `988358943639a7823a547f723dcb19dda4f75a57c8befdc9063fb31968a98d39`.
+
+`nested.c` reads and writes the inner bitfield through an eight-byte copy of
+the enclosing object. The outer word has a member of the same name. Rebuild
+the x86-64 object from this directory with GCC:
+
+```sh
+cc -Og -gdwarf-4 -gno-record-gcc-switches -fdebug-prefix-map="$PWD"=. \
+  -c nested.c -o nested-dwarf4.o
+```
+GCC 15.2.0 (Ubuntu 15.2.0-16ubuntu1) produced SHA-256
+`0e6e2d6bc477e67e16c119ba78941a9bd45599a7563d1caaa0362ee1549602b5`.
