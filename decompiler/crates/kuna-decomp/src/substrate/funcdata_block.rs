@@ -3316,6 +3316,54 @@ impl Funcdata {
         }
     }
 
+    /// (kuna) True when a switch's shared return must stay shared: the switch
+    /// recovered no default target and no range guard on its index, so the
+    /// printer emits the return after the switch and C still needs it for a
+    /// selector value that matches no `case`.
+    ///
+    /// A table bounded by a guard is different: out-of-range values leave
+    /// through the guard edge (the source's `if (3 < x - 6) return 0;` before
+    /// the switch), so the ordinary per-arm split is safe.  A table with a
+    /// recovered default block is likewise covered by that default arm.
+    fn returndup_switch_implicit_exit(&self, b: BlockId) -> bool {
+        let graph = self.bblocks_ref();
+        let blk = graph.block(b);
+        for i in 0..blk.size_in() {
+            let p = blk.get_in(i);
+            let arm = graph.block(p);
+            if arm.size_out() != 1 || arm.get_out(0) != b {
+                continue; // not a case arm that flows straight to the return
+            }
+            for k in 0..arm.size_in() {
+                let s = arm.get_in(k);
+                let sw = graph.block(s);
+                let n = sw.size_out();
+                if !sw.is_switch_out() || n <= 1 {
+                    continue; // needs a multi-way table dispatch
+                }
+                if (0..n).any(|j| sw.get_out(j) == b) {
+                    continue; // an explicit switch edge keeps that path's return
+                }
+                let Some(branch) = self.bb_op_tail(s) else { continue };
+                let Some(op) = self.obank().get(branch) else { continue };
+                if op.code() != OpCode::CPUI_BRANCHIND {
+                    continue;
+                }
+                let addr = op.get_addr();
+                let Some(jt) = self.jumpvec_ref().iter().find(|jt| {
+                    jt.get_indirect_op() == Some(branch) || jt.get_op_address() == addr
+                }) else {
+                    continue; // no recovered table: leave today's behavior
+                };
+                if jt.get_default_block() >= 0 || jt.kuna_guard_count() > 0 {
+                    continue; // a default target or a range guard covers the miss
+                }
+                return true; // no default and no guard: `b` is the printed continuation
+            }
+        }
+        false
+    }
+
     pub(crate) fn returndup_apply(&mut self, max_splits: int4, max_inedges: int4) -> int4 {
         // (kuna `returndup auto`) the recorded return statements first.
         let mut count = crate::p8_structure::kuna_o0returns::split(self, max_splits, max_inedges);
@@ -3377,6 +3425,10 @@ impl Funcdata {
                 parents.push(b);
             }
         }
+
+        // (kuna) Keep the shared return when no switch default or range guard
+        // covers a selector value that matches no case.
+        parents.retain(|&p| !self.returndup_switch_implicit_exit(p));
 
         // (kuna) A shared return that is the out-target two guards must keep in
         // common is the operand chain of a short-circuit expression: splitting it
@@ -3501,6 +3553,12 @@ impl Funcdata {
                 continue;
             }
             if crate::p8_structure::kuna_o0returns::recorded(self, parent) {
+                continue;
+            }
+            // (kuna) A table with neither a default target nor a range guard
+            // keeps its shared return after the switch; peeling the arms would
+            // leave the unmatched selector value without one.
+            if self.returndup_switch_implicit_exit(parent) {
                 continue;
             }
             let mut edges = self.earlyreturn_const_edges(parent);

@@ -1513,6 +1513,14 @@ have one successor, the same join:
   or global address; the return address a call instruction pushes does not
   count), the branch is a *statement*.
 
+A conditional value whose test is an `&&`/`||` chain has an arm entered from
+more than one branch: `x = (a && b) ? 4 : 5;` jumps to the `5` arm from both
+tests. `kuna_o0select.rs (compound)` reads it from the chain's last branch,
+whose two successors are the arms: every way into the arms must come from a
+branch of the chain, every branch of the chain must lead only to another
+branch of it or to an arm, and the chain must have one entry. The arms are
+then read as above, and the form is recorded at every branch of the chain.
+
 Each decided branch is recorded by the address of its CBRANCH, which every
 later copy of the branch keeps. `kuna_iteregion.rs (match_ite_assignment)`
 asks the record for the CBRANCH of the `if` it matches: a recorded statement
@@ -1522,9 +1530,21 @@ request), with an arm that is a call whose result is the value, with arms that
 write the same high variable through different storage, and as an `if`
 without an `else`, which prints `v = c ? A : v;`. A conditional evaluates only
 the arm it selects, as the branch did, so the fold moves each arm's
-computation into the expression unchanged. Unrecorded branches, and every
-branch of an optimized function, keep the shape rule; `option iteregion on`
-restores it everywhere.
+computation into the expression unchanged. Unrecorded branches keep the shape
+rule, and so does every branch of an optimized function except the selects of
+the next section; `option iteregion on` restores the shape rule everywhere.
+The structurer folds a chain into one condition block, which the shape rule
+never matches; `match_ite_assignment` accepts it when the condition's last
+branch (`kuna_iteboolean.rs (cond_terminal_cbranch)`) is a recorded
+conditional value, and prints `x = ((a) && (b)) ? 4 : 5;`.
+
+Two conditional values on one test, `use2(c ? 10 : 20, c ? 1 : 2)`, re-test a
+condition the first branch already decided, and conditional execution
+(chapter 03, §3.4) would merge the second branch into the first one's arms:
+one `if`/`else` that assigns both values in each arm. `kuna_o0select.rs
+(apart)` keeps the two apart when both are recorded and one is a conditional
+value, so each prints as its own `?:`; two recorded statements still merge.
+Keeping a branch the binary has changes no value.
 
 clang does not separate the two forms: at `-O0` it keeps any value that
 crosses a branch in a stack slot, so a conditional value is stored in each arm
@@ -1532,6 +1552,58 @@ like the statement. The record is not read in an image the container says
 clang built (`decompiler/crates/kuna-analysis/src/loader/kuna_spillselects.rs
 (built_by_clang)`: a `clang version` line in an ELF `.comment`, which the C
 runtime's objects fill with a GCC line in every image, or any Mach-O image).
+
+### iteregion auto — a flag's choice between two values in an optimized function
+
+An optimizing compiler lowers `v = flag ? X : Y;` to a load of `Y`, the test
+and a conditional move of `X` (x86-64 `cmov`, AArch64 `csel`, a Thumb `IT`
+block, or a short branch over one move). Lifted and merged, that is a copy of
+`Y` as the last statement of the block that ends in the test and an `if`
+without an `else` whose one statement copies `X` to the same variable, and the
+shape rule prints what the machine does:
+
+```c
+v = "cancel";          /* source: use(cancel ? "cancel" : "request"); */
+if (!a0)
+  v = "request";
+```
+
+Authors write clamps, minimum and maximum, and conditional updates with an
+`if`, and those compile to the same shape, so the shape alone does not choose.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_truthselect.rs (matched)`
+prints the select `v = (!a0) ? "request" : "cancel";` for the two classes the
+source mostly wrote as one: the test is the truth of one variable (`v`, `!v`,
+`v != 0`, `v == 0`, a global read by name counting as a variable), or both
+values are constants (numbers, characters, string and data addresses) and
+neither is a constant the test compares against (`v = 10; if (a <= 10) v = 3;`
+keeps its `if`). `kuna_iteregion.rs (match_ite_assignment)` asks it for every
+`if` without an `else` that the record of the previous section does not
+decide, under `iteregion auto` only and only in a function the detector does
+not call unoptimized. The match requires:
+
+- the clause's one printed statement and the condition leaf's last printed
+  statement before its CBRANCH each assign a constant, a variable or a global
+  read through its constant address (a copy, possibly of an implied copy, or a
+  PTRSUB of two constants for an address) to the same high variable;
+- both assignments write a register or a temporary, as a conditional move
+  does, and the variable is not a global: two stores to a variable in memory,
+  and a value the compiler stored once to a global after computing it in a
+  register, are the source's own statements;
+- the test reads neither the variable nor a call, and neither value is the
+  variable.
+
+Each value is a constant or a variable and the test has no side effect, so
+evaluating `Y` after the test reads what it read before it, and the select
+computes what the two statements did. A value read through a pointer is left
+out: it would be the same program too (the original's read of `Y` on the path
+that does not use it is dead), but it adds two functions on the corpus. The
+transform is print-only like the rest of `iteregion`: the match carries the
+condition leaf's copy as the else arm with `hoisted` set, and the printer
+skips that statement while it emits the condition leaf's leading statements
+(a stack, so a select nested in the next one's condition list keeps its own
+copy out). Measured on the decbench O2-noinline corpus: 68 functions gain an
+exact control-flow match and 2 lose one, both the two-constant select of a
+bitfield the source set under an `if`.
 
 ### earlyreturn — per-edge const-guard peeling (angr `ReturnDuplicatorHigh`, narrowed)
 
@@ -1928,6 +2000,19 @@ split forms compile to the *same* object code, so nothing in the binary
 distinguishes them. Its per-edge narrowings — `earlyreturn` (DIV-23) and
 `switchreturn` (DIV-25) — remain separate options: they reach the mixed
 const/variable diamonds this whole-block gate rejects outright.
+
+A shared RETURN that a jump-table switch reaches only through its case arms
+stays shared when the table recovered neither a default target
+(`JumpTable::get_default_block` is -1) nor a range guard on its index
+(`jumptable.rs (JumpTable::kuna_guard_count)` is 0, as for a stated
+`override jumptable`). C lets a selector value that matches no `case` leave
+the `switch`, so the printed function needs that return after it; splitting
+it into the arms would let a non-void function fall off its end. Both
+`returndup` and the per-edge peel that `earlyreturn` and `switchreturn` share
+decline such a block (`funcdata_block.rs
+(Funcdata::returndup_switch_implicit_exit)`). A guarded table sends
+out-of-range values through the guard edge, and a recovered default arm
+covers them, so both keep the per-case returns.
 
 ### returndup calls — one call per path for a cross-jumped call tail
 

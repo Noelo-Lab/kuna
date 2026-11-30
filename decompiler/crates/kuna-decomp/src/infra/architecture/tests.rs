@@ -337,6 +337,26 @@ fn build_arch_from_sla(sla_rel: &str) -> Option<Architecture> {
 }
 
 #[test]
+fn sve_word_broadcast_uses_processor_evidence_with_a_numeric_session_id() {
+    let mut arch = build_arch_from_sla("Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
+        .expect("compiled AArch64 spec");
+    arch.archid = String::from("0");
+    arch.init_post_engine().expect("initialize native user ops");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
+
+    let pspec = repo_root().join("specs/Ghidra/Processors/AARCH64/data/languages/AARCH64.pspec");
+    arch.set_pspec_xml(std::fs::read(pspec).expect("read AArch64 processor spec"));
+    arch.parse_processor_config().expect("decode AArch64 processor spec");
+    let handle = arch.build_arch_handle();
+    assert!(handle.sve_dup_s_userop.is_some());
+    assert!(handle.sve_cntb_userop.is_some());
+
+    arch.set_pspec_xml(b"<processor_spec/>".to_vec());
+    arch.parse_processor_config().expect("replace processor spec");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
+}
+
+#[test]
 fn real_sla_bootstraps_subsystems_and_global_scope() {
     let Some(arch) = build_arch_from_sla("Ghidra/Processors/ARM/data/languages/ARM7_le.sla") else {
         return;

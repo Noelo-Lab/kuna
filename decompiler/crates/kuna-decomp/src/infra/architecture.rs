@@ -2219,6 +2219,8 @@ pub struct Architecture {
     /// real mode.  `None` when the frontend did not supply it (then the engine
     /// keeps the `.sla`-default zero context).
     pspec_xml: Option<Vec<u8>>,
+    /// The processor spec selects the AArch64 user-op library, including in Ghidra sessions.
+    aarch64_userop_lib: bool,
     /// The pspec `<default_symbols>` outside the default code space by address,
     /// kept by [`Self::build_symbols`] for the flow's `query_call_label`: a direct
     /// call whose target carries one of these labels and no FunctionSymbol
@@ -2861,6 +2863,7 @@ impl Architecture {
             default_return_addr: None,
             cspec_xml: None,
             pspec_xml: None,
+            aarch64_userop_lib: false,
             pspec_symbols: std::collections::HashMap::new(),
             coretypes_xml: None,
             split_records: Vec::new(),
@@ -3772,6 +3775,15 @@ impl Architecture {
                 self.userops.get_op_by_name(name).map(|u| (u.get_index() as kuna_base::types::uint4, width))
             })
             .collect();
+        if self.aarch64_userop_lib || self.archid.starts_with("AARCH64:") {
+            ctx.sve_cntb_userop = self.userops
+                .get_op_by_name(b"SVE_cntb")
+                .filter(|op| op.is_unspecialized())
+                .map(|op| op.get_index() as u32);
+            ctx.sve_dup_s_userop = self.userops.get_op_by_name(b"SVE_dup_s")
+                .filter(|op| op.is_unspecialized())
+                .map(|op| op.get_index() as u32);
+        }
         ctx.float_rounding_userops = crate::kuna_roundingops::USEROP_NAMES
             .iter()
             .filter_map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))
@@ -5719,11 +5731,17 @@ impl Architecture {
 
         // A replacement pspec describes the entire grid, including an absent property.
         let mut section_stride = None;
+        self.aarch64_userop_lib = false;
         if let Some(properties) = find_child(&pspec, "properties") {
             for property in properties.get_children() {
-                if property.get_name() == "property"
-                    && attr_str(property, "key").as_deref() == Some("kuna.aif.sectionInstructionStride")
-                {
+                if property.get_name() != "property" {
+                    continue;
+                }
+                let key = attr_str(property, "key");
+                if key.as_deref() == Some("useropLibs") {
+                    self.aarch64_userop_lib = attr_str(property, "value").is_some_and(|libs|
+                        libs.split(',').any(|lib| lib.trim() == "aarch64"));
+                } else if key.as_deref() == Some("kuna.aif.sectionInstructionStride") {
                     let stride = attr_str(property, "value")
                         .and_then(|value| value.parse::<core::num::NonZeroU32>().ok())
                         .ok_or_else(|| KunaError::lowlevel("sectionInstructionStride requires a positive byte count"))?;

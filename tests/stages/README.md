@@ -39,6 +39,22 @@ if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
 conditional and the computed arm keeps its `if`.
 
+`kuna-iteregion-chain.xml` checks option `iteregion` (default `auto`) on gcc
+-O0 x86-64: a conditional value whose test is a `&&` or `||` chain prints as
+one `?:` over the whole test, as an assignment and as a call argument, and the
+two conditional values of `use2(c ? 10 : 20, c ? 1 : 2)` print as two `?:`;
+the same functions written with if/else keep their branches. Under `option
+iteregion on` the chains print as branches and the two selects on one test
+merge into one if/else.
+
+`kuna-iteregion-truthselect.xml` checks option `iteregion` (default `auto`) on
+gcc -O2 x86-64: a flag choosing between two strings, and a test that reads
+neither of two strings it chooses between, print as `?:`; a choice between two
+numbers whose test compares against one of them, a clamp `if (x > max) x =
+max;` and a lone conditional update keep their `if`. Under `option iteregion
+on` the two selects print as the copy of one value and the `if` that replaces
+it.
+
 `kuna-loopcontinue-auto.xml` checks option `loopcontinue` (default `auto`) on
 gcc -O0 x86-64, and `kuna-loopcontinue-auto-thumb.xml` on gcc -O0 Thumb: in a
 `for` loop whose first two tests share one bare `continue;` and whose third
@@ -92,6 +108,18 @@ default prints the source's flat guard `if (c == -1 || ...) return -1;`, and
 `option guardarm off` nests the body under the negated guard instead. A gcc
 -O2 `backup` is not called unoptimized, so the default keeps its out-index arm
 order, and only `option guardarm on` lets its layout put the else arm first.
+
+`kuna-o0detect.xml` checks the unoptimized-function detector
+(`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on three x86-64
+functions. A gcc -O0 `-fzero-call-used-regs=used` `unget`, whose epilogue
+zeroes its parameter registers with an exclusive or of each with itself, and a
+gcc -O0 `onsig`, which stores its parameter without reading it and only sets up
+a frame pointer, are unoptimized: by default they print their source's guard
+clauses, and under `option returndup on` with `option guardarm off` (how an
+optimized function prints) unget nests its body and onsig wraps its call. A
+gcc -O2 `mode`, whose parameters live in frame slots across a `sigsetjmp` but
+which loads the call's zero argument with `xor esi, esi`, stays optimized: it
+keeps the optimizer's arm order, which only `option guardarm on` changes.
 
 `kuna-boolbranch.xml` checks option `boolbranch` on gcc -O0 x86-64: a `jle`
 over `mov $1`/`mov $0` returns through a kept `if` (fold: `return 0 < x;`), an
@@ -1063,3 +1091,16 @@ or as a register its body only stores. The wrapper still takes the pointer in
 `r0` or `rdi` and passes it on, because those conventions fill float and core
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
+
+`kuna-casp-pairs.xml` and `kuna-casp-pairs-be.xml` check the comparison,
+replacement and observed values of AArch64 doubleword pairs in both byte
+orders, including XZR in either pair.
+
+`kuna-sve-scalar-counts.xml` checks all four SVE scalar count widths.
+It covers a scratch destination, a live argument used beside a count, and
+the incoming values consumed by the neighboring increment and decrement.
+
+`kuna-sve-xor-three.xml` checks the destructive SVE2 `EOR3` operand order,
+the three-input XOR reaching a predicated store, and the scalar return after
+it. Repeating a source preserves the old destination. The neighboring
+unallocated encoding still stops its function.

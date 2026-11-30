@@ -364,6 +364,10 @@ mod tailform_round_trip;
 mod tailform_noreturn_round_trip;
 #[path = "fatalchain_round_trip.rs"]
 mod fatalchain_round_trip;
+#[path = "flag_select_round_trip.rs"]
+mod flag_select_round_trip;
+#[path = "chain_select_round_trip.rs"]
+mod chain_select_round_trip;
 
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;
@@ -658,6 +662,9 @@ mod xrefs_switch_case_calls;
 #[path = "xrefs_unflagged_cli.rs"]
 mod xrefs_unflagged_cli;
 
+#[path = "xrefs_unread_tables.rs"]
+mod xrefs_unread_tables;
+
 #[path = "zero_extended_returns.rs"]
 mod zero_extended_returns;
 
@@ -819,6 +826,9 @@ mod intermediate_float_rounding;
 
 #[path = "pointer_slot_casts.rs"]
 mod pointer_slot_casts;
+
+#[path = "ptradd_absolute_index.rs"]
+mod ptradd_absolute_index;
 
 #[path = "implied_word_casts.rs"]
 mod implied_word_casts;
@@ -988,3 +998,6 @@ mod bounds_checked_prototypes;
 
 #[path = "post_call_resume.rs"]
 mod post_call_resume;
+
+#[path = "avr_ptr_machine_cast.rs"]
+mod avr_ptr_machine_cast;

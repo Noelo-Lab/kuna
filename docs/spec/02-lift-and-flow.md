@@ -253,6 +253,42 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
+compare the first register against the doubleword at the base address and
+the second against the doubleword at base plus eight, in both byte orders.
+On a match the replacement pair is stored in that same order. Both outcomes
+write the old words back to the expected pair. When a pair ends in XZR,
+that operand reads as zero and discards writeback.
+
+The AArch64 SVE scalar counts `CNTB`, `CNTH`, `CNTW` and `CNTD` overwrite
+the destination X register. Each element width has its own user operation
+taking the encoded predicate pattern and the decoded multiplier. The active
+vector length stays implicit in that operation. Scalar increments and
+decrements also take the previous value of the destination.
+
+Single-predicate `WHILELO` takes two unsigned W or X bounds and the
+encoded element size (log2 bytes). Its predicate user operation overwrites
+the destination. N is set when the first bound is below the limit, Z is its
+inverse, and V is clear. C is set when the active prefix does not fill the
+vector. The lift compares the unsigned distance between the bounds with
+the current lane count, obtained from `CNTB ALL` and the element size.
+Dead-code removal drops the native AArch64 byte-count query when its
+result is unused. A live count still reads the current vector length.
+
+Contiguous single-register `LD1W {Zd.S}, Pg/Z` defines the full modeled Z
+register. Both word-load user ops take the governing predicate, scalar base
+and displacement separately. `SVE_ld1w_s_vl` scales its sign-extended
+displacement by the current vector length in bytes. `SVE_ld1w_s_index`
+scales its 64-bit index by four. Both add the offset modulo 2^64 and zero
+inactive lanes. `SVE_dup_s` broadcasts one W register or WSP into all
+modeled word lanes. Its result can be discarded when overwritten.
+
+The unpredicated SVE2 `EOR3 Zdn.D, Zdn.D, Zm.D, Zk.D` reads the old
+destination and both other Z registers, even when register numbers coincide.
+It lifts to two bitwise XORs over the full Z register in the language model.
+The model gives each Z register 32 bytes. It does not vary that width with the
+hardware vector length.
+
 The AArch64 sign-extending byte and halfword loads with a `W` destination
 (`ldrsb`, `ldrsh`, `ldursb`, `ldursh`, `ldtrsb` and `ldtrsh`, in every
 addressing form) sign-extend the loaded value to 32 bits and zero bits 63:32
@@ -352,6 +388,12 @@ The non-annulled register branches (`brz`, `brlez`, `brlz`, `brnz`, `brgz`,
 that register keeps its new value without changing the branch. Annulled forms
 already tested the register first. This is a SLEIGH correctness repair,
 without an inference option.
+
+A SPARC direct `call` whose executed delay slot restores the caller's window
+or overwrites `%o7` can return through that link instead of continuing at the
+instruction after the slot. When the slot proves this case, the lift keeps
+the slot effects, the call and the return, but supplies no local continuation
+to listing or decompilation. This does not mark the callee as non-returning.
 
 PowerPC `lwarx` sets the reservation (`RESERVE`, its length and its address)
 before loading the word, as the ISA constructor does. `stwcx.` and `stdcx.`

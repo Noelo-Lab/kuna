@@ -2359,7 +2359,19 @@ mod tests {
         // and kuna-arm-opaque-double / an ARM hard-float double written for an opaque callee is its argument
         // and kuna-passthroughfwdstack / a forwarder's call with a stack argument takes the target's whole run
         // and kuna-gotoreduce-auto / an unoptimized function keeps the goto statements it was written with
-        assert_eq!(count, 962, "corpus file count drifted");
+        // and kuna-wholeinputarg / a stated parameter the caller hands on whole is passed whole
+        // and kuna-wholeinputarg-be / its big-endian twin
+        // and kuna-arm-variadic-double / an ARM hard-float double handed on in a core pair is a parameter
+        // and kuna-sve-xor-three / the destructive SVE2 XOR reaches its vector store
+        // and kuna-ptradd-absolute-index / an index on an absolute base is an unsigned pointer-width offset
+        // and kuna-iteregion-chain / an unoptimized function keeps the ?: over a short-circuit test or a shared test
+        // and kuna-o0detect / an epilogue's register zeroing and a frame pointer setup mean unoptimized code
+        // and kuna-returndup-switch-default / a switch with no default or guard keeps its shared return
+        // and kuna-sve-scalar-counts / scalar counts overwrite their destination
+        // and kuna-casp-pairs / kuna-casp-pairs-be / AArch64 compare-and-swap register pairs
+        // and kuna-sve-whilelo / predicate generation supplies the following condition
+        // and kuna-sve-ld1w / contiguous zeroing word loads overwrite their destination
+        assert_eq!(count, 977, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

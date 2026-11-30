@@ -1586,6 +1586,9 @@ pub struct PrintC {
     /// (kuna `tailform`) The `RETURN` of the leaf being emitted that the leaf
     /// leaves out ([`crate::p8_structure::kuna_tailform::skipped_return`]).
     tailform_skip: Option<OpId>,
+    /// (kuna `iteregion auto`) The condition leaves' assignments the selects
+    /// being emitted print as their `:` values.
+    select_skip: Vec<OpId>,
     /// (kuna `voidtailreturn`) The `default:` arm (switch, case index) of the
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
@@ -1705,6 +1708,7 @@ impl PrintC {
             commsorter: crate::comment::CommentSorter::new(),
             void_tail_return: None,
             tailform_skip: None,
+            select_skip: Vec::new(),
             void_tail_default: None,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
@@ -5469,7 +5473,12 @@ impl PrintC {
         // clean condition (only the CBRANCH) this emits nothing.
         self.context.push_mod();
         self.context.set_mod(modifiers::NO_BRANCH);
+        let hoisted = m.else_op.filter(|_| m.hoisted);
+        self.select_skip.extend(hoisted);
         self.emit_block(fd, arch, m.cond_block);
+        if hoisted.is_some() {
+            self.select_skip.pop();
+        }
         self.context.pop_mod();
         self.emit_comment_block_tree(fd, m.cond_block);
 
@@ -6279,7 +6288,7 @@ impl PrintC {
             // and a structural divergence.  Elided only when
             // `elidable_void_tail_return` proved it is the LAST statement of a void
             // function reached on exactly one structured path.
-            if Some(inst) == self.void_tail_return || Some(inst) == self.tailform_skip {
+            if Some(inst) == self.void_tail_return || Some(inst) == self.tailform_skip || self.select_skip.contains(&inst) {
                 continue;
             }
             if o.is_branch() {
@@ -6984,7 +6993,13 @@ impl PrintC {
             if tok.print1 == "<<" {
                 if let Some(plan) = crate::p9_emit::kuna_armconstantshift::plan_arm_constant_lsl(fd, arch, op)
                     .or_else(|| self.fixed64_shift_plan(fd, arch, op)) {
-                    self.emit_constant_lsl(fd, arch, op, plan);
+                    self.emit_fixed_shift(fd, arch, tok, op, plan);
+                    return;
+                }
+            }
+            if !self.options.nocasts && matches!(tok.print1, "<<" | ">>") {
+                if let Some(plan) = super::kuna_constantshift::plan_wide_literal(fd, arch, op) {
+                    self.emit_fixed_shift(fd, arch, tok, op, plan);
                     return;
                 }
             }
@@ -7175,25 +7190,58 @@ impl PrintC {
         crate::p9_emit::kuna_narrowmultiply::plan(fd, arch, op, |vn| self.printed_operand_type(fd, vn, op))
     }
 
-    /// Emit each fixed-shift operand once, converting the shiftee before LSL.
-    fn emit_constant_lsl(
+    /// Convert the shiftee before the shift, then restore signed result use.
+    fn emit_fixed_shift(
         &mut self,
         fd: &Funcdata,
         arch: &Architecture,
+        token: &'static OpToken,
         op: OpId,
         plan: crate::p9_emit::kuna_constantshift::ConstantLslPlan,
     ) {
         if let Some(result_type) = &plan.signed_result_type {
             self.push_cast_open(result_type, op);
         }
-        self.push_op(&tokens::SHIFT_LEFT, Some(op_key(op)));
-        self.push_cast_open(&plan.unsigned_type, op);
-        self.push_vn_ir(fd, arch, plan.lhs, op);
-        self.push_cast_close(&plan.unsigned_type);
+        self.push_op(token, Some(op_key(op)));
+        if !self.push_unsigned_long_literal(fd, arch, plan.lhs, op, &plan.unsigned_type) {
+            self.push_cast_open(&plan.unsigned_type, op);
+            self.push_vn_ir(fd, arch, plan.lhs, op);
+            self.push_cast_close(&plan.unsigned_type);
+        }
         self.push_vn_ir(fd, arch, plan.count, op);
         if let Some(result_type) = &plan.signed_result_type {
             self.push_cast_close(result_type);
         }
+    }
+
+    /// Spell an integer literal converted to an 8-byte unsigned type with that
+    /// type's suffix, `1UL` rather than `(unsigned long)1L`.
+    fn push_unsigned_long_literal(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        op: OpId,
+        unsigned: &crate::dtype::Datatype,
+    ) -> bool {
+        use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT, TYPE_UNKNOWN};
+        let Some(v) = fd.vbank().get(vn) else { return false };
+        let ct = fd.vn_type_read_facing(vn, op);
+        if unsigned.get_size() != 8 || !v.is_constant() || v.is_annotation() || !self.lang().caps.integer_suffixes
+            || ct.is_enum_type() || ct.is_char_print()
+            || !matches!(ct.get_metatype(), TYPE_INT | TYPE_UINT | TYPE_UNKNOWN)
+            || v.get_size() != 8 || v.get_offset() > i64::MAX as u64
+        {
+            return false;
+        }
+        let mut lit = self.integer_literal(fd, arch, vn, &ct);
+        if lit.display_fmt == display_format::FORCE_CHAR {
+            return false;
+        }
+        lit.suffix_as_long(arch, true);
+        self.push_constant_ir_fmt_sign_flags(v.get_offset(), v.get_size(), op, lit.display_fmt, lit.sign,
+            lit.force_unsigned, lit.force_sized, lit.size_suffix);
+        true
     }
 
     /// (kuna truthycond, DIV-37) For an INT_EQUAL/INT_NOTEQUAL comparison with
@@ -8023,6 +8071,16 @@ impl PrintC {
                 if self.push_rust_integer_conversion(fd, arch, vn, op, ct, true) { return; }
             }
         }
+        if let (Some(ct), Some(vn)) = (
+            cast_ty.as_ref(),
+            fd.obank().get(op).and_then(|o| o.get_in(0)),
+        ) {
+            if self.out_lang == crate::kuna_lang::OutLang::C
+                && self.push_ptr_machine_int_cast(fd, arch, op, vn, ct)
+            {
+                return;
+            }
+        }
         if let Some(ct) = &cast_ty {
             self.push_cast_open(ct, op);
         }
@@ -8036,6 +8094,87 @@ impl PrintC {
         if let Some(ct) = &cast_ty {
             self.push_cast_close(ct);
         }
+    }
+
+    /// (kuna `ptrintcast`) Pointer-to-integer conversion of a pointer formed
+    /// from a named object in a space that is not host-addressed — the space is
+    /// word-addressed, or it is not the default data space.  `(T)p` converts the
+    /// host pointer the object reference printed as, so it truncates the host
+    /// address instead of giving the machine value.  Print the machine value in
+    /// the space's own address units: the object's base address plus the
+    /// distance from the object, which C computes from the two pointers.
+    fn push_ptr_machine_int_cast(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        op: OpId,
+        vn: VarnodeId,
+        target: &std::rc::Rc<crate::dtype::Datatype>,
+    ) -> bool {
+        use crate::dtype::TypeFactory;
+        if !matches!(
+            target.get_metatype(),
+            type_metatype::TYPE_INT | type_metatype::TYPE_UINT
+        ) {
+            return false;
+        }
+        let in_ty = fd.vn_type_read_facing(vn, op);
+        if in_ty.get_metatype() != type_metatype::TYPE_PTR {
+            return false;
+        }
+        let ptr_space = in_ty.get_pointer_space();
+        let Some(base) = crate::p9_emit::kuna_ptrcastext::machine_base(fd, arch, ptr_space.as_ref())
+        else {
+            return false;
+        };
+        if !crate::p9_emit::kuna_ptrcastext::needs_machine_value(arch, &base.space)
+            || !crate::p9_emit::kuna_ptrcastext::derives_from(fd, vn, &base)
+        {
+            return false;
+        }
+        let types = arch.types_rc();
+        let ptr_size = fd
+            .vbank()
+            .get(vn)
+            .map(|v| v.get_size())
+            .unwrap_or(base.space.get_addr_size() as int4);
+        let Ok(byte) = types.get_base(1, type_metatype::TYPE_INT) else { return false };
+        let Ok(byteptr) = types.get_type_pointer(ptr_size, byte, base.space.get_word_size()) else {
+            return false;
+        };
+        // Push the operators before their operands (the printer builds the
+        // infix tree from the precedence stack).  The printed pointer values
+        // are host addresses, so a word-addressed space's byte distance is
+        // divided by its word size: (T)(((p - base) / ws) + addr).  A
+        // byte-addressed space keeps the distance as it is.
+        let word_size = base.space.get_word_size();
+        self.push_cast_open(target, op);
+        self.push_op(&tokens::BINARY_PLUS, Some(op_key(op)));
+        if word_size > 1 {
+            self.push_op(&tokens::DIVIDE, Some(op_key(op)));
+        }
+        self.push_op(&tokens::BINARY_MINUS, Some(op_key(op)));
+        self.push_cast_open(&byteptr, op);
+        self.push_vn_ir(fd, arch, vn, op);
+        self.push_cast_close(&byteptr);
+        self.push_cast_open(&byteptr, op);
+        if base.address_of {
+            self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        }
+        self.push_atom(&Atom::with_op_vn(
+            base.name.clone(),
+            TagType::VarToken,
+            crate::printlanguage::SyntaxHighlight::global_color,
+            op_key(op),
+            vn_key(base.vn),
+        ));
+        self.push_cast_close(&byteptr);
+        if word_size > 1 {
+            self.push_constant_ir_fmt_sign(word_size as uintb, 4, op, display_format::NONE, false);
+        }
+        self.push_constant_ir_fmt_sign(base.addr, target.get_size(), op, display_format::NONE, false);
+        self.push_cast_close(target);
+        true
     }
 
     /// C++ `PrintC::checkAddressOfCast` (printc.cc:396-438): check that the output
@@ -8458,6 +8597,10 @@ impl PrintC {
             self.push_cast_open(&target, op);
             self.op_bit_transfer_ir(fd, arch, op, transfer);
             self.push_cast_close(&target);
+            return;
+        }
+        if let Some(slice) = crate::kuna_bitcast::shifted_float_storage(fd, op) {
+            self.push_word_slice_ir(fd, arch, op, slice, false);
             return;
         }
         // Non-special-print SUBPIECE (printc.cc:892-897): isSubpieceCast decides
@@ -9428,7 +9571,24 @@ impl PrintC {
                 // defOp->getOpcode()->push(this,defOp,op): `op` is the reading op
                 // (the C++ `readOp`), threaded so opIntSext/opIntZext can test
                 // isExtensionCastImplied against the surrounding expression.
+                let leaves_index = self.context.is_set(modifiers::ABSOLUTE_INDEX)
+                    && !matches!(
+                        fd.obank().get(defop).map(|o| o.code()),
+                        Some(
+                            OpCode::CPUI_INT_ADD
+                                | OpCode::CPUI_INT_SUB
+                                | OpCode::CPUI_INT_MULT
+                                | OpCode::CPUI_COPY
+                                | OpCode::CPUI_CAST
+                        )
+                    );
+                if leaves_index {
+                    self.context.unset_mod(modifiers::ABSOLUTE_INDEX);
+                }
                 self.op_push_ir(fd, arch, defop, Some(op));
+                if leaves_index {
+                    self.context.set_mod(modifiers::ABSOLUTE_INDEX);
+                }
                 return;
             }
         }
@@ -10410,6 +10570,43 @@ impl PrintC {
         if let Some(in0) = in0 {
             self.push_vn_ir_m(fd, arch, in0, op, m);
         }
+        // (kuna) An index into an absolute location is an unsigned byte offset
+        // of the pointer's width; an index into a variable base stays a signed
+        // delta (`p[-1]`).  When the offset can carry the sum past the pointer
+        // width, reduce the sum there: the machine wraps, C does not.
+        let byte_stride = fd
+            .obank()
+            .get(op)
+            .and_then(|o| o.get_in(2))
+            .and_then(|v| fd.vbank().get(v))
+            .is_some_and(|v| v.is_constant() && v.get_offset() == 1);
+        let absolute = in0.filter(|_| byte_stride).and_then(|base| Self::absolute_location_base(fd, base));
+        let address_index = match (absolute, in0, in1) {
+            (Some(base), Some(base_vn), Some(index)) => fd
+                .vbank()
+                .get(base_vn)
+                .map(|b| b.get_size())
+                .filter(|size| *size > 0)
+                .is_some_and(|size| {
+                    Self::index_offset_names_object(fd, arch.manage(), base_vn, index, size, base)
+                }),
+            _ => false,
+        };
+        let index_mods = if address_index { m | modifiers::ABSOLUTE_INDEX } else { m };
+        let wrap = if address_index && self.out_lang == crate::kuna_lang::OutLang::C {
+            let constant = in1.is_some_and(|i| fd.vbank().get(i).is_some_and(|v| v.is_constant()));
+            match in0.and_then(|b| fd.vbank().get(b)).map(|b| b.get_size()) {
+                Some(size) if !constant => {
+                    arch.types().get_base(size, crate::dtype::type_metatype::TYPE_UINT).ok()
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(utype) = &wrap {
+            self.push_cast_open(utype, op);
+        }
         if let Some(in1) = in1 {
             if self.out_lang == crate::kuna_lang::OutLang::Rust
                 && !self.options.nocasts
@@ -10418,8 +10615,143 @@ impl PrintC {
             {
                 return;
             }
-            self.push_vn_ir_m(fd, arch, in1, op, m);
+            self.push_vn_ir_m(fd, arch, in1, op, index_mods);
         }
+        if let Some(utype) = &wrap {
+            self.push_cast_close(utype);
+        }
+    }
+
+    /// (kuna) The address space a pointer-valued base addresses, so a constant
+    /// index can be resolved against the object table of the space the pointer
+    /// actually points into.  A `PTRSUB` off a spacebase carries the space on
+    /// the spacebase's pointer type (the `TypeSpacebase` stand-in for
+    /// `Varnode::getSpaceFromConst`); a constant base uses its own pointer
+    /// type's address space.  `None` when the type is gone, so the caller keeps
+    /// the default data space.
+    fn pointer_value_space(fd: &Funcdata, vn: VarnodeId) -> Option<std::rc::Rc<AddrSpace>> {
+        let mut cur = vn;
+        for _ in 0..4 {
+            let v = fd.vbank().get(cur)?;
+            let ty = v.get_type();
+            if ty.get_metatype() == type_metatype::TYPE_PTR {
+                if let Some(spc) = ty.get_pointer_space() {
+                    return Some(spc);
+                }
+                if let Some((Some(spc), _)) = ty.get_ptr_to().and_then(|to| to.spacebase_parts()) {
+                    return Some(spc);
+                }
+            }
+            if v.is_constant() || v.is_spacebase() {
+                return None;
+            }
+            let def = v.get_def().and_then(|d| fd.obank().get(d))?;
+            match def.code() {
+                OpCode::CPUI_PTRSUB
+                | OpCode::CPUI_COPY
+                | OpCode::CPUI_CAST
+                | OpCode::CPUI_INDIRECT
+                | OpCode::CPUI_PTRADD => cur = def.get_in(0)?,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// (kuna) Does the index expression `vn` carry a constant whose
+    /// pointer-width representative, added to the absolute `base` address
+    /// without leaving the pointer width, names an address inside a known
+    /// object?  Such a constant is an absolute byte offset (it prints unsigned,
+    /// and a sum carrying it can leave the pointer width, so it is reduced
+    /// there); any other constant is a signed delta (`p[-1]`).
+    fn index_offset_names_object(
+        fd: &Funcdata,
+        manage: &kuna_base::space::AddrSpaceManager,
+        base_vn: VarnodeId,
+        vn: VarnodeId,
+        ptr_size: int4,
+        base: u64,
+    ) -> bool {
+        let bits = 8 * ptr_size as u32;
+        if !(8..=64).contains(&bits) {
+            return false;
+        }
+        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let top = 1u64 << (bits - 1);
+        let space = Self::pointer_value_space(fd, base_vn)
+            .or_else(|| manage.get_default_data_space().map(std::rc::Rc::clone));
+        let mut pending = vec![vn];
+        let mut visited = 0usize;
+        while let Some(cur) = pending.pop() {
+            visited += 1;
+            if visited > 16 {
+                return false;
+            }
+            let Some(v) = fd.vbank().get(cur) else { continue };
+            if v.is_constant() {
+                let off = v.get_offset() & mask;
+                if off & top == 0 {
+                    continue;
+                }
+                let Some(target) = base.checked_add(off).filter(|t| *t <= mask) else { continue };
+                let Some(space) = space.clone() else { continue };
+                let address = Address::new(space, target);
+                if fd.get_arch().query_container_global(&address, 1, &Address::new_invalid()).is_some() {
+                    return true;
+                }
+                continue;
+            }
+            let Some(def) = v.get_def().and_then(|d| fd.obank().get(d)) else { continue };
+            if matches!(
+                def.code(),
+                OpCode::CPUI_COPY
+                    | OpCode::CPUI_CAST
+                    | OpCode::CPUI_INT_ADD
+                    | OpCode::CPUI_INT_SUB
+                    | OpCode::CPUI_INT_MULT
+                    | OpCode::CPUI_INT_LEFT
+                    | OpCode::CPUI_INT_RIGHT
+                    | OpCode::CPUI_INT_ZEXT
+                    | OpCode::CPUI_INT_SEXT
+                    | OpCode::CPUI_PTRADD
+            ) {
+                for i in 0..def.num_input() {
+                    if let Some(x) = def.get_in(i) {
+                        pending.push(x);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// (kuna) The address of `vn` when it is an absolute location — a constant
+    /// address or a `PTRSUB` off a constant (the global spacebase) — so an index
+    /// into it is an unsigned byte offset of the pointer's width rather than a
+    /// signed delta from a variable.  A register base, the stack pointer
+    /// included, is a variable and yields `None`.
+    fn absolute_location_base(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
+        let mut cur = vn;
+        for _ in 0..4 {
+            let v = fd.vbank().get(cur)?;
+            if v.is_constant() {
+                return Some(v.get_offset());
+            }
+            let def = v.get_def().and_then(|d| fd.obank().get(d))?;
+            match def.code() {
+                OpCode::CPUI_PTRSUB => {
+                    let base = def.get_in(0).and_then(|b| fd.vbank().get(b))?;
+                    let off = def.get_in(1).and_then(|o| fd.vbank().get(o))?;
+                    return (base.is_constant() && off.is_constant())
+                        .then(|| base.get_offset().wrapping_add(off.get_offset()));
+                }
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
+                    cur = def.get_in(0)?;
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// C++ `PrintC::pushPartialSymbol` (printc.cc:2019-2141), the STRUCT / UNION /
@@ -12645,7 +12977,11 @@ impl PrintC {
         // integer constant rendered here is signed exactly when its type is
         // TYPE_INT — which is what makes a negative `recv_signed(int4)` convert
         // constant print `-512` instead of its unsigned bit pattern.
-        let sign = ct.get_metatype() == crate::dtype::type_metatype::TYPE_INT;
+        // (kuna) An index into an absolute location is an unsigned byte offset:
+        // `0x8040` names that address, while `-0x7fc0` (the same two's
+        // complement bits) is a different address in host-width arithmetic.
+        let sign = ct.get_metatype() == crate::dtype::type_metatype::TYPE_INT
+            && !self.context.is_set(modifiers::ABSOLUTE_INDEX);
         // C++ `push_integer` (printc.cc:1378-1379) reads the explicit-print
         // flags off the Varnode: `isUnsignedPrint()` -> a `U` suffix,
         // `isLongPrint()` -> the `sizeSuffix` ("LL"/"L").  These are set by
