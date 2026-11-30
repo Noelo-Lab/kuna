@@ -33,8 +33,16 @@ impl Descriptors {
         Self::read_candidates(file, Scan::Imports, &[])
     }
 
+    /// [`Self::read_at`], and every other descriptor at an aligned .opd word: the TOCs of the
+    /// functions that only [`Self::code_words`] names. A named address is validated as
+    /// [`Self::read_at`] validates it.
+    pub fn read_every(file: &object::File<'_>, extra: &[u64]) -> Self {
+        Self::read_candidates(file, Scan::Every, extra)
+    }
+
     /// The code words of every descriptor at an aligned .opd word, named or not, sorted. A word
-    /// an uncertain relocation writes is left out.
+    /// an uncertain relocation writes is left out, and so is a word only the scan reads that is
+    /// zero or the TOC word of the descriptor before it.
     pub fn code_words(file: &object::File<'_>) -> Vec<u64> {
         let mut out: Vec<u64> = Self::read_candidates(file, Scan::Every, &[]).0.into_iter().map(|d| d.entry).collect();
         out.sort_unstable();
@@ -56,18 +64,26 @@ impl Descriptors {
         addresses.extend(file.symbols().chain(file.dynamic_symbols())
             .filter(|s| s.kind() == SymbolKind::Text && !s.is_undefined() && s.section_index() == Some(opd.index()))
             .map(|s| s.address()));
+        addresses.sort_unstable();addresses.dedup();
+        let named = addresses.clone();
         if scan {
             let first = ((8 - opd.address() % 8) % 8) as usize;
             addresses.extend((first..bytes.len()).step_by(8).map(|n| opd.address() + n as u64));
         }
         addresses.sort_unstable();addresses.dedup();
         let relocations = descriptor_relocations(file, opd.address(), opd_end);
+        let code: Vec<(u64, usize)> = file.sections()
+            .filter(|s| matches!(s.flags(), SectionFlags::Elf { sh_flags } if sh_flags & 6 == 6))
+            .filter_map(|s| Some((s.address(), s.data().ok()?.len())))
+            .collect();
         let mut out = Vec::new();
         for address in addresses {
             if address & 7 != 0 { continue; }
+            let scanned = mode == Scan::Every && named.binary_search(&address).is_err();
+            if scanned && out.last().is_some_and(|d: &Descriptor| d.address.checked_add(8) == Some(address)) { continue; }
             let Some(offset) = address.checked_sub(opd.address()).and_then(|n| usize::try_from(n).ok()) else { continue; };
             let Some(record) = bytes.get(offset..) else { continue; };
-            if !scan && record.len() < 24 { continue; }
+            if (mode == Scan::Named || (mode == Scan::Every && !scanned)) && record.len() < 24 { continue; }
             let word = |start| {
                 let b: [u8;8] = record.get(start..start+8)?.try_into().unwrap();
                 let value = if file.is_little_endian() { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) };
@@ -77,11 +93,11 @@ impl Descriptors {
                 if mode == Scan::Imports { return Self::default(); }
                 continue;
             };
+            if scanned && entry == 0 { continue; }
             let toc = word(8);
-            let mapped_code = entry & 3 == 0 && file.sections().any(|s| {
-                if !matches!(s.flags(), SectionFlags::Elf { sh_flags } if sh_flags & 6 == 6) { return false; }
-                let Some(n) = entry.checked_sub(s.address()).and_then(|n| usize::try_from(n).ok()) else { return false; };
-                s.data().ok().is_some_and(|data| n.checked_add(4).is_some_and(|end| end <= data.len()))
+            let mapped_code = entry & 3 == 0 && code.iter().any(|&(start, len)| {
+                entry.checked_sub(start).and_then(|n| usize::try_from(n).ok())
+                    .is_some_and(|n| n.checked_add(4).is_some_and(|end| end <= len))
             });
             if mapped_code { out.push(Descriptor { address, entry, toc }); }
         }
