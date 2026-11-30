@@ -3107,12 +3107,18 @@ text into top-level declarations: it blanks comments, skips `#` lines (a
 `# <line> "<file>"` marker re-anchors the position it reports), ends a
 declaration at a `;` outside braces and parentheses, drops a function body, and
 looks through an `extern "C" {` wrapper. Each declaration becomes one
-directive. One that starts with `typedef`, or that defines a `struct`, `union`
-or `enum`, is a `typedef` directive. One whose first parenthesis outside braces
-follows an identifier is a `prototype` directive for that identifier, so it
-binds a function or an import of that name and parks for a name the image does
-not have. Anything else (a variable, a forward declaration) states nothing and
-is skipped. Identical declarations are stated once, which is what makes a
+directive. One that starts with `typedef` is a `typedef` directive. One whose
+first parenthesis outside braces follows an identifier is a `prototype`
+directive for that identifier, so it binds a function or an import of that
+name and parks for a name the image does not have. A `struct`, `union` or
+`enum` declaration states its tag as a `typedef` directive whatever variables
+it also declares: a definition (`struct s { int a; } v;` states `struct s {
+int a; }`) or a standalone forward declaration (`struct s;`). A forward
+declaration declares an incomplete record, as a prototype naming `struct s *`
+does, so its size stays unknown until a definition completes it, and a
+forward `enum` the grammar refuses unless the enum is already defined. Anything
+else (a variable, including one whose record has no tag) states nothing and is
+skipped. Identical declarations are stated once, which is what makes a
 header that several others include harmless.
 
 The C grammar behind `typedef` and `prototype` reads plain declarations only,

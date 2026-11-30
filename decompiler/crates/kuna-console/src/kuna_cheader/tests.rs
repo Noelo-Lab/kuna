@@ -30,6 +30,29 @@ fn declarations_keep_their_line_and_kind() {
             (4, prototype("curl_easy_init", "CURL *curl_easy_init(void)")),
             (5, prototype("curl_easy_setopt", "int curl_easy_setopt(CURL *h, int opt, ...)")),
             (8, typedef("struct pt{int x;int y;}")),
+            (9, typedef("struct opaque")),
+        ]
+    );
+}
+
+#[test]
+fn a_tag_is_stated_whatever_variables_the_declaration_adds() {
+    let got = bodies(
+        "union cell;\nenum mode;\nstruct s { int a; } first, *rest;\nstruct t { int b; } t0 = { 1 };\n\
+         struct s second;\nstruct s *third;\nstruct { int c; } anonymous;\nstruct s fourth = { 1, 2 };\n\
+         static const struct w { int c; } dflt = { 3 };\nstruct x { int d; } y, (*fp)(void);\n\
+         enum e : unsigned char { A, B } current;\nunsigned int (*handler)(int);\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (1, typedef("union cell")),
+            (2, typedef("enum mode")),
+            (3, typedef("struct s{int a;}")),
+            (4, typedef("struct t{int b;}")),
+            (9, typedef("struct w{int c;}")),
+            (10, typedef("struct x{int d;}")),
+            (11, typedef("enum e:unsigned char{A, B}")),
         ]
     );
 }

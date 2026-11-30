@@ -68,6 +68,47 @@ fn a_bad_declaration_is_reported_and_the_rest_apply() {
     assert_eq!(rows[2]["kind"], "prototype");
 }
 
+fn item_value(header: &str, extra: &[&str]) -> (String, String, i32) {
+    let image = fixture("items.so");
+    let header = fixture(header);
+    let mut args = vec!["decompile", image.as_str(), "item_value", "--types", header.as_str()];
+    args.extend(extra);
+    common::run_kuna(&args)
+}
+
+#[test]
+fn a_forward_tag_is_acknowledged_and_stays_incomplete() {
+    let (json, stderr, code) = item_value("opaque.h", &["--json", "--assert-strict"]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let rows: Vec<(&str, &str)> = doc["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["directive"].as_str().unwrap(), r["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for (row, (line, decl)) in rows.iter().zip([
+        ("2", "struct Item"),
+        ("3", "union Cell"),
+        ("4", "unsigned item_value(struct Item *p)"),
+    ]) {
+        assert!(row.0.ends_with(&format!("opaque.h:{line}: {decl}")), "{rows:?}");
+        assert_eq!(row.1, "applied", "{rows:?}");
+    }
+    let c = doc["functions"][0]["code"].as_str().unwrap();
+    assert!(c.contains("item_value(Item *p)"), "{c}");
+    assert!(!c.contains("p->"), "{c}");
+}
+
+#[test]
+fn a_forward_tag_then_its_definition_gives_the_layout() {
+    let (c, stderr, code) = item_value("forward.h", &["--assert-strict"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert!(c.contains("return p->value;"), "{c}");
+}
+
 #[test]
 fn an_assertion_outranks_the_header() {
     let (c, stderr, code) = decompile(&[
