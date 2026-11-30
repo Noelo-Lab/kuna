@@ -11290,6 +11290,29 @@ straight run just above the comparison, with neither register written in
 between, counts as the selector. A check inside the near window is read as
 before, the nearest one counted with the comparison's constant in range.
 
+Two more MSVC shapes are crossed the same way. A head that several decoded
+branches enter is crossed when all of them sit in one straight run: every
+instruction from the first branch to the last is decoded and falls into the
+next, none after the first is entered by a branch, none writes a register the
+slice still wants (nor calls where the calling convention does not preserve
+one), and the run holds as many branches to the head as the walk filed. Every
+path into the head then leaves the run's first branch with the values the slice
+wants, so the slice goes on from it. That is MSVC's `if (a && b && c) { ...;
+continue; }` above a switch, each failed test a jump to the dispatch block and
+the guarded arm ending in `jmp`. Branches from two runs, a run another branch
+enters, or a run that loads another base between its branches stop the slice as
+before. The other shape is MSVC's byte-index (two-level) switch: `movzx eax,
+byte ptr [rdi+rbx+map]; mov ecx,[rdi+rax*4+table]`, whose `cmp ebx,0x23; ja`
+bounds the byte table's index and not the jump table's. When the selector,
+followed up from the table-address sum, reaches a byte or halfword load, that
+instruction is folded after the slice instructions that run before it; if its
+address is a constant-based map at an unknown index, the selector goes on to the
+map's index, and a check of that register counts map entries. The jump table
+then has one entry per value the first that many map entries take, read out of
+the read-only image, and they must be every value from zero to the largest: a
+map that skips a value is not read. A check inside the near window keeps its
+reading, so only a read that crossed, or a far check, counts through a map.
+
 Over 831 binaries (decbench x86-64, ARM and i386 PE at three optimization
 levels, MSVC and MinGW x64 PEs, Rust, AArch64 and system libraries up to
 libavcodec) the reference walk reads 154 more switches in 33 binaries and no
