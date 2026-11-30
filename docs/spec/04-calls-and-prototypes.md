@@ -7245,7 +7245,7 @@ instructions; with no instruction bound it costs 5.0% and changes one line more.
 
 ### (kuna) `passthrough` — the register a function forwards to a callee that reads it
 
-(kuna) `passthrough` (default on,
+(kuna) `passthrough` (default `bodies`: on except the declared-import result,
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_passthrough.rs`) reads the
 statement `protoorder` makes in the one direction `types` never takes: it lets a
 callee's recovered parameter list add an argument at a call site, and so a
@@ -8022,13 +8022,15 @@ A join, a post-call conditional or computed branch, an intervening store or
 user operation, a locked wrapper result, or
 an independently active return trial precludes this fallback. A source-void
 wrapper that discards the result can have identical code. Its own declaration
-takes precedence. Without one, `passthrough bodies` suppresses this inference
-alone and `passthrough off` suppresses it with every other rule here. The
-inference is the least certain of the passthrough rules: over 126 x86-64
+takes precedence. The inference runs only under `passthrough on`; the default,
+`passthrough bodies`, applies every other rule here without it, and
+`passthrough off` turns them all off. It is the least certain of the passthrough
+rules and so not in the default: over 126 x86-64
 libraries and `-rdynamic` executables it changed 91 of 96,394 functions, and
 of the 72 distinct wrappers checked against DWARF or a public header 50 return
 the import's value while 22 are source `void`, most of them `memcpy` or
-`memset` wrappers whose callers already hold the destination.
+`memset` wrappers whose callers already hold the destination; on the decbench
+corpus it changed 10 functions, 3 right and 7 source `void`.
 
 ### (kuna) A call through a stub the image binds to its own definition (`kuna_pltlocal.rs`)
 

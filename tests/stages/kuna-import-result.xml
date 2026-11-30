@@ -7,6 +7,7 @@
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/wrappers.so</com>
   <com>read symbols</com>
+  <com>option passthrough on</com>
   <com>map prototype discard void discard(char *s);</com>
   <com>load function length</com>
   <com>decompile</com>
@@ -75,6 +76,7 @@
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/i386-wrappers.so</com>
   <com>read symbols</com>
+  <com>option passthrough on</com>
   <com>load function compare</com>
   <com>decompile</com>
   <com>print C</com>
@@ -87,6 +89,7 @@
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/boundaries.so</com>
   <com>read symbols</com>
+  <com>option passthrough on</com>
   <com>map return unknown::%RAX uint8</com>
   <com>load function consume_line</com>
   <com>decompile</com>
@@ -104,6 +107,7 @@
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/mips-wrappers.so</com>
   <com>read symbols</com>
+  <com>option passthrough on</com>
   <com>map prototype 0x12fc int4 unknown(int4 x);</com>
   <com>load function unstated</com>
   <com>decompile</com>
@@ -111,6 +115,7 @@
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/i386-boundaries.elf</com>
   <com>read symbols</com>
+  <com>option passthrough on</com>
   <com>load function untouched</com>
   <com>decompile</com>
   <com>print C</com>
@@ -120,12 +125,14 @@
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/aarch64-boundaries.so</com>
   <com>read symbols</com>
+  <com>option passthrough on</com>
   <com>load function checked</com>
   <com>decompile</com>
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/ppc32-boundaries.elf</com>
   <com>read symbols</com>
+  <com>option passthrough on</com>
   <com>load function untouched</com>
   <com>decompile</com>
   <com>print C</com>
