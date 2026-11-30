@@ -753,7 +753,7 @@ fn decode_riscv(
 /// Resolve the PowerPC64 ELFv2 PLT call stubs the linker writes into `.text`
 /// (`.plt` is a NOBITS table of slots, not code), recognized by
 /// [`super::kuna_ppc64_stubs`]. A stub's TOC-relative forms use the ELFv2 TOC
-/// pointer, `.got + 0x8000`; without a `.got` only pc-relative stubs occur. Each stub is
+/// pointer, `.got + 0x8000`, when the image uses one TOC. Each stub is
 /// named after the import whose `R_PPC64_JMP_SLOT` slot it loads, unless it
 /// lies at or inside a defined function.
 ///
@@ -768,7 +768,6 @@ fn decode_ppc_text(
     if arch != Architecture::PowerPc64 {
         return;
     }
-    let toc_base = file.sections().find(|s| s.name() == Ok(".got")).map(|got| got.address().wrapping_add(0x8000));
     let Some(text) = file.sections().find(|s| s.name() == Ok(".text")) else {
         return;
     };
@@ -777,7 +776,7 @@ fn decode_ppc_text(
     };
     let jump_slots = super::kuna_ppc64_stubs::jump_slots(file);
     let name = |slot: u64| jump_slots.contains(&slot).then(|| map.get(&slot)).flatten().map(Vec::as_slice);
-    let stubs = decode_ppc64_stubs(text.address(), data, file.is_little_endian(), toc_base, name);
+    let stubs = decode_ppc64_stubs(text.address(), data, file.is_little_endian(), super::kuna_ppc64_stubs::single_toc(file), name);
     if stubs.is_empty() {
         return;
     }
@@ -1222,14 +1221,41 @@ mod tests {
         decode_ppc64_stubs(vma, &ppc64_words(words, little), little, Some(toc), name).into_iter().map(|s| (s.addr, s.name)).collect()
     }
 
+    /// The padded addis/ld stub in both byte orders, with a signed TOC displacement.
     #[test]
     fn ppc64_plt_decode() {
-        // `puts@plt` at 0x680 of fixtures/plt_ppc64le: std r2,24(r1); addis
-        // r12,r2,-1; ld r12,32752(r12); mtctr r12; bctr, after 16 bytes of padding.
         let words = [0, 0, 0, 0, 0xf8410018, 0x3d82ffff, 0xe98c7ff0, 0x7d8903a6, 0x4e800420];
         assert_eq!(ppc64_named(0x620, &words, true, 0x27f00, 0x1fef0), [(0x630, b"free".to_vec())]);
         let be = [0xf8410018, 0x3d820002, 0xe98c0010, 0x7d8903a6, 0x4e800420];
         assert_eq!(ppc64_named(0x1000, &be, false, 0x40000, 0x40000 + (2 << 16) + 0x10), [(0x1000, b"free".to_vec())]);
+    }
+
+    #[test]
+    fn ppc64_single_toc_follows_live_dynamic_options() {
+        use object::elf::{DT_NULL, DT_PPC64_OPT, PPC64_OPT_MULTI_TOC, PPC64_OPT_TLS};
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/ppc64-plt-stubs");
+        for image in ["toc.elf", "be.elf"] {
+            let mut bytes = std::fs::read(fixtures.join(image)).unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            let little = file.is_little_endian();
+            let word = |v: u64| if little { v.to_le_bytes() } else { v.to_be_bytes() };
+            let (off, len) = file.section_by_name(".dynamic").unwrap().file_range().unwrap();
+            let toc = Some(file.section_by_name(".got").unwrap().address() + 0x8000);
+            let mut decode = |entries: &[(i64, u32)]| {
+                let table = &mut bytes[off as usize..(off + len) as usize];
+                table.fill(0xff);
+                for (entry, &(tag, val)) in table.chunks_exact_mut(16).zip(entries) {
+                    entry[..8].copy_from_slice(&word(tag as u64));
+                    entry[8..].copy_from_slice(&word(u64::from(val)));
+                }
+                super::super::kuna_ppc64_stubs::single_toc(&object::File::parse(bytes.as_slice()).unwrap())
+            };
+            assert_eq!(decode(&[(DT_PPC64_OPT, PPC64_OPT_TLS), (DT_NULL, 0)]), toc);
+            assert_eq!(decode(&[(DT_PPC64_OPT, PPC64_OPT_TLS | PPC64_OPT_MULTI_TOC), (DT_NULL, 0)]), None);
+            assert_eq!(decode(&[(DT_NULL, 0), (DT_PPC64_OPT, PPC64_OPT_MULTI_TOC)]), toc);
+            assert_eq!(decode(&[(DT_PPC64_OPT, 0)]), None);
+        }
     }
 
     #[test]
@@ -1297,11 +1323,10 @@ mod tests {
         }
     }
 
+    /// GNU ld's stub symbols and lld's `__plt_*` symbols give the expected
+    /// entries, including the second entry for pc-relative callers after a TOC save.
     #[test]
     fn ppc64_fixture_stubs_are_the_linkers() {
-        // Each address is the stub symbol GNU ld (`--emit-stub-syms`) or lld
-        // (`__plt_*`) writes for the same link, or the word after it where
-        // pc-relative callers enter a stub that saves the TOC; see the README.
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/ppc64-plt-stubs");
         let gnu: &[(u64, &str)] = &[(0x1000, "strlen"), (0x1020, "free")];
         let both: &[(u64, &str)] = &[(0x2e0, "strlen"), (0x2e4, "strlen"), (0x300, "free"), (0x304, "free")];
@@ -1316,6 +1341,7 @@ mod tests {
             ("guards.elf", &[(0x1000, "free")][..]),
             ("both.elf", both),
             ("both-pld.elf", both),
+            ("split.elf", &[][..]),
         ] {
             let bytes = std::fs::read(fixtures.join(image)).expect("fixture");
             let file = object::File::parse(bytes.as_slice()).expect("ELF");
