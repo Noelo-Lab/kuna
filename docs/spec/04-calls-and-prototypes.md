@@ -8574,7 +8574,8 @@ fixed parameters of a variadic one such as libc's `ioctl`), when:
   next entry was scored inactive but not definitely unused, and no trial outside
   those entries is active;
 * its value is a constant written in the call's block by a COPY or extension the
-  flow marked `kuna_liftconst` when it lifted the instruction (an output and a
+  flow marked `kuna_liftconst` when it lifted the instruction (only while the rule
+  applies, so other targets skip the marking; an output and a
   single constant input, so a load folded to a constant later, or an `adrp` and
   `add` pair collapsed into one, is not marked; an address one instruction
   states, as AArch64 `adr` or an x86-64 `lea` from `rip`, is),

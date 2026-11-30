@@ -242,7 +242,7 @@ pub mod pcodeop_addlflags {
     pub const kuna_postinc: uint4 = 0x8000000;
     /// (kuna `copiedconst`) This COPY or extension writes a constant its own
     /// instruction states, as decoded: no load, no register input. Set by the
-    /// flow; read by [`crate::p4_calls::kuna_copiedconst`].
+    /// flow only while the option applies; read by [`crate::p4_calls::kuna_copiedconst`].
     pub const kuna_liftconst: uint4 = 0x10000000;
 }
 

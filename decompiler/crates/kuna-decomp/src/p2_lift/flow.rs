@@ -4618,7 +4618,8 @@ impl<E: FlowEnvironment> PcodeEmit for FlowEmit<'_, '_, E> {
             i += 1;
         }
         crate::kuna_localstackviews::record_native(self.fd, op);
-        if outvar.is_some()
+        if self.fd.get_arch().copied_const
+            && outvar.is_some()
             && matches!(opc, OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT)
             && vars.len() == 1
             && vars[0].space.as_ref().is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
