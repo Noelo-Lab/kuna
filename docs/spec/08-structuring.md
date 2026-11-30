@@ -512,9 +512,10 @@ same stale verdict ladders a chain whose tests all reach a block that returns,
 or the target of a `goto out`. Under `auto`, `kuna_fatalchain.rs (chains)`
 accepts any target block that only the chain enters, in a function that
 `p3_dataflow/kuna_unoptimized.rs (is_unoptimized)` does not flag; an
-unoptimized function keeps exactly the `noreturn` behaviour, because there
-the authors' nesting `if (p == 0 && n == 0) { p = malloc(1); if (p == 0) .. }`
-is common enough to make the fold a net loss. Every guard of the no-return
+unoptimized function folds such a chain only where that removes a goto the
+source does not have (below), because there the authors' nesting `if (p == 0
+&& n == 0) { p = malloc(1); if (p == 0) .. }` is common enough to make the
+fold a net loss everywhere else. Every guard of the no-return
 case applies: the `condstmts` width cap, the comment check, the target entered
 only from the chain, and `ActionBlockStructure::structure_held`'s goto
 fallback. That fallback structures again only when a relaxed block actually
@@ -540,6 +541,49 @@ whose later test defines a value used afterwards each costs more gains than
 losses on both halves. Witness: `tests/stages/kuna-chainfold.xml` (gcc -O2
 folds, gcc -O0 keeps the ladder) and the second test of
 `decompiler/crates/kuna-cli/tests/fatalchain_round_trip.rs`.
+
+**`condfold auto` in unoptimized code — only to remove a goto the source did
+not write.** gcc -O0 leaves every test of a chain a call, a copy and a branch,
+so a chain into an ordinary block is complex at the main-loop structuring as
+well, and where its target is one arm of an `if`/`else` the ladder reaches that
+arm through a goto: `if (get_in(m) == 0 || get_in(m) == get_out(m)) put(..);
+else put2(..);` prints `if (get_in(m)) { v1 = get_in(m); if (v1 != get_out(m))
+{ put2(..); goto L; } } put(..); L:`. `blockaction.rs
+(ActionBlockStructure::structure_granted)` structures an unoptimized function
+as before and reads the tree. `p8_structure/kuna_o0fold.rs (gotos)` sorts the
+gotos it prints into those whose target the record of the author's `goto`
+statements marks (`kuna_o0gotos.rs (keeps)`, the record `gotoreduce auto`
+reads) and the others, leaving out a goto to a return tail that `gotoreduce`
+copies into the jump (`kuna_gotoreduce.rs (return_tail_chain)`,
+`kuna_taildup.rs (return_call_tail_chain)`). When the tree prints a goto of the
+second kind, none of the first, and some chain into an ordinary block has a
+later test the fold would relax (`kuna_fatalchain.rs (may_grant)`, the guards
+of `relax`), the function is structured again with such chains granted the
+`auto` relaxation (`Funcdata::chainfold_granted`, read by
+`kuna_fatalchain.rs (any_target)`). That structuring is kept when it prints
+fewer gotos of the second kind and as many of the first; otherwise the first
+is put back as it was taken out (`kuna_o0fold.rs (Structured)`: the tree, the
+basic blocks' links to it, the branch orientation, the recorded negations, the
+fold bookkeeping, the `loopcontinue` gate and the change count) instead of
+being built a third time. A kept fold has paid for itself and does not ask the
+drive for the late retry without folds. The old print stays reachable through
+`condfold noreturn`.
+
+The first tree decides without a second structuring wherever that is exact.
+`is_complex` is read only for the right operand of a fold and for a loop head,
+and a later test of a chain is entered only from the test before it, so it can
+head no loop: a granted structuring that folds no relaxed test makes the same
+collapses as one that relaxed nothing. One that folds a relaxed test and still
+prints a goto is replaced by `structure_held`'s structuring without any
+relaxation, which is the first structuring when that relaxed nothing, so
+`blockaction.rs (ActionBlockStructure::structure_relaxed)` returns without
+building it and the first tree is put back. And one that folds and prints no
+goto has removed the author's gotos too, so a first tree with a goto the author
+wrote is never tried. The second needs the first structuring to have relaxed
+nothing, and the third also every block the grant relaxes to be new to the fold
+bookkeeping (`kuna_o0fold.rs (Start::fresh)`), since only a new one counts as
+folded; every trial measured on the corpus met both.
+Measured on decbench O0 (gcc), within one build: @@O0FOLD_RESULT@@
 
 **`condstmts` — a cap on what a folded operand prints before its test.** The
 opposite pressure: Ghidra's own non-complex budget can let a block fold whose

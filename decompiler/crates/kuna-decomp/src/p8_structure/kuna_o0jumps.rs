@@ -376,6 +376,16 @@ pub(crate) fn set_gate(on: bool) {
     GATE.with(|g| g.set((on, 0)));
 }
 
+/// The gate and its refusal count, to put back with [`restore_gate`].
+pub(crate) fn gate_state() -> (bool, u32) {
+    GATE.with(|g| g.get())
+}
+
+/// Put back a [`gate_state`].
+pub(crate) fn restore_gate(state: (bool, u32)) {
+    GATE.with(|g| g.set(state));
+}
+
 /// Whether the gate is on.
 pub(crate) fn gate_on() -> bool {
     GATE.with(|g| g.get().0)
@@ -410,6 +420,11 @@ pub(crate) fn restore_orientation(data: &mut Funcdata, saved: &[(BlockId, BlockI
 /// a goto target, except one that leaves its innermost loop for the block
 /// after the loop (a `break`) or restarts an infinite loop (a `continue`).
 pub(crate) fn gotos(data: &Funcdata) -> usize {
+    gotos_to(data, &|_| true)
+}
+
+/// [`gotos`] whose target's first leaf passes `keep`.
+pub(crate) fn gotos_to(data: &Funcdata, keep: &dyn Fn(BlockId) -> bool) -> usize {
     let sg = data.sblocks_ref();
     let mut n = 0;
     let mut stack = vec![data.sblocks_root()];
@@ -423,6 +438,9 @@ pub(crate) fn gotos(data: &Funcdata) -> usize {
             _ => None,
         };
         let Some(t) = target.and_then(|t| sg.get_front_leaf(t)) else { continue };
+        if !keep(t) {
+            continue;
+        }
         if sg.block(b).get_goto_type() & (block_flags::f_break_goto | block_flags::f_continue_goto) != 0 {
             continue;
         }

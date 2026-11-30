@@ -330,6 +330,9 @@ pub struct Funcdata {
     /// (kuna `condfold auto`) A structuring that folded into an ordinary block
     /// printed a goto: later structurings of this analysis do not relax.
     kuna_chainfold_given_up: bool,
+    /// (kuna `condfold auto`) The structuring of an unoptimized function may
+    /// fold a chain into an ordinary block.
+    kuna_chainfold_granted: bool,
     /// (kuna `earlyrestart`) Set when heritage bumped a space's dead-code delay
     /// in this pass: the analysis is about to be thrown away and redone.
     kuna_restart_now: bool,
@@ -906,6 +909,7 @@ impl Funcdata {
             kuna_chainfold_any: false,
             kuna_chainfold_withdrawn: false,
             kuna_chainfold_given_up: false,
+            kuna_chainfold_granted: false,
             kuna_restart_now: false,
             dead_wave_log: None,
             dead_cascade_now: false,
@@ -2921,6 +2925,27 @@ impl Funcdata {
         self.kuna_chainfold_given_up = true;
     }
 
+    /// (kuna `condfold auto`) Whether relaxing stopped for this analysis.
+    pub fn chainfold_given_up(&self) -> bool {
+        self.kuna_chainfold_given_up
+    }
+
+    /// (kuna `condfold auto`) Put back what [`Self::chainfold_given_up`] read.
+    pub fn restore_chainfold_given_up(&mut self, given_up: bool) {
+        self.kuna_chainfold_given_up = given_up;
+    }
+
+    /// (kuna `condfold auto`) Whether the structuring of an unoptimized
+    /// function may fold a chain into an ordinary block.
+    pub fn chainfold_granted(&self) -> bool {
+        self.kuna_chainfold_granted
+    }
+
+    /// (kuna `condfold auto`) Grant or refuse that fold.
+    pub fn set_chainfold_granted(&mut self, granted: bool) {
+        self.kuna_chainfold_granted = granted;
+    }
+
     /// (kuna `condfold noreturn`) Whether structuring must not relax.
     pub fn fatalchain_held(&self) -> bool {
         self.kuna_fatalchain_hold || self.kuna_chainfold_given_up
@@ -4699,6 +4724,7 @@ impl Funcdata {
         self.kuna_fatalchain_relaxed.clear();
         self.kuna_chainfold_any = false;
         self.kuna_chainfold_given_up = false;
+        self.kuna_chainfold_granted = false;
         self.kuna_restart_now = false;
         self.kuna_infertypes_settled = false;
         self.kuna_latch_joins = 0;

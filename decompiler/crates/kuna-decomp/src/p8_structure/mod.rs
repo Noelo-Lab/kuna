@@ -36,6 +36,7 @@ pub mod kuna_rettriangle;
 pub mod kuna_outline;
 pub mod kuna_earlyreturn;
 pub mod kuna_fatalchain;
+pub mod kuna_o0fold;
 pub mod kuna_returndup;
 pub mod kuna_returndupcalls;
 pub mod kuna_retsplitglobal;
