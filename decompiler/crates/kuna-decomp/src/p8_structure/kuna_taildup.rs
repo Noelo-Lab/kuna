@@ -273,7 +273,7 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
 /// converted `if` arm reaches the duplicated call on exactly one structured path (the
 /// early-return arm), never on both, so the call is evaluated the same number of times
 /// as before.  `STORE` is still always rejected.
-fn return_call_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<BlockId>> {
+pub(crate) fn return_call_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<BlockId>> {
     let mut chain: Vec<BlockId> = Vec::new();
     let mut total_ops = 0usize;
     let mut total_calls = 0usize;
