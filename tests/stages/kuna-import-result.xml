@@ -58,6 +58,13 @@
   <com>load function compare</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option passthrough bodies</com>
+  <com>load function length</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/import-result/mips-wrappers.so</com>
   <com>read symbols</com>
@@ -133,8 +140,8 @@
 \{
   return strlen\(a0\);</stringmatch>
 <stringmatch name="import result: return the comparison" min="2" max="2">  return memcmp\(a0,a1,a2\);</stringmatch>
-<stringmatch name="import result: disabled length recovery" min="1" max="3">void length\(char \*a0\)</stringmatch>
-<stringmatch name="import result: disabled comparison recovery" min="1" max="3">void compare\(</stringmatch>
+<stringmatch name="import result: off and bodies keep the length wrapper void" min="2" max="2">void length\(char \*a0\)</stringmatch>
+<stringmatch name="import result: off and bodies keep the comparison wrapper void" min="2" max="2">void compare\(</stringmatch>
 <stringmatch name="import result: declared void wrapper" min="1" max="1">void discard\(char \*s\)
 \{
   strlen\(s\);.*$

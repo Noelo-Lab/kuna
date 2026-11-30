@@ -15,7 +15,8 @@ The boundary fixtures include an output-only declaration, a call through a
 locally defined PLT symbol, untouched and snapshotted stack arguments, and
 an AArch64 trap on the path that cannot return.
 
-Rebuild with Clang 21.1.8 and GNU ld 2.47.20260726. Set `CC` and `LD` to
+Rebuild with Clang 21.1.8 and GNU ld 2.47.20260726 (GNU ld 2.46 reproduces the
+x86-64 and i386 objects byte for byte). Set `CC` and `LD` to
 those tools and `TMPDIR` to a writable scratch directory. Run these commands
 in the fixture directory.
 
@@ -29,7 +30,7 @@ build() {
         "$CC" --target="$triple" -O2 -ffreestanding -fno-ident "$@"
     }
     link() {
-        "$LD" -m "$emulation" --build-id=none -z max-page-size=4096 "$@"
+        "$LD" -m "$emulation" --build-id=none --hash-style=both -z max-page-size=4096 "$@"
     }
     compile -fPIC -c provider.c -o "$TMPDIR/provider.o"
     link -shared -soname libc.so.6 -o "$TMPDIR/libc.so.6" "$TMPDIR/provider.o"

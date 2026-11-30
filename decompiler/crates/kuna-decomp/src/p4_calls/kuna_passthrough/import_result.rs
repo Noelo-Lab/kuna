@@ -154,6 +154,7 @@ pub(crate) fn recover_declared_result(
     use crate::dtype::type_metatype::*;
 
     if !data.get_arch().pass_through
+        || !data.get_arch().pass_through_imports
         || data.num_calls() != 1
         || data.get_func_proto().is_output_locked()
         || (0..active.get_num_trials()).any(|i| active.get_trial(i).is_active())

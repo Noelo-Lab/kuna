@@ -176,12 +176,16 @@ impl OptionPassThrough {
     /// The option name.
     pub const NAME: &'static str = "passthrough";
 
-    /// Resolve the flag and its confirmation message; the caller writes it into
-    /// `Architecture::pass_through`.
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, String)> {
+    /// Resolve `on|off|bodies` into `Architecture::pass_through` and
+    /// `Architecture::pass_through_imports`, with the confirmation message.
+    /// `bodies` keeps every rule but the declared import result.
+    pub fn apply(&self, p1: &str) -> KunaResult<(bool, bool, String)> {
+        if p1 == "bodies" {
+            return Ok((true, false, "Forwarded-register recovery turned on without declared import results".into()));
+        }
         let val = on_or_off(p1)?;
         let prop = if val { "on" } else { "off" };
-        Ok((val, format!("Forwarded-register parameter recovery turned {prop}")))
+        Ok((val, val, format!("Forwarded-register parameter recovery turned {prop}")))
     }
 }
 

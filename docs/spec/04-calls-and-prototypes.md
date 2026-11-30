@@ -8022,7 +8022,13 @@ A join, a post-call conditional or computed branch, an intervening store or
 user operation, a locked wrapper result, or
 an independently active return trial precludes this fallback. A source-void
 wrapper that discards the result can have identical code. Its own declaration
-takes precedence. Without one, `passthrough off` suppresses this inference.
+takes precedence. Without one, `passthrough bodies` suppresses this inference
+alone and `passthrough off` suppresses it with every other rule here. The
+inference is the least certain of the passthrough rules: over 126 x86-64
+libraries and `-rdynamic` executables it changed 91 of 96,394 functions, and
+of the 72 distinct wrappers checked against DWARF or a public header 50 return
+the import's value while 22 are source `void`, most of them `memcpy` or
+`memset` wrappers whose callers already hold the destination.
 
 ### (kuna) A call through a stub the image binds to its own definition (`kuna_pltlocal.rs`)
 
@@ -8048,7 +8054,11 @@ symbol-bearing dynamic relocation naming a defined `STT_FUNC`, the pair
 (stub, definition) (`decompiler/crates/kuna-analysis/src/loader/kuna_pltlocal.rs
 (bind)`). The join is the relocation's symbol index, never a shared name (two
 versions of one symbol are two definitions), and an `STT_GNU_IFUNC` is skipped
-because its value is the resolver. The pairs reach the engine as
+because its value is the resolver. The PowerPC 32-bit PLT and PIC call stubs
+and the 64-bit ELFv1 stubs carry the slot they load, so they bind the same way;
+an ELFv1 definition in `.opd` is a function descriptor, and the pair names the
+code entry the descriptor holds (a descriptor whose entry cannot be read binds
+nothing). The pairs reach the engine as
 `Architecture::plt_local`. When flow builds the call spec of a direct call
 (`decompiler/crates/kuna-decomp/src/p2_lift/flow.rs (build_call_specs)`), a stub
 in that table whose definition is a known function and which declares no
