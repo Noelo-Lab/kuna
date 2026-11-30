@@ -179,7 +179,8 @@ pub struct Funcdata {
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
-    /// the first heritage pass (`p3_dataflow/kuna_unoptimized.rs`).
+    /// the first heritage pass, or kept before it from the pass a re-rolled
+    /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
     pub(crate) kuna_unoptimized: Option<bool>,
     /// (kuna `dedupitetail latch`) Loop latches joined so far, and whether this
     /// decompile runs without the join (`p8_structure/kuna_latchjoin.rs`).
@@ -187,8 +188,8 @@ pub struct Funcdata {
     pub(crate) kuna_latch_join_withdrawn: bool,
     /// The blocks the joined latches were placed in.
     pub(crate) kuna_latch_blocks: Vec<crate::context::BlockId>,
-    /// (kuna) Whether that first heritage pass saw the function address its
-    /// frame through a frame pointer.
+    /// (kuna) Whether the pass that decided `kuna_unoptimized` saw the
+    /// function address its frame through a frame pointer.
     pub(crate) kuna_frame_pointer: bool,
     /// (kuna `returndup auto`) The return statements read at the first
     /// heritage pass (`p8_structure/kuna_o0returns.rs`).

@@ -110,7 +110,7 @@ default prints the source's flat guard `if (c == -1 || ...) return -1;`, and
 order, and only `option guardarm on` lets its layout put the else arm first.
 
 `kuna-o0detect.xml` checks the unoptimized-function detector
-(`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on three x86-64
+(`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on four x86-64
 functions. A gcc -O0 `-fzero-call-used-regs=used` `unget`, whose epilogue
 zeroes its parameter registers with an exclusive or of each with itself, and a
 gcc -O0 `onsig`, which stores its parameter without reading it and only sets up
@@ -119,7 +119,11 @@ clauses, and under `option returndup on` with `option guardarm off` (how an
 optimized function prints) unget nests its body and onsig wraps its call. A
 gcc -O2 `mode`, whose parameters live in frame slots across a `sigsetjmp` but
 which loads the call's zero argument with `xor esi, esi`, stays optimized: it
-keeps the optimizer's arm order, which only `option guardarm on` changes.
+keeps the optimizer's arm order, which only `option guardarm on` changes. A
+clang -O0 `pick` switches on a parameter its compare tree reloads from the
+frame; the switch `loweredswitch` re-rolls reads the incoming register
+instead, and the pass over it keeps the verdict of the pass that read the tree,
+so its arms assign the result and break rather than each return.
 
 `kuna-boolbranch.xml` checks option `boolbranch` on gcc -O0 x86-64: a `jle`
 over `mov $1`/`mov $0` returns through a kept `if` (fold: `return 0 < x;`), an
