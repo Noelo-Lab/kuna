@@ -104,8 +104,8 @@ test-tools:
 	PYTHONPATH=$(ROOT) $(PYTHON) -m unittest discover -s $(ROOT)/scripts/tests -p 'test_*.py'
 
 # diffverify's oracle, replay and proof scripts (scripts/diffverify/). They need
-# `unicorn==2.1.2` in $(PYTHON), `z3` on PATH, and the release kuna-verify and
-# slacomp; CI installs all of them (docs/features/diffverify/function-oracle.md).
+# `unicorn==2.1.2` in $(PYTHON), `z3`, `clang`, `ld.lld` and `llvm-nm` on PATH, and
+# the release kuna-verify and slacomp; CI installs all of them (docs/features/diffverify/function-oracle.md).
 test-diffverify-tools:
 	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-verify -p kuna-slacomp
 	PYTHONPATH=$(ROOT)/scripts/diffverify $(PYTHON) -m unittest discover -s $(ROOT)/scripts/diffverify -p 'test_*.py'

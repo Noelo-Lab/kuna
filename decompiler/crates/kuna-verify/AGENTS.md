@@ -115,3 +115,9 @@ entry that no longer applies can be removed.
   `args` holds `None` there and the review's AArch64 veneer still agreed silently; the
   check reads `input_storage` too. A first version also counted that suspect as a
   doubt, which would have turned a run that differs because of the cut into `UNKNOWN`.
+- 2026-11-30 · Claude Opus 5.5 · PR #1830
+  Pinned the narrowed-argument test on the review's AArch64 veneer, a case that was a
+  kuna bug. Main's `kuna_wholeinputarg` (#2035) then passed the stated pointer whole,
+  the suspect went away, and the test failed only on CI's merge with main. Pin a check
+  on a cut kuna makes by design (a recovered `int` forwarded in the low half of `RDI`),
+  and run the suite on a merge with main before pushing.
