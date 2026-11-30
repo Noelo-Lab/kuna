@@ -1,0 +1,65 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:64:default:default">
+<!--
+    kuna analysis (option listing): the Listing walk starts at the code each
+    PowerPC64 ELFv1 descriptor names, and the fill between functions is no start.
+
+    An ELFv1 function symbol names a descriptor in .opd, not code, so the walk
+    never started at an export.  In elfv1_export_roots the uncalled export caller
+    (0x268) calls 0x288, which has no symbol, descriptor or unwind data, and nothing
+    listed it.  Once the image is stripped, only a descriptor whose address a data
+    word holds names the local function at 0x298.
+
+    In elfv1_fill, 24 leaves open with two nops, so a run of fill shares their
+    fingerprint once the walk has their code.  The fill behind short (0xdbc) ends
+    in the group-ending ori 2,2,0 and the fill behind after (0xdd0) in ori 1,1,0;
+    neither is a start, and short, after and last keep theirs.
+
+    Stage: P1 program prep (code/data partition), options listing, aif and
+    funcstart_patterns (the drivers' defaults on every architecture but x86-64).
+    Single pass per image.
+
+    Images: decompiler/crates/kuna-analysis/tests/fixtures/
+    elfv1_export_roots_be_stripped.so and elfv1_export_roots_le_stripped.so
+    (elfv1_export_roots.S), elfv1_fill_be_stripped.so and
+    elfv1_fill_le_stripped.so (elfv1_fill.S).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">4e80002000000000</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elfv1_export_roots_be_stripped.so</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elfv1_export_roots_le_stripped.so</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elfv1_fill_be_stripped.so</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elfv1_fill_le_stripped.so</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="elfv1-exportroots #1: code only an export calls is a start" min="2" max="2">0x288 sub_288</stringmatch>
+<stringmatch name="elfv1-exportroots #2: a descriptor only a data word names is a start" min="2" max="2">0x298 sub_298</stringmatch>
+<stringmatch name="elfv1-exportroots #3: the fill between functions is no start" min="0" max="0">sub_d(bc|d0)</stringmatch>
+<stringmatch name="elfv1-exportroots #4: the functions behind the fill keep their starts" min="6" max="6">0xd(b8 short|c8 after|dc last)</stringmatch>
+</decompilertest>
