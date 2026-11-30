@@ -475,6 +475,9 @@ pub struct PrintCOptions {
     /// `&dat_<addr>` rather than `(T *)0x<addr>` (`option globalref`).  See
     /// [`crate::kuna_globalref`].
     pub global_ref: bool,
+    /// (kuna `chainassoc`) Whether a same-operator right operand of `&&`/`||`
+    /// keeps its parentheses. See [`crate::kuna_chainassoc`].
+    pub chain_assoc: crate::kuna_chainassoc::ChainAssoc,
     /// How function-declaration braces are formatted (C++ `option_brace_func`).
     pub brace_func: BraceStyle,
     /// How if/else-block braces are formatted (C++ `option_brace_ifelse`).
@@ -522,6 +525,7 @@ impl PrintCOptions {
             header_carries_types: false,
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
             global_ref: true,        // (kuna) no upstream equivalent
+            chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
             brace_loop: BraceStyle::SameLine,   // Emit::same_line
@@ -1682,6 +1686,9 @@ pub struct PrintC {
     /// (kuna `rangetest`) The operator of the `&&`/`||` chain whose first
     /// clause is printing.
     pub(crate) range_chain_head: Option<&'static crate::printlanguage::OpToken>,
+    /// (kuna `chainassoc`) The chain operator the next expression prints to the
+    /// right of, with no parentheses of its own around it.
+    pub(crate) chain_slot: Option<crate::kuna_chainassoc::ChainSlot>,
 }
 
 impl Default for PrintC {
@@ -1740,6 +1747,7 @@ impl PrintC {
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
             range_chain_head: None,
+            chain_slot: None,
         }
     }
 
@@ -2137,8 +2145,12 @@ impl PrintC {
         let paren;
         let id;
         if self.revpol.is_empty() {
-            paren = false;
-            id = self.emit.open_group();
+            paren = self.chain_slot.take().is_some_and(|slot| slot.paren(tok));
+            id = if paren {
+                self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0)
+            } else {
+                self.emit.open_group()
+            };
         } else {
             let back = self.revpol.last().unwrap().clone();
             self.emit_op(&back);
@@ -2167,7 +2179,13 @@ impl PrintC {
             self.recurse();
         }
         if self.revpol.is_empty() {
-            self.emit_atom(atom);
+            if self.chain_slot.take().is_some_and(|slot| slot.clause) {
+                let id = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
+                self.emit_atom(atom);
+                self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id);
+            } else {
+                self.emit_atom(atom);
+            }
         } else {
             let back = self.revpol.last().unwrap().clone();
             self.emit_op(&back);
@@ -2319,7 +2337,7 @@ impl PrintC {
     /// C++ `PrintLanguage::emitOp` (printlanguage.cc:332) — resolve final
     /// spacing / parens for one RPN entry at its current stage.  Mutates the
     /// entry's `id2` for surround tokens (mirrored back by the callers).
-    fn emit_op(&mut self, entry_in: &ReversePolish) {
+    pub(crate) fn emit_op(&mut self, entry_in: &ReversePolish) {
         let mut entry = entry_in.clone();
         // (kuna) The operator's markup (C++ `EmitMarkup::tagOp` derefs the entry's
         // `PcodeOp *` for `opref = getTime()`).  Resolved from the entry's arena
@@ -2482,6 +2500,9 @@ impl PrintC {
             return true;
         }
         let top = self.revpol.last().expect("parentheses on empty revpol");
+        if self.flat_chains() && crate::kuna_chainassoc::same_chain_right(top, op2) {
+            return false;
+        }
         let prev = if self.revpol.len() > 1 {
             Some(self.revpol[self.revpol.len() - 2].tok)
         } else {
@@ -4578,34 +4599,11 @@ impl PrintC {
             } else {
                 &tokens::BOOLEAN_OR
             };
-            let id = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
-            self.context.push_mod();
-            self.mark_chain_operand(fd, b0);
-            let head = self.range_chain_head.replace(tok);
-            self.emit_block(fd, arch, b0);
-            self.range_chain_head = head;
-            self.context.pop_mod();
-            self.context.push_mod();
-            self.context.unset_mod(modifiers::ONLY_BRANCH);
-            // comma_separate is placed only on the second block.
-            self.context.set_mod(modifiers::COMMA_SEPARATE);
-            self.mark_chain_operand(fd, b1);
-
-            // Emit the && / || token as if it were on the RPN stack (C++ builds a
+            // comma_separate is placed only on the second block, and the && / ||
+            // token is emitted as if it were on the RPN stack (C++ builds a
             // ReversePolish with op==0, visited==1, and calls emitOp).
-            let pol = ReversePolish { tok, visited: 1, paren: false, op: None, id: 0, id2: 0 };
-            self.emit_op(&pol);
-
-            let id2 = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
-            let head = self.range_chain_head.take();
-            if self.out_lang == crate::kuna_lang::OutLang::Go {
-                self.emit_go_condition_expression(fd, arch, b1);
-            } else {
-                self.emit_block(fd, arch, b1);
-            }
-            self.range_chain_head = head;
-            self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id2);
-            self.context.pop_mod();
+            let id = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
+            self.emit_chain_clauses(fd, arch, blk, tok, false);
             self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id);
         }
     }
@@ -6235,6 +6233,42 @@ impl PrintC {
     /// The op-list walk shared by `emitBlockCopy`/`emitBlockBasic` (C++
     /// `PrintC::emitBlockBasic`, printc.cc:2827).  `bblocks` selects which arena
     /// holds the basic block (a `BlockCopy` points into `bblocks`).
+    /// (kuna `chainassoc`) The branch of condition leaf `blk` when it is the
+    /// only op [`emit_basic_block_ops`](Self::emit_basic_block_ops) prints there
+    /// under `comma_separate`.
+    pub(crate) fn chain_leaf_branch(&self, fd: &Funcdata, blk: BlockId) -> Option<OpId> {
+        let node = fd.sblocks_ref().block(blk);
+        if node.get_type() != crate::block::BlockType::Copy || self.loop_tests.hidden.contains(&blk) {
+            return None;
+        }
+        let mut branch = None;
+        let mut cur = fd.bb_op_head(node.get_copy()?);
+        while let Some(inst) = cur {
+            cur = fd.bb_op_next(inst);
+            let Some(o) = fd.obank().get(inst) else { continue };
+            if self.is_suppressed_statement(fd, inst)
+                || Some(inst) == self.void_tail_return
+                || Some(inst) == self.tailform_skip
+                || self.select_skip.contains(&inst)
+                || o.code() == OpCode::CPUI_BRANCH
+            {
+                continue;
+            }
+            if o.get_out().is_some_and(|out| {
+                fd.vbank().get(out).is_some_and(|v| v.is_implied())
+                    && !(self.out_lang == crate::kuna_lang::OutLang::C
+                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+            }) {
+                continue;
+            }
+            if o.code() != OpCode::CPUI_CBRANCH || branch.is_some() {
+                return None;
+            }
+            branch = Some(inst);
+        }
+        branch
+    }
+
     fn emit_basic_block_ops(
         &mut self,
         fd: &Funcdata,
