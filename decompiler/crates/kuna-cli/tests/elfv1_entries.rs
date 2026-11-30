@@ -429,3 +429,45 @@ fn a_gap_walk_start_is_outside_the_code_a_descriptor_symbol_sizes() {
         }
     }
 }
+
+/// `elfv1_export_roots.S`: the walk starts at the code behind each descriptor, so the routine
+/// only the uncalled export `caller` calls is found, `caller` keeps the 32 bytes its symbol
+/// states, and a stripped image's local function named only by its descriptor is found too.
+/// Callee first, `caller` returns what the routine returns.
+#[test]
+fn code_only_an_export_reaches_is_walked_from_its_descriptor() {
+    for name in [
+        "elfv1_export_roots_be.so",
+        "elfv1_export_roots_le.so",
+        "elfv1_export_roots_be_stripped.so",
+        "elfv1_export_roots_le_stripped.so",
+    ] {
+        let image = common::fixture(name);
+        let (out, err, rc) = common::run_kuna(&["functions", &image, "--json"]);
+        assert_eq!(rc, 0, "{err}");
+        let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let sizes: std::collections::BTreeMap<u64, u64> = listed["functions"].as_array().unwrap().iter()
+            .map(|f| (f["address"].as_u64().unwrap(), f["size"].as_u64().unwrap())).collect();
+        assert_eq!(sizes, [(0x268, 32), (0x288, 16), (0x298, 12)].into(), "{name}: {out}");
+        let (out, err, rc) = common::run_kuna(&["decompile-all", &image]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(out.contains("caller(long a0)\n{\n  return sub_288(a0);\n}"), "{name}: {out}");
+    }
+}
+
+/// `elfv1_fill.S`: fill between functions is no start, whether it ends in the group-ending
+/// `ori 2,2,0` of POWER7 and later or in POWER6's `ori 1,1,0`, though every leaf opens with two
+/// `nop`s and so shares the fill's fingerprint.
+#[test]
+fn fill_between_functions_is_not_a_start() {
+    let leaves = (0..24).map(|i| 0xc38 + 16 * i);
+    let starts: Vec<u64> = [0xbb0].into_iter().chain(leaves).chain([0xdb8, 0xdc8, 0xddc]).collect();
+    for name in ["elfv1_fill_be.so", "elfv1_fill_le.so", "elfv1_fill_be_stripped.so", "elfv1_fill_le_stripped.so"] {
+        let image = common::fixture(name);
+        let (out, err, rc) = common::run_kuna(&["functions", &image, "--json"]);
+        assert_eq!(rc, 0, "{err}");
+        let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let found: Vec<u64> = listed["functions"].as_array().unwrap().iter().map(|f| f["address"].as_u64().unwrap()).collect();
+        assert_eq!(found, starts, "{name}: {out}");
+    }
+}

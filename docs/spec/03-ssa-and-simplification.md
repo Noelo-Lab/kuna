@@ -1546,6 +1546,20 @@ and frame pointer setup) and 24 of 27,627 O2 functions, the same 24 as
 before; it calls none of the optimized ARM firmware functions unoptimized
 that it did not before.
 
+A pass over a switch that `loweredswitch` re-rolled from the compiler's
+compare tree (chapter 02) does not decide again. The record of the switch
+keeps the verdict of the pass that read the tree, and the install hands it on
+before heritage (`kuna_unoptimized.rs (keep)`, from `kuna_loweredswitch.rs
+(ActionLowerSwitchInstall::install)`). The evidence of that pass describes
+kuna's rewrite, not the compiler's code: the installed `BRANCHIND` reads the
+selector wherever the tree's value reached its head, the incoming register when
+the tree reloaded it from the frame, and the tree's own reloads are swept with
+its blocks. Deciding again could call a function unoptimized on one pass and
+optimized on the other, so `returndup auto` gave an unoptimized function's
+switch arms a return each, and `loweredswitchkeep`, which compares what the two
+passes print, withdrew a switch whenever a rule the verdict gates printed a call
+differently on them.
+
 The guard's second family guards a slot the function writes with any value,
 against indexed STOREs of any width. A stack range whose writes include one
 that is not an `INDIRECT` or `MULTIEQUAL` (`kuna_stackstoreguard.rs
