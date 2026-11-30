@@ -214,7 +214,7 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
 /// Walk the *bblocks* single-successor run starting at `bb0`; return the chain
 /// `[bb0, .., R]` where `R`'s last op is a `return`, or `None` if the run is not
 /// a bounded, side-effect-safe return tail.
-fn return_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<BlockId>> {
+pub(crate) fn return_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<BlockId>> {
     let mut chain: Vec<BlockId> = Vec::new();
     let mut total_ops = 0usize;
     let mut cur = bb0;
