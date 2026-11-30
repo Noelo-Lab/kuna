@@ -583,7 +583,14 @@ wrote is never tried. The second needs the first structuring to have relaxed
 nothing, and the third also every block the grant relaxes to be new to the fold
 bookkeeping (`kuna_o0fold.rs (Start::fresh)`), since only a new one counts as
 folded; every trial measured on the corpus met both.
-Measured on decbench O0 (gcc), within one build: @@O0FOLD_RESULT@@
+Measured on decbench O0 against the build without it: 58 more functions match
+the source's control flow exactly (58 gained, none lost; +44 and +14 on the
+two project halves), no function gains a goto and 113 print fewer; the O2
+output is unchanged. The trials cost under half a percent more instructions on
+gcc -O0 sshd, nearly all of it in one 648-block function analyzed nine times.
+Witnesses: `tests/stages/kuna-o0fold.xml` (the fold, and the author's `goto
+cleanup;` kept) and the third test of
+`decompiler/crates/kuna-cli/tests/fatalchain_round_trip.rs`.
 
 **`condstmts` — a cap on what a folded operand prints before its test.** The
 opposite pressure: Ghidra's own non-complex budget can let a block fold whose

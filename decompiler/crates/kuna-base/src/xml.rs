@@ -2372,7 +2372,7 @@ mod tests {
         // and kuna-sve-whilelo / predicate generation supplies the following condition
         // and kuna-sve-ld1w / contiguous zeroing word loads overwrite their destination
         // and kuna-elfv1-exportroots / an ELFv1 export's code is walked, and the fill between functions is no start
-        assert_eq!(count, 978, "corpus file count drifted");
+        assert_eq!(count, 979, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

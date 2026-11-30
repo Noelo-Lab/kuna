@@ -10,12 +10,13 @@
 //! `BlockBasic::isComplex` refuses the later tests and the chain prints as two
 //! nested `if`s, the inner one jumping past the outer one's shared arm.
 //! `ActionBlockStructure` structures the function as before; when that prints a
-//! goto [`gotos`] calls unwritten and none it calls written, it structures it
-//! once more with the fold granted
-//! ([`crate::p8_structure::kuna_fatalchain::may_grant`] says whether the fold can
-//! change anything) and keeps that only if it prints fewer unwritten gotos and
-//! as many written ones.  Otherwise the first structuring is put back as it was
-//! ([`Structured`]), without being built a third time.
+//! goto [`gotos`] calls unwritten, it structures it once more with the fold
+//! granted ([`crate::p8_structure::kuna_fatalchain::may_grant`] says whether the
+//! fold can change anything) and keeps that only if it prints fewer unwritten
+//! gotos and as many written ones.  Otherwise the first structuring is put back
+//! as it was ([`Structured`]), without being built a third time.  Where the
+//! first tree already settles the outcome (it prints a written goto) the second
+//! structuring is skipped.
 
 use std::collections::BTreeSet;
 
@@ -74,8 +75,8 @@ impl Start {
         data.set_chainfold_granted(granted);
     }
 
-    /// Whether the structuring kept from this start had folded a chain into an
-    /// ordinary block before it.
+    /// The flag that asks the drive for a decompile without folds, as it stood
+    /// at this start.
     pub(crate) fn any(&self) -> bool {
         self.any
     }
