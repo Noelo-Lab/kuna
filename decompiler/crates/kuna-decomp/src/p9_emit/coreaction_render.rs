@@ -2243,19 +2243,29 @@ fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
     }
 }
 
-/// A native AArch64 CNTB reads the current vector length and writes only its
-/// result. Like a rounding user op, it can be removed if that result is dead.
+/// Native SVE CNTB and the scalar word broadcast only define their result.
 fn dc_discardable_call(data: &Funcdata, op: OpId) -> bool {
     if crate::kuna_roundingops::is_pure_call(data, op) {
         return true;
     }
-    let Some(id) = data.get_arch().sve_cntb_userop else { return false };
+    let arch = data.get_arch();
+    if arch.sve_cntb_userop.is_none() && arch.sve_dup_s_userop.is_none() {
+        return false;
+    }
     let o = data.obank().get(op).expect("deadcode: stale op");
-    o.code() == OpCode::CPUI_CALLOTHER
-        && o.num_input() == 3
-        && o.get_out().and_then(|vn| data.vbank().get(vn)).is_some_and(|vn| vn.get_size() == 8)
-        && o.get_in(0).and_then(|vn| data.vbank().get(vn))
-            .is_some_and(|vn| vn.is_constant() && vn.get_offset() == u64::from(id))
+    if o.code() != OpCode::CPUI_CALLOTHER {
+        return false;
+    }
+    let Some(id) = o.get_in(0).and_then(|vn| data.vbank().get(vn)).filter(|vn| vn.is_constant()) else {
+        return false;
+    };
+    let size = o.get_out().and_then(|vn| data.vbank().get(vn)).map(|vn| vn.get_size());
+    let expected = match (o.num_input(), size) {
+        (3, Some(8)) => arch.sve_cntb_userop,
+        (2, Some(32)) if o.get_in(1).and_then(|vn| data.vbank().get(vn)).is_some_and(|vn| vn.get_size() == 4) => arch.sve_dup_s_userop,
+        _ => None,
+    };
+    expected.map(u64::from) == Some(id.get_offset())
 }
 
 /// C++ `ActionDeadCode::neverConsumed` (coreaction.cc:3971): a Varnode none of

@@ -275,6 +275,14 @@ the current lane count, obtained from `CNTB ALL` and the element size.
 Dead-code removal drops the native AArch64 byte-count query when its
 result is unused. A live count still reads the current vector length.
 
+Contiguous single-register `LD1W {Zd.S}, Pg/Z` defines the full modeled Z
+register. Both word-load user ops take the governing predicate, scalar base
+and displacement separately. `SVE_ld1w_s_vl` scales its sign-extended
+displacement by the current vector length in bytes. `SVE_ld1w_s_index`
+scales its 64-bit index by four. Both add the offset modulo 2^64 and zero
+inactive lanes. `SVE_dup_s` broadcasts one W register or WSP into all
+modeled word lanes. Its result can be discarded when overwritten.
+
 The unpredicated SVE2 `EOR3 Zdn.D, Zdn.D, Zm.D, Zk.D` reads the old
 destination and both other Z registers, even when register numbers coincide.
 It lifts to two bitwise XORs over the full Z register in the language model.
