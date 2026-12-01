@@ -445,6 +445,57 @@ fn carried_from(data: &Funcdata, first: OpId, reader: Option<OpId>) -> Option<Op
     None
 }
 
+/// Does the call `reader` have a value for every argument register its
+/// convention puts before `[addr, addr+size)`: one this function writes, or one
+/// carried to it across earlier calls the argkeep evidence lets it through?
+/// Only then does a register an earlier call gives up reach `reader`'s list,
+/// which ends at the first register it has no value for.
+fn fills_before(data: &Funcdata, reader: OpId, addr: &Address, size: int4) -> bool {
+    let Some(fc) = data.get_call_specs_index(reader).map(|i| data.get_call_specs(i)) else { return false };
+    let Some(o) = data.obank().get(reader) else { return false };
+    let Some(model) = model_of(data, fc) else { return false };
+    let regs = argument_registers(model);
+    let Some(sp) = addr.get_space() else { return false };
+    let Some(k) = regs.iter().position(|&(i, off, sz)| {
+        i == sp.get_index() && off <= addr.get_offset() && addr.get_offset() < off + sz as u64
+    }) else {
+        return false;
+    };
+    regs[..k].iter().all(|&(idx, off, sz)| {
+        (1..o.num_input()).filter_map(|j| o.get_in(j)).any(|v| {
+            data.vbank().get(v).is_some_and(|x| {
+                x.get_space().get_index() == idx
+                    && x.get_offset() < off + sz as u64
+                    && off < x.get_offset() + x.get_size().max(0) as u64
+                    && written_for(data, v, reader)
+            })
+        })
+    })
+}
+
+/// Is `vn`, read by the call `reader`, a value this function wrote, carried to
+/// `reader` only across INDIRECTs that pass
+/// [`crate::p4_calls::kuna_calleepreserves::preserved_for_reader_strictly`]?
+fn written_for(data: &Funcdata, mut vn: VarnodeId, reader: OpId) -> bool {
+    for _ in 0..MAX_CARRY_LINKS {
+        let Some(v) = data.vbank().get(vn) else { return false };
+        if v.is_constant() {
+            return true;
+        }
+        let Some(def) = v.get_def() else { return false };
+        let Some(o) = data.obank().get(def) else { return false };
+        if o.code() != OpCode::CPUI_INDIRECT {
+            return true;
+        }
+        if o.is_indirect_creation() || !crate::p4_calls::kuna_calleepreserves::preserved_for_reader_strictly(data, def, reader) {
+            return false;
+        }
+        let Some(next) = o.get_in(0) else { return false };
+        vn = next;
+    }
+    false
+}
+
 /// Does the output of `op` overlap `[addr, addr+size)`?
 fn output_overlaps(data: &Funcdata, op: OpId, addr: &Address, size: int4) -> bool {
     data.obank()
@@ -469,7 +520,9 @@ fn indirect_at(data: &Funcdata, op: OpId, call: OpId) -> bool {
 /// its argument list whose callee's call tree never takes them
 /// ([`crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead::never_takes`], or
 /// [`tree_never_takes`] past the calls it makes): the value is [`carried`] to a
-/// later call that reads it, or the list is one this fix extended ([`extends`]).
+/// later call that reads it and has a value for every register before it
+/// ([`fills_before`]), so the later call's list reaches it; or the list is one
+/// this fix extended ([`extends`]).
 ///
 /// The second case is the first one's other end. A list that was cut at a
 /// register lost across an earlier call ends there no more, and the registers
@@ -527,7 +580,8 @@ pub fn release_carried(data: &mut Funcdata, idx: int4) {
             let t = data.get_call_specs(idx).active_input().get_trial(i);
             (t.get_address().clone(), t.get_size())
         };
-        if carried(data, op, vn, &addr, size, None).is_none() && !carries_in {
+        let handed = carried(data, op, vn, &addr, size, None).is_some_and(|r| fills_before(data, r, &addr, size));
+        if !handed && !carries_in {
             return;
         }
         data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();

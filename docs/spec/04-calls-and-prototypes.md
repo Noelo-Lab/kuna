@@ -2315,8 +2315,10 @@ classified:
   with each direct call it hands the register to answered by the callee's body
   in turn, reads no byte of it before writing it and leaves for no code it did
   not read with the register unwritten. They go when the value is carried to a
-  later call that reads it (`sub_2dab0(a2,a1,v1,v4,"...")` lost the register the
-  next call took), or when the call's own list is one this reading extended past
+  later call that reads it and that call has a value for every argument register
+  before it, so that its list reaches the register (`sub_2dab0(a2,a1,v1,v4,"...")`
+  printed the register the next call took), or when the call's own list is one
+  this reading extended past
   where it ended before: a list that was cut at a register lost across an
   earlier call ends there no more, and the register after its last argument may
   hold what gcc keeps across the call for itself (`mov %eax,%ecx; call take3;
