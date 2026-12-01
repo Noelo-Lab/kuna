@@ -571,6 +571,21 @@ pub struct Funcdata {
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
     >,
+    /// (kuna `argkeep`) Per direct-call-target and argument register, the union
+    /// of the writes of the callee's call tree, read only as far as the first
+    /// write of that register ([`crate::p4_calls::kuna_argkeep`]).
+    kuna_argkeep_trees: std::collections::HashMap<
+        crate::p4_calls::kuna_argkeep::TreeKey,
+        std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    >,
+    /// (kuna `argkeep`) Per direct CALL op, the argument registers some path
+    /// carries from it, unwritten, to a later call whose callee reads them.
+    kuna_argkeep_carried: std::collections::HashMap<crate::context::OpId, Vec<((int4, u64, int4), crate::context::OpId)>>,
+    /// (kuna `argkeep`) The CALL ops some carried register reaches.
+    kuna_argkeep_readers: std::collections::HashSet<crate::context::OpId>,
+    /// (kuna `argkeep`) The callee and register pairs whose call tree never
+    /// takes the register.
+    kuna_argkeep_untaken: std::collections::HashSet<crate::p4_calls::kuna_argkeep::TreeKey>,
     /// (kuna `bejoin evidence`) The model's output pair, the wide-return
     /// verdicts of this function and its callees, and the callees a call asked
     /// about without one. Seeded by the driver
@@ -976,6 +991,10 @@ impl Funcdata {
             kuna_wire_symbol_for_high: std::collections::BTreeMap::new(),
             kuna_callee_ret_writes: std::collections::HashMap::new(),
             kuna_callee_tree_writes: std::collections::HashMap::new(),
+            kuna_argkeep_trees: std::collections::HashMap::new(),
+            kuna_argkeep_carried: std::collections::HashMap::new(),
+            kuna_argkeep_untaken: std::collections::HashSet::new(),
+            kuna_argkeep_readers: std::collections::HashSet::new(),
             kuna_wide: None,
             kuna_callwide: None,
             kuna_callee_entry_dead: std::collections::HashMap::new(),
@@ -1398,6 +1417,56 @@ impl Funcdata {
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
         self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
+    /// (kuna `argkeep`) Record the call-tree union read for one callee and
+    /// register.
+    pub fn kuna_set_argkeep_tree(
+        &mut self,
+        key: crate::p4_calls::kuna_argkeep::TreeKey,
+        writes: std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    ) {
+        self.kuna_argkeep_trees.insert(key, writes);
+    }
+
+    /// (kuna `argkeep`) Record the argument registers carried from `call` to a
+    /// later call that reads them, each with that call.
+    pub fn kuna_set_argkeep_carried(&mut self, call: crate::context::OpId, regs: Vec<((int4, u64, int4), crate::context::OpId)>) {
+        self.kuna_argkeep_carried.insert(call, regs);
+    }
+
+    /// (kuna `argkeep`) Record that the call tree of a callee never takes a
+    /// register.
+    pub fn kuna_set_argkeep_untaken(&mut self, key: crate::p4_calls::kuna_argkeep::TreeKey) {
+        self.kuna_argkeep_untaken.insert(key);
+    }
+
+    /// (kuna `argkeep`) Does the call tree of a callee never take a register?
+    pub fn kuna_argkeep_untaken(&self, key: &crate::p4_calls::kuna_argkeep::TreeKey) -> bool {
+        self.kuna_argkeep_untaken.contains(key)
+    }
+
+    /// (kuna `argkeep`) Record that a carried register reaches the CALL `op`.
+    pub fn kuna_add_argkeep_reader(&mut self, op: crate::context::OpId) {
+        self.kuna_argkeep_readers.insert(op);
+    }
+
+    /// (kuna `argkeep`) Does some carried register reach the CALL `op`?
+    pub fn kuna_argkeep_is_reader(&self, op: crate::context::OpId) -> bool {
+        self.kuna_argkeep_readers.contains(&op)
+    }
+
+    /// (kuna `argkeep`) The argument registers carried from `call`.
+    pub fn kuna_argkeep_carried(&self, call: crate::context::OpId) -> &[((int4, u64, int4), crate::context::OpId)] {
+        self.kuna_argkeep_carried.get(&call).map_or(&[], |v| v.as_slice())
+    }
+
+    /// (kuna `argkeep`) The call-tree union recorded for one callee and register.
+    pub fn kuna_argkeep_tree(
+        &self,
+        key: &crate::p4_calls::kuna_argkeep::TreeKey,
+    ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
+        self.kuna_argkeep_trees.get(key).map(|r| r.as_ref())
     }
 
     /// (kuna `calleedeadarg`) Record what a probe of `entry`'s body proved about

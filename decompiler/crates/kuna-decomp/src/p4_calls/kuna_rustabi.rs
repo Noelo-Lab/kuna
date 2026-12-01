@@ -1160,13 +1160,7 @@ pub fn seed_callee_write_probe(
     arch: &mut crate::architecture::Architecture,
     data: &mut Funcdata,
 ) {
-    let userops = ProbeUserOps {
-        fastfail_swi: fastfail_swi_userop(arch),
-        mode_switch: arch
-            .userops
-            .get_op_by_name(MODE_SWITCH_USEROP.as_bytes())
-            .map(|uo| uo.get_index() as u32),
-    };
+    let userops = probe_user_ops(arch);
     let mut entries: Vec<(Address, int4)> = Vec::new();
     for i in 0..data.num_calls() {
         let e = data.get_call_specs(i).get_entry_address().clone();
@@ -1192,6 +1186,17 @@ pub fn seed_callee_write_probe(
                 crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops, &w, &storage);
             }
         }
+    }
+}
+
+/// The user ops the callee-body walks read through on `arch`.
+pub(crate) fn probe_user_ops(arch: &crate::architecture::Architecture) -> ProbeUserOps {
+    ProbeUserOps {
+        fastfail_swi: fastfail_swi_userop(arch),
+        mode_switch: arch
+            .userops
+            .get_op_by_name(MODE_SWITCH_USEROP.as_bytes())
+            .map(|uo| uo.get_index() as u32),
     }
 }
 
