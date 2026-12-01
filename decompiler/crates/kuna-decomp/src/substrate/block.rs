@@ -1007,12 +1007,15 @@ pub struct BlockGraph {
     pub arena: BlockArena,
     /// The root BlockGraph node id (C++ `this` of the top BlockGraph), if built
     pub root: Option<BlockId>,
+    /// (kuna `foldentry`) Edges a fold moved from a component other than its
+    /// entry onto the folded node ([`crate::p8_structure::kuna_foldentry`]).
+    pub side_entries: u32,
 }
 
 impl BlockGraph {
     /// Construct an empty graph.
     pub fn new() -> BlockGraph {
-        BlockGraph { arena: BlockArena::with_key(), root: None }
+        BlockGraph { arena: BlockArena::with_key(), root: None, side_entries: 0 }
     }
 
     /// Borrow a block (panics on stale handle, per ADR 0001).
@@ -1848,12 +1851,15 @@ impl BlockGraph {
     }
 
     /// Inherit our edges from the edges of our components
-    /// (C++ `BlockGraph::selfIdentify`, `block.cc:895`).
+    /// (C++ `BlockGraph::selfIdentify`, `block.cc:895`).  An outside edge into a
+    /// component other than the first is moved too, and counted in
+    /// [`BlockGraph::side_entries`].
     fn self_identify(&mut self, graph_id: BlockId) {
         if self.arena[graph_id].list.is_empty() {
             return;
         }
         let comps: Vec<BlockId> = self.arena[graph_id].list.clone();
+        let entry = comps[0];
         for mybl in comps {
             // walk intothis
             let mut i = 0;
@@ -1862,6 +1868,9 @@ impl BlockGraph {
                 if self.arena[otherbl].parent == Some(graph_id) {
                     i += 1;
                 } else {
+                    if mybl != entry {
+                        self.side_entries += 1;
+                    }
                     for j in 0..self.arena[otherbl].outofthis.len() as int4 {
                         if self.arena[otherbl].outofthis[j as usize].point == Some(mybl) {
                             self.replace_out_edge(otherbl, j, graph_id);
