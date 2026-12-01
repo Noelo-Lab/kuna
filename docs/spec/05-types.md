@@ -1000,6 +1000,24 @@ register, at the width, it returns that element in
 and typed, its return became `unsigned long *`. A constant is a candidate only
 when every reader indexes through it.
 
+A float use is not only a float op on a loaded element: an element the function
+returns as a float is one too (`kuna_elemptr.rs (returned_as_a_float)`). The walk
+from a loaded element to the `RETURN`s it reaches through copies and joins asks,
+of the value each `RETURN` hands back, whether the float-register vote
+(`kuna_floatreg.rs (float_register_vote)`, below) makes it a float of its
+register, or whether it is already locked to a float (a declared return, or the
+value `armfloatreturn` locks to the float of its `s0` or `d0` on hard-float ARM).
+Either refuses the candidate. `float at(float *p, unsigned i) { return p[i]; }` loads the element
+into `xmm0` with `movss xmm0, [rdi+rax*4]`, and the index alone typed the base
+`unsigned int *`: the function printed the float in `xmm0` as a reinterpretation
+of an `unsigned int` element, which `voidret` then read as a function converting
+its return (`converts_its_return`), withdrew the float, and the whole-binary run
+printed `unsigned int at(unsigned int *a0,unsigned int a1)`, returning in `eax`
+where the binary returns in `xmm0`. The refused base keeps the integer the fold
+gives it and the load its own float (`return *(float *)(a0 + a1 * 4UL);`), what
+every other float element prints. The vote's answer does not depend on the types
+an earlier pass gave, so every type pass of a decompile answers it the same way.
+
 A pass does not undo what an earlier pass typed: the earlier pass's `T *` has
 already turned the candidate's add into a `PTRADD` with the candidate as its
 base, and that op keeps the type whatever a later pass concludes. So a parameter

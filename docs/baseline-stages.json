@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6055,
-    6055
+    6067,
+    6067
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1687,6 +1687,18 @@
     "data:INDEXALIASGUARD #5: load, the MOV [ESP+0x14],ECX at 0x40134d reaches element 1",
     "data:INDEXALIASGUARD #6: load, the MOV [ESP+0x20],EDX at 0x40135d reaches element 2 across the two intervening pushes",
     "data:INDEXALIASGUARD #7: load, the MOV [ESP+0x1c],EAX at 0x401355 reaches element 3",
+    "data:INDEXED-FLOAT #1: at returns the float it loads by index",
+    "data:INDEXED-FLOAT #2: mem returns the float of a member array",
+    "data:INDEXED-FLOAT #3: twice returns the float of either index",
+    "data:INDEXED-FLOAT #4: no returned float is read through an integer element",
+    "data:INDEXED-FLOAT #5: atd returns its double",
+    "data:INDEXED-FLOAT #6: an integer element returned in eax keeps its element pointer",
+    "data:INDEXED-FLOAT #7: the integer half of a union keeps its element pointer",
+    "data:INDEXED-FLOAT #8: a float left dead in xmm0 is not the return",
+    "data:INDEXED-FLOAT-A64 #1: at returns the float it loads by index",
+    "data:INDEXED-FLOAT-A64 #2: mem returns the float of a member array",
+    "data:INDEXED-FLOAT-A64 #3: no returned float is read through an integer element",
+    "data:INDEXED-FLOAT-A64 #4: an integer element returned in w0 keeps its element pointer",
     "data:INDEXEDSTOREGUARD #10: the stale slots past four elements never appear",
     "data:INDEXEDSTOREGUARD #11: a long array whose guarded slot lies past four elements is one array (gcc -O2, clang -O2)",
     "data:INDEXEDSTOREGUARD #12: the stale b[6] and b[1] of the long array never appear",

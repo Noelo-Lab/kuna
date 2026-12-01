@@ -55,7 +55,8 @@
 //! The walk refuses on anything a pointer to `T` does not survive: an access of
 //! another width (a record, not an array), an index scaled by something that is
 //! not the element, a record stride (`p + i * 16 + 8`), a non-zero field
-//! (`PTRSUB`), integer arithmetic on the pointer itself, a float, a comparison
+//! (`PTRSUB`), integer arithmetic on the pointer itself, a float (an element a
+//! float op reads, or one the function returns as a float), a comparison
 //! against a non-zero literal, a call argument the callee declares as a scalar
 //! or as a pointer to something of another width, and a comparison or
 //! difference with a pointer to something of another width.  A declared, DWARF,
@@ -1485,6 +1486,9 @@ fn loaded_sign(data: &Funcdata, val: VarnodeId, w: int4, ev: &mut Evidence) {
             match o.code() {
                 OpCode::CPUI_RETURN if slot >= 1 => {
                     ev.returned += 1;
+                    if returned_as_a_float(data, cur) {
+                        ev.refuse("float-elem");
+                    }
                     match sign(&crate::coreaction_infertypes::input_type_local(data, r, slot)) {
                         Some(true) => ev.ret_signed += 1,
                         Some(false) => ev.ret_unsigned += 1,
@@ -1505,6 +1509,23 @@ fn loaded_sign(data: &Funcdata, val: VarnodeId, w: int4, ev: &mut Evidence) {
             }
         }
     }
+}
+
+/// Does the function return the loaded element `vn` as a float: in a float
+/// register that makes it one ([`crate::kuna_floatreg::float_register_vote`]),
+/// or as a value locked to a float (a declared return, the `s0`/`d0` value
+/// `armfloatreturn` locks)?  That is a float use of the element like a float
+/// op's: `float at(float *p, unsigned i) { return p[i]; }` typed `unsigned int *`
+/// printed `return a0[a1];` as the `unsigned int` it returns in `eax`, where the
+/// binary returns `xmm0`.
+fn returned_as_a_float(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    if v.is_type_lock() {
+        return v.get_type().get_metatype() == type_metatype::TYPE_FLOAT;
+    }
+    let unknown = data.get_arch().types().and_then(|t| t.get_base(v.get_size(), type_metatype::TYPE_UNKNOWN).ok());
+    let Some(unknown) = unknown else { return false };
+    crate::kuna_floatreg::float_register_vote(data, vn, &unknown).is_some()
 }
 
 /// What the value a `STORE` writes into an element says about the element.

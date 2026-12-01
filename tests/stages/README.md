@@ -519,6 +519,15 @@ call (`c_wrap`) or on one path (the hand-written `a_maybe`), and their
 callers keep reading what they read before. `k_keep` returns the value it
 kept across `call w_mem; ret`; at a tail call no value is kept.
 
+`kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
+`float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a
+member of a record's float array among them: each returns the float its load
+reads, with no union reinterpretation of an `unsigned int` element, while an
+element returned in `eax` (an `unsigned` array, the integer member of a
+union, a function that leaves a float dead in `xmm0`) keeps its element
+pointer. `kuna-indexedfloat-a64.xml` checks the same on AArch64
+(`ldr s0,[x0,w1,uxtw #2]`).
+
 `kuna-argkeep.xml` checks argument registers gcc -O2 loads once and keeps
 across a call to a local function it knows never writes them (`-fipa-ra`).
 The later call lost the register and every argument after it, and the earlier
@@ -795,6 +804,7 @@ writeup, not here.
 | `kuna-dropjump.xml` | kuna-owned (a null test before a switch whose `continue` arms run the loop increment printed nowhere; channel_still_open's shape) | P8 region structurer (a continue case is entered only from the switch; a fold that moves a jump off a component other than its first is not kept, `kuna_foldentry.rs`) | default correctness fix (no option), single pass |
 | `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
 | `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
+| `kuna-indexedfloat.xml`, `kuna-indexedfloat-a64.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 3 (a float loaded by index through a parameter and returned in `xmm0`/`s0` printed as an `unsigned int` element, and a whole-binary run returned it in `eax`/`w0`) | P5 type recovery, the element pointer rule (an element returned as a float is a float use, `kuna_elemptr.rs`) | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 
