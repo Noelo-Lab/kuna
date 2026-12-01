@@ -25,3 +25,14 @@ SHA-256 `3df234ccd2d38856bfeffaf222603384c27d046dcdf8b7e6008f32ea69392c9b`, 2128
 `item_value` reads the second word of its argument. `opaque.h` declares `struct
 Item` and `union Cell` without a layout, and `forward.h` declares `struct Item`
 before a definition that also declares a variable.
+
+`layout.so` is `layout.c` built the same way as `items.so`, with `layout.h`
+beside it; its static assertions pin the layouts the compiler chose:
+
+```bash
+clang --target=x86_64-linux-gnu -O2 -fcf-protection -c layout.c -o layout.o && ld.lld -shared -o layout.so layout.o
+```
+
+SHA-256 `fe1acad588eef34479d47ecc442e5feb0a163121cd77795dd47c8b3f8bd2302c`, 2240 bytes.
+`item_value` reads `value` at offset 16 of a record whose member states
+`_Alignas(16)`, and `wire_len` reads `len` at offset 1 of a packed record.
