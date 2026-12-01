@@ -2387,7 +2387,8 @@ mod tests {
         // and kuna-framereload-a64 / the same in s0, and integers stored through bfi addresses keep their type
         // and kuna-indexedfloat / a float loaded by index through a parameter and returned in xmm0 is a float
         // and kuna-indexedfloat-a64 / the same in s0
-        assert_eq!(count, 994, "corpus file count drifted");
+        // and kuna-floatlane / a float returned in the low lane of xmm0 is that lane, not the register half
+        assert_eq!(count, 995, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
