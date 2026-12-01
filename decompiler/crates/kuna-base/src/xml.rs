@@ -2385,7 +2385,9 @@ mod tests {
         // and kuna-recordlayout / a record keeps the layout its _Alignas, aligned and packed decorations set
         // and kuna-framereload / a float reloaded from the frame and returned in xmm0 is a float
         // and kuna-framereload-a64 / the same in s0, and integers stored through bfi addresses keep their type
-        assert_eq!(count, 992, "corpus file count drifted");
+        // and kuna-indexedfloat / a float loaded by index through a parameter and returned in xmm0 is a float
+        // and kuna-indexedfloat-a64 / the same in s0
+        assert_eq!(count, 994, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

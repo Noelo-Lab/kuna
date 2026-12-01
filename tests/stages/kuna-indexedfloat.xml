@@ -1,0 +1,89 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+  GH-1969: a float a function loads by index through a parameter and returns
+  in xmm0. clang-14 -O2 -fno-asynchronous-unwind-tables of the functions below,
+  linked by ld -Ttext=0x1000 -e 0x1000:
+    struct S { int n; float v[8]; };
+    float at(float *p, unsigned i) { return p[i]; }
+    double atd(double *p, unsigned i) { return p[i]; }
+    float mem(struct S *s, unsigned i) { return s->v[i]; }
+    float twice(float *p, unsigned i, unsigned j) { return i > j ? p[i] : p[j]; }
+  at, mem and twice load the returned float with movss xmm0,[rdi+rax*4]. The
+  element pointer rule typed the base unsigned int * from the index alone, so
+  the float in xmm0 printed as a reinterpretation of an unsigned int element,
+  and a whole-binary decompile-all printed unsigned int at(unsigned int *a0,..),
+  returning in eax. An element the function only returns as a float is that
+  float: the rule types the base float *, and double * for atd.
+  Controls, which return an element in eax and keep the element pointer:
+    unsigned iat(unsigned *p, unsigned i) { return p[i]; }
+    union U { unsigned u; float f; };
+    unsigned upun2(union U *p, unsigned i) { return p[i].u; }
+    int xmmdead(float *p, unsigned *q, unsigned i) { volatile float f = p[i];
+      (void)f; return q[i]; }
+  xmmdead loads a float into xmm0 and only spills it; the function returns
+  the integer it loads in eax.
+  Stage: P5 type recovery, the element pointer rule (kuna_elemptr.rs
+  returned_as_a_float). Default correctness fix, no option, one pass: #1-#5
+  failed before the fix, #6-#8 are controls that pass either way.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+89f0f30f100487c30f1f84000000000089f0f20f1004c7c30f1f840000000000
+89f0f30f10448704c30f1f800000000039d60f47d6f30f100497c30f1f440000
+89f08b0487c3662e0f1f84000000000089f08b0487c3662e0f1f840000000000
+89d0f30f100487f30f114424fcf30f104424fc8b0486c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="at"/>
+<symbol space="ram" offset="0x1010" name="atd"/>
+<symbol space="ram" offset="0x1020" name="mem"/>
+<symbol space="ram" offset="0x1030" name="twice"/>
+<symbol space="ram" offset="0x1040" name="iat"/>
+<symbol space="ram" offset="0x1050" name="upun2"/>
+<symbol space="ram" offset="0x1060" name="xmmdead"/>
+</binaryimage>
+<script>
+  <com>read symbols</com>
+  <com>lo fu at</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu atd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mem</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu iat</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu upun2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu xmmdead</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="INDEXED-FLOAT #1: at returns the float it loads by index" min="1" max="1">
+^float4 at\(float4 \*a0,uint4 a1\)$
+^\{$
+^  return a0\[a1\];$
+</stringmatch>
+<stringmatch name="INDEXED-FLOAT #2: mem returns the float of a member array" min="1" max="1">
+^float4 mem\(float4 \*a0,uint4 a1\)$
+^\{$
+^  return a0\[a1 \+ 1UL\];$
+</stringmatch>
+<stringmatch name="INDEXED-FLOAT #3: twice returns the float of either index" min="1" max="1">^float4 twice\(float4 \*a0,uint4 a1,uint4 a2\)$</stringmatch>
+<stringmatch name="INDEXED-FLOAT #4: no returned float is read through an integer element" min="0" max="0">union</stringmatch>
+<stringmatch name="INDEXED-FLOAT #5: atd returns its double" min="1" max="1">^float8 atd\(float8 \*a0,uint4 a1\)$</stringmatch>
+<stringmatch name="INDEXED-FLOAT #6: an integer element returned in eax keeps its element pointer" min="1" max="1">
+^uint4 iat\(uint4 \*a0,uint4 a1\)$
+^\{$
+^  return a0\[a1\];$
+</stringmatch>
+<stringmatch name="INDEXED-FLOAT #7: the integer half of a union keeps its element pointer" min="1" max="1">^uint4 upun2\(uint4 \*a0,uint4 a1\)$</stringmatch>
+<stringmatch name="INDEXED-FLOAT #8: a float left dead in xmm0 is not the return" min="1" max="1">^uint4 xmmdead\(.*,uint4 \*a1,uint4 a2\)$</stringmatch>
+</decompilertest>
