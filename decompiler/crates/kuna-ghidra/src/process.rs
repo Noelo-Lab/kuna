@@ -1158,7 +1158,14 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
             CommandKind::DecompileAt => {}
         }
         if let Some(slot) = cmd.slot {
-            if let Some(session) = self.archlist[slot].as_ref() {
+            if let Some(session) = self.archlist[slot].as_mut() {
+                if cmd.kind == CommandKind::DecompileAt {
+                    if let Some(arch) = &session.architecture {
+                        for message in arch.types_impl().take_wire_warnings() {
+                            session.print_message(&message);
+                        }
+                    }
+                }
                 write_burst(self.client.borrow_mut().sout_mut(), BURST_MESSAGE_OPEN)?;
                 self.client
                     .borrow_mut()

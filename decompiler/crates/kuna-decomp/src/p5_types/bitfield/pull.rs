@@ -1060,17 +1060,9 @@ impl BitFieldPullTransform {
     /// Try to mark PTRSUB as part of ZPULL or SPULL (C++
     /// `BitFieldPullTransform::foldPtrsub`, bitfield.cc:1590-1604).
     fn fold_ptrsub(&self, data: &mut Funcdata, load_op: OpId) {
-        let vn = match data.obank().get(load_op).and_then(|o| o.get_in(1)) {
-            Some(v) => v,
-            None => return,
+        let Some((vn, ptrsub)) = self.base.storage_ptrsub(data, load_op) else {
+            return;
         };
-        if !data.vbank().get(vn).map(|v| v.is_written()).unwrap_or(false) {
-            return;
-        }
-        let ptrsub = data.vbank().get(vn).unwrap().get_def().unwrap();
-        if data.obank().get(ptrsub).unwrap().code() != OpCode::CPUI_PTRSUB {
-            return;
-        }
         let descend: Vec<OpId> = data.vbank().get(vn).unwrap().descend_iter().collect();
         for op in descend {
             let o = data.obank().get(op).unwrap();
