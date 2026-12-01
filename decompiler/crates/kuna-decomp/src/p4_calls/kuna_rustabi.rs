@@ -1188,7 +1188,7 @@ pub fn seed_callee_write_probe(
         if let Some(w) = arch.kuna_callee_write_cache.get(&key).map(Rc::clone) {
             data.kuna_set_callee_ret_writes(&e, Rc::clone(&w));
             if w.stopped_at_call {
-                let storage = crate::p4_calls::kuna_callkeep::return_storage(data.get_call_specs(i).proto());
+                let storage = crate::p4_calls::kuna_callkeep::return_storage(data, data.get_call_specs(i).proto());
                 crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops, &w, &storage);
             }
         }

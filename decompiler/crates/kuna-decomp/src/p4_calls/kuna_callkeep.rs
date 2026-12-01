@@ -68,8 +68,10 @@
 //!
 //! Only the void-helper arm of the proof reads the tree: a body that writes
 //! any of the call's return storage still answers from its own walk alone.
-//! And the effect is only ever downgraded from killed to unaffected; nothing
-//! is promoted.
+//! So the tree is not read for a callee whose walk already wrote some of that
+//! storage, and reading stops at the first body that writes it; most callees
+//! return a value, and their trees end there. The effect is only ever
+//! downgraded from killed to unaffected; nothing is promoted.
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -131,11 +133,16 @@ fn did_work(manage: &kuna_base::space::AddrSpaceManager, w: &CalleeReturnWrites)
 /// bare `ret`.
 const MIN_TREE_BODY_INSTRUCTIONS: u32 = 2;
 
-/// The processor-space ranges of the return storage of `proto`'s model, as
-/// `(space index, offset, size)`, join pieces included. Empty when the call has
-/// no model.
-pub(crate) fn return_storage(proto: &crate::fspec::FuncProto) -> Vec<(int4, u64, int4)> {
-    let Some(model) = crate::kuna_rustabi::call_model(proto) else { return Vec::new() };
+/// The processor-space ranges of the return storage of the model a call
+/// `proto` will be read under, as `(space index, offset, size)`, join pieces
+/// included: its own model, or the default the call guard gives a call that
+/// has none yet (`ActionDefaultParams`). Empty when neither exists.
+pub(crate) fn return_storage(data: &Funcdata, proto: &crate::fspec::FuncProto) -> Vec<(int4, u64, int4)> {
+    let arch = data.get_arch();
+    let Some(model) = crate::kuna_rustabi::call_model(proto).or_else(|| arch.eval_fp_current().map(|m| m.as_ref()))
+    else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for entry in model.output().get_entry() {
         match entry.get_join_record() {

@@ -6344,7 +6344,11 @@ driver also reads its call tree (`decompiler/crates/kuna-decomp/src/p4_calls/kun
 (seed)`): each body of the tree is decoded once more, past its returning
 direct calls (`kuna_rustabi.rs (probe_body_through_calls)`), and the union of
 their writes is cached per image beside the walk and rechecked against the
-no-return verdicts of every call it read. The walk's own summary is unchanged,
+no-return verdicts of every call it read. The tree is not read when the walk
+already wrote some of the call's return storage, and a body's decode stops,
+incomplete, at its first write to that storage (`kuna_callkeep.rs
+(return_storage)`): the only rule that reads the tree needs all of it
+untouched, and most callees return a value. The walk's own summary is unchanged,
 so every rule that reads it answers as before; only the return-storage proof
 of chapter 03 reads the tree.
 
