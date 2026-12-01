@@ -2376,7 +2376,8 @@ mod tests {
         // and kuna-chainassoc / a same-operator right operand of && / || prints without its parentheses
         // and kuna-copiedconst / a constant an undeclared import takes twice keeps its later register
         // and kuna-loweredswitch-bits / an unoptimized range check and mask bit test re-roll into their switch
-        assert_eq!(count, 983, "corpus file count drifted");
+        // and kuna-nestand / an if whose whole body is another if prints one && condition
+        assert_eq!(count, 984, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

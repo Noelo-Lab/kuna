@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5982,
-    5982
+    5993,
+    5993
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2290,6 +2290,17 @@
     "data:NATIVE SWITCH LABELS #7: unsigned 32-bit high labels stay positive",
     "data:NATIVE SWITCH LABELS #8: unsigned 64-bit high labels stay positive",
     "data:NATIVE SWITCH LABELS #9: a signed short load stays an expression selector",
+    "data:NESTAND #10: kept assigns the call before its inner test",
+    "data:NESTAND #11: no test of uid_nobody or hits joins another",
+    "data:NESTAND #1: noreturn prints nobody's nest at -O2 and -O0",
+    "data:NESTAND #2: auto prints nobody as one condition at -O2 and -O0",
+    "data:NESTAND #3: noreturn prints path's nest",
+    "data:NESTAND #4: auto prints path as one condition",
+    "data:NESTAND #5: auto extends the -O2 chained's chain with the inner test",
+    "data:NESTAND #6: the nest under a chain stays under noreturn and in the unoptimized chained",
+    "data:NESTAND #7: outer_else keeps its else",
+    "data:NESTAND #8: inner_else keeps its inner if and else",
+    "data:NESTAND #9: second keeps the statement after its inner if at -O2 and -O0",
     "data:NULTERMINATOR #10: no array grows over the padding or the locals after its terminator",
     "data:NULTERMINATOR #11: gap_zero off declares [20]",
     "data:NULTERMINATOR #12: gap_zero on declares [21]",

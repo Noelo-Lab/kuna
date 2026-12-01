@@ -2761,6 +2761,25 @@ impl BlockGraph {
         self.arena[id].list = list;
     }
 
+    /// (kuna `condfold auto`) `if (a) { if (b) S }` -> `if (a && b) S`: the
+    /// `if` `outer` takes a new `&&` condition over its own test and the test
+    /// of `inner` (its clause, possibly inside the one-element lists
+    /// `wrappers`), and `inner`'s body.  `inner` and `wrappers` are freed.  A
+    /// print-tree edit only: edges and p-code are untouched.
+    pub fn kuna_join_nested_if(&mut self, outer: BlockId, inner: BlockId, wrappers: &[BlockId]) -> BlockId {
+        let a = self.arena[outer].list[0];
+        let b = self.arena[inner].list[0];
+        let body = self.arena[inner].list[1];
+        let cond = self.arena.insert(FlowBlock::new_kind(BlockKind::Condition { opc: OpCode::CPUI_BOOL_AND }));
+        self.kuna_set_components(cond, vec![a, b]);
+        self.kuna_set_components(outer, vec![cond, body]);
+        self.arena.remove(inner);
+        for &w in wrappers {
+            self.arena.remove(w);
+        }
+        cond
+    }
+
     /// Build a new BlockList collapsing the given components
     /// (C++ `BlockGraph::newBlockList`, `block.cc:1761`).
     pub fn new_block_list(&mut self, graph_id: BlockId, nodes: &[BlockId]) -> KunaResult<BlockId> {
