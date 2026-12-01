@@ -353,6 +353,7 @@ pub fn check_input_trial_use(
                 ) {
                     data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_inactive();
                     crate::p4_calls::kuna_varargforward::narrow_undeclared_upper(data, idx, i);
+                    crate::p4_calls::kuna_copiedconst::note(data, idx, i, vn);
                 }
             } else if crate::p4_calls::kuna_varargformat::activate_trial(
                 data, idx, i, &format_arguments,

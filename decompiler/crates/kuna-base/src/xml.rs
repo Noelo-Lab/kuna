@@ -2371,7 +2371,16 @@ mod tests {
         // and kuna-casp-pairs / kuna-casp-pairs-be / AArch64 compare-and-swap register pairs
         // and kuna-sve-whilelo / predicate generation supplies the following condition
         // and kuna-sve-ld1w / contiguous zeroing word loads overwrite their destination
-        assert_eq!(count, 977, "corpus file count drifted");
+        // and kuna-import-result / forward a declared call result through its wrapper
+        // and kuna-elfv1-exportroots / an ELFv1 export's code is walked, and the fill between functions is no start
+        // and kuna-chainassoc / a same-operator right operand of && / || prints without its parentheses
+        // and kuna-copiedconst / a constant an undeclared import takes twice keeps its later register
+        // and kuna-loweredswitch-bits / an unoptimized range check and mask bit test re-roll into their switch
+        // and kuna-nestand / an if whose whole body is another if prints one && condition
+        // and kuna-dropjump / a null test in front of a switch whose arms all continue or leave keeps its jump
+        // and kuna-selectarith / arithmetic over one comparison prints as the choice it computes
+        // and kuna-callkeep / a value gcc keeps in EAX across a void local callee stays the caller's
+        assert_eq!(count, 987, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

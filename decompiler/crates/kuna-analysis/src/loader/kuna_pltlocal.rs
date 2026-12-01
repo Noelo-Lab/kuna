@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use object::read::{Object, ObjectSymbol, ObjectSymbolTable};
+use object::read::{Object, ObjectSection, ObjectSymbol, ObjectSymbolTable};
 use object::RelocationTarget;
 
 use super::elf_plt::PltSym;
@@ -41,6 +41,7 @@ pub(crate) fn bind(file: &object::File, syms: &[PltSym]) -> Vec<(u64, u64)> {
         }
     }
     let thumb = file.architecture() == object::Architecture::Arm;
+    let mut descriptors = None;
     let mut out: Vec<(u64, u64)> = Vec::new();
     for sym in syms {
         let Some(&index) = sym.slot.as_ref().and_then(|slot| by_slot.get(slot)) else { continue };
@@ -49,7 +50,16 @@ pub(crate) fn bind(file: &object::File, syms: &[PltSym]) -> Vec<(u64, u64)> {
         if !def.is_definition() || st_info & 0xf != STT_FUNC || def.address() == 0 {
             continue;
         }
-        let target = if thumb { def.address() & !1 } else { def.address() };
+        let target = match file.architecture() {
+            object::Architecture::PowerPc64 if def.section_index().and_then(|i| file.section_by_index(i).ok())
+                .is_some_and(|s| s.name() == Ok(".opd")) => {
+                let entry = descriptors.get_or_insert_with(|| super::elfv1::Descriptors::read(file)).code_address(def.address());
+                if entry == def.address() { continue }
+                entry
+            }
+            object::Architecture::Arm => def.address() & !1,
+            _ => def.address(),
+        };
         let stub = if thumb { sym.addr & !1 } else { sym.addr };
         if target != stub {
             out.push((stub, target));

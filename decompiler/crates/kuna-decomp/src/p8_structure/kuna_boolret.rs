@@ -146,7 +146,7 @@ fn quiet_chain(data: &Funcdata, c: BlockId, refs: &[BlockId], depth: u32) -> boo
     }
 }
 
-fn quiet_leaf(data: &Funcdata, c: BlockId) -> bool {
+pub(crate) fn quiet_leaf(data: &Funcdata, c: BlockId) -> bool {
     let Some(bb) = data.sblocks_ref().block(c).get_copy() else { return false };
     let Some(tail) = data.bb_op_tail(bb) else { return false };
     if data.obank().get(tail).is_none_or(|o| o.code() != OpCode::CPUI_CBRANCH) {

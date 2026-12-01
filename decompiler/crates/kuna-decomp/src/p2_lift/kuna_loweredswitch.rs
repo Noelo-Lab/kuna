@@ -104,6 +104,7 @@ use crate::kuna_loweredswitchlabels::{reconcile_range_signedness, LoweredSwitchS
 use crate::options::on_or_off;
 use crate::p2_lift::kuna_loweredswitchvalue::{verify_installed_switch_values, ValueCheck, ValueState};
 use crate::p2_lift::kuna_loweredswitchexact::{self, record_is_exact};
+use crate::p2_lift::kuna_bitswitch;
 use crate::p2_lift::kuna_loweredswitchpath;
 use crate::p2_lift::kuna_o0switch::{self, Form};
 use crate::p2_lift::kuna_loweredswitchheads::{case_body_entered_elsewhere, cascade_heads};
@@ -167,6 +168,20 @@ pub struct KunaLoweredSwitchRecord {
     /// (kuna) Recorded on the retry after a withdrawal: the compare-only
     /// cascade the previous recogniser chose.
     pub retry: bool,
+    /// (kuna) A switch an unoptimized function lowered to a bit test
+    /// ([`kuna_bitswitch`](crate::p2_lift::kuna_bitswitch)), which no other
+    /// cascade stands in for when it is withdrawn or declined.
+    pub bits: bool,
+    /// (kuna) For a bit-test switch, the number of arguments each call of the
+    /// function passed on the detection graph, by call address: the install's
+    /// raw value check counts a value as one a call takes only when it is in one
+    /// of that many parameter registers.
+    pub calls: Vec<(Address, int4)>,
+    /// (kuna) The [`kuna_unoptimized`](crate::p3_dataflow::kuna_unoptimized)
+    /// verdict of the pass that read the compare tree, which the passes over
+    /// the installed switch keep. It lasts as long as the record, so a later
+    /// decompile of the function in the same session keeps it too.
+    pub compiled: Option<(bool, bool)>,
 }
 
 /// Side-table key: identifies a function without holding clearable handles
@@ -1172,7 +1187,16 @@ fn recover_cascade(
         shape_without: None,
         base_shape,
         retry: false,
+        bits: false,
+        calls: Vec::new(),
+        compiled: crate::p3_dataflow::kuna_unoptimized::verdict(data),
     })
+}
+
+/// Whether a constant-mask bit test of this function is a lowered `switch`: in
+/// a function the unoptimized detector flags, the only source of one.
+fn bit_tests_are_switches(data: &Funcdata) -> bool {
+    crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
 }
 
 /// (kuna `switchselector`) Is the switch value computed inside this function?
@@ -1323,8 +1347,13 @@ impl ActionLowerSwitchDetect {
             verify_installed_switch_values(data, &self.store);
             let store = self.store.borrow();
             let recs = store.records(data);
-            if !recs.iter().all(|r| r.value.state == ValueState::Withdrawn && !r.base_shape && !r.retry) {
-                return 0;
+            if !recs.iter().all(|r| r.value.state == ValueState::Withdrawn && !r.base_shape && !r.retry && !r.bits) {
+                let installed = |r: &KunaLoweredSwitchRecord| {
+                    (0..data.num_jump_tables()).map(|j| data.get_jump_table(j)).any(|jt| jt.kuna_lowered_var().is_some() && *jt.get_op_address() == r.branch_addr)
+                };
+                let more = !recs.iter().any(|r| r.bits) && recs.iter().all(|r| r.value.state == ValueState::Withdrawn || installed(r));
+                drop(store);
+                return if more && !data.has_restart_pending() { self.record_bits(data) } else { 0 };
             }
             skip = recs.iter().map(|r| r.branch_addr.clone()).collect();
         }
@@ -1382,7 +1411,26 @@ impl ActionLowerSwitchDetect {
                 }
             }
         }
-        0
+        if retry {
+            return 0;
+        }
+        self.record_bits(data)
+    }
+
+    /// Record the bit-test switch of an unoptimized function
+    /// ([`kuna_bitswitch`]), when there is one, and request a restart.
+    fn record_bits(&mut self, data: &mut Funcdata) -> int4 {
+        if !data.get_arch().lowered_switch_compiled || !bit_tests_are_switches(data) {
+            return 0;
+        }
+        match kuna_bitswitch::recover(data) {
+            Some((_, rec)) => {
+                self.store.borrow_mut().push(data, rec);
+                data.set_restart_pending(true);
+                1
+            }
+            None => 0,
+        }
     }
 
     /// Record the first cascade on `swvar` that recovers, and request a restart.
@@ -1658,8 +1706,10 @@ impl ActionLowerSwitchInstall {
                 &r.spine,
                 &r.returns,
                 r.linear,
+                r.bits.then_some(&r.calls[..]),
             ) {
                 Ok(Some((_idx, read_head_operand, strict))) => {
+                    crate::p3_dataflow::kuna_unoptimized::keep(data, r.compiled);
                     if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {
                         rec.value.read_head_operand = read_head_operand;
                         rec.base_shape &= strict;
@@ -1676,7 +1726,7 @@ impl ActionLowerSwitchInstall {
                 // have chosen gives way to the one it would.
                 Ok(None) | Err(_) => {
                     if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {
-                        if !rec.base_shape && !rec.retry {
+                        if !rec.base_shape && !rec.retry && !rec.bits {
                             rec.value.state = ValueState::Withdrawn;
                         }
                     }

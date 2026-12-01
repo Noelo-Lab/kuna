@@ -179,7 +179,8 @@ pub struct Funcdata {
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
-    /// the first heritage pass (`p3_dataflow/kuna_unoptimized.rs`).
+    /// the first heritage pass, or kept before it from the pass a re-rolled
+    /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
     pub(crate) kuna_unoptimized: Option<bool>,
     /// (kuna `dedupitetail latch`) Loop latches joined so far, and whether this
     /// decompile runs without the join (`p8_structure/kuna_latchjoin.rs`).
@@ -187,8 +188,8 @@ pub struct Funcdata {
     pub(crate) kuna_latch_join_withdrawn: bool,
     /// The blocks the joined latches were placed in.
     pub(crate) kuna_latch_blocks: Vec<crate::context::BlockId>,
-    /// (kuna) Whether that first heritage pass saw the function address its
-    /// frame through a frame pointer.
+    /// (kuna) Whether the pass that decided `kuna_unoptimized` saw the
+    /// function address its frame through a frame pointer.
     pub(crate) kuna_frame_pointer: bool,
     /// (kuna `returndup auto`) The return statements read at the first
     /// heritage pass (`p8_structure/kuna_o0returns.rs`).
@@ -330,6 +331,9 @@ pub struct Funcdata {
     /// (kuna `condfold auto`) A structuring that folded into an ordinary block
     /// printed a goto: later structurings of this analysis do not relax.
     kuna_chainfold_given_up: bool,
+    /// (kuna `condfold auto`) The structuring of an unoptimized function may
+    /// fold a chain into an ordinary block.
+    kuna_chainfold_granted: bool,
     /// (kuna `earlyrestart`) Set when heritage bumped a space's dead-code delay
     /// in this pass: the analysis is about to be thrown away and redone.
     kuna_restart_now: bool,
@@ -557,6 +561,13 @@ pub struct Funcdata {
     /// ([`crate::kuna_rustabi::classify_call_output_pair`]).  Empty unless
     /// `option rustabi` is live for this function.
     kuna_callee_ret_writes: std::collections::HashMap<
+        (int4, kuna_base::types::uintb),
+        std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    >,
+    /// (kuna `callkeep`) Per direct-call-target union of the writes of the
+    /// callee and every function it calls, for a callee whose own walk stopped at
+    /// a returning call ([`crate::p4_calls::kuna_callkeep`]).
+    kuna_callee_tree_writes: std::collections::HashMap<
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
     >,
@@ -906,6 +917,7 @@ impl Funcdata {
             kuna_chainfold_any: false,
             kuna_chainfold_withdrawn: false,
             kuna_chainfold_given_up: false,
+            kuna_chainfold_granted: false,
             kuna_restart_now: false,
             dead_wave_log: None,
             dead_cascade_now: false,
@@ -963,6 +975,7 @@ impl Funcdata {
             kuna_wrapped_wire_storage: std::collections::BTreeMap::new(),
             kuna_wire_symbol_for_high: std::collections::BTreeMap::new(),
             kuna_callee_ret_writes: std::collections::HashMap::new(),
+            kuna_callee_tree_writes: std::collections::HashMap::new(),
             kuna_wide: None,
             kuna_callwide: None,
             kuna_callee_entry_dead: std::collections::HashMap::new(),
@@ -1364,6 +1377,27 @@ impl Funcdata {
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
         self.kuna_callee_ret_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
+    /// (kuna `callkeep`) Record the union of the writes of `entry`'s body and of
+    /// every function it calls.
+    pub fn kuna_set_callee_tree_writes(
+        &mut self,
+        entry: &Address,
+        writes: std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    ) {
+        if let Some(sp) = entry.get_space() {
+            self.kuna_callee_tree_writes.insert((sp.get_index(), entry.get_offset()), writes);
+        }
+    }
+
+    /// (kuna `callkeep`) The recorded call-tree union for `entry`, if one was taken.
+    pub fn kuna_callee_tree_writes(
+        &self,
+        entry: &Address,
+    ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
+        let sp = entry.get_space()?;
+        self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `calleedeadarg`) Record what a probe of `entry`'s body proved about
@@ -2919,6 +2953,27 @@ impl Funcdata {
     /// (kuna `condfold auto`) Stop relaxing for the rest of this analysis.
     pub fn set_chainfold_given_up(&mut self) {
         self.kuna_chainfold_given_up = true;
+    }
+
+    /// (kuna `condfold auto`) Whether relaxing stopped for this analysis.
+    pub fn chainfold_given_up(&self) -> bool {
+        self.kuna_chainfold_given_up
+    }
+
+    /// (kuna `condfold auto`) Put back what [`Self::chainfold_given_up`] read.
+    pub fn restore_chainfold_given_up(&mut self, given_up: bool) {
+        self.kuna_chainfold_given_up = given_up;
+    }
+
+    /// (kuna `condfold auto`) Whether the structuring of an unoptimized
+    /// function may fold a chain into an ordinary block.
+    pub fn chainfold_granted(&self) -> bool {
+        self.kuna_chainfold_granted
+    }
+
+    /// (kuna `condfold auto`) Grant or refuse that fold.
+    pub fn set_chainfold_granted(&mut self, granted: bool) {
+        self.kuna_chainfold_granted = granted;
     }
 
     /// (kuna `condfold noreturn`) Whether structuring must not relax.
@@ -4699,6 +4754,7 @@ impl Funcdata {
         self.kuna_fatalchain_relaxed.clear();
         self.kuna_chainfold_any = false;
         self.kuna_chainfold_given_up = false;
+        self.kuna_chainfold_granted = false;
         self.kuna_restart_now = false;
         self.kuna_infertypes_settled = false;
         self.kuna_latch_joins = 0;

@@ -39,6 +39,7 @@
 //! never errors — it only ever produces *more* names.
 
 pub(crate) mod defined;
+pub(crate) mod undefined;
 
 use std::collections::{HashMap, HashSet};
 
@@ -47,6 +48,7 @@ use object::{Architecture, RelocationTarget};
 
 /// One resolved PLT-stub import: the stub entry address (the CALL target the
 /// decompiler sees) and the clean imported name.
+#[derive(Clone, Debug)]
 pub(crate) struct PltSym {
     /// PLT stub entry address (`FunctionSymbol` address; what a CALL targets).
     pub addr: u64,
@@ -65,14 +67,19 @@ pub(crate) struct PltSym {
 ///
 /// `bytes` is the raw image, used only by the `PT_DYNAMIC` fallback below.
 pub(crate) fn resolve_plt_imports(file: &object::File, bytes: &[u8]) -> Vec<PltSym> {
+    resolve_with_source(file, bytes).0
+}
+
+/// Whether the decoder had to scan executable segments without PLT section bounds.
+pub(crate) fn resolve_with_source(file: &object::File, bytes: &[u8]) -> (Vec<PltSym>, bool) {
     let out = resolve_from_sections(file);
     if !out.is_empty() {
-        return out;
+        return (out, false);
     }
     // Every input above is keyed on the section table, so an ELF without one
     // yields nothing at all.  Re-derive the same facts from `PT_DYNAMIC`, which
     // is how the run-time loader finds them.  See [`resolve_from_dynamic_segment`].
-    resolve_from_dynamic_segment(file, bytes)
+    (resolve_from_dynamic_segment(file, bytes), true)
 }
 
 /// The section-driven resolution: `.dynsym`/`SHT_RELA` for the names, `.plt*`
