@@ -75,6 +75,14 @@ bytes. A three-case switch over a struct field that gcc loads into a register
 once re-rolls too: the install reads the switch value from that load through
 the register copy and its zero extension.
 
+`kuna-loweredswitch-bits.xml` checks option `loweredswitch` (default `auto`)
+on gcc x86-64: in two -O0 functions a switch gcc lowered to a range check and
+a test of one bit of a constant mask per body re-rolls, `ecdsa`'s labels the
+four bits of 0xc44 and `vowel`'s the bits of 0x104111 and 0xe counted from
+`'a'`, as two arms, and nothing else; `skipws`, compiled at -O2, keeps its
+`bt` test. Under `option loweredswitch on` the two -O0 functions print their
+bit tests, on a second copy of the bytes.
+
 `kuna-restartproto.xml` checks that a function prints the same whether or not
 its analysis restarted, on gcc -O0 x86-64. `pick`'s three-case `switch`, whose
 cases jump to an epilogue that loads the returned frame slot itself, re-rolls
