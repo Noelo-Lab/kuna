@@ -183,6 +183,11 @@ fn chains(data: &Funcdata, any: bool) -> Vec<(BlockId, Vec<BlockId>)> {
     out
 }
 
+// TEMP probe accessor: the later tests of every chain into any block.
+pub(crate) fn chain_tests(data: &Funcdata) -> BTreeSet<BlockId> {
+    chains(data, true).into_iter().flat_map(|(_, ch)| ch.into_iter().skip(1)).collect()
+}
+
 fn start(data: &Funcdata, bb: BlockId) -> Address {
     data.bblocks_block_start(bb)
 }

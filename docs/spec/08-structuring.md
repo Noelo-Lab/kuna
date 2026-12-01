@@ -592,6 +592,42 @@ Witnesses: `tests/stages/kuna-o0fold.xml` (the fold, and the author's `goto
 cleanup;` kept) and the third test of
 `decompiler/crates/kuna-cli/tests/fatalchain_round_trip.rs`.
 
+**`condfold auto` — a nested `if` with nothing else in it.** `if (a) { if (b)
+S }`, where neither `if` has an `else`, the outer body is nothing but the inner
+`if` and nothing prints before the inner test, is the same program as `if (a
+&& b) S` and compiles to the same branches at every optimization level; the
+sources write the second form about four times as often. The structurer folds
+such a pair only when `is_complex` calls the second test simple, the verdict
+taken in the main loop, so a test whose call or load ends up inlined into its
+comparison stays an inner `if`, and the chain relaxation above does not reach
+it: the join after the pair is also entered from the body, so it is not a
+block only the chain enters. Under `auto` (and `on`/`wide`) the print-tree pass
+`p8_structure/kuna_nestand.rs (ActionNestAnd)` runs last among the tree
+passes, after `boolbranch return`, and re-spells each such pair, outer pairs
+first: the outer `if` takes a new `&&` condition over its own test and the
+inner one, and the inner body (`block.rs (BlockGraph::kuna_join_nested_if)`).
+It moves no p-code. `b` is evaluated exactly when the outer `if` entered its
+body and `S` runs exactly when both hold, so the statements, their order and
+the short-circuit are those of the nest, and because the pass runs after the
+tree is final it changes nothing else in the function. The inner test is a
+leaf, or a chain whose first leaf, that prints nothing but its comparison
+(`kuna_boolret.rs (quiet_leaf)`), so the condition carries no comma
+expression; a leaf in the outer body that prints nothing at all (a jump the
+tree already expresses, with no label and no comment) does not count as
+another statement and goes with the inner `if`. Left alone: an inner test that
+prints a statement first, a label or goto target on the inner `if` or its
+test, an inner `if` that jumps (`if (b) goto L;`, `break`, `continue`: they
+measured no difference), a body whose statements include a `do`-`while` (the
+printer may print the inner test as that loop's `while`), an `if` that is a
+statement of a `switch` arm (`switchmerge` may print it as a `case`), and an
+`if` another tree pass marked. In a function `p3_dataflow/kuna_unoptimized.rs
+(is_unoptimized)` flags, a nest whose outer test is itself a `&&`/`||` chain
+stays too: there the sources nest after a compound test about as often as they
+extend it (folding those measured @@NA_CHAIN@@ at O0). Measured on decbench
+against the build without it: @@NA_RESULT@@. The nests print as before under
+`condfold noreturn`. Witness: `tests/stages/kuna-nestand.xml` (gcc -O2 and
+-O0).
+
 **`condstmts` — a cap on what a folded operand prints before its test.** The
 opposite pressure: Ghidra's own non-complex budget can let a block fold whose
 operand then prints a long comma chain. `bb_is_complex` scores a block with the

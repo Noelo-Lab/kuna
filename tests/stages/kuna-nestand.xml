@@ -1,0 +1,93 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `condfold auto`: `if (a) { if (b) S }`, neither `if` with an else, the
+    outer body nothing but the inner `if` and nothing printed before the inner
+    test, prints as `if (a && b) S`.
+
+    Stage / sub-stage: P8 "goto-quality", option condfold (default auto).
+
+    The images are decompiler/crates/kuna-analysis/tests/fixtures/
+    nestand_gcc_O2_x86_64 and nestand_gcc_O0_x86_64 (nestand.c, gcc 11.4 -O2
+    -fno-reorder-blocks-and-partition and -O0), loaded whole.  nobody and path
+    test a global or a byte and then a call whose result, or a load whose
+    address, is inlined into the second comparison, which is complex when the
+    function is structured; chained tests a chain and then a call.
+
+    Pass 1 runs with `option condfold noreturn` and prints the nests; pass 2
+    (`option condfold auto`, the default) prints each as one condition, except
+    the -O0 chained: in an unoptimized function a nest under a chain stays.
+    outer_else, inner_else, second and kept stay as they are under the
+    default: an else on either if, a second statement in the outer body, and
+    an inner test that needs its call's value assigned first.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/nestand_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>option condfold noreturn</com>
+  <com>load function nobody</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function path</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chained</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option condfold auto</com>
+  <com>load function nobody</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function path</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chained</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function outer_else</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function inner_else</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/nestand_gcc_O0_x86_64</com>
+  <com>read symbols</com>
+  <com>option condfold noreturn</com>
+  <com>load function nobody</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option condfold auto</com>
+  <com>load function nobody</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chained</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="NESTAND #1: noreturn prints nobody's nest at -O2 and -O0" min="2" max="2">^  if \(!gid_nobody\) \{$</stringmatch>
+<stringmatch name="NESTAND #2: auto prints nobody as one condition at -O2 and -O0" min="2" max="2">^  if \(\(!gid_nobody\) &amp;&amp; \(lookup\(a0,&amp;gid_nobody\)\)\)$</stringmatch>
+<stringmatch name="NESTAND #3: noreturn prints path's nest" min="1" max="1">^  if \(\*a1\) \{$</stringmatch>
+<stringmatch name="NESTAND #4: auto prints path as one condition" min="1" max="1">^  if \(\(\*a1\) &amp;&amp; \(a1\[\(uint4\)\(measure\(a1\) - 1\)\] != '/'\)\)$</stringmatch>
+<stringmatch name="NESTAND #5: auto extends the -O2 chained's chain with the inner test" min="1" max="1">^  if \(\(\(\*a2\) &amp;&amp; \(a2\[1\]\)\) &amp;&amp; \(a1\[</stringmatch>
+<stringmatch name="NESTAND #6: the nest under a chain stays under noreturn and in the unoptimized chained" min="2" max="2">^  if \(\(\*a2\) &amp;&amp; \(a2\[1\]\)\) \{$</stringmatch>
+<stringmatch name="NESTAND #7: outer_else keeps its else" min="1" max="1">^  else if \(lookup\(a0,&amp;uid_nobody\)\)$</stringmatch>
+<stringmatch name="NESTAND #8: inner_else keeps its inner if and else" min="1" max="1">^    if \(lookup\(a0,&amp;uid_nobody\)\) // branch-flip$</stringmatch>
+<stringmatch name="NESTAND #9: second keeps the statement after its inner if at -O2 and -O0" min="2" max="2">^    note\(3\);$</stringmatch>
+<stringmatch name="NESTAND #10: kept assigns the call before its inner test" min="1" max="1">^    v1 = lookup\(a0,&amp;last\);$</stringmatch>
+<stringmatch name="NESTAND #11: no test of uid_nobody or hits joins another" min="0" max="0">(uid_nobody|hits)\) &amp;&amp;</stringmatch>
+</decompilertest>

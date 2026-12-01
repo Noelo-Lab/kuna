@@ -91,6 +91,7 @@ fn join_all(data: &mut Funcdata) -> usize {
     let mut stack = vec![root];
     while let Some(b) = stack.pop() {
         while let Some((inner, wrappers)) = nest(data, b, keep_chains, &mut refs) {
+            probe(data, b, inner);
             data.sblocks_mut().kuna_join_nested_if(b, inner, &wrappers);
             edits += 1;
         }
@@ -121,21 +122,46 @@ fn nest(
     }
     let mut inner = g.block(outer).get_block(1);
     let mut wrappers = Vec::new();
-    while matches!(g.block(inner).get_type(), BlockType::Ls | BlockType::Graph) && g.block(inner).get_size() == 1 {
+    while matches!(g.block(inner).get_type(), BlockType::Ls | BlockType::Graph) {
+        let kids = g.block(inner).get_list();
+        let mut printing = kids.iter().copied().filter(|&c| !silent(data, c));
+        let (Some(only), None) = (printing.next(), printing.next()) else { break };
         wrappers.push(inner);
-        inner = g.block(inner).get_block(0);
+        wrappers.extend(kids.iter().copied().filter(|&c| c != only));
+        inner = only;
+    }
+    macro_rules! no {
+        ($why:expr) => {{
+            if let Ok(path) = std::env::var("KUNA_NA_DEBUG") {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = writeln!(f, "{}\t{:#x}\t{}", data.get_name(), data.get_address().get_offset(), $why);
+                }
+            }
+            return None;
+        }};
+    }
+    if g.block(inner).get_type() != BlockType::If {
+        if std::env::var_os("KUNA_NA_DEBUG").is_some() {
+            let kids: Vec<String> = g.block(inner).get_list().iter().map(|&c| format!("{:?}/{:?}/{:#x}", g.block(c).get_type(), g.block(c).get_copy().map(|bb| data.bb_ops(bb).iter().map(|&o| (data.obank().get(o).map(|x| x.code()), tf::op_prints(data, o))).collect::<Vec<_>>()), g.block(c).get_flags())).collect();
+            no!(format!("inner {:?} kids {:?}", g.block(inner).get_type(), kids));
+        }
+        return None;
     }
     if !plain(data, inner) {
-        return None;
+        no!("inner not plain");
     }
     let a = g.block(outer).get_block(0);
     let b = g.block(inner).get_block(0);
     let body = g.block(inner).get_block(1);
-    if !crate::p8_structure::kuna_switchcond::renders_branch(g, a) || guards_loop(data, body) {
-        return None;
+    if !crate::p8_structure::kuna_switchcond::renders_branch(g, a) {
+        no!("a renders no branch");
+    }
+    if guards_loop(data, body) {
+        no!("guards loop");
     }
     if keep_chains && g.block(crate::p8_structure::kuna_itecondlist::cond_list_tail(data, a)).get_type() == BlockType::Condition {
-        return None;
+        no!("a chain");
     }
     let mut first = b;
     let mut path = vec![b];
@@ -143,18 +169,45 @@ fn nest(
         first = g.block(first).get_block(0);
         path.push(first);
     }
-    if g.block(first).get_type() != BlockType::Copy || tf::labelled(data, first) || !quiet_leaf(data, first) {
-        return None;
+    if g.block(first).get_type() != BlockType::Copy {
+        no!("first not copy");
+    }
+    if tf::labelled(data, first) {
+        no!("labelled");
+    }
+    if !quiet_leaf(data, first) {
+        no!("not quiet");
     }
     let held = |n: &BlockId| g.block(*n).get_flags() & HELD != 0;
     if held(&inner) || wrappers.iter().any(held) || path.iter().any(held) {
-        return None;
+        no!(format!("held {:#x} {:?}", g.block(inner).get_flags(), path.iter().map(|p| g.block(*p).get_flags()).collect::<Vec<_>>()));
     }
     let refs = refs.get_or_insert_with(|| tf::goto_refs(data));
     if refs.contains(&inner) || wrappers.iter().any(|w| refs.contains(w)) || path.iter().any(|p| refs.contains(p)) {
-        return None;
+        no!("refs");
     }
     Some((inner, wrappers))
+}
+
+/// Whether the leaf `c` prints nothing: no statement, no label, no comment,
+/// at most a jump the structure already expresses or a return the printer
+/// skips because the function's final return follows (`tailform`).
+fn silent(data: &Funcdata, c: BlockId) -> bool {
+    let g = data.sblocks_ref();
+    let blk = g.block(c);
+    let Some(bb) = blk.get_copy() else { return false };
+    if blk.get_type() != BlockType::Copy || blk.get_flags() & (HELD | tf::F_RET_ONLY) != 0 || tf::labelled(data, c) {
+        return false;
+    }
+    let skipped = tf::skipped_return(data, c);
+    let ops = data.bb_ops(bb);
+    let quiet = ops.iter().all(|&o| {
+        Some(o) == skipped
+            || data.obank().get(o).is_some_and(|op| {
+                !tf::op_prints(data, o) && (!op.is_branch() || op.code() == kuna_num::opcodes::OpCode::CPUI_BRANCH)
+            })
+    });
+    quiet && !crate::p8_structure::kuna_condfold::block_carries_comment(data, &ops)
 }
 
 /// An `if` with a body and no `else`, not printed by another pass's form.
@@ -184,5 +237,50 @@ fn guards_loop(data: &Funcdata, s: BlockId) -> bool {
         BlockType::DoWhile => true,
         BlockType::Ls | BlockType::Graph => g.block(s).get_list().iter().any(|&c| guards_loop(data, c)),
         _ => false,
+    }
+}
+
+// TEMP probe: what kept the structurer from folding this pair.
+fn probe(data: &Funcdata, outer: BlockId, inner: BlockId) {
+    let Ok(path) = std::env::var("KUNA_NA_PROBE") else { return };
+    let g = data.sblocks_ref();
+    let mut first = g.block(inner).get_block(0);
+    while g.block(first).get_type() == BlockType::Condition {
+        first = g.block(first).get_block(0);
+    }
+    let Some(bb) = g.block(first).get_copy() else { return };
+    let bg = data.bblocks_ref();
+    let bbb = bg.block(bb);
+    let (jpreds, from) = if bbb.size_in() == 1 {
+        let pa = bbb.get_in(0);
+        let pb = bg.block(pa);
+        if pb.size_out() == 2 {
+            let j = if pb.get_out(0) == bb { pb.get_out(1) } else { pb.get_out(0) };
+            let other = if bbb.get_out(0) == j || bbb.get_out(1) == j { "shared" } else { "noshare" };
+            (bg.block(j).size_in() as i64, other)
+        } else {
+            (-1, "pa1out")
+        }
+    } else {
+        (-2, "bin")
+    };
+    let falls = tf::falls_through(data, g.block(inner).get_block(1));
+    let chained = crate::p8_structure::kuna_fatalchain::chain_tests(data).contains(&bb);
+    let achain = g.block(crate::p8_structure::kuna_itecondlist::cond_list_tail(data, g.block(outer).get_block(0))).get_type() == BlockType::Condition;
+    let line = format!(
+        "{}\t{}\tunopt={}\tfalls={}\tjpreds={}\t{}\tcomplex_now={}\tin_chain={}\tachain={}\n",
+        data.get_name(),
+        data.get_address().get_offset(),
+        crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data),
+        falls,
+        jpreds,
+        from,
+        data.bb_is_complex(bb),
+        chained,
+        achain
+    );
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(line.as_bytes());
     }
 }
