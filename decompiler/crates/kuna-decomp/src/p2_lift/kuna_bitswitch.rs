@@ -81,11 +81,14 @@ pub(crate) fn recover(data: &Funcdata) -> Option<(BlockId, KunaLoweredSwitchReco
             over.iter().flat_map(|b| [nodes[b].on_true, nodes[b].on_false]).filter(|c| is_child(&nodes, *c, x)).collect();
         let mut heads: Vec<BlockId> = over.iter().copied().filter(|b| !children.contains(b)).collect();
         heads.extend(over.iter().copied().filter(|b| children.contains(b)));
-        for (i, head) in heads.into_iter().take(MAX_HEADS).enumerate() {
+        let mut tried = 0;
+        for head in heads.into_iter().take(MAX_HEADS) {
             let tree = tree(head, &nodes, x);
             if !tree.iter().any(|b| nodes[b].bit) {
                 continue;
             }
+            let i = tried;
+            tried += 1;
             let r = record(data, head, &tree, &nodes, x);
             if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG head {:?} tree {:?} rec {:?}", head, tree, r.as_ref().map(|r| (&r.case_vals, &r.case_targets, &r.default_target))); }
             let Some(rec) = r else { continue };
@@ -561,7 +564,7 @@ fn record(data: &Funcdata, head: BlockId, tree: &BTreeSet<BlockId>, nodes: &BTre
         return None;
     }
     let targets: Vec<BlockId> = by_start.values().copied().collect();
-    if !install_keeps_statements(data, head, &targets) {
+    if !install_keeps_statements(data, head, &targets) || entered_from_before(data, head, tree, &targets) {
         return None;
     }
     let branch_addr = data.obank().get(data.bb_op_tail(head)?)?.get_addr().clone();
@@ -584,6 +587,17 @@ fn record(data: &Funcdata, head: BlockId, tree: &BTreeSet<BlockId>, nodes: &BTre
         bits: true,
         calls: call_inputs(data),
         compiled: crate::p3_dataflow::kuna_unoptimized::verdict(data),
+    })
+}
+
+/// True when a block the switch at `head` dispatches to is also entered from a
+/// block outside the compare tree that `head` does not dominate: a jump into
+/// the switch from the code before it, which the structurer cannot print.
+fn entered_from_before(data: &Funcdata, head: BlockId, tree: &BTreeSet<BlockId>, targets: &[BlockId]) -> bool {
+    let blocks = data.bblocks_ref();
+    targets.iter().any(|&t| {
+        let blk = blocks.block(t);
+        (0..blk.size_in()).map(|i| blk.get_in(i)).any(|p| !tree.contains(&p) && !blocks.dominates(head, Some(p)))
     })
 }
 
@@ -711,4 +725,45 @@ fn location(data: &Funcdata, vn: VarnodeId) -> Option<Loc> {
     }
     let s = v.get_addr().get_space()?;
     Some(Loc(s.get_index(), v.get_offset(), v.get_offset().wrapping_add(v.get_size() as uintb)))
+}
+
+/// TEMP debug: a compact dump of the basic blocks and their ops.
+pub(crate) fn debug_dump(data: &Funcdata) -> String {
+    let mut out = String::new();
+    let vn = |v: Option<VarnodeId>| -> String {
+        match v.and_then(|v| data.vbank().get(v)) {
+            Some(x) if x.is_constant() => format!("#{:#x}", x.get_offset()),
+            Some(x) => format!("{}{:#x}:{}", x.get_addr().get_space().map(|s| s.get_name().chars().next().unwrap_or('?')).unwrap_or('?'), x.get_offset(), x.get_size()),
+            None => "-".into(),
+        }
+    };
+    for i in 0..data.bblocks_get_size() {
+        let b = data.bblocks_get_block(i);
+        let blk = data.bblocks_ref().block(b);
+        let outs: Vec<String> = (0..blk.size_out()).map(|k| format!("{:#x}", block_get_start(&data.bblocks_ref().arena, blk.get_out(k)).get_offset())).collect();
+        out.push_str(&format!("B{} {:#x} -> {:?}\n", i, block_get_start(&data.bblocks_ref().arena, b).get_offset(), outs));
+        for op in data.bb_ops(b) {
+            let Some(o) = data.obank().get(op) else { continue };
+            let ins: Vec<String> = (0..o.num_input()).map(|k| vn(o.get_in(k))).collect();
+            out.push_str(&format!("   {:#x} {} = {:?} {}\n", o.get_addr().get_offset(), vn(o.get_out()), o.code(), ins.join(" ")));
+        }
+    }
+    out
+}
+
+/// TEMP debug: the structured block tree.
+pub(crate) fn debug_tree(data: &Funcdata) -> String {
+    let graph = data.sblocks_ref();
+    let mut out = String::new();
+    let Some(root) = graph.root else { return out };
+    let mut stack = vec![(root, 0usize)];
+    while let Some((b, d)) = stack.pop() {
+        let blk = graph.block(b);
+        let leaf = graph.get_front_leaf(b).map(|l| block_get_start(&data.bblocks_ref().arena, data.bblocks_get_block(0)).get_offset() * 0 + block_get_start(&graph.arena, l).get_offset());
+        out.push_str(&format!("{}{:?} {:?} leaf={:x?} goto={:?}/{:?}\n", "  ".repeat(d), blk.get_type(), b, leaf, blk.get_goto_target(), blk.get_if_goto_target()));
+        for i in (0..blk.get_size()).rev() {
+            stack.push((blk.get_block(i), d + 1));
+        }
+    }
+    out
 }

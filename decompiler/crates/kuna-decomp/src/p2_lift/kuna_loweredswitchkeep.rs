@@ -196,6 +196,7 @@ impl ActionLowerSwitchKeep {
             return false;
         }
         let shape = Shape::measure(data);
+        if std::env::var_os("KUNA_BSW_DUMP").is_some() { eprintln!("BSWDUMP\n{}\nTREE\n{}", crate::p2_lift::kuna_bitswitch::debug_dump(data), crate::p2_lift::kuna_bitswitch::debug_tree(data)); }
         let mut withdrawn = false;
         for i in (0..n).rev() {
             if withdrawn {
