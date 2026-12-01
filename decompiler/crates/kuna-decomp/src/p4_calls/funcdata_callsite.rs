@@ -388,6 +388,9 @@ pub fn check_input_trial_use(
             crate::p4_calls::kuna_directalias::refresh(data, aliascheck, vn);
         }
     }
+    // (kuna) `argkeep`: an argument register this call's callee never takes,
+    // carried across it to a later call that reads it, is the later call's.
+    crate::p4_calls::kuna_argkeep::release_carried(data, idx);
 }
 
 /// C++ `FuncCallSpecs::finalInputCheck` (`fspec.cc:5571`).

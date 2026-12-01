@@ -867,6 +867,16 @@ model that storage is `RAX`, `RDX` (the high half of a pair) and the low
 halves of `XMM0` and `XMM1`, so a pointer kept in `RDX` across the same
 callee survives with the sum in `EAX`.
 
+The value-returning arm's refusal of an argument register is lifted where the
+reader it guards against is shown
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_argkeep.rs (keeps_for_reader)`):
+a killed argument register (x86-64 gcc's `RDX`) is kept across a call when a
+path carries it, unwritten, from that call to a later direct call whose callee
+reads it, and the callee of the call never writes it, read whole as a leaf or
+as its call tree. `mov edx,9; call tally; call take3` then hands `take3` the
+`9`, where the killed register printed as a value nothing defines. Chapter 04
+describes the evidence.
+
 A value such a callee preserves can reach the caller's own return as well.
 readline's `xor eax,eax; call _rl_reset_argument; ret` now returns 0, as its
 source does. That `call; ret` is the tell: a compiler turns a call into a tail
