@@ -2349,6 +2349,7 @@ mod tests {
         // and kuna-devirtualize / a VM-protected entry stub devirtualized (deobfuscate devirtualize)
         // and kuna-devirtualize-sound / a devirtualized body says nothing false about its program
         // and kuna-devirtualize-interp / an in-function bytecode interpreter devirtualized (deobfuscate devirtualize)
+        // and kuna-devirtualize-frame / a read through a computed frame address stays ahead of a direct write it may read
         // and kuna-spillptr-loadguard / a LOAD through a spilled stack pointer is guarded
         // and kuna-piececover / a byte saved across a wider write of its slot keeps its old value
         // and kuna-regionedgeorder-preset / mode aggressive leaves regionedgeorder off
@@ -2388,7 +2389,7 @@ mod tests {
         // and kuna-indexedfloat / a float loaded by index through a parameter and returned in xmm0 is a float
         // and kuna-indexedfloat-a64 / the same in s0
         // and kuna-arm-stack-vararg-double / an ARM hard-float double a variadic call takes on the stack is a double
-        assert_eq!(count, 995, "corpus file count drifted");
+        assert_eq!(count, 996, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
