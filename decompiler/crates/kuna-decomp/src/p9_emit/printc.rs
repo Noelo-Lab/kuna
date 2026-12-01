@@ -5078,7 +5078,7 @@ impl PrintC {
                 self.emit_goto_statement(fd, cond_block, target, gototype);
                 self.emit.close_brace_indent(self.lang().kw_close_curly, id);
             }
-        } else if self.if_body_elides(fd, fd.sblocks_ref().block(blk).get_block(1)) {
+        } else if self.if_body_elides(fd, arch, fd.sblocks_ref().block(blk).get_block(1)) {
             // (kuna braceelide, DIV-38) A single-statement then-body drops its
             // braces: the statement prints on the next line at one extra indent
             // (its own tag_line in emit_basic_block_ops breaks the line).  The
@@ -5173,7 +5173,7 @@ impl PrintC {
     /// skipped, exactly mirroring its filter), and no comment positioned in the
     /// block (a comment renders as its own line).  Copy-leaf-only also rules
     /// out a nested `if` body, so eliding can never capture a dangling else.
-    pub(crate) fn if_body_elides(&mut self, fd: &Funcdata, body: BlockId) -> bool {
+    pub(crate) fn if_body_elides(&mut self, fd: &Funcdata, arch: &Architecture, body: BlockId) -> bool {
         use crate::block::BlockType;
         // (kuna outlang) braceelide (DIV-38) drops the braces from a
         // single-statement body; a language that requires block braces must
@@ -5222,6 +5222,12 @@ impl PrintC {
                 }
             }
             printed += 1;
+            // (kuna `selectarith`) A returned select printed as two returns is two statements.
+            if o.code() == OpCode::CPUI_RETURN
+                && self.select_site(fd, arch, inst).is_some_and(|(_, _, two)| two)
+            {
+                printed += 1;
+            }
             if printed > 1 {
                 return false;
             }

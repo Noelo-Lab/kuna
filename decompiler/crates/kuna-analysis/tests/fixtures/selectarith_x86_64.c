@@ -16,3 +16,5 @@ void set_mode(int x) { mode = x == 0 ? 1 : 2; }
 int two_flags(int a, int b) { return (a == 0) + (b == 0); }
 void use(int v);
 void pass_arg(int x) { use(x > 9 ? 7 : 3); }
+static const unsigned int keys[4] = {1, 0x80000000u, 0xffffffffu, 7};
+long guarded(unsigned int k) { for (int i = 0; i < 4; i++) if (keys[i] == k) return i; return -1; }

@@ -26,7 +26,8 @@
 //! Under `auto`, in a function the per-function detector does not call
 //! unoptimized, such an expression that is a whole statement value prints as
 //! the choice: `v = (C) ? A : B;` for an assignment and `if (C) return A;
-//! return B;` for a returned select. `ternary` prints every one as `?:`
+//! return B;` for a returned select (two statements, so an `if` whose whole
+//! body it is keeps its braces). `ternary` prints every one as `?:`
 //! (`return (C) ? A : B;`), in every function. A call argument of at most four
 //! bytes prints as `f((C) ? A : B)`: the
 //! conditional is an `int` or `unsigned int`, whose low bytes are the argument

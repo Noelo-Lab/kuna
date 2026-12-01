@@ -13,11 +13,12 @@ const SOURCE: &str = include_str!("../../kuna-analysis/tests/fixtures/selectarit
 
 const FUNCS: &[&str] = &[
     "set_filename", "pick_size", "scaled", "sign_of", "compare_id", "offset_of", "below", "borrow_mask", "wide",
-    "wide_borrow", "set_mode", "two_flags", "pass_arg",
+    "wide_borrow", "set_mode", "two_flags", "pass_arg", "guarded",
 ];
 
-/// What the default prints: two returns, a stored and a passed `?:`, and the
-/// sum of two comparisons as its arithmetic.
+/// What the default prints: two returns (in braces when they are an `if`'s
+/// whole body), a stored and a passed `?:`, and the sum of two comparisons as
+/// its arithmetic.
 const AUTO_LINES: &[&str] = &[
     "  if (!a0)\n    return -10;\n  return 0;",
     "  if (a0 == 10)\n    return 1;\n  return -1;",
@@ -28,6 +29,7 @@ const AUTO_LINES: &[&str] = &[
     "mode = (!a0) ? 1 : 2;",
     "use((9 < a0) ? '\\a' : '\\x03');",
     "return (a0 == 0) + (a1 == 0);",
+    "    if (a0 != -1) {\n      if (a0 == 7)\n        return 3;\n      return -1;\n    }\n    return 2;",
 ];
 
 const TERNARY_LINES: &[&str] = &["return (!a0) ? -10 : 0;", "return (a0 < a1) ? -0x10 : 7;", "mode = (!a0) ? 1 : 2;"];
@@ -43,7 +45,7 @@ static void check(const char *what, long long x, unsigned long long got, unsigne
 static int used;
 void use(int v) { used = v; }
 int main(void) {
-  static const int V[] = {INT_MIN, INT_MIN + 1, -11, -10, -1, 0, 1, 6, 7, 8, 9, 10, 11, INT_MAX - 1, INT_MAX};
+  static const int V[] = {INT_MIN, INT_MIN + 1, -11, -10, -2, -1, 0, 1, 2, 6, 7, 8, 9, 10, 11, INT_MAX - 1, INT_MAX};
   static const unsigned int U[] = {0, 1, 2, 0x7fffffff, 0x80000000u, 0xfffffffeu, 0xffffffffu};
   static const long L[] = {LONG_MIN, -1, 0, 1, LONG_MAX};
   static const unsigned long UL[] = {0, 1, 0x7fffffffffffffffUL, 0x8000000000000000UL, ~0UL};
@@ -67,6 +69,7 @@ int main(void) {
       check("two_flags", x, (unsigned char)F(int, two_flags)(x, V[j]), (unsigned char)s_two_flags(x, V[j]));
     used = 99; F(void, pass_arg)(x); int u = used; used = 99; s_pass_arg(x);
     check("pass_arg", x, (unsigned char)u, (unsigned char)used);
+    check("guarded", x, (unsigned long)F(long, guarded)(x), (unsigned long)s_guarded((unsigned)x));
   }
   for (unsigned i = 0; i < sizeof U / sizeof U[0]; i++)
     for (unsigned j = 0; j < sizeof U / sizeof U[0]; j++) {

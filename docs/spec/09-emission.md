@@ -567,7 +567,10 @@ prints an assignment as `v = ( C ) ? A : B` when the variable is declared with
 an integer type of the select's width and no pointer store cast applies, and
 `printc.rs (PrintC::emit_statement)` prints a returned one as two statements,
 `if ( C ) return A;` and `return B;`, in the brace style of a one-statement
-`if`, when the function's return type is an integer of that width. A call
+`if`, when the function's return type is an integer of that width. Because
+that is two statements, `printc.rs (PrintC::if_body_elides)` counts such a
+return twice, so an `if` whose whole body it is keeps its braces and the
+second return stays inside it. A call
 argument of at most four bytes prints as `( C ) ? A : B` inside the call
 (`printc.rs (PrintC::push_select_argument)`, through the `?:` token and a
 grouping token for the condition's parentheses): the conditional is an `int`
@@ -591,7 +594,7 @@ int`, so -1 would come back as 0xffffffff in an 8-byte destination), both
 values print unsigned, which always converts back. `ternary` prints every site
 as `?:` in every function, a return as `return ( C ) ? A : B;`; `keep` prints
 the arithmetic, and C output only takes either form. On the decbench corpus
-the two returns make 71 more gcc -O2 functions structurally exact and lose one
+the two returns make 78 more gcc -O2 functions structurally exact and lose one
 whose source returns a `?:`; the assignments and arguments are neutral there,
 except that a negative value is a computed `?:` operand to its extractor, which
 is why the wide-arithmetic mask stays. gcc -O0 rarely computes such a select,
