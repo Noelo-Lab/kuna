@@ -2,14 +2,14 @@
 <!--
   Authored System V conditional tails into import stubs. Each caller is declared
   without an extent and ends `test esi,esi; jne <entry>; ret`. free and release
-  are stubs, one jump through a slot at a fixed address, release as a .plt.sec
-  entry is, endbr64 and then bnd jmp; helper is code. A conditional jump to a stub calls it under
-  tailcalljump on; under off it follows the jump into the stub. A conditional
-  jump from an unbounded function to an entry that is not a stub keeps its flow.
-  keep_rax leaves 7 in eax before its conditional jump to free: the taken path
-  returns what free leaves there, so the 7 must not be printed as surviving the
-  call.
-  No bytes or names are copied from an application binary.
+  are stubs, one jump through a slot at a fixed address; release reaches it
+  after endbr64 and through bnd jmp, as a .plt.sec entry does. helper is code.
+  A conditional jump to a stub calls it under tailcalljump on; under off it
+  follows the jump into the stub. A conditional jump from an unbounded function
+  to an entry that is not a stub keeps its flow. keep_rax leaves 7 in eax before
+  its conditional jump to free: the taken path returns what free leaves there,
+  so the 7 must not be printed as surviving the call. No bytes or names are
+  copied from an application binary.
 -->
 <binaryimage arch="x86:LE:64:default:gcc">
 <bytechunk space="ram" offset="0x1000" readonly="true">85f60f85f80f0000c3</bytechunk>
