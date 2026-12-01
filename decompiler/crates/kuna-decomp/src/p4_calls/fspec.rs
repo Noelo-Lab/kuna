@@ -1004,6 +1004,9 @@ pub mod param_trial_flags {
     /// (kuna) `armfloatargs`: the AAPCS-VFP back-fill slot, holding only what
     /// the caller left there; no later argument fills it.
     pub const BACKFILL_HOLE: uint4 = 0x10000;
+    /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
+    /// by a copy out of this one.
+    pub const COPIED_CONST: uint4 = 0x20000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1031,6 +1034,8 @@ pub struct ParamTrial {
     /// Argument position if a fixed arg of a varargs function, else -1 (C++
     /// `fixedPosition`).
     fixed_position: int4,
+    /// (kuna) `copiedconst`: the register the noted constant is copied into.
+    copied_into: Option<Address>,
 }
 
 impl ParamTrial {
@@ -1044,6 +1049,7 @@ impl ParamTrial {
             entry: None,
             offset: -1,
             fixed_position: -1,
+            copied_into: None,
         }
     }
 
@@ -1182,6 +1188,14 @@ impl ParamTrial {
     pub fn is_callee_filled(&self) -> bool { self.flags & param_trial_flags::CALLEE_FILLED != 0 }
     /// (kuna) `passthrough`: the caller forwards the callee's parameter here.
     pub fn set_forwarded(&mut self) { self.flags |= param_trial_flags::FORWARDED; }
+    /// (kuna) `copiedconst`: a constant the call also takes in the earlier
+    /// register at `into`.
+    pub fn set_copied_const(&mut self, into: Address) {
+        self.flags |= param_trial_flags::COPIED_CONST;
+        self.copied_into = Some(into);
+    }
+    pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
+    pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
     /// (kuna) The value at every live RETURN is the register an epilogue pop wrote.
     pub fn set_epilogue_pop(&mut self) { self.flags |= param_trial_flags::EPILOGUE_POP; }
