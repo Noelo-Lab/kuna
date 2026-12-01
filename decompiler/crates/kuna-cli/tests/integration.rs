@@ -368,6 +368,9 @@ mod chainassoc_round_trip;
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
 
+#[path = "callkeep_round_trip.rs"]
+mod callkeep_round_trip;
+
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
 
