@@ -30,6 +30,13 @@ under emulation; an Apple-Silicon install missing `mac_arm_64` would fall back t
 `kuna_ghidra` receives everything over the wire, so the zip plus a Ghidra release
 install are the only two files an airgapped machine needs.
 
+It runs on any Linux, whatever its C library. Each Linux directory holds two backends:
+`kuna_ghidra`, linked against glibc, and `kuna_ghidra_static`, which needs no library
+from the host. The plugin uses the first where it starts and the second where it does
+not — a system whose glibc is older than 2.34 (Ubuntu 20.04, Debian 11, RHEL 8) or that
+has none at the usual path (Alpine, NixOS) — and logs which one it chose. The static
+one decompiles about a fifth slower, for the same output.
+
 1. Download the `…KunaDecompiler-ghidra_<version>.zip` asset from the kuna releases tab.
 2. In Ghidra's project window: **File → Install Extensions… → `+` → select the zip**,
    then restart Ghidra when prompted.
@@ -54,6 +61,11 @@ env var, or ExtensionPoint to substitute it — so at plugin load,
 `os/<platform>/` directory (or the `-Dkuna.decompiler.exe` override) and writes that
 field by reflection, before the lazily-spawned first decompiler process exists. A
 Tools-menu checkbox toggles between the kuna core and the stock one at runtime.
+
+On Linux the plugin first runs `kuna_ghidra --version`. If that does not exit 0 — the
+dynamic loader refused the binary, with ``version `GLIBC_2.34' not found`` or because
+the loader itself is missing — and a `kuna_ghidra_static` sits beside it, the static
+binary is the one installed.
 
 ## Run the kuna backend in a real Ghidra instance
 
@@ -91,6 +103,17 @@ by hand, from the repo root:
 cd decompiler
 cargo build --release -p kuna-ghidra
 cp target/release/kuna_ghidra ../integrations/ghidra/KunaDecompiler/os/linux_x86_64/
+```
+
+That binary is linked against the build machine's glibc, so the zip it goes into works
+on that machine and on newer ones. For a zip that also runs on an older or glibc-less
+Linux, stage the static build beside it, as the release does:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl -p kuna-ghidra
+cp target/x86_64-unknown-linux-musl/release/kuna_ghidra \
+   ../integrations/ghidra/KunaDecompiler/os/linux_x86_64/kuna_ghidra_static
 ```
 
 The binary is a gitignored build artifact; it must be present under
@@ -237,3 +260,7 @@ PLAT=mac_arm_64   # or linux_x86_64 | mac_x86_64 | linux_arm_64 (see build.sh)
 DROP="$GHIDRA_INSTALL_DIR/Ghidra/Features/Decompiler/build/os/$PLAT"
 mkdir -p "$DROP" && cp decompiler/target/release/kuna_ghidra "$DROP/decompile"
 ```
+
+Nothing picks a backend for you on either headless path. With the release zip's
+binaries on Linux, check `kuna_ghidra --version` first: if it fails instead of printing
+a version, use `kuna_ghidra_static` from the same directory.
