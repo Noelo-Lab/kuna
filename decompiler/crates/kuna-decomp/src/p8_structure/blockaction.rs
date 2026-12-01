@@ -4224,6 +4224,16 @@ impl ActionBlockStructure {
                 }
             }
         }
+        // (kuna `foldentry`) A structuring that moved a jump is replaced by the one
+        // that prints every jump as written.
+        if collapse_res.is_ok() && !crate::p8_structure::kuna_foldentry::kept(data, "CollapseStructure") {
+            data.reseed_sblocks_copy();
+            let sroot = data.sblocks_root();
+            crate::p8_structure::kuna_foldentry::mark_every_jump(data.sblocks_mut(), sroot);
+            let (switch_blocks, switch_case_edges) = crate::p8_structure::region_structurer::compute_switch_maps(data);
+            let inputs = (Default::default(), Default::default(), Default::default(), switch_blocks, switch_case_edges);
+            (collapse_res, cc, flips, _) = collapse_once(data, None, inputs, false, apply_index);
+        }
         // Realize the deferred data-flow half of BlockBasic::negateCondition: each
         // recorded bblocks block has its trailing CBRANCH `boolean_flip`/
         // `fallthru_true` toggled (XOR-reduced — even flips cancel).  This must run

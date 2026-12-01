@@ -80,8 +80,11 @@ on gcc x86-64: in two -O0 functions a switch gcc lowered to a range check and
 a test of one bit of a constant mask per body re-rolls, `ecdsa`'s labels the
 four bits of 0xc44 and `vowel`'s the bits of 0x104111 and 0xe counted from
 `'a'`, as two arms, and nothing else; `skipws`, compiled at -O2, keeps its
-`bt` test. Under `option loweredswitch on` the two -O0 functions print their
-bit tests, on a second copy of the bytes.
+`bt` test. `still_open`, openssh's `channel_still_open` shape, tests each
+pointer for null and continues through the block its switch's `continue` arms
+reach; it prints `if (!a0[v1]) continue;` in front of its re-rolled switch.
+Under `option loweredswitch on` the -O0 functions print their bit tests, on a
+second copy of the bytes.
 
 `kuna-restartproto.xml` checks that a function prints the same whether or not
 its analysis restarted, on gcc -O0 x86-64. `pick`'s three-case `switch`, whose
@@ -495,6 +498,17 @@ The region structurer folded the switch before that inner loop and printed
 `if` on its own line followed by the whole switch a second time. The inner
 loop now prints inside its case and the switch prints once.
 
+`kuna-dropjump.xml` checks that a loop's null test in front of a switch is
+printed. In gcc -O0 x86-64 `fd` (sparse cases, a compare tree that
+`loweredswitch` re-rolls) and `fg` (dense cases, a jump table), the null test
+jumps to the loop increment that the `continue` arms run, and no arm leaves the
+switch otherwise. The region structurer folded the increment into the switch as
+a case entered only from it, which moved the null test's jump onto the switch,
+and both functions printed the switch with no null test. Each function now
+tests the entry before reading it, and since the `loweredswitch` keep pass
+counts a switch's own arms once, as arms, `fd` keeps its re-rolled switch: both
+print `if (!a0[v1]) continue;` in front of a switch with a `default:` arm.
+
 `kuna-jumptableslots.xml` checks the slot bound on a guard-bounded table past
 `jumptablemax`. gcc -O2 guards `x <= 0x28ff` and indexes a 41-entry table with
 `x >> 8`, so the guard admits 0x2900 values over 41 slots. The table stays a
@@ -756,6 +770,7 @@ writeup, not here.
 | `kuna-inflatecover.xml` | kuna (unprotected Tigress samples at gcc -O0 printed a halfword swap of a `state[]` element reading a halfword a wider write had already replaced) | P6 `ActionMarkImplied`, `Merge::inflateTest` (stale member Covers of the operand's variable and its overlapping pieces are rebuilt before the test) | default correctness fix (no option) |
 | `kuna-switchunrolledsense.xml` | [Kuna #1028](https://github.com/Noelo-Lab/kuna/issues/1028) | P2 switch model (copies of the bound check on each predecessor of the dispatch, with opposite branch senses, bound the merged index) | `option switchmultipred on\|off` |
 | `kuna-switchcond.xml` | kuna-owned (bash `man2html` `scan_format`, invalid C) | P8 region structurer (a folded switch keeps one successor; no statement in a condition slot) | default correctness fix (no option) |
+| `kuna-dropjump.xml` | kuna-owned (a null test before a switch whose `continue` arms run the loop increment printed nowhere; channel_still_open's shape) | P8 region structurer (a continue case is entered only from the switch; a fold that moves a jump off a component other than its first is not kept, `kuna_foldentry.rs`) | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 
