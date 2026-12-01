@@ -20,6 +20,9 @@
 83ff087f06b801000000c331c0c3
 </bytechunk>
 <symbol space="ram" offset="0x100000" name="gh558"/>
+<!-- int fetch_second(int *first, int *second) { return *second; } -->
+<bytechunk space="ram" offset="0x100100" readonly="true">8b06c3</bytechunk>
+<symbol space="ram" offset="0x100100" name="fetch_second"/>
 </binaryimage>
 <script>
   <com>parse line extern int4 gh558(int4 x);</com>
@@ -31,9 +34,18 @@
   <com>decompile</com>
   <com>print C</com>
   <com>kassert list</com>
+  <com>map prototype fetch_second int fetch_second(int *first);</com>
+  <com>lo fu fetch_second</com>
+  <com>decompile</com>
+  <com>print raw</com>
+  <com>map prototype fetch_second int fetch_second(int *first, int *second);</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-ASSERT #1: routed assertions take effect (compareform original + namelock rename)" min="2" max="2">^int4 gh558\(int4 xvar\)$|^  if \(xvar &lt;= 8\)$</stringmatch>
 <stringmatch name="KUNA-ASSERT #2: kassert list reports the P3 config assertion with rewind scope" min="1" max="1">\[gh558\] P3/comparison-canonicalization original  strength=HARD  rewind-&gt;P3</stringmatch>
 <stringmatch name="KUNA-ASSERT #3: kassert list reports the cosmetic P9 assertion as HINT via HARD mechanism" min="1" max="1">\[gh558\] P9/naming-policy x xvar  strength=HINT \(applied via HARD mechanism\)  rewind-&gt;P9</stringmatch>
+<stringmatch name="KUNA-ASSERT #4: the short prototype leaves the entry RSI value feeding the load" min="1" max="1">= \*\(ram,RSI\(i\)\)</stringmatch>
+<stringmatch name="KUNA-ASSERT #5: the complete prototype binds the pointer used in the load" min="1" max="1">^  return \*second;$</stringmatch>
 </decompilertest>
