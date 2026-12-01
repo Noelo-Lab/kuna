@@ -6413,7 +6413,7 @@ block after it, nearest first, for a path on which no op writes the register
 before a direct call whose callee reads it. A path goes on past such a call, as
 the value may cross it to the next reader, and ends at an indirect call, a user
 op, a return, an indirect jump or its fourth direct call; the scan stops after
-512 ops and 24 blocks. Every proof above is asked only for a register and a
+160 ops and 12 blocks. Every proof above is asked only for a register and a
 reader the scan recorded past the earlier call (`kuna_argkeep.rs
 (scanned_to)`), which keeps the bodies out of every call that carries nothing.
 For each register so

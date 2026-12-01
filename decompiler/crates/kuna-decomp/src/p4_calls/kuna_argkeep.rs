@@ -82,7 +82,6 @@
 //! a register no op writes on some path from the call to a later direct call
 //! whose body reads it.
 
-use std::collections::HashSet;
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype;
@@ -99,10 +98,10 @@ use crate::funcdata::Funcdata;
 pub type TreeKey = (int4, uintb, (int4, u64, int4));
 
 /// How many blocks the forward scan from one call visits, nearest first.
-const MAX_SCAN_BLOCKS: usize = 24;
+const MAX_SCAN_BLOCKS: usize = 12;
 
 /// How many ops the forward scan from one call reads in all.
-const MAX_SCAN_OPS: usize = 512;
+const MAX_SCAN_OPS: usize = 160;
 
 /// How many direct calls a path of the forward scan crosses before it ends.
 const MAX_SCAN_CALLS: usize = 4;
@@ -150,6 +149,7 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     let mut carried: Vec<(OpId, Vec<((int4, u64, int4), OpId)>)> = Vec::new();
     let mut untaken: Vec<(Address, (int4, u64, int4))> = Vec::new();
     let mut reads = crate::kuna_fasthash::FxHashMap::default();
+    let mut models: Vec<(&crate::fspec::ProtoModel, Vec<(int4, u64, int4)>)> = Vec::new();
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
         let Some(entry) = local_callee(fc) else { continue };
@@ -158,7 +158,11 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
             continue;
         }
         let Some(model) = model_of(data, fc) else { continue };
-        let regs = argument_registers(model);
+        if !models.iter().any(|(m, _)| std::ptr::eq(*m, model)) {
+            models.push((model, argument_registers(model)));
+        }
+        let Some((_, regs)) = models.iter().find(|(m, _)| std::ptr::eq(*m, model)) else { continue };
+        let regs = regs.clone();
         let found = scan_forward(data, fc.get_op(), &regs, &mut reads);
         if found.is_empty() {
             continue;
@@ -275,7 +279,7 @@ fn scan_forward(
     let reg_space = regs.first().map_or(-1, |r| r.0);
     let mut work: std::collections::VecDeque<(Option<OpId>, u32, usize)> =
         std::collections::VecDeque::from([(next_in_block(data, call), all, 0)]);
-    let mut seen_blocks: HashSet<crate::context::BlockId> = HashSet::new();
+    let mut seen_blocks: Vec<crate::context::BlockId> = Vec::with_capacity(MAX_SCAN_BLOCKS);
     let mut budget = MAX_SCAN_OPS;
     while let Some((mut cur, mut live, mut crossed)) = work.pop_front() {
         let mut last = call;
@@ -334,9 +338,10 @@ fn scan_forward(
         let block = data.bblocks_ref().block(parent);
         for k in 0..block.size_out() {
             let next = block.get_out(k);
-            if seen_blocks.len() >= MAX_SCAN_BLOCKS || !seen_blocks.insert(next) {
+            if seen_blocks.len() >= MAX_SCAN_BLOCKS || seen_blocks.contains(&next) {
                 continue;
             }
+            seen_blocks.push(next);
             let head = match data.bblocks_ref().block(next).kind() {
                 crate::block::BlockKind::Basic(bd) => bd.op_head,
                 _ => None,
