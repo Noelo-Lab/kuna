@@ -55,6 +55,11 @@ pub(super) fn run_text(
             }
         })?;
     let status = loop {
+        if [&stdout, &stderr].iter().any(|f| f.metadata().is_ok_and(|m| m.len() > OUTPUT_LIMIT)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Failed("solver output exceeds its byte limit".to_owned()));
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
@@ -158,6 +163,17 @@ mod tests {
         let result = run(&mut command, "", before + Duration::from_millis(50));
         assert_eq!(result, Err(Error::Timeout));
         assert!(before.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stops_a_solver_whose_output_outgrows_the_limit() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"]);
+        let before = Instant::now();
+        let result = run(&mut command, "", before + Duration::from_secs(60));
+        assert_eq!(result, Err(Error::Failed("solver output exceeds its byte limit".to_owned())));
+        assert!(before.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
