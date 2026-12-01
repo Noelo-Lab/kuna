@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
+objects, including a read-only pointer with a relocation addend, a guarded
+load, a store, a callable import and a colliding data symbol.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot

@@ -3112,7 +3112,15 @@ slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
 (`decompiler/crates/kuna-console/src/engine.rs (object_import_slot_stash)`), so
 they commit with that pass's facts and the call in `if (f) f(x);` binds to `f`.
-Other images are unaffected.
+For a MIPS relocatable object, a weak OBJECT or untyped address reference
+without call evidence gets a sized data symbol on the nullable pointer word.
+For example, reading the address of `optional_word` yields
+`ptr_optional_word`, while reading the word it points to yields
+`*ptr_optional_word`. The label also applies to a word allocated for a
+read-only pointer relocation. ELF class supplies the slot width. A collision
+with an existing data or function name leaves the synthetic word anonymous.
+Linked ELF images retain their usual `importdata` behavior.
+
 Undefined weak MIPS and x86-64 code-address operands in relocatable ELF objects
 also retain their nullable identity before SSA. The relocation walker
 `decompiler/crates/kuna-analysis/src/loader/kuna_nullable_reloc.rs (references)`
