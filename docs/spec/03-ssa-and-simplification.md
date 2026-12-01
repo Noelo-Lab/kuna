@@ -1615,10 +1615,11 @@ when a slot of the function's own frame is loaded back while the register it
 was stored from still holds it: on every path into the load a store of the
 load's bytes filled the slot, with no call, no store through a pointer that is
 not a frame address and no other write to any of those bytes after it. The
-slots held at the end of each block are followed forward through the blocks to
-a fixed point, and a block with several predecessors holds what all of them
-hold; a function of more than 4,096 blocks, or one not settled after 64
-rounds, counts only a reload in the store's own block. A load whose value is
+slots held at the end of each block, a bit set over the slots some block
+stores, are followed forward through the blocks to a fixed point, and a block
+with several predecessors holds what all of them hold; a function of more than
+4,096 blocks, or one not settled after 64 rounds, counts only a reload in the
+store's own block. A load whose value is
 only stored on is a copy from memory to memory (`ldp x2,x3,[sp,#64]; stp
 x2,x3,[sp,#32]`, a `va_list` copied through general registers), not a reload.
 The analysis runs only when the verdict depends on it. Unoptimized code homes

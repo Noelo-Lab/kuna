@@ -2956,11 +2956,11 @@ together; Ubuntu GCC 15.2.0, GNU as 2.46 and Ubuntu clang 21.1.8, not stripped:
 ```sh
 aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -c framerecord_a64_o2.c -o o2.o
 aarch64-linux-gnu-gcc -O0 -fPIC -c framerecord_a64_o0.c -o o0.o
-aarch64-linux-gnu-gcc -c framerecord_a64_exit.s -o exit.o
+aarch64-linux-gnu-gcc -c framerecord_a64_exit.s -o frx.o
 aarch64-linux-gnu-gcc -O2 -mgeneral-regs-only -fno-stack-protector -fPIC -c framerecord_a64_gr.c -o gr.o
 clang-21 --target=aarch64-linux-gnu -O2 -fPIC -c framerecord_a64_clang.c -o clang.o
 aarch64-linux-gnu-gcc -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 \
-  -Wl,-z,norelro o2.o o0.o exit.o gr.o clang.o -o framerecord_a64.so
+  -Wl,-z,norelro o2.o o0.o frx.o gr.o clang.o -o framerecord_a64.so
 ```
 
 `sample` and `pass` (-O2) store a pointer to a frame slot before a call and reload it
