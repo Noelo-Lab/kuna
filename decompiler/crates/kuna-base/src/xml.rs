@@ -2392,7 +2392,7 @@ mod tests {
         // and kuna-floatlane / a float returned in the low lane of xmm0 is that lane, not the register half
         // and kuna-conditional-tail-stub / an unbounded function's conditional jump to an import stub calls it
         // and kuna-mips-weak-data / a MIPS object's nullable weak data pointer word is named ptr_<symbol>
-        assert_eq!(count, 998, "corpus file count drifted");
+        assert_eq!(count, 999, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
