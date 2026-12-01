@@ -382,15 +382,42 @@ struct Summary {
     clobbers: bool,
 }
 
-impl Summary {
-    /// The slots held at the block's end, given those held at its start.
-    fn through(&self, held: Vec<Slot>) -> Vec<Slot> {
-        if self.clobbers {
-            return self.tail.clone();
+/// A [`Summary`] over the slots some block leaves stored, numbered: a set of
+/// them is a bit per slot, and only they can be held.
+struct Flow {
+    tail: Vec<u64>,
+    /// The slots no write of the block overlaps; `None` when it clobbers.
+    keep: Option<Vec<u64>>,
+    early: Vec<usize>,
+}
+
+impl Flow {
+    fn new(sum: &Summary, slots: &[Slot]) -> Flow {
+        let words = slots.len().div_ceil(64);
+        let mut tail = vec![0u64; words];
+        for i in sum.tail.iter().filter_map(|t| slots.binary_search(t).ok()) {
+            tail[i / 64] |= 1 << (i % 64);
         }
-        let mut out: Vec<Slot> = held.into_iter().filter(|&h| !self.kills.iter().any(|&k| overlaps(h, k))).collect();
-        out.extend(self.tail.iter().filter(|t| !out.contains(t)).copied().collect::<Vec<_>>());
-        out
+        let keep = (!sum.clobbers).then(|| {
+            let mut keep = vec![!0u64; words];
+            for (i, &slot) in slots.iter().enumerate() {
+                if sum.kills.iter().any(|&k| overlaps(slot, k)) {
+                    keep[i / 64] &= !(1 << (i % 64));
+                }
+            }
+            keep
+        });
+        let early = sum.early.iter().filter_map(|e| slots.binary_search(e).ok()).collect();
+        Flow { tail, keep, early }
+    }
+
+    /// The slots held at the block's end, given those held at its start.
+    fn through(&self, mut held: Vec<u64>) -> Vec<u64> {
+        let Some(keep) = &self.keep else { return self.tail.clone() };
+        for ((h, k), t) in held.iter_mut().zip(keep).zip(&self.tail) {
+            *h = (*h & k) | t;
+        }
+        held
     }
 }
 
@@ -435,7 +462,12 @@ pub(crate) fn homed(mut events: Vec<(BlockId, u32, Event)>, preds: &dyn Fn(Block
     if blocks.iter().all(|(_, s)| s.early.is_empty()) {
         return count;
     }
-    let index: crate::kuna_fasthash::FxHashMap<BlockId, usize> = blocks.iter().enumerate().map(|(i, (b, _))| (*b, i)).collect();
+    let mut slots: Vec<Slot> = blocks.iter().flat_map(|(_, s)| s.tail.iter().copied()).collect();
+    if slots.is_empty() {
+        return count;
+    }
+    slots.sort_unstable();
+    slots.dedup();
     let mut order: Vec<BlockId> = blocks.iter().map(|(b, _)| *b).collect();
     let mut seen: crate::kuna_fasthash::FxHashSet<BlockId> = order.iter().copied().collect();
     let mut i = 0;
@@ -451,20 +483,26 @@ pub(crate) fn homed(mut events: Vec<(BlockId, u32, Event)>, preds: &dyn Fn(Block
         i += 1;
     }
     order.reverse();
+    let pos: crate::kuna_fasthash::FxHashMap<BlockId, usize> = order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+    let pred_pos: Vec<Vec<usize>> = order.iter().map(|&b| preds(b).iter().filter_map(|p| pos.get(p).copied()).collect()).collect();
+    let words = slots.len().div_ceil(64);
+    let mut flow: Vec<Option<Flow>> = order.iter().map(|_| None).collect();
+    for (b, sum) in &blocks {
+        flow[pos[b]] = Some(Flow::new(sum, &slots));
+    }
     // Slots held at each block's end. A block not yet reached holds every slot
     // (it is absent), the start of a must-analysis, so a loop keeps what its
     // entry and its latch both hold; a block with no predecessor holds none.
-    let mut out: crate::kuna_fasthash::FxHashMap<BlockId, Vec<Slot>> = Default::default();
-    let held_in = |b: BlockId, out: &crate::kuna_fasthash::FxHashMap<BlockId, Vec<Slot>>| -> Option<Vec<Slot>> {
-        let ps = preds(b);
-        if ps.is_empty() {
-            return Some(Vec::new());
+    let mut out: Vec<Option<Vec<u64>>> = vec![None; order.len()];
+    let held_in = |p: usize, out: &[Option<Vec<u64>>]| -> Option<Vec<u64>> {
+        if pred_pos[p].is_empty() {
+            return Some(vec![0; words]);
         }
-        let mut acc: Option<Vec<Slot>> = None;
-        for held in ps.iter().filter_map(|p| out.get(p)) {
+        let mut acc: Option<Vec<u64>> = None;
+        for held in pred_pos[p].iter().filter_map(|&q| out[q].as_ref()) {
             match &mut acc {
                 None => acc = Some(held.clone()),
-                Some(a) => a.retain(|slot| held.contains(slot)),
+                Some(a) => a.iter_mut().zip(held).for_each(|(x, y)| *x &= y),
             }
         }
         acc
@@ -472,11 +510,14 @@ pub(crate) fn homed(mut events: Vec<(BlockId, u32, Event)>, preds: &dyn Fn(Block
     let mut settled = false;
     for _ in 0..MAX_ROUNDS {
         let mut changed = false;
-        for &b in &order {
-            let Some(held) = held_in(b, &out) else { continue };
-            let next = index.get(&b).map_or_else(|| held.clone(), |&i| blocks[i].1.through(held.clone()));
-            if out.get(&b) != Some(&next) {
-                out.insert(b, next);
+        for p in 0..order.len() {
+            let Some(held) = held_in(p, &out) else { continue };
+            let next = match &flow[p] {
+                Some(f) => f.through(held),
+                None => held,
+            };
+            if out[p].as_ref() != Some(&next) {
+                out[p] = Some(next);
                 changed = true;
             }
         }
@@ -488,10 +529,9 @@ pub(crate) fn homed(mut events: Vec<(BlockId, u32, Event)>, preds: &dyn Fn(Block
     if !settled {
         return count;
     }
-    for (b, sum) in &blocks {
-        if let Some(held) = held_in(*b, &out) {
-            count += sum.early.iter().filter(|slot| held.contains(slot)).count() as u32;
-        }
+    for (p, f) in flow.iter().enumerate() {
+        let (Some(f), Some(held)) = (f, held_in(p, &out)) else { continue };
+        count += f.early.iter().filter(|&&i| held[i / 64] >> (i % 64) & 1 == 1).count() as u32;
     }
     count
 }

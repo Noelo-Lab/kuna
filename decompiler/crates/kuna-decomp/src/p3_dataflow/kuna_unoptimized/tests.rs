@@ -143,6 +143,17 @@ fn a_write_to_any_byte_of_a_slot_ends_what_it_held() {
 }
 
 #[test]
+fn slots_past_the_first_word_are_followed_too() {
+    use Event::{Clobber, Load, Store};
+    let mut events: Vec<(usize, Event)> = (0..150).map(|n| (0, Store(-8 * (n + 1), 8))).collect();
+    events.extend((0..150).map(|n| (1, Load(-8 * (n + 1), 8))));
+    assert_eq!(homed_in(&events, &[(0, 1)]), 150);
+    events.insert(150, (0, Clobber));
+    events.insert(151, (0, Store(-1200, 8)));
+    assert_eq!(homed_in(&events, &[(0, 1)]), 1);
+}
+
+#[test]
 fn sign_extension_follows_the_constant_width() {
     assert_eq!(sext(0xfffffff8, 4), -8);
     assert_eq!(sext(0x8, 4), 8);
