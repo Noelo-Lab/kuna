@@ -72,8 +72,8 @@
 </script>
 <stringmatch name="SWIFTSTROBJ #1: pick's set-path object prints as its address" min="1" max="1">= 0x100000890;</stringmatch>
 <stringmatch name="SWIFTSTROBJ #2: level's case-0 object prints as its address" min="1" max="1">= 0x100000900;</stringmatch>
-<stringmatch name="SWIFTSTROBJ #3: level's case-1 object prints as its address" min="1" max="1">= 0x1000008e0;</stringmatch>
-<stringmatch name="SWIFTSTROBJ #4: level's default object prints as its address" min="1" max="1">= 0x1000008c0;</stringmatch>
+<stringmatch name="SWIFTSTROBJ #3: level's case-1 object prints as its address" min="1" max="1">\? 0x1000008e0 :</stringmatch>
+<stringmatch name="SWIFTSTROBJ #4: level's default object prints as its address" min="1" max="1">: 0x1000008c0;</stringmatch>
 <stringmatch name="SWIFTSTROBJ #5: no object prints the tail of the literal before it" min="0" max="0">"flag is (clear|set) \(long\)"</stringmatch>
 <stringmatch name="SWIFTSTROBJ #6: no object prints the literal before it" min="0" max="0">"level (zero|one|two) \(short-ish\)"</stringmatch>
 <stringmatch name="SWIFTSTROBJ #7: every function still ORs in the tag" min="3" max="3">\| 0x8000000000000000;</stringmatch>

@@ -145,6 +145,8 @@ pub struct SimOracle {
     /// the program lookup, letting a test change a "Java-side" symbol answer
     /// between decompiles to prove cache clearing.
     pub label_overrides: BTreeMap<u64, String>,
+    /// Packed getDataType answers supplied by the simulated Ghidra type manager.
+    pub type_overrides: BTreeMap<String, Vec<u8>>,
     /// Committed global data symbols keyed by start VMA: `(name, byte size)`.
     /// The `<mapsym><symbol>` answer source.
     pub data_symbols: BTreeMap<u64, (String, i64)>,
@@ -304,6 +306,7 @@ impl SimOracle {
             register_names,
             log: QueryLog::default(),
             label_overrides: BTreeMap::new(),
+            type_overrides: BTreeMap::new(),
             data_symbols,
             callee_pieces,
             hidden_return_overrides: BTreeSet::new(),
@@ -1086,6 +1089,9 @@ impl SimOracle {
             String::from_utf8_lossy(&dec.read_string_id(&ATTRIB_NAME).expect("type name"))
                 .into_owned();
         let _id = dec.read_signed_integer_id(&ATTRIB_ID).unwrap_or(0);
+        if let Some(document) = self.type_overrides.get(&name) {
+            return resp_string(document);
+        }
         let found = self
             .prog
             .arch()

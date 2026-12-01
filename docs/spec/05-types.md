@@ -1000,6 +1000,35 @@ register, at the width, it returns that element in
 and typed, its return became `unsigned long *`. A constant is a candidate only
 when every reader indexes through it.
 
+An element the function returns as a float is a float
+(`kuna_elemptr.rs (returned_as_a_float)`). The walk from a loaded element to the
+`RETURN`s it reaches through copies and joins asks, of the value each `RETURN`
+hands back, whether the float-register vote (`kuna_floatreg.rs
+(float_register_vote)`, below) makes it a float of its register, or whether it is
+already locked to a float (a declared return, or the value `armfloatreturn` locks
+to the float of its `s0` or `d0` on hard-float ARM). `float at(float *p, unsigned
+i) { return p[i]; }` loads the element into `xmm0` with `movss xmm0,
+[rdi+rax*4]`, and the index alone typed the base `unsigned int *`: the function
+printed the float in `xmm0` as a reinterpretation of an `unsigned int` element,
+which `voidret` then read as a function converting its return
+(`converts_its_return`), withdrew the float, and the whole-binary run printed
+`unsigned int at(unsigned int *a0,unsigned int a1)`, returning in `eax` where the
+binary returns in `xmm0`. When every access through a parameter or a call's
+return is a load the function does nothing with but return as a float, and no
+other use, store or pointer says what the element is (`kuna_elemptr.rs
+(returned_floats_only)`), the element is that float of the access width, decided
+by evidence: `float at(float *a0,unsigned int a1) { return a0[a1]; }`, and
+`double atd(double *a0,unsigned int a1)` for an eight-byte element, which
+otherwise needs a pointer or number use. Any other use of such an element refuses
+the candidate, as a float op on it does: the base keeps the integer the fold gives
+it and each load its own type (`return *(float *)(a0 + a1 * 4UL);`). So does a
+global or a table: the batch below decides its element over every function that
+indexes it, and a function it blocks from a global goes on printing byte
+arithmetic on the global's name, which another function's float element would
+rescale. The vote's answer does not depend
+on the types an earlier pass gave, so every type pass of a decompile answers it the
+same way.
+
 A pass does not undo what an earlier pass typed: the earlier pass's `T *` has
 already turned the candidate's add into a `PTRADD` with the candidate as its
 base, and that op keeps the type whatever a later pass concludes. So a parameter
@@ -3084,6 +3113,40 @@ printer spells every NaN `NAN` or `-NAN`, which compile back to the canonical
 quiet NaN, so a NaN with any other payload, a signalling NaN included, refuses,
 which is what keeps a literal-pool `vldr s0` of 0x7fc00123 its bits.
 
+One of `protoorder`'s refusals gives way here: the one for a value loaded
+through a frame address, which refuses every callee vote because the type
+would reach the frame through the load's pointer. A function that returns such
+a value in a float register returns a float whatever its frame holds. GH-1969's
+`float get3(void *s, unsigned i) { double d = *(double *)((char *)s + 0x108);
+return ((float *)&d)[i]; }` spills the double and picks one half of it with
+`movss -0x8(%rsp,%rax,4),%xmm0`, and it printed `unsigned int get3(..)`, which
+returns in `eax`. So the refusal is lifted
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_framereload.rs (reloaded_float)`)
+where the frame load is all that refuses: every member of the value's family is
+a copy, a join or a load through the frame, none in the frame itself, and each
+is read only by copies, joins, float ops and a RETURN in a float-class
+register. The frame memory the load reads must also hold floats
+(`kuna_framereload.rs (frame_holds_floats)`). That memory is the frame Symbol
+the load's base offset falls in (the restructure lays one out before every type
+pass) together with the load's own bytes. Every Varnode over it, and every
+other value a frame pointer loads from or stores into it, must be made and used
+as a float is (`kuna_floatreg.rs (only_moved_as_a_float)`) and be no narrower
+than the load. An integer computed into one element (`unsigned v[2] = {x + 1,
+y * 3}` reloaded as a float, or a second index reading an element as an `int`)
+would print as a union pun, and the array would split into scalars the index
+reads past. A `double` array copied in four-byte pieces would split the same
+way. A frame pointer is any value computed from the stack pointer, whatever
+the arithmetic: AArch64's `bfi` ORs the scaled index into the frame base, and
+an integer stored through such an address counts like any other. And no call
+may be handed a pointer into the memory, since it holds whatever the callee
+writes: `int fd[2]; pipe(fd);` read back as a float would retype the array a
+declared `int *` fills. Where it holds, the float reaches the frame through
+the load's pointer: `float f3(float *p, unsigned i) { float v[2] = {p[0],
+p[1]}; g(); return v[i & 1]; }` prints `float f3(float *a0,..)` over a
+`float v1[2]`, and the spilled double of `get3` keeps its own type and is read
+through a `float *` cast. Nothing in the rule is x86's: AArch64's `ldr s0` from a frame array takes
+it the same way.
+
 The function returns one type in the register, so the candidate for one
 RETURN's value answers for every value a live RETURN hands back in that slot
 (`kuna_floatreg.rs (returned_beside)`): each is checked as above, and a constant
@@ -3936,6 +3999,30 @@ literal spans exactly the literal. Chapter [01](01-program-prep.md) carries
 the pass's place in the string family; the guards are the engine rule's own
 (read-only backing, `1..=4096`, UTF-8 text, and for the no-relocation direct
 arm the NUL scan's minimum of four bytes).
+
+**Ghidra structure members.** A wire bitfield starting at bit `first` with
+width `size` occupies `(first + size + 7) / 8` bytes at its declared offset.
+Positions count from the least significant bit in the target's byte order.
+Kuna retains the declared member type and bit width even when the field fills
+whole bytes. A neighboring update can share its machine-word load and store,
+and signed fields still require their declared signedness. Structures with
+direct or nested bitfields participate in bitfield recovery.
+
+The decoder checks bit positions in memory order across ordinary members and
+bitfields. Disjoint members may share a byte. A member with invalid geometry,
+an overlap, or a position before the previous accepted member is omitted.
+The next decompile response identifies the first omitted member of each
+structure. Subsequent valid members keep their declared locations. A recovered
+field token carries its enclosing type and component ordinal so Ghidra can
+resolve the member. An older stream without an ordinal keeps the field name
+as plain text. The transform locates nested fields relative to the root
+object and visits intersecting fields from least to most significant in the
+accessed word, including fields whose minimal containers have different sizes.
+Recovery folds a pointer's definition away only when it is the storage
+displacement the recovery removed, or when every reader of the pointer is a
+load absorbed into a recovered field write, so no printed expression names
+it. A named pointer shared by two reads keeps its definition, and a saved
+call result keeps its original evaluation.
 
 **Bitfields** (`decompiler/crates/kuna-decomp/src/p5_types/bitfield.rs`).
 Pattern: a struct with sub-byte fields is accessed through shift/mask soup on

@@ -841,6 +841,12 @@ pub fn decompile_pulled(
                     single_target,
                     &fd,
                 );
+                if let Some((&crate::kuna_prototype_inputs::Source::Directive(slot), reason)) =
+                    prog.prototype_checks.check(prog.arch(), &fd)
+                {
+                    let outcome = prog.assertions()[slot].rejected(reason);
+                    prog.set_assertion_outcome(slot, outcome);
+                }
                 crate::assertions::record_unbound_call_prototypes(
                     prog,
                     &name,

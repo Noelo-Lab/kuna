@@ -376,16 +376,54 @@ pub(crate) fn raw_case_entries(data: &Funcdata, head: BlockId, targets: &mut [Bl
 /// before an op reads it, before a call or tail call that may take it as a
 /// parameter, and before a return that may return it.
 pub(crate) fn raw_install_keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId]) -> bool {
-    keeps_values(data, head, targets, false)
+    keeps_values(data, head, targets, false, None)
 }
 
 /// [`raw_install_keeps_values`] with every raw read of a deleted value counted as
 /// a use, as the recogniser had it before reads were followed to their uses.
 pub(crate) fn raw_install_keeps_values_strictly(data: &Funcdata, head: BlockId, targets: &[BlockId]) -> bool {
-    keeps_values(data, head, targets, true)
+    keeps_values(data, head, targets, true, None)
 }
 
-fn keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId], strict: bool) -> bool {
+/// [`raw_install_keeps_values`] where a return takes only the storage `seen`
+/// says the function returns, and a call recorded in `seen` with `n` arguments
+/// only the first `n` parameter registers of each storage class, as the
+/// detection graph showed them.
+pub(crate) fn raw_install_keeps_values_as_seen(data: &Funcdata, head: BlockId, targets: &[BlockId], seen: Seen) -> bool {
+    keeps_values(data, head, targets, false, Some(seen))
+}
+
+/// True when some path from `targets` uses the `size` bytes at `addr` before
+/// writing all of them, with returns and calls as `seen` shows them.
+pub(crate) fn used_from(data: &Funcdata, targets: &[BlockId], addr: &Address, size: int4, seen: Seen) -> bool {
+    uses_before_written(data, &BTreeSet::new(), targets, addr, size, Some(seen), false)
+}
+
+/// What the detection graph showed of the function's returns and calls: the
+/// storage its returns read, and by call address the number of each call's
+/// arguments. With `calls`, a value is followed byte by byte: a write of part of
+/// a location leaves only the bytes it did not write live, as x86-64's 32-bit
+/// register writes do before extending into the whole register.
+#[derive(Clone, Copy)]
+pub(crate) struct Seen<'a> {
+    pub returns: &'a [(Address, int4)],
+    pub calls: Option<&'a [(Address, int4)]>,
+}
+
+/// The position of the parameter register holding `size` bytes at `addr` among
+/// the parameter registers of its storage class, in the order the prototype
+/// model assigns them.
+fn parameter_position(proto: &crate::fspec::FuncProto, addr: &Address, size: int4) -> Option<int4> {
+    let list = proto.model().input();
+    let entries = list.get_entry();
+    let e = entries.get(list.find_entry(addr, size, true)?)?;
+    if !e.is_exclusion() {
+        return None;
+    }
+    Some(entries.iter().filter(|o| o.is_exclusion() && o.get_type() == e.get_type() && o.get_group() < e.get_group()).count() as int4)
+}
+
+fn keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId], strict: bool, seen: Option<Seen>) -> bool {
     let removed = removed_blocks(data, head, targets);
     let mut written: Vec<(Address, int4)> = Vec::new();
     for &b in &removed {
@@ -410,7 +448,7 @@ fn keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId], strict: boo
             }
         }
     }
-    written.iter().all(|(addr, size)| !uses_before_written(data, &removed, targets, addr, *size, None, strict))
+    written.iter().all(|(addr, size)| !uses_before_written(data, &removed, targets, addr, *size, seen, strict))
 }
 
 /// True when some path from `targets` that avoids `removed` uses the `size`
@@ -432,7 +470,7 @@ pub(crate) fn read_before_written(
     size: int4,
     returns: Option<&[(Address, int4)]>,
 ) -> bool {
-    uses_before_written(data, removed, targets, addr, size, returns, false)
+    uses_before_written(data, removed, targets, addr, size, returns.map(|returns| Seen { returns, calls: None }), false)
 }
 
 fn uses_before_written(
@@ -441,9 +479,12 @@ fn uses_before_written(
     targets: &[BlockId],
     addr: &Address,
     size: int4,
-    returns: Option<&[(Address, int4)]>,
+    seen: Option<Seen>,
     strict: bool,
 ) -> bool {
+    let returns = seen.map(|s| s.returns);
+    let calls = seen.and_then(|s| s.calls);
+    let precise = calls.is_some();
     let space = match addr.get_space() {
         Some(s) => s.get_index(),
         None => return true,
@@ -498,7 +539,15 @@ fn uses_before_written(
             }
             match o.code() {
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
-                    if live.iter().any(|l| !modelled || proto.possible_input_param(&l.addr, l.size)) {
+                    let args = calls.and_then(|cs| cs.iter().find(|(at, _)| at == o.get_addr())).map(|(_, n)| *n);
+                    let taken = |l: &Loc| match args {
+                        Some(n) if modelled && proto.possible_input_param(&l.addr, l.size) => {
+                            parameter_position(proto, &l.addr, l.size).is_none_or(|p| p < n)
+                        }
+                        Some(_) => !modelled,
+                        None => !modelled || proto.possible_input_param(&l.addr, l.size),
+                    };
+                    if live.iter().any(taken) {
                         return true;
                     }
                     live.retain(|l| !(modelled && proto.has_effect(&l.addr, l.size) == crate::fspec::effect_type::KILLEDBYCALL));
@@ -519,7 +568,11 @@ fn uses_before_written(
                 _ => {}
             }
             if let Some(out) = out {
-                live.retain(|l| !out.covers(l));
+                if precise {
+                    live = live.into_iter().flat_map(|l| l.minus(&out)).collect();
+                } else {
+                    live.retain(|l| !out.covers(l));
+                }
             }
             if live.is_empty() {
                 break;
@@ -563,6 +616,17 @@ impl Loc {
     }
     fn covers(&self, other: &Loc) -> bool {
         self.space == other.space && self.lo <= other.lo && other.hi() <= self.hi()
+    }
+    /// The bytes of `self` that `out` does not cover.
+    fn minus(self, out: &Loc) -> Vec<Loc> {
+        if !self.overlaps(out) {
+            return vec![self];
+        }
+        let piece = |lo: uintb, hi: uintb| -> Option<Loc> {
+            let space = self.addr.get_space()?.clone();
+            (lo < hi).then(|| Loc { space: self.space, lo, size: (hi - lo) as int4, addr: Address::new(space, lo) })
+        };
+        [piece(self.lo, out.lo.max(self.lo).min(self.hi())), piece(out.hi().max(self.lo).min(self.hi()), self.hi())].into_iter().flatten().collect()
     }
 }
 

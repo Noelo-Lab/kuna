@@ -27,7 +27,9 @@
       fwd1:  mov [acc],dil / jmp sinkf                    (clang forward)
       fwd7:  xor eax,eax / cmp dil,0xb / setge al / mov [acc],eax / jmp sinkf
 
-    One pass, defaults only.  f, k and neg_ get the cast.  So does bl: its
+    One pass, defaults only but `option selectarith keep`, so that bfit
+    prints its sum rather than the choice of 6 or 7 it computes.  f, k and
+    neg_ get the cast.  So does bl: its
     byte has no committed type and prints as char, which C sign-extends.  h
     passes an input whose promotion already zero-extends, g passes a sign
     extension, d calls a prototype that declares the narrow parameter, so C
@@ -72,6 +74,7 @@ cf0f1f8000000000c300000000000000
 <symbol space="ram" offset="0x10a8" name="prf"/>
 </binaryimage>
 <script>
+  <com>option selectarith keep</com>
   <com>parse line extern void sinkd(uint2 x);</com>
   <com>parse line extern int4 prf(char *fmt, ...);</com>
   <com>lo fu f</com>

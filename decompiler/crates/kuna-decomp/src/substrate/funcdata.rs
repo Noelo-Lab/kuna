@@ -76,6 +76,10 @@ pub mod funcdata_flags {
     pub const typerecovery_exceeded: uint4 = 0x4000;
     /// Set if normalization will be performed
     pub const normalization_on: uint4 = 0x8000;
+    /// (kuna `loweredswitch auto`) Simplification dropped a call this pass lifted.
+    pub const kuna_dropped_call: uint4 = 0x10000;
+    /// (kuna `loweredswitch auto`) Detection's restart request is the latest.
+    pub const kuna_install_probe: uint4 = 0x20000;
 }
 
 /// \brief Container for data structures associated with a single function
@@ -179,7 +183,8 @@ pub struct Funcdata {
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
-    /// the first heritage pass (`p3_dataflow/kuna_unoptimized.rs`).
+    /// the first heritage pass, or kept before it from the pass a re-rolled
+    /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
     pub(crate) kuna_unoptimized: Option<bool>,
     /// (kuna `dedupitetail latch`) Loop latches joined so far, and whether this
     /// decompile runs without the join (`p8_structure/kuna_latchjoin.rs`).
@@ -187,8 +192,8 @@ pub struct Funcdata {
     pub(crate) kuna_latch_join_withdrawn: bool,
     /// The blocks the joined latches were placed in.
     pub(crate) kuna_latch_blocks: Vec<crate::context::BlockId>,
-    /// (kuna) Whether that first heritage pass saw the function address its
-    /// frame through a frame pointer.
+    /// (kuna) Whether the pass that decided `kuna_unoptimized` saw the
+    /// function address its frame through a frame pointer.
     pub(crate) kuna_frame_pointer: bool,
     /// (kuna `returndup auto`) The return statements read at the first
     /// heritage pass (`p8_structure/kuna_o0returns.rs`).
@@ -203,6 +208,9 @@ pub struct Funcdata {
     /// (kuna `loopcontinue auto`) The jump statements read at the first
     /// heritage pass (`p8_structure/kuna_o0jumps.rs`).
     pub(crate) kuna_o0jumps: Option<Box<crate::p8_structure::kuna_o0jumps::Record>>,
+    /// (kuna `gotoreduce auto`) The goto statements read at the first heritage
+    /// pass (`p8_structure/kuna_o0gotos.rs`).
+    pub(crate) kuna_o0gotos: Option<Box<crate::p8_structure::kuna_o0gotos::Record>>,
     pub(crate) kuna_fpu_trunc_views: Vec<OpId>,
     /// Boolean properties associated with \b this function (C++ `flags`)
     flags: uint4,
@@ -327,6 +335,9 @@ pub struct Funcdata {
     /// (kuna `condfold auto`) A structuring that folded into an ordinary block
     /// printed a goto: later structurings of this analysis do not relax.
     kuna_chainfold_given_up: bool,
+    /// (kuna `condfold auto`) The structuring of an unoptimized function may
+    /// fold a chain into an ordinary block.
+    kuna_chainfold_granted: bool,
     /// (kuna `earlyrestart`) Set when heritage bumped a space's dead-code delay
     /// in this pass: the analysis is about to be thrown away and redone.
     kuna_restart_now: bool,
@@ -520,6 +531,12 @@ pub struct Funcdata {
     kuna_default_name_end: int4,
     /// Whether the naming pass records [`Self::kuna_name_snapshot`].
     kuna_record_names: bool,
+    /// (kuna deobf) The recovered body the function is lifted from, when a
+    /// deobfuscator recovered one; see [`Self::kuna_body`].
+    kuna_body: Option<std::rc::Rc<crate::kuna_body::RecoveredBody>>,
+    /// (kuna deobf) The blocks whose branch the last structuring of a
+    /// recovered body negated.
+    kuna_structure_flips: Vec<BlockId>,
     /// The numbering the naming pass handed out, by instance identity; see
     /// `kuna_stablenames::snapshot`.
     kuna_name_snapshot: Vec<(String, crate::kuna_stablenames::Keys)>,
@@ -551,6 +568,28 @@ pub struct Funcdata {
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
     >,
+    /// (kuna `callkeep`) Per direct-call-target union of the writes of the
+    /// callee and every function it calls, for a callee whose own walk stopped at
+    /// a returning call ([`crate::p4_calls::kuna_callkeep`]).
+    kuna_callee_tree_writes: std::collections::HashMap<
+        (int4, kuna_base::types::uintb),
+        std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    >,
+    /// (kuna `argkeep`) Per direct-call-target and argument register, the union
+    /// of the writes of the callee's call tree, read only as far as the first
+    /// write of that register ([`crate::p4_calls::kuna_argkeep`]).
+    kuna_argkeep_trees: std::collections::HashMap<
+        crate::p4_calls::kuna_argkeep::TreeKey,
+        std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    >,
+    /// (kuna `argkeep`) Per direct CALL op, the argument registers some path
+    /// carries from it, unwritten, to a later call whose callee reads them.
+    kuna_argkeep_carried: std::collections::HashMap<crate::context::OpId, Vec<((int4, u64, int4), crate::context::OpId)>>,
+    /// (kuna `argkeep`) The CALL ops some carried register reaches.
+    kuna_argkeep_readers: std::collections::HashSet<crate::context::OpId>,
+    /// (kuna `argkeep`) The callee and register pairs whose call tree never
+    /// takes the register.
+    kuna_argkeep_untaken: std::collections::HashSet<crate::p4_calls::kuna_argkeep::TreeKey>,
     /// (kuna `bejoin evidence`) The model's output pair, the wide-return
     /// verdicts of this function and its callees, and the callees a call asked
     /// about without one. Seeded by the driver
@@ -659,6 +698,10 @@ pub struct Funcdata {
     /// (kuna `floatreg`) The narrow float registers (ARM `s0`) whose other half
     /// of the pair the function's own code touches.
     kuna_float_pair_halves: std::collections::BTreeSet<(int4, kuna_base::types::uintb)>,
+    /// (kuna `armfloatargs`) Doubleword moves into core register pairs: the d
+    /// register's space and offset, the low register's offset, and the
+    /// instruction's offset.
+    kuna_vfp_core_moves: std::collections::BTreeSet<(int4, kuna_base::types::uintb, kuna_base::types::uintb, kuna_base::types::uintb)>,
     /// (kuna `voidret`) Whether `ancestor_op_use` is scoring that storage, where a
     /// call's result used only on the way to the RETURN counts as the return value.
     kuna_forced_scoring: bool,
@@ -854,6 +897,7 @@ impl Funcdata {
             kuna_o0select: None,
             kuna_o0switch: None,
             kuna_o0jumps: None,
+            kuna_o0gotos: None,
             flags: 0,
             clean_up_index: 0,
             high_level_index: 0,
@@ -892,6 +936,7 @@ impl Funcdata {
             kuna_chainfold_any: false,
             kuna_chainfold_withdrawn: false,
             kuna_chainfold_given_up: false,
+            kuna_chainfold_granted: false,
             kuna_restart_now: false,
             dead_wave_log: None,
             dead_cascade_now: false,
@@ -940,6 +985,8 @@ impl Funcdata {
             kuna_prior_names: Default::default(),
             kuna_default_name_end: 1,
             kuna_record_names: false,
+            kuna_body: None,
+            kuna_structure_flips: Vec::new(),
             kuna_name_snapshot: Vec::new(),
             kuna_directive_targets: std::collections::BTreeMap::new(),
             kuna_library_aliases: Vec::new(),
@@ -947,6 +994,11 @@ impl Funcdata {
             kuna_wrapped_wire_storage: std::collections::BTreeMap::new(),
             kuna_wire_symbol_for_high: std::collections::BTreeMap::new(),
             kuna_callee_ret_writes: std::collections::HashMap::new(),
+            kuna_callee_tree_writes: std::collections::HashMap::new(),
+            kuna_argkeep_trees: std::collections::HashMap::new(),
+            kuna_argkeep_carried: std::collections::HashMap::new(),
+            kuna_argkeep_untaken: std::collections::HashSet::new(),
+            kuna_argkeep_readers: std::collections::HashSet::new(),
             kuna_wide: None,
             kuna_callwide: None,
             kuna_callee_entry_dead: std::collections::HashMap::new(),
@@ -975,6 +1027,7 @@ impl Funcdata {
             kuna_wide_return: None,
             kuna_zext_word: None,
             kuna_float_pair_halves: std::collections::BTreeSet::new(),
+            kuna_vfp_core_moves: std::collections::BTreeSet::new(),
             kuna_forced_scoring: false,
             kuna_shared_float_call: None,
             kuna_callret_returned: Vec::new(),
@@ -1258,6 +1311,24 @@ impl Funcdata {
     pub fn set_kuna_record_names(&mut self, on: bool) {
         self.kuna_record_names = on;
     }
+    /// (kuna deobf) What the stages after the flow may assume of the body
+    /// and how they analyse it: a recovered body's, or [`NATIVE`]'s for a
+    /// function lifted from its own bytes.
+    ///
+    /// [`NATIVE`]: crate::kuna_body::NATIVE
+    pub fn kuna_body(&self) -> &crate::kuna_body::BodyFacts {
+        self.kuna_body.as_ref().map_or(&crate::kuna_body::NATIVE, |b| &b.facts)
+    }
+    /// (kuna deobf) The recovered body the function is lifted from.
+    pub fn kuna_recovered(&self) -> Option<&std::rc::Rc<crate::kuna_body::RecoveredBody>> {
+        self.kuna_body.as_ref()
+    }
+    pub fn kuna_set_body(&mut self, body: Option<std::rc::Rc<crate::kuna_body::RecoveredBody>>) {
+        self.kuna_body = body;
+    }
+    pub fn kuna_structure_flips_mut(&mut self) -> &mut Vec<BlockId> {
+        &mut self.kuna_structure_flips
+    }
 
     /// The numbering the naming pass recorded (empty unless asked to).
     pub fn kuna_name_snapshot(&self) -> &[(String, crate::kuna_stablenames::Keys)] {
@@ -1329,6 +1400,77 @@ impl Funcdata {
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
         self.kuna_callee_ret_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
+    /// (kuna `callkeep`) Record the union of the writes of `entry`'s body and of
+    /// every function it calls.
+    pub fn kuna_set_callee_tree_writes(
+        &mut self,
+        entry: &Address,
+        writes: std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    ) {
+        if let Some(sp) = entry.get_space() {
+            self.kuna_callee_tree_writes.insert((sp.get_index(), entry.get_offset()), writes);
+        }
+    }
+
+    /// (kuna `callkeep`) The recorded call-tree union for `entry`, if one was taken.
+    pub fn kuna_callee_tree_writes(
+        &self,
+        entry: &Address,
+    ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
+        let sp = entry.get_space()?;
+        self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
+    /// (kuna `argkeep`) Record the call-tree union read for one callee and
+    /// register.
+    pub fn kuna_set_argkeep_tree(
+        &mut self,
+        key: crate::p4_calls::kuna_argkeep::TreeKey,
+        writes: std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    ) {
+        self.kuna_argkeep_trees.insert(key, writes);
+    }
+
+    /// (kuna `argkeep`) Record the argument registers carried from `call` to a
+    /// later call that reads them, each with that call.
+    pub fn kuna_set_argkeep_carried(&mut self, call: crate::context::OpId, regs: Vec<((int4, u64, int4), crate::context::OpId)>) {
+        self.kuna_argkeep_carried.insert(call, regs);
+    }
+
+    /// (kuna `argkeep`) Record that the call tree of a callee never takes a
+    /// register.
+    pub fn kuna_set_argkeep_untaken(&mut self, key: crate::p4_calls::kuna_argkeep::TreeKey) {
+        self.kuna_argkeep_untaken.insert(key);
+    }
+
+    /// (kuna `argkeep`) Does the call tree of a callee never take a register?
+    pub fn kuna_argkeep_untaken(&self, key: &crate::p4_calls::kuna_argkeep::TreeKey) -> bool {
+        self.kuna_argkeep_untaken.contains(key)
+    }
+
+    /// (kuna `argkeep`) Record that a carried register reaches the CALL `op`.
+    pub fn kuna_add_argkeep_reader(&mut self, op: crate::context::OpId) {
+        self.kuna_argkeep_readers.insert(op);
+    }
+
+    /// (kuna `argkeep`) Does some carried register reach the CALL `op`?
+    pub fn kuna_argkeep_is_reader(&self, op: crate::context::OpId) -> bool {
+        self.kuna_argkeep_readers.contains(&op)
+    }
+
+    /// (kuna `argkeep`) The argument registers carried from `call`.
+    pub fn kuna_argkeep_carried(&self, call: crate::context::OpId) -> &[((int4, u64, int4), crate::context::OpId)] {
+        self.kuna_argkeep_carried.get(&call).map_or(&[], |v| v.as_slice())
+    }
+
+    /// (kuna `argkeep`) The call-tree union recorded for one callee and register.
+    pub fn kuna_argkeep_tree(
+        &self,
+        key: &crate::p4_calls::kuna_argkeep::TreeKey,
+    ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
+        self.kuna_argkeep_trees.get(key).map(|r| r.as_ref())
     }
 
     /// (kuna `calleedeadarg`) Record what a probe of `entry`'s body proved about
@@ -1643,6 +1785,29 @@ impl Funcdata {
     /// (kuna `floatreg`) Does the code touch the other half of this register's pair?
     pub fn kuna_float_pair_half(&self, key: (int4, kuna_base::types::uintb)) -> bool {
         self.kuna_float_pair_halves.contains(&key)
+    }
+
+    /// (kuna `armfloatargs`) Note the instruction at `at` that moves the d
+    /// register at `(space, offset)` whole into the core register pair starting
+    /// at `low`.
+    pub fn kuna_note_vfp_core_move(&mut self, key: (int4, kuna_base::types::uintb, kuna_base::types::uintb), at: kuna_base::types::uintb) {
+        self.kuna_vfp_core_moves.insert((key.0, key.1, key.2, at));
+    }
+
+    /// (kuna `armfloatargs`) The offsets of the instructions that move that d
+    /// register whole into the core register pair starting at `low`.
+    pub fn kuna_vfp_core_moves(
+        &self,
+        key: (int4, kuna_base::types::uintb, kuna_base::types::uintb),
+    ) -> impl Iterator<Item = kuna_base::types::uintb> + '_ {
+        self.kuna_vfp_core_moves
+            .range((key.0, key.1, key.2, 0)..=(key.0, key.1, key.2, kuna_base::types::uintb::MAX))
+            .map(|k| k.3)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kuna_vfp_core_moves_len(&self) -> usize {
+        self.kuna_vfp_core_moves.len()
     }
 
 
@@ -2066,6 +2231,15 @@ impl Funcdata {
     pub fn get_size(&self) -> int4 {
         self.size
     }
+    /// (kuna deobf) Override the declared body size; 0 lifts the flow range.
+    pub fn kuna_set_size(&mut self, size: int4) {
+        self.size = size;
+    }
+    /// (kuna deobf) Replace the architecture view of a function whose flow
+    /// has not been generated, after the symbol table it snapshots moved.
+    pub fn kuna_set_arch(&mut self, glb: ArchHandle) {
+        self.glb = glb;
+    }
     /// Get the program/architecture owning \b this function (C++ `getArch`).
     pub fn get_arch(&self) -> &ArchHandle {
         &self.glb
@@ -2358,6 +2532,7 @@ impl Funcdata {
     /// remaining annotation Varnodes.  A no-op if the op has no registered spec.
     pub fn delete_call_specs(&mut self, op: OpId) {
         if let Some(idx) = self.qlst.iter().position(|fc| fc.get_op() == op) {
+            self.flags |= funcdata_flags::kuna_dropped_call;
             self.affecting_ops_changed();
             self.qlst.remove(idx);
         }
@@ -2537,6 +2712,12 @@ impl Funcdata {
         self.heritage.dead_removal_allowed(spc)
     }
 
+    /// (kuna) The first heritage pass at which dead code may be removed in
+    /// every heritaged space.
+    pub fn deadcode_settled_pass(&self) -> int4 {
+        self.heritage.deadcode_settled_pass()
+    }
+
     /// Record that dead code has been seen in a space (C++
     /// `Funcdata::seenDeadcode`, `funcdata.hh:250` — `heritage.seenDeadCode(spc)`).
     pub fn seen_deadcode(&mut self, spc: &std::rc::Rc<kuna_base::space::AddrSpace>) {
@@ -2710,6 +2891,25 @@ impl Funcdata {
         self.kuna_restart_now = true;
     }
 
+    /// (kuna `loweredswitch auto`) Did this pass drop a call it lifted?
+    pub(crate) fn kuna_dropped_call(&self) -> bool {
+        (self.flags & funcdata_flags::kuna_dropped_call) != 0
+    }
+
+    /// (kuna `loweredswitch auto`) Arm the install probe for the restart just
+    /// requested; any later request disarms it.
+    pub(crate) fn kuna_arm_install_probe(&mut self) {
+        self.flags |= funcdata_flags::kuna_install_probe;
+    }
+
+    /// (kuna `loweredswitch auto`) Was the install probe armed and not
+    /// disarmed since? Disarms it.
+    pub(crate) fn kuna_take_install_probe(&mut self) -> bool {
+        let armed = (self.flags & funcdata_flags::kuna_install_probe) != 0;
+        self.flags &= !funcdata_flags::kuna_install_probe;
+        armed
+    }
+
     /// (kuna `deadcascade`) Set whether dead-op removal in the running pool
     /// pass cascades.
     pub(crate) fn set_dead_cascade_now(&mut self, on: bool) {
@@ -2846,6 +3046,27 @@ impl Funcdata {
     /// (kuna `condfold auto`) Stop relaxing for the rest of this analysis.
     pub fn set_chainfold_given_up(&mut self) {
         self.kuna_chainfold_given_up = true;
+    }
+
+    /// (kuna `condfold auto`) Whether relaxing stopped for this analysis.
+    pub fn chainfold_given_up(&self) -> bool {
+        self.kuna_chainfold_given_up
+    }
+
+    /// (kuna `condfold auto`) Put back what [`Self::chainfold_given_up`] read.
+    pub fn restore_chainfold_given_up(&mut self, given_up: bool) {
+        self.kuna_chainfold_given_up = given_up;
+    }
+
+    /// (kuna `condfold auto`) Whether the structuring of an unoptimized
+    /// function may fold a chain into an ordinary block.
+    pub fn chainfold_granted(&self) -> bool {
+        self.kuna_chainfold_granted
+    }
+
+    /// (kuna `condfold auto`) Grant or refuse that fold.
+    pub fn set_chainfold_granted(&mut self, granted: bool) {
+        self.kuna_chainfold_granted = granted;
     }
 
     /// (kuna `condfold noreturn`) Whether structuring must not relax.
@@ -3490,7 +3711,7 @@ impl Funcdata {
     /// Toggle whether analysis needs to be restarted (C++ `setRestartPending`).
     pub fn set_restart_pending(&mut self, val: bool) {
         self.flags = if val {
-            self.flags | funcdata_flags::restart_pending
+            (self.flags | funcdata_flags::restart_pending) & !funcdata_flags::kuna_install_probe
         } else {
             self.flags & !funcdata_flags::restart_pending
         };
@@ -4580,7 +4801,11 @@ impl Funcdata {
     /// its locked parts, so a restarted analysis starts where a fresh decompile
     /// does. The W3 IR clears (`clearBlocks`, `obank.clear`, `vbank.clear`) and
     /// the flag/index reset are faithful. Buffered comments survive; the
-    /// restart drive drops the warnings (`refollow_flow`).
+    /// restart drive drops the warnings (`refollow_flow`) and the prototype
+    /// store the analysis attached (`run_pipeline`). What the passes of one
+    /// analysis carry to each other (frame slots and records, latch joins, the
+    /// type plateau, return notes for callers) goes too; what the drive seeded
+    /// before the first pass stays.
     pub fn clear(&mut self) {
         self.kuna_atomic_xadds.clear();
         self.ppc32_pic_calls.clear();
@@ -4603,6 +4828,7 @@ impl Funcdata {
         self.kuna_o0select = None;
         self.kuna_o0switch = None;
         self.kuna_o0jumps = None;
+        self.kuna_o0gotos = None;
         // Clear the analysis-derived flags (the exact mask from funcdata.cc:88).
         self.flags &= !(funcdata_flags::highlevel_on
             | funcdata_flags::blocks_generated
@@ -4611,7 +4837,9 @@ impl Funcdata {
             | funcdata_flags::typerecovery_on
             | funcdata_flags::double_precis_on
             | funcdata_flags::restart_pending
-            | funcdata_flags::normalization_on);
+            | funcdata_flags::normalization_on
+            | funcdata_flags::kuna_dropped_call
+            | funcdata_flags::kuna_install_probe);
         self.clean_up_index = 0;
         self.high_level_index = 0;
         self.cast_phase_index = 0;
@@ -4620,7 +4848,17 @@ impl Funcdata {
         self.kuna_condstmts_hits.clear();
         self.kuna_fatalchain_relaxed.clear();
         self.kuna_chainfold_any = false;
+        self.kuna_chainfold_given_up = false;
+        self.kuna_chainfold_granted = false;
         self.kuna_restart_now = false;
+        self.kuna_infertypes_settled = false;
+        self.kuna_latch_joins = 0;
+        self.kuna_latch_blocks.clear();
+        self.kuna_float_bits_return = false;
+        self.kuna_callret_returned.clear();
+        self.frame_slots.borrow_mut().clear();
+        self.stack_records.borrow_mut().clear();
+        self.cast_objects.borrow_mut().clear();
 
         // localmap->clearUnlocked(); localmap->resetLocalWindow() (funcdata.cc:95):
         // a restart re-derives every symbol the analysis recovered, as a fresh
@@ -4702,6 +4940,7 @@ impl Funcdata {
         self.guard_only_seen.borrow_mut().clear();
         self.kuna_forced_return_planted.clear();
         self.kuna_float_pair_halves.clear();
+        self.kuna_vfp_core_moves.clear();
         self.kuna_forced_claims.clear();
         self.kuna_zext_word = None;
         self.kuna_narrowret_reads.clear();
@@ -5096,18 +5335,24 @@ impl Funcdata {
     }
 
     /// One step up `vn`'s COPY chain (`vn->getDef()->getIn(0)` when `vn` is a
-    /// written COPY), or `None` at the chain source.  Shared by the shadow
-    /// helpers below (C++ inlines the same `while(isWritten && COPY)` walk).
+    /// written COPY, or a SUBPIECE keeping every byte of its input), or `None`
+    /// at the chain source.  Shared by the shadow helpers below (C++ inlines the
+    /// same `while(isWritten && COPY)` walk).
     fn copy_chain_pred(&self, vn: VarnodeId) -> Option<VarnodeId> {
         let v = self.vbank.get(vn)?;
         if !v.is_written() {
             return None;
         }
-        let def = v.get_def()?;
-        if self.obank.get(def).map(|o| o.code())? != OpCode::CPUI_COPY {
-            return None;
+        let def = self.obank.get(v.get_def()?)?;
+        match def.code() {
+            OpCode::CPUI_COPY => def.get_in(0),
+            OpCode::CPUI_SUBPIECE => {
+                let whole = def.get_in(0)?;
+                let off = self.vbank.get(def.get_in(1)?)?.get_offset();
+                (off == 0 && self.vbank.get(whole)?.get_size() == v.get_size()).then_some(whole)
+            }
+            _ => None,
         }
-        self.obank.get(def).and_then(|o| o.get_in(0))
     }
 
     /// Walk `vn` to the end of its COPY chain (`while(isWritten && COPY) vn = in0`).
@@ -5169,13 +5414,7 @@ impl Funcdata {
             if tmpvn == whole {
                 return true;
             }
-            let mut tmpvn = tmpvn;
-            while let Some(pred) = self.copy_chain_pred(tmpvn) {
-                tmpvn = pred;
-                if tmpvn == whole {
-                    return true;
-                }
-            }
+            return self.skip_copy_chain(tmpvn) == self.skip_copy_chain(whole);
         } else if opc == OpCode::CPUI_MULTIEQUAL {
             let recurse = recurse + 1;
             if recurse > 1 {
@@ -5261,14 +5500,7 @@ impl Funcdata {
             if tmpvn == piece {
                 return true;
             }
-            let mut tmpvn = tmpvn;
-            while let Some(pred) = self.copy_chain_pred(tmpvn) {
-                tmpvn = pred;
-                if tmpvn == piece {
-                    return true;
-                }
-            }
-            return false;
+            return self.skip_copy_chain(tmpvn) == self.skip_copy_chain(piece);
         }
         // CPUI_PIECE input is too big, recursively search for another CPUI_PIECE
         self.find_piece_shadow(tmpvn, least_byte, piece)
@@ -6052,6 +6284,14 @@ impl Funcdata {
     /// `with_high_split` for the bank's `update_cover`.
     pub fn high_update_cover(&mut self, id: crate::context::HighVariableId) {
         self.with_high_split(|hb, ctx| hb.update_cover(id, ctx));
+    }
+
+    /// Mark dirty the HighVariables whose member Covers went stale since the
+    /// last call (the C++ `Varnode::setFlags` -> `high->coverDirty()` forward).
+    pub fn sync_cover_dirty_highs(&mut self) {
+        for h in self.vbank_mut().take_cover_dirty_highs() {
+            self.high_bank_mut().cover_dirty(h);
+        }
     }
 
     /// The HighVariable's name representative Varnode (C++

@@ -529,3 +529,62 @@ fn a_locked_int_declaration_leaves_the_second_register_to_the_value_arm() {
     );
     assert!(!callee_preserves_return_storage(&fd, &fc, &second, 8));
 }
+
+/// gcc's `void work(int v) { sink += v; }` writes memory and the flags, no
+/// register the convention names. The memory write is the body evidence; the
+/// same body without it is still refused.
+#[test]
+fn a_body_that_writes_only_memory_and_flags_keeps_the_callers_value() {
+    let mut fd = build_fd();
+    let (fc, entry) = build_call(&mut fd, 0x2000);
+    let ram = space(&fd, "ram").get_index();
+    let stack = space(&fd, "stack").get_index();
+    let rax = Address::new(space(&fd, "ram"), 0x00);
+    let flags = vec![(ram, 0x200, 1), (ram, 0x80, 8)];
+    fd.kuna_set_callee_ret_writes(&entry, Rc::new(CalleeReturnWrites::from_parts(flags.clone(), Vec::new(), true)));
+    assert!(!callee_preserves_return_storage(&fd, &fc, &rax, 8), "flags alone are no evidence");
+    fd.kuna_set_callee_ret_writes(&entry, Rc::new(CalleeReturnWrites::from_parts(flags, vec![stack], true)));
+    assert!(callee_preserves_return_storage(&fd, &fc, &rax, 8));
+}
+
+/// A callee whose own walk stopped at a returning call answers from its call
+/// tree: a complete tree that never writes the return storage keeps the
+/// caller's value, and a tree that writes it, or is incomplete, does not.
+#[test]
+fn a_call_tree_answers_for_a_callee_whose_walk_stopped_at_a_call() {
+    let mut fd = build_fd();
+    let (fc, entry) = build_call(&mut fd, 0x2000);
+    let ram = space(&fd, "ram").get_index();
+    let stack = space(&fd, "stack").get_index();
+    let rax = Address::new(space(&fd, "ram"), 0x00);
+    fd.kuna_set_callee_ret_writes(&entry, Rc::new(CalleeReturnWrites::from_parts(Vec::new(), vec![stack], false)));
+    assert!(!callee_preserves_return_storage(&fd, &fc, &rax, 8), "no tree was read");
+    let tree = |writes, complete| Rc::new(CalleeReturnWrites::from_parts(writes, vec![stack], complete));
+    fd.kuna_set_callee_tree_writes(&entry, tree(vec![(ram, 0x200, 1)], true));
+    assert!(callee_preserves_return_storage(&fd, &fc, &rax, 8));
+    fd.kuna_set_callee_tree_writes(&entry, tree(vec![(ram, 0x200, 1), (ram, 0x00, 4)], true));
+    assert!(!callee_preserves_return_storage(&fd, &fc, &rax, 8), "a nested body writes EAX");
+    fd.kuna_set_callee_tree_writes(&entry, tree(vec![(ram, 0x200, 1)], false));
+    assert!(!callee_preserves_return_storage(&fd, &fc, &rax, 8), "an incomplete tree proves nothing");
+}
+
+/// A tail call returns the callee's result or nothing, so the same body keeps
+/// no value across a call followed by a return planted at its own address.
+#[test]
+fn a_tail_call_keeps_no_value_for_the_callers_return() {
+    let mut fd = build_fd();
+    let (fc, entry) = build_call(&mut fd, 0x2000);
+    let ram = space(&fd, "ram").get_index();
+    let stack = space(&fd, "stack").get_index();
+    let rax = Address::new(space(&fd, "ram"), 0x00);
+    fd.kuna_set_callee_ret_writes(
+        &entry,
+        Rc::new(CalleeReturnWrites::from_parts(vec![(ram, 0x200, 1)], vec![stack], true)),
+    );
+    assert!(callee_preserves_return_storage(&fd, &fc, &rax, 8));
+    let bl = fd.obank().get(fc.get_op()).and_then(|op| op.get_parent()).unwrap();
+    let ret = fd.new_op(1, Address::new(space(&fd, "ram"), 0x1010));
+    fd.obank_mut().change_opcode(ret, TypeOp::new(OpCode::CPUI_RETURN, 0, "CPUI_RETURN".to_string()));
+    fd.op_insert(ret, bl, None);
+    assert!(!callee_preserves_return_storage(&fd, &fc, &rax, 8), "the jump's own return");
+}

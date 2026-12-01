@@ -18,10 +18,13 @@
 //! conditional value (whatever else the arms do, as in `c ? i++ : j`), and a
 //! branch whose arms each write memory and join nothing is a statement.  The
 //! record keys each decided branch by the address of its `CBRANCH`, which
-//! every later copy of that branch keeps.  A value that is only returned is
-//! left to [`crate::p8_structure::kuna_o0returns`].  clang does not separate
-//! the forms (at `-O0` it stores a value that crosses a branch to a stack
-//! slot in each arm), so an image the container says clang built is not read.
+//! every later copy of that branch keeps; a value whose test is an `&&`/`||`
+//! chain is recorded at every branch of the chain ([`compound`]), and two
+//! recorded branches on one test stay apart ([`apart`]).  A value that is
+//! only returned is left to [`crate::p8_structure::kuna_o0returns`].  clang
+//! does not separate the forms (at `-O0` it stores a value that crosses a
+//! branch to a stack slot in each arm), so an image the container says clang
+//! built is not read.
 
 use kuna_base::space::spacetype;
 use kuna_num::opcodes::OpCode;
@@ -33,6 +36,8 @@ use crate::funcdata::Funcdata;
 const MAX_ARM_OPS: usize = 64;
 /// How many copies of a joined value are followed to find its use.
 const USE_DEPTH: u32 = 8;
+/// The most branches of an `&&`/`||` condition read as one.
+const MAX_CHAIN: usize = 8;
 
 /// How the source wrote a recorded branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +79,102 @@ pub(crate) fn record(fd: &mut Funcdata) {
     if !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd) {
         return;
     }
-    let sites = (0..fd.bblocks_get_size()).filter_map(|i| classify(fd, fd.bblocks_get_block(i))).collect();
+    let mut sites = Vec::new();
+    for i in 0..fd.bblocks_get_size() {
+        let c = fd.bblocks_get_block(i);
+        if let Some(site) = classify(fd, c) {
+            sites.push(site);
+        } else if let Some((region, form)) = compound(fd, c) {
+            sites.extend(region.into_iter().map(|a| (a, form)));
+        }
+    }
     fd.kuna_o0select = Some(Box::new(Record::new(sites)));
+}
+
+/// The `CBRANCH` address of block `c`, when it ends in one.
+fn cbranch_at(fd: &Funcdata, c: BlockId) -> Option<u64> {
+    let br = fd.bb_op_tail(c).and_then(|t| fd.obank().get(t))?;
+    (br.code() == OpCode::CPUI_CBRANCH).then(|| br.get_addr().get_offset())
+}
+
+/// A conditional value whose condition is an `&&`/`||` chain, read from the
+/// chain's last branch `c`: every way into the two arms comes from a branch
+/// of the chain, and every branch of the chain leads only to another branch
+/// of it or to an arm.  Returns the addresses of all the chain's branches.
+fn compound(fd: &Funcdata, c: BlockId) -> Option<(Vec<u64>, Form)> {
+    let g = fd.bblocks_ref();
+    let b = g.block(c);
+    if b.size_out() != 2 {
+        return None;
+    }
+    cbranch_at(fd, c)?;
+    let (t, e) = (b.get_out(0), b.get_out(1));
+    if t == e || t == c || e == c {
+        return None;
+    }
+    let (tb, eb) = (g.block(t), g.block(e));
+    if tb.size_out() != 1 || eb.size_out() != 1 || tb.size_in() + eb.size_in() < 3 {
+        return None;
+    }
+    let j = tb.get_out(0);
+    if eb.get_out(0) != j || j == c || j == t || j == e {
+        return None;
+    }
+    let mut region = vec![c];
+    let mut next = 0;
+    let mut heads = 0;
+    let inside = |x: BlockId, region: &[BlockId]| x == t || x == e || region.contains(&x);
+    let mut pending: Vec<BlockId> =
+        (0..tb.size_in()).map(|k| tb.get_in(k)).chain((0..eb.size_in()).map(|k| eb.get_in(k))).collect();
+    loop {
+        while let Some(p) = pending.pop() {
+            if region.contains(&p) {
+                continue;
+            }
+            let pb = g.block(p);
+            if pb.size_out() != 2 || cbranch_at(fd, p).is_none() || region.len() >= MAX_CHAIN {
+                return None;
+            }
+            region.push(p);
+        }
+        if next == region.len() {
+            break;
+        }
+        let r = region[next];
+        next += 1;
+        let rb = g.block(r);
+        if !(0..rb.size_out()).all(|k| inside(rb.get_out(k), &region)) {
+            return None;
+        }
+        let feeders: Vec<BlockId> = (0..rb.size_in()).map(|k| rb.get_in(k)).collect();
+        let chained: Vec<BlockId> = feeders
+            .iter()
+            .copied()
+            .filter(|&q| {
+                let qb = g.block(q);
+                qb.size_out() == 2 && cbranch_at(fd, q).is_some() && (0..2).all(|k| inside(qb.get_out(k), &region))
+            })
+            .collect();
+        if feeders.is_empty() || chained.len() != feeders.len() {
+            if !chained.is_empty() {
+                return None;
+            }
+            heads += 1;
+        }
+        pending.extend(chained);
+    }
+    if heads != 1 || region.len() < 2 {
+        return None;
+    }
+    let (st, se) = (stores(fd, t)?, stores(fd, e)?);
+    let form = if joined(fd, t, e, j, !st && !se) {
+        Form::Value
+    } else if st && se {
+        Form::Statement
+    } else {
+        return None;
+    };
+    Some((region.into_iter().filter_map(|r| cbranch_at(fd, r)).collect(), form))
 }
 
 fn classify(fd: &Funcdata, c: BlockId) -> Option<(u64, Form)> {
@@ -237,6 +336,14 @@ pub(crate) fn form(fd: &Funcdata, addr: u64) -> Option<Form> {
 /// How the source wrote the branch of `CBRANCH` op `op`, if recorded.
 pub(crate) fn form_of(fd: &Funcdata, op: crate::context::OpId) -> Option<Form> {
     form(fd, fd.obank().get(op)?.get_addr().get_offset())
+}
+
+/// Whether `CBRANCH` ops `a` and `b`, which test the same condition, were
+/// written as two constructs, at least one of them a conditional value: the
+/// source evaluated the condition once per `?:`, so the branches stay apart.
+pub(crate) fn apart(fd: &Funcdata, a: crate::context::OpId, b: crate::context::OpId) -> bool {
+    let (fa, fb) = (form_of(fd, a), form_of(fd, b));
+    fa.is_some() && fb.is_some() && (fa == Some(Form::Value) || fb == Some(Form::Value))
 }
 
 /// Whether the branch of `CBRANCH` op `op` is a recorded statement.

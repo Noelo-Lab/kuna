@@ -128,7 +128,7 @@
 <stringmatch name="RANGETEST #2: an outside range on an int prints as two comparisons joined by ||" min="2" max="2">^  if \(n &lt; 1 \|\| 0x1e &lt; n\)$</stringmatch>
 <stringmatch name="RANGETEST #3: a stand-alone test of ten values stays merged under auto" min="2" max="2">^  if \(10 &gt; \(uint1\)\(c - 0x30\)\)$</stringmatch>
 <stringmatch name="RANGETEST #4: split splits the ten-value test" min="1" max="1">^  if \(0x30 &lt;= c &amp;&amp; c &lt;= 0x39\)$</stringmatch>
-<stringmatch name="RANGETEST #5: a range test that is an operand of &amp;&amp; splits" min="2" max="2">^  return \(uint4\)\(2 &lt; a &amp;&amp; \(0x61 &lt;= c &amp;&amp; c &lt;= 0x7a\)\);$</stringmatch>
+<stringmatch name="RANGETEST #5: a range test that is an operand of &amp;&amp; splits" min="2" max="2">^  return \(uint4\)\(2 &lt; a &amp;&amp; 0x61 &lt;= c &amp;&amp; c &lt;= 0x7a\);$</stringmatch>
 <stringmatch name="RANGETEST #6: a returned range test splits" min="2" max="2">^  return 0x30 &lt;= c &amp;&amp; c &lt;= 0x39;$</stringmatch>
 <stringmatch name="RANGETEST #7: a wrapping range stays merged under every value" min="3" max="3">^  return x \+ 0x10U &lt;= 0x1f;$</stringmatch>
 <stringmatch name="RANGETEST #8: a loop condition stays merged under auto" min="2" max="2">^  while \(\(uint1\)\(v1 - 0x30U\) &lt;= 9\) \{$</stringmatch>

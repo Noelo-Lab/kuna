@@ -26,7 +26,11 @@ chapter names only the divergence record that flipped a default
 Structuring operates on a dedicated arena: `sblocks`, a `BlockCopy` mirror of
 the real basic blocks seeded by
 `decompiler/crates/kuna-decomp/src/p8_structure/blockaction.rs
-(ActionBlockStructure)`. Both engines collapse that mirror; neither mutates
+(ActionBlockStructure)`. The tree is built on the main loop's first pass and
+kept until the control-flow graph changes. A devirtualized body is the one
+exception: it is built again once dead code may be removed in every space, and
+each of its structurings first undoes the branch negations of the previous one
+(chapter [10](10-deobfuscation.md), §10.2). Both engines collapse that mirror; neither mutates
 p-code, with one deliberate exception — a branch-condition orientation flip
 (`negateCondition`, needed whenever a schema requires the true edge on the
 other side) is recorded during collapse and its data-flow half (the CBRANCH
@@ -508,9 +512,10 @@ same stale verdict ladders a chain whose tests all reach a block that returns,
 or the target of a `goto out`. Under `auto`, `kuna_fatalchain.rs (chains)`
 accepts any target block that only the chain enters, in a function that
 `p3_dataflow/kuna_unoptimized.rs (is_unoptimized)` does not flag; an
-unoptimized function keeps exactly the `noreturn` behaviour, because there
-the authors' nesting `if (p == 0 && n == 0) { p = malloc(1); if (p == 0) .. }`
-is common enough to make the fold a net loss. Every guard of the no-return
+unoptimized function folds such a chain only where that removes a goto the
+source does not have (below), because there the authors' nesting `if (p == 0
+&& n == 0) { p = malloc(1); if (p == 0) .. }` is common enough to make the
+fold a net loss everywhere else. Every guard of the no-return
 case applies: the `condstmts` width cap, the comment check, the target entered
 only from the chain, and `ActionBlockStructure::structure_held`'s goto
 fallback. That fallback structures again only when a relaxed block actually
@@ -536,6 +541,99 @@ whose later test defines a value used afterwards each costs more gains than
 losses on both halves. Witness: `tests/stages/kuna-chainfold.xml` (gcc -O2
 folds, gcc -O0 keeps the ladder) and the second test of
 `decompiler/crates/kuna-cli/tests/fatalchain_round_trip.rs`.
+
+**`condfold auto` in unoptimized code — only to remove a goto the source did
+not write.** gcc -O0 leaves every test of a chain a call, a copy and a branch,
+so a chain into an ordinary block is complex at the main-loop structuring as
+well, and where its target is one arm of an `if`/`else` the ladder reaches that
+arm through a goto: `if (get_in(m) == 0 || get_in(m) == get_out(m)) put(..);
+else put2(..);` prints `if (get_in(m)) { v1 = get_in(m); if (v1 != get_out(m))
+{ put2(..); goto L; } } put(..); L:`. `blockaction.rs
+(ActionBlockStructure::structure_granted)` structures an unoptimized function
+as before and reads the tree. `p8_structure/kuna_o0fold.rs (gotos)` sorts the
+gotos it prints into those whose target the record of the author's `goto`
+statements marks (`kuna_o0gotos.rs (keeps)`, the record `gotoreduce auto`
+reads) and the others, leaving out a goto to a return tail that `gotoreduce`
+copies into the jump (`kuna_gotoreduce.rs (return_tail_chain)`,
+`kuna_taildup.rs (return_call_tail_chain)`). When the tree prints a goto of the
+second kind, none of the first, and some chain into an ordinary block has a
+later test the fold would relax (`kuna_fatalchain.rs (may_grant)`, the guards
+of `relax`), the function is structured again with such chains granted the
+`auto` relaxation (`Funcdata::chainfold_granted`, read by
+`kuna_fatalchain.rs (any_target)`). That structuring is kept when it prints
+fewer gotos of the second kind and as many of the first; otherwise the first
+is put back as it was taken out (`kuna_o0fold.rs (Structured)`: the tree, the
+basic blocks' links to it, the branch orientation, the recorded negations, the
+fold bookkeeping, the `loopcontinue` gate and the change count) instead of
+being built a third time. A kept fold has paid for itself and does not ask the
+drive for the late retry without folds. The old print stays reachable through
+`condfold noreturn`.
+
+The first tree decides without a second structuring wherever that is exact.
+`is_complex` is read only for the right operand of a fold and for a loop head,
+and a later test of a chain is entered only from the test before it, so it can
+head no loop: a granted structuring that folds no relaxed test makes the same
+collapses as one that relaxed nothing. One that folds a relaxed test and still
+prints a goto is replaced by `structure_held`'s structuring without any
+relaxation, which is the first structuring when that relaxed nothing, so
+`blockaction.rs (ActionBlockStructure::structure_relaxed)` returns without
+building it and the first tree is put back. And one that folds and prints no
+goto has removed the author's gotos too, so a first tree with a goto the author
+wrote is never tried. The second needs the first structuring to have relaxed
+nothing, and the third also every block the grant relaxes to be new to the fold
+bookkeeping (`kuna_o0fold.rs (Start::fresh)`), since only a new one counts as
+folded; every trial measured on the corpus met both.
+Measured on decbench O0 against the build without it: 58 more functions match
+the source's control flow exactly (58 gained, none lost; +44 and +14 on the
+two project halves), no function gains a goto and 113 print fewer; the O2
+output is unchanged. The trials cost under half a percent more instructions on
+gcc -O0 sshd, nearly all of it in one 648-block function analyzed nine times.
+Witnesses: `tests/stages/kuna-o0fold.xml` (the fold, and the author's `goto
+cleanup;` kept) and the third test of
+`decompiler/crates/kuna-cli/tests/fatalchain_round_trip.rs`.
+
+**`condfold auto` — a nested `if` with nothing else in it.** `if (a) { if (b)
+S }`, where neither `if` has an `else`, the outer body is nothing but the inner
+`if` and nothing prints before the inner test, is the same program as `if (a
+&& b) S` and compiles to the same branches at every optimization level; the
+sources write the second form about four times as often. The structurer folds
+such a pair only when `is_complex` calls the second test simple, the verdict
+taken in the main loop, so a test whose call or load ends up inlined into its
+comparison stays an inner `if`. The chain relaxation above does not reach it:
+the join after the pair is also entered from the body, so it is not a block
+only the chain enters, and in about a sixth of the corpus's nests the two tests
+do not leave to one block at all (one of them reaches a duplicated tail or a
+return that `tailform` skips). Under `auto` (and `on`/`wide`) the print-tree
+pass `p8_structure/kuna_nestand.rs (ActionNestAnd)` runs last among the tree
+passes, after `boolbranch return`, and re-spells each such pair, outer pairs
+first: the outer `if` takes a new `&&` condition over its own test and the
+inner one, and the inner body (`block.rs (BlockGraph::kuna_join_nested_if)`).
+It moves no p-code. `b` is evaluated exactly when the outer `if` entered its
+body and `S` runs exactly when both hold, so the statements, their order and
+the short-circuit are those of the nest, and because the pass runs after the
+tree is final it changes nothing else in the function. The inner test is a
+leaf, or a chain whose first leaf, that prints nothing but its comparison
+(`kuna_boolret.rs (quiet_leaf)`), so the condition carries no comma
+expression. A leaf beside the inner `if` that prints nothing at all (a jump
+the tree already expresses, or a return `tailform` skips because the
+function's final return follows; no label, no comment) is not another
+statement: it leaves the tree with the inner `if`. Left alone: an inner test
+that prints a statement first, a label or goto target on the inner `if` or its
+test, an inner `if` that jumps (`if (b) goto L;`, `break`, `continue`: folding
+them measured no difference), a body whose statements include a `do`-`while`
+(the printer may print the inner test as that loop's `while`), an `if` that is
+a statement of a `switch` arm (`switchmerge` may print it as a `case`), and an
+`if` that `boolbranch return` prints as a return. In a function
+`p3_dataflow/kuna_unoptimized.rs (is_unoptimized)` flags, a nest whose outer
+test is itself a `&&`/`||` chain stays too: there the sources nest after a
+compound test about as often as they extend it (folding those as well measured
+10 fewer matches at O0: 6 fewer gained, 4 more lost). Measured on decbench
+against the build without it: 16 more O2 functions match the source's control
+flow exactly (19 gained, 3 lost; +10 and +6 on the two project halves) and 42
+more at O0 (49 gained, 7 lost; +33 and +9); every changed function calls the
+same functions, none gains a goto, and the losses are sources that nest the
+second test. The nests print as before under `condfold noreturn`. Witness:
+`tests/stages/kuna-nestand.xml` (gcc -O2 and -O0).
 
 **`condstmts` — a cap on what a folded operand prints before its test.** The
 opposite pressure: Ghidra's own non-complex budget can let a block fold whose
@@ -770,10 +868,13 @@ the retired region-structurer roadmap, git history) and made the default S8 engi
 by DIV-12 under `option regionstructure`.
 
 **Input.** When `regionlooprefine` is on, `region_structurer.rs
-(run_region_structurer)` first runs the loop half of the chapter-07 region
-identifier fresh over the real CFG
+(run_region_structurer)` first builds the chapter-07 region identifier fresh
+over the real CFG, runs its loop half
 (`decompiler/crates/kuna-decomp/src/p7_regions/kuna_regionid.rs
-(KunaRegionIdentifier::compute_cyclic)`) and consumes its `kuna_regionid.rs
+(KunaRegionIdentifier::compute_cyclic)`) the first time a loop needs refining
+(`region_structurer.rs (RegionStructurer::cyclic_loops)`; the identifier reads
+only the basic blocks, which structuring leaves alone, and most attempts never
+get that far), and consumes its `kuna_regionid.rs
 (KunaRegionIdentifier::cyclic_loops)` projection: each loop's refined body
 and exit frontier keyed by block start address, which absorbs
 dominated switch-case successors that a purely structural natural-loop walk
@@ -852,6 +953,21 @@ CFG passes take: Bash's `declare_internal` declines 18 times in one `kuna
 decompile`, and each attempt strands a component within its first ~100 of
 ~800 rounds.
 
+Most declines are foreseeable from the shape alone. Without a switch, every
+fold takes one entry component plus members reached only from inside it,
+gives the result its members' out-edges (a sequence those of its last
+member), and adds no edge; only a switch absorbs cases that have no
+successor, and only the switch-loop absorb merges by address. So once no live
+component ends in a switch and no absorb is pending, two components without
+out-edges (two `return`s that no switch gathers) or two without in-edges stay
+apart for good: `region_structurer.rs (components_stay_apart)`. Each round
+asks `region_structurer.rs (RegionStructurer::cannot_converge)` beside the
+stranded test, and `run_region_structurer` asks before any setup and declines
+at once; there it still runs the attempt when the function has recorded jump
+statements, because the short-circuit pre-pass counts the folds the
+`loopcontinue auto` gate refuses and `ActionBlockStructure` reads that count.
+On the decbench O2 `bash`, 3,897 of 6,930 attempts decline before any setup.
+
 **Edge virtualization and its ordering.** When forced to emit a goto, the
 choice of edge is the whole quality game. Candidates are every structured,
 non-self out-edge of a live component (edges inside a mid-fold switch-loop
@@ -868,16 +984,18 @@ the port of `phoenix._last_resort_refinement` +
 components, compute forward immediate dominators, and bucket the candidates —
 *crossing* edges (neither endpoint dominates the other) are virtualized
 before *secondary* edges (destination dominates source); a forward tree edge
-is never chosen. Candidate dominance queries use an iterative dominator-tree
-interval index (`p8_structure/kuna_domindex.rs`) built once per immutable
-snapshot. Subtree containment replaces repeated parent-chain walks; absent
-nodes retain the chain walk's self-dominance behavior. The index is discarded
-with the snapshot, so graph changes cannot leave stale intervals. Interval
-slots are arrays indexed by node arena id (each snapshot has a fresh pool, so
-ids are dense): building costs one immediate-dominator lookup per node plus
-linear array work, and each query is two array reads independent of
-dominator-tree depth, so the index is cheaper than the chain walk even on the
-shallow trees of ordinary functions. Candidate order and ranking are unchanged.
+is never chosen. Each call builds the snapshot afresh as a dense graph
+(`p8_structure/kuna_compgraph.rs`): node `i` is the `i`-th live component,
+parallel edges count once and self-loops count (as in a `networkx.DiGraph`),
+and a synthetic head points at every component without predecessors. One
+deterministic depth-first walk from the head (successors in address-then-index
+order, the largest explored first) gives both the post-order the
+immediate-dominator computation runs over and the `node_seq` tiebreak below.
+Dominance queries read pre-order intervals of the dominator tree, two array
+reads each, and a component the head cannot reach dominates only itself. A
+dominator tree is unique, so the arrays answer exactly what a map-keyed graph
+library would; they only drop its per-node map and allocation work, which
+had made the ordering about a tenth of a small binary's run.
 Within the winning bucket (`sailr_order_within_bucket`): H1;
 then H2 — remove each candidate, recompute post-dominators, and keep the
 edges whose removal yields the *most* post-dominators (most-linear result) —
@@ -885,9 +1003,15 @@ bounded by `region_structurer.rs (POSTDOM_MAX_EDGES)` = 10 candidate edges
 and `(POSTDOM_MAX_GRAPH_SIZE)` = 50 nodes, exactly angr's caps, because
 post-dominator recomputation per edge is super-linear; then H3; then the
 post-order `node_seq` tiebreak. `regionedgeorder` only changes *which* edge
-is cut when the structurer is already forced to virtualize, so reducible
-code is byte-identical either way; it remains an opt-in (no DIV has flipped
-it — see the catalog).
+is cut when the structurer is already forced to virtualize, but that happens
+in reducible code too, and an edge cut into the function's exit prints as a
+guard `return` rather than a goto. So the ordering also decides which tail
+prints wrapped and which becomes a guard return, in functions that print no
+goto either way: with it on, `if (a) x = 2; else if (!x) x = 1;` prints its
+inner test as `if (x) return; x = 1;`. It is off in every mode. The
+`aggressive` preset turned it on until the decbench corpus showed the default
+ordering matching the source's control flow in 9 more O2 and 82 more O0
+functions, and in none fewer; `option regionedgeorder on` still selects it.
 
 **Loop refinement (angr, `option regionlooprefine`, flipped on by DIV-14).**
 The base cyclic schemas fold only the clean shape: single entry, one
@@ -1028,7 +1152,7 @@ qualify, and each tier is its own pass:
   `kuna_gotoreduce.rs (MAX_TAIL_BLOCKS)` = 3 blocks and `(MAX_TAIL_OPS)` = 8
   ops, and **any** `CALL`/`CALLIND`/`CALLOTHER`/`STORE` in the tail declines
   the match.
-- `on`, the default, runs that pass and then
+- `on` runs that pass and then
   `decompiler/crates/kuna-decomp/src/p8_structure/kuna_taildup.rs
   (ActionTailDup)` for the return tail that *contains a call* — the
   `free(p); return;` epilogue, which the call-free pass rejects and
@@ -1045,12 +1169,63 @@ qualify, and each tier is its own pass:
   policy that prints fewer casts (`castarith`) can bring a tail within the
   bound. Each duplication is logged (`taildup:`).
 - `off` runs neither and keeps the upstream goto/label rendering.
+- `auto`, the default, is `on`, except that in a function the
+  unoptimized-code detector flags (§ `returndup auto`) both passes leave
+  alone every goto whose target the author's own `goto` statements jump to.
 
 `return` is the setting for the C `goto out;` idiom, where many early-exit
 checks share one cleanup epilogue: `on` gives every check its own copy of the
 cleanup call, which the source does not have, while `return` keeps the
 epilogue behind its label and still turns the call-free return tails into
 early returns. Both tiers were flipped on by DIV-14 (changing zero datatests).
+
+### gotoreduce auto — the gotos an unoptimized function was written with
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_o0gotos.rs`. An
+optimizing compiler threads and merges jumps until a goto in kuna's output
+rarely corresponds to one in the source, and duplicating the return tail is
+right there. An unoptimizing compiler invents no jumps, so a goto to a label
+it can still see is usually the author's `goto out;`, and copying the cleanup
+tail into every `if` gives a graph the source does not have. gcc -O0
+compiles a `goto L;` that is the whole arm of an `if` into a `nop` the test
+jumps to (kept so a debugger can stop on the statement's line), followed by a
+jump to `L` or falling into it, and lays these statement blocks out right
+before `L`. A bare `break;`, `continue;` and void `return;` compile the same
+way, so at the first heritage pass `record` takes such a jump for a `goto`
+only when nothing else explains it:
+
+- it does not come from inside the loop its target follows. The loop is the
+  one whose bottom test or back jump is laid out right before the target and
+  its statement blocks; its range runs from that branch's destination to the
+  branch. When the loop's last statement is `if (c) { S; break; }`, gcc folds
+  the back jump into that test and lays `S` out after it, so a block entered
+  only by the fall-through of a backward test extends the range to the target,
+  unless the test is a `for` or `while` test (reached by the loop's entry jump
+  from before the loop), after which the code is after the loop;
+- it does not come from inside a jump-table `switch` whose cases end at the
+  target (a case starts right after a plain jump to it, or a bare `case K:
+  break;` block only jumps to it); the range runs from the dispatch to the
+  target;
+- the target is not a loop's head or test (a backward branch enters it, or the
+  first branch it runs into goes backward).
+
+Each such edge gets edge-label bit 31 (`GOTO_BIT`; `loopcontinue auto` uses bits
+10..15 and `returndup auto` bits 16..30); a removed block's in-edges keep their
+labels when they are re-pointed at its successor. `keeps` then answers, for the
+first basic block of a goto's target, whether any in-edge carries the bit, and
+`ActionGotoReduce` and `ActionTailDup` skip that goto. A `{ S; goto L; }`
+compiles to a plain jump, exactly like the end of an `if` arm (the two
+graphs are the same), and clang -O0 writes no `nop` at all, so a target reached
+only by plain jumps is duplicated as under `on`. Counting plain jumps as
+evidence (three or more into one target) recovered seven more matches on the
+decbench O0 corpus but printed gotos in four more functions whose source has
+none (else-if arm ends and switch breaks), and was left out. The
+recogniser does not know a `switch` lowered to a compare tree, so a bare
+`case K: break;` reached from such a dispatch counts as a `goto` (bash
+`man2html` `change_to_font`). On the decbench gcc -O0 corpus `auto` makes 45
+more functions match the source's control flow than `on` (45 gained, none
+lost; no -O2 function changes); five functions whose source text has no `goto`
+gain one, three of them through rsyslog's `CHKiRet` macro, which is a `goto`.
 
 ### Releasing a label the duplication passes converted away
 
@@ -1432,6 +1607,14 @@ have one successor, the same join:
   or global address; the return address a call instruction pushes does not
   count), the branch is a *statement*.
 
+A conditional value whose test is an `&&`/`||` chain has an arm entered from
+more than one branch: `x = (a && b) ? 4 : 5;` jumps to the `5` arm from both
+tests. `kuna_o0select.rs (compound)` reads it from the chain's last branch,
+whose two successors are the arms: every way into the arms must come from a
+branch of the chain, every branch of the chain must lead only to another
+branch of it or to an arm, and the chain must have one entry. The arms are
+then read as above, and the form is recorded at every branch of the chain.
+
 Each decided branch is recorded by the address of its CBRANCH, which every
 later copy of the branch keeps. `kuna_iteregion.rs (match_ite_assignment)`
 asks the record for the CBRANCH of the `if` it matches: a recorded statement
@@ -1441,9 +1624,21 @@ request), with an arm that is a call whose result is the value, with arms that
 write the same high variable through different storage, and as an `if`
 without an `else`, which prints `v = c ? A : v;`. A conditional evaluates only
 the arm it selects, as the branch did, so the fold moves each arm's
-computation into the expression unchanged. Unrecorded branches, and every
-branch of an optimized function, keep the shape rule; `option iteregion on`
-restores it everywhere.
+computation into the expression unchanged. Unrecorded branches keep the shape
+rule, and so does every branch of an optimized function except the selects of
+the next section; `option iteregion on` restores the shape rule everywhere.
+The structurer folds a chain into one condition block, which the shape rule
+never matches; `match_ite_assignment` accepts it when the condition's last
+branch (`kuna_iteboolean.rs (cond_terminal_cbranch)`) is a recorded
+conditional value, and prints `x = ((a) && (b)) ? 4 : 5;`.
+
+Two conditional values on one test, `use2(c ? 10 : 20, c ? 1 : 2)`, re-test a
+condition the first branch already decided, and conditional execution
+(chapter 03, §3.4) would merge the second branch into the first one's arms:
+one `if`/`else` that assigns both values in each arm. `kuna_o0select.rs
+(apart)` keeps the two apart when both are recorded and one is a conditional
+value, so each prints as its own `?:`; two recorded statements still merge.
+Keeping a branch the binary has changes no value.
 
 clang does not separate the two forms: at `-O0` it keeps any value that
 crosses a branch in a stack slot, so a conditional value is stored in each arm
@@ -1451,6 +1646,58 @@ like the statement. The record is not read in an image the container says
 clang built (`decompiler/crates/kuna-analysis/src/loader/kuna_spillselects.rs
 (built_by_clang)`: a `clang version` line in an ELF `.comment`, which the C
 runtime's objects fill with a GCC line in every image, or any Mach-O image).
+
+### iteregion auto — a flag's choice between two values in an optimized function
+
+An optimizing compiler lowers `v = flag ? X : Y;` to a load of `Y`, the test
+and a conditional move of `X` (x86-64 `cmov`, AArch64 `csel`, a Thumb `IT`
+block, or a short branch over one move). Lifted and merged, that is a copy of
+`Y` as the last statement of the block that ends in the test and an `if`
+without an `else` whose one statement copies `X` to the same variable, and the
+shape rule prints what the machine does:
+
+```c
+v = "cancel";          /* source: use(cancel ? "cancel" : "request"); */
+if (!a0)
+  v = "request";
+```
+
+Authors write clamps, minimum and maximum, and conditional updates with an
+`if`, and those compile to the same shape, so the shape alone does not choose.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_truthselect.rs (matched)`
+prints the select `v = (!a0) ? "request" : "cancel";` for the two classes the
+source mostly wrote as one: the test is the truth of one variable (`v`, `!v`,
+`v != 0`, `v == 0`, a global read by name counting as a variable), or both
+values are constants (numbers, characters, string and data addresses) and
+neither is a constant the test compares against (`v = 10; if (a <= 10) v = 3;`
+keeps its `if`). `kuna_iteregion.rs (match_ite_assignment)` asks it for every
+`if` without an `else` that the record of the previous section does not
+decide, under `iteregion auto` only and only in a function the detector does
+not call unoptimized. The match requires:
+
+- the clause's one printed statement and the condition leaf's last printed
+  statement before its CBRANCH each assign a constant, a variable or a global
+  read through its constant address (a copy, possibly of an implied copy, or a
+  PTRSUB of two constants for an address) to the same high variable;
+- both assignments write a register or a temporary, as a conditional move
+  does, and the variable is not a global: two stores to a variable in memory,
+  and a value the compiler stored once to a global after computing it in a
+  register, are the source's own statements;
+- the test reads neither the variable nor a call, and neither value is the
+  variable.
+
+Each value is a constant or a variable and the test has no side effect, so
+evaluating `Y` after the test reads what it read before it, and the select
+computes what the two statements did. A value read through a pointer is left
+out: it would be the same program too (the original's read of `Y` on the path
+that does not use it is dead), but it adds two functions on the corpus. The
+transform is print-only like the rest of `iteregion`: the match carries the
+condition leaf's copy as the else arm with `hoisted` set, and the printer
+skips that statement while it emits the condition leaf's leading statements
+(a stack, so a select nested in the next one's condition list keeps its own
+copy out). Measured on the decbench O2-noinline corpus: 68 functions gain an
+exact control-flow match and 2 lose one, both the two-constant select of a
+bitfield the source set under an `if`.
 
 ### earlyreturn — per-edge const-guard peeling (angr `ReturnDuplicatorHigh`, narrowed)
 
@@ -1848,6 +2095,19 @@ distinguishes them. Its per-edge narrowings — `earlyreturn` (DIV-23) and
 `switchreturn` (DIV-25) — remain separate options: they reach the mixed
 const/variable diamonds this whole-block gate rejects outright.
 
+A shared RETURN that a jump-table switch reaches only through its case arms
+stays shared when the table recovered neither a default target
+(`JumpTable::get_default_block` is -1) nor a range guard on its index
+(`jumptable.rs (JumpTable::kuna_guard_count)` is 0, as for a stated
+`override jumptable`). C lets a selector value that matches no `case` leave
+the `switch`, so the printed function needs that return after it; splitting
+it into the arms would let a non-void function fall off its end. Both
+`returndup` and the per-edge peel that `earlyreturn` and `switchreturn` share
+decline such a block (`funcdata_block.rs
+(Funcdata::returndup_switch_implicit_exit)`). A guarded table sends
+out-of-range values through the guard edge, and a recovered default arm
+covers them, so both keep the per-case returns.
+
 ### returndup calls — one call per path for a cross-jumped call tail
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_returndupcalls.rs
@@ -2013,7 +2273,10 @@ in-edges are re-pointed at its successor with their labels
 (`BlockGraph::remove_from_flow`), so the tags reach the RETURN block's in-edges
 after simplification; edge flags are only ever cleared by mask. Which reading
 applies, and whether the join computed the returned register, is decided when
-`returndup` runs, against the recovered output storage.
+`returndup` runs, against the storage the RETURN op returns
+(`kuna_o0returns.rs (groups)`). The prototype's output is recovered only after
+`returndup`, so at that point it holds a declared output, which is the RETURN's
+own storage, or nothing.
 
 At `returndup` time `kuna_o0returns.rs (split)` groups the RETURN block's
 in-edges by tag and gives each group its own copy of the epilogue with
@@ -2692,6 +2955,44 @@ continue case whose loop head is not the kept successor becomes a `BlockGoto`
 to that head, which `loopcontinue` prints as `continue;`, and the switch then
 folds with the one exit. Continue cases to two different loop heads keep the
 first case's head and split the rest.
+
+A continue case is a case entered only from the switch. A loop's `if (p ==
+NULL) continue;` in front of a switch whose `continue` arms run the loop
+increment jumps to the same block those arms reach, so that block has a second
+predecessor outside the switch. Taken as a continue case, it was folded into the
+`BlockSwitch`, and the null test's edge to it moved onto the switch itself: both
+of the test's edges then led to the switch, merged into one, and the test was
+listed in front of the switch with its branch printed nowhere (`switch
+(p->type)` read through a null pointer). `RegionStructurer::try_switch_cases`
+leaves such a case to the exit rule, which makes a case with a second
+predecessor the exit as `ruleBlockSwitch` does, so the null test folds as an
+`if` around the switch or as a `continue;`. The shape is the compiler's for any
+switch whose arms all continue, return or do not return: a gcc -O0 jump table
+over dense cases lost its null test the same way as the compare tree
+`loweredswitch` re-rolls from sparse ones.
+
+### A fold is entered only at its entry (`foldentry`)
+
+Every schema of both engines collapses a set of components into one node,
+and `block.rs (BlockGraph::self_identify)` then moves each edge that enters
+the set from outside onto the new node. For the first component, where the
+node starts, that is the same jump. For any other it is not: the jump would
+land at the start of the fold, and where its source also jumps to the first
+component the two edges merge and a conditional branch prints nowhere, as the
+null test above did. The upstream schemas never build such a fold, because
+each requires the components after the first to be entered only from inside
+it. `self_identify` counts every edge it moves from a later component
+(`BlockGraph::side_entries`), and
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_foldentry.rs (kept)`
+reads the count when a structuring finishes. A debug build panics, so a test
+that reaches such a fold fails. The region structurer reports the structuring
+as failed, and `ActionBlockStructure` structures the function again with
+`CollapseStructure` from a fresh copy of the blocks. A `CollapseStructure`
+result that moved an edge is replaced by the structuring in which every edge
+but a switch's own is a goto (`kuna_foldentry.rs (mark_every_jump)`), which
+prints each jump as written. The check adds one comparison per edge a fold
+moves. On the decbench corpus (both levels, 513 binaries) no function moved an
+edge before the continue-case rule above was fixed, nor after.
 
 Whatever produced it, no schema puts a block that prints a statement into a
 condition slot. `kuna_switchcond.rs (renders_branch)` is false for a switch, an
