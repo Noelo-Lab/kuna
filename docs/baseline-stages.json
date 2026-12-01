@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6003,
-    6003
+    6011,
+    6011
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -441,7 +441,8 @@
     "data:CALLEEPRESERVESARGS #3: the second mtf call is passed the 0x40 set before the first",
     "data:CALLEEPRESERVESARGS #4: no edx local is read without being assigned",
     "data:CALLEEPRESERVESARGS #5: control, a register the next callee never reads is not its argument",
-    "data:CALLEEPRESERVESARGS #6: control, a load-only leaf keeps no RAX for a void caller to return",
+    "data:CALLEEPRESERVESARGS #6: control, the syscall's RAX survives f1, which writes only memory",
+    "data:CALLEEPRESERVESARGS #7: and f1 is given no result",
     "data:CALLEEPROTOSTACK HOMESLOT #1: worker_proc is stored into the home slot",
     "data:CALLEEPROTOSTACK HOMESLOT #2: the slot's address is passed to consume",
     "data:CALLEEPURGE #10: a caller of a stack-moving helper keeps its proven pop at every depth",
@@ -531,6 +532,13 @@
     "data:CALLERREADS #6: a loaded value its caller reads is returned",
     "data:CALLERREADS #7: a tail call whose result the caller reads is returned",
     "data:CALLERREADS #8: a function whose caller ignores the register stays void",
+    "data:CALLKEEP #1: no void callee is given a result",
+    "data:CALLKEEP #2: k_mem and k_outer double the sum kept across the call",
+    "data:CALLKEEP #3: k_rec returns the sum kept across w_rec, doubled",
+    "data:CALLKEEP #4: k_rec returns no register pair",
+    "data:CALLKEEP #5: control, k_quot calls w_quot for its effect only",
+    "data:CALLKEEP #6: control, c_wrap returns what its callee left in EAX",
+    "data:CALLKEEP #7: control, a_maybe writes EAX on one path and its result is read",
     "data:CALLOVERLAP #1: off, the call is emitted with no arguments at all (the CVTSI2SD result never reaches it)",
     "data:CALLOVERLAP #2: off, f loses its own parameter list because the argument chain dies with the trial",
     "data:CALLOVERLAP #3: off, the call result is read from a local that nothing ever assigns",
