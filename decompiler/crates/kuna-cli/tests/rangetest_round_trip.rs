@@ -80,7 +80,7 @@ const SPELLED: &[(&[&str], &str, &str)] = &[
     (&["merged", "auto"], "digit", "  if ((unsigned char)(a0 - 0x30) <= 9)"),
     (&["split"], "digit", "  if (0x30 <= a0 && a0 <= 0x39)"),
     (&["merged"], "lower_after", "  return 2 < a0 && (unsigned char)(a1 + 0x9fU) <= 0x19;"),
-    (&["auto", "split"], "lower_after", "  return 2 < a0 && (0x61 <= a1 && a1 <= 0x7a);"),
+    (&["auto", "split"], "lower_after", "  return 2 < a0 && 0x61 <= a1 && a1 <= 0x7a;"),
     (&["merged"], "isdig", "  return (unsigned int)(a0 - 0x30U) <= 9;"),
     (&["auto", "split"], "isdig", "  return 0x30 <= a0 && a0 <= 0x39;"),
     (&["merged"], "scaled", "  if ((unsigned long)(a0 - 1U) <= 0x1ffffffffffffffe)"),

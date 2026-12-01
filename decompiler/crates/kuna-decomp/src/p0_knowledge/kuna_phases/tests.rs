@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_247() {
-    assert_eq!(kuna_num_settables(), 247);
-    assert_eq!(SETTABLE_TABLE.len(), 247);
+fn settable_count_is_248() {
+    assert_eq!(kuna_num_settables(), 248);
+    assert_eq!(SETTABLE_TABLE.len(), 248);
 }
 
 #[test]
-fn tier_counts_are_50_core_133_transform_64_analysis() {
+fn tier_counts_are_50_core_134_transform_64_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_50_core_133_transform_64_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (50, 133, 64));
+    assert_eq!((core, transform, analysis), (50, 134, 64));
 }
 
 #[test]
@@ -613,6 +613,10 @@ fn option_values_live_value_present_for_78() {
                             // (`merged|split|auto`) over an enum field; its
                             // live value is `Architecture::range_test`.
                             | "rangetest"
+                            // (kuna) `chainassoc` takes a MODE (`tree|flat`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::chain_assoc`.
+                            | "chainassoc"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -1179,7 +1183,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 each for `swifthelpers` and `valuewitness`.
     // +1 for `bytestorewidth`; its P3 row sits after `globalarrayanchor`.
     // +1 for `boolbranch`; its P3 row sits after `bytestorewidth`.
-    assert_eq!(json.matches("},\n").count(), 246);
+    assert_eq!(json.matches("},\n").count(), 247);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
 }
 

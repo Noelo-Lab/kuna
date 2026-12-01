@@ -2373,7 +2373,8 @@ mod tests {
         // and kuna-sve-ld1w / contiguous zeroing word loads overwrite their destination
         // and kuna-import-result / forward a declared call result through its wrapper
         // and kuna-elfv1-exportroots / an ELFv1 export's code is walked, and the fill between functions is no start
-        assert_eq!(count, 980, "corpus file count drifted");
+        // and kuna-chainassoc / a same-operator right operand of && / || prints without its parentheses
+        assert_eq!(count, 981, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

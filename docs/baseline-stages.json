@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5936,
-    5936
+    5947,
+    5947
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -611,6 +611,17 @@
     "data:CASP: store zero for the second replacement from XZR",
     "data:CASP: write back the old first word",
     "data:CASP: write back the old second word",
+    "data:CHAINASSOC #10: tree keeps the expression's right-nested operand",
+    "data:CHAINASSOC #11: an || heading the nested clause of a chain takes its own parentheses under both values",
+    "data:CHAINASSOC #1: a right-nested && operand prints flat by default",
+    "data:CHAINASSOC #2: tree keeps the right-nested && operand",
+    "data:CHAINASSOC #3: a right-nested || operand prints flat by default",
+    "data:CHAINASSOC #4: tree keeps the right-nested || operand",
+    "data:CHAINASSOC #5: a right operand of the other operator keeps its parentheses under both values",
+    "data:CHAINASSOC #6: a right operand that prints a comma expression keeps its parentheses under both values",
+    "data:CHAINASSOC #7: a left-nested pair inside a right-nested operand flattens with it",
+    "data:CHAINASSOC #8: tree keeps both nestings in the loop's if",
+    "data:CHAINASSOC #9: a same-operator right operand of an && expression prints flat by default",
     "data:CHAINFOLD #1: noreturn prints the -O2 store as a ladder",
     "data:CHAINFOLD #2: auto prints the -O2 store's chain as one condition",
     "data:CHAINFOLD #3: both keep store's and commit's call on the failure path",
