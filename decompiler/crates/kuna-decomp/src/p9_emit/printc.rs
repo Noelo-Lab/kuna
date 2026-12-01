@@ -75,7 +75,7 @@ use kuna_base::space::AddrSpace;
 use kuna_base::error::KunaResult;
 use kuna_base::types::{int4, int8, uint4, uintb};
 
-use crate::dtype::type_metatype;
+use crate::dtype::{type_metatype, Datatype};
 use crate::options::{BraceStyle, NamespaceStrategy};
 use crate::prettyprint::{
     BraceStyle as EmitBraceStyle, Emit, EmitBase, EmitMarkup, EmitNoMarkup, EmitPrettyPrint,
@@ -2181,22 +2181,26 @@ impl PrintC {
     /// C++ `PrintLanguage::pushAtom` (printlanguage.cc:162).  Push a leaf token,
     /// draining as much of the RPN stack as is now complete.
     pub fn push_atom(&mut self, atom: &Atom) {
+        self.push_atom_with_owner(atom, None);
+    }
+
+    fn push_atom_with_owner(&mut self, atom: &Atom, owner: Option<&Datatype>) {
         if self.pending < self.nodepend.len() {
             self.recurse();
         }
         if self.revpol.is_empty() {
             if self.chain_slot.take().is_some_and(|slot| slot.clause) {
                 let id = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
-                self.emit_atom(atom);
+                self.emit_atom(atom, owner);
                 self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id);
             } else {
-                self.emit_atom(atom);
+                self.emit_atom(atom, owner);
             }
         } else {
             let back = self.revpol.last().unwrap().clone();
             self.emit_op(&back);
             *self.revpol.last_mut().unwrap() = back;
-            self.emit_atom(atom);
+            self.emit_atom(atom, owner);
             loop {
                 {
                     let top = self.revpol.last_mut().unwrap();
@@ -2431,11 +2435,17 @@ impl PrintC {
 
     /// C++ `PrintLanguage::emitAtom` (printlanguage.cc:379) — send a leaf token
     /// to the low-level emitter according to its tag type.
-    fn emit_atom(&mut self, atom: &Atom) {
+    fn emit_atom(&mut self, atom: &Atom, owner: Option<&Datatype>) {
         // (kuna) Resolve the leaf's markup (C++ `EmitMarkup::tag*` derefs the
         // atom's `Varnode *`/`PcodeOp *` for `varref`/`opref`).  `none()` (no
         // lookup) on the plain-text path, so the datatest bytes are unchanged.
-        let markup = self.markup_for_atom(atom);
+        let mut markup = self.markup_for_atom(atom);
+        if self.emit.emits_markup() {
+            if let Some(owner) = owner.filter(|dt| !dt.get_name().is_empty()) {
+                markup.type_name = Some(owner.get_name().to_owned());
+                markup.type_id = owner.get_unsized_id().ok();
+            }
+        }
         // (kuna outlang) A recovered name can be a demangled path (`hello::main`)
         // or carry generic arguments (`driftsort_main<T>`). C emits those verbatim
         // and is equally not-C for it; Rust output is parsed, so the same latent
@@ -2484,7 +2494,11 @@ impl PrintC {
                 let name = if self.out_lang == crate::kuna_lang::OutLang::Go {
                     crate::kuna_langgo::identifier(&atom.name)
                 } else { atom.name.clone() };
-                self.emit.tag_bit_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup)
+                if self.emit.emits_markup() && (markup.type_name.is_none() || atom.offset < 0) {
+                    self.emit.print(&name, to_emit_hl(atom.highlight));
+                } else {
+                    self.emit.tag_bit_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup);
+                }
             }
             TagType::CaseToken => {
                 let value = match atom.data {
@@ -10575,51 +10589,37 @@ impl PrintC {
         }
     }
 
-    /// C++ `PrintC::checkBitFieldMember` (printc.cc:378-389): decide whether a
-    /// bitfield access through a LOAD/STORE should use member syntax (`.`) or
-    /// pointer syntax (`->`).
-    ///
-    /// If the bitfield is not at byte offset 0 a PTRSUB must be present accessing
-    /// the bitfield storage range; that PTRSUB is skipped and member syntax is
-    /// used only when *another* PTRSUB/PTRADD remains underneath
-    /// ([`check_array_deref`](Self::check_array_deref)). Divergence: a PTRSUB
-    /// whose offset falls inside the bitfield's container is skipped as well; it
-    /// reaches part of a container that starts at offset 0, which the C parser
-    /// gives a whole run of bitfields.
-    fn check_bit_field_member(&self, fd: &Funcdata, vn: VarnodeId, field: &crate::dtype::TypeBitField) -> bool {
-        let ptrsub = fd
-            .vbank()
-            .get(vn)
-            .and_then(|v| v.get_def())
-            .and_then(|op| fd.obank().get(op))
-            .filter(|o| o.code() == OpCode::CPUI_PTRSUB);
-        let inside = ptrsub
-            .and_then(|o| o.get_in(1))
-            .and_then(|off| fd.vbank().get(off))
-            .is_some_and(|off| (1..field.byte_size as uintb).contains(&off.get_offset()));
-        let mut vn = vn;
-        if field.byte_offset != 0 || inside {
-            vn = match ptrsub.and_then(|o| o.get_in(0)) {
-                Some(v) => v,
-                None => return false,
-            };
+    /// Emit the base expression and the ordinary members leading to the bitfield.
+    fn push_bitfield_path(
+        &mut self,
+        expr: &crate::bitfield::expression::BitFieldExpression,
+        op: OpId,
+        as_member: bool,
+        base: impl FnOnce(&mut Self),
+    ) {
+        for _ in &expr.member_path {
+            self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
         }
-        self.check_array_deref(fd, vn)
+        if as_member {
+            self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
+        } else {
+            self.push_member_through_pointer(Some(op_key(op)));
+        }
+        base(self);
+        for (owner, field) in &expr.member_path {
+            let atom = Atom::field(field.name.clone(), TagType::FieldToken,
+                crate::printlanguage::SyntaxHighlight::no_color, 0, field.ident, op_key(op));
+            self.push_atom_with_owner(&atom, Some(owner));
+        }
     }
 
-    /// Push the bitfield-name Atom (C++ `Atom(field->name,bitfieldtoken,no_color,
-    /// theStruct,field->ident,op)`, e.g. printc.cc:1311).  The struct marker is
-    /// markup-only; the field name + `ident` (carried in the Atom `offset`) drive
-    /// the no-markup render.
-    fn push_bitfield_atom(&mut self, field: &crate::dtype::TypeBitField, op: OpId) {
-        self.push_atom(&Atom::field(
-            field.name.clone(),
-            TagType::BitFieldToken,
-            crate::printlanguage::SyntaxHighlight::no_color,
-            0,
-            field.ident,
-            op_key(op),
-        ));
+    /// Ghidra resolves a bitfield component by its owning type and ordinal.
+    fn push_bitfield_atom(&mut self, field: &crate::dtype::TypeBitField, owner: Option<&Datatype>, op: OpId) {
+        let atom = Atom::field(
+            field.name.clone(), TagType::BitFieldToken, crate::printlanguage::SyntaxHighlight::no_color,
+            0, field.ident, op_key(op),
+        );
+        self.push_atom_with_owner(&atom, owner);
     }
 
     /// C++ `PrintC::opZpullOp` (printc.cc:1294) / `PrintC::opSpullOp`
@@ -10643,28 +10643,40 @@ impl PrintC {
             }
         };
         if let Some(load_op) = expr.load_op {
-            let load_ptr = fd.obank().get(load_op).and_then(|o| o.get_in(1));
             let mut m = self.context.mods();
-            let use_member = load_ptr
-                .map(|p| self.check_bit_field_member(fd, p, &bitfield))
-                .unwrap_or(false);
+            let use_member = expr.struct_ptr.is_some_and(|p| self.check_array_deref(fd, p));
             if use_member {
                 m |= modifiers::PRINT_LOAD_VALUE;
-                self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
-            } else {
-                self.push_member_through_pointer(Some(op_key(op)));
             }
             if let Some(sp) = expr.struct_ptr {
-                self.push_vn_ir_m(fd, arch, sp, load_op, m);
+                self.push_bitfield_path(&expr.expr, op, use_member, |printer| {
+                    printer.push_vn_ir_m(fd, arch, sp, load_op, m);
+                });
             }
-            self.push_bitfield_atom(&bitfield, op);
+            self.push_bitfield_atom(&bitfield, expr.expr.the_struct.as_deref(), op);
         } else {
             // Bound-symbol read: `symbol.field`.
-            self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
             if let Some(in0) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
-                self.push_vn_ir(fd, arch, in0, op);
+                let (base, read) = expr.value_base.unwrap_or((in0, op));
+                if expr.has_symbol && !expr.expr.member_path.is_empty() {
+                    self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
+                    self.push_bitfield_struct_symbol(fd, arch, base, read, &expr.expr);
+                } else {
+                    self.push_bitfield_path(&expr.expr, op, true, |printer| {
+                        if let Some(call) = expr.value_base.and_then(|_| {
+                            let node = fd.vbank().get(base)?;
+                            node.is_implied().then(|| node.get_def()).flatten()
+                        }).filter(|id| fd.obank().get(*id).is_some_and(|op|
+                            matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)))
+                        {
+                            printer.op_push_ir(fd, arch, call, Some(read));
+                        } else {
+                            printer.push_vn_ir(fd, arch, base, read);
+                        }
+                    });
+                }
             }
-            self.push_bitfield_atom(&bitfield, op);
+            self.push_bitfield_atom(&bitfield, expr.expr.the_struct.as_deref(), op);
         }
     }
 
@@ -10686,22 +10698,15 @@ impl PrintC {
         let struct_ptr = expr.struct_ptr.unwrap();
         // We assume the STORE is a statement.
         self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
-        let store_ptr = fd.obank().get(op).and_then(|o| o.get_in(1));
         let mut m = self.context.mods();
-        let use_member = store_ptr
-            .map(|p| self.check_bit_field_member(fd, p, &bitfield))
-            .unwrap_or(false);
+        let use_member = self.check_array_deref(fd, struct_ptr);
         if use_member {
             m |= modifiers::PRINT_STORE_VALUE;
-            self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(insert_op)));
-        } else {
-            self.push_member_through_pointer(Some(op_key(insert_op)));
         }
-        // C++ pushes the LHS (structPtr.field) then the RHS (insert value); the
-        // direct RPN engine renders in push order, so push the pointer + bitfield
-        // first (LHS of `=`), then the value.
-        self.push_vn_ir_m(fd, arch, struct_ptr, op, m);
-        self.push_bitfield_atom(&bitfield, op);
+        self.push_bitfield_path(&expr.expr, insert_op, use_member, |printer| {
+            printer.push_vn_ir_m(fd, arch, struct_ptr, op, m);
+        });
+        self.push_bitfield_atom(&bitfield, expr.expr.the_struct.as_deref(), op);
         // The value being written.
         if let Some(val) = fd.obank().get(insert_op).and_then(|o| o.get_in(1)) {
             self.push_vn_ir_m(fd, arch, val, op, self.context.mods());
@@ -10722,7 +10727,7 @@ impl PrintC {
         arch: &Architecture,
         out: VarnodeId,
         op: OpId,
-        expr: &crate::bitfield::expression::InsertExpression,
+        expr: &crate::bitfield::expression::BitFieldExpression,
     ) {
         let named = fd
             .vbank()
@@ -10739,8 +10744,8 @@ impl PrintC {
                     arch,
                     &name,
                     std::rc::Rc::clone(&st),
-                    expr.expr.offset_to_bit_struct as int8,
-                    st.get_size(),
+                    expr.offset_to_bit_struct as int8,
+                    expr.the_struct.as_ref().map_or(st.get_size(), |owner| owner.get_size()),
                     out,
                     op,
                     -1,
@@ -10788,9 +10793,9 @@ impl PrintC {
         // Passing the truncated Varnode size here instead would drive the walk into
         // the artificial `._<off>_<sz>_` member (`v1._0_1_.fieldb`).
         if let Some(out) = fd.obank().get(op).and_then(|o| o.get_out()) {
-            self.push_bitfield_struct_symbol(fd, arch, out, op, &expr);
+            self.push_bitfield_struct_symbol(fd, arch, out, op, &expr.expr);
         }
-        self.push_bitfield_atom(&bitfield, op);
+        self.push_bitfield_atom(&bitfield, expr.expr.the_struct.as_deref(), op);
         if let Some(val) = fd.obank().get(op).and_then(|o| o.get_in(1)) {
             self.push_vn_ir_m(fd, arch, val, op, self.context.mods());
         }

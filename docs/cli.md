@@ -3308,7 +3308,14 @@ the table is indexed by, or one it was copied from just above the comparison, wi
 no call in between that may overwrite it, and
 `jae` after `cmp $c` admits `c` cases where `ja` admits `c + 1`. A dispatch whose
 check compares another value, or that a branch enters between the check and the
-jump, is still not followed.
+jump, is still not followed. A block several branches enter is followed back the
+same way when all of them sit in one straight run that nothing else enters and
+that does not change the base (MSVC's `if (a && b && c) { ...; continue; }` above
+a switch). MSVC's byte-index switch (`movzx eax, byte ptr [rdi+rbx+map]; mov
+ecx,[rdi+rax*4+table]`) is read when its check compares the byte table's index:
+the jump table then has one entry per value the checked byte entries take, which
+must be every value up to the largest. A byte or halfword table indexed at
+another scale than its entry width, or sign-extended (`movsx`), is not read.
 
 A table the walk does not read is not silent. A computed jump whose target is an
 entry read out of a table (a pointer at an index scaled by its width, or a

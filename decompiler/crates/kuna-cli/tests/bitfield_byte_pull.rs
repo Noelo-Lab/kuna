@@ -270,3 +270,37 @@ fn field_read_from_a_read_modify_write_word_prints_before_both_stores() {
         assert!(!ret.contains("p->"), "{name}: return re-reads memory\n{body}");
     }
 }
+
+#[test]
+fn nested_bitfields_print_their_member_path_from_dwarf() {
+    let image = common::repo_root().join("tests/fixtures/bitfield-byte-pull/nested-dwarf4.o");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kuna"));
+    command.args(["decompile-all", image.to_str().unwrap(), "--json", "--max-fn-seconds", "5"]);
+    let output = common::process::required_output(&mut command);
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let code: std::collections::HashMap<String, String> = document["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            assert!(f["error"].is_null(), "{f}");
+            (f["name"].as_str().unwrap().to_owned(), f["code"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    for (name, text) in [
+        ("first_read", "returnp->inner.flag;"),
+        ("first_write", "p->inner.flag=n;"),
+        ("indexed_read", "returnp[i].inner.flag;"),
+        ("returned_read", "returnsnapshotp.inner.w.flag;"),
+        ("small_return", "returnsmall_snapshotp.w.flag;"),
+        ("shared_pointer", "=&p->inner.w;"),
+        ("set_options", "->low=a;"),
+        ("set_options", "->high=c;"),
+    ] {
+        let body = &code[name];
+        let flat = body.replace(['(', ')', ' '], "");
+        assert!(flat.contains(text) && !body.contains("ZPULL"), "{name}: expected {text}\n{body}");
+    }
+    let set = code["set_options"].replace(['(', ')', ' '], "");
+    assert_eq!(set.matches("=&p->holder.options;").count(), 1, "unused pointer copy\n{set}");
+}

@@ -43,6 +43,25 @@ fn insert_range_mask(data: &Funcdata, insert: OpId) -> uintb {
     res << least_bit_off
 }
 
+/// The PTRSUB defining `load`'s pointer when every reader of that pointer is an
+/// absorbed LOAD whose value only feeds recovered INSERTs, so no printed expression names it.
+fn unread_pointer(data: &Funcdata, load: OpId) -> Option<OpId> {
+    let pointer = data.vbank().get(data.obank().get(load)?.get_in(1)?)?;
+    let def = pointer.get_def()?;
+    if data.obank().get(def)?.code() != OpCode::CPUI_PTRSUB {
+        return None;
+    }
+    let only_inserts = |op: OpId| {
+        let read = data.obank().get(op)?;
+        (read.code() == OpCode::CPUI_LOAD && read.not_printed()).then_some(())?;
+        let value = data.vbank().get(read.get_out()?)?;
+        value.descend_iter().all(|use_op| {
+            data.obank().get(use_op).is_some_and(|o| o.code() == OpCode::CPUI_INSERT && o.does_special_printing())
+        }).then_some(())
+    };
+    pointer.descend_iter().all(|op| only_inserts(op).is_some()).then_some(def)
+}
+
 /// Info about a Varnode that can be treated as a write to a single bitfield (C++
 /// `BitFieldInsertTransform::InsertRecord`, bitfield.hh:69-80).
 #[derive(Debug, Clone)]
@@ -790,16 +809,16 @@ impl BitFieldInsertTransform {
     }
 
     /// Try to mark PTRSUB as part of INSERT (C++ `foldPtrsub`,
-    /// bitfield.cc:726-741).
+    /// bitfield.cc:726-741). A PTRSUB read only by absorbed LOADs whose values
+    /// feed nothing but INSERTs is printed nowhere and folds at any offset.
     fn fold_ptrsub(&self, data: &mut Funcdata, load_op: OpId) {
-        let vn = data.obank().get(load_op).unwrap().get_in(1).unwrap();
-        if !data.vbank().get(vn).map(|v| v.is_written()).unwrap_or(false) {
+        if let Some(ptrsub) = unread_pointer(data, load_op) {
+            data.op_mark_non_printing_pub(ptrsub);
             return;
         }
-        let ptrsub = data.vbank().get(vn).unwrap().get_def().unwrap();
-        if data.obank().get(ptrsub).unwrap().code() != OpCode::CPUI_PTRSUB {
+        let Some((vn, ptrsub)) = self.base.storage_ptrsub(data, load_op) else {
             return;
-        }
+        };
         let descend: Vec<OpId> = data.vbank().get(vn).unwrap().descend_iter().collect();
         for op in descend {
             let o = data.obank().get(op).unwrap();
