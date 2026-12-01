@@ -6408,9 +6408,15 @@ of chapter 03 reads the tree.
 The argument registers have trees of their own
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_argkeep.rs (seed)`), read
 only where a later call could take the register: from each direct call, the
-raw p-code after it is scanned forward, block by block, for a path on which no
-op writes the register before a direct call whose callee reads it, ending at an
-indirect call, a user op, a return or an indirect jump. For each register so
+raw p-code after it is scanned forward, each block's own ops and then every
+block after it, nearest first, for a path on which no op writes the register
+before a direct call whose callee reads it. A path goes on past such a call, as
+the value may cross it to the next reader, and ends at an indirect call, a user
+op, a return, an indirect jump or its fourth direct call; the scan stops after
+512 ops and 24 blocks. Every proof above is asked only for a register and a
+reader the scan recorded past the earlier call (`kuna_argkeep.rs
+(scanned_to)`), which keeps the bodies out of every call that carries nothing.
+For each register so
 carried, the tree of a callee whose walk stopped at a returning call is read
 with its decode stopping at the first write of that register
 (`kuna_callkeep.rs (read_register_tree)`), and cached per image by callee and
@@ -6420,8 +6426,9 @@ convention, being the second half of a returned pair; the heritage guard keeps
 it across a call whose callee never writes it when the scan found such a
 reader (`kuna_argkeep.rs (keeps_for_reader)`), which the value-returning arm of
 the return-storage proof refuses for want of one. Whether a callee's tree never
-takes a register is answered for the registers the scan carried past it and for
-every argument register of a call it found reading one.
+takes a register is read only where the callee's own walk hands the register,
+unwritten, to a direct call: for the registers the scan carried past the callee,
+and for the argument registers after the one a reader it found reads.
 
 When the classification says `ScalarPair`, `build_call_output_pair` completes the
 stubbed multi-trial branch: the CALL gains the `join`-space output covering both
