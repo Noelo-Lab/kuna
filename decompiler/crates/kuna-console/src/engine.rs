@@ -5430,6 +5430,9 @@ pub(crate) fn bootstrap_object(
     let elfv1_tocs = loader.elfv1_descriptors().entry_tocs();
     let image_elfv1_toc = !loader.elfv1_descriptors().0.is_empty();
     let elf_functions = loader.elf_function_provenance().clone();
+    let call_imports: Vec<u64> = elf_functions.imports.iter().copied()
+        .chain(loader.reloc_symbols().iter().filter(|s| s.undefined).map(|s| s.vma))
+        .collect();
     let loader_aliases = loader.func_symbol_aliases();
 
     // (kuna `litpoolconst`) The image's executable read-only regions, read off the
@@ -5595,6 +5598,8 @@ pub(crate) fn bootstrap_object(
     let description = sleigh.base().unwrap().get_description().to_string();
 
     let mut prog = empty_program(sleigh, registry, ProgramContainer::Object, description);
+    prog.arch_mut().loader_call_imports = Rc::new(call_imports.iter()
+        .map(|&entry| Address::new(Rc::clone(&code_space), entry)).collect());
     if let Some(linkage) = mips_linkage {
         let (elf32, little) = (linkage.elf32, linkage.little);
         prog.arch_mut().loader_transfer_sites = Rc::new(linkage.transfers.into_iter()
