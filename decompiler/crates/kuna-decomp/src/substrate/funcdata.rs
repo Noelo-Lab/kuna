@@ -337,6 +337,9 @@ pub struct Funcdata {
     /// (kuna `earlyrestart`) Set when heritage bumped a space's dead-code delay
     /// in this pass: the analysis is about to be thrown away and redone.
     kuna_restart_now: bool,
+    /// (kuna `loweredswitch auto`) What this pass knows about a restart
+    /// requested for a bit-test switch.
+    kuna_install_probe: crate::p2_lift::kuna_installprobe::InstallProbe,
     /// (kuna `deadwaves`) While a rule pool's pass records it, every op
     /// dead-op removal took out and the Varnodes it read
     /// (`infra/action.rs (ActionPool::apply_wave)`).
@@ -934,6 +937,7 @@ impl Funcdata {
             kuna_chainfold_given_up: false,
             kuna_chainfold_granted: false,
             kuna_restart_now: false,
+            kuna_install_probe: Default::default(),
             dead_wave_log: None,
             dead_cascade_now: false,
             render_budget: None,
@@ -2528,6 +2532,7 @@ impl Funcdata {
     /// remaining annotation Varnodes.  A no-op if the op has no registered spec.
     pub fn delete_call_specs(&mut self, op: OpId) {
         if let Some(idx) = self.qlst.iter().position(|fc| fc.get_op() == op) {
+            self.kuna_install_probe.note_dropped_call();
             self.affecting_ops_changed();
             self.qlst.remove(idx);
         }
@@ -2884,6 +2889,12 @@ impl Funcdata {
     /// (kuna `earlyrestart`) Record that heritage bumped a dead-code delay.
     pub fn kuna_set_restart_now(&mut self) {
         self.kuna_restart_now = true;
+    }
+
+    /// (kuna `loweredswitch auto`) What this pass knows about a restart
+    /// requested for a bit-test switch.
+    pub(crate) fn kuna_install_probe_mut(&mut self) -> &mut crate::p2_lift::kuna_installprobe::InstallProbe {
+        &mut self.kuna_install_probe
     }
 
     /// (kuna `deadcascade`) Set whether dead-op removal in the running pool
@@ -3686,6 +3697,9 @@ impl Funcdata {
     }
     /// Toggle whether analysis needs to be restarted (C++ `setRestartPending`).
     pub fn set_restart_pending(&mut self, val: bool) {
+        if val {
+            self.kuna_install_probe.note_restart_request();
+        }
         self.flags = if val {
             self.flags | funcdata_flags::restart_pending
         } else {
@@ -4825,6 +4839,7 @@ impl Funcdata {
         self.kuna_chainfold_given_up = false;
         self.kuna_chainfold_granted = false;
         self.kuna_restart_now = false;
+        self.kuna_install_probe = Default::default();
         self.kuna_infertypes_settled = false;
         self.kuna_latch_joins = 0;
         self.kuna_latch_blocks.clear();
