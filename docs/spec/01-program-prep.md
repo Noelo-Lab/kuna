@@ -11301,7 +11301,10 @@ wants, so the slice goes on from it. That is MSVC's `if (a && b && c) { ...;
 continue; }` above a switch, each failed test a jump to the dispatch block and
 the guarded arm ending in `jmp`. Branches from two runs, a run another branch
 enters, or a run that loads another base between its branches stop the slice as
-before. The other shape is MSVC's byte-index (two-level) switch: `movzx eax,
+before. As with a head one branch enters, the branches are the ones decoded when
+the walk reaches the jump: a branch the breadth-first walk decodes later is not
+seen, so the base read is the one the decoded paths into the head carry. The
+other shape is MSVC's byte-index (two-level) switch: `movzx eax,
 byte ptr [rdi+rbx+map]; mov ecx,[rdi+rax*4+table]`, whose `cmp ebx,0x23; ja`
 bounds the byte table's index and not the jump table's. When the selector,
 followed up from the table-address sum, reaches a byte or halfword load, that
@@ -11310,8 +11313,15 @@ address is a constant-based map at an unknown index, the selector goes on to the
 map's index, and a check of that register counts map entries. The jump table
 then has one entry per value the first that many map entries take, read out of
 the read-only image, and they must be every value from zero to the largest: a
-map that skips a value is not read. A check inside the near window keeps its
-reading, so only a read that crossed, or a far check, counts through a map.
+map that skips a value is not read. Those are the entries the code reads only
+when the map's index reaches its address scaled by exactly the entry width
+(`[rdi+rbx+map]` for a byte, `[rdi+rbx*2+map]` for a halfword, counting any
+`shl` or `lea` scaling between the check and the load) and the entry is
+zero-extended: a byte map indexed `*2`, or a halfword map indexed `*1`, reads
+other bytes than the first that many entries, and a sign-extended (`movsx`)
+entry with its top bit set indexes below the table, so neither is read. A check
+inside the near window keeps its reading, so only a read that crossed, or a far
+check, counts through a map.
 
 Over 831 binaries (decbench x86-64, ARM and i386 PE at three optimization
 levels, MSVC and MinGW x64 PEs, Rust, AArch64 and system libraries up to

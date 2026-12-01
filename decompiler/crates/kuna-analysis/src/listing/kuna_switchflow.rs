@@ -58,6 +58,9 @@
 //!   [rdi+rax*4+table]`), the checked range check bounds the map's index
 //!   ([`MapRead`]), and the table holds one entry per value the map's checked
 //!   entries take: they must be every value up to the largest ([`map_cases`]).
+//!   The map's index must be scaled by exactly the entry width, and a map the
+//!   code sign-extends is not followed: either reads other entries than the
+//!   checked ones.
 
 use std::rc::Rc;
 
@@ -281,19 +284,38 @@ pub(super) type MapAt<'m> = &'m dyn Fn(u64, usize, &[FullOp]) -> Option<MapRead>
 /// sum through copies, extensions and scaling by a constant, as the range
 /// check search steps back over each instruction, and through one map read
 /// ([`MapRead`]) to the map's own index. A call ends it unless the calling
-/// convention preserves the register.
+/// convention preserves the register. Past a map read the index holds only
+/// while the scaling it passed is the map's entry width (`stride`); a sign
+/// extension of a byte or halfword (`signed`) keeps it out of a map read.
 pub(super) struct Selector<'m> {
     site: Option<(u64, usize)>,
     key: Option<Key>,
     map_at: Option<MapAt<'m>>,
     map: Option<MapRead>,
+    stride: Option<u64>,
+    signed: bool,
 }
 
 impl<'m> Selector<'m> {
     /// `index` is the addend of the table-address sum the fold could not value:
     /// (instruction, op, varnode).
     pub(super) fn new(index: Option<(u64, usize, Key)>, map_at: Option<MapAt<'m>>) -> Self {
-        Selector { site: index.map(|(at, op, _)| (at, op)), key: index.map(|(_, _, key)| key), map_at, map: None }
+        Selector {
+            site: index.map(|(at, op, _)| (at, op)),
+            key: index.map(|(_, _, key)| key),
+            map_at,
+            map: None,
+            stride: Some(1),
+            signed: false,
+        }
+    }
+
+    /// Multiplies the map index's stride by `by` once the search is past the
+    /// map read; an overflow leaves it unknown.
+    fn scale(&mut self, by: Option<u64>) {
+        if self.map.is_some() {
+            self.stride = self.stride.zip(by).and_then(|(s, by)| s.checked_mul(by));
+        }
     }
 
     /// The map the index passed through, once the search has stepped back past it.
@@ -332,10 +354,24 @@ impl<'m> Selector<'m> {
                 return;
             }
             let next = match op.opcode {
-                OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT => input(0),
-                OpCode::CPUI_INT_MULT | OpCode::CPUI_INT_LEFT if constant(1) => input(0),
-                OpCode::CPUI_INT_MULT if constant(0) => input(1),
-                OpCode::CPUI_LOAD if self.map.is_none() && matches!(key, Key::Tmp(_, 1 | 2)) => {
+                OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => input(0),
+                OpCode::CPUI_INT_SEXT => {
+                    self.signed |= op.ins.first().is_some_and(|vn| vn.size <= 2);
+                    input(0)
+                }
+                OpCode::CPUI_INT_MULT if constant(1) => {
+                    self.scale(Some(op.ins[1].offset));
+                    input(0)
+                }
+                OpCode::CPUI_INT_LEFT if constant(1) => {
+                    self.scale(u32::try_from(op.ins[1].offset).ok().and_then(|c| 1u64.checked_shl(c)));
+                    input(0)
+                }
+                OpCode::CPUI_INT_MULT if constant(0) => {
+                    self.scale(Some(op.ins[0].offset));
+                    input(1)
+                }
+                OpCode::CPUI_LOAD if self.map.is_none() && !self.signed && matches!(key, Key::Tmp(_, 1 | 2)) => {
                     self.map = self.map_at.and_then(|map_at| map_at(at, i, all)).filter(|m| m.index.0 == at);
                     self.map.map(|m| m.index.2)
                 }
@@ -351,9 +387,11 @@ impl<'m> Selector<'m> {
     }
 
     /// The register holding the index where the search stands, once it has
-    /// stepped back past the sum.
+    /// stepped back past the sum, and past a map read only while it indexes
+    /// the map by whole entries.
     pub(super) fn key(&self) -> Option<Key> {
-        self.key.filter(|_| self.site.is_none())
+        let whole = self.map.is_none_or(|m| self.stride == Some(u64::from(m.width)));
+        self.key.filter(|_| self.site.is_none() && whole)
     }
 }
 

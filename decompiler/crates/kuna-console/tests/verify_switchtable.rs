@@ -556,7 +556,7 @@ fn assert_unread(idx: &XrefIndex, unread: &[(&str, u64, [u64; 4])]) {
 /// The dispatches of `switchflow2_x86_64` (issue #1824's follow-up) whose base
 /// the slice reaches only past a block several branches of one run enter, or
 /// whose range check bounds a byte table's index rather than the jump table's.
-const FLOW2: [Gcc; 2] = [
+const FLOW2: [Gcc; 3] = [
     Gcc {
         shape: "MSVC: a byte-index switch after another switch on one base",
         dispatch: 0x100010,
@@ -571,19 +571,31 @@ const FLOW2: [Gcc; 2] = [
         cases: [0x1000c3, 0x1000ca, 0x1000d1, 0x1000d8],
         callees: [0x10026b, 0x10026d, 0x10026f, 0x100271],
     },
+    Gcc {
+        shape: "MSVC: a halfword-index switch, its table indexed by twice the selector",
+        dispatch: 0x10033a,
+        branch: 0x100363,
+        cases: [0x100365, 0x10036a, 0x10036f, 0x100374],
+        callees: [0x10041a, 0x10041c, 0x10041e, 0x100420],
+    },
 ];
 
 /// Dispatches of `switchflow2_x86_64` that must read no table: a byte table
 /// that skips a value, a check of another register than the byte table's
 /// index, a run that loads another base between its branches into the
-/// dispatch block, a run another branch enters between them, and branches
-/// into the dispatch block from two runs.
-const UNREAD2: [(&str, u64, [u64; 4]); 5] = [
+/// dispatch block, a run another branch enters between them, branches into
+/// the dispatch block from two runs, a byte table indexed at twice its
+/// width, a halfword table indexed at its byte offset, and a sign-extended
+/// byte table.
+const UNREAD2: [(&str, u64, [u64; 4]); 8] = [
     ("byte table that skips a value", 0x100116, [0x100273, 0x100275, 0x100277, 0x100279]),
     ("check of another register than the byte table's index", 0x100157, [0x10027b, 0x10027d, 0x10027f, 0x100281]),
     ("run that loads another base", 0x1001a3, [0x100283, 0x100285, 0x100287, 0x100289]),
     ("run another branch enters", 0x1001f6, [0x10028b, 0x10028d, 0x10028f, 0x100291]),
     ("branches from two runs", 0x10024c, [0x100293, 0x100295, 0x100297, 0x100299]),
+    ("byte table indexed at twice its width", 0x1003a4, [0x100422, 0x100424, 0x100426, 0x100428]),
+    ("halfword table indexed at its byte offset", 0x1003d9, [0x10042a, 0x10042c, 0x10042e, 0x100430]),
+    ("sign-extended byte table", 0x10040e, [0x100432, 0x100434, 0x100436, 0x100438]),
 ];
 
 /// A byte-index table counts the values its byte table takes under the
@@ -596,9 +608,10 @@ fn a_byte_index_table_or_a_block_one_run_enters_reaches_exactly_the_cases() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A byte table that skips a value, a check of another register, or branches
-/// into the dispatch block that do not all leave one run with one base, read
-/// no table.
+/// A byte table that skips a value, a check of another register, branches
+/// into the dispatch block that do not all leave one run with one base, or a
+/// byte or halfword table read at another scale than its width or
+/// sign-extended, read no table.
 #[test]
 fn a_sparse_byte_table_or_branches_with_different_bases_read_no_table() {
     assert_unread(&index_of("switchflow2_x86_64"), &UNREAD2);

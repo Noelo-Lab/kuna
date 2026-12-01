@@ -3304,7 +3304,8 @@ that does not change the base (MSVC's `if (a && b && c) { ...; continue; }` abov
 a switch). MSVC's byte-index switch (`movzx eax, byte ptr [rdi+rbx+map]; mov
 ecx,[rdi+rax*4+table]`) is read when its check compares the byte table's index:
 the jump table then has one entry per value the checked byte entries take, which
-must be every value up to the largest.
+must be every value up to the largest. A byte table indexed at another scale
+than its entry width, or sign-extended (`movsx`), is not read.
 
 A table the walk does not read is not silent. A computed jump whose target is an
 entry read out of a table (a pointer at an index scaled by its width, or a
