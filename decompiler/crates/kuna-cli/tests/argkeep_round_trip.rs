@@ -29,18 +29,20 @@ const PRELUDE: &str = "#include <stdbool.h>\n#include <stdio.h>\n#define ARGKEEP
 
 /// Runs each printed caller and its source twin from the same globals through
 /// prototype-less pointers and compares the results and the globals after.
+/// Every printed caller returns a 4-byte integer and takes pointers and `int`s,
+/// so the call reads exactly the width the printed definition returns.
 const MAIN: &str = r#"
-#define F(f) ((long (*)())(void (*)())f)
+#define F(f) ((int (*)())(void (*)())f)
 static int bad;
 static int inputs[5][2] = {{1, 2}, {6, -3}, {0, 9}, {-7, 4}, {100, 31}};
 static void reset(void) { sink = 1000; sink2 = 3; for (int i = 0; i < 8; i++) slots[i] = i * 11; }
 static int state(void) { int h = sink * 31 + sink2; for (int i = 0; i < 8; i++) h = h * 7 + slots[i]; return h; }
 #define RUN(f) for (int k = 0; k < 5; k++) { \
-    reset(); int got = (int)F(f)(inputs[k], inputs[k][1]); int gs = state(); \
+    reset(); int got = F(f)(inputs[k], inputs[k][1]); int gs = state(); \
     reset(); int want = s_##f(inputs[k], inputs[k][1]); \
     if (got != want || gs != state()) { printf("%s on input %d: %d, want %d\n", #f, k, got, want); bad++; } }
 #define RUN1(f) for (int k = 0; k < 5; k++) { \
-    reset(); int got = (int)F(f)(inputs[k]); int gs = state(); \
+    reset(); int got = F(f)(inputs[k]); int gs = state(); \
     reset(); int want = s_##f(inputs[k]); \
     if (got != want || gs != state()) { printf("%s on input %d: %d, want %d\n", #f, k, got, want); bad++; } }
 int main(void) {
@@ -83,6 +85,14 @@ fn an_argument_kept_across_a_call_round_trips_through_the_printed_c() {
     assert_eq!(rc, 0, "{err}");
     let callers = printed_callers(&text);
     assert!(callers.contains("take3(") && callers.contains("drop("), "{text}");
+    for head in callers.lines().filter(|l| l.contains(" k_") && l.ends_with(')')) {
+        let params = head.split_once('(').map_or("", |(_, p)| p.trim_end_matches(')'));
+        assert!(
+            (head.starts_with("int ") || head.starts_with("unsigned int "))
+                && params.split(',').all(|p| p.contains('*') || p.trim_start().starts_with("int ")),
+            "the harness calls each caller as `int f()` with pointers and ints: {head}"
+        );
+    }
     let program = format!("{PRELUDE}{}\n{callers}\n{MAIN}", reference());
     for cc in &compilers {
         for level in ["-O0", "-O2"] {
