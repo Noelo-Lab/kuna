@@ -58,6 +58,9 @@ struct Node {
 
 /// A bit-test switch of `data`, with the block whose branch it replaces.
 pub(crate) fn recover(data: &Funcdata) -> Option<(BlockId, KunaLoweredSwitchRecord)> {
+    if !shifts_a_constant(data) {
+        return None;
+    }
     let mut nodes: BTreeMap<BlockId, Node> = BTreeMap::new();
     let mut order: Vec<BlockId> = Vec::new();
     for i in 0..data.bblocks_get_size() {
@@ -99,6 +102,16 @@ pub(crate) fn recover(data: &Funcdata) -> Option<(BlockId, KunaLoweredSwitchReco
         }
     }
     None
+}
+
+/// True when some op shifts a constant by a computed amount, which every bit
+/// test does.
+fn shifts_a_constant(data: &Funcdata) -> bool {
+    data.obank().iter_alive().filter_map(|op| data.obank().get(op)).any(|o| {
+        matches!(o.code(), OpCode::CPUI_INT_LEFT | OpCode::CPUI_INT_RIGHT)
+            && o.get_in(0).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.is_constant())
+            && o.get_in(1).and_then(|a| data.vbank().get(a)).is_some_and(|a| !a.is_constant())
+    })
 }
 
 /// True when `b` can continue a tree over `x`: a node over `x` that computes

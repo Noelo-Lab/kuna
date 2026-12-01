@@ -60,9 +60,10 @@ pub struct Shape {
 impl Shape {
     /// The shape of `data` as structured and prototyped now.
     pub fn measure(data: &Funcdata) -> Shape {
+        let (gotos, arm_gotos) = census(data);
         let mut shape = Shape {
-            gotos: printed_gotos(data),
-            arm_gotos: census(data, true),
+            gotos,
+            arm_gotos,
             params: data.get_func_proto().num_params(),
             output: data.get_func_proto().get_output().get_size(),
             ..Shape::default()
@@ -109,14 +110,14 @@ impl Shape {
 /// ([`goto_rewrites`](crate::p8_structure::kuna_gotonext::goto_rewrites)) neither
 /// leaves out nor prints as `break;`, and the edges of multi-goto blocks.
 pub(crate) fn printed_gotos(data: &Funcdata) -> int4 {
-    census(data, false)
+    census(data).0
 }
 
-/// [`printed_gotos`], with `arms_once` leaving out the goto block of a switch's
+/// [`printed_gotos`], and the same count without the goto block of a switch's
 /// head, whose edges are the switch's arms.
-fn census(data: &Funcdata, arms_once: bool) -> int4 {
+fn census(data: &Funcdata) -> (int4, int4) {
     let graph = data.sblocks_ref();
-    let Some(root) = graph.root else { return 0 };
+    let Some(root) = graph.root else { return (0, 0) };
     let rw = crate::p8_structure::kuna_gotonext::goto_rewrites(
         graph,
         root,
@@ -124,6 +125,7 @@ fn census(data: &Funcdata, arms_once: bool) -> int4 {
         &crate::p8_structure::kuna_switchmerge::SwitchPlans::default(),
     );
     let mut n = 0;
+    let mut arms = 0;
     let mut stack: Vec<BlockId> = vec![root];
     while let Some(b) = stack.pop() {
         let blk = graph.block(b);
@@ -134,10 +136,10 @@ fn census(data: &Funcdata, arms_once: bool) -> int4 {
                 }
             }
             BlockType::MultiGoto => {
-                let arms = blk.get_parent().is_some_and(|p| graph.block(p).get_type() == BlockType::Switch);
                 if let crate::block::BlockKind::MultiGoto { gotoedges, .. } = blk.kind() {
-                    if !(arms_once && arms) {
-                        n += gotoedges.len() as int4;
+                    n += gotoedges.len() as int4;
+                    if blk.get_parent().is_some_and(|p| graph.block(p).get_type() == BlockType::Switch) {
+                        arms += gotoedges.len() as int4;
                     }
                 }
             }
@@ -159,7 +161,7 @@ fn census(data: &Funcdata, arms_once: bool) -> int4 {
         }
         stack.extend(blk.get_list().iter().copied());
     }
-    n
+    (n, n - arms)
 }
 
 /// True when the last block `blk` runs, through nested lists, is a switch.

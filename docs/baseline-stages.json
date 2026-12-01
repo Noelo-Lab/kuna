@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5947,
-    5947
+    5955,
+    5955
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -239,6 +239,14 @@
     "data:BE CASP: store zero from XZR at base plus eight",
     "data:BE CASP: write back the first word",
     "data:BE CASP: write back the second word",
+    "data:BITSWITCH #1: ecdsa's and vowel's bit tests print as switches (pass 1)",
+    "data:BITSWITCH #2: ecdsa's labels are the bits of 0xc44 (pass 1)",
+    "data:BITSWITCH #3: vowel's first arm is the bits of 0x104111 from 'a' (pass 1)",
+    "data:BITSWITCH #4: vowel's second arm is the bits of 0xe from 'a' (pass 1)",
+    "data:BITSWITCH #5: no label beyond the masks' bits (pass 1)",
+    "data:BITSWITCH #6: skipws, compiled at -O2, keeps its bit test (pass 1)",
+    "data:BITSWITCH #7: with loweredswitch on ecdsa_on prints the bit test (pass 2)",
+    "data:BITSWITCH #8: with loweredswitch on vowel_on prints both masks (pass 2)",
     "data:BODYREADS #1: off, the recursive call drops key",
     "data:BODYREADS #2: on, the recursive call passes key",
     "data:BODYREADS #3: on, key is the int its read needs",
