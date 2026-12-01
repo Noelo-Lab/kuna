@@ -56,7 +56,7 @@ f20f108708010000f20f114424f889f0f30f104484f8c3
 ^  unsigned long v1;.*$
 ^  $
 ^  v1 = \(\(unsigned long \*\)a0\)\[0x21\];$
-^  return \(\(unsigned int \*\)&amp;v1\)\[a1\];$
+^  return \(\(float4 \*\)&amp;v1\)\[a1\];$
 </stringmatch>
 <stringmatch name="EPILOGUE-POP-SYSV #3: no function returns the popped slot" min="0" max="0">^unsigned long (twice|halfsel)\(</stringmatch>
 <stringmatch name="EPILOGUE-POP-SYSV #4: a constant pushed and popped stays the return" min="1" max="1">

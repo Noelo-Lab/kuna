@@ -3084,6 +3084,35 @@ printer spells every NaN `NAN` or `-NAN`, which compile back to the canonical
 quiet NaN, so a NaN with any other payload, a signalling NaN included, refuses,
 which is what keeps a literal-pool `vldr s0` of 0x7fc00123 its bits.
 
+One of `protoorder`'s refusals gives way here: the one for a value loaded
+through a frame address, which refuses every callee vote because the type
+would reach the frame through the load's pointer. A function that returns such
+a value in a float register returns a float whatever its frame holds. GH-1969's
+`float get3(void *s, unsigned i) { double d = *(double *)((char *)s + 0x108);
+return ((float *)&d)[i]; }` spills the double and picks one half of it with
+`movss -0x8(%rsp,%rax,4),%xmm0`, and it printed `unsigned int get3(..)`, which
+returns in `eax`. So the refusal is lifted
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_framereload.rs (reloaded_float)`)
+where the frame load is all that refuses: every member of the value's family is
+a copy, a join or a load through the frame, none in the frame itself, and each
+is read only by copies, joins, float ops and a RETURN in a float-class
+register. The frame memory the load reads must also hold floats
+(`kuna_framereload.rs (frame_holds_floats)`). That memory is the frame Symbol
+the load's base offset falls in (the restructure lays one out before every type
+pass) together with the load's own bytes. Every Varnode over it, and every
+other value a frame pointer loads from or stores into it, must be made and used
+as a float is (`kuna_floatreg.rs (only_moved_as_a_float)`) and be no narrower
+than the load. An integer computed into one element (`unsigned v[2] = {x + 1,
+y * 3}` reloaded as a float, or a second index reading an element as an `int`)
+would print as a union pun, and the array would split into scalars the index
+reads past. A `double` array copied in four-byte pieces would split the same
+way. Where it holds, the float reaches the frame through the load's pointer:
+`float f3(float *p, unsigned i) { float v[2] = {p[0], p[1]}; g(); return
+v[i & 1]; }` prints `float f3(float *a0,..)` over a `float v1[2]`, and the
+spilled double of `get3` keeps its own type and is read through a `float *`
+cast. Nothing in the rule is x86's: AArch64's `ldr s0` from a frame array takes
+it the same way.
+
 The function returns one type in the register, so the candidate for one
 RETURN's value answers for every value a live RETURN hands back in that slot
 (`kuna_floatreg.rs (returned_beside)`): each is checked as above, and a constant
