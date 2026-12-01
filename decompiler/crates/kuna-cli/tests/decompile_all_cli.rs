@@ -3662,6 +3662,47 @@ fn a_float_handed_on_through_wrappers_to_an_integer_round_trips() {
     }
 }
 
+/// `floatlane_calls_x86_64.o` (gcc -O2 shapes, assembled from the `.s`):
+/// `narrow` and `fromint` clear `xmm0` before writing its low lane and return
+/// a `float`; `sel` and `pick` tail-call them and clear `xmm0` on their other
+/// path, so each heritages the whole 16-byte `xmm0` around the tail call. The
+/// call's result is the 8-byte float slot inside that range, which only a
+/// callee recovered `void` was given, so each caller dropped it
+/// (`fromint(a0); return v1;`) and `pick`, whose other path returns the
+/// cleared register, printed `double`. The tail call now reads the 4-byte
+/// float its callee returns, the caller returns a `float`, and the printed
+/// functions, compiled with gcc and clang, compute the fixture's values.
+#[test]
+fn a_tail_call_returns_a_float_callee_result_in_the_low_lane_of_xmm0() {
+    let sp = specs();
+    let bin = repo_root()
+        .join("decompiler/crates/kuna-analysis/tests/fixtures/floatlane_calls_x86_64.o")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    let printed = printed_functions(&stdout, &["narrow ", "fromint ", "sel ", "pick "]);
+    for want in [
+        "float sel(int a0,int a1)",
+        "  return fromint(a0); // tail-call",
+        "float pick(double *a0,int a1)",
+        "  return narrow(a0); // tail-call",
+    ] {
+        assert!(printed.contains(want), "missing `{want}`:\n{printed}");
+    }
+    let src = format!(
+        "#include <stdio.h>\n#include <string.h>\n{printed}\n\
+         static unsigned b(float f) {{ unsigned u; memcpy(&u, &f, 4); return u; }}\n\
+         int main(void) {{\n  double d = 2.5, n = -0.0;\n  \
+         printf(\"%x %x %x %x %x\\n\", b(sel(7, 5)), b(sel(7, 1)), b(pick(&d, 1)), b(pick(&d, 0)), b(pick(&n, 1)));\n  \
+         return 0;\n}}\n"
+    );
+    for (cc, got) in compile_and_run_each("floatlane-calls", &src) {
+        assert_eq!(got, "40e00000 3f800000 40200000 0 80000000", "{cc}: the printed C computes something else:\n{printed}");
+    }
+}
+
 /// `floatret_pair32_{i386_O2,arm_O0}.o`: `use` reads a 64-bit result in two
 /// registers from `hi` (`call zsum; or $0xff,%edx`) and from `wrap` (`call
 /// ins16; ret`). Returned in `eax` alone, `hi` dropped the `0xff` its high

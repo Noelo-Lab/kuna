@@ -687,21 +687,20 @@ fn collect_data_sym<'a>(
     if size == 0 {
         return;
     }
-    let name = match sym.name_bytes() {
-        Ok(n) if !n.is_empty() => crate::loader::elf_plt::strip_version(n),
-        _ => return,
-    };
-    if name.is_empty() {
-        return;
-    }
-    // (kuna `symbolnamechars`, GH-340) A data symbol's name reaches emitted C
-    // exactly as a function symbol's does, so it is sanitized at the same mint.
-    // Defer identifier folding until all data names can be reserved together.
-    let data_mode = if mode == NameChars::Ident { NameChars::Safe } else { mode };
-    let name = sanitize_symbol_name_bytes(&name, data_mode).into_owned();
+    let Some(name) = data_symbol_name(sym, mode) else { return };
     if seen.insert(addr) {
         out.push(DataSym { addr, name, size });
     }
+}
+
+fn data_symbol_name<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<Vec<u8>> {
+    let name = crate::loader::elf_plt::strip_version(sym.name_bytes().ok()?);
+    if name.is_empty() {
+        return None;
+    }
+    // Defer identifier folding until all data names can be reserved together.
+    let data_mode = if mode == NameChars::Ident { NameChars::Safe } else { mode };
+    Some(sanitize_symbol_name_bytes(&name, data_mode).into_owned())
 }
 
 /// (kuna `dynrelocs`) Store `value` into the `width`-byte slot at `vma`, in the
@@ -1469,6 +1468,25 @@ impl ObjectLoadImage {
             }
         }
 
+        // Name the pointer word, whose size follows the ELF class even for N32.
+        // Mapping the referent's name here would lose a dereference. Any symbol
+        // of the object, defined or not, keeps the proposed spelling if it has it.
+        if !layout.data_slots.is_empty() {
+            let mut names: HashSet<Vec<u8>> = funcsyms.iter().chain(&funcsym_aliases)
+                .map(|s| s.name.clone())
+                .chain(file.symbols().filter_map(|s| data_symbol_name(&s, namechars)))
+                .collect();
+            let size = if file.is_64() { 8 } else { 4 };
+            for (idx, addr) in layout.data_slots {
+                let Ok(sym) = file.symbol_by_index(idx) else { continue };
+                let Some(symbol) = data_symbol_name(&sym, namechars) else { continue };
+                let name = [b"ptr_".as_slice(), &symbol].concat();
+                if names.insert(name.clone()) {
+                    datasyms.push(DataSym { addr, name, size });
+                }
+            }
+        }
+
         Ok(ObjectLoadImage {
             runtime_code_relocation: true,
             filename: filename.to_string(),
@@ -1722,7 +1740,8 @@ impl ObjectLoadImage {
     /// The engine installs each as a named, `undefined<size>`-typed global so a
     /// memory access of the object renders the symbol name (`optind`) rather than
     /// `dat_<addr>`, matching IDA Pro and Ghidra. A relocatable object's entries
-    /// carry their section's synthetic load VMA.
+    /// carry their section's synthetic load VMA. On MIPS the collection also
+    /// names the pointer-sized words allocated for weak data references.
     pub fn data_symbols(&self) -> Vec<(u64, String, u64)> {
         self.datasyms
             .iter()
@@ -1974,6 +1993,9 @@ impl LoadImage for ObjectLoadImage {
             .map(|(addr, name)| (addr.wadd(badjust), name)).collect();
         for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases) {
             s.addr = s.addr.wadd(badjust);
+        }
+        for sym in &mut self.datasyms {
+            sym.addr = sym.addr.wadd(badjust);
         }
         for (part, parent) in &mut self.func_split_parts {
             *part = part.wadd(badjust);
@@ -3366,6 +3388,59 @@ mod tests {
         image.adjust_vma(0x2000);
         assert_eq!(image.import_slot_ranges(), slots.iter().map(|&(lo, hi)| (lo + 0x2000, hi + 0x2000)).collect::<Vec<_>>());
         assert_eq!(image.function_address_aliases(), aliases.iter().map(|&(a, c)| (a + 0x2000, c + 0x2000)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn mips_weak_data_names_follow_the_pointer_words() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/mips-weak-data");
+        for (abi, width) in [("o32", 4), ("n32", 4), ("64", 8)] {
+            for endian in ["be", "le"] {
+                let path = dir.join(format!("slots-{abi}-{endian}.o"));
+                let mut image = ObjectLoadImage::open(path.to_str().unwrap()).unwrap();
+                image.attach_to_space(Rc::clone(manager().get_default_code_space().unwrap()));
+                let data = image.data_symbols();
+                let slots = image.import_slot_ranges();
+                let mut names = Vec::new();
+                for (addr, name, size) in &data {
+                    if slots.contains(&(*addr, addr + size)) {
+                        assert_eq!(*size, width);
+                        assert!(!image.func_symbols().iter().any(|(entry, _)| entry == addr));
+                        names.push(name.as_str());
+                    }
+                }
+                names.sort_unstable();
+                assert_eq!(names, ["ptr_optional_address", "ptr_optional_bytes", "ptr_optional_word"]);
+                assert!(data.iter().any(|(_, name, _)| name == "ptr_shadow"));
+                assert!(image.func_symbols().iter().any(|(_, name)| name == "optional_function"));
+                image.adjust_vma(0x2000);
+                assert_eq!(image.data_symbols(), data.into_iter()
+                    .map(|(addr, name, size)| (addr + 0x2000, name, size)).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn mips_weak_data_name_yields_to_an_undefined_symbol() {
+        use object::write::{Object, Relocation, Symbol, SymbolSection};
+        let mut obj = Object::new(object::BinaryFormat::Elf, object::Architecture::Mips64, object::Endianness::Big);
+        let refs = obj.add_section(Vec::new(), b".rodata".to_vec(), object::SectionKind::ReadOnlyData);
+        obj.append_section_data(refs, &[0; 16], 8);
+        let mut add = |name: &[u8], weak| obj.add_symbol(Symbol {
+            name: name.to_vec(), value: 0, size: 0, kind: object::SymbolKind::Unknown,
+            scope: object::SymbolScope::Linkage, weak, section: SymbolSection::Undefined,
+            flags: object::SymbolFlags::None,
+        });
+        let (x, y) = (add(b"x", true), add(b"y", true));
+        add(b"ptr_x", false);
+        for (offset, symbol) in [(0, x), (8, y)] {
+            obj.add_relocation(refs, Relocation {
+                offset, symbol, addend: 0, flags: object::write::RelocationFlags::Elf { r_type: object::elf::R_MIPS_64 },
+            }).unwrap();
+        }
+        let image = ObjectLoadImage::from_bytes("synthetic", &obj.write().unwrap()).unwrap();
+        let names: Vec<_> = image.data_symbols().into_iter().map(|(_, name, _)| name).collect();
+        assert_eq!(names, ["ptr_y"]);
     }
 
     /// A MIPS object's foldable GOT pieces exclude its import slots, which

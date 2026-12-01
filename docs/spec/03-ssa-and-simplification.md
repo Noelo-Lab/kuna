@@ -1005,7 +1005,21 @@ an ELF import's PLT entry gains the `double` return (`double difftime(void)`)
 and its callers keep the read unassigned. A single-function decompile, a
 `decompile-all` with `protoorder off`, and a call through a PE import's IAT
 slot or a function pointer have no ledger entry for the callee, and connect
-the result.
+the result. A tail call to a callee the run recovered or states returning a
+float narrower than the slot, at the slot's base, takes the guard at that
+width (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
+(float_lane_output)`): an x86-64 `float` is the low lane of `XMM0_Qa`
+(chapter 04 *A float returned in the low lane of `xmm0`*), so the call's
+result is those four bytes and the twelve above them are undefined, and a
+caller that clears or moves `xmm0` whole elsewhere returns the float its tail
+call returns: libm's `exp10f` prints `return sub_70b30(0);` for its tail call
+to the `__math_oflowf` helper, not `sub_70b30(0); return v3;` with `v3` never
+assigned. A call with code after it keeps the legacy behavior. There a later
+heritage pass over the 8-byte slot alone (a read the analysis adds, such as
+another call's argument) revisits the 4-byte result as an older marker and,
+the slot's guards counted as placed, rewrites it into the slot's value from
+before the call, so the caller would print its own argument as the callee's
+result.
 `off` disables the partial-range guards; `in` and `full` retain their broader
 opt-in behavior.
 
