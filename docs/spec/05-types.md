@@ -3955,9 +3955,11 @@ resolve the member. An older stream without an ordinal keeps the field name
 as plain text. The transform locates nested fields relative to the root
 object and visits intersecting fields from least to most significant in the
 accessed word, including fields whose minimal containers have different sizes.
-Only a storage displacement removed by recovery may be folded away. A named
-pointer shared by two reads keeps its definition, and a saved call result
-keeps its original evaluation.
+Recovery folds a pointer's definition away only when it is the storage
+displacement the recovery removed, or when every reader of the pointer is a
+load absorbed into a recovered field write, so no printed expression names
+it. A named pointer shared by two reads keeps its definition, and a saved
+call result keeps its original evaluation.
 
 **Bitfields** (`decompiler/crates/kuna-decomp/src/p5_types/bitfield.rs`).
 Pattern: a struct with sub-byte fields is accessed through shift/mask soup on

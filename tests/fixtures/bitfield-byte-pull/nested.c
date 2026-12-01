@@ -57,3 +57,10 @@ unsigned saved_wrapper(Wrap *p, unsigned n) {
     consume_wrap(saved);
     return saved.w.flag;
 }
+
+typedef struct Holder { unsigned long pad[17]; Inner options; unsigned tail; } Holder;
+typedef struct Parent { int kind; Holder holder; } Parent;
+__attribute__((optimize("O2"))) void set_options(Parent *p, unsigned a, unsigned c) {
+    p->holder.options.low = a;
+    p->holder.options.high = c;
+}
