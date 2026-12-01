@@ -2380,7 +2380,8 @@ mod tests {
         // and kuna-dropjump / a null test in front of a switch whose arms all continue or leave keeps its jump
         // and kuna-selectarith / arithmetic over one comparison prints as the choice it computes
         // and kuna-callkeep / a value gcc keeps in EAX across a void local callee stays the caller's
-        assert_eq!(count, 987, "corpus file count drifted");
+        // and kuna-bytestoreruns / a constant write into a byte array keeps its width unless a recovery needs its bytes
+        assert_eq!(count, 988, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
