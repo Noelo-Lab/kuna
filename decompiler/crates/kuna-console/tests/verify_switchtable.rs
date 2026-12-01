@@ -585,9 +585,10 @@ const FLOW2: [Gcc; 3] = [
 /// index, a run that loads another base between its branches into the
 /// dispatch block, a run another branch enters between them, branches into
 /// the dispatch block from two runs, a byte table indexed at twice its
-/// width, a halfword table indexed at its byte offset, and a sign-extended
-/// byte table.
-const UNREAD2: [(&str, u64, [u64; 4]); 8] = [
+/// width, a halfword table indexed at its byte offset, a sign-extended byte
+/// table, and a run that loads another base past the branches the walk has
+/// decoded when it reaches the dispatch.
+const UNREAD2: [(&str, u64, [u64; 4]); 9] = [
     ("byte table that skips a value", 0x100116, [0x100273, 0x100275, 0x100277, 0x100279]),
     ("check of another register than the byte table's index", 0x100157, [0x10027b, 0x10027d, 0x10027f, 0x100281]),
     ("run that loads another base", 0x1001a3, [0x100283, 0x100285, 0x100287, 0x100289]),
@@ -596,6 +597,7 @@ const UNREAD2: [(&str, u64, [u64; 4]); 8] = [
     ("byte table indexed at twice its width", 0x1003a4, [0x100422, 0x100424, 0x100426, 0x100428]),
     ("halfword table indexed at its byte offset", 0x1003d9, [0x10042a, 0x10042c, 0x10042e, 0x100430]),
     ("sign-extended byte table", 0x10040e, [0x100432, 0x100434, 0x100436, 0x100438]),
+    ("run that loads another base past the decoded branches", 0x100509, [0x100516, 0x100518, 0x10051a, 0x10051c]),
 ];
 
 /// A byte-index table counts the values its byte table takes under the

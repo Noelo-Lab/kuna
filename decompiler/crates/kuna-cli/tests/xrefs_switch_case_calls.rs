@@ -120,7 +120,7 @@ fn a_byte_index_table_or_a_block_one_run_enters_reaches_the_case_callees() {
             assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
         }
     }
-    for callee in ["t_p_0", "t_q_0", "t_w_0", "t_e_0", "t_s_0", "t_x_0", "t_y_0", "t_z_0"] {
+    for callee in ["t_p_0", "t_q_0", "t_w_0", "t_e_0", "t_s_0", "t_x_0", "t_y_0", "t_z_0", "t_l_0"] {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");
     }
 }

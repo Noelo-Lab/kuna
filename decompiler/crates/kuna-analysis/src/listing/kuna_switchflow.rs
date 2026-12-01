@@ -52,7 +52,9 @@
 //!   straight run that nothing else enters and that writes nothing the slice
 //!   still wants ([`one_run`]): MSVC's `if (a && b && c) { ...; continue; }`
 //!   above a switch sends each failed test to the dispatch. Every path into the
-//!   head then passes the run's first branch with the same values.
+//!   head then passes the run's first branch with the same values. The straight
+//!   code past the last decoded branch, which the walk may decode only later,
+//!   must not reach the head once it changes them.
 //! * **A two-level table.** Where the table's index is a byte or halfword read
 //!   out of a constant map (`movzx eax, byte ptr [rdi+rbx+map]; mov ecx,
 //!   [rdi+rax*4+table]`), the checked range check bounds the map's index
@@ -141,6 +143,9 @@ const MAX_RUN_INSNS: usize = 32;
 /// register in `need` (or calling where the calling convention does not
 /// preserve one), and `count` of them branching to `head`. Every path into
 /// `head` then leaves the run's first branch with what `need` holds there.
+/// The straight code the last branch falls into, which the breadth-first walk
+/// may not have decoded yet, must not branch or fall into `head` once it is
+/// entered or changes a register in `need`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn one_run(
     translate: &dyn Translate,
@@ -156,33 +161,52 @@ pub(super) fn one_run(
     if last >= head {
         return None;
     }
+    let to_head = |ops: &[FullOp]| {
+        ops.iter().any(|op| {
+            matches!(op.opcode, OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCH)
+                && op.ins.first().is_some_and(|dest| !is_constant(dest) && dest.offset == head)
+        })
+    };
+    let changes = |at: u64, ops: &[FullOp]| {
+        entered(at) != Entry::Unentered
+            || ops.iter().any(|op| {
+                let out = op.out.as_ref().and_then(|vn| key_of(vn, data));
+                (leaves_registers_unknown(op.opcode) && !need.iter().all(|k| survives(*k, preserved)))
+                    || out.is_some_and(|out| need.iter().any(|k| keys_overlap(*k, out)))
+            })
+    };
+    let tail_keeps = |mut cur: u64| {
+        let mut cap = FullCapture::default();
+        let mut changed = false;
+        for _ in 0..MAX_FAR_GUARD_INSNS {
+            if cur >= head {
+                return !changed;
+            }
+            let Some(len) = decode(translate, cur, code_space, &mut cap) else { return false };
+            changed |= changes(cur, cap.ops());
+            if changed && to_head(cap.ops()) {
+                return false;
+            }
+            if !falls_through(cap.ops()) {
+                return true;
+            }
+            cur = cur.wrapping_add(u64::from(len));
+        }
+        false
+    };
     let mut cap = FullCapture::default();
     let mut cur = first;
     let mut found = 0u32;
     for _ in 0..MAX_RUN_INSNS {
         let len = decode(translate, cur, code_space, &mut cap)?;
         let ops = cap.ops();
-        if cur != first {
-            if entered(cur) != Entry::Unentered {
-                return None;
-            }
-            for op in ops {
-                if leaves_registers_unknown(op.opcode) && !need.iter().all(|k| survives(*k, preserved)) {
-                    return None;
-                }
-                let out = op.out.as_ref().and_then(|vn| key_of(vn, data));
-                if out.is_some_and(|out| need.iter().any(|k| keys_overlap(*k, out))) {
-                    return None;
-                }
-            }
+        if cur != first && changes(cur, ops) {
+            return None;
         }
-        let to_head = |op: &FullOp| {
-            matches!(op.opcode, OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCH)
-                && op.ins.first().is_some_and(|dest| !is_constant(dest) && dest.offset == head)
-        };
-        found += u32::from(ops.iter().any(to_head));
+        found += u32::from(to_head(ops));
         if cur == last {
-            return (found == count).then_some(first);
+            let kept = !falls_through(ops) || tail_keeps(cur.wrapping_add(u64::from(len)));
+            return (found == count && kept).then_some(first);
         }
         if !falls_through(ops) {
             return None;

@@ -2,9 +2,11 @@
 # walk crosses only since issue #1824's follow-up: a byte-index (two-level)
 # table, and a dispatch block several branches of one straight run enter;
 # then five that must still read nothing; and, appended, a halfword-index
-# table and three byte or halfword tables read at another scale than their
-# width or sign-extended. Every case body calls a function nothing else
-# reaches, so a table the walk misses is a missing call edge.
+# table, three byte or halfword tables read at another scale than their
+# width or sign-extended, and a run that loads another base past the
+# branches the walk has decoded when it reaches the dispatch. Every case
+# body calls a function nothing else reaches, so a table the walk misses is a
+# missing call edge.
 #
 # Build (binutils 2.38):
 #   as -o switchflow2_x86_64.o switchflow2_x86_64.s
@@ -505,3 +507,53 @@ map_movsx:
 	.short	0, 1, 2, 3, 0, 1, 2, 3, 3, 2
 .Lz_map:
 	.byte	0, 1, 2, 3, 0, 1, 2, 3, 3, 2
+
+# Not read: the run goes on past the branches the walk has decoded when it
+# reaches the dispatch, and loads another base before its last branch into
+# the dispatch block.
+	.text
+	.globl	chain_late
+	.type	chain_late, @function
+chain_late:
+	push	%r15
+	lea	.Limg_base(%rip), %r15
+	cmpb	$0, 1(%rdi)
+	je	.Ll_disp
+	test	%esi, %esi
+	jle	.Ll_disp
+	.rept	24
+	nop
+	.endr
+	lea	sink(%rip), %r15
+	jmp	.Ll_disp
+.Ll_disp:
+	movzbl	(%rdi), %eax
+	cmp	$3, %eax
+	ja	.Ll_out
+	mov	(.Ll_jt-.Limg_base)(%r15,%rax,4), %eax
+	add	%r15, %rax
+	jmp	*%rax
+.Ll_c0:
+	jmp	t_l_0
+.Ll_c1:
+	jmp	t_l_1
+.Ll_c2:
+	jmp	t_l_2
+.Ll_c3:
+	jmp	t_l_3
+.Ll_out:
+	pop	%r15
+	ret
+	.size	chain_late, .-chain_late
+
+	.irp	f, t_l_0, t_l_1, t_l_2, t_l_3
+	.globl	\f
+	.type	\f, @function
+\f:
+	nop
+	ret
+	.endr
+
+	.p2align 2
+.Ll_jt:
+	.long	.Ll_c0-.Limg_base, .Ll_c1-.Limg_base, .Ll_c2-.Limg_base, .Ll_c3-.Limg_base

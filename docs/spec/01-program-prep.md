@@ -11301,9 +11301,14 @@ wants, so the slice goes on from it. That is MSVC's `if (a && b && c) { ...;
 continue; }` above a switch, each failed test a jump to the dispatch block and
 the guarded arm ending in `jmp`. Branches from two runs, a run another branch
 enters, or a run that loads another base between its branches stop the slice as
-before. As with a head one branch enters, the branches are the ones decoded when
-the walk reaches the jump: a branch the breadth-first walk decodes later is not
-seen, so the base read is the one the decoded paths into the head carry. The
+before. The branches are the ones decoded when the walk reaches the jump, and
+the breadth-first walk may not have decoded the end of the run yet, so the
+straight code the last decoded branch falls into is decoded here up to where it
+stops falling through: once it writes such a register, calls where the calling
+convention does not preserve one, or is entered by a branch, it must not branch
+or fall into the head. As with a head one branch
+enters, a branch from elsewhere that the walk decodes only later is not seen,
+and the base read is the one the decoded paths into the head carry. The
 other shape is MSVC's byte-index (two-level) switch: `movzx eax,
 byte ptr [rdi+rbx+map]; mov ecx,[rdi+rax*4+table]`, whose `cmp ebx,0x23; ja`
 bounds the byte table's index and not the jump table's. When the selector,
