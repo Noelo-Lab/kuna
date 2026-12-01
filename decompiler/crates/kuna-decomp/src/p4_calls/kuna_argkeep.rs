@@ -164,15 +164,15 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
             continue;
         }
         let mut ask = |e: &Address, r: (int4, u64, int4)| {
-            if !untaken.iter().any(|(x, y)| x == e && *y == r) {
+            if !untaken.iter().any(|(x, y)| x == e && *y == r) && hands_on(data, e, r) {
                 untaken.push((e.clone(), r));
             }
         };
         for &(r, reader) in &found {
             ask(entry, r);
             let later = data.get_call_specs_index(reader).map(|k| data.get_call_specs(k)).and_then(local_callee);
-            if let Some(e2) = later {
-                for &r2 in regs.iter().filter(|&&x| x != r) {
+            if let (Some(e2), Some(k)) = (later, regs.iter().position(|&x| x == r)) {
+                for &r2 in &regs[k + 1..] {
                     ask(e2, r2);
                 }
             }
@@ -212,6 +212,16 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         let tree = crate::p4_calls::kuna_callkeep::read_register_tree(arch, &entry, userops, r);
         data.kuna_set_argkeep_tree((sp.get_index(), entry.get_offset(), r), tree);
     }
+}
+
+/// Does the body at `entry` read the register `r` only by handing it, unwritten,
+/// to the direct calls it makes, so that only their bodies can say whether it
+/// is taken ([`tree_never_takes`])? Its own walk answers every other case.
+fn hands_on(data: &Funcdata, entry: &Address, (idx, off, size): (int4, u64, int4)) -> bool {
+    let Some(dead) = data.kuna_callee_entry_dead(entry) else { return false };
+    let Some(space) = data.get_arch().manage().get_space(idx) else { return false };
+    let addr = Address::new(std::rc::Rc::clone(space), off);
+    dead.answers() && dead.never_takes_but_handed(&addr, size).is_some_and(|h| !h.is_empty())
 }
 
 /// Does the body at `entry` never take the register `r` (no path reads it
