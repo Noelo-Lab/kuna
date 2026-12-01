@@ -1,0 +1,33 @@
+<decompilertest>
+<binaryimage arch="z80:LE:16:default:default">
+<!--
+    (kuna) An index on an absolute base is an unsigned byte offset.
+
+    Z80 `LD HL,0x8040; ADD HL,DE; LD A,(HL); RET` at 0x100 addresses
+    `0x8040 + DE` in the 16-bit `ram` space, and `DE = 0x9000` addresses
+    `0x1040`.  The index is not a delta from a variable base: `0x8040` names a
+    location inside `mem`, so it prints as that unsigned byte offset, and
+    because it can carry the sum past 16 bits the sum is reduced to the
+    pointer width.  The old output `mem[a0 + -0x7fc0]` printed the same 16 bits
+    as a host-width negative address; the unreduced `mem[a0 + 0x8040]` would
+    index past `mem[65535]` for `DE >= 0x7fc0`.  A delta from a variable base
+    (`p[-1]`) keeps its sign.
+
+    Stage: P9 emission (PTRADD index printing, printc.rs op_ptradd_ir).
+-->
+<bytechunk space="ram" offset="0x100" readonly="true">
+214080197ec9
+</bytechunk>
+<symbol space="ram" offset="0x100" name="bytemem_index"/>
+</binaryimage>
+<script>
+  <com>map address r0x0 unsigned char mem[65536]</com>
+  <com>lo fu bytemem_index</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PTRADD-ABS-INDEX #1: an absolute base indexes with the unsigned offset reduced to the pointer width" min="1" max="1">mem\[\((uint2|unsigned short)\)\(a0 \+ 0x8040\)\]</stringmatch>
+<stringmatch name="PTRADD-ABS-INDEX #2: no host-width negative address" min="0" max="0">-0x7fc0</stringmatch>
+<stringmatch name="PTRADD-ABS-INDEX #3: the reduction is present, not the bare sum" min="0" max="0">mem\[a0 \+ 0x8040\]</stringmatch>
+</decompilertest>

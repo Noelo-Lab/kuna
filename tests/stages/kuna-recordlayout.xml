@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A C record whose layout `_Alignas`, `aligned` or `packed` sets is laid out
+    the way the compiler lays it out (grammar/kuna_recordlayout.rs, the C
+    grammar behind `parse line`, `typedef` assertions and header loading).
+
+    layout.so (kuna-cli/tests/fixtures/types_header, recipe in its README) is
+    layout.c over layout.h: item_value reads `value` at offset 16 of
+    struct Item { unsigned char tag; _Alignas(16) unsigned int value; }, and
+    wire_len reads `len` at offset 1 of a packed struct Wire. Before, the
+    grammar refused the decorations and the header loader dropped them, so the
+    getters read `*(unsigned int *)&p[2]` and the padding field_0x1.
+
+    Asserts #1 and #2 fail on main.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3</bytechunk>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-cli/tests/fixtures/types_header/layout.so</com>
+  <com>read symbols</com>
+  <com>parse line struct Item { unsigned char tag; _Alignas(16) unsigned int value; };</com>
+  <com>parse line struct Wire { unsigned char kind; unsigned int len; } __attribute__((packed));</com>
+  <com>parse line extern unsigned int item_value(struct Item *p);</com>
+  <com>parse line extern unsigned int wire_len(struct Wire *w);</com>
+  <com>lo fu item_value</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wire_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="kuna-recordlayout #1: the getter reads the aligned member" min="1" max="1">return p->value;</stringmatch>
+<stringmatch name="kuna-recordlayout #2: the getter reads the packed member" min="1" max="1">return w->len;</stringmatch>
+</decompilertest>

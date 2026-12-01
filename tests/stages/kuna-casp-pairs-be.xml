@@ -1,0 +1,34 @@
+<decompilertest>
+<binaryimage arch="AARCH64:BE:64:v8A:default">
+<!-- GNU as, big-endian ELF
+.arch armv8.1-a+lse
+.text
+store_zero:
+ mov x9,x30
+ mov x4,#17
+ mov x5,#29
+ mov x30,#31
+ caspl x4,x5,x30,xzr,[x0]
+ stp x4,x5,[x1]
+ ret x9
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+e9031eaa240280d2a50380d2fe0380d21efc2448241400a920015fd6
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="store_zero"/>
+</binaryimage>
+<script>
+  <com>parse line extern void store_zero(long *pair, long *observed);</com>
+  <com>lo fu store_zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="BE CASP: read the old first word at the base" min="1" max="1">v1 = \*pair;</stringmatch>
+<stringmatch name="BE CASP: read the old second word at base plus eight" min="1" max="1">v2 = pair\[1\];</stringmatch>
+<stringmatch name="BE CASP: compare the first and second registers in address order" min="1" max="1">\(v1 == 0x11\) &amp;&amp; \(v2 == 0x1d\)</stringmatch>
+<stringmatch name="BE CASP: store X30 at the base" min="1" max="1">\*pair = 0x1f;</stringmatch>
+<stringmatch name="BE CASP: store zero from XZR at base plus eight" min="1" max="1">pair\[1\] = 0;</stringmatch>
+<stringmatch name="BE CASP: write back the first word" min="1" max="1">\*observed = v1;</stringmatch>
+<stringmatch name="BE CASP: write back the second word" min="1" max="1">observed\[1\] = v2;</stringmatch>
+</decompilertest>

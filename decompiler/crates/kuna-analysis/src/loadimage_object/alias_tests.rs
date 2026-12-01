@@ -56,6 +56,100 @@ fn elf_alias_names_survive_both_symbol_tables_and_rebasing() {
     }
 }
 
+#[test]
+fn exported_wrapper_and_import_addresses_follow_rebasing() {
+    let bytes = include_bytes!("../../../../../tests/fixtures/import-result/wrappers.so");
+    let mut image = ObjectLoadImage::from_bytes("wrappers.so", bytes).unwrap();
+    let functions = image.func_symbols();
+    let named = |name: &str| functions.iter().find(|(_, n)| n == name).unwrap().0;
+    let ram = Rc::clone(super::tests::manager().get_default_code_space().unwrap());
+    image.attach_to_space(Rc::clone(&ram));
+    for delta in [0, 0x10000] {
+        image.adjust_vma(delta);
+        let addr = |name| Address::new(Rc::clone(&ram), named(name) + delta as u64);
+        assert!(image.is_elf_exported_function(&addr("regular")));
+        assert!(!image.is_elf_exported_function(&addr("discard_callback")));
+        assert!(!image.is_elf_exported_function(&addr("strlen")));
+        assert!(image.is_elf_import_entry(&addr("strlen")));
+        assert!(!image.is_elf_import_entry(&addr("regular")));
+    }
+    assert!(!image.is_elf_exported_function(&Address::new(ram, named("regular"))));
+}
+
+#[test]
+fn plt_and_slot_import_evidence_follows_the_relocation_symbol() {
+    let bytes = include_bytes!("../../../../../tests/fixtures/import-result/boundaries.so");
+    let mut image = ObjectLoadImage::from_bytes("boundaries.so", bytes).unwrap();
+    let ram = Rc::clone(super::tests::manager().get_default_code_space().unwrap());
+    image.attach_to_space(Rc::clone(&ram));
+    for delta in [0, 0x10000] {
+        image.adjust_vma(delta);
+        let addr = |offset| Address::new(Rc::clone(&ram), offset + delta as u64);
+        // unknown and local_target both have JUMP_SLOT relocations.
+        assert!(image.is_elf_import_entry(&addr(0x1010)));
+        assert!(image.is_elf_import_slot(&addr(0x4000)));
+        assert!(!image.is_elf_import_entry(&addr(0x1030)));
+        assert!(!image.is_elf_import_slot(&addr(0x4010)));
+    }
+}
+
+#[test]
+fn sectionless_exports_and_import_slots_use_the_dynamic_hash_table() {
+    use object::{elf, Object, ObjectSection, ObjectSymbol};
+    let bytes = include_bytes!("../../../../../tests/fixtures/import-result/boundaries.so");
+    let file = object::File::parse(&bytes[..]).unwrap();
+    let (dynamic, size) = file.section_by_name(".dynamic").unwrap().file_range().unwrap();
+    let target = file.dynamic_symbols().find(|s| s.name() == Ok("through_local")).unwrap().address();
+    for disable in [elf::DT_HASH, elf::DT_GNU_HASH] {
+        let mut stripped = bytes.to_vec();
+        stripped[0x28..0x30].fill(0);
+        stripped[0x3c..0x40].fill(0);
+        for tag in stripped[dynamic as usize..(dynamic + size) as usize].chunks_exact_mut(16) {
+            if tag[..8] == disable.to_le_bytes() {
+                tag[..8].copy_from_slice(&elf::DT_DEBUG.to_le_bytes());
+            }
+        }
+        let mut image = ObjectLoadImage::from_bytes("sectionless.so", &stripped).unwrap();
+        let ram = Rc::clone(super::tests::manager().get_default_code_space().unwrap());
+        image.attach_to_space(Rc::clone(&ram));
+        let addr = |off| Address::new(Rc::clone(&ram), off);
+        assert!(image.is_elf_exported_function(&addr(target)));
+        assert!(!image.is_elf_exported_function(&addr(0x1010)));
+        assert!(image.is_elf_import_entry(&addr(0x1010)));
+        assert!(!image.is_elf_import_entry(&addr(0x1030)));
+        assert!(image.is_elf_import_slot(&addr(0x4000)));
+        assert!(!image.is_elf_import_slot(&addr(0x4010)));
+    }
+}
+
+#[test]
+fn segment_scan_keeps_a_defined_got_jump_out_of_the_import_stubs() {
+    let mut bytes = include_bytes!("../../../../../tests/fixtures/import-result/wrappers.so").to_vec();
+    let file = object::File::parse(&bytes[..]).unwrap();
+    let wrapper = file.dynamic_symbols().find(|s| s.name() == Ok("locate_char")).unwrap().address();
+    bytes[0x28..0x30].fill(0);
+    bytes[0x3c..0x40].fill(0);
+    let mut image = ObjectLoadImage::from_bytes("sectionless.so", &bytes).unwrap();
+    let ram = Rc::clone(super::tests::manager().get_default_code_space().unwrap());
+    image.attach_to_space(Rc::clone(&ram));
+    let entry = Address::new(ram, wrapper);
+    assert!(image.is_elf_exported_function(&entry));
+    assert!(!image.is_elf_import_entry(&entry));
+}
+
+#[test]
+fn mips_got_words_must_identify_their_own_resolver_stub() {
+    let mut bytes = include_bytes!("../../../../../tests/fixtures/import-result/mips-wrappers.so").to_vec();
+    let ram = Rc::clone(super::tests::manager().get_default_code_space().unwrap());
+    for entry in [0x12fc_u32, 0x1248, 0x131c] {
+        // The undefined unknown's slot initially holds its real lazy stub.
+        bytes[0x2044..0x2048].copy_from_slice(&entry.to_be_bytes());
+        let mut image = ObjectLoadImage::from_bytes("mips.so", &bytes).unwrap();
+        image.attach_to_space(Rc::clone(&ram));
+        assert_eq!(image.is_elf_import_entry(&Address::new(Rc::clone(&ram), entry.into())), entry == 0x12fc);
+    }
+}
+
 /// (GH #1357) A Mach-O or PE name the address dedup drops is an alias, as on
 /// ELF: the second `nlist` label at an entry, local or external, and a MinGW
 /// COFF pair. The export stream's C spelling of a Mach-O name is not a second

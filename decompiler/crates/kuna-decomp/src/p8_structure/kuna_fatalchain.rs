@@ -64,7 +64,41 @@ fn enabled(data: &Funcdata) -> bool {
 fn any_target(data: &Funcdata) -> bool {
     data.get_arch().cond_fold_chain == ChainFold::Auto
         && !data.chainfold_withdrawn()
-        && !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
+        && (!crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data) || data.chainfold_granted())
+}
+
+/// Whether the structuring of `data`, an unoptimized function, may be tried
+/// again with chains into ordinary blocks folded: some such chain has a later
+/// test that [`relax`] would then treat as not complex.  If so, the starts of
+/// every block [`relax`] would then drop.
+pub(crate) fn may_grant(data: &Funcdata) -> Option<Vec<Address>> {
+    if !enabled(data)
+        || data.get_arch().cond_fold_chain != ChainFold::Auto
+        || data.chainfold_withdrawn()
+        || data.fatalchain_held()
+        || !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
+    {
+        return None;
+    }
+    let high = data.is_high_on();
+    let seed = data.condstmts_seed();
+    let relaxable = |c: BlockId| {
+        data.bb_is_complex(c)
+            && (seed.is_empty() || !seed.contains(&start(data, c)))
+            && if high {
+                fits(data, c)
+            } else {
+                !crate::p8_structure::kuna_condfold::block_carries_comment(data, &data.bb_ops(c))
+            }
+    };
+    let mut drops = Vec::new();
+    let mut ordinary = false;
+    for (t, ch) in chains(data, true) {
+        let n = drops.len();
+        drops.extend(ch[1..].iter().filter(|&&c| relaxable(c)).map(|&c| start(data, c)));
+        ordinary |= drops.len() > n && !noreturn_tail(data, t);
+    }
+    ordinary.then_some(drops)
 }
 
 /// Whether basic block `bb` ends in the halt flow plants after a call to a
