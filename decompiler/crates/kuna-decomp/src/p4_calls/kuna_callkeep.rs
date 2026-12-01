@@ -99,6 +99,13 @@ pub const MAX_TREE_BODIES: usize = 16;
 pub struct Cache {
     bodies: HashMap<(int4, uintb), Rc<(CalleeReturnWrites, Vec<Address>)>>,
     trees: HashMap<(int4, uintb), Rc<CalleeReturnWrites>>,
+    /// The same for [`crate::p4_calls::kuna_argkeep`], whose walks stop at
+    /// one argument register, so its key names the register too.
+    reg_bodies: HashMap<crate::p4_calls::kuna_argkeep::TreeKey, Rc<(CalleeReturnWrites, Vec<Address>)>>,
+    pub(crate) reg_trees: HashMap<crate::p4_calls::kuna_argkeep::TreeKey, Rc<CalleeReturnWrites>>,
+    /// [`crate::p4_calls::kuna_argkeep`]'s answer to "does this call tree never
+    /// take this register", per callee and register.
+    pub(crate) reg_untaken: HashMap<crate::p4_calls::kuna_argkeep::TreeKey, bool>,
 }
 
 /// Is the call `fc` a tail call: a jump the flow turned into a call, followed
@@ -134,7 +141,7 @@ pub fn wrote_memory(w: &CalleeReturnWrites, storage_space: int4) -> bool {
 /// whole, and a stub inside the tree would answer it for itself: `clobber:
 /// call helper; ret` over a `helper` that is a bare `ret` stands, in a
 /// hand-built image, for a callee whose writes are unknown.
-fn did_work(manage: &kuna_base::space::AddrSpaceManager, w: &CalleeReturnWrites) -> bool {
+pub(crate) fn did_work(manage: &kuna_base::space::AddrSpaceManager, w: &CalleeReturnWrites) -> bool {
     if w.instruction_count() < MIN_TREE_BODY_INSTRUCTIONS {
         return false;
     }
@@ -219,6 +226,36 @@ pub(crate) fn read_tree(
     userops: ProbeUserOps,
     storage: &[(int4, u64, int4)],
 ) -> CalleeReturnWrites {
+    read_tree_for(arch, entry, userops, storage, false)
+}
+
+/// [`read_tree`] for one argument register ([`crate::p4_calls::kuna_argkeep`]):
+/// `storage` is that register, and the bodies are cached apart from the
+/// return-storage walks, which stop elsewhere.
+pub(crate) fn read_register_tree(
+    arch: &mut Architecture,
+    entry: &Address,
+    userops: ProbeUserOps,
+    register: (int4, u64, int4),
+) -> Rc<CalleeReturnWrites> {
+    let key = key_of(entry).map(|(s, o)| (s, o, register));
+    if let Some(t) = key.and_then(|k| arch.kuna_callkeep.reg_trees.get(&k)).filter(|t| reusable(arch, t)) {
+        return Rc::clone(t);
+    }
+    let tree = Rc::new(read_tree_for(arch, entry, userops, &[register], true));
+    if let Some(k) = key {
+        arch.kuna_callkeep.reg_trees.insert(k, Rc::clone(&tree));
+    }
+    tree
+}
+
+fn read_tree_for(
+    arch: &mut Architecture,
+    entry: &Address,
+    userops: ProbeUserOps,
+    storage: &[(int4, u64, int4)],
+    per_register: bool,
+) -> CalleeReturnWrites {
     let mut tree = CalleeReturnWrites::empty_union();
     let Some(root) = key_of(entry) else {
         tree.set_incomplete();
@@ -227,7 +264,7 @@ pub(crate) fn read_tree(
     let mut seen = vec![root];
     let mut queue = VecDeque::from([(entry.clone(), 0u32)]);
     while let Some((at, depth)) = queue.pop_front() {
-        let body = body_through_calls(arch, &at, userops, storage);
+        let body = body_through_calls(arch, &at, userops, storage, per_register);
         tree.absorb(&body.0);
         if !tree.is_complete() || !did_work(arch.manage(), &body.0) {
             tree.set_incomplete();
@@ -257,18 +294,30 @@ fn body_through_calls(
     at: &Address,
     userops: ProbeUserOps,
     storage: &[(int4, u64, int4)],
+    per_register: bool,
 ) -> Rc<(CalleeReturnWrites, Vec<Address>)> {
     let Some(key) = key_of(at) else {
         let mut none = CalleeReturnWrites::empty_union();
         none.set_incomplete();
         return Rc::new((none, Vec::new()));
     };
-    if !arch.kuna_callkeep.bodies.get(&key).is_some_and(|b| reusable(arch, &b.0)) {
-        let no_return = |t: &Address| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, t);
-        let body = crate::kuna_rustabi::probe_body_through_calls(arch.translate(), at, userops, no_return, storage);
-        arch.kuna_callkeep.bodies.insert(key, Rc::new(body));
+    let reg_key = (key.0, key.1, storage.first().copied().unwrap_or_default());
+    let cached = if per_register {
+        arch.kuna_callkeep.reg_bodies.get(&reg_key)
+    } else {
+        arch.kuna_callkeep.bodies.get(&key)
+    };
+    if let Some(b) = cached.filter(|b| reusable(arch, &b.0)) {
+        return Rc::clone(b);
     }
-    Rc::clone(&arch.kuna_callkeep.bodies[&key])
+    let no_return = |t: &Address| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, t);
+    let body = Rc::new(crate::kuna_rustabi::probe_body_through_calls(arch.translate(), at, userops, no_return, storage));
+    if per_register {
+        arch.kuna_callkeep.reg_bodies.insert(reg_key, Rc::clone(&body));
+    } else {
+        arch.kuna_callkeep.bodies.insert(key, Rc::clone(&body));
+    }
+    body
 }
 
 /// May a cached summary be reused: does it prove nothing anyway, or do the
