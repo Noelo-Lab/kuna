@@ -3303,20 +3303,32 @@ same way: one `movl $0x3,0x18(%rax)` through a record view whose `char` array
 covers offset 0x18 became `v1[1].preceding[0] = 3;` and three assignments of
 `0`. A LOAD from the same address already prints as one access through a cast.
 With the option on, `SplitDatatype::split_copy` and `SplitDatatype::split_store`
-decline a constant write of two to eight bytes whose destination range lies
-inside one array of one-byte integer or character elements, unless a recovery
-may need its bytes. The decision reads the write beside its neighbours: the runs
+decline a constant write of two, four or eight bytes whose destination range
+lies inside one array of one-byte integer or character elements, unless a
+recovery may need its bytes. A write of three, five, six or seven bytes, which
+kuna narrows a partly overwritten initializer to, still splits, since kept whole
+it has no type to print at and reads as a piece (`rumble_packet._0_3_ = 0x800;`).
+So does a COPY that covers a whole byte array held in a register, since kept
+whole it prints as an assignment to the array itself (`v20 = 0;` for an
+`unsigned char v20 [4]`), and every later use of the register reads the array
+as a value with it. The decision reads the write beside its neighbours: the runs
 of constant writes in the same block that abut one another at its root (an
 address space, reached by a COPY or through a constant pointer read as an
 unsigned address, or one pointer plus constant offsets), clipped to the same
 array, as bytes in memory order. The write splits when its own bytes are text
 followed only by NULs: what an inlined `strcpy` or `strcat` of a literal writes
 (`"/\0"` as one 2-byte store) or a short initializer padded with NULs (`"ok"` in
-a `char s[8]`, one 8-byte store). It also splits while any run in the array
+a `char s[8]`, one 8-byte store). It also splits when two of its bytes or more
+are characters and the NULs among them read as text too, which is how UTF-16
+text in a byte array (`"\\\0C\0"`, `0x43005c` whole) and a table of short
+NUL-separated strings (`"/.\0vd\0Hr"`) are written, so their characters still
+print one by one. It also splits while any run in the array
 holds what a recovery would take: characters to `MINIMUM_SEQUENCE_LENGTH` (four)
 elements, counting the leading non-NUL bytes and one NUL after them as
 `ArraySequence::form_byte_array` counts, or sixteen equal bytes,
-`MemsetSequence::MINIMUM_FILL_BYTES`. Both recoveries collect the array element
+`MemsetSequence::MINIMUM_FILL_BYTES`, and while any run holds four characters
+with NULs among them, so the last write of a UTF-16 string (`"c\0\0\0"`, one
+character) splits with the rest. Both recoveries collect the array element
 by element and give up on the whole array at a wider write, so an integer kept
 whole beside a string, in the same run or apart from it, can cost the string;
 the check does not model where a recovery may start, so such an array splits as

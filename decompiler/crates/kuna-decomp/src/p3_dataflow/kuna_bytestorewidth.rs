@@ -13,24 +13,29 @@
 //! `strncpy` destination typed and whose extent then covers the integer fields
 //! after it.
 //!
-//! With the option on, the default, a constant write of two to eight bytes
-//! whose destination lies inside one array of one-byte integer or character
-//! elements stays whole unless a recovery may need its bytes. The decision
-//! reads the runs of abutting constant writes at its root in its block,
+//! With the option on, the default, a constant write of two, four or eight
+//! bytes whose destination lies inside one array of one-byte integer or
+//! character elements stays whole unless a recovery may need its bytes. The
+//! decision reads the runs of abutting constant writes at its root in its block,
 //! clipped to that array ([`runs`]): the write splits when its own bytes are
 //! text followed only by NULs (an inlined `strcpy` of a literal, a padded
-//! initializer), and also while any run in the array holds what the string
-//! recovery counts as four characters (the leading non-NUL bytes and one NUL)
-//! or sixteen equal bytes the fill recovery would take ([`stays_whole`]), since
-//! both give up on an array with a wider write in it. A 4- or 8-byte integer
+//! initializer) or two characters or more with NULs among them (UTF-16 text,
+//! a table of short strings), and also while any run in the array holds what
+//! the string recovery counts as four characters (the leading non-NUL bytes
+//! and one NUL), four characters with NULs among them, or sixteen equal bytes
+//! the fill recovery would take ([`stays_whole`]), since both give up on an
+//! array with a wider write in it. A 4- or 8-byte integer
 //! written alone (`0`, `3`, `100`, `0x8000`) or beside another whose high bytes
 //! are zero keeps its width; a string in one write or several, escapes and
 //! Latin-1 included, an integer whose leading non-NUL bytes and a NUL reach
 //! four (`-1`, `1000000`), a 2-byte write of one character and a NUL (`100` as
 //! a `short`, which is how an inlined `strcpy` of a one-character literal
-//! writes), any write into an array that also holds a string or fill, and a
-//! write into distinct one-byte record fields, which each have a name of their
-//! own, still split. The constant is the value itself, or the `INT_ZEXT` of a
+//! writes), any write into an array that also holds a string or fill, a write
+//! of three, five, six or seven bytes, which has no type to print at, a write
+//! that covers a whole byte array held in a register, which would print as an
+//! assignment to the array, and a write into distinct one-byte record fields,
+//! which each have a name of their own, still split. The constant is the value
+//! itself, or the `INT_ZEXT` of a
 //! constant or `PIECE` of two constants that `SplitDatatype` also splits into
 //! constant pieces, and its bytes are read in memory order.
 
@@ -41,6 +46,7 @@ use kuna_base::space::AddrSpace;
 use kuna_num::opcodes::OpCode;
 
 use super::kuna_constantbytes::pair;
+use super::kuna_memoryguard::memory_space;
 use crate::constseq::ArraySequence;
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
@@ -57,11 +63,14 @@ pub(super) fn keeps_constant_whole(
     big_endian: bool,
 ) -> bool {
     let Some((value, size)) = constant_value(data, vn) else { return false };
-    let Some(own) = memory_bytes(value, size, big_endian).filter(|_| size >= 2) else { return false };
+    let Some(own) = memory_bytes(value, size, big_endian).filter(|_| matches!(size, 2 | 4 | 8)) else { return false };
     if text_like(&own[..size as usize]) {
         return false;
     }
     let Some((offset, extent)) = byte_array_window(dest, size) else { return false };
+    if offset == 0 && extent == size as i64 && dest.get_partial_base().is_none() && !writes_memory(data, op) {
+        return false;
+    }
     runs(data, op, big_endian, offset, extent).is_some_and(|runs| stays_whole(&runs, size as usize))
 }
 
@@ -85,6 +94,21 @@ pub(super) fn constant_value(data: &Funcdata, vn: VarnodeId) -> Option<(u64, i32
             Some((pair(high.get_offset(), low.get_offset(), low.get_size(), 0, size), size))
         }
         _ => None,
+    }
+}
+
+/// Does `op` write memory: a STORE, or a COPY into a stack or the default data
+/// space? A write that covers a whole byte array held in a register would
+/// print as an assignment to the array itself (`v20 = 0;` for an
+/// `unsigned char v20 [4]`), so it splits.
+fn writes_memory(data: &Funcdata, op: OpId) -> bool {
+    let Some(o) = data.obank().get(op) else { return false };
+    match o.code() {
+        OpCode::CPUI_STORE => true,
+        OpCode::CPUI_COPY => {
+            o.get_out().and_then(|out| data.vbank().get(out)).is_some_and(|v| memory_space(data, &v.get_addr()))
+        }
+        _ => false,
     }
 }
 
@@ -253,7 +277,8 @@ fn group(mut writes: Vec<Write>, lo: i64, hi: i64) -> Option<Vec<Run>> {
 /// string or fill beside it, and the array splits as upstream.
 fn stays_whole(runs: &[Run], len: usize) -> bool {
     let Some((bytes, at)) = runs.iter().find_map(|(b, at)| at.map(|at| (b, at))) else { return false };
-    !text_like(&bytes[at..at + len]) && !runs.iter().any(|(b, _)| recovered(b))
+    let minimum = ArraySequence::MINIMUM_SEQUENCE_LENGTH as usize;
+    !text_like(&bytes[at..at + len]) && !runs.iter().any(|(b, _)| recovered(b) || spread_text(b, minimum))
 }
 
 /// Would a recovery take bytes of this run: characters the string recovery
@@ -288,10 +313,19 @@ fn recovered(bytes: &[u8]) -> bool {
 /// string, or a short initializer padded with NULs (`"ok"` in a `char s[8]`)?
 /// One character followed by more than one NUL reads as an integer stored
 /// little-endian (`100` is `64 00 00 00`), and a leading NUL as a high zero.
+/// Characters with NULs among them are text too ([`spread_text`]).
 fn text_like(bytes: &[u8]) -> bool {
     let chars = bytes.iter().take_while(|&&b| b != 0).count();
     let padded = bytes[chars..].iter().all(|&b| b == 0);
-    chars > 0 && padded && (chars >= 2 || bytes.len() <= 2) && reads_as_text(&bytes[..chars])
+    (chars > 0 && padded && (chars >= 2 || bytes.len() <= 2) && reads_as_text(&bytes[..chars]))
+        || spread_text(bytes, 2)
+}
+
+/// Do at least `minimum` bytes other than NUL read as text with NULs among
+/// them: UTF-16 text in a byte array (`"\\\0C\0"`) or a table of short
+/// NUL-separated strings (`"/.\0vd\0Hr"`)?
+fn spread_text(bytes: &[u8], minimum: usize) -> bool {
+    bytes.iter().filter(|&&b| b != 0).count() >= minimum && reads_as_text(bytes)
 }
 
 /// Where `[0, size)` of `dest` falls inside a single array whose elements are
@@ -429,6 +463,10 @@ mod tests {
         assert!(!alone(b"abc\0"));
         assert!(!alone(b"DCBA"));
         assert!(!alone(b"\xc3\xa9t\xc3\xa9"));
+        assert!(!alone(b"\\\0C\0"));
+        assert!(!alone(b"/.\0vd\0Hr"));
+        assert!(!alone(b"\0:\\\0"));
+        assert!(alone(&[0, 0x20, 0, 0]));
     }
 
     #[test]
@@ -454,6 +492,8 @@ mod tests {
         assert!(!whole(&[3, 0, 0, 0], 0, 4, &[&[0; 16]]));
         let spaces: Vec<u8> = [3, 0, 0, 0].into_iter().chain([0x20; 16]).collect();
         assert!(!whole(&spaces, 0, 4, &[]));
+        assert!(!whole(&[0x63, 0, 0, 0], 0, 4, &[b"1\0.\0d\0o\0"]));
+        assert!(whole(&[3, 0, 0, 0], 0, 4, &[b"a\0b\0"]));
     }
 
     #[test]

@@ -21,9 +21,12 @@
     rust_probestack_x86_64 (rust_probestack-build.txt) std::io::error::Error::fmt at 0x335c0
     writes four characters and, eight bytes on, the integer 3 into one stack
     array; the 3 splits so that the characters are still joined (#8).
+    put_wide's one store of the UTF-16 text "A\0B\0" (0x420041) splits into
+    its characters, since two characters with NULs among them read as text
+    (#9).
 
     Asserts #1, #2, #4 and #7 fail on main, whose default splits every write
-    (so #7 also matches put100 there); #3, #5, #6 and #8 hold on main too.
+    (so #7 also matches put100 there); #3, #5, #6, #8 and #9 hold on main too.
 -->
   <bytechunk space="ram" offset="0x1000" readonly="true">c0035fd6</bytechunk>
   <symbol space="ram" offset="0x1000" name="harness_stub"/>
@@ -55,11 +58,14 @@
   <com>load function put_mixed</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function put_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/byte_store_runs_aarch64.so</com>
   <com>read symbols</com>
   <com>parse line struct View { unsigned char preceding[20]; unsigned int word; };</com>
-  <com>map return 0x3a0::%x0 View *</com>
+  <com>map return 0x3c0::%x0 View *</com>
   <com>load function put3</com>
   <com>decompile</com>
   <com>print C</com>
@@ -79,6 +85,9 @@
   <com>decompile</com>
   <com>print C</com>
   <com>load function put_mixed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_wide</com>
   <com>decompile</com>
   <com>print C</com>
   <com>clear architecture</com>
@@ -105,4 +114,5 @@
 <stringmatch name="kuna-bytestoreruns #6: a string beside an integer still splits" min="2" max="2">v1\[1\]\.preceding\[4\] = 0x61;</stringmatch>
 <stringmatch name="kuna-bytestoreruns #7: an integer beside a string, and off, split as upstream" min="3" max="3">v1\[1\]\.preceding\[0\] = 100;</stringmatch>
 <stringmatch name="kuna-bytestoreruns #8: an integer in a stack array beside a string splits so the string is joined" min="1" max="1">builtin_strncpy\(s,</stringmatch>
+<stringmatch name="kuna-bytestoreruns #9: UTF-16 text in one store still splits into its characters" min="2" max="2">v1\[1\]\.preceding\[2\] = 0x42;</stringmatch>
 </decompilertest>
