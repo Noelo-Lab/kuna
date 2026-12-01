@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_249() {
-    assert_eq!(kuna_num_settables(), 249);
-    assert_eq!(SETTABLE_TABLE.len(), 249);
+fn settable_count_is_250() {
+    assert_eq!(kuna_num_settables(), 250);
+    assert_eq!(SETTABLE_TABLE.len(), 250);
 }
 
 #[test]
-fn tier_counts_are_51_core_134_transform_64_analysis() {
+fn tier_counts_are_51_core_135_transform_64_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_51_core_134_transform_64_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (51, 134, 64));
+    assert_eq!((core, transform, analysis), (51, 135, 64));
 }
 
 #[test]
@@ -729,6 +729,10 @@ fn option_values_live_value_present_for_78() {
                             // over two fields; its live value is read from
                             // `Architecture::bool_ret` and `bool_branch_keep`.
                             | "boolbranch"
+                            // (kuna) `selectarith` takes `keep|ternary|auto`
+                            // over an enum field; its live value is
+                            // `Architecture::select_arith`.
+                            | "selectarith"
                             // (kuna) `passthrough` takes `on|off|bodies` over
                             // two fields; its live value is read from
                             // `Architecture::pass_through` and `pass_through_imports`.
@@ -1185,7 +1189,8 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `bytestorewidth`; its P3 row sits after `globalarrayanchor`.
     // +1 for `boolbranch`; its P3 row sits after `bytestorewidth`.
     // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
-    assert_eq!(json.matches("},\n").count(), 248);
+    // +1 for `selectarith`; its P9 row sits after `boolbranch`.
+    assert_eq!(json.matches("},\n").count(), 249);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

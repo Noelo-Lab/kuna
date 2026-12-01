@@ -766,6 +766,11 @@ kuna_options! { self, p1;
         self.bool_ret = ret;
         Ok(msg)
     },
+    "selectarith" => {
+        let (mode, msg) = crate::kuna_selectarith::SelectArith::parse(p1)?;
+        self.select_arith = mode;
+        Ok(msg)
+    },
     "acleintrinsics" => on_off!(acle_intrinsics, "AArch64 ACLE intrinsics"),
     "dedupvardecls" => {
         let (val, msg) = crate::kuna_dedupvardecls::OptionDedupVarDecls.apply(p1)?;

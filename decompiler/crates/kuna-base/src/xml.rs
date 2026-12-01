@@ -2378,7 +2378,8 @@ mod tests {
         // and kuna-loweredswitch-bits / an unoptimized range check and mask bit test re-roll into their switch
         // and kuna-nestand / an if whose whole body is another if prints one && condition
         // and kuna-dropjump / a null test in front of a switch whose arms all continue or leave keeps its jump
-        assert_eq!(count, 985, "corpus file count drifted");
+        // and kuna-selectarith / arithmetic over one comparison prints as the choice it computes
+        assert_eq!(count, 986, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
