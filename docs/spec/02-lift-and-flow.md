@@ -1253,11 +1253,34 @@ An entry inside the asserted extent stays local, and a target that is unknown,
 mid-function, self-directed, or a relative p-code destination is never recovered
 by this rule. It does not infer conditional tails from frame teardown. A
 conditional with remaining p-code in its instruction keeps the original flow,
-as does an unbounded conditional. `off` retains clipping for an out-of-extent
-conditional even when its target is declared. A false edge that itself crosses
-the bound still receives the missing halt and out-of-bounds warning.
+as does an unbounded conditional, except into an import stub (below). `off`
+retains clipping for an out-of-extent conditional even when its target is
+declared. A false edge that itself crosses the bound still receives the missing
+halt and out-of-bounds warning.
 `tests/stages/kuna-conditional-tail.xml` pins argument order, both direct modes,
 backward value-returning tails, no-return callees, inlining, and these refusals.
+
+**Conditional tails into import stubs.** Discovery can name an address-taken
+block inside a function as an entry, so without an extent a conditional jump to
+an entry may stay within the function, which is why an unbounded conditional
+keeps its flow. An import stub is never the function's own code: a known entry
+whose first instruction, after an optional `endbr`, is an indirect jump through
+a slot at a fixed address, read directly or loaded from a constant address, as
+a PLT entry's `jmp *slot(%rip)`, a `.plt.sec` entry's `endbr64; bnd jmp
+*slot(%rip)` or a PE thunk's `jmp [iat]`. A conditional jump to one is
+therefore recovered as a conditional tail even in an unbounded function, under
+`on` and `direct` alike, so `jne free@plt` calls `free` instead of following
+the jump into the stub and printing its jump through the slot as an unnamed
+indirect call. The stub is recognised from the instruction's raw p-code,
+decoded out of band only under `on` and `direct`, so a stub that loads its slot
+through more than one instruction, as an AArch64 PLT entry does, is not
+recognised. The call and the return planted after it share the jump's
+address, as they do for a bounded conditional, so a later pass that asks
+whether a call is a tail call (a live RETURN at the call's address) sees one,
+and a value left in the return register before the jump is never printed as
+surviving the import call. `tests/stages/kuna-conditional-tail-stub.xml` pins
+the call, the flow under `off`, the refusal of a non-stub entry from an
+unbounded function, and a value left in `rax` before the jump.
 
 `option tailcalljump` takes three values. `off` disables the rule, `direct`
 applies it to direct jumps only, and `on` (the default) also applies it to a
