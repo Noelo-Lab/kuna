@@ -178,7 +178,7 @@ pub(crate) fn seed(
         return;
     }
     let Some(key) = key_of(entry) else { return };
-    let fresh = arch.kuna_callkeep.trees.get(&key).is_some_and(|t| facts_hold(arch, t.call_facts()));
+    let fresh = arch.kuna_callkeep.trees.get(&key).is_some_and(|t| reusable(arch, t));
     if !fresh {
         let tree = read_tree(arch, entry, userops, storage);
         arch.kuna_callkeep.trees.insert(key, Rc::new(tree));
@@ -240,8 +240,7 @@ fn body_through_calls(
         none.set_incomplete();
         return Rc::new((none, Vec::new()));
     };
-    let reusable = arch.kuna_callkeep.bodies.get(&key).is_some_and(|b| facts_hold(arch, b.0.call_facts()));
-    if !reusable {
+    if !arch.kuna_callkeep.bodies.get(&key).is_some_and(|b| reusable(arch, &b.0)) {
         let no_return = |t: &Address| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, t);
         let body = crate::kuna_rustabi::probe_body_through_calls(arch.translate(), at, userops, no_return, storage);
         arch.kuna_callkeep.bodies.insert(key, Rc::new(body));
@@ -249,9 +248,15 @@ fn body_through_calls(
     Rc::clone(&arch.kuna_callkeep.bodies[&key])
 }
 
-/// Do the no-return answers a walk was read under still hold?
-fn facts_hold(arch: &Architecture, facts: &[(Address, bool)]) -> bool {
-    facts.iter().all(|(t, terminal)| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, t) == *terminal)
+/// May a cached summary be reused: does it prove nothing anyway, or do the
+/// no-return answers it was read under still hold?
+///
+/// An incomplete summary answers "may write" whatever the answers are now,
+/// so only a complete one is checked again, which keeps the name lookups of
+/// the no-return test off every call site.
+fn reusable(arch: &Architecture, w: &CalleeReturnWrites) -> bool {
+    !w.is_complete()
+        || w.call_facts().iter().all(|(t, terminal)| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, t) == *terminal)
 }
 
 /// Does the write `(idx, off, size)` overlap any of `ranges`?
