@@ -2381,8 +2381,9 @@ mod tests {
         // and kuna-selectarith / arithmetic over one comparison prints as the choice it computes
         // and kuna-callkeep / a value gcc keeps in EAX across a void local callee stays the caller's
         // and kuna-argkeep / an argument register kept across a local callee reaches the later call that reads it
+        // and kuna-recordlayout / a record keeps the layout its _Alignas, aligned and packed decorations set
         // and kuna-framereload / a float reloaded from the frame and returned in xmm0 is a float
-        assert_eq!(count, 989, "corpus file count drifted");
+        assert_eq!(count, 990, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

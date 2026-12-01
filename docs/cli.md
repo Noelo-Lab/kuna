@@ -1348,7 +1348,12 @@ warning: --types bad.h:4: CURL_EXTERN CURL *curl_easy_init(void): rejected: Bad 
 
 What a header may say is what the `typedef` and `prototype` directives accept,
 with a few spellings rewritten first: `__attribute__((..))`, `__asm__(..)`,
-`__extension__`, `__restrict` and `_Noreturn` are dropped; a function body is
+`__extension__`, `__restrict` and `_Noreturn` are dropped, except an
+attribute's `aligned` and `packed` entries, `_Alignas` and
+`__declspec(align(N))`, which lay a record and its members out as the compiler
+does (one the layout cannot represent, such as a packed or aligned record with
+bitfields, a packed enum or `aligned` without a value, is reported as
+rejected); a function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C
@@ -1356,7 +1361,12 @@ gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
 declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
-`__builtin_va_list` is `void *`. Variable declarations are skipped. Not read,
+`__builtin_va_list` is `void *`. Variable declarations are skipped, but a
+`struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
+is stated without the variable, and a forward declaration (`struct s;`) gets
+its own row: an incomplete record until a definition completes it, and for an
+`enum` (C has no incomplete enum) a rejection unless the enum is already
+defined. Not read,
 and reported as rejected: `sizeof` in a constant expression, a flexible array
 member, an anonymous struct or union member, and an empty parameter list
 (`int f()`). Accepted wherever `--assert` is, with its limits: not with
