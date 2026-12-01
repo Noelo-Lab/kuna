@@ -2382,7 +2382,8 @@ mod tests {
         // and kuna-callkeep / a value gcc keeps in EAX across a void local callee stays the caller's
         // and kuna-argkeep / an argument register kept across a local callee reaches the later call that reads it
         // and kuna-bytestoreruns / a constant write into a byte array keeps its width unless a recovery needs its bytes
-        assert_eq!(count, 989, "corpus file count drifted");
+        // and kuna-recordlayout / a record keeps the layout its _Alignas, aligned and packed decorations set
+        assert_eq!(count, 990, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
