@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5993,
-    5993
+    5999,
+    5999
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -869,6 +869,12 @@
     "data:DEVIRTUALIZE-SOUND #8: f_tbl, the table element is loaded",
     "data:DEVIRTUALIZE-SOUND #9: f_tbl, the found path stays",
     "data:DOS chooses the segment an MZ executable runs at",
+    "data:DROPJUMP #1: each function tests the entry for null",
+    "data:DROPJUMP #2: fd returns 1 on 200",
+    "data:DROPJUMP #3: fd returns 1 on 40000",
+    "data:DROPJUMP #4: fg keeps its eight case labels",
+    "data:DROPJUMP #5: fg returns 2 and 3 from their arms",
+    "data:DROPJUMP #6: fg keeps its default arm",
     "data:DUP: a live broadcast supplies the stored vector",
     "data:DUP: the word broadcast can be stored directly",
     "data:DUPLABELS #1: the first copy keeps the address label",
