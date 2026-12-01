@@ -257,6 +257,14 @@ pub struct CalleeEntryDead {
     /// is abandoned, since each one is positive evidence. Read by
     /// [`Self::traps_unwritten`].
     trap_cuts: Vec<ByteSet>,
+    /// [`Self::live_read_bytes`] without the reads that only keep the value: a
+    /// push, and a copy into a temporary the instruction then stores (x86
+    /// lifts `mov [rsp+0x28],rsi` so). Read by [`Self::prefix_reads_low_byte`].
+    consumed_read_bytes: ByteSet,
+    /// [`Self::consumed_read_bytes`] as an abandoned walk had recorded them
+    /// when it stopped: each byte was read, before any write of it, on a path
+    /// the walk decoded from the entry. Read by [`Self::prefix_reads_low_byte`].
+    prefix_read_bytes: ByteSet,
     /// Did the walk cover every path with nothing abandoned?
     complete: bool,
 }
@@ -376,6 +384,36 @@ impl CalleeEntryDead {
         let live = if pads { &self.unpadded_read_bytes } else { &self.live_read_bytes };
         live.contains(&(self.reg_idx, low))
             || (stores && self.stored_read_bytes.contains(&(self.reg_idx, low)))
+    }
+
+    /// Does some path read the LOW byte of `[addr, addr+size)` before writing
+    /// it, by an op that consumes the value rather than keeps it
+    /// ([`Self::consumed_read_bytes`]), on a walk that finished or on the paths
+    /// a walk abandoned part way had decoded by then?
+    ///
+    /// A store is no such read, nor a push, nor a copy the instruction only
+    /// stores: a variadic callee's register save stores every argument
+    /// register for a `va_list` whatever the caller put there. A read on a decoded path from the entry, of a byte nothing on
+    /// that path wrote first, is a read of the caller's value whatever the paths
+    /// the walk never reached do: they can only add reads. So only the claim of
+    /// an absence needs the whole body, and this positive one does not. A walk
+    /// that met an undecodable instruction answers `false`, as
+    /// [`Self::reads_low_byte`] does.
+    pub fn prefix_reads_low_byte(&self, addr: &Address, size: int4) -> bool {
+        if self.undecodable || size <= 0 {
+            return false;
+        }
+        let Some(sp) = addr.get_space() else { return false };
+        if self.reg_idx < 0 || sp.get_index() != self.reg_idx {
+            return false;
+        }
+        let low = if addr.is_big_endian() {
+            addr.get_offset().wrapping_add(size as u64 - 1)
+        } else {
+            addr.get_offset()
+        };
+        let reads = if self.complete { &self.consumed_read_bytes } else { &self.prefix_read_bytes };
+        reads.contains(&(self.reg_idx, low))
     }
 
     /// Does some path store the LOW byte of `[addr, addr+size)`, unwritten,
@@ -539,6 +577,47 @@ impl CalleeEntryDead {
             && self.takes_none(idx, off, end)
     }
 
+    /// [`Self::never_takes`], except that a path may end at a direct call with
+    /// a byte of `[addr, addr+size)` unwritten: the targets of those calls are
+    /// returned, and the range is taken only where one of their bodies takes
+    /// it. `None` where this body itself may take it.
+    pub fn never_takes_but_handed(&self, addr: &Address, size: int4) -> Option<Vec<Address>> {
+        let sp = addr.get_space()?;
+        let (idx, off) = (self.reg_idx, addr.get_offset());
+        let end = off.wrapping_add(size.max(0) as u64);
+        if size <= 0 || end <= off || self.cuts.is_empty() || sp.get_index() != idx {
+            return None;
+        }
+        let mut handed = Vec::new();
+        self.takes_none_but_handed(idx, off, end, &mut handed).then_some(handed)
+    }
+
+    /// [`Self::takes_none`], collecting the direct-call targets a path hands
+    /// the unwritten range to instead of failing there.
+    fn takes_none_but_handed(&self, idx: int4, off: u64, end: u64, handed: &mut Vec<Address>) -> bool {
+        let overlaps = |reads: &[(int4, u64, int4)]| {
+            reads
+                .iter()
+                .any(|&(ridx, roff, rsz)| ridx == idx && roff < end && off < roff + rsz as u64)
+        };
+        let written = |c: &ByteSet| (off..end).all(|b| c.contains(&(idx, b)));
+        if !self.complete
+            || self.lost
+            || overlaps(&self.reads)
+            || overlaps(&self.return_reads)
+            || (off..end).any(|b| self.cond_written.contains(&(idx, b)))
+            || !self.opaque_cuts.iter().all(written)
+        {
+            return false;
+        }
+        for (target, c) in &self.named_cuts {
+            if !written(c) && !handed.contains(target) {
+                handed.push(target.clone());
+            }
+        }
+        self.skipped.as_deref().map_or(true, |s| s.takes_none_but_handed(idx, off, end, handed))
+    }
+
     /// Is this body a trampoline: every path it has leaves through an indirect
     /// jump (through a GOT slot or a register), none returns, calls or runs a
     /// user op, and nothing is read before it is written? What such a body
@@ -611,6 +690,8 @@ impl CalleeEntryDead {
         let sets = [
             &mut self.live_read_bytes,
             &mut self.unpadded_read_bytes,
+            &mut self.prefix_read_bytes,
+            &mut self.consumed_read_bytes,
             &mut self.stored_read_bytes,
             &mut self.stored_below_bytes,
             &mut self.stored_top_bytes,
@@ -683,6 +764,10 @@ impl CalleeEntryDead {
                 .iter()
                 .flat_map(|&(idx, off, sz)| (off..off + sz.max(0) as u64).map(move |b| (idx, b)))
                 .collect(),
+            consumed_read_bytes: reads
+                .iter()
+                .flat_map(|&(idx, off, sz)| (off..off + sz.max(0) as u64).map(move |b| (idx, b)))
+                .collect(),
             reads,
             cuts: cuts.into_iter().map(|c| c.into_iter().collect()).collect(),
             opaque_cuts: Vec::new(),
@@ -699,8 +784,27 @@ impl CalleeEntryDead {
             stored_below_bytes: ByteSet::new(),
             stored_top_bytes: ByteSet::new(),
             undecodable: false,
+            prefix_read_bytes: ByteSet::new(),
             complete,
         }
+    }
+
+    /// This summary as a walk abandoned after recording its reads leaves it.
+    #[cfg(test)]
+    pub(crate) fn abandoned(mut self) -> Self {
+        self.complete = false;
+        self.prefix_read_bytes = std::mem::take(&mut self.consumed_read_bytes);
+        self
+    }
+
+    /// This summary with a path ending at a direct call to `target`, the bytes
+    /// `written` already written there.
+    #[cfg(test)]
+    pub(crate) fn with_handed(mut self, target: Address, written: Vec<(int4, u64)>) -> Self {
+        let cut: ByteSet = written.into_iter().collect();
+        self.cuts.push(cut.clone());
+        self.named_cuts.push((target, cut));
+        self
     }
 
     /// Turn the read of byte `b` into one that only stored it.
@@ -708,6 +812,7 @@ impl CalleeEntryDead {
     pub(crate) fn with_stored_byte(mut self, b: u64) -> Self {
         if self.live_read_bytes.remove(&(self.reg_idx, b)) {
             self.unpadded_read_bytes.remove(&(self.reg_idx, b));
+            self.consumed_read_bytes.remove(&(self.reg_idx, b));
             self.stored_read_bytes.insert((self.reg_idx, b));
         }
         self
@@ -1433,6 +1538,10 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.skipped = Some(Box::new(late));
     }
     if !res.complete {
+        if !res.undecodable {
+            res.prefix_read_bytes = std::mem::take(&mut res.consumed_read_bytes);
+        }
+        res.consumed_read_bytes.clear();
         res.reads.clear();
         res.reads_live.clear();
         res.live_read_bytes.clear();
@@ -1722,10 +1831,14 @@ fn step_instruction(
                     into.extend((off..off + v.size as u64).filter(|b| !base.contains(&(idx, *b))).map(|b| (idx, b)));
                 }
                 if !formal && !(stored && multi_store) {
+                    let consumed = !stored && !pushing && !copied_to_store(emit, k);
                     let into = if stored { &mut res.stored_read_bytes } else { &mut res.live_read_bytes };
                     for b in off..off + v.size as u64 {
                         if !base.contains(&(idx, b)) {
                             into.insert((idx, b));
+                            if consumed {
+                                res.consumed_read_bytes.insert((idx, b));
+                            }
                             if !stored {
                                 let unpadded = if pushing { &mut this_push } else { &mut res.unpadded_read_bytes };
                                 unpadded.insert((idx, b));
@@ -1902,6 +2015,37 @@ fn push_copies(emit: &EntryEmit, reg_idx: int4) -> Option<((u64, u32), Vec<usize
     found
 }
 
+
+/// Is op `k` of the instruction a `COPY` into a temporary that the
+/// instruction then only stores (`mov [rsp+0x28],rsi` lifts to `$U = COPY RSI;
+/// STORE [..], $U`)? Such a read keeps the value and consumes nothing.
+fn copied_to_store(emit: &EntryEmit, k: usize) -> bool {
+    let op = &emit.ops[k];
+    let Some(out) = op.out.as_ref().filter(|_| op.opc == OpCode::CPUI_COPY) else { return false };
+    if !out.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL) {
+        return false;
+    }
+    let same = |v: &VarnodeData| {
+        v.offset == out.offset
+            && v.size == out.size
+            && matches!((v.space.as_ref(), out.space.as_ref()), (Some(x), Some(y)) if x.get_index() == y.get_index())
+    };
+    let mut stored = false;
+    for later in &emit.ops[k + 1..] {
+        for (i, v) in later.ins.iter().enumerate() {
+            if same(v) {
+                if later.opc != OpCode::CPUI_STORE || i != 2 {
+                    return false;
+                }
+                stored = true;
+            }
+        }
+        if later.out.as_ref().is_some_and(&same) {
+            break;
+        }
+    }
+    stored
+}
 
 /// Is input `i` of `opc` an address/annotation operand rather than a data read?
 fn skip_input(opc: OpCode, i: usize) -> bool {

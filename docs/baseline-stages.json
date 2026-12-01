@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6030,
-    6030
+    6040,
+    6040
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -94,6 +94,16 @@
     "data:APS3 #4: and its guard survives as a signed comparison",
     "data:APS3 #5: call [r15] reaches the loaded target at 0x40",
     "data:APS3 #6: it must NOT resolve to the following instruction 0x3a",
+    "data:ARGKEEP #10: control, note keeps the values vsum only saves",
+    "data:ARGKEEP #1: no earlier call prints a register it only carries past, but for the variadic control",
+    "data:ARGKEEP #2: take2 gets both arguments after note_twice",
+    "data:ARGKEEP #3: take3 gets 7 and 9 after tally and after scrub",
+    "data:ARGKEEP #4: the value kept in ECX across take3 is not its argument",
+    "data:ARGKEEP #5: drop reads EDI before its walk is abandoned and gets both",
+    "data:ARGKEEP #6: pick reads its second argument on one path",
+    "data:ARGKEEP #7: take1 after note",
+    "data:ARGKEEP #8: control, spoil writes ESI so k_spoil passes 5 again",
+    "data:ARGKEEP #9: control, variadic vsum gets the count it reads",
     "data:ARM FRAME SPILL #1: off retains the three-argument call",
     "data:ARM FRAME SPILL #2: reload recovers the fourth argument",
     "data:ARM GUARD RANGE #1: both ADDPL tables and healthy controls recover switches",
