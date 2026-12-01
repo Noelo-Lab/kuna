@@ -271,21 +271,37 @@ def sources(arch):
         sinks.append(f"{t} ret_{key}(void) {{ return {lit}; }}")
         kuna.append(f"extern {t} ret_{key}(void);")
     sinks.append("void touch(void) { }")
+    sinks.append("long src(long i) { return i * 0x9e3779b1 + 0x1234; }")
     probes.append("void touch(void);")
-    probes.append(keep_source(arch))
-    kuna.append("extern long keep(long a, long b, long c, long d);")
+    probes.append("long src(long i);")
+    if arch.keep_floats:
+        sinks.append("double fsrc(long i) { return (double)i * 1.5 + 0.25; }")
+        probes.append("double fsrc(long i);")
+    for name in keep_probes(arch):
+        probes.append(keep_source(arch, name))
+        kuna.append(f"extern long {name}(long a, long b, long c, long d);")
     return "\n".join(sinks) + "\n", "\n".join(probes) + "\n", kuna
 
 
-def keep_source(arch):
-    ints = "\n".join(f"  long v{i} = a * {2 * i + 3} + b * {i + 7} - c * {i + 1} + (d ^ {i * 0x111});" for i in range(14))
-    use = " + ".join(f"v{i} * {i + 1}" for i in range(14))
-    if not arch.keep_floats:
-        return f"long keep(long a, long b, long c, long d) {{\n{ints}\n  touch();\n  return {use};\n}}"
-    floats = "\n".join(f"  double f{i} = (double)a * {i + 1}.5 + (double)b * {i + 2}.25;" for i in range(10))
-    fuse = " + ".join(f"f{i} * {i + 1}.0" for i in range(10))
-    return (f"long keep(long a, long b, long c, long d) {{\n{ints}\n{floats}\n  touch();\n"
-            f"  return {use} + (long)({fuse});\n}}")
+def keep_probes(arch):
+    """One probe keeps integers across a call and one floating-point values, so
+    neither kind of register is left unused while the other takes the load.
+    The values come from calls, so the compiler cannot recompute them after the
+    call from the arguments and must keep each in a callee-saved register."""
+    return ["keep_int", "keep_fp"] if arch.keep_floats else ["keep_int"]
+
+
+def keep_source(arch, name):
+    """Every value is combined with `t`, known only after the call, in a way
+    the compiler may not reassociate, so none can be folded in before it."""
+    head = f"long {name}(long a, long b, long c, long d) {{"
+    if name == "keep_int":
+        body = "\n".join(f"  long v{i} = src(a + {i});" for i in range(16))
+        use = " + ".join(f"(v{i} ^ t) * {2 * i + 1}" for i in range(16))
+        return f"{head}\n{body}\n  touch();\n  long t = src(b);\n  return {use} - c + d;\n}}"
+    body = "\n".join(f"  double f{i} = fsrc(a + {i});" for i in range(16))
+    use = " + ".join(f"(f{i} - t) * {i + 1}.0" for i in range(16))
+    return f"{head}\n{body}\n  touch();\n  double t = fsrc(b);\n  return (long)({use}) - c + d;\n}}"
 
 
 def tool(name, env):
@@ -302,7 +318,7 @@ def build(arch, work):
         subprocess.run([*common, str(work / f"{src}.c"), "-o", str(work / f"{src}.o")], check=True, capture_output=True,
                        text=True)
     elf = work / "probe.elf"
-    subprocess.run([tool("ld.lld", "LD_LLD"), "-static", "-z", "separate-loadable-segments", "-e", "keep",
+    subprocess.run([tool("ld.lld", "LD_LLD"), "-static", "-z", "separate-loadable-segments", "-e", "keep_int",
                     str(work / "probes.o"), str(work / "sinks.o"), "-o", str(elf)], check=True, capture_output=True,
                    text=True)
     nm = subprocess.check_output([tool("llvm-nm", "LLVM_NM"), "--format=posix", str(elf)], text=True)
@@ -404,7 +420,13 @@ class Machine:
         return sp
 
     def run(self, entry, until):
-        self.mu.emu_start(entry, until, count=200000)
+        """Run from `entry`; the address it stopped at, or None on a fault.
+        A run that stops anywhere but `until` ran out of steps or faulted, and
+        what it left in the registers says nothing."""
+        try:
+            self.mu.emu_start(entry, until, count=200000)
+        except uc.UcError:
+            return None
         return self.mu.reg_read(self.arch.reg(self.arch.pc))
 
     def piece(self, p, sp, size=None):
@@ -457,7 +479,7 @@ def check_params(arch, m, symbols, models, findings):
         m.start(symbols[f"probe_{name}"], {})
         pc = m.run(symbols[f"probe_{name}"], symbols[f"sink_{name}"])
         if pc != symbols[f"sink_{name}"]:
-            findings.append(("unsupported", f"probe_{name}", f"stopped at {pc:#x}"))
+            findings.append(("unsupported", f"probe_{name}", f"did not reach sink_{name}: {stopped(pc)}"))
             continue
         sp = m.mu.reg_read(arch.reg(arch.sp))
         if len(model["params"]) != len(params):
@@ -483,9 +505,11 @@ def check_params(arch, m, symbols, models, findings):
             m.mu.reg_write(arch.reg(arch.link), EXIT)
         else:
             m.mu.mem_write(sp0, EXIT.to_bytes(arch.ptr_size, "little"))
-        m.run(symbols[f"sink_{name}"], EXIT)
+        pc = m.run(symbols[f"sink_{name}"], EXIT)
         popped = m.mu.reg_read(arch.reg(arch.sp)) - sp0
-        if popped != model["extrapop"]:
+        if pc != EXIT:
+            findings.append(("unsupported", f"sink_{name} stack cleanup", f"did not return: {stopped(pc)}"))
+        elif popped != model["extrapop"]:
             findings.append(("mismatch", f"sink_{name} stack cleanup",
                              f"kuna's extrapop is {model['extrapop']}, the compiled callee pops {popped}"))
         else:
@@ -503,11 +527,13 @@ def check_returns(arch, m, symbols, models, findings):
             findings.append(("unsupported", fn, "kuna gives it no output"))
             continue
         sp = m.start(symbols[fn], {})
-        m.run(symbols[fn], EXIT)
+        pc = m.run(symbols[fn], EXIT)
         _, want = marker(arch, t, 5)
         loc = model["output"]
         where = f"{fn} return ({t})"
-        if loc["size"] != len(want):
+        if pc != EXIT:
+            findings.append(("unsupported", where, f"did not return: {stopped(pc)}"))
+        elif loc["size"] != len(want):
             findings.append(("mismatch", where, f"kuna gives it {loc['size']} bytes, the ABI {len(want)}"))
             continue
         got, unmapped = m.location(loc, sp)
@@ -534,28 +560,51 @@ def covered(arch, pieces):
 
 
 def check_preserved(arch, m, symbols, models, findings):
-    model = models.get("keep")
-    if model is None:
-        findings.append(("unsupported", "keep", "kuna did not decompile it"))
-        return
+    """Each `keep_*` probe holds many values across a call to `touch`, which a
+    stub replaces to clobber chosen register bytes. Checked: the registers kuna
+    lists as `unaffected` come back unchanged; clobbering everything else, or
+    only what kuna lists as `killedbycall`, leaves the result alone; and which
+    `unaffected` registers some probe exercised at all."""
+    exercised, listed = set(), {}
+    for probe in keep_probes(arch):
+        if models.get(probe) is None:
+            findings.append(("unsupported", probe, "kuna did not decompile it"))
+            continue
+        got = check_probe(arch, m, symbols, models[probe], probe, findings)
+        if got is None:
+            continue
+        keep_bytes, used = got
+        listed.update(keep_bytes)
+        exercised |= used
+    for reg in sorted(listed, key=lambda r: arch.containers().index(r) if r in arch.containers() else -1):
+        if reg not in arch.containers() or reg.lower() in CONTROL:
+            continue
+        if reg in exercised:
+            findings.append(("match", f"exercises {reg}", "a probe keeps a value there across the call"))
+        else:
+            findings.append(("unexercised", f"exercises {reg}",
+                             "no probe keeps a value there, so whether callers may rely on it is not tested"))
+
+
+def check_probe(arch, m, symbols, model, probe, findings):
     unaffected = [p for p in model["unaffected"] if p["space"] != "stack"]
     keep_bytes = covered(arch, unaffected)
+    killed_bytes = covered(arch, [p for p in model["killedbycall"] if p["space"] != "stack"])
     sentinels = {n: 0x5A5A0000 + 0x1111 * i | (0xA5A5A5A5 << 32) for i, n in enumerate(arch.containers())}
     args = [0x1234, 0x77, 0x31, 0x5]
+    clobberable = [r for r in arch.containers() if r not in (arch.sp, arch.pc)]
+
+    def everything_but(kept):
+        return {r: set(range(m.width(r))) - kept.get(r, set()) for r in clobberable}
 
     def call(clobber):
         def hook(mu, address, size, _):
-            if address != symbols["touch"]:
-                return
             ret = mu.reg_read(arch.reg(arch.link)) if arch.link else int.from_bytes(
                 mu.mem_read(mu.reg_read(arch.reg(arch.sp)), arch.ptr_size), "little")
-            for reg in clobber:
-                width = m.width(reg)
-                keep = keep_bytes.get(reg, set())
-                old = m.read(reg)
-                new = 0
+            for reg, hit in clobber.items():
+                width, old, new = m.width(reg), m.read(reg), 0
                 for b in range(width):
-                    byte = (old >> (8 * b)) & 0xFF if b in keep else (0xC3 ^ b ^ len(reg))
+                    byte = (0xC3 ^ b ^ len(reg)) if b in hit else (old >> (8 * b)) & 0xFF
                     new |= byte << (8 * b)
                 m.write(reg, new, width)
             if not arch.link:
@@ -564,23 +613,24 @@ def check_preserved(arch, m, symbols, models, findings):
 
         handle = m.mu.hook_add(uc.UC_HOOK_CODE, hook, begin=symbols["touch"], end=symbols["touch"])
         try:
-            sp = m.start(symbols["keep"], sentinels)
-            arg_regs = models["keep"]["params"]
-            for value, loc in zip(args, arg_regs):
+            sp = m.start(symbols[probe], sentinels)
+            for value, loc in zip(args, model["params"]):
                 p = loc["pieces"][0]
                 if p["space"] == "stack":
                     m.mu.mem_write(sp + p["offset"], value.to_bytes(p["size"], "little"))
                 else:
-                    reg, off, size = arch.alias(p.get("name") or "") or arch.alias(p.get("base") or "")
+                    reg = (arch.alias(p.get("name") or "") or arch.alias(p.get("base") or ""))[0]
                     m.write(reg, value, m.width(reg))
-            m.run(symbols["keep"], EXIT)
-            ret = models["keep"]["output"]
-            value, _ = m.location(ret, sp)
-            return value, sp
+            if m.run(symbols[probe], EXIT) != EXIT:
+                return None
+            return m.location(model["output"], sp)[0]
         finally:
             m.mu.hook_del(handle)
 
-    reference, _ = call([])
+    reference = call({})
+    if reference is None:
+        findings.append(("unsupported", probe, "did not return"))
+        return None
     after = {n: m.read(n) for n in arch.containers()}
     for reg, held in sorted(keep_bytes.items()):
         if reg not in after:
@@ -589,19 +639,29 @@ def check_preserved(arch, m, symbols, models, findings):
         name = next((p.get("name") for p in unaffected if (arch.alias(p.get("name") or "") or ("",))[0] == reg), reg)
         if (after[reg] ^ sentinels.get(reg, 0)) & mask:
             kind = "control" if name.lower() in CONTROL else "mismatch"
-            findings.append((kind, f"keep preserves {name}",
+            findings.append((kind, f"{probe} preserves {name}",
                              f"kuna lists {name} as unaffected; the compiled function returns with it changed"))
         else:
-            findings.append(("match", f"keep preserves {name}", "unaffected"))
-    clobberable = [r for r in arch.containers() if r not in (arch.sp, arch.pc)]
-    whole, _ = call(clobberable)
-    if whole == reference:
-        findings.append(("match", "keep across a call", "relies only on registers kuna lists as unaffected"))
-        return
-    culprits = [r for r in clobberable if call([r])[0] != reference]
-    findings.append(("mismatch", "keep across a call",
-                     f"the compiled code keeps a value across a call in {', '.join(culprits) or 'a combination of registers'}"
-                     f", which kuna does not list as unaffected"))
+            findings.append(("match", f"{probe} preserves {name}", "unaffected"))
+    for reg in sorted(set(keep_bytes) & set(killed_bytes)):
+        if keep_bytes[reg] & killed_bytes[reg]:
+            findings.append(("mismatch", f"killedbycall {reg}", "kuna lists it as both unaffected and killed by a call"))
+    for label, clobber, claim in (
+            (f"{probe} across a call", everything_but(keep_bytes), "which kuna does not list as unaffected"),
+            (f"{probe} across a killing call", {r: b for r, b in killed_bytes.items() if r in clobberable},
+             "which kuna lists as killed by a call")):
+        if call(clobber) == reference:
+            findings.append(("match", label, f"keeps nothing across the call in registers {claim}"))
+            continue
+        culprits = [r for r in clobber if clobber[r] and call({r: clobber[r]}) != reference]
+        findings.append(("mismatch", label, f"the compiled code keeps a value across the call in "
+                         f"{', '.join(culprits) or 'a combination of registers'}, {claim}"))
+    used = {r for r in keep_bytes if r in clobberable and call({r: keep_bytes[r]}) != reference}
+    return keep_bytes, used
+
+
+def stopped(pc):
+    return "a fault" if pc is None else f"stopped at {pc:#x}"
 
 
 def describe(loc):
@@ -631,7 +691,7 @@ def check_arch(arch, verify, sleighpath, keep_dir=None, plant=None):
     work.mkdir(parents=True, exist_ok=True)
     try:
         elf, symbols, decls = build(arch, work)
-        functions = [f for f in symbols if f.startswith(("sink_", "ret_")) or f == "keep"]
+        functions = [f for f in symbols if f.startswith(("sink_", "ret_", "keep_"))]
         models = kuna_models(elf, functions, decls, verify, sleighpath)
         if plant:
             plant(models)
@@ -651,20 +711,28 @@ def load_known(path):
     """Mismatches already triaged, keyed by (arch, where), with the reason."""
     if not path or not Path(path).exists():
         return {}
-    return {(k["arch"], k["where"]): k["reason"] for k in json.loads(Path(path).read_text())}
+    return {(k["arch"], k["where"]): k for k in json.loads(Path(path).read_text())}
 
 
 def classify(arch, findings, known):
-    """Mark a triaged mismatch `known`, and report a known entry that now
-    matches as `fixed`, so the list is pruned when kuna's model is."""
+    """Mark a triaged finding `known` only when its kind and its whole text are
+    the ones triaged, so a different fault at the same place still fails.
+    A known entry whose finding changed is `changed`; one that now matches is
+    `fixed`, so the list is pruned when kuna's model is."""
     out = []
     for kind, where, what in findings:
-        if kind == "mismatch" and (arch, where) in known:
-            kind, what = "known", f"{what} [{known[(arch, where)]}]"
-        elif kind == "match" and (arch, where) in known:
+        entry = known.get((arch, where))
+        if entry and kind == entry["kind"] and what == entry["what"]:
+            kind, what = "known", f"{what} [{entry['reason']}]"
+        elif entry and kind == "match":
             kind, what = "fixed", f"listed as known, now matches: {what}"
+        elif entry:
+            kind, what = "changed", f"listed as known {entry['kind']} ({entry['what']}), now {kind}: {what}"
         out.append((kind, where, what))
     return out
+
+
+FAILING = ("mismatch", "unsupported", "fixed", "changed")
 
 
 def main(argv=None):
@@ -689,7 +757,7 @@ def main(argv=None):
                 print(json.dumps({"arch": name, "model": model, "kind": kind, "where": where, "what": what}))
             elif kind != "match" or args.all:
                 print(f"{name:9} {kind:11} {where}: {what}")
-        bad += counts.get("mismatch", 0) + counts.get("fixed", 0)
+        bad += sum(counts.get(k, 0) for k in FAILING)
         if not args.json:
             summary = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
             print(f"{name:9} model {model}: {summary}")

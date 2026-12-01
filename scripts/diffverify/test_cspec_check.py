@@ -2,6 +2,7 @@ import copy
 import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cspec_check as c
 
@@ -14,10 +15,14 @@ def kinds(findings, kind):
 
 
 class ClassifyTests(unittest.TestCase):
-    def test_a_known_mismatch_does_not_fail_and_a_fixed_one_is_reported(self):
-        known = {("arm-hf", "a"): "back-fill", ("arm-hf", "b"): "gone"}
-        out = c.classify("arm-hf", [("mismatch", "a", "x"), ("match", "b", "y"), ("mismatch", "c", "z")], known)
-        self.assertEqual([k for k, _, _ in out], ["known", "fixed", "mismatch"])
+    def test_known_findings_must_match_in_kind_and_text(self):
+        entry = {"kind": "mismatch", "what": "kuna reads it from s6", "reason": "back-fill"}
+        known = {("arm-hf", w): entry for w in "abcd"}
+        out = c.classify("arm-hf", [("mismatch", "a", "kuna reads it from s6"), ("match", "b", "s3"),
+                                    ("mismatch", "c", "kuna reads it from s15"), ("unsupported", "d", "no register"),
+                                    ("mismatch", "e", "x")], known)
+        self.assertEqual([k for k, _, _ in out], ["known", "fixed", "changed", "changed", "mismatch"])
+        self.assertEqual(set(c.FAILING), {"mismatch", "unsupported", "fixed", "changed"})
 
     def test_struct_layout_follows_the_abi(self):
         self.assertEqual(c.type_size(c.ARCHES["x86"], "struct S_ld"), 12)
@@ -63,16 +68,44 @@ class X86_64Tests(unittest.TestCase):
 
     def test_a_scratch_register_listed_as_preserved_is_reported(self):
         def plant(models):
-            models["keep"]["unaffected"].append({"space": "register", "name": "RAX", "base": "RAX", "offset": 0, "size": 8})
+            models["keep_int"]["unaffected"].append({"space": "register", "name": "RAX", "base": "RAX", "offset": 0, "size": 8})
 
-        self.assertIn("keep preserves RAX", [w for w, _ in kinds(self.run_x86(plant), "mismatch")])
+        self.assertIn("keep_int preserves RAX", [w for w, _ in kinds(self.run_x86(plant), "mismatch")])
 
     def test_callee_saved_registers_left_out_are_reported(self):
         def plant(models):
-            models["keep"]["unaffected"] = [p for p in models["keep"]["unaffected"] if p.get("name") == "RSP"]
+            models["keep_int"]["unaffected"] = [p for p in models["keep_int"]["unaffected"] if p.get("name") == "RSP"]
 
         bad = dict(kinds(self.run_x86(plant), "mismatch"))
-        self.assertIn("keep across a call", bad)
+        self.assertIn("keep_int across a call", bad)
+        self.assertIn("RBX", bad["keep_int across a call"])
+
+    def test_a_callee_saved_register_listed_as_killed_is_reported(self):
+        def plant(models):
+            models["keep_int"]["killedbycall"].append({"space": "register", "name": "RBX", "base": "RBX", "offset": 0, "size": 8})
+
+        bad = dict(kinds(self.run_x86(plant), "mismatch"))
+        self.assertIn("killedbycall RBX", bad)
+        self.assertIn("RBX", bad["keep_int across a killing call"])
+
+    def test_storage_the_script_cannot_read_is_not_a_match(self):
+        def plant(models):
+            piece = models["ret_int"]["output"]["pieces"][0]
+            piece["name"], piece["base"] = "NOSUCH", None
+
+        self.assertIn("ret_int return (int)", [w for w, _ in kinds(self.run_x86(plant), "unsupported")])
+
+    def test_a_run_that_does_not_return_is_not_a_match(self):
+        run = c.Machine.run
+
+        def stop_early(machine, entry, until):
+            return None if until == c.EXIT else run(machine, entry, until)
+
+        with mock.patch.object(c.Machine, "run", stop_early):
+            findings = self.run_x86()
+        self.assertEqual([w for w, _ in kinds(findings, "match") if " parameter " not in w], [])
+        self.assertIn("ret_int return (int)", [w for w, _ in kinds(findings, "unsupported")])
+        self.assertIn("sink_ints stack cleanup", [w for w, _ in kinds(findings, "unsupported")])
 
 
 @unittest.skipUnless(VERIFY.exists(), "build the release kuna-verify")

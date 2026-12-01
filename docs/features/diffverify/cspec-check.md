@@ -30,12 +30,16 @@ inlining or sibling calls) and links them statically:
 | `probe_<case>` calls `sink_<case>(...)` with a distinct marker in every argument | Unicorn runs the caller up to the callee's entry and reads registers and stack | the storage kuna's model gives each parameter of `sink_<case>`'s declared prototype |
 | `sink_<case>` returns | Unicorn runs it from entry to return and measures the stack pointer | the prototype's `extrapop` |
 | `ret_<type>()` returns a marker | Unicorn reads the registers after the return | the prototype's output storage |
-| `keep(a, b, c, d)` keeps 14 integers (and 10 doubles where the target has an FPU) across a call to `touch()` | run once with sentinels in every register; then with `touch` replaced by a stub that clobbers every byte kuna does not list as `unaffected` | the model's `unaffected` list |
+| `keep_int` and `keep_fp` (where the target has an FPU) each keep 16 values, returned by calls, across a call to `touch()` | run once with sentinels in every register; then with `touch` replaced by a stub that clobbers chosen register bytes | the model's `unaffected` and `killedbycall` lists |
 
 `kuna-verify abi-model BINARY FUNCTION... --decl "C DECLARATION"...` prints kuna's
 side: it loads the binary, states each prototype with `parse line`, decompiles the
 function and prints the storage of each parameter and of the output (the physical
 pieces of a joined one), the `unaffected` and `killedbycall` lists and `extrapop`.
+
+A run counts only if it ends where it should: a caller at its callee's entry, a
+callee back at its return address. One that faults or runs out of steps is
+`unsupported`, whatever its registers hold.
 
 A finding is one of:
 
@@ -45,20 +49,39 @@ A finding is one of:
 - `control`: a link register or program counter kuna lists as preserved changed.
   A call writes the one and a return the other, so no caller keeps a value there.
   kuna-verify leaves them out of what it puts back (README §2);
-- `known`: a mismatch listed in `scripts/diffverify/cspec_known.json` with its
-  reason. It does not fail the run; a known entry that now matches is `fixed` and
-  does, so the list is pruned when the model is fixed;
-- `unsupported`: the script cannot read the storage kuna names.
+- `known`: a finding listed in `scripts/diffverify/cspec_known.json` with its
+  reason, the same kind and the same text: what kuna's storage held and where the
+  value was instead. It does not fail the run. A known entry whose finding is now
+  different (kuna reads yet another register) is `changed`, and one that now
+  matches is `fixed`; both fail, so a new fault cannot hide behind an old entry and
+  the list is pruned when the model is fixed;
+- `unsupported`: the script cannot read the storage kuna names, kuna did not
+  decompile a probe, or a run did not end where it should. It fails the run: a
+  check that did not happen is not a pass;
+- `unexercised`: a register kuna lists as `unaffected` in which no probe keeps a
+  value across the call, so nothing tests whether callers may rely on it. It is
+  reported and does not fail; today only RISC-V `gp` and `tp`, which compilers do
+  not allocate.
 
 The preserved-register check runs both ways. A register kuna lists as `unaffected`
 that the compiled function returns changed is a mismatch. And if the function's
-result changes when the stub clobbers every register kuna does not list, the
-compiled code keeps a value across the call somewhere kuna's model says a callee
-may destroy; the registers that do it alone are named.
+result changes when the stub clobbers every register kuna does not list, or only
+the registers kuna lists as `killedbycall`, the compiled code keeps a value across
+the call somewhere kuna's model says a callee may destroy; the registers that do it
+alone are named. A register in both lists is a mismatch too.
+
+The probes' values come from calls and are combined with one more call's result
+after `touch`, in a way the compiler may not reassociate. Otherwise it recomputes
+them from the arguments, or folds them into one running sum, and keeps only two or
+three registers live: an early version left ARM's `r5`-`r11` and `d8`-`d15` unused,
+and so untested. Each `unaffected` register is clobbered alone to see whether some
+probe keeps a value there.
 
 The tests plant a fault of each kind in kuna's x86-64 model (two argument
 registers swapped, a wrong return register, a wrong `extrapop`, RAX listed as
-preserved, the callee-saved registers left out) and check that each is reported.
+preserved, the callee-saved registers left out, RBX listed as killed, a register
+the script cannot read) and check that each is reported, and that a run that does
+not return yields no match.
 
 ## 2. Targets and cases
 

@@ -1,6 +1,8 @@
 [
-  {"arch": "arm-hf", "where": "sink_mixed parameter 8 (float)",
-   "reason": "AAPCS-VFP back-fills a float into the s register a double left free (s3 here); kuna's ARM model takes s registers in order and reads s6"},
-  {"arch": "arm-hf", "where": "sink_mixed parameter 10 (double)",
+  {"arch": "arm-hf", "where": "sink_mixed parameter 8 (float)", "kind": "mismatch",
+   "what": "kuna reads it from s6, which holds 00000000; the compiled caller put 00000441 (found in D1+4)",
+   "reason": "AAPCS-VFP back-fills a float into the s register a double left free (s3 here); kuna's ARM model takes s registers in order"},
+  {"arch": "arm-hf", "where": "sink_mixed parameter 10 (double)", "kind": "mismatch",
+   "what": "kuna reads it from d4, which holds 0000000000000000; the compiled caller put 0000000000002940 (found in D3)",
    "reason": "after that back-fill the next double is d3; kuna's model, which did not back-fill, reads d4"}
 ]
