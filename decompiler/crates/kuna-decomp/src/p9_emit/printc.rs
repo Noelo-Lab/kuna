@@ -238,6 +238,8 @@ pub mod tokens {
     pub static BOOLEAN_OR: OpToken = op_token("||", "", 2, 18, false, TokenType::Binary, 1, 0);
     /// C's conditional operator, used for guarded dynamic shifts.
     pub static CONDITIONAL: OpToken = op_token("?", ":", 3, 16, false, TokenType::Binary, 1, 0);
+    /// (kuna `selectarith`) Parentheses around one operand, the condition of a `?:`.
+    pub static GROUPING: OpToken = op_token("(", ")", 1, 70, false, TokenType::Presurround, 0, 0);
     /// The assignment operator `=` (printc.cc:57).
     pub static ASSIGNMENT: OpToken = op_token("=", "", 2, 14, false, TokenType::Binary, 1, 5);
     /// (kuna `postinc`) `p++`, a postfix around its one operand and a blank.
@@ -5562,6 +5564,203 @@ impl PrintC {
         self.context.pop_mod();
     }
 
+    /// (kuna `selectarith`) The select the statement `inst` prints: the variable
+    /// it assigns (`None` for a returned value), the select, and whether a
+    /// returned one prints as two returns. C output only, never inside a comma
+    /// expression.
+    fn select_site(
+        &self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        inst: OpId,
+    ) -> Option<(Option<VarnodeId>, crate::kuna_selectarith::Select, bool)> {
+        if self.context.is_set(modifiers::COMMA_SEPARATE) {
+            return None;
+        }
+        let auto = self.select_mode(fd, arch)?;
+        let (dest, sel) = crate::kuna_selectarith::site(fd, inst)?;
+        Some((dest, sel, auto))
+    }
+
+    /// (kuna `selectarith`) Whether selects print as selects in this function, and
+    /// whether under `auto`; C output only.
+    fn select_mode(&self, fd: &Funcdata, arch: &Architecture) -> Option<bool> {
+        use crate::kuna_selectarith::SelectArith;
+        if self.out_lang != crate::kuna_lang::OutLang::C {
+            return None;
+        }
+        let auto = match arch.select_arith {
+            SelectArith::Keep => return None,
+            SelectArith::Ternary => false,
+            SelectArith::Auto => true,
+        };
+        if auto && crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd) {
+            return None;
+        }
+        Some(auto)
+    }
+
+    /// (kuna `selectarith`) A call argument of at most four bytes that is a select
+    /// prints as `( C ) ? A : B`: the conditional is an `int` or `unsigned int`
+    /// whose low bytes are the argument whatever the callee declares.
+    fn push_select_argument(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, call: OpId) -> bool {
+        if self.select_mode(fd, arch).is_none() {
+            return false;
+        }
+        let Some(v) = fd.vbank().get(vn) else { return false };
+        if !v.is_implied() || v.get_size() > 4 {
+            return false;
+        }
+        let Some(def) = v.get_def() else { return false };
+        let Some(sel) = crate::kuna_selectarith::select(fd, def) else { return false };
+        let ty = fd.vn_type_read_facing(vn, call);
+        if !crate::kuna_selectarith::integer_destination(&ty) || ty.get_size() != sel.size {
+            return false;
+        }
+        let [a, b] = self.select_arm_tokens(&sel, &ty);
+        self.push_op(&tokens::CONDITIONAL, Some(op_key(def)));
+        self.push_op(&tokens::GROUPING, Some(op_key(def)));
+        self.context.push_mod();
+        self.context.set_mod(modifiers::CONDITION_CONTEXT);
+        self.push_vn_ir(fd, arch, sel.cond, sel.reader);
+        self.context.pop_mod();
+        self.push_select_arm(a, def);
+        self.push_select_arm(b, def);
+        true
+    }
+
+    /// (kuna `selectarith`) The literal one value of a select prints as in a
+    /// destination of type `ty`.
+    fn select_arm_token(&self, value: uintb, size: int4, ty: &crate::dtype::Datatype, signed: bool) -> String {
+        let fmt = if ty.is_char_print() && size == 1 && value < 0x80 && !ty.is_enum_type() {
+            display_format::FORCE_CHAR
+        } else {
+            display_format::NONE
+        };
+        self.integer_token(value, size, fmt, signed, false, false, "")
+    }
+
+    fn push_select_condition(&mut self, fd: &Funcdata, arch: &Architecture, sel: &crate::kuna_selectarith::Select) {
+        let id = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
+        self.context.push_mod();
+        self.context.set_mod(modifiers::CONDITION_CONTEXT);
+        self.push_vn_ir(fd, arch, sel.cond, sel.reader);
+        self.context.pop_mod();
+        self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id);
+    }
+
+    fn push_select_arm(&mut self, tok: String, op: OpId) {
+        self.push_atom(&Atom::with_op(tok, TagType::Syntax, crate::printlanguage::SyntaxHighlight::const_color, op_key(op)));
+    }
+
+    /// The two literals of `sel` in a destination of type `ty`.
+    fn select_arm_tokens(&self, sel: &crate::kuna_selectarith::Select, ty: &crate::dtype::Datatype) -> [String; 2] {
+        let signed = ty.get_metatype() == crate::dtype::type_metatype::TYPE_INT;
+        let signs = crate::kuna_selectarith::arm_signs([sel.on_true, sel.on_false], sel.size, signed);
+        [
+            self.select_arm_token(sel.on_true, sel.size, ty, signs[0]),
+            self.select_arm_token(sel.on_false, sel.size, ty, signs[1]),
+        ]
+    }
+
+    /// `( C ) ? A : B` on an empty RPN stack.
+    fn emit_select_value(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        op: OpId,
+        sel: &crate::kuna_selectarith::Select,
+        arms: [String; 2],
+    ) {
+        use crate::prettyprint::Emit;
+        let [a, b] = arms;
+        self.push_select_condition(fd, arch, sel);
+        self.emit.spaces(1, 0);
+        self.emit.tag_op(tokens::CONDITIONAL.print1, SyntaxHighlight::NoColor, &MarkupRef::none());
+        self.emit.spaces(1, 0);
+        self.push_select_arm(a, op);
+        self.emit.spaces(1, 0);
+        self.emit.tag_op(tokens::CONDITIONAL.print2, SyntaxHighlight::NoColor, &MarkupRef::none());
+        self.emit.spaces(1, 0);
+        self.push_select_arm(b, op);
+    }
+
+    /// (kuna `selectarith`) `v = ( C ) ? A : B` for the assignment `op` of a
+    /// select to the integer variable `out` of the select's width; `false`, and
+    /// nothing emitted, for any other destination.
+    fn emit_select_assignment(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        op: OpId,
+        out: VarnodeId,
+        sel: crate::kuna_selectarith::Select,
+    ) -> bool {
+        use crate::prettyprint::Emit;
+        let ty = self.printed_operand_type(fd, out, op);
+        if !crate::kuna_selectarith::integer_destination(&ty) || ty.get_size() != sel.size {
+            return false;
+        }
+        let arms = self.select_arm_tokens(&sel, &ty);
+        self.push_vn_explicit_ir(fd, arch, out, op);
+        self.emit.spaces(1, 0);
+        self.emit.tag_op(tokens::ASSIGNMENT.print1, SyntaxHighlight::NoColor, &MarkupRef::none());
+        self.emit.spaces(1, 0);
+        self.emit_select_value(fd, arch, op, &sel, arms);
+        true
+    }
+
+    /// (kuna `selectarith`) A returned select: `return ( C ) ? A : B;`, or with
+    /// `two`, `if ( C ) return A; return B;`; `false`, and nothing emitted, when
+    /// the function states no return type.
+    fn emit_select_return(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        ret: OpId,
+        sel: crate::kuna_selectarith::Select,
+        two: bool,
+    ) -> bool {
+        use crate::prettyprint::Emit;
+        let Some(ty) = fd.get_func_proto().get_output_type().cloned() else { return false };
+        let arms = self.select_arm_tokens(&sel, &ty);
+        let markup = self.op_markup(fd, ret);
+        let statement = |pc: &mut Self, value: Option<String>, arms: Option<[String; 2]>| {
+            let sid = pc.emit.begin_statement(&markup);
+            pc.emit.tag_op(pc.lang().kw_return, SyntaxHighlight::KeywordColor, &markup);
+            pc.emit.spaces(1, 0);
+            match (value, arms) {
+                (Some(tok), _) => pc.push_select_arm(tok, ret),
+                (None, Some(arms)) => pc.emit_select_value(fd, arch, ret, &sel, arms),
+                (None, None) => {}
+            }
+            pc.emit.end_statement(sid);
+            pc.emit.print(pc.lang().kw_semicolon, SyntaxHighlight::NoColor);
+        };
+        if !two {
+            statement(self, None, Some(arms));
+            return true;
+        }
+        let [a, b] = arms;
+        self.emit.tag_op(self.lang().kw_if, SyntaxHighlight::KeywordColor, &MarkupRef::none());
+        self.emit.spaces(1, 0);
+        self.push_select_condition(fd, arch, &sel);
+        if self.options.brace_elide && self.lang().caps.brace_elision {
+            let id = self.emit.start_indent();
+            self.emit.tag_line();
+            statement(self, Some(a), None);
+            self.emit.stop_indent(id);
+        } else {
+            let id = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_ifelse));
+            self.emit.tag_line();
+            statement(self, Some(a), None);
+            self.emit.close_brace_indent(self.lang().kw_close_curly, id);
+        }
+        self.emit.tag_line();
+        statement(self, Some(b), None);
+        true
+    }
+
     /// C++ `PrintC::emitBlockSwitch` (printc.cc:3470): emit a `BlockSwitch` — the
     /// statements before the switch, the `switch(v)` header, then the braced body
     /// of `case N:` / `default:` arms.
@@ -6395,6 +6594,13 @@ impl PrintC {
 
     /// C++ `PrintC::emitStatement` (printc.cc:2361).
     fn emit_statement(&mut self, fd: &Funcdata, arch: &Architecture, inst: OpId) {
+        if fd.obank().get(inst).is_some_and(|o| o.code() == OpCode::CPUI_RETURN) {
+            if let Some((None, sel, two)) = self.select_site(fd, arch, inst) {
+                if self.emit_select_return(fd, arch, inst, sel, two) {
+                    return;
+                }
+            }
+        }
         // C++ `emit->beginStatement(inst)`: the statement's root op — `opref =
         // inst->getTime()`, the `<ast>` `<seqnum uniq>` a client clicks to.
         let stmt_markup = self.op_markup(fd, inst);
@@ -6640,6 +6846,14 @@ impl PrintC {
             }
         }
         let outvn = fd.obank().get(op).and_then(|o| o.get_out());
+        if let Some((Some(out), sel, _)) = self.select_site(fd, arch, op) {
+            let cast = !self.options.nocasts
+                && crate::p9_emit::kuna_pointerstorecast::target(fd, op, || self.partial_piece_type(fd, arch, out, op, -1))
+                    .is_some();
+            if !cast && self.emit_select_assignment(fd, arch, op, out, sel) {
+                return;
+            }
+        }
         if let Some(out) = outvn {
             self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
             self.push_vn_explicit_ir(fd, arch, out, op);
@@ -9495,7 +9709,9 @@ impl PrintC {
                 proto, slot, fd.vbank().get(vn).map(|value| value.get_size()).unwrap_or(0),
             )
         {
-            self.push_vn_ir(fd, arch, vn, op);
+            if !self.push_select_argument(fd, arch, vn, op) {
+                self.push_vn_ir(fd, arch, vn, op);
+            }
             return;
         }
         let mut mods = self.context.mods();

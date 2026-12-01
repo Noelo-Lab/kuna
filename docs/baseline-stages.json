@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    5993,
-    5993
+    6003,
+    6003
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1800,7 +1800,7 @@
     "data:KUNA-CATALOG #4: v850indirectbranch is a V850-gated default ()",
     "data:KUNA-CATALOG #5: each settable carries symptom-keyed use_when guidance for the operator",
     "data:KUNA-CATALOG #6: angr-derived features carry source_decompiler provenance (loweredswitch, namestyle, stackguard, branchflip, foldcallret, dedupvardecls, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, switchguardbound, switchsharedcase, switchmultipred, unrolledguard, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, ifelseflatten, earlyreturn, switchreturn, condfold, securitycheck, structsynth, protoorder, calleevote, rustprobestack)",
-    "data:KUNA-CATALOG #7: change_kind structure-recovery tags the switch/array/loader/loop/tail-call reconstructors (loweredswitch, switchselector, constselectjump, arraystride, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, ifelseflatten, earlyreturn, switchreturn, condfold, iteboolean, paramcopyhoist, guardarm, loopcondhoist, endptrbound, structsynth, structmerge, structheadless, devectorize, gomorestack, gowritebarrier, ptrauthtrap, rustprobestack, chkstkdarwin, opaquepredicate, switchextent, boolbranch)",
+    "data:KUNA-CATALOG #7: change_kind structure-recovery tags the switch/array/loader/loop/tail-call reconstructors (loweredswitch, switchselector, constselectjump, arraystride, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, ifelseflatten, earlyreturn, switchreturn, condfold, iteboolean, paramcopyhoist, guardarm, loopcondhoist, endptrbound, structsynth, structmerge, structheadless, devectorize, gomorestack, gowritebarrier, ptrauthtrap, rustprobestack, chkstkdarwin, opaquepredicate, switchextent, boolbranch, selectarith)",
     "data:KUNA-CATALOG #8: the opt-in-tool change_kind counts explicitly opted transformations ()",
     "data:KUNA-CATALOG #9: every settable carries a machine-readable change_kind so an LLM can judge default-on eligibility",
     "data:KUNA-CATALOG FID defaults off",
@@ -2988,6 +2988,16 @@
     "data:SDIVPOW2 THUMB #1: an it lt; addlt before asrs prints as the division",
     "data:SDIVPOW2 THUMB #2: an add taken out of line by blt prints as the division",
     "data:SDIVPOW2 THUMB #3: neither keeps a branch",
+    "data:SELECTARITH #10: with selectarith keep width prints the arithmetic (pass 2)",
+    "data:SELECTARITH #1: set_name's returned select tests its comparison (pass 1)",
+    "data:SELECTARITH #2: set_name returns -10 under it (pass 1)",
+    "data:SELECTARITH #3: set_mode stores its select as a conditional (pass 1)",
+    "data:SELECTARITH #4: width returns 16 under its test (pass 1)",
+    "data:SELECTARITH #5: width returns 24 after it (pass 1)",
+    "data:SELECTARITH #6: below returns its borrow mask under the comparison (pass 1)",
+    "data:SELECTARITH #7: the sum of two comparisons keeps its arithmetic",
+    "data:SELECTARITH #8: with selectarith keep set_name prints the arithmetic (pass 2)",
+    "data:SELECTARITH #9: with selectarith keep set_mode prints the arithmetic (pass 2)",
     "data:SETLOCALE RETTYPE #1: NULL locale arg is typed char *",
     "data:SETLOCALE RETTYPE #2: no untyped indirect call",
     "data:SETLOCALE RETTYPE #3: call is the named setlocale",

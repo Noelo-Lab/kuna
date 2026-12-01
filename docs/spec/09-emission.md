@@ -541,6 +541,64 @@ clause gets the same parentheses for any test that binds more loosely than
 the chain's operator, as the next paragraphs describe; a split that wraps
 itself clears that request so it is not wrapped twice.
 
+**Selects computed without a branch (P9/`condition-form`, `option
+selectarith`).** An optimizing compiler turns a small `if` or `?:` whose arms
+are constants into arithmetic on a comparison's 0/1 result (`setcc` with `neg`,
+`and` or `lea`, or `cmp; sbb`), which upstream prints as the arithmetic:
+`return -(unsigned int)(a0 == 0) & 0xfffffff6;`. Such an expression is a
+function of one boolean and takes exactly two values, and the printer prints
+it as the choice. `kuna_selectarith.rs (select)` walks the expression from its
+root through the varnodes the printer inlines, accepting negation, the bitwise
+and additive operators, multiplication, shifts, extensions, truncation, casts
+and copies, down to constants and to the boolean: the 1-byte output of a
+comparison or boolean operator, which is 0 or 1 by p-code semantics wherever it
+is read. Every read must be the same boolean, one varnode or the same operator
+over the same input varnodes (`((unsigned int)(v == 10) - 1) + (unsigned
+int)(v == 10)` reads it twice); a variable or any other operator ends the walk
+without a select. `kuna_selectarith.rs (values)` then evaluates the walked term
+with the boolean 1 and 0, each operator at its own output width through the
+engine's `OpBehavior` table, so sign extension, truncation and wrap-around are
+the p-code's own; the two results are the proof, and there is no list of
+recognized shapes. A pair 0 and 1 is the boolean itself and a single value a
+constant, and both print as before. Under the default `auto`, in a function
+`p3_dataflow/kuna_unoptimized.rs` does not call unoptimized, a select that is a
+whole statement value prints as the choice. `printc.rs (PrintC::emit_expression_ir)`
+prints an assignment as `v = ( C ) ? A : B` when the variable is declared with
+an integer type of the select's width and no pointer store cast applies, and
+`printc.rs (PrintC::emit_statement)` prints a returned one as two statements,
+`if ( C ) return A;` and `return B;`, in the brace style of a one-statement
+`if`, when the function's return type is an integer of that width. A call
+argument of at most four bytes prints as `( C ) ? A : B` inside the call
+(`printc.rs (PrintC::push_select_argument)`, through the `?:` token and a
+grouping token for the condition's parentheses): the conditional is an `int`
+or `unsigned int`, whose low bytes are the argument whether or not the callee
+is declared. One assignment keeps its arithmetic: the mask 0 or all ones
+assigned to a variable that another addition, subtraction, multiplication,
+bitwise or shift operation, carry test or concatenation reads
+(`kuna_selectarith.rs (mask_in_arithmetic)`), the high word of a sign-extended
+or borrowing wide value rather than a choice. `C` is the boolean pushed in
+condition context, so it reads as an `if` condition does (`!a0`), and is
+evaluated once before either value, as in the arithmetic. Each value prints as
+an integer literal of the destination's width (`kuna_selectarith.rs
+(arm_signs)`): signed when the destination type is signed, or when the value is
+negative with a magnitude below 0x100 (`-10` rather than `0xfffffff6`), unsigned
+otherwise, and as a character literal for a `char` destination below 0x80. The
+same function types both literals the way C does (decimal or hexadecimal, `int`,
+`unsigned int` or the 8-byte types by magnitude) and applies the usual
+arithmetic conversions of `?:`; when the conditional would not convert back to
+both values at the destination's width (`c ? -1 : 0x80000000` is an `unsigned
+int`, so -1 would come back as 0xffffffff in an 8-byte destination), both
+values print unsigned, which always converts back. `ternary` prints every site
+as `?:` in every function, a return as `return ( C ) ? A : B;`; `keep` prints
+the arithmetic, and C output only takes either form. On the decbench corpus
+the two returns make 71 more gcc -O2 functions structurally exact and lose one
+whose source returns a `?:`; the assignments and arguments are neutral there,
+except that a negative value is a computed `?:` operand to its extractor, which
+is why the wide-arithmetic mask stays. gcc -O0 rarely computes such a select,
+and forcing `auto` into unoptimized functions changes four functions of the
+corpus and no verdict. Exercised by `tests/stages/kuna-selectarith.xml` and
+by the compiled round trip `kuna-cli/tests/selectarith_round_trip.rs`.
+
 **Chain grouping (P9/`condition-form`, `option chainassoc`).** The
 structurer recovers a short-circuit condition as a tree of two-clause
 conditions, and an expression `&&`/`||` is a tree of `BOOL_AND`/`BOOL_OR`

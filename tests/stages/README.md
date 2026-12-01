@@ -149,6 +149,14 @@ guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
 return per path.
 
+`kuna-selectarith.xml` checks option `selectarith` (default `auto`) on gcc -O2
+x86-64: a `cmp; sbb; and` that computes -10 or 0 returns them as two returns,
+an `sbb` from a constant that stores 1 or 2 to a global prints as `?:`, a
+64-bit `sbb; and; add` returns 16 or 24 as two returns, an unsigned borrow
+with its low byte cleared returns 0xffffff00 or 0, and the sum of two
+comparisons, which takes three values, keeps its arithmetic. Under `option
+selectarith keep` the first three print their arithmetic.
+
 `kuna-ptrchain.xml` checks option `truthycond` (default `ptrchain`) on gcc
 -O0 x86-64: a pointer parameter tested as an operand of `&&` or `||` prints
 `p != NULL`, or `p == NULL` for `!p`, in an `if` and in a returned chain, while
