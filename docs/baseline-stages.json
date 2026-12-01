@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6069,
-    6069
+    6074,
+    6074
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -717,6 +717,11 @@
     "data:CONDITIONAL-TAIL #7: the no-return taken edge calls its declared leaf",
     "data:CONDITIONAL-TAIL #8: value-returning fall-through paths survive",
     "data:CONDITIONAL-TAIL #9: actual extent clipping keeps its warnings",
+    "data:CONDITIONAL-TAIL-STUB #1: a conditional jump to a stub calls it",
+    "data:CONDITIONAL-TAIL-STUB #2: also through endbr64 and bnd jmp",
+    "data:CONDITIONAL-TAIL-STUB #3: an entry that is not a stub is not called",
+    "data:CONDITIONAL-TAIL-STUB #4: the flow follows the jump into code that is not a stub",
+    "data:CONDITIONAL-TAIL-STUB #5: off follows the jump into the stub",
     "data:CONSTPTRDECLARED-MSP430 #1: the enum return is not a register address",
     "data:CONSTPTRDECLARED-MSP430 #2: the enum return prints its enumerator",
     "data:CONSTPTRDECLARED-RV #1: no constant becomes a CSR address",

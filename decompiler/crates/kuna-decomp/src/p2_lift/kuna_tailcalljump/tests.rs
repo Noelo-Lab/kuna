@@ -44,6 +44,11 @@ fn build_fd() -> Funcdata {
     Funcdata::new("func", "func", glb, addr, 0x1000_0000, 0x40).unwrap()
 }
 
+/// The stub question, which only an unbounded conditional may ask.
+fn never() -> bool {
+    panic!("only an unbounded conditional asks whether its target is an import stub")
+}
+
 fn unk_type(size: int4) -> Rc<Datatype> {
     Rc::new(Datatype::new(size, type_metatype::TYPE_UNKNOWN))
 }
@@ -71,7 +76,7 @@ fn gate_off_returns_false() {
     let mut fd = build_fd();
     let op = build_branch_op(&mut fd, OpCode::CPUI_BRANCH, 0x18d0);
     // gate=false: default-pipeline byte-identical, never fires.
-    assert!(!kuna_is_tail_call_branch(&fd, op, false, true, false));
+    assert!(!kuna_is_tail_call_branch(&fd, op, false, true, false, never));
 }
 
 #[test]
@@ -80,7 +85,7 @@ fn direct_branch_to_known_function_fires() {
     let op = build_branch_op(&mut fd, OpCode::CPUI_BRANCH, 0x18d0);
     // The canonical `jmp setlocale@plt` tail-jump shape: a direct BRANCH whose
     // target is another known function's entry.
-    assert!(kuna_is_tail_call_branch(&fd, op, true, true, false));
+    assert!(kuna_is_tail_call_branch(&fd, op, true, true, false, never));
 }
 
 /// Without an applied `flow ... branch` override the selection order is
@@ -96,7 +101,7 @@ fn without_a_branch_override_tailcalljump_claims_first() {
         crate::flow::select_inferred_tail_call(
             false,
             false,
-            || kuna_is_tail_call_branch(&fd, op, true, true, false),
+            || kuna_is_tail_call_branch(&fd, op, true, true, false, never),
             || {
                 frame_consulted.set(true);
                 true
@@ -113,7 +118,7 @@ fn target_not_a_known_function_returns_false() {
     let op = build_branch_op(&mut fd, OpCode::CPUI_BRANCH, 0x1100);
     // An ordinary intraprocedural jump targets a mid-function address (no
     // function entry there) -> not a tail call.
-    assert!(!kuna_is_tail_call_branch(&fd, op, true, false, false));
+    assert!(!kuna_is_tail_call_branch(&fd, op, true, false, false, never));
 }
 
 #[test]
@@ -121,7 +126,7 @@ fn self_tail_recursion_excluded() {
     let mut fd = build_fd();
     let op = build_branch_op(&mut fd, OpCode::CPUI_BRANCH, 0x1000);
     // dest == the current function's own entry: left as an ordinary back-edge.
-    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, true));
+    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, true, never));
 }
 
 #[test]
@@ -129,22 +134,22 @@ fn indirect_branch_returns_false() {
     let mut fd = build_fd();
     // A BRANCHIND (indirect jump) is not a direct tail-call jmp.
     let op = build_branch_op(&mut fd, OpCode::CPUI_BRANCHIND, 0x18d0);
-    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, false));
+    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, false, never));
 }
 
 #[test]
 fn conditional_tail_requires_a_bound_and_another_known_entry() {
     let mut fd = build_fd();
     let op = build_branch_op(&mut fd, OpCode::CPUI_CBRANCH, 0x18d0);
-    assert!(kuna_is_tail_call_branch(&fd, op, true, true, false));
-    assert!(!kuna_is_tail_call_branch(&fd, op, false, true, false));
-    assert!(!kuna_is_tail_call_branch(&fd, op, true, false, false));
-    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, true));
+    assert!(kuna_is_tail_call_branch(&fd, op, true, true, false, never));
+    assert!(!kuna_is_tail_call_branch(&fd, op, false, true, false, never));
+    assert!(!kuna_is_tail_call_branch(&fd, op, true, false, false, never));
+    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, true, never));
     assert_eq!(
         crate::flow::select_inferred_tail_call(
             false,
             true,
-            || kuna_is_tail_call_branch(&fd, op, true, true, false),
+            || kuna_is_tail_call_branch(&fd, op, true, true, false, never),
             || panic!("an interior entry must never consult frame teardown"),
         ),
         None,
@@ -153,7 +158,55 @@ fn conditional_tail_requires_a_bound_and_another_known_entry() {
         "unbounded", "unbounded", Rc::clone(fd.get_arch()), fd.get_address().clone(), 0x1000_0000, 0,
     ).unwrap();
     let op = build_branch_op(&mut unbounded, OpCode::CPUI_CBRANCH, 0x18d0);
-    assert!(!kuna_is_tail_call_branch(&unbounded, op, true, true, false));
+    assert!(!kuna_is_tail_call_branch(&unbounded, op, true, true, false, || false));
+}
+
+#[test]
+fn an_unbounded_conditional_tail_is_taken_only_into_an_import_stub() {
+    let fd = build_fd();
+    let mut unbounded = Funcdata::new(
+        "unbounded", "unbounded", Rc::clone(fd.get_arch()), fd.get_address().clone(), 0x1000_0000, 0,
+    ).unwrap();
+    let op = build_branch_op(&mut unbounded, OpCode::CPUI_CBRANCH, 0x18d0);
+    assert!(kuna_is_tail_call_branch(&unbounded, op, true, true, false, || true));
+    assert!(!kuna_is_tail_call_branch(&unbounded, op, true, true, false, || false));
+    assert!(!kuna_is_tail_call_branch(&unbounded, op, true, true, true, never));
+    assert!(!kuna_is_tail_call_branch(&unbounded, op, true, false, false, never));
+    assert!(!kuna_is_tail_call_branch(&unbounded, op, false, true, false, never));
+}
+
+fn vn(m: &AddrSpaceManager, space: &str, offset: u64, size: u32) -> VarnodeData {
+    VarnodeData { space: Some(Rc::clone(m.get_space_by_name(space).unwrap())), offset, size }
+}
+
+fn raw(code: OpCode, out: Option<VarnodeData>, ins: Vec<VarnodeData>) -> RawOp {
+    RawOp { code, out, ins }
+}
+
+#[test]
+fn an_import_stub_is_one_jump_through_a_fixed_slot() {
+    let m = build_manager();
+    let ram = m.get_space_by_name("ram").unwrap().get_index();
+    let slot = || vn(&m, "ram", 0x3000, 8);
+    let temp = || vn(&m, "unique", 0x100, 8);
+    let load = |address: VarnodeData| {
+        raw(OpCode::CPUI_LOAD, Some(temp()), vec![vn(&m, "const", ram as u64, 8), address])
+    };
+    let jump = |target: VarnodeData| raw(OpCode::CPUI_BRANCHIND, None, vec![target]);
+
+    assert!(kuna_is_import_stub(&[jump(slot())], ram));
+    assert!(kuna_is_import_stub(&[load(vn(&m, "const", 0x3000, 8)), jump(temp())], ram));
+
+    assert!(!kuna_is_import_stub(&[], ram));
+    assert!(!kuna_is_import_stub(&[jump(slot())], ram + 1));
+    assert!(!kuna_is_import_stub(&[jump(temp())], ram));
+    assert!(!kuna_is_import_stub(&[load(temp()), jump(temp())], ram));
+    assert!(!kuna_is_import_stub(&[load(vn(&m, "const", 0x3000, 8)), jump(vn(&m, "unique", 0x200, 8))], ram));
+    assert!(!kuna_is_import_stub(&[raw(OpCode::CPUI_BRANCH, None, vec![vn(&m, "ram", 0x2000, 8)])], ram));
+    assert!(!kuna_is_import_stub(
+        &[raw(OpCode::CPUI_INT_ADD, Some(temp()), vec![temp(), vn(&m, "const", 8, 8)]), jump(slot())],
+        ram,
+    ));
 }
 
 #[test]
@@ -273,7 +326,7 @@ fn call_returns_false() {
     let mut fd = build_fd();
     // A real CALL is already a call, not a jump to recover.
     let op = build_branch_op(&mut fd, OpCode::CPUI_CALL, 0x18d0);
-    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, false));
+    assert!(!kuna_is_tail_call_branch(&fd, op, true, true, false, never));
 }
 
 #[test]
