@@ -764,6 +764,10 @@ impl CalleeEntryDead {
                 .iter()
                 .flat_map(|&(idx, off, sz)| (off..off + sz.max(0) as u64).map(move |b| (idx, b)))
                 .collect(),
+            consumed_read_bytes: reads
+                .iter()
+                .flat_map(|&(idx, off, sz)| (off..off + sz.max(0) as u64).map(move |b| (idx, b)))
+                .collect(),
             reads,
             cuts: cuts.into_iter().map(|c| c.into_iter().collect()).collect(),
             opaque_cuts: Vec::new(),
@@ -780,10 +784,6 @@ impl CalleeEntryDead {
             stored_below_bytes: ByteSet::new(),
             stored_top_bytes: ByteSet::new(),
             undecodable: false,
-            consumed_read_bytes: reads
-                .iter()
-                .flat_map(|&(idx, off, sz)| (off..off + sz.max(0) as u64).map(move |b| (idx, b)))
-                .collect(),
             prefix_read_bytes: ByteSet::new(),
             complete,
         }
