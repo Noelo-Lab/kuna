@@ -574,7 +574,7 @@ fn record(data: &Funcdata, head: BlockId, tree: &BTreeSet<BlockId>, nodes: &BTre
         return None;
     }
     let targets: Vec<BlockId> = by_start.values().copied().collect();
-    if !install_keeps_statements(data, head, &targets) || entered_from_before(data, head, tree, &targets) {
+    if !install_keeps_statements(data, head, &targets) {
         return None;
     }
     let branch_addr = data.obank().get(data.bb_op_tail(head)?)?.get_addr().clone();
@@ -597,17 +597,6 @@ fn record(data: &Funcdata, head: BlockId, tree: &BTreeSet<BlockId>, nodes: &BTre
         bits: true,
         calls: call_inputs(data),
         compiled: crate::p3_dataflow::kuna_unoptimized::verdict(data),
-    })
-}
-
-/// True when a block the switch at `head` dispatches to is also entered from a
-/// block outside the compare tree that `head` does not dominate: a jump into
-/// the switch from the code before it, which the structurer cannot print.
-fn entered_from_before(data: &Funcdata, head: BlockId, tree: &BTreeSet<BlockId>, targets: &[BlockId]) -> bool {
-    let blocks = data.bblocks_ref();
-    targets.iter().any(|&t| {
-        let blk = blocks.block(t);
-        (0..blk.size_in()).map(|i| blk.get_in(i)).any(|p| !tree.contains(&p) && !blocks.dominates(head, Some(p)))
     })
 }
 

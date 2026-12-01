@@ -187,10 +187,11 @@ fn a_bit_test_a_wide_selector_reaches_unbounded_is_refused() {
     assert!(recover(&fd).is_none());
 }
 
-/// A case body the code before the switch also jumps to cannot be printed as
-/// an arm: `P: if (z == 0) -> A else B0`, with A the bit-set body.
+/// A case body the code before the switch also jumps to stays a case body:
+/// `P: if (z == 0) -> A else B0`, with A the bit-set body, the shape of a
+/// loop's `if (c == NULL) continue;` in front of a switch whose arms continue.
 #[test]
-fn a_body_entered_from_before_the_switch_is_refused() {
+fn a_body_entered_from_before_the_switch_is_a_case() {
     let mut fd = build_fd();
     let x = selector(&mut fd, 4);
     let z = selector(&mut fd, 8);
@@ -205,7 +206,10 @@ fn a_body_entered_from_before_the_switch_is_refused() {
     branch(&mut fd, b0, 0x1001, c0, d, b1);
     let c1 = shifted_mask_test(&mut fd, b1, 0x1100, x, 0xc44);
     branch(&mut fd, b1, 0x1104, c1, d, a);
-    assert!(recover(&fd).is_none());
+    let (head, rec) = recover(&fd).expect("the bit test re-rolls");
+    assert_eq!(head, b0);
+    assert_eq!(starts(&rec), vec![(2, 0x2000), (6, 0x2000), (10, 0x2000), (11, 0x2000)]);
+    assert_eq!(rec.default_target.get_offset(), 0x3000);
 }
 
 #[test]
