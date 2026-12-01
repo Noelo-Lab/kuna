@@ -3633,7 +3633,9 @@ install, and installs the record there with the install's own code
 keeps the pass it has, which is what the restart printed; otherwise it
 restarts as before. The side lift matches the restart's p-code at the install
 slot but for the call-spec ids its annotations count from, on every bit-test
-record of the decbench unoptimized corpus.
+record of the decbench unoptimized corpus. There exactly the 16 copies of
+`__strftime_internal` are decided this way, all declined, and no switch that
+installs pays for a side lift.
 
 A declined or withdrawn record renders as `option loweredswitch on` renders
 it, and no other cascade stands in for it. The keep pass judges the latest

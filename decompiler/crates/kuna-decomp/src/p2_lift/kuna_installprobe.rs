@@ -17,6 +17,10 @@
 //! the pass up to the install and installs the record there ([`declines`]).
 //! When that install declines, the function keeps the pass it has; otherwise it
 //! restarts as before.
+//!
+//! The pass's part of this is two flag bits of the function and the records
+//! offered beside it in a thread-local, so `Funcdata` keeps its size: its
+//! by-value moves sit at a `memcpy` size threshold.
 
 use std::cell::RefCell;
 
