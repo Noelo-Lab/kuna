@@ -360,6 +360,9 @@ mod bitswitch_round_trip;
 #[path = "rangetest_round_trip.rs"]
 mod rangetest_round_trip;
 
+#[path = "chainassoc_round_trip.rs"]
+mod chainassoc_round_trip;
+
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
 

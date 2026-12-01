@@ -185,6 +185,21 @@ prints none. `kuna-rangetest-thumb.xml` checks clang -O2
 Thumb: the bound check that clang emits before a `tbb` switch table prints
 before the recovered `switch` and keeps its one comparison under every value.
 
+`kuna-chainassoc.xml` checks option `chainassoc` (default `flat`) on gcc -O0
+x86-64, with two functions compiled optimized. A chain of five `&&` tests
+whose last two kuna recovers as a condition of their own, the same chain of
+`||` tests, and a loop's `if` of six `&&` tests whose last three nest a pair
+of their own each print as one flat chain, as does the right operand of an
+optimized `&&` expression, a split range test; under `option chainassoc tree`
+each keeps the right-nested operand's parentheses. A `||` whose right
+operand is an `&&`, and a chain whose nested clause starts with an assignment
+and so prints as a comma expression, keep their parentheses under both
+values. In an optimized `if (... || ((c == ':' || c == ' ') && k != 3))` the
+`||` of the two characters heads the `&&` that is the second clause of the
+outer chain, where it prints with no parentheses of its own, and it takes
+them under both values (they were missing, so C read it as
+`c == ':' || (c == ' ' && k != 3)`).
+
 `kuna-sdivpow2.xml` checks signed divisions by a power of two whose
 correction of a negative dividend gcc x86-64 emits as a conditional move
 (`lea; test; cmovs; sar`): `x / 8` at -O0 and `x / 1024` of a `long` at -O2
