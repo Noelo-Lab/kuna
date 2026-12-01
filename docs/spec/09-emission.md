@@ -598,7 +598,12 @@ clause printed `s, a || (b || c) && (t, d)`, which C reads as
 `net_process_received_packet` skipped its fragment test when the address
 test's first operand held).
 
-The values are exercised by `tests/stages/kuna-chainassoc.xml`, and
+On the decbench corpus `flat` makes 142 more unoptimized functions and 22
+more optimized ones (O2, no inlining) match the source's control flow
+exactly against `tree` (145 and 24 gained, 3 and 2 lost, positive on both
+halves of the projects); the functions lost are sources whose macros nest a
+chain, such as libedit's `GoodStr(x)`, `(x && *x)`. The values are exercised
+by `tests/stages/kuna-chainassoc.xml`, and
 `kuna-cli/tests/chainassoc_round_trip.rs` compiles the printed C of both
 values under gcc and clang and compares the order of the operands' calls and
 the result with the source for every combination of operand values.

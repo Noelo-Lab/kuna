@@ -1443,7 +1443,7 @@ source_decompiler = "kuna"
 inspiration = "decbench corpus: kuna printed 1,842 `&&` and 1,239 `||` right-nested same-operator operands such as `(a0 != 5) && ((a0 != 6 && (a0 != 7)))` for the source's `type != 5 && type != 6 && type != 7`; removing those parentheses from the printed text made 141 more unoptimized and 24 more optimized functions match the source's control flow (3 and 2 lost)"
 change_kind = "presentation-default"
 tier = "transform"
-symptoms = "a short-circuit condition whose right half is wrapped in its own parentheses: a && (b && c)|x || ((y || (z))) where the source writes x || y || z|&& / || chain printed right-nested instead of left-to-right|need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain"
+symptoms = "a short-circuit condition whose right half is wrapped in its own parentheses: a && (b && c)|a chain of or-tests printed right-nested where the source writes them one after another|and/or chain printed right-nested instead of left to right|need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain"
 
 [[settable]]
 option = "braceelide"
