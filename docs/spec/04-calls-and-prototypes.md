@@ -6343,8 +6343,10 @@ it did (`CalleeReturnWrites::stopped_at_call`), and for such a callee the
 driver also reads its call tree (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
 (seed)`): each body of the tree is decoded once more, past its returning
 direct calls (`kuna_rustabi.rs (probe_body_through_calls)`), and the union of
-their writes is cached per image beside the walk and rechecked against the
-no-return verdicts of every call it read. The tree is not read when the walk
+their writes is cached per image beside the walk. A complete tree is
+rechecked against the no-return verdicts of every call it read before it is
+reused; an incomplete one proves nothing whatever those verdicts are now, and
+is reused as it is. The tree is not read when the walk
 already wrote some of the call's return storage, and a body's decode stops,
 incomplete, at its first write to that storage (`kuna_callkeep.rs
 (return_storage)`): the only rule that reads the tree needs all of it
