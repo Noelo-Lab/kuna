@@ -3117,8 +3117,9 @@ without call evidence gets a sized data symbol on the nullable pointer word.
 For example, reading the address of `optional_word` yields
 `ptr_optional_word`, while reading the word it points to yields
 `*ptr_optional_word`. The label also applies to a word allocated for a
-read-only pointer relocation. ELF class supplies the slot width. A collision
-with an existing data or function name leaves the synthetic word anonymous.
+read-only pointer relocation. ELF class supplies the slot width. If any
+symbol of the object, defined or undefined, already has the proposed name,
+the synthetic word stays anonymous.
 Linked ELF images retain their usual `importdata` behavior.
 
 Undefined weak MIPS and x86-64 code-address operands in relocatable ELF objects

@@ -1469,11 +1469,13 @@ impl ObjectLoadImage {
         }
 
         // Name the pointer word, whose size follows the ELF class even for N32.
-        // Mapping the referent's name here would lose a dereference. A real
-        // symbol takes precedence if it already has the proposed spelling.
+        // Mapping the referent's name here would lose a dereference. Any symbol
+        // of the object, defined or not, keeps the proposed spelling if it has it.
         if !layout.data_slots.is_empty() {
-            let mut names: HashSet<Vec<u8>> = datasyms.iter().map(|s| &s.name)
-                .chain(funcsyms.iter().chain(&funcsym_aliases).map(|s| &s.name)).cloned().collect();
+            let mut names: HashSet<Vec<u8>> = funcsyms.iter().chain(&funcsym_aliases)
+                .map(|s| s.name.clone())
+                .chain(file.symbols().filter_map(|s| data_symbol_name(&s, namechars)))
+                .collect();
             let size = if file.is_64() { 8 } else { 4 };
             for (idx, addr) in layout.data_slots {
                 let Ok(sym) = file.symbol_by_index(idx) else { continue };
@@ -3416,6 +3418,29 @@ mod tests {
                     .map(|(addr, name, size)| (addr + 0x2000, name, size)).collect::<Vec<_>>());
             }
         }
+    }
+
+    #[test]
+    fn mips_weak_data_name_yields_to_an_undefined_symbol() {
+        use object::write::{Object, Relocation, Symbol, SymbolSection};
+        let mut obj = Object::new(object::BinaryFormat::Elf, object::Architecture::Mips64, object::Endianness::Big);
+        let refs = obj.add_section(Vec::new(), b".rodata".to_vec(), object::SectionKind::ReadOnlyData);
+        obj.append_section_data(refs, &[0; 16], 8);
+        let mut add = |name: &[u8], weak| obj.add_symbol(Symbol {
+            name: name.to_vec(), value: 0, size: 0, kind: object::SymbolKind::Unknown,
+            scope: object::SymbolScope::Linkage, weak, section: SymbolSection::Undefined,
+            flags: object::SymbolFlags::None,
+        });
+        let (x, y) = (add(b"x", true), add(b"y", true));
+        add(b"ptr_x", false);
+        for (offset, symbol) in [(0, x), (8, y)] {
+            obj.add_relocation(refs, Relocation {
+                offset, symbol, addend: 0, flags: object::write::RelocationFlags::Elf { r_type: object::elf::R_MIPS_64 },
+            }).unwrap();
+        }
+        let image = ObjectLoadImage::from_bytes("synthetic", &obj.write().unwrap()).unwrap();
+        let names: Vec<_> = image.data_symbols().into_iter().map(|(_, name, _)| name).collect();
+        assert_eq!(names, ["ptr_y"]);
     }
 
     /// A MIPS object's foldable GOT pieces exclude its import slots, which
