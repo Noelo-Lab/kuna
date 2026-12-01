@@ -44,7 +44,9 @@ pub(crate) fn function_slots(file: &object::File) -> Vec<(u64, Vec<u8>)> {
     slots
 }
 
-/// On x86 the decompiler binds calls through named import slots directly.
+/// On x86 a call through a function slot takes the slot's facts directly, so a
+/// writable slot, which the program can reassign after relocation, gets none of
+/// them; it keeps its import name, as a data slot does.
 fn stable_slot<'a>(file: &'a object::File) -> impl Fn(u64) -> bool + 'a {
     let bytes = match file {
         object::File::Elf64(elf) if file.architecture() == object::Architecture::X86_64 => Some(elf.data()),
@@ -122,9 +124,7 @@ impl AnalysisPass for ElfGotImportPass {
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
         let mode = symbolnamechars_mode();
-        let stable = stable_slot(ctx.file);
         for ((slot, end), name) in ranged(ctx.file) {
-            if !stable(slot) { continue; }
             out.externref.push((slot, end));
             out.import_slot_names.push((slot, minted_name(&name, mode)));
         }

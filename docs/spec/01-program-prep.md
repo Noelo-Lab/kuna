@@ -2680,6 +2680,11 @@ funcsym stream:
   The commit also records each slot whose FunctionSymbol ends up no-return, and
   the flow makes a call through one direct (chapter [02](02-lift-and-flow.md)),
   so resolving it does not restart the function.
+  On x86 these address-keyed facts also require the whole slot to be in one
+  readable file-backed load segment, either read-only or sealed by RELRO
+  (`stable_slot`). A writable slot can be reassigned after relocation, so a
+  call through it keeps the import's name and by-name prototype, as before, but
+  no slot prototype and no no-return fact.
   A slot whose symbol the image defines is never taken. `dynrelocs` already fills it in and
   folds it to the object (`exported_value`, `&exported_value`), and `externref` would
   stop that fold. The same holds for a local GOT entry (`RELATIVE` to an in-image
@@ -2724,11 +2729,6 @@ funcsym stream:
   third user of the same "constant by construction, not by policy" exception, and
   the one that needs no loader pass at all — only the section table the loader
   already reports.
-
-  On x86, treating an import slot as the function it names also requires the
-  whole pointer to be in one readable file-backed load segment, either
-  read-only or sealed by RELRO. A writable slot can be reassigned after
-  relocation; reads there retain their ordinary memory semantics.
 
   An ARM immediate too wide for the instruction encoding is not in the
   instruction: the compiler parks it in a **literal pool** in `.text` and loads it

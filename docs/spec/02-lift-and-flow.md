@@ -1015,11 +1015,15 @@ made direct there as well when the FunctionSymbol at the slot is no-return
 (noreturn_import_slot)`). The match is the same one: the target is the word the
 call's own instruction reads from a constant address, and that address is in the
 set the analysis commit recorded after it committed the no-return facts
-(`noreturn_import_slots`) and is painted external. For an x86-64 dynamic
-ELF, the displacement of the RIP-relative transfer must resolve to that slot.
-An absolute word with the same link-time VMA can belong to a different image
-at runtime. The later indirect-call resolution applies the same check before
-adopting an external function's no-return prototype. `ActionDeindirect` restarts
+(`noreturn_import_slots`) and is painted external. In an x86 shared object or
+PIE, the call's own instruction must not read the slot by an absolute address
+(`kuna_x86gotslot::can_bind_import`): an absolute word with the slot's
+link-time VMA is a different word once the image loads elsewhere. The
+instruction is decoded past its prefixes (`bnd`, `notrack`, REX). A
+RIP-relative operand must resolve to the slot, and a register-based one (i386
+PIC's `call *exit@GOT(%ebx)`, a slot loaded into a register first) moves with
+the image and binds. The later indirect-call resolution applies the same check
+before adopting an external function's no-return prototype. `ActionDeindirect` restarts
 the function for every no-return callee it resolves. A `-fno-plt` x86-64 image
 calls `__stack_chk_fail` through its slot (`call *__stack_chk_fail@GOTPCREL(%rip)`)
 in nearly every function that has a stack protector, so that restart doubled the
