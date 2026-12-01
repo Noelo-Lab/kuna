@@ -5,6 +5,7 @@
 //! kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 //! kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 //! kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+//! kuna-verify abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
 //! common: [--runs N] [--seed S] [--budget OPS] [--concolic QUERIES] [--json] [--sleighpath DIR]
 //! ```
 //!
@@ -45,11 +46,13 @@ const USAGE: &str = "usage:
     [--loop-bound N | --induct] [--input REG]... [--bind REG HEX]... [--range REG LOW HIGH]... [--memory ADDRESS:BYTES]... [--timeout-ms N] [--sleighpath DIR]
   kuna-verify rv64-terms <rv64-elf> <function|0xaddr> [--sleighpath DIR]
   kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
+  kuna-verify abi-model <binary> <function>... [--decl \"C DECLARATION\"]... [--option NAME VALUE]... [--sleighpath DIR]
 options: --runs N (256)  --seed S  --budget OPS (200000)  --concolic QUERIES (0)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
 
 struct Args {
     positional: Vec<String>,
     contract: Option<String>,
+    decls: Vec<String>,
     options: Vec<(String, String)>,
     opts: Options,
     sleighpath: Option<String>,
@@ -83,6 +86,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut a = Args {
         positional: Vec::new(),
         contract: None,
+        decls: Vec::new(),
         options: Vec::new(),
         opts: Options::default(),
         sleighpath: None,
@@ -119,6 +123,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--decl" => a.decls.push(it.next().ok_or("--decl needs a C declaration")?.clone()),
             "--contract" => a.contract = Some(it.next().ok_or("--contract needs a file")?.clone()),
             "--option" => {
                 let n = it.next().ok_or("--option needs NAME VALUE")?;
@@ -895,6 +900,7 @@ fn main() -> ExitCode {
         "localize" => run_localize(&a),
         "mutate" => run_mutate(&a),
         "oracle-case" => run_oracle_case(&a),
+        "abi-model" => run_abi_model(&a),
         _ => Err(USAGE.to_string()),
     });
     match result {
@@ -904,6 +910,21 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// `abi-model`: kuna's placement of one function's declared prototype, as JSON.
+fn run_abi_model(a: &Args) -> Result<ExitCode, String> {
+    let [binary, functions @ ..] = a.positional.as_slice() else {
+        return Err(USAGE.to_string());
+    };
+    if functions.is_empty() {
+        return Err(USAGE.to_string());
+    }
+    let roots = spec_roots(a.sleighpath.as_deref());
+    for v in kuna_verify::abi_model::describe(binary, functions, &a.decls, &a.options, &roots)? {
+        println!("{v}");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_oracle_case(a: &Args) -> Result<ExitCode, String> {

@@ -67,7 +67,9 @@ ins16  DIFFERS  (run 1 of 256)
 - **Shared semantics.** Both sides use the same p-code op semantics (`value.rs`). A wrong
   op semantic, or a wrong SLEIGH spec, is the same on both sides and invisible here. Tier
   L checks the spec and the op semantics against Unicorn, one instruction at a time
-  (`tier-l-results.md`).
+  (`tier-l-results.md`). The calling-convention models (`.cspec`) are shared the same
+  way: where arguments and return values live, what a call preserves and what it pops.
+  `cspec_check.py` checks those against clang's code for six targets (`cspec-check.md`).
 - **What the machine side takes from kuna.** It runs the machine code, but it still has to
   know where each call's arguments live and whether a call returns. It does not take
   kuna's word that a call does not return. It stops there only on evidence of its own:
@@ -151,6 +153,7 @@ kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline 
 kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
 kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
+kuna-verify abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
 common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES (0)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
 ```
 
@@ -179,6 +182,11 @@ common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES 
 - **`mutate`** plants faults in kuna's side and reports how many the check catches
   (`mutation.md`). A file or function that fails to load, or a worker that fails
   to finish, gives exit status 3.
+- **`abi-model`** prints, as one JSON line per function, where kuna's calling-convention
+  model puts each parameter and the return value of the function's prototype (stated
+  with `--decl`, a `parse line` declaration), and what it says a call preserves, kills
+  and pops. `scripts/diffverify/cspec_check.py` compares it with compiled code
+  (`cspec-check.md`).
 - **`--concolic N`** adds up to `N` z3 queries per function, for inputs that take a branch
   the random runs did not. z3 only picks inputs; the verdict still comes from running both
   sides (`c5-results.md`).
@@ -430,6 +438,7 @@ run yet.
 | `c4-decbench-results.md` | slice C4 on the decbench binaries: harness defects found, every `DIFFERS` sorted by cause, the issues filed |
 | `c5-results.md` | slice C5: concolic inputs |
 | `tier-l-results.md` | Tier L: SLEIGH p-code against Unicorn, the spec errors found |
+| `cspec-check.md` | kuna's calling-convention models against compiled code, and the gaps found |
 | `function-oracle.md` | Replayable three-way function observations with Unicorn |
 | `translation-validation.md` | SMT translation validation of integer blocks |
 | `symbolic-memory.md` | Memory, whole-function and loop validation |
