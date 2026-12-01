@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6067,
-    6067
+    6069,
+    6069
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1836,6 +1836,8 @@
     "data:KUNA-ASSERT #1: routed assertions take effect (compareform original + namelock rename)",
     "data:KUNA-ASSERT #2: kassert list reports the P3 config assertion with rewind scope",
     "data:KUNA-ASSERT #3: kassert list reports the cosmetic P9 assertion as HINT via HARD mechanism",
+    "data:KUNA-ASSERT #4: the short prototype leaves the entry RSI value feeding the load",
+    "data:KUNA-ASSERT #5: the complete prototype binds the pointer used in the load",
     "data:KUNA-CALLPLACEHOLDER #1: strncpy takes its three declared arguments",
     "data:KUNA-CALLPLACEHOLDER #2: strlen takes its one declared argument",
     "data:KUNA-CALLPLACEHOLDER #3: no call reads the return-address slot as an argument",
