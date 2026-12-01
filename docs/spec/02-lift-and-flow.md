@@ -3614,6 +3614,29 @@ unoptimizing gcc materializes for the range check and what reads it, when
 nothing reads what they wrote; left in place, `DL` became a ninth byte of the
 returned value and a third argument of the calls after the switch.
 
+The raw value check reads every call of the raw p-code, and a call the
+detection graph no longer has, one simplification found unreachable, takes
+every parameter register. gnulib's `__strftime_internal`, behind `date`, `ls`,
+`du`, `find`, `tar` and a dozen more programs of the corpus, re-rolls the flag
+loop of its directives, and the shift amount left in `RCX` reaches a `fputc`
+the simplified graph dropped, so the install declines. Its restart computed the
+first pass again, on the program's largest function: 6.8% of gcc -O0 `tar`'s
+instructions. So when detection records a function's only switch, a bit test,
+on a pass that dropped a call and requested no other restart, the driver
+decides the install first
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_installprobe.rs (declines)`):
+it lifts the function again on the side, as a nested drive that publishes
+nothing, on the function's override, with its prototype cleared as the restart
+clears it and the same seeds, runs the decompile root to a start break on the
+install, and installs the record there with the install's own code
+(`kuna_loweredswitch.rs (install_records)`). When that declines, the function
+keeps the pass it has, which is what the restart printed; otherwise it
+restarts as before. The side lift matches the restart's p-code at the install
+slot but for the call-spec ids its annotations count from, on every bit-test
+record of the decbench unoptimized corpus. There exactly the 16 copies of
+`__strftime_internal` are decided this way, all declined, and no switch that
+installs pays for a side lift.
+
 A declined or withdrawn record renders as `option loweredswitch on` renders
 it, and no other cascade stands in for it. The keep pass judges the latest
 record first and counts a switch's own goto block once, as its arms

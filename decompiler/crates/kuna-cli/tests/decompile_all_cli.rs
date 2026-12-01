@@ -3371,6 +3371,32 @@ fn a_return_stated_in_another_register_is_not_reinterpreted() {
     assert!(!stdout.contains(".from = sub_11c0("), "sub_11c0's float read through a reinterpretation:\n{stdout}");
 }
 
+/// `indexedfloat_*` (clang -O2 of `indexedfloat.c` for x86-64 SysV, Win64,
+/// AArch64 and hard-float ARM): `at` and `mem` return a float they load by
+/// index through a parameter in `xmm0`/`s0`. The element pointer rule typed
+/// the base `unsigned int *` from the index alone, and the whole-binary run
+/// printed `unsigned int at(unsigned int *a0,unsigned int a1)`, returning in
+/// `eax`/`w0`; hard-float ARM's `atd` read its `d0` through a union over
+/// `unsigned long long *`. Each now indexes a `float *` (`double *` for `atd`).
+/// `iat` and `upun2` return an integer element in the general register and
+/// keep the element pointer.
+#[test]
+fn an_element_returned_as_a_float_keeps_its_float_return() {
+    let fixture = |name: &str| repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name).to_str().unwrap().to_string();
+    let sp = specs();
+    for name in ["indexedfloat_x86_64.o", "indexedfloat_win64.obj", "indexedfloat_a64.o", "indexedfloat_armhf.o"] {
+        let (stdout, stderr, ok) = run_kuna(&["decompile-all", &fixture(name), "--sleighpath", &sp]);
+        assert!(ok, "kuna decompile-all {name} failed: {stderr}");
+        for want in ["float at(float *a0,", "double atd(double *a0,", "float mem(float *a0,", "unsigned int iat(", "unsigned int upun2("] {
+            assert!(stdout.contains(want), "{name}: missing `{want}`:\n{stdout}");
+        }
+        assert!(!stdout.contains("union"), "{name}: a returned float read through an integer element:\n{stdout}");
+        if name != "indexedfloat_armhf.o" {
+            assert!(stdout.contains("unsigned int iat(unsigned int *a0,"), "{name}: iat lost its element pointer:\n{stdout}");
+        }
+    }
+}
+
 /// `floatbitshelper_armhf.o` (Cortex-M4F hard-float, clang -O2), `floatbitshelper_a64_O0.o`
 /// (AArch64, clang -O0) and `floatbitshelper_x86_64_gcc_O2` (stripped), built from
 /// `floatbitshelper.c`: `fb_fabsf`, `fb_negf` and `fb_copysignf` mask or flip the bits

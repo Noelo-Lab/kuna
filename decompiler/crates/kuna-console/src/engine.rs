@@ -729,6 +729,7 @@ pub struct ConsoleProgram {
     /// that passed none, which is what keeps the plane free.
     assertions: Rc<[crate::assertions::Directive]>,
     function_assertion_slots: Rc<[usize]>,
+    pub(crate) prototype_checks: crate::kuna_prototype_inputs::Checks,
     /// One slot per [`Self::assertions`] entry: what became of that directive.
     /// `None` until something claims it, so a directive no surface reached is
     /// still distinguishable from one that was applied.
@@ -739,6 +740,7 @@ pub struct ConsoleProgram {
     /// the decompile loop, because the drive rebuilds the `Funcdata` and the
     /// symbol-table prototype link does not survive that rebuild.
     pending_prototypes: BTreeMap<String, kuna_decomp::fspec::PrototypePieces>,
+    pending_prototype_entries: BTreeMap<Address, kuna_decomp::fspec::PrototypePieces>,
     /// Raw-input address-unit width and whether bit zero is an ARM state bit.
     raw_address_units: Option<(u64, bool)>,
     /// (kuna) The loader's **import pointer slots** as half-open `[lo, hi)` VMA
@@ -2729,6 +2731,7 @@ impl ConsoleProgram {
         {
             self.callwide_unavailable("selected function flow or storage assertions lack a full image proof");
         }
+        self.prototype_checks = Default::default();
         self.assertion_outcomes = vec![None; directives.len()];
         self.function_assertion_slots = directives.iter().enumerate()
             .filter(|(_, d)| d.body.is_function_scoped() && d.body.cross_function_prototype().is_none())
@@ -2789,7 +2792,17 @@ impl ConsoleProgram {
 
     /// The prototype parked for `func`, if any.
     pub fn pending_prototype(&self, func: &str) -> Option<&kuna_decomp::fspec::PrototypePieces> {
-        self.pending_prototypes.get(func)
+        let entry = self.resolve_entry(&EntrySelector::Name(func.to_owned())).ok();
+        self.pending_prototype_at(entry.as_ref().map(|e| &e.addr), func)
+    }
+
+    pub(crate) fn pending_prototype_at(&self, entry: Option<&Address>, name: &str) -> Option<&kuna_decomp::fspec::PrototypePieces> {
+        entry.and_then(|addr| self.pending_prototype_entries.get(addr))
+            .or_else(|| self.pending_prototypes.get(name))
+    }
+
+    pub(crate) fn remember_prototype(&mut self, target: &crate::assertions::ProtoTarget, pieces: kuna_decomp::fspec::PrototypePieces) {
+        crate::kuna_qualifiedstorage::remember(&mut self.pending_prototypes, &mut self.pending_prototype_entries, target, pieces);
     }
 
     /// Declare a function at `addr` — the in-process twin of the console
@@ -4626,8 +4639,10 @@ fn empty_program(
         entry_names: std::cell::RefCell::new(None),
         assertions: Rc::default(),
         function_assertion_slots: Rc::default(),
+        prototype_checks: Default::default(),
         assertion_outcomes: Vec::new(),
         pending_prototypes: BTreeMap::new(),
+        pending_prototype_entries: BTreeMap::new(),
         raw_address_units: None,
         import_slots: Default::default(),
         function_address_aliases: BTreeMap::new(),

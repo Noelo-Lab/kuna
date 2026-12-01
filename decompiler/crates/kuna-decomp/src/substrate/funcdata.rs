@@ -76,6 +76,10 @@ pub mod funcdata_flags {
     pub const typerecovery_exceeded: uint4 = 0x4000;
     /// Set if normalization will be performed
     pub const normalization_on: uint4 = 0x8000;
+    /// (kuna `loweredswitch auto`) Simplification dropped a call this pass lifted.
+    pub const kuna_dropped_call: uint4 = 0x10000;
+    /// (kuna `loweredswitch auto`) Detection's restart request is the latest.
+    pub const kuna_install_probe: uint4 = 0x20000;
 }
 
 /// \brief Container for data structures associated with a single function
@@ -2528,6 +2532,7 @@ impl Funcdata {
     /// remaining annotation Varnodes.  A no-op if the op has no registered spec.
     pub fn delete_call_specs(&mut self, op: OpId) {
         if let Some(idx) = self.qlst.iter().position(|fc| fc.get_op() == op) {
+            self.flags |= funcdata_flags::kuna_dropped_call;
             self.affecting_ops_changed();
             self.qlst.remove(idx);
         }
@@ -2884,6 +2889,25 @@ impl Funcdata {
     /// (kuna `earlyrestart`) Record that heritage bumped a dead-code delay.
     pub fn kuna_set_restart_now(&mut self) {
         self.kuna_restart_now = true;
+    }
+
+    /// (kuna `loweredswitch auto`) Did this pass drop a call it lifted?
+    pub(crate) fn kuna_dropped_call(&self) -> bool {
+        (self.flags & funcdata_flags::kuna_dropped_call) != 0
+    }
+
+    /// (kuna `loweredswitch auto`) Arm the install probe for the restart just
+    /// requested; any later request disarms it.
+    pub(crate) fn kuna_arm_install_probe(&mut self) {
+        self.flags |= funcdata_flags::kuna_install_probe;
+    }
+
+    /// (kuna `loweredswitch auto`) Was the install probe armed and not
+    /// disarmed since? Disarms it.
+    pub(crate) fn kuna_take_install_probe(&mut self) -> bool {
+        let armed = (self.flags & funcdata_flags::kuna_install_probe) != 0;
+        self.flags &= !funcdata_flags::kuna_install_probe;
+        armed
     }
 
     /// (kuna `deadcascade`) Set whether dead-op removal in the running pool
@@ -3687,7 +3711,7 @@ impl Funcdata {
     /// Toggle whether analysis needs to be restarted (C++ `setRestartPending`).
     pub fn set_restart_pending(&mut self, val: bool) {
         self.flags = if val {
-            self.flags | funcdata_flags::restart_pending
+            (self.flags | funcdata_flags::restart_pending) & !funcdata_flags::kuna_install_probe
         } else {
             self.flags & !funcdata_flags::restart_pending
         };
@@ -4813,7 +4837,9 @@ impl Funcdata {
             | funcdata_flags::typerecovery_on
             | funcdata_flags::double_precis_on
             | funcdata_flags::restart_pending
-            | funcdata_flags::normalization_on);
+            | funcdata_flags::normalization_on
+            | funcdata_flags::kuna_dropped_call
+            | funcdata_flags::kuna_install_probe);
         self.clean_up_index = 0;
         self.high_level_index = 0;
         self.cast_phase_index = 0;
