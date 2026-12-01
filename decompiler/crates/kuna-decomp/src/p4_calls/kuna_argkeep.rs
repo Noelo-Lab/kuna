@@ -98,11 +98,14 @@ use crate::funcdata::Funcdata;
 /// argument register `(space index, offset, size)` it was read for.
 pub type TreeKey = (int4, uintb, (int4, u64, int4));
 
-/// How many blocks the forward scan from one call visits.
-const MAX_SCAN_BLOCKS: usize = 16;
+/// How many blocks the forward scan from one call visits, nearest first.
+const MAX_SCAN_BLOCKS: usize = 24;
 
 /// How many ops the forward scan from one call reads in all.
 const MAX_SCAN_OPS: usize = 512;
+
+/// How many direct calls a path of the forward scan crosses before it ends.
+const MAX_SCAN_CALLS: usize = 4;
 
 /// How many INDIRECT links a carried value is followed across.
 const MAX_CARRY_LINKS: usize = 8;
@@ -146,6 +149,7 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     let mut wanted: Vec<(Address, (int4, u64, int4))> = Vec::new();
     let mut carried: Vec<(OpId, Vec<((int4, u64, int4), OpId)>)> = Vec::new();
     let mut untaken: Vec<(Address, (int4, u64, int4))> = Vec::new();
+    let mut reads = crate::kuna_fasthash::FxHashMap::default();
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
         let Some(entry) = local_callee(fc) else { continue };
@@ -155,7 +159,7 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         }
         let Some(model) = model_of(data, fc) else { continue };
         let regs = argument_registers(model);
-        let found = scan_forward(data, fc.get_op(), &regs);
+        let found = scan_forward(data, fc.get_op(), &regs, &mut reads);
         if found.is_empty() {
             continue;
         }
@@ -183,6 +187,9 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         carried.push((fc.get_op(), found));
     }
     for (op, regs) in carried {
+        for &(_, reader) in &regs {
+            data.kuna_add_argkeep_reader(reader);
+        }
         data.kuna_set_argkeep_carried(op, regs);
     }
     for (entry, r) in untaken {
@@ -241,20 +248,29 @@ fn tree_never_takes(
 
 /// The argument registers of `regs` that some path from the call `call` carries,
 /// unwritten by any op of this function, to a later direct call whose callee
-/// reads them ([`reader_reads`]), each with that call. The raw p-code is read before heritage: the
+/// reads them ([`reader_reads`]), each with that call. A path goes on past a
+/// call that reads the register, since the value may cross it to the next one,
+/// and ends past [`MAX_SCAN_CALLS`] calls. The raw p-code is read before heritage: the
 /// ops after the call in its block, then the blocks after it, each path ending
 /// at an indirect call, a user op, a return or an indirect jump, within
 /// [`MAX_SCAN_BLOCKS`] blocks and [`MAX_SCAN_OPS`] ops.
-fn scan_forward(data: &Funcdata, call: OpId, regs: &[(int4, u64, int4)]) -> Vec<((int4, u64, int4), OpId)> {
+fn scan_forward(
+    data: &Funcdata,
+    call: OpId,
+    regs: &[(int4, u64, int4)],
+    reads: &mut crate::kuna_fasthash::FxHashMap<(OpId, usize), bool>,
+) -> Vec<((int4, u64, int4), OpId)> {
     let mut found: Vec<((int4, u64, int4), OpId)> = Vec::new();
-    let all: Vec<usize> = (0..regs.len()).collect();
-    let mut work: Vec<(Option<OpId>, Vec<usize>)> = vec![(data.op_next_op(call), all)];
+    let all: u32 = if regs.len() >= 32 { u32::MAX } else { (1u32 << regs.len()) - 1 };
+    let reg_space = regs.first().map_or(-1, |r| r.0);
+    let mut work: std::collections::VecDeque<(Option<OpId>, u32, usize)> =
+        std::collections::VecDeque::from([(next_in_block(data, call), all, 0)]);
     let mut seen_blocks: HashSet<crate::context::BlockId> = HashSet::new();
     let mut budget = MAX_SCAN_OPS;
-    while let Some((mut cur, mut live)) = work.pop() {
+    while let Some((mut cur, mut live, mut crossed)) = work.pop_front() {
         let mut last = call;
         while let Some(op) = cur {
-            if live.is_empty() || budget == 0 {
+            if live == 0 || budget == 0 {
                 break;
             }
             budget -= 1;
@@ -263,40 +279,45 @@ fn scan_forward(data: &Funcdata, call: OpId, regs: &[(int4, u64, int4)]) -> Vec<
             match o.code() {
                 OpCode::CPUI_CALL => {
                     if let Some(fc) = data.get_call_specs_index(op).map(|i| data.get_call_specs(i)) {
-                        live.retain(|&k| {
-                            let (idx, off, sz) = regs[k];
-                            let Some(space) = data.get_arch().manage().get_space(idx) else { return false };
-                            let addr = Address::new(std::rc::Rc::clone(space), off);
-                            if reader_reads(data, fc, &addr, sz) {
-                                if !found.contains(&(regs[k], op)) {
-                                    found.push((regs[k], op));
-                                }
-                                return false;
+                        for k in 0..regs.len().min(32) {
+                            if live & (1 << k) == 0 {
+                                continue;
                             }
-                            true
-                        });
+                            let takes = *reads.entry((op, k)).or_insert_with(|| {
+                                let (idx, off, sz) = regs[k];
+                                data.get_arch().manage().get_space(idx).is_some_and(|space| {
+                                    reader_reads(data, fc, &Address::new(std::rc::Rc::clone(space), off), sz)
+                                })
+                            });
+                            if takes && !found.contains(&(regs[k], op)) {
+                                found.push((regs[k], op));
+                            }
+                        }
+                    }
+                    crossed += 1;
+                    if crossed >= MAX_SCAN_CALLS {
+                        live = 0;
                     }
                 }
                 OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER | OpCode::CPUI_RETURN | OpCode::CPUI_BRANCHIND => {
-                    live.clear();
+                    live = 0;
                     break;
                 }
                 _ => {}
             }
             if let Some(out) = o.get_out().and_then(|v| data.vbank().get(v)) {
-                let (oidx, ooff, oend) = (
-                    out.get_space().get_index(),
-                    out.get_offset(),
-                    out.get_offset() + out.get_size().max(0) as u64,
-                );
-                live.retain(|&k| {
-                    let (idx, off, sz) = regs[k];
-                    !(idx == oidx && off < oend && ooff < off + sz as u64)
-                });
+                if out.get_space().get_index() == reg_space {
+                    let (ooff, oend) = (out.get_offset(), out.get_offset() + out.get_size().max(0) as u64);
+                    for (k, &(_, off, sz)) in regs.iter().enumerate().take(32) {
+                        if off < oend && ooff < off + sz as u64 {
+                            live &= !(1 << k);
+                        }
+                    }
+                }
             }
-            cur = data.op_next_op(op);
+            cur = next_in_block(data, op);
         }
-        if live.is_empty() || budget == 0 {
+        if live == 0 || budget == 0 {
             continue;
         }
         let Some(parent) = data.obank().get(last).and_then(|o| o.get_parent()) else { continue };
@@ -310,10 +331,15 @@ fn scan_forward(data: &Funcdata, call: OpId, regs: &[(int4, u64, int4)]) -> Vec<
                 crate::block::BlockKind::Basic(bd) => bd.op_head,
                 _ => None,
             };
-            work.push((head, live.clone()));
+            work.push_back((head, live, crossed));
         }
     }
     found
+}
+
+/// The op after `op` in its basic block, `None` at the block's end.
+fn next_in_block(data: &Funcdata, op: OpId) -> Option<OpId> {
+    data.obank().get(op).and_then(|o| o.basic_neighbours().1)
 }
 
 /// Does the direct call `fc` provably leave `[addr, addr+size)` alone: its
@@ -354,6 +380,20 @@ pub fn keeps_for_reader(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, siz
         && leaves_alone(data, fc, addr, size)
 }
 
+/// Did the pre-pipeline scan find the call `reader` reading the argument
+/// register that holds `[addr, addr+size)` past the call `call` ([`seed`])?
+/// Every proof that a value crosses `call` for `reader` needs both bodies the
+/// scan asks about, so a pair it did not record has none.
+pub fn scanned_to(data: &Funcdata, call: OpId, addr: &Address, size: int4, reader: OpId) -> bool {
+    let carried = data.kuna_argkeep_carried(call);
+    if carried.is_empty() {
+        return false;
+    }
+    let Some(fc) = data.get_call_specs_index(call).map(|i| data.get_call_specs(i)) else { return false };
+    let Some(reg) = register_holding(data, fc, addr, size) else { return false };
+    carried.iter().any(|&(r, later)| r == reg && later == reader)
+}
+
 /// Does the direct call `fc`'s callee read `[addr, addr+size)` as its own
 /// input: its entry walk reads the low byte before writing it, for a value
 /// that reaches something other than a store, on a walk that finished or on
@@ -386,6 +426,9 @@ pub fn carried(
     size: int4,
     reader: Option<OpId>,
 ) -> Option<OpId> {
+    if data.kuna_argkeep_carried(call).is_empty() {
+        return None;
+    }
     let Some(c) = data.obank().get(call) else { return None };
     let at = c.get_addr().clone();
     let firsts: Vec<OpId> = data
@@ -537,6 +580,9 @@ pub fn release_carried(data: &mut Funcdata, idx: int4) {
     let (op, positions, carries_in) = {
         let fc = data.get_call_specs(idx);
         let op = fc.get_op();
+        if data.kuna_argkeep_carried(op).is_empty() && !data.kuna_argkeep_is_reader(op) {
+            return;
+        }
         if !data.obank().get(op).is_some_and(|o| !o.is_dead() && o.code() == OpCode::CPUI_CALL) {
             return;
         }

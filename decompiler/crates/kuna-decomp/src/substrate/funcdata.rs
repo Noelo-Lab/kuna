@@ -581,6 +581,8 @@ pub struct Funcdata {
     /// (kuna `argkeep`) Per direct CALL op, the argument registers some path
     /// carries from it, unwritten, to a later call whose callee reads them.
     kuna_argkeep_carried: std::collections::HashMap<crate::context::OpId, Vec<((int4, u64, int4), crate::context::OpId)>>,
+    /// (kuna `argkeep`) The CALL ops some carried register reaches.
+    kuna_argkeep_readers: std::collections::HashSet<crate::context::OpId>,
     /// (kuna `argkeep`) The callee and register pairs whose call tree never
     /// takes the register.
     kuna_argkeep_untaken: std::collections::HashSet<crate::p4_calls::kuna_argkeep::TreeKey>,
@@ -992,6 +994,7 @@ impl Funcdata {
             kuna_argkeep_trees: std::collections::HashMap::new(),
             kuna_argkeep_carried: std::collections::HashMap::new(),
             kuna_argkeep_untaken: std::collections::HashSet::new(),
+            kuna_argkeep_readers: std::collections::HashSet::new(),
             kuna_wide: None,
             kuna_callwide: None,
             kuna_callee_entry_dead: std::collections::HashMap::new(),
@@ -1441,6 +1444,16 @@ impl Funcdata {
     /// (kuna `argkeep`) Does the call tree of a callee never take a register?
     pub fn kuna_argkeep_untaken(&self, key: &crate::p4_calls::kuna_argkeep::TreeKey) -> bool {
         self.kuna_argkeep_untaken.contains(key)
+    }
+
+    /// (kuna `argkeep`) Record that a carried register reaches the CALL `op`.
+    pub fn kuna_add_argkeep_reader(&mut self, op: crate::context::OpId) {
+        self.kuna_argkeep_readers.insert(op);
+    }
+
+    /// (kuna `argkeep`) Does some carried register reach the CALL `op`?
+    pub fn kuna_argkeep_is_reader(&self, op: crate::context::OpId) -> bool {
+        self.kuna_argkeep_readers.contains(&op)
     }
 
     /// (kuna `argkeep`) The argument registers carried from `call`.
