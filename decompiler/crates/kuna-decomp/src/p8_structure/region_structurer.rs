@@ -145,8 +145,10 @@ impl OptionRegionStructure {
 /// `BlockBasic::negateCondition` (a loop-condition orientation flip), realized by
 /// the caller via [`Funcdata::block_basic_negate_lastop`] exactly as the
 /// `CollapseStructure` path does.  Returns `Ok((false, _))` if the graph could not
-/// be collapsed to a single structured root (the caller re-seeds and falls back to
-/// `CollapseStructure` — the flips are then irrelevant and discarded).  Never panics.
+/// be collapsed to a single structured root, or when a fold moved a jump
+/// ([`crate::p8_structure::kuna_foldentry`]; a debug build panics there) (the caller
+/// re-seeds and falls back to `CollapseStructure` — the flips are then irrelevant
+/// and discarded).
 pub fn run_region_structurer(
     data: &mut Funcdata,
     deadline: Option<std::time::Instant>,
@@ -255,6 +257,8 @@ pub fn run_region_structurer(
     let ok = st.structure(deadline)?;
     let flips = if ok { st.take_pending_flips() } else { Vec::new() };
     let changed = st.cond_used.get();
+    let ok = ok && crate::p8_structure::kuna_foldentry::kept(data, "the region structurer");
+    let flips = if ok { flips } else { Vec::new() };
     if std::env::var_os("KUNA_RS_DEBUG").is_some() {
         eprintln!("[rs] structure -> ok={ok} flips={}", flips.len());
     }
@@ -273,7 +277,7 @@ pub fn run_region_structurer(
 /// each switch's first out-edge to every target as `(outindex, isdefault)` (C++
 /// `getInIndex` returns the first matching in-edge).
 #[allow(clippy::type_complexity)]
-fn compute_switch_maps(
+pub(crate) fn compute_switch_maps(
     data: &Funcdata,
 ) -> (
     std::collections::BTreeMap<BlockId, usize>,
@@ -1357,9 +1361,15 @@ impl<'a> RegionStructurer<'a> {
         // leaving elsewhere or continuing an outer loop the fold declines.
         // A case's backedge to itself (a folded inner dispatch loop) is internal
         // too: folding it as a continue would drop that inner loop.
+        // A case entered from outside the switch is not a continue case either:
+        // the fold would move that outside jump onto the switch head, so it is
+        // left to the exit rule (`ruleBlockSwitch` makes it the exit).
         let is_continue_case = |s: &Self, c: BlockId| -> bool {
             let cb = s.graph.block(c);
-            cb.size_out() == 1 && cb.is_back_edge_out(0) && ![bl, c].contains(&cb.get_out(0))
+            cb.size_out() == 1
+                && cb.is_back_edge_out(0)
+                && ![bl, c].contains(&cb.get_out(0))
+                && (0..cb.size_in()).all(|j| cb.get_in(j) == bl)
         };
 
         // --- Find the "obvious" exit block (ruleBlockSwitch first loop) ---------
@@ -3376,6 +3386,15 @@ mod tests {
                 assert_eq!((g.block(sw).size_out(), g.block(sw).get_out(0)), (1, sw));
             }
         }
+    }
+
+    #[test]
+    fn a_continue_case_entered_from_outside_is_the_exit() {
+        let edges = [(0, 1), (1, 2), (1, 3), (2, 3), (2, 4), (3, 0)];
+        let (mut g, root, b) = switch_graph(5, &edges, &[3]);
+        let sw = fold_switch(&mut g, root, &b).unwrap();
+        assert_eq!((g.block(sw).size_out(), g.block(sw).get_out(0)), (1, b[3]));
+        assert_eq!((g.block(b[1]).size_out(), g.side_entries), (2, 0));
     }
 
     #[test]

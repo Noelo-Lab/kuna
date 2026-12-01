@@ -296,10 +296,18 @@ fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) 
 /// frame?  `gatherOpen` turns a pointer's pointee at a frame address into a
 /// range hint, so a vote there re-lays the frame rather than typing a value.
 pub(crate) fn addresses_a_frame_object(data: &Funcdata, vn: VarnodeId) -> bool {
-    let mut work = vec![vn];
-    let mut seen: Vec<VarnodeId> = Vec::new();
+    crate::kuna_votememo::frame_object(data, vn, || frame_walk(data, vn))
+}
+
+/// The walk behind [`addresses_a_frame_object`]: at most 32 varnodes, depth first.
+fn frame_walk(data: &Funcdata, vn: VarnodeId) -> bool {
+    let mut work: smallvec::SmallVec<[VarnodeId; 64]> = smallvec::smallvec![vn];
+    let mut seen: smallvec::SmallVec<[VarnodeId; 32]> = smallvec::SmallVec::new();
     while let Some(v) = work.pop() {
-        if seen.contains(&v) || seen.len() >= 32 {
+        if seen.len() >= 32 {
+            return false;
+        }
+        if seen.contains(&v) {
             continue;
         }
         seen.push(v);
@@ -328,8 +336,18 @@ pub(crate) fn addresses_a_frame_object(data: &Funcdata, vn: VarnodeId) -> bool {
 /// merges its neighbour into.
 fn inside_a_frame_aggregate(
     data: &Funcdata,
+    v: VarnodeId,
     node: &crate::varnode::Varnode,
-    regions: &mut Option<Vec<(i64, Option<i64>)>>,
+    regions: &mut Option<crate::kuna_votememo::Regions>,
+    word_ok: bool,
+) -> bool {
+    crate::kuna_votememo::aggregate(data, v, word_ok, || frame_aggregate(data, node, regions, word_ok))
+}
+
+fn frame_aggregate(
+    data: &Funcdata,
+    node: &crate::varnode::Varnode,
+    regions: &mut Option<crate::kuna_votememo::Regions>,
     word_ok: bool,
 ) -> bool {
     let Some(scope) = data.get_scope_local() else { return false };
@@ -350,7 +368,7 @@ fn inside_a_frame_aggregate(
     }
     let shift = 64 - 8 * space.get_addr_size().clamp(1, 8);
     let signed = |x: kuna_base::types::uintb| ((x << shift) as i64) >> shift;
-    let regions = regions.get_or_insert_with(|| {
+    let lay_out = || {
         let Some(sp) = data.find_spacebase_input(space) else { return Vec::new() };
         let mut bases = Vec::new();
         data.gather_additive_base(sp, &mut bases, false);
@@ -363,7 +381,8 @@ fn inside_a_frame_aggregate(
                 (c, if indexed { next } else { Some(c + 1) })
             })
             .collect()
-    });
+    };
+    let regions = regions.get_or_insert_with(|| crate::kuna_votememo::regions(data, lay_out));
     let o = signed(node.get_offset());
     let word = word_ok && node.get_size() == data.get_arch().types().map_or(8, |t| t.get_size_of_pointer());
     regions.iter().any(|&(c, end)| o >= c && end.is_none_or(|n| o < n) && !(word && end == Some(c + 1)))
@@ -439,33 +458,53 @@ fn storage_disagrees(proto: &FuncProto, addr: &Address, size: int4, ct: &Datatyp
 /// phi-nodes, so the readers that speak about the same value are spread over
 /// many varnodes.
 pub(crate) fn value_family(data: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
+    crate::kuna_votememo::family(data, vn, || family_walk(data, vn))
+}
+
+/// The walk behind [`value_family`]: breadth first, until the family has 128
+/// members or no more.
+fn family_walk(data: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
     let joins = |o: &crate::op::PcodeOp| {
         matches!(
             o.code(),
             OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT
         )
     };
-    let mut family = vec![vn];
-    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = crate::kuna_fasthash::FxHashSet::from_iter([vn]);
+    let mut family = Vec::with_capacity(16);
+    family.push(vn);
+    let mut seen: Option<crate::kuna_fasthash::FxHashSet<VarnodeId>> = None;
+    let mut add = |family: &mut Vec<VarnodeId>, v: VarnodeId| {
+        if data.vbank().get(v).is_none_or(|n| n.is_constant()) {
+            return;
+        }
+        let known = match seen.as_mut() {
+            Some(s) => !s.insert(v),
+            None => family.contains(&v),
+        };
+        if known {
+            return;
+        }
+        family.push(v);
+        if seen.is_none() && family.len() > 32 {
+            seen = Some(family.iter().copied().collect());
+        }
+    };
     let mut at = 0;
     while at < family.len() && family.len() < 128 {
         let Some(node) = data.vbank().get(family[at]) else { break };
         at += 1;
-        let mut next: Vec<VarnodeId> = Vec::new();
         if let Some(o) = node.get_def().and_then(|d| data.obank().get(d)).filter(|o| joins(o)) {
             let n = if o.code() == OpCode::CPUI_INDIRECT { 1 } else { o.num_input() };
-            next.extend((0..n).filter_map(|i| o.get_in(i)));
+            for i in 0..n {
+                if let Some(v) = o.get_in(i) {
+                    add(&mut family, v);
+                }
+            }
         }
         for r in node.descend_iter() {
             if let Some(out) = data.obank().get(r).filter(|o| joins(o)).and_then(|o| o.get_out()) {
-                next.push(out);
+                add(&mut family, out);
             }
-        }
-        for v in next {
-            if data.vbank().get(v).is_none_or(|n| n.is_constant()) || !seen.insert(v) {
-                continue;
-            }
-            family.push(v);
         }
     }
     family
@@ -598,16 +637,16 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
     let mut loaded_elsewhere = false;
     let float_vote = class == Some(Class::Float);
     let own = |op: OpId| matches!(reading, Reading::Member(set) if set.contains(&op));
-    let mut regions: Option<Vec<(i64, Option<i64>)>> = None;
+    let mut regions: Option<crate::kuna_votememo::Regions> = None;
     let family = value_family(data, vn);
-    let members: crate::kuna_fasthash::FxHashSet<VarnodeId> = family.iter().copied().collect();
+    let mut members: Option<crate::kuna_fasthash::FxHashSet<VarnodeId>> = None;
     let mut globals: Vec<(Address, int4)> = Vec::new();
     for &v in &family {
         let Some(node) = data.vbank().get(v) else { continue };
         let float_global = float_vote && node.is_persist() && node.get_size() == ct.get_size();
         if node.is_type_lock()
             || (node.is_persist() && !float_global)
-            || inside_a_frame_aggregate(data, node, &mut regions, matches!(reading, Reading::DeclaredInput))
+            || inside_a_frame_aggregate(data, v, node, &mut regions, matches!(reading, Reading::DeclaredInput))
             || (v != vn && addresses_a_frame_object(data, v))
         {
             return true;
@@ -621,7 +660,9 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
         if let Some(def) = node.get_def() {
             let o = data.obank().get(def);
             if o.is_some_and(|o| {
-                o.code() == OpCode::CPUI_LOAD && (through_the_frame(data, o) || loaded_through_itself(data, o, &members))
+                o.code() == OpCode::CPUI_LOAD
+                    && (through_the_frame(data, o)
+                        || loaded_through_itself(data, o, members.get_or_insert_with(|| family.iter().copied().collect())))
             }) {
                 return true;
             }

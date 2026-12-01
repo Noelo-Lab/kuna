@@ -96,6 +96,7 @@ read by one stage:
 | `inputs_by_dataflow` | call prototypes | argument trials skip the local-alias test |
 | `restructure_after_deadcode` | structuring | the structure is rebuilt once dead code may be removed in every space |
 | `residue_rules` | rule pool | the arithmetic-residue rules apply |
+| `loads_before_frame_writes` | variables | a LOAD is printed ahead of every direct write of frame storage it may read |
 
 A deobfuscator states the policy of the bodies it recovers; the reasons for
 the VM devirtualizer's are in §10.2. A stage that needs to treat recovered
@@ -1317,9 +1318,10 @@ negates them again before it builds the next tree
 skipping a block that no longer ends in a two-way CBRANCH. Every structuring
 then starts from the orientation the emitter chose, so the result depends on
 the program and not on how often it was structured. The action's own second
-tries (the `loopcontinue auto` and `condfold noreturn` comparisons, which put
-the out-edges back and structure again) start from that orientation as well,
-and the record holds the negations of the try that was kept.
+tries (the `loopcontinue auto` and `condfold` comparisons, which put the
+out-edges back and structure again) start from that orientation as well, and
+the record holds the negations of the try that was kept; a refused `condfold
+auto` trial puts the first try's record back with its tree.
 
 Pinned by `tests/stages/kuna-devirtualize.xml`. It runs two passes over the
 synthetic `devirt_vm_x86_64` fixture, a push/ret-dispatched stack-machine

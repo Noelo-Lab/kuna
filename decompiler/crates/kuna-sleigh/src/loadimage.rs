@@ -92,6 +92,15 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
 /// Symbols, sections and other metadata populate the decompiler's database
 /// during initialization; byte reads continue during analysis.
 pub trait LoadImage {
+    /// Whether this code entry is exported by the linked ELF dynamic symbol table.
+    fn is_elf_exported_function(&self, _entry: &Address) -> bool { false }
+
+    /// Whether a direct call at this address targets a loader-identified ELF import stub.
+    fn is_elf_import_entry(&self, _entry: &Address) -> bool { false }
+
+    /// Whether the linked ELF binds this literal slot to an undefined function symbol.
+    fn is_elf_import_slot(&self, _entry: &Address) -> bool { false }
+
     /// The container explicitly selects the ARM VFP procedure-call standard.
     fn arm_vfp_args(&self) -> bool { false }
 

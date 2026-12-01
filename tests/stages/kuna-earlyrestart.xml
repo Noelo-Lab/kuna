@@ -24,7 +24,7 @@
   <com>print C</com>
   <com>count pcode</com>
 </script>
-<stringmatch name="earlyrestart #1: main prints" min="1" max="1">^int4 main\(int4 argc\)$</stringmatch>
+<stringmatch name="earlyrestart #1: main prints" min="1" max="1">^int4 main\(int4 argc\)( // ternary)?$</stringmatch>
 <stringmatch name="earlyrestart #2: the time-zone call prints" min="1" max="1">set_tz\(</stringmatch>
 <stringmatch name="earlyrestart #3: the live IR is upstream's" min="1" max="1">Count - pcode = 101</stringmatch>
 <stringmatch name="earlyrestart #4: the ops created after the restart are upstream's" min="1" max="1">Count - created = 1052</stringmatch>

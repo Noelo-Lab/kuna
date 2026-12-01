@@ -261,6 +261,9 @@ impl PrintC {
             && self.context.is_set(modifiers::COMMA_SEPARATE)
             && self.range_chain_head.is_some_and(|head| head.precedence > tok.precedence);
         let id = paren.then(|| self.emit.open_paren(OPEN_PAREN, 0));
+        if paren {
+            self.chain_slot = None;
+        }
         self.push_op(tok, key);
         if s.inside {
             self.push_op(&LESS_EQUAL, key);

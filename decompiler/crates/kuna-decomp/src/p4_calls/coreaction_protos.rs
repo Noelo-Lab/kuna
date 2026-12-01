@@ -117,7 +117,7 @@ fn exact_indirect_target_slot(
 ///
 /// The flag says the slot was read through the call's own instruction
 /// ([`crate::p4_calls::kuna_slotargs`]).
-fn indirect_target_slot(
+pub(super) fn indirect_target_slot(
     data: &Funcdata,
     call_op: crate::context::OpId,
 ) -> Option<(Address, int4, bool)> {
@@ -1187,6 +1187,7 @@ impl Action for ActionFuncLink {
         crate::p4_calls::kuna_voidret::plant(data);
         crate::kuna_retcallhalf::plant(data);
         crate::kuna_floatreg::note_float_pairs(data);
+        crate::p4_calls::kuna_vfpcorepair::note_moves(data);
         0
     }
 }
@@ -1519,6 +1520,7 @@ impl Action for ActionActiveParam {
                 // (kuna) `calleefilledarg`: an unfilled register the callee
                 // loads itself is no slot, and ends no argument list.
                 crate::p4_calls::kuna_calleefilledarg::mark(&mut fc, data);
+                crate::p4_calls::kuna_copiedconst::mark(&mut fc);
                 let written = crate::kuna_armfloatargs::written_inputs(&fc, data);
                 // resolveModel(activeinput) + deriveInputMap(activeinput): resolve
                 // the model and fill in the trial → parameter map.
@@ -1952,6 +1954,7 @@ impl Action for ActionReturnRecovery {
             crate::p4_calls::kuna_passthrough::keep_tail_return_whole(data, &mut active);
             crate::p4_calls::kuna_zerofillreturn::drop_zero_fill(data, &mut active, &return_ops);
             crate::kuna_armfloatreturn::narrow_returns(data, &mut active);
+            crate::p4_calls::kuna_floatlane::narrow_returns(data, &mut active, &return_ops);
             crate::kuna_retsysreg::drop_set_aside(data, &mut active, &return_ops);
             crate::p4_calls::kuna_x87emptyreturn::drop_empty(data, &mut active, &return_ops);
             crate::p4_calls::kuna_quotientreturn::drop_quotient(data, &mut active, &return_ops);
@@ -1967,6 +1970,7 @@ impl Action for ActionReturnRecovery {
             }
             let handed_back =
                 whole_pair.is_none() && crate::p4_calls::kuna_bejoinpass::settle_return(data, &mut active, &return_ops);
+            crate::p4_calls::kuna_passthrough::recover_declared_result(data, &mut active, &return_ops);
             let manager_rc = data.get_arch().manage.clone();
             let _ = data.get_func_proto().derive_output_map(&mut active, &manager_rc);
             crate::p4_calls::kuna_voidret::whole_or_none(data, &mut active);

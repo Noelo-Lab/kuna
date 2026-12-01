@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default">
+<!--
+    kuna returndup auto on a jump-table switch whose two case arms both reach
+    one shared return, and whose printed switch is the function's last
+    statement with no `default:`.
+
+    The dispatch at 0x1002 is an indirect table jump with two stated targets
+    and no range guard; both cases at 0x1010 and 0x1020 compute the returned
+    value and reach the shared block at 0x1030.  returndup clones that return
+    into each arm, so the printed switch has a `return` in every case, but C
+    still allows a selector value that matches no case.  A table with neither
+    a recovered default target nor a range guard keeps the shared return after
+    the switch; without it the function can fall off its non-void end.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">89f8ff24c5401000009090909090909089f8e9190000009090909090909090908d470190909090909090909090909090c390909090909090909090909090909010100000000000002010000000000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="swret"/>
+</binaryimage>
+<script>
+<com>load function swret</com>
+<com>override jumptable 0x1002 0x1010 0x1020</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="returndup switch default #1: the stated table recovers a switch" min="1" max="1">switch\(</stringmatch>
+<stringmatch name="returndup switch default #2: the shared return follows the switch" min="1" max="1">^  \}$
+^  return </stringmatch>
+</decompilertest>

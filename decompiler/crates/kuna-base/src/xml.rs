@@ -2349,6 +2349,7 @@ mod tests {
         // and kuna-devirtualize / a VM-protected entry stub devirtualized (deobfuscate devirtualize)
         // and kuna-devirtualize-sound / a devirtualized body says nothing false about its program
         // and kuna-devirtualize-interp / an in-function bytecode interpreter devirtualized (deobfuscate devirtualize)
+        // and kuna-devirtualize-frame / a read through a computed frame address stays ahead of a direct write it may read
         // and kuna-spillptr-loadguard / a LOAD through a spilled stack pointer is guarded
         // and kuna-piececover / a byte saved across a wider write of its slot keeps its old value
         // and kuna-regionedgeorder-preset / mode aggressive leaves regionedgeorder off
@@ -2362,7 +2363,36 @@ mod tests {
         // and kuna-revisitcalls / a revisit that retires a call's creation guards the call again
         // and kuna-wholeinputarg / a stated parameter the caller hands on whole is passed whole
         // and kuna-wholeinputarg-be / its big-endian twin
-        assert_eq!(count, 965, "corpus file count drifted");
+        // and kuna-arm-variadic-double / an ARM hard-float double handed on in a core pair is a parameter
+        // and kuna-sve-xor-three / the destructive SVE2 XOR reaches its vector store
+        // and kuna-ptradd-absolute-index / an index on an absolute base is an unsigned pointer-width offset
+        // and kuna-iteregion-chain / an unoptimized function keeps the ?: over a short-circuit test or a shared test
+        // and kuna-o0detect / an epilogue's register zeroing and a frame pointer setup mean unoptimized code
+        // and kuna-returndup-switch-default / a switch with no default or guard keeps its shared return
+        // and kuna-sve-scalar-counts / scalar counts overwrite their destination
+        // and kuna-casp-pairs / kuna-casp-pairs-be / AArch64 compare-and-swap register pairs
+        // and kuna-sve-whilelo / predicate generation supplies the following condition
+        // and kuna-sve-ld1w / contiguous zeroing word loads overwrite their destination
+        // and kuna-import-result / forward a declared call result through its wrapper
+        // and kuna-elfv1-exportroots / an ELFv1 export's code is walked, and the fill between functions is no start
+        // and kuna-chainassoc / a same-operator right operand of && / || prints without its parentheses
+        // and kuna-copiedconst / a constant an undeclared import takes twice keeps its later register
+        // and kuna-loweredswitch-bits / an unoptimized range check and mask bit test re-roll into their switch
+        // and kuna-nestand / an if whose whole body is another if prints one && condition
+        // and kuna-dropjump / a null test in front of a switch whose arms all continue or leave keeps its jump
+        // and kuna-selectarith / arithmetic over one comparison prints as the choice it computes
+        // and kuna-callkeep / a value gcc keeps in EAX across a void local callee stays the caller's
+        // and kuna-argkeep / an argument register kept across a local callee reaches the later call that reads it
+        // and kuna-bytestoreruns / a constant write into a byte array keeps its width unless a recovery needs its bytes
+        // and kuna-recordlayout / a record keeps the layout its _Alignas, aligned and packed decorations set
+        // and kuna-framereload / a float reloaded from the frame and returned in xmm0 is a float
+        // and kuna-framereload-a64 / the same in s0, and integers stored through bfi addresses keep their type
+        // and kuna-indexedfloat / a float loaded by index through a parameter and returned in xmm0 is a float
+        // and kuna-indexedfloat-a64 / the same in s0
+        // and kuna-arm-stack-vararg-double / an ARM hard-float double a variadic call takes on the stack is a double
+        // and kuna-floatlane / a float returned in the low lane of xmm0 is that lane, not the register half
+        // and kuna-conditional-tail-stub / an unbounded function's conditional jump to an import stub calls it
+        assert_eq!(count, 999, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

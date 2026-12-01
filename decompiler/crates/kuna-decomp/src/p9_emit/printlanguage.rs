@@ -204,6 +204,13 @@ pub mod modifiers {
     /// (kuna `truthycond ptrchain`) The expression being pushed is part of a
     /// loop's condition.
     pub const LOOP_CONDITION: uint4 = 0x80000;
+    /// (kuna) The expression being pushed is the index of a `PTRADD` whose base
+    /// is an absolute location (a constant address or a `PTRSUB` off the
+    /// global spacebase).  That index is an unsigned byte offset of the pointer's
+    /// width: a signed constant in it names an address (`0x8040`), never a
+    /// host-sized negative delta (`-0x7fc0`).  A delta relative to a variable
+    /// base keeps its sign.
+    pub const ABSOLUTE_INDEX: uint4 = 0x100000;
 }
 
 /// Possible types of [`Atom`] (C++ `PrintLanguage::tagtype`,

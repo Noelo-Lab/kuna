@@ -3,13 +3,18 @@
 //! An unoptimizing compiler gives every parameter a home in its frame: the
 //! prologue stores each incoming argument register to a slot of the function's
 //! own frame and the body loads the value back from there whenever it needs
-//! it, and no value is kept in a callee-saved register. An optimizing one
+//! it. It sets up a frame pointer, and keeps a value in a callee-saved register
+//! only for the length of one expression (a call's result while the next
+//! argument is computed) or for a `register` variable. An optimizing one
 //! computes with the argument registers directly and keeps values live across
 //! calls in callee-saved registers. [`detect`] decides once per decompile,
 //! right after the first heritage pass, when the registers are in SSA form but
 //! the stack is not yet: a spill is still the raw `STORE` of an incoming
 //! register to the entry stack pointer plus a constant, and a reload the raw
-//! `LOAD` from the same offset.
+//! `LOAD` from the same offset. A pass over a switch `loweredswitch` re-rolled
+//! from the compiler's compare tree keeps the verdict of the pass that read the
+//! tree ([`keep`]): the installed switch reads the selector wherever the tree's
+//! value reached its head, and the tree's own reloads are gone.
 //!
 //! The verdict reads no symbol and no type; a function with no parameter
 //! evidence and no frame pointer is not called unoptimized.
@@ -41,15 +46,20 @@ pub struct Evidence {
     /// Callee-saved registers whose incoming value is saved to the frame and
     /// that the body then reuses for values of its own.
     pub callee_saved: u32,
+    /// The entry block points a saved callee-saved register at the slot its
+    /// own incoming value was saved to (`push rbp; mov rbp, rsp`): a frame
+    /// pointer set up before the frame is allocated.
+    pub frame_setup: bool,
 }
 
 impl Evidence {
     /// The verdict. A parameter computed with in its register means optimized
     /// code; one that lives in the frame means unoptimized code, unless more
     /// than one callee-saved register carries values (an unoptimizing compiler
-    /// uses at most one, as a temporary). A function with no parameter evidence
-    /// is unoptimized only when it addresses its frame through a frame pointer
-    /// and reuses no callee-saved register.
+    /// uses at most one, as a temporary). A function with no parameter in the
+    /// frame is unoptimized when it reuses no callee-saved register and sets
+    /// up a frame pointer, or addresses its frame through one and stores no
+    /// parameter it never loads back.
     pub fn unoptimized(&self) -> bool {
         if self.live > 0 {
             return false;
@@ -57,11 +67,12 @@ impl Evidence {
         if self.spilled > 0 {
             return self.callee_saved <= 1;
         }
-        self.stored == 0 && self.frame_pointer > 0 && self.callee_saved == 0
+        self.callee_saved == 0 && (self.frame_setup || (self.stored == 0 && self.frame_pointer > 0))
     }
 }
 
-/// Compute and cache the verdict once, right after the first heritage pass.
+/// Compute and cache the verdict once, right after the first heritage pass,
+/// unless the pass already [`keep`]s one.
 pub(crate) fn detect(fd: &mut Funcdata) {
     if fd.get_heritage_pass() != 1 || fd.kuna_unoptimized.is_some() {
         return;
@@ -71,13 +82,29 @@ pub(crate) fn detect(fd: &mut Funcdata) {
     fd.kuna_frame_pointer = ev.is_some_and(|e| e.frame_pointer > 0);
 }
 
-/// The cached verdict; `false` before the first heritage pass.
+/// The verdict and frame-pointer reading this pass decided, if it has.
+pub(crate) fn verdict(fd: &Funcdata) -> Option<(bool, bool)> {
+    fd.kuna_unoptimized.map(|u| (u, fd.kuna_frame_pointer))
+}
+
+/// Before the first heritage pass, keep `verdict` from an earlier pass of the
+/// same function, the one that read the code this pass has rewritten, unless
+/// this pass already holds one.
+pub(crate) fn keep(fd: &mut Funcdata, verdict: Option<(bool, bool)>) {
+    if let (None, Some((unoptimized, frame_pointer))) = (fd.kuna_unoptimized, verdict) {
+        (fd.kuna_unoptimized, fd.kuna_frame_pointer) = (Some(unoptimized), frame_pointer);
+    }
+}
+
+/// The cached verdict; `false` until the first heritage pass decides it or a
+/// re-rolled switch's install [`keep`]s one.
 pub fn is_unoptimized(fd: &Funcdata) -> bool {
     fd.kuna_unoptimized == Some(true)
 }
 
-/// Whether the first heritage pass saw the function address its frame through
-/// a frame pointer, which optimizing compilers rarely keep; `false` before it.
+/// Whether the function addresses its frame through a frame pointer, which
+/// optimizing compilers rarely keep, as the verdict's pass saw it; `false`
+/// until there is a verdict.
 pub fn frame_pointer(fd: &Funcdata) -> bool {
     fd.kuna_frame_pointer
 }
@@ -211,10 +238,23 @@ enum Use {
     Idle,
 }
 
-fn classify(fd: &Funcdata, frame: &mut Frame, vn: VarnodeId, entry: Option<BlockId>, own: &dyn Fn(i64) -> bool) -> Use {
+/// Does `bl` end in a return?
+fn returns(fd: &Funcdata, bl: Option<BlockId>) -> bool {
+    let Some(bl) = bl else { return false };
+    let tail = match fd.bblocks_ref().block(bl).kind() {
+        crate::block::BlockKind::Basic(bd) => bd.op_tail,
+        _ => None,
+    };
+    tail.and_then(|t| fd.obank().get(t)).is_some_and(|t| t.code() == OpCode::CPUI_RETURN)
+}
+
+/// How the incoming register whose value family is `members` is used. An
+/// exclusive or of the value with itself in a return block is the epilogue
+/// zeroing a used register (`-fzero-call-used-regs`), not a use; elsewhere it
+/// is an optimizing compiler loading zero.
+fn classify(fd: &Funcdata, frame: &mut Frame, members: &[VarnodeId], entry: Option<BlockId>, own: &dyn Fn(i64) -> bool) -> Use {
     let mut spills = Vec::new();
-    let members = family(fd, vn);
-    for &m in &members {
+    for &m in members {
         let Some(mv) = fd.vbank().get(m) else { continue };
         for op in mv.descend_iter() {
             let Some(o) = fd.obank().get(op) else { continue };
@@ -222,6 +262,8 @@ fn classify(fd: &Funcdata, frame: &mut Frame, vn: VarnodeId, entry: Option<Block
                 c if is_move(c) && o.get_out().is_some_and(|x| members.contains(&x)) => {}
                 OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_PIECE | OpCode::CPUI_RETURN => {}
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if o.get_in(0) != Some(m) => {}
+                OpCode::CPUI_INT_XOR
+                    if (0..2).all(|i| o.get_in(i).is_some_and(|x| members.contains(&x))) && returns(fd, o.get_parent()) => {}
                 OpCode::CPUI_STORE if o.get_in(2) == Some(m) && o.get_in(1) != Some(m) => {
                     match o.get_in(1).and_then(|a| frame.offset(a)) {
                         Some((off, _)) if !own(off) => {}
@@ -240,22 +282,38 @@ fn classify(fd: &Funcdata, frame: &mut Frame, vn: VarnodeId, entry: Option<Block
     }
 }
 
-/// Is the incoming value of `vn` stored to the frame anywhere?
-fn saved_to_frame(fd: &Funcdata, frame: &mut Frame, vn: VarnodeId) -> bool {
-    for m in family(fd, vn) {
+/// The frame slots the incoming value of the register whose value family is
+/// `members` is stored to.
+fn save_slots(fd: &Funcdata, frame: &mut Frame, members: &[VarnodeId]) -> Vec<i64> {
+    let mut slots = Vec::new();
+    for &m in members {
         let Some(mv) = fd.vbank().get(m) else { continue };
         let stores: Vec<OpId> = mv.descend_iter().collect();
         for op in stores {
             let Some(o) = fd.obank().get(op) else { continue };
-            if o.code() == OpCode::CPUI_STORE
-                && o.get_in(2) == Some(m)
-                && o.get_in(1).is_some_and(|a| frame.offset(a).is_some())
-            {
-                return true;
+            if o.code() == OpCode::CPUI_STORE && o.get_in(2) == Some(m) {
+                if let Some((off, _)) = o.get_in(1).and_then(|a| frame.offset(a)) {
+                    slots.push(off);
+                }
             }
         }
     }
-    false
+    slots
+}
+
+/// Does `op` copy the stack pointer (`mov rbp, rsp`, `add r7, sp, #0`)?
+fn copies_sp(fd: &Funcdata, op: &crate::op::PcodeOp, sp_offset: u64) -> bool {
+    let is_sp = |i: int4| {
+        op.get_in(i)
+            .and_then(|a| fd.vbank().get(a))
+            .is_some_and(|a| a.get_offset() == sp_offset && a.get_space().get_type() == spacetype::IPTR_PROCESSOR)
+    };
+    let zero = |i: int4| op.get_in(i).and_then(|c| constant_value(fd, c)) == Some(0);
+    match op.code() {
+        OpCode::CPUI_COPY => is_sp(0),
+        OpCode::CPUI_INT_ADD => (is_sp(0) && zero(1)) || (is_sp(1) && zero(0)),
+        _ => false,
+    }
 }
 
 /// Does `op` restore a register from the frame (a load, or a copy of one)?
@@ -288,6 +346,8 @@ pub fn evidence(fd: &Funcdata) -> Option<Evidence> {
     let mut loads: Vec<(u64, i64, Option<u64>)> = Vec::new();
     // Callee-saved registers written with a value of the body's own.
     let mut writes: Vec<(u64, u64)> = Vec::new();
+    // Callee-saved registers the entry block points at the frame, with the offset.
+    let mut setups: Vec<(u64, i64)> = Vec::new();
     let mut calls: Vec<u64> = Vec::new();
     let ops: Vec<OpId> = fd.obank().iter_alive().collect();
     for op in ops {
@@ -318,8 +378,12 @@ pub fn evidence(fd: &Funcdata) -> Option<Evidence> {
         if out.get_offset() == sp_offset || out.get_size() < 4 || !frame.preserved(out) {
             continue;
         }
-        if !restores(fd, o) && frame.offset(out_id).is_none() {
-            writes.push((out.get_offset(), at));
+        match frame.offset(out_id) {
+            None if !restores(fd, o) => writes.push((out.get_offset(), at)),
+            Some((off, _)) if o.get_parent() == entry && copies_sp(fd, o, sp_offset) => {
+                setups.push((out.get_offset(), off));
+            }
+            _ => {}
         }
     }
     // A load at a call reads the callee's stack argument, and a register a
@@ -335,13 +399,23 @@ pub fn evidence(fd: &Funcdata) -> Option<Evidence> {
             continue;
         }
         let reg = v.get_offset();
-        if frame.preserved(v) && saved_to_frame(fd, &mut frame, vn) {
-            saved.push(reg);
-        }
-        if !fd.get_func_proto().possible_input_param(&v.get_addr(), v.get_size()) {
+        let preserved = frame.preserved(v);
+        let param = fd.get_func_proto().possible_input_param(&v.get_addr(), v.get_size());
+        if !preserved && !param {
             continue;
         }
-        match classify(fd, &mut frame, vn, entry, &own) {
+        let members = family(fd, vn);
+        if preserved {
+            let slots = save_slots(fd, &mut frame, &members);
+            if !slots.is_empty() {
+                saved.push(reg);
+                ev.frame_setup |= setups.iter().any(|&(r, off)| r == reg && slots.contains(&off));
+            }
+        }
+        if !param {
+            continue;
+        }
+        match classify(fd, &mut frame, &members, entry, &own) {
             Use::Live => ev.live += 1,
             Use::Idle => {}
             Use::Spilled(offsets) => {

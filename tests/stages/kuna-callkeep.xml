@@ -1,0 +1,74 @@
+<decompilertest>
+<!--
+    kuna-owned correctness fix (no option): P3 heritage call guards and the
+    P4 callee-body proof for the call's return storage
+    (p4_calls/kuna_calleeretpreserves.rs, p4_calls/kuna_callkeep.rs).
+
+    gcc 11.4 -O2 of decompiler/crates/kuna-analysis/tests/fixtures/callkeep.c.
+    gcc keeps a caller's running sum in EAX across a call to a local function
+    it knows never writes EAX (-fipa-ra):
+        k_mem:   add %edi,%eax ; ... ; call w_mem ; add %eax,%eax
+        w_mem:   endbr64 ; add %edi,sink(%rip) ; ret
+    x86-64-gcc.cspec kills RAX at every call, and the callee-body proof
+    declined: w_mem writes memory and the flags but no register the
+    convention names, and w_outer (which calls w_mem) and the recursive
+    w_rec have calls of their own, so their walks never completed. The read
+    after the call became the void callee's result: `v2 = w_mem(v1);` lost
+    the `acc + arr[i]` and used a value w_mem never returns, and k_rec
+    returned an `rdx:rax` pair built from w_rec's "result".
+
+    Single pass (default): no void callee is given a result (#1); the sum
+    kept across w_mem, w_outer and w_rec is doubled after the call (#2,
+    #3); k_rec returns an int with no register pair (#4). The controls
+    write EAX and keep their reads: w_quot's idiv writes it on every path,
+    so k_quot keeps its sum in ESI and never reads a result (#5); c_wrap
+    returns what the function it calls left in EAX, so k_wrap multiplies
+    c_wrap's result (#6); the hand-written a_maybe writes EAX on one path
+    only, so k_maybe adds a_maybe's result (#7). k_keep computes its result
+    in EAX and returns it through `call w_mem; ret`, the form gcc uses instead
+    of a tail call exactly because the result is not w_mem's: it returns that
+    value (#8, #9). At a tail call (`jmp f`) no value is kept: a function
+    returns its tail callee's result or nothing (kuna-calleepreservesargs.xml
+    #6). On main before the fix #1 matched 3 lines, #2, #3, #8 and #9 none,
+    and #4 four.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/callkeep_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>load function k_mem</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_outer</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_rec</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_quot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_wrap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_maybe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CALLKEEP #1: no void callee is given a result" min="0" max="0">= w_(mem|outer|rec|quot)\(</stringmatch>
+<stringmatch name="CALLKEEP #2: k_mem and k_outer double the sum kept across the call" min="2" max="2">^ +v[0-9]+ = \(v[0-9]+ \+ v[0-9]+\) \* 2;$</stringmatch>
+<stringmatch name="CALLKEEP #3: k_rec returns the sum kept across w_rec, doubled" min="1" max="1">^ +return v[0-9]+ \* 2;$</stringmatch>
+<stringmatch name="CALLKEEP #4: k_rec returns no register pair" min="0" max="0">SUB168|rdx:rax|__int128</stringmatch>
+<stringmatch name="CALLKEEP #5: control, k_quot calls w_quot for its effect only" min="1" max="1">^ +w_quot\(v[0-9]+\);$</stringmatch>
+<stringmatch name="CALLKEEP #6: control, c_wrap returns what its callee left in EAX" min="1" max="1">return c_wrap\(a0\) \* 3 \+ sink2;</stringmatch>
+<stringmatch name="CALLKEEP #7: control, a_maybe writes EAX on one path and its result is read" min="1" max="1">return a_maybe\(a0\) \+ v[0-9]+;</stringmatch>
+<stringmatch name="CALLKEEP #8: k_keep returns the value it kept in EAX across `call w_mem; ret`" min="1" max="1">^int4 k_keep\(</stringmatch>
+<stringmatch name="CALLKEEP #9: and that value is the one it computed before the call" min="1" max="1">^ +v[0-9]+ = a0 \* 7 \+ sink2;$</stringmatch>
+</decompilertest>
