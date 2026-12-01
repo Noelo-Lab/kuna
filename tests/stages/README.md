@@ -525,6 +525,11 @@ over from before: a `double` converted in place (`cvtsd2ss xmm0,xmm0`), on one
 path or both, beside a path that returns the float argument untouched, and
 gcc's `pxor xmm0,xmm0` before `cvtsd2ss`/`cvtsi2ss`. Each returns `float4`; a
 `double` and a two-float aggregate one `cvtpd2ps` writes keep their 8 bytes.
+A function that tail-calls such a function returns its float only in a
+`decompile-all`, which knows what each callee returns; the console decompiles
+one function at a time, so the kuna-cli test
+`a_tail_call_returns_a_float_callee_result_in_the_low_lane_of_xmm0`
+(`floatlane_calls_x86_64.s`) checks it.
 
 `kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
 `float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a

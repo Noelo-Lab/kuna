@@ -10058,7 +10058,14 @@ input returned untouched or a call's result is neutral, and so is a low lane a
 call wrote: what a callee hands back says nothing of the type, and a callee
 recovered too narrow (a `double` result read as 4 bytes, under the caller's
 own upper half that the call is taken to preserve) would otherwise pass its
-error on to the caller. The trial is narrowed
+error on to the caller. The one call result that is a lane is the float a
+callee the run recovered or states returning in exactly the low lane
+returns, read with the bytes above it left undefined by the same call
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_floatlane.rs
+(float_result)`, the guard chapter 03 gives such a tail call): gcc's `float
+pick(double *d, int i) { if (i) return narrow(d); return 0.0f; }` hands on
+what `narrow` returns beside a cleared register, and returns a `float`. The
+trial is narrowed
 when every path is a zero-extension, a zero, neutral, or a lane over left-over
 bytes, and at least one is the last: each RETURN then reads a 4-byte SUBPIECE
 of its value at the entry's base, marked as no write, and the trial shrinks to

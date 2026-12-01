@@ -35,7 +35,9 @@
 //! 8-byte load, a packed result and a two-float aggregate the function
 //! assembles keep their trial, and so does a value only zero-extended, which
 //! the nonzero-bit trim already narrows. A path that hands back a register
-//! input untouched, or a callee's result, says nothing either way. Each
+//! input untouched, or a callee's result, says nothing either way, except the
+//! float a callee the run recovered or states returning in the low lane,
+//! which is a lane like any other ([`float_result`]). Each
 //! RETURN then reads the low lane, and the function returns `float` in
 //! `xmm0`.
 
@@ -250,6 +252,7 @@ impl Walk {
         let def = |vn: VarnodeId| data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d));
         if let (Some(h), Some(l)) = (def(hi), def(lo)) {
             if h.code() == OpCode::CPUI_INDIRECT && l.code() == OpCode::CPUI_INDIRECT && h.get_addr() == l.get_addr() {
+                self.lane |= float_result(data, hi, lo, &self.base);
                 return true;
             }
         }
@@ -258,6 +261,10 @@ impl Walk {
         match (upper, lower) {
             (Bytes::Zero, _) => true,
             (Bytes::Other, _) | (Bytes::Callee, _) => false,
+            (Bytes::Held { .. }, Bytes::Callee) if float_result(data, hi, lo, &self.base) => {
+                self.lane = true;
+                true
+            }
             (_, Bytes::Callee) => true,
             (Bytes::Held { vn: w, off: k, .. }, Bytes::Held { vn: x, off: j, .. }) if w == x && k == j + LANE => {
                 self.paths(data, w, j)
@@ -407,6 +414,42 @@ impl Walk {
             _ if upper => Bytes::Other,
             _ => computed,
         }
+    }
+}
+
+/// Is `lo` the 4-byte float a call returns at `base`, and `hi` the bytes above
+/// it the same call leaves undefined: a callee the run recovered or states
+/// returning a `float` there ([`crate::p3_dataflow::kuna_calloverlap::callee_float_return`])?
+fn float_result(data: &Funcdata, hi: VarnodeId, lo: VarnodeId, base: &Address) -> bool {
+    let Some(call) = writing_call(data, lo) else { return false };
+    let created = data
+        .vbank()
+        .get(hi)
+        .and_then(|v| v.get_def())
+        .and_then(|d| data.obank().get(d))
+        .is_some_and(|o| o.code() == OpCode::CPUI_INDIRECT && o.is_indirect_creation());
+    if !created || writing_call(data, hi) != Some(call) {
+        return false;
+    }
+    if !data.vbank().get(lo).is_some_and(|v| v.get_size() == LANE && v.get_addr() == base) {
+        return false;
+    }
+    let Some(fc) = data.get_call_specs_index(call).map(|i| data.get_call_specs(i)) else { return false };
+    crate::p3_dataflow::kuna_calloverlap::callee_float_return(data, fc).is_some_and(|(at, n)| n == LANE && &at == base)
+}
+
+/// The call that writes `vn`: its output, or an INDIRECT creation guarding it.
+fn writing_call(data: &Funcdata, vn: VarnodeId) -> Option<OpId> {
+    let def = data.vbank().get(vn)?.get_def()?;
+    let op = data.obank().get(def)?;
+    match op.code() {
+        OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => Some(def),
+        OpCode::CPUI_INDIRECT if op.is_indirect_creation() => {
+            let iop = data.vbank().get(op.get_in(1)?)?;
+            let call = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+            data.obank().get(call).is_some().then_some(call)
+        }
+        _ => None,
     }
 }
 
