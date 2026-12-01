@@ -69,6 +69,11 @@ kuna_options! { self, p1;
         self.print_mut().options.set_truthy_mode(mode);
         Ok(msg)
     },
+    "chainassoc" => {
+        let (mode, msg) = crate::kuna_chainassoc::OptionChainAssoc.apply(p1)?;
+        self.print_mut().options.chain_assoc = mode;
+        Ok(msg)
+    },
     "braceelide" => {
         let (val, msg) = crate::kuna_braceelide::OptionBraceElide.apply(p1)?;
         self.print_mut().options.set_brace_elide(val);

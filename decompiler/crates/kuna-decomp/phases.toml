@@ -1427,6 +1427,25 @@ tier = "transform"
 symptoms = "(unsigned int)(x - 0x30) <= 9 where the source tests c >= '0' && c <= '9'|10 <= (unsigned char)(v - 0x30U) where the source rejects c < '0' and c > '9' separately|one unsigned comparison of a subtraction where the source compares the same variable twice|range check printed as x - A < B|need the merged range comparison the binary performs (sub/cmp/ja) instead of two comparisons"
 
 [[settable]]
+option = "chainassoc"
+values = "tree|flat"
+default = "flat"
+destructive = false
+phase = "P9"
+subphase = "condition-form"
+strength = "HARD"
+rewind = "P9"
+issue = "flatchain"
+summary = "Print a `&&` / `||` chain whose right operand is itself a chain of the same operator without the parentheses that make that operand a subtree: `a && b && c` rather than `a && (b && c)`, for a structured condition whose second clause is a condition of the same operator or a test whose expression is one, and for a `&&` / `||` expression. Both spellings evaluate the same operands in the same order with the same short-circuit and value; only the grouping C reads differs. A clause that prints a comma expression, and a right operand of the other operator, keep their parentheses. Under both values a clause that prints with no parentheses of its own takes them when it binds more loosely than the chain's operator. `tree` keeps the tree kuna recovered."
+use_when = "FLAT by default: authors write `a && b && c`, which C groups as `(a && b) && c`, and almost never `a && (b && c)`; a graph built from the C text (the decbench CFG extractor) differs for the two because the right-nested operand's exit is its own merge point. Flip to tree to see the nesting of the recovered condition blocks."
+example = "option chainassoc tree"
+source_decompiler = "kuna"
+inspiration = "decbench corpus: kuna printed 1,842 `&&` and 1,239 `||` right-nested same-operator operands such as `(a0 != 5) && ((a0 != 6 && (a0 != 7)))` for the source's `type != 5 && type != 6 && type != 7`; removing those parentheses from the printed text made 141 more unoptimized and 24 more optimized functions match the source's control flow (3 and 2 lost)"
+change_kind = "presentation-default"
+tier = "transform"
+symptoms = "a short-circuit condition whose right half is wrapped in its own parentheses: a && (b && c)|a chain of or-tests printed right-nested where the source writes them one after another|and/or chain printed right-nested instead of left to right|need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain"
+
+[[settable]]
 option = "braceelide"
 values = "on|off"
 default = "on"
