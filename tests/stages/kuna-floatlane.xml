@@ -1,0 +1,89 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+  GH-1969: a float returned in the low lane of xmm0 above bytes the function
+  left over. clang-14 -O2 -fno-asynchronous-unwind-tables of the first five
+  functions and gcc-11 -O2 -fcf-protection=none of the last two, linked by
+  ld -Ttext=0x1000 -e 0x1000:
+    float narrow(double *d) { return (float)*d; }
+    float pick(double *p, int c) { if (c) return (float)p[0];
+      return (float)p[1] * 2.0f; }
+    float keep(float x, int c, double *d) { if (c) return x;
+      return (float)*d; }
+    double dbl(double *p) { return *p * 2.0; }
+    typedef struct { float x, y; } V2;
+    V2 mk(double a, double b) { V2 r = { (float)a, (float)b }; return r; }
+    float narrowg(double *d) { return (float)*d; }
+    float fromint(int i) { return (float)i; }
+  clang converts in place (movsd xmm0,[rdi]; cvtsd2ss xmm0,xmm0), which
+  leaves the high half of the double in xmm0[4:8]; gcc first clears the
+  whole register (pxor xmm0,xmm0; cvtsd2ss xmm0,[rdi] or cvtsi2ss xmm0,edi).
+  Return recovery took the 8-byte XMM0_Qa, so each printed an 8-byte integer
+  return (CONCAT44 of the double's high half and the float, or a 16-byte
+  char array assembled with SUB1612/SUB168) where the binary returns a float.
+  The return is now the low lane.
+  Controls: dbl returns a double in xmm0[0:8], and mk a two-float aggregate
+  in xmm0[0:8] that one cvtpd2ps writes whole.
+  Stage: P4 return recovery (kuna_floatlane.rs). Default correctness fix, no
+  option, one pass: #1-#5 failed before the fix, #6-#7 are controls that pass
+  either way.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+f20f1007f20f5ac0c30f1f800000000085f67409f20f1007f20f5ac0c3f20f10
+4708f20f5ac0f30f58c0c30f1f44000085ff7401c3f20f1006f20f5ac0c36690
+f20f1007f20f58c0c30f1f8000000000660f14c1660f5ac0c30f1f8000000000
+660fefc0f20f5a07c30f1f8000000000660fefc0f30f2ac7c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="narrow"/>
+<symbol space="ram" offset="0x1010" name="pick"/>
+<symbol space="ram" offset="0x1030" name="keep"/>
+<symbol space="ram" offset="0x1040" name="dbl"/>
+<symbol space="ram" offset="0x1050" name="mk"/>
+<symbol space="ram" offset="0x1060" name="narrowg"/>
+<symbol space="ram" offset="0x1070" name="fromint"/>
+</binaryimage>
+<script>
+  <com>read symbols</com>
+  <com>lo fu narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu narrowg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fromint</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu dbl</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FLOAT-LANE #1: narrow returns the double it converts in place as a float" min="1" max="1">
+^float4 narrow\(float8 \*a0\)$
+^\{$
+^  return \(float4\)\*a0;$
+</stringmatch>
+<stringmatch name="FLOAT-LANE #2: pick returns a float on both paths" min="1" max="1">^float4 pick\(struct_0 \*a0,int4 a1\)$</stringmatch>
+<stringmatch name="FLOAT-LANE #3: keep returns its float argument or a converted double" min="1" max="1">^float4 keep\(float4 a0,int4 a1,float8 \*a2\)$</stringmatch>
+<stringmatch name="FLOAT-LANE #4: gcc's cleared xmm0 under a converted double is a float return" min="1" max="1">
+^float4 narrowg\(float8 \*a0\)$
+^\{$
+^  return \(float4\)\*a0;$
+</stringmatch>
+<stringmatch name="FLOAT-LANE #5: gcc's cleared xmm0 under a converted int is a float return" min="1" max="1">
+^float4 fromint\(int4 a0\)$
+^\{$
+^  return \(float4\)a0;$
+</stringmatch>
+<stringmatch name="FLOAT-LANE #6: a double return stays a double" min="1" max="1">^float8 dbl\(float8 \*a0\)$</stringmatch>
+<stringmatch name="FLOAT-LANE #7: a two-float aggregate one instruction writes keeps both halves" min="1" max="1">^  return CONCAT44\(\(float4\)a1,\(float4\)a0\);$</stringmatch>
+</decompilertest>
