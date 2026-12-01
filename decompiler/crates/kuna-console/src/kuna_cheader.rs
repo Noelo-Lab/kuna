@@ -2,9 +2,10 @@
 //!
 //! A header is cut into its top-level declarations and each one becomes an
 //! ordinary [`Directive`]: a function declaration is a `prototype` for the
-//! function or import of that name, and a struct, union, enum or typedef is a
-//! `typedef`. They are placed ahead of the caller's own `--assert` directives,
-//! so a directive stated on the command line still wins. Each directive keeps
+//! function or import of that name, and a typedef, or the tag a struct, union
+//! or enum declaration defines or declares, is a `typedef`. They are placed
+//! ahead of the caller's own `--assert` directives, so a directive stated on the
+//! command line still wins. Each directive keeps
 //! its `file:line` in [`Directive::raw`] behind [`ORIGIN`], which is how a
 //! declaration the C grammar refuses is reported without stopping the others.
 //!
@@ -772,12 +773,14 @@ fn classify(text: &str, known: &mut BTreeMap<String, i128>) -> Option<Body> {
         .take_while(|t| matches!(t.as_str(), "extern" | "static" | "inline"))
         .count();
     let decl = &toks[lead..];
+    let tag = |end: usize| tag_declaration(&decl[..end]).map(|tag| Body::Typedef { decl: join(tag) });
     let mut braces = 0usize;
     for (i, tok) in decl.iter().enumerate() {
         match tok.as_str() {
             "{" => braces += 1,
             "}" => braces = braces.saturating_sub(1),
-            "=" if braces == 0 => return None,
+            "=" if braces == 0 => return tag(i),
+            "(" if braces == 0 && matches!(decl.get(i + 1).map(String::as_str), Some("*" | "^")) => return tag(i),
             "(" if braces == 0 => {
                 let name = decl.get(i.checked_sub(1)?)?;
                 if i < 2 || !is_identifier(name) {
@@ -789,9 +792,36 @@ fn classify(text: &str, known: &mut BTreeMap<String, i128>) -> Option<Body> {
             _ => continue,
         }
     }
-    let tagged = matches!(decl.first()?.as_str(), "struct" | "union" | "enum");
-    let defines = decl.last().is_some_and(|t| t == "}");
-    (tagged && defines).then(|| Body::Typedef { decl: join(decl) })
+    tag(decl.len())
+}
+
+/// Qualifiers and storage classes a variable of a record type may start with.
+const QUALIFIERS: &[&str] = &["const", "volatile", "register", "auto", "_Thread_local", "thread_local", "__thread"];
+
+/// The tag a `struct`, `union` or `enum` declaration names or defines, without
+/// the qualifiers before it or the variables after it: `const struct s { int a; }
+/// v` states `struct s { int a; }`, and `struct s` alone declares the tag. A
+/// record with no tag states nothing beyond the variable it types.
+fn tag_declaration(decl: &[String]) -> Option<&[String]> {
+    let first = decl.iter().position(|t| !QUALIFIERS.contains(&t.as_str()))?;
+    let decl = &decl[first..];
+    let keyword = decl.first()?.as_str();
+    if !matches!(keyword, "struct" | "union" | "enum") {
+        return None;
+    }
+    let named = decl.get(1).is_some_and(|t| is_identifier(t));
+    let mut open = if named { 2 } else { 1 };
+    if keyword == "enum" && decl.get(open).is_some_and(|t| t == ":") {
+        open = decl.iter().position(|t| t == "{")?;
+    }
+    match decl.get(open).map(String::as_str) {
+        Some("{") => {
+            let close = matching(decl, open, "{", "}")?;
+            (named || close + 1 == decl.len()).then(|| &decl[..=close])
+        }
+        None if named => Some(decl),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

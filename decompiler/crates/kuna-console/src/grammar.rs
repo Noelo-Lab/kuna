@@ -2683,6 +2683,10 @@ impl<'a> CParse<'a> {
         let res = self.factory.find_by_name(ident)?;
         match &res {
             Some(tp) if tp.is_enum_type() => Ok(tp.clone()),
+            None => {
+                self.set_error("An enum is named before its definition, and C has no incomplete enum");
+                Err(KunaError::parse(self.lasterror.clone()))
+            }
             _ => {
                 self.set_error("Identifier does not represent an enum as required");
                 Err(KunaError::parse(self.lasterror.clone()))
