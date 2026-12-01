@@ -66,6 +66,10 @@
 //!    ([`wrote_memory`]): a `STORE`, or a direct memory operand, which x86
 //!    lifts to a `ram` varnode and not to a `STORE`.
 //!
+//! No preservation is claimed at a tail call ([`is_tail_call`]): there the
+//! caller returns the callee's result or nothing, so a value the callee leaves
+//! alone is not the caller's to return.
+//!
 //! Only the void-helper arm of the proof reads the tree: a body that writes
 //! any of the call's return storage still answers from its own walk alone.
 //! So the tree is not read for a callee whose walk already wrote some of that
@@ -95,6 +99,25 @@ pub const MAX_TREE_BODIES: usize = 16;
 pub struct Cache {
     bodies: HashMap<(int4, uintb), Rc<(CalleeReturnWrites, Vec<Address>)>>,
     trees: HashMap<(int4, uintb), Rc<CalleeReturnWrites>>,
+}
+
+/// Is the call `fc` a tail call: a jump the flow turned into a call, followed
+/// by the return it planted at the jump's own address? That return may start
+/// a block of its own; a `call f; ret` returns from the `ret`'s address.
+///
+/// A compiler makes a call a tail call only where the caller returns the
+/// callee's result or nothing (gcc's sibcall rule): `r = g(); f(); return r;`
+/// is `call f; ret`, never `jmp f`, and that is how gcc keeps `r` in `EAX`
+/// across a callee that leaves it alone (readline's `xor eax,eax; call X;
+/// ret`). So after a tail call the caller's return storage holds the callee's
+/// result, and a callee that writes none of it returns nothing: a value still
+/// there is not the caller's result, and keeping it across the call would
+/// hand a void function whatever was left behind (`syscall; jmp f1`).
+pub(crate) fn is_tail_call(data: &Funcdata, fc: &crate::fspec::FuncCallSpecs) -> bool {
+    let Some(call) = data.obank().get(fc.get_op()) else { return false };
+    data.obank().iter_at(call.get_addr()).any(|(_, id)| {
+        data.obank().get(id).is_some_and(|op| op.code() == kuna_num::opcodes::OpCode::CPUI_RETURN && !op.is_dead())
+    })
 }
 
 /// Did the body write memory: a `STORE`, or a direct write into a processor

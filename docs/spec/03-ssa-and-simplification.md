@@ -869,10 +869,16 @@ callee survives with the sum in `EAX`.
 
 A value such a callee preserves can reach the caller's own return as well.
 readline's `xor eax,eax; call _rl_reset_argument; ret` now returns 0, as its
-source does. The return recovery cannot tell that from a value only left
-behind: `persistcalls_sem_x86_64`'s void `snipsys` ends `syscall; jmp f1`,
-where `f1` only increments globals, and the syscall's result in `RAX` is now
-read as `snipsys`'s.
+source does. That `call; ret` is the tell: a compiler turns a call into a tail
+call only where the caller returns the callee's result or nothing (gcc's
+sibcall rule), so `r = g(); f(); return r;` is never `jmp f`, and keeping `r`
+in `EAX` across `f` is exactly why gcc did not jump. At a tail call -- a jump
+the flow turned into a call followed by the return it planted at the jump's
+own address (`kuna_callkeep.rs (is_tail_call)`) -- the return storage holds the
+callee's result, and a callee that writes none of it returns nothing, so no
+value is kept across it: `persistcalls_sem_x86_64`'s void `snipsys`, which ends
+`syscall; jmp f1` where `f1` only increments globals, does not return its
+syscall's result. The exact-cookie arm is separate evidence and does not ask.
 
 Every ARM return and every MIPS `jr ra` runs the `setISAMode` user op, the
 marker of the instruction-set bit of the PC write the same instruction then

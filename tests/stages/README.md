@@ -508,7 +508,8 @@ itself (`w_rec`); the read after the call printed as the void callee's
 result and lost the caller's sum. Each caller now doubles the sum it kept.
 The controls write EAX on every path (`w_quot`), through the function they
 call (`c_wrap`) or on one path (the hand-written `a_maybe`), and their
-callers keep reading what they read before.
+callers keep reading what they read before. `k_keep` returns the value it
+kept across `call w_mem; ret`; at a tail call no value is kept.
 
 `kuna-jumptableslots.xml` checks the slot bound on a guard-bounded table past
 `jumptablemax`. gcc -O2 guards `x <= 0x28ff` and indexes a 41-entry table with

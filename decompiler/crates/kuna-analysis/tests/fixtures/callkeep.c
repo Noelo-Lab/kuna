@@ -6,7 +6,9 @@
    w_quot on every path, w_div on one path, c_wrap through the function it
    calls, and the hand-written a_maybe on one path, so their callers must
    keep reading the result or a value kept elsewhere.  w_sh writes an
-   argument register and memory.
+   argument register and memory.  k_keep keeps its result in EAX across
+   `call w_mem; ret`, which a compiler emits instead of a tail call exactly
+   when the caller returns something w_mem does not.
    Built with Ubuntu 22.04's gcc 11.4:
      gcc -O2 -o callkeep_gcc_O2_x86_64 callkeep.c */
 int sink;
@@ -113,6 +115,15 @@ int k_rec(int *arr, int n)
     return acc;
 }
 
+/* the value kept in EAX across `call w_mem; ret` is the result; a tail call
+   (`jmp w_mem`) would return w_mem's, which is nothing */
+int k_keep(int v)
+{
+    int r = v * 7 + sink2;
+    w_mem(v + 1);
+    return r;
+}
+
 int k_wrap(int v)
 {
     return c_wrap(v) * 3 + sink2;
@@ -130,6 +141,6 @@ int main(int argc, char **argv)
     int arr[6] = { argc, 3, 4, 5, 8, 9 };
     (void)argv;
     return k_mem(arr, 6) + k_quot(arr, 6) + k_div(arr, 6) + k_sh(arr, 6) + k_outer(arr, 6)
-        + k_rec(arr, 6) + k_wrap(argc) + k_maybe(argc);
+        + k_rec(arr, 6) + k_keep(argc) + k_wrap(argc) + k_maybe(argc);
 }
 #endif

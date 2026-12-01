@@ -119,6 +119,12 @@
 //!   so it is the same veto even though the probe cannot name a direct range.
 //!   Every explicit effect override wins as well.
 //!
+//! * **Not at a tail call.** A `jmp` the flow turned into a call and a return
+//!   returns the callee's result or nothing, so a value the callee leaves alone
+//!   is not the caller's result there
+//!   ([`is_tail_call`](crate::p4_calls::kuna_callkeep::is_tail_call)). The
+//!   exact-cookie arm is separate evidence and does not ask.
+//!
 //! It fires only against a fully decoded body that provably never writes the
 //! register the ABI says carries the answer, and it only ever keeps a value the
 //! caller computed.
@@ -148,6 +154,9 @@ pub fn callee_preserves_return_storage(
     addr: &Address,
     size: int4,
 ) -> bool {
+    if crate::p4_calls::kuna_callkeep::is_tail_call(data, fc) {
+        return false;
+    }
     // The call's own return storage, and nothing else: every other killedbycall
     // range is `calleepreserves`'s question.
     match characterize_preserved_output(fc, addr, size) {
@@ -217,6 +226,9 @@ pub(crate) fn callee_preserved_output_within(
     addr: &Address,
     size: int4,
 ) -> Option<VarnodeData> {
+    if crate::p4_calls::kuna_callkeep::is_tail_call(data, fc) {
+        return None;
+    }
     let output = contained_preserved_output(fc, addr, size)?;
     let output_addr = Address::new(output.space.clone()?, output.offset);
     callee_never_writes(data, fc, &output_addr, output.size as int4).then_some(output)

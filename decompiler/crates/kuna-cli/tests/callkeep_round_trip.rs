@@ -8,7 +8,7 @@
 //! (`w_outer`), a recursive one (`w_rec`), one that writes an argument register
 //! (`w_sh`), and the controls that do write EAX: on every path (`w_quot`), on
 //! one path (`w_div`, the hand-written `a_maybe`) and through the function it
-//! calls (`c_wrap`). A caller printed with `w_mem(...)` as its running sum
+//! calls (`c_wrap`). `k_keep` returns a value kept across `call w_mem; ret`. A caller printed with `w_mem(...)` as its running sum
 //! returns another value.
 use crate::common;
 use common::process;
@@ -19,7 +19,7 @@ const SOURCE: &str = include_str!("../../kuna-analysis/tests/fixtures/callkeep.c
 
 const FUNCS: &[&str] = &[
     "w_mem", "w_quot", "w_div", "w_sh", "w_outer", "w_rec", "c_val", "c_wrap", "k_mem", "k_quot", "k_div",
-    "k_sh", "k_outer", "k_rec", "k_wrap", "k_maybe",
+    "k_sh", "k_outer", "k_rec", "k_keep", "k_wrap", "k_maybe",
 ];
 
 const PRELUDE: &str = "#include <stdbool.h>\n#include <stdio.h>\n#define CALLKEEP_NO_MAIN\n";
@@ -46,7 +46,7 @@ static void same(const char *what, int k, long got, int gs, int gs2, int want) {
     reset(); same(#f, k, got, gs, gs2, s_##f(args[k])); }
 int main(void) {
   ARR(k_mem) ARR(k_quot) ARR(k_div) ARR(k_sh) ARR(k_outer) ARR(k_rec)
-  ONE(k_wrap) ONE(k_maybe)
+  ONE(k_keep) ONE(k_wrap) ONE(k_maybe)
   return bad != 0;
 }
 "#;

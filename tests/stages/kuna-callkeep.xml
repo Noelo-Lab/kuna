@@ -24,8 +24,13 @@
     so k_quot keeps its sum in ESI and never reads a result (#5); c_wrap
     returns what the function it calls left in EAX, so k_wrap multiplies
     c_wrap's result (#6); the hand-written a_maybe writes EAX on one path
-    only, so k_maybe adds a_maybe's result (#7). On main before the fix #1
-    matched 3 lines, #2 and #3 none, and #4 four.
+    only, so k_maybe adds a_maybe's result (#7). k_keep computes its result
+    in EAX and returns it through `call w_mem; ret`, the form gcc uses instead
+    of a tail call exactly because the result is not w_mem's: it returns that
+    value (#8, #9). At a tail call (`jmp f`) no value is kept: a function
+    returns its tail callee's result or nothing (kuna-calleepreservesargs.xml
+    #6). On main before the fix #1 matched 3 lines, #2, #3, #8 and #9 none,
+    and #4 four.
 -->
 <binaryimage arch="x86:LE:64:default:gcc">
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -46,6 +51,9 @@
   <com>load function k_quot</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function k_keep</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>load function k_wrap</com>
   <com>decompile</com>
   <com>print C</com>
@@ -61,4 +69,6 @@
 <stringmatch name="CALLKEEP #5: control, k_quot calls w_quot for its effect only" min="1" max="1">^ +w_quot\(v[0-9]+\);$</stringmatch>
 <stringmatch name="CALLKEEP #6: control, c_wrap returns what its callee left in EAX" min="1" max="1">return c_wrap\(a0\) \* 3 \+ sink2;</stringmatch>
 <stringmatch name="CALLKEEP #7: control, a_maybe writes EAX on one path and its result is read" min="1" max="1">return a_maybe\(a0\) \+ v[0-9]+;</stringmatch>
+<stringmatch name="CALLKEEP #8: k_keep returns the value it kept in EAX across `call w_mem; ret`" min="1" max="1">^int4 k_keep\(</stringmatch>
+<stringmatch name="CALLKEEP #9: and that value is the one it computed before the call" min="1" max="1">^ +v[0-9]+ = a0 \* 7 \+ sink2;$</stringmatch>
 </decompilertest>

@@ -567,3 +567,24 @@ fn a_call_tree_answers_for_a_callee_whose_walk_stopped_at_a_call() {
     fd.kuna_set_callee_tree_writes(&entry, tree(vec![(ram, 0x200, 1)], false));
     assert!(!callee_preserves_return_storage(&fd, &fc, &rax, 8), "an incomplete tree proves nothing");
 }
+
+/// A tail call returns the callee's result or nothing, so the same body keeps
+/// no value across a call followed by a return planted at its own address.
+#[test]
+fn a_tail_call_keeps_no_value_for_the_callers_return() {
+    let mut fd = build_fd();
+    let (fc, entry) = build_call(&mut fd, 0x2000);
+    let ram = space(&fd, "ram").get_index();
+    let stack = space(&fd, "stack").get_index();
+    let rax = Address::new(space(&fd, "ram"), 0x00);
+    fd.kuna_set_callee_ret_writes(
+        &entry,
+        Rc::new(CalleeReturnWrites::from_parts(vec![(ram, 0x200, 1)], vec![stack], true)),
+    );
+    assert!(callee_preserves_return_storage(&fd, &fc, &rax, 8));
+    let bl = fd.obank().get(fc.get_op()).and_then(|op| op.get_parent()).unwrap();
+    let ret = fd.new_op(1, Address::new(space(&fd, "ram"), 0x1010));
+    fd.obank_mut().change_opcode(ret, TypeOp::new(OpCode::CPUI_RETURN, 0, "CPUI_RETURN".to_string()));
+    fd.op_insert(ret, bl, None);
+    assert!(!callee_preserves_return_storage(&fd, &fc, &rax, 8), "the jump's own return");
+}
