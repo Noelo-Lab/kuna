@@ -780,6 +780,8 @@ pub struct ArchContext {
     pub stack_addr_arg_trial: bool,
     /// (kuna) `option calleefilledarg`.
     pub callee_filled_arg: bool,
+    /// (kuna) `option copiedconst`.
+    pub copied_const: bool,
     /// (kuna) `option bejoin`: when may a two-register value join with its
     /// high word in the first register where the ABI puts it?  Read by
     /// [`crate::p4_calls::kuna_bejoin::mode`].
@@ -883,6 +885,10 @@ pub struct ArchContext {
     /// ([`USEROP_NAMES`](crate::kuna_roundingops::USEROP_NAMES)), typed float in
     /// and out by [`kuna_roundingops`](crate::kuna_roundingops).
     pub float_rounding_userops: Vec<kuna_base::types::uint4>,
+    /// The native AArch64 vector byte-count query, resolved from the loaded language.
+    pub sve_cntb_userop: Option<kuna_base::types::uint4>,
+    /// The native AArch64 scalar word broadcast, resolved from the loaded language.
+    pub sve_dup_s_userop: Option<kuna_base::types::uint4>,
     /// (kuna) `returnbranch`, default-on: a RETURN whose target the entry
     /// prefix proves constant flows as an indirect branch
     /// ([`crate::kuna_returnbranch`]). Off keeps the spec's RETURN.
@@ -1023,6 +1029,9 @@ pub struct ArchContext {
     /// [`crate::p4_calls::kuna_passthrough`]; it needs a prototype `protoorder`
     /// parked, which no fixture has, so the seam carries the shipped default.
     pub pass_through: bool,
+    /// (kuna) Option `passthrough` `on` (not `bodies`): a declared import
+    /// result an exported wrapper hands back is its return value.
+    pub pass_through_imports: bool,
     /// (kuna) `mixedtailret`: a value returned beside a claimed tail-call
     /// result is returned too.  Read by [`crate::p4_calls::kuna_mixedtailret`].
     pub mixed_tail_ret: bool,
@@ -1604,6 +1613,8 @@ pub struct ArchContext {
     pub loader_transfer_sites: Rc<std::collections::BTreeSet<Address>>,
     /// MIPS GOT import entries identified by the loader, never ordinary definitions.
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
+    /// The entries of an ELF image's imports (`Architecture::loader_call_imports`).
+    pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.
     pub loader_glibc_imports: Rc<std::collections::BTreeMap<Address, String>>,
@@ -1689,6 +1700,7 @@ impl ArchContext {
             retsysreg_cop_userops: Vec::new(),
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
+            copied_const: true,
             // (kuna) `option bejoin`; the real value is copied from the engine
             // Architecture in `build_arch_handle`.
             be_join: crate::kuna_bejoin::BeJoinMode::Off,
@@ -1741,6 +1753,8 @@ impl ArchContext {
             x87_float_to_int_userops: Vec::new(),
             x87_integer_userops: Vec::new(),
             float_rounding_userops: Vec::new(),
+            sve_cntb_userop: None,
+            sve_dup_s_userop: None,
             return_branch: false,        // returnbranch
             recover_array_stride: false, // GH-8724 arraystride
             memset_recover: false,       // GH-9230/1537 memsetrecover
@@ -1799,6 +1813,7 @@ impl ArchContext {
             vararg_floats: Default::default(),
             narrow_ext: crate::kuna_narrowext::Rules::default(),
             pass_through: true, // (kuna) option passthrough (default on)
+            pass_through_imports: false, // (kuna) option passthrough `bodies` (default), not `on`
             mixed_tail_ret: false, // (kuna) option mixedtailret (default off)
             cache_return: true, // (kuna) option cachereturn (default on)
             readonly_calls: Some(crate::p3_dataflow::heritage::READONLY_CROSS_PRODUCT),
@@ -1937,6 +1952,7 @@ impl ArchContext {
             callee_protos: Rc::new(Vec::new()),
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
+            loader_call_imports: Rc::default(),
             loader_glibc_imports: Rc::default(),
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),

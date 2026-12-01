@@ -31,6 +31,8 @@ pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argume
 pub(crate) mod kuna_calleenoreturn;
 pub mod kuna_calleeretpreserves; // (kuna) the decoded callee's silence answers for the call's return register
 pub mod kuna_calleescratchbody; // (kuna) a scratch-only clobberer is still a body for calleepreserves
+pub mod kuna_callkeep; // (kuna) a callee's call tree answers for the return register a caller keeps across it
+pub mod kuna_argkeep; // (kuna) an argument register kept across a local callee that never writes it reaches the later call that reads it
 pub mod kuna_callsitestackargs;
 pub mod kuna_dfunaffected;
 pub mod kuna_exclusivearguse; // (kuna) a dereference on the other arm of a branch does not compete with a call on this one
@@ -49,6 +51,7 @@ pub mod kuna_returnuncomputed;
 pub mod kuna_spillargtrial;
 pub mod kuna_stackaddrargtrial;
 pub mod kuna_calleefilledarg; // (kuna) a register the callee loads itself is no slot, and no evidence about the slots after it
+pub mod kuna_copiedconst; // (kuna) a constant an undeclared import takes in two argument registers
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
@@ -72,6 +75,7 @@ pub mod kuna_rustabi; // (kuna) the rustc two-register return: keep the pair, co
 pub mod kuna_langabi; // (kuna) the ABI seam: per-language `extern` rendering
 pub mod kuna_formattail; // (kuna) a resolved format call keeps an open tail through trial scoring
 pub mod kuna_protoorder; // (kuna) a callee's recovered prototype, parked for the callers decompiled after it
+pub mod kuna_votememo; // (kuna) the value walks the call votes repeat, remembered for one build_localtypes pass
 pub mod kuna_calleetrial; // (kuna) an active call-argument trial in a preferred-split register is what a single-function drive may bootstrap
 pub mod kuna_callbacktype; // (kuna) a callback takes the prototype of the slot it is passed to
 pub mod kuna_calleevote; // (kuna) a callee parameter takes the type every caller passes

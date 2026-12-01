@@ -1,0 +1,82 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option iteregion` value `auto` (the default), P8 goto-quality: in an
+    optimized function a flag's choice between two values, which the compiler
+    lowers to a load of one value, the test and a conditional move of the
+    other, prints as `?:` when the test is the truth of one variable or both
+    values are constants the test does not compare against
+    (p8_structure/kuna_truthselect.rs).
+
+    gcc 11 -O2 -fno-inline (-fno-pic -fno-stack-protector -fcf-protection=none)
+    of
+        extern void use(const char *);
+        extern void usei(int);
+        void pick(int cancel) { use(cancel ? "cancel" : "request"); }
+        void size(int n) { use(n > 5 ? "big" : "small"); }
+        void lim(int a) { usei(a > 10 ? 10 : 3); }
+        void clamp(int x, int max) { if (x > max) x = max; usei(x); }
+        void update(int c, int v, int w) { if (c) v = w; usei(v); }
+    linked at 0x100000 with use and usei storing their argument to a global.
+
+    Pass 1 (default auto): pick's flag chooses between two strings (#1) and
+    size's test chooses between two strings it does not read (#2); lim's test
+    compares against one of its two values and keeps its if (#3), the clamp
+    keeps its if (#4) and the lone conditional update keeps its if (#5).
+    Pass 2 (option iteregion on): pick prints the copy of the first string
+    and the branch that replaces it (#6, #7), and size keeps its if (#8).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+85ffb807101000bf00101000480f44f8e96b00000066662e0f1f840000000000
+83ff05b813101000bf0f101000480f4ef8e94a000000662e0f1f840000000000
+83ff0ab803000000bf0a0000000f4ef8e93b00000066662e0f1f840000000000
+39f70f4ffee926000000660f1f44000085ff0f44d689d7e9140000000f1f4000
+48893d791f0000c30f1f8400000000004863ff48893d661f0000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x101000" readonly="true">
+63616e63656c00726571756573740062696700736d616c6c00
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="pick"/>
+<symbol space="ram" offset="0x100020" name="size"/>
+<symbol space="ram" offset="0x100040" name="lim"/>
+<symbol space="ram" offset="0x100060" name="clamp"/>
+<symbol space="ram" offset="0x100070" name="update"/>
+<symbol space="ram" offset="0x100080" name="use"/>
+<symbol space="ram" offset="0x100090" name="usei"/>
+</binaryimage>
+<script>
+  <com>parse line extern void use(char *s);</com>
+  <com>parse line extern void usei(int4 x);</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu size</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lim</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clamp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu update</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option iteregion on</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu size</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ITEREGION TRUTHSELECT #1: pick's flag chooses a string (pass 1)" min="1" max="1">^  s = \(!a0\) \? "request" : "cancel";$</stringmatch>
+<stringmatch name="ITEREGION TRUTHSELECT #2: size's test chooses a string it does not read (pass 1)" min="1" max="1">^  s = \(a0 &lt;= 5\) \? "small" : "big";$</stringmatch>
+<stringmatch name="ITEREGION TRUTHSELECT #3: lim's test compares a value and keeps its if (pass 1)" min="1" max="1">^  if \(a0 &lt;= 10\)$</stringmatch>
+<stringmatch name="ITEREGION TRUTHSELECT #4: the clamp keeps its if" min="1" max="1">^  if \(a1 &lt; a0\)$</stringmatch>
+<stringmatch name="ITEREGION TRUTHSELECT #5: the lone conditional update keeps its if" min="1" max="1">^    a2 = a1;$</stringmatch>
+<stringmatch name="ITEREGION TRUTHSELECT #6: with iteregion on pick copies the first string (pass 2)" min="1" max="1">^  s = "cancel";$</stringmatch>
+<stringmatch name="ITEREGION TRUTHSELECT #7: with iteregion on pick's branch replaces it (pass 2)" min="1" max="1">^    s = "request";$</stringmatch>
+<stringmatch name="ITEREGION TRUTHSELECT #8: with iteregion on size keeps its if (pass 2)" min="1" max="1">^  if \(a0 &lt;= 5\)$</stringmatch>
+</decompilertest>

@@ -39,6 +39,22 @@ if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
 conditional and the computed arm keeps its `if`.
 
+`kuna-iteregion-chain.xml` checks option `iteregion` (default `auto`) on gcc
+-O0 x86-64: a conditional value whose test is a `&&` or `||` chain prints as
+one `?:` over the whole test, as an assignment and as a call argument, and the
+two conditional values of `use2(c ? 10 : 20, c ? 1 : 2)` print as two `?:`;
+the same functions written with if/else keep their branches. Under `option
+iteregion on` the chains print as branches and the two selects on one test
+merge into one if/else.
+
+`kuna-iteregion-truthselect.xml` checks option `iteregion` (default `auto`) on
+gcc -O2 x86-64: a flag choosing between two strings, and a test that reads
+neither of two strings it chooses between, print as `?:`; a choice between two
+numbers whose test compares against one of them, a clamp `if (x > max) x =
+max;` and a lone conditional update keep their `if`. Under `option iteregion
+on` the two selects print as the copy of one value and the `if` that replaces
+it.
+
 `kuna-loopcontinue-auto.xml` checks option `loopcontinue` (default `auto`) on
 gcc -O0 x86-64, and `kuna-loopcontinue-auto-thumb.xml` on gcc -O0 Thumb: in a
 `for` loop whose first two tests share one bare `continue;` and whose third
@@ -58,6 +74,17 @@ switch stays for the session, so the second pass reads a second copy of the
 bytes. A three-case switch over a struct field that gcc loads into a register
 once re-rolls too: the install reads the switch value from that load through
 the register copy and its zero extension.
+
+`kuna-loweredswitch-bits.xml` checks option `loweredswitch` (default `auto`)
+on gcc x86-64: in two -O0 functions a switch gcc lowered to a range check and
+a test of one bit of a constant mask per body re-rolls, `ecdsa`'s labels the
+four bits of 0xc44 and `vowel`'s the bits of 0x104111 and 0xe counted from
+`'a'`, as two arms, and nothing else; `skipws`, compiled at -O2, keeps its
+`bt` test. `still_open`, openssh's `channel_still_open` shape, tests each
+pointer for null and continues through the block its switch's `continue` arms
+reach; it prints `if (!a0[v1]) continue;` in front of its re-rolled switch.
+Under `option loweredswitch on` the -O0 functions print their bit tests, on a
+second copy of the bytes.
 
 `kuna-restartproto.xml` checks that a function prints the same whether or not
 its analysis restarted, on gcc -O0 x86-64. `pick`'s three-case `switch`, whose
@@ -93,6 +120,22 @@ default prints the source's flat guard `if (c == -1 || ...) return -1;`, and
 -O2 `backup` is not called unoptimized, so the default keeps its out-index arm
 order, and only `option guardarm on` lets its layout put the else arm first.
 
+`kuna-o0detect.xml` checks the unoptimized-function detector
+(`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on four x86-64
+functions. A gcc -O0 `-fzero-call-used-regs=used` `unget`, whose epilogue
+zeroes its parameter registers with an exclusive or of each with itself, and a
+gcc -O0 `onsig`, which stores its parameter without reading it and only sets up
+a frame pointer, are unoptimized: by default they print their source's guard
+clauses, and under `option returndup on` with `option guardarm off` (how an
+optimized function prints) unget nests its body and onsig wraps its call. A
+gcc -O2 `mode`, whose parameters live in frame slots across a `sigsetjmp` but
+which loads the call's zero argument with `xor esi, esi`, stays optimized: it
+keeps the optimizer's arm order, which only `option guardarm on` changes. A
+clang -O0 `pick` switches on a parameter its compare tree reloads from the
+frame; the switch `loweredswitch` re-rolls reads the incoming register
+instead, and the pass over it keeps the verdict of the pass that read the tree,
+so its arms assign the result and break rather than each return.
+
 `kuna-boolbranch.xml` checks option `boolbranch` on gcc -O0 x86-64: a `jle`
 over `mov $1`/`mov $0` returns through a kept `if` (fold: `return 0 < x;`), an
 if/else assignment of 1 and 0 keeps its branch, and a flag whose arm also
@@ -108,6 +151,14 @@ negation, where `keep` prints a guard and two returns; a simple condition, two
 guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
 return per path.
+
+`kuna-selectarith.xml` checks option `selectarith` (default `auto`) on gcc -O2
+x86-64: a `cmp; sbb; and` that computes -10 or 0 returns them as two returns,
+an `sbb` from a constant that stores 1 or 2 to a global prints as `?:`, a
+64-bit `sbb; and; add` returns 16 or 24 as two returns, an unsigned borrow
+with its low byte cleared returns 0xffffff00 or 0, and the sum of two
+comparisons, which takes three values, keeps its arithmetic. Under `option
+selectarith keep` the first three print their arithmetic.
 
 `kuna-ptrchain.xml` checks option `truthycond` (default `ptrchain`) on gcc
 -O0 x86-64: a pointer parameter tested as an operand of `&&` or `||` prints
@@ -144,6 +195,30 @@ the second clause of an `||` keeps its own parentheses, since that clause
 prints none. `kuna-rangetest-thumb.xml` checks clang -O2
 Thumb: the bound check that clang emits before a `tbb` switch table prints
 before the recovered `switch` and keeps its one comparison under every value.
+
+`kuna-chainassoc.xml` checks option `chainassoc` (default `flat`) on gcc -O0
+x86-64, with two functions compiled optimized. A chain of five `&&` tests
+whose last two kuna recovers as a condition of their own, the same chain of
+`||` tests, and a loop's `if` of six `&&` tests whose last three nest a pair
+of their own each print as one flat chain, as does the right operand of an
+optimized `&&` expression, a split range test; under `option chainassoc tree`
+each keeps the right-nested operand's parentheses. A `||` whose right
+operand is an `&&`, and a chain whose nested clause starts with an assignment
+and so prints as a comma expression, keep their parentheses under both
+values. In an optimized `if (... || ((c == ':' || c == ' ') && k != 3))` the
+`||` of the two characters heads the `&&` that is the second clause of the
+outer chain, where it prints with no parentheses of its own, and it takes
+them under both values (they were missing, so C read it as
+`c == ':' || (c == ' ' && k != 3)`).
+
+`kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
+-O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
+printed before the inner test, prints as `if (a && b) S` when the second test
+is a call or a load inlined into its comparison, and a nest under a chain
+`if (a1 && a2) { if (b) S }` extends the chain in the optimized image but stays
+in the unoptimized one. An `else` on either `if`, a second statement in the
+outer body and an inner test that assigns its call's value first keep their
+`if`s. Under `option condfold noreturn` every nest prints as before.
 
 `kuna-sdivpow2.xml` checks signed divisions by a power of two whose
 correction of a negative dividend gcc x86-64 emits as a conditional move
@@ -423,6 +498,49 @@ The region structurer folded the switch before that inner loop and printed
 `if` on its own line followed by the whole switch a second time. The inner
 loop now prints inside its case and the switch prints once.
 
+`kuna-dropjump.xml` checks that a loop's null test in front of a switch is
+printed. In gcc -O0 x86-64 `fd` (sparse cases, a compare tree that
+`loweredswitch` re-rolls) and `fg` (dense cases, a jump table), the null test
+jumps to the loop increment that the `continue` arms run, and no arm leaves the
+switch otherwise. The region structurer folded the increment into the switch as
+a case entered only from it, which moved the null test's jump onto the switch,
+and both functions printed the switch with no null test. Each function now
+tests the entry before reading it, and since the `loweredswitch` keep pass
+counts a switch's own arms once, as arms, `fd` keeps its re-rolled switch: both
+print `if (!a0[v1]) continue;` in front of a switch with a `default:` arm.
+
+`kuna-callkeep.xml` checks values gcc -O2 keeps in EAX across a call to a
+local function it knows never writes EAX (`-fipa-ra`). The callee writes only
+memory and the flags (`w_mem`), calls such a function (`w_outer`) or calls
+itself (`w_rec`); the read after the call printed as the void callee's
+result and lost the caller's sum. Each caller now doubles the sum it kept.
+The controls write EAX on every path (`w_quot`), through the function they
+call (`c_wrap`) or on one path (the hand-written `a_maybe`), and their
+callers keep reading what they read before. `k_keep` returns the value it
+kept across `call w_mem; ret`; at a tail call no value is kept.
+
+`kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
+`float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a
+member of a record's float array among them: each indexes a `float *` (a
+`double *` for a `double`) and returns the float its load reads, with no union
+reinterpretation of an `unsigned int` element, while an
+element returned in `eax` (an `unsigned` array, the integer member of a
+union, a function that leaves a float dead in `xmm0`) keeps its element
+pointer. `kuna-indexedfloat-a64.xml` checks the same on AArch64
+(`ldr s0,[x0,w1,uxtw #2]`).
+
+`kuna-argkeep.xml` checks argument registers gcc -O2 loads once and keeps
+across a call to a local function it knows never writes them (`-fipa-ra`).
+The later call lost the register and every argument after it, and the earlier
+call printed it as its own (`tally(v2,7,9); take3(v2)`). The earlier callee
+is a leaf that writes memory directly, stores, or computes only, or calls
+another function; the reader's walk may be abandoned after it reads the
+register. Each later call now gets its arguments and the earlier call loses
+the ones it only carried; a value gcc keeps across the later call for itself
+is not that call's argument. The controls are a callee that writes the
+register through the function it calls, and a variadic reader, which only
+stores the registers past its count and keeps today's output for them.
+
 `kuna-jumptableslots.xml` checks the slot bound on a guard-bounded table past
 `jumptablemax`. gcc -O2 guards `x <= 0x28ff` and indexes a 41-entry table with
 `x >> 8`, so the guard admits 0x2900 values over 41 slots. The table stays a
@@ -684,6 +802,10 @@ writeup, not here.
 | `kuna-inflatecover.xml` | kuna (unprotected Tigress samples at gcc -O0 printed a halfword swap of a `state[]` element reading a halfword a wider write had already replaced) | P6 `ActionMarkImplied`, `Merge::inflateTest` (stale member Covers of the operand's variable and its overlapping pieces are rebuilt before the test) | default correctness fix (no option) |
 | `kuna-switchunrolledsense.xml` | [Kuna #1028](https://github.com/Noelo-Lab/kuna/issues/1028) | P2 switch model (copies of the bound check on each predecessor of the dispatch, with opposite branch senses, bound the merged index) | `option switchmultipred on\|off` |
 | `kuna-switchcond.xml` | kuna-owned (bash `man2html` `scan_format`, invalid C) | P8 region structurer (a folded switch keeps one successor; no statement in a condition slot) | default correctness fix (no option) |
+| `kuna-dropjump.xml` | kuna-owned (a null test before a switch whose `continue` arms run the loop increment printed nowhere; channel_still_open's shape) | P8 region structurer (a continue case is entered only from the switch; a fold that moves a jump off a component other than its first is not kept, `kuna_foldentry.rs`) | default correctness fix (no option), single pass |
+| `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
+| `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
+| `kuna-indexedfloat.xml`, `kuna-indexedfloat-a64.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 3 (a float loaded by index through a parameter and returned in `xmm0`/`s0` printed as an `unsigned int` element, and a whole-binary run returned it in `eax`/`w0`) | P5 type recovery, the element pointer rule (an element returned as a float is a float use, `kuna_elemptr.rs`) | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 
@@ -1063,3 +1185,16 @@ or as a register its body only stores. The wrapper still takes the pointer in
 `r0` or `rdi` and passes it on, because those conventions fill float and core
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
+
+`kuna-casp-pairs.xml` and `kuna-casp-pairs-be.xml` check the comparison,
+replacement and observed values of AArch64 doubleword pairs in both byte
+orders, including XZR in either pair.
+
+`kuna-sve-scalar-counts.xml` checks all four SVE scalar count widths.
+It covers a scratch destination, a live argument used beside a count, and
+the incoming values consumed by the neighboring increment and decrement.
+
+`kuna-sve-xor-three.xml` checks the destructive SVE2 `EOR3` operand order,
+the three-input XOR reaching a predicated store, and the scalar return after
+it. Repeating a source preserves the old destination. The neighboring
+unallocated encoding still stops its function.

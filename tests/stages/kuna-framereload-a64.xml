@@ -1,0 +1,51 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+  GH-1969 on AArch64: a float reloaded from the frame and returned in s0.
+  clang-14 -O2 -fno-asynchronous-unwind-tables of the functions below, linked
+  with `void gp(void *p) {}` by ld -Ttext=0x1000:
+    float get3(void *s, unsigned i) { double d = *(double *)((char *)s + 0x108);
+      return ((float *)&d)[i]; }
+    union U4 { unsigned w[4]; float f[4]; };
+    float uw4(float *p, unsigned i, unsigned j, unsigned x) { union U4 u; u.f[2] = p[0];
+      u.f[3] = p[1]; u.w[j & 1] = x * 7; u.w[(j >> 1) & 1] ^= 3; gp(&u);
+      return u.f[2 + (i & 1)]; }
+  get3 spills the double and reloads one half of it by index
+  (ldr s0, [x8, w1, uxtw #2]); it printed unsigned int get3(..), returning in
+  w0 where the binary returns in s0.
+  Control: uw4 stores integers into the frame words its index reloads from,
+  through addresses bfi builds by OR-ing the index into the frame base. Those
+  words keep their integer type.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+ff4300d1008440fde8230091e00700fd005961bcff430091c0035fd6ffc300d1
+480000124a04015369701d53eb0300912901034b000040fd0b017eb3e8030091
+48017eb3e0030091fd7b01a9fd430091690100b9090140b9f44f02a9f303012a
+f4030091e00700fd29050052090100b9080000944800805268020033fd7b41a9
+805a68bcf44f42a9ffc30091c0035fd6c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="get3"/>
+<symbol space="ram" offset="0x101c" name="uw4"/>
+<symbol space="ram" offset="0x1090" name="gp"/>
+</binaryimage>
+<script>
+  <com>read symbols</com>
+  <com>lo fu get3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu uw4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FRAME-RELOAD-A64 #1: get3 returns the float its frame holds" min="1" max="1">
+^float4 get3\(void \*a0,uint4 a1\)$
+^\{$
+^  unsigned long v1;.*$
+^  $
+^  v1 = \(\(unsigned long \*\)a0\)\[0x21\];$
+^  return \(\(float4 \*\)&amp;v1\)\[a1\];$
+</stringmatch>
+<stringmatch name="FRAME-RELOAD-A64 #2: uw4 does not return its integer words as a float" min="0" max="0">^float4 uw4\(</stringmatch>
+<stringmatch name="FRAME-RELOAD-A64 #3: the words bfi addresses store integers into stay integers" min="0" max="0">^  float4 v[0-9]+ \[</stringmatch>
+</decompilertest>

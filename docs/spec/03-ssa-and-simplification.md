@@ -832,6 +832,64 @@ an entry decoded at the wrong address all decode to, and they write nothing but
 the stack pointer and the program counter; reading one as a promise about `RAX`
 deletes the call results the rest of a function is built on.
 
+**A void helper that writes only memory, or calls others.** gcc at `-O2`
+allocates registers across calls to local functions whose clobbers it knows
+(`-fipa-ra`), so a caller keeps a live sum in `EAX` across a call to
+`void work(int v) { sink += v; }`, which is `endbr64; add [rip+sink],edi;
+ret`. That body writes memory and the flags and no register the convention
+names, so the body-is-a-body test declined, `RAX` stayed killed, and the read
+after the call printed as `work`'s result: `v1 = work(1) * 2;` where the
+program computes `(v1 + 1) * 2`. A write to memory is work no stub does --
+`ret`, `endbr64; ret` and a placeholder write none -- so it is body evidence
+too: a `STORE`, or a direct memory operand, which x86 lifts to a `ram`
+varnode and not to a `STORE`
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs (wrote_memory)`).
+
+A callee that itself makes a call had no complete walk at all, since the walk
+stops at a returning call. When its walk stopped there and nowhere else, the
+callee's call tree answers instead, read as one walk over the union of its
+bodies (`kuna_callkeep.rs (read_tree)`): each body is read past its returning
+direct calls, and their targets join the tree, at most four calls deep and
+sixteen bodies in all. The tree proves nothing when any body in it is
+incomplete for any other reason (an indirect call or jump, so a PLT stub or an
+import, a user op, an undecodable byte, the per-body instruction budget), or
+when any body did no work of its own: two instructions, and a `STORE` or a
+write to something other than the stack pointer and the register its return
+transfers through. A stub inside a hand-built image stands for a callee whose
+writes are unknown. A call back into a body already in the tree, direct or
+mutual recursion, adds no instruction to the union, so that body is read once:
+every execution from the callee's entry to its return runs only instructions
+of the union, however deep the recursion. gcc reads a self-recursive call the
+same way and keeps a caller's `EAX` across such a callee. Only the void-helper
+arm reads the tree: the union must write none of the call's return storage,
+and the union is what the body-is-a-body test then reads. On the gcc x86-64
+model that storage is `RAX`, `RDX` (the high half of a pair) and the low
+halves of `XMM0` and `XMM1`, so a pointer kept in `RDX` across the same
+callee survives with the sum in `EAX`.
+
+The value-returning arm's refusal of an argument register is lifted where the
+reader it guards against is shown
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_argkeep.rs (keeps_for_reader)`):
+a killed argument register (x86-64 gcc's `RDX`) is kept across a call when a
+path carries it, unwritten, from that call to a later direct call whose callee
+reads it, and the callee of the call never writes it, read whole as a leaf or
+as its call tree. `mov edx,9; call tally; call take3` then hands `take3` the
+`9`, where the killed register printed as a value nothing defines. Chapter 04
+describes the evidence.
+
+A value such a callee preserves can reach the caller's own return as well.
+readline's `xor eax,eax; call _rl_reset_argument; ret` now returns 0, as its
+source does. That `call; ret` is the tell: a compiler turns a call into a tail
+call only where the caller returns the callee's result or nothing (gcc's
+sibcall rule), so `r = g(); f(); return r;` is never `jmp f`, and keeping `r`
+in `EAX` across `f` is exactly why gcc did not jump. At a tail call -- a jump
+the flow turned into a call followed by the return it planted at the jump's
+own address (`kuna_callkeep.rs (is_tail_call)`) -- the return storage holds the
+callee's result, and a callee that writes none of it returns nothing, so no
+value is kept across it: `persistcalls_sem_x86_64`'s void `snipsys`, which ends
+`syscall; jmp f1` where `f1` only increments globals, does not return its
+syscall's result. The exact-cookie arm is separate evidence and does not ask.
+
 Every ARM return and every MIPS `jr ra` runs the `setISAMode` user op, the
 marker of the instruction-set bit of the PC write the same instruction then
 transfers through (`bx lr`, `pop {...,pc}`, `jr ra`), and the walk used to stop
@@ -1509,9 +1567,10 @@ Right after the first heritage pass, `decompiler/crates/kuna-decomp/src/p3_dataf
 (detect)` decides once per decompile whether the function's code is
 unoptimized and caches the verdict on the function for the later phases
 (chapter 08's `guardarm auto` reads it). An unoptimizing compiler gives every
-parameter a home in the frame and keeps no value in a callee-saved register;
-an optimizing one computes with the argument registers and keeps values live
-across calls in callee-saved registers. The evidence
+parameter a home in the frame, sets up a frame pointer, and keeps a value in a
+callee-saved register only for the length of one expression; an optimizing
+one computes with the argument registers and keeps values live across calls
+in callee-saved registers. The evidence
 (`kuna_unoptimized.rs (evidence)`) comes from the raw frame accesses, which
 the stack's heritage has not yet turned into variables: an address is followed
 back through copies and constant additions (a constant may itself sit in a
@@ -1520,7 +1579,12 @@ An incoming register the prototype model could pass a parameter in is *live*
 when something computes with it, meaning any use but a move, a call argument, a
 merge, the preserved high part of a partial write or a store; it is *spilled*
 when its only uses are stores to slots of the function's own frame in the
-entry block and some frame load reads such a slot into a different register. A
+entry block and some frame load reads such a slot into a different register. An
+exclusive or of the value with itself in a block that ends in a return is not
+a use: it is the epilogue zeroing the registers the function used, as
+`-fzero-call-used-regs` makes gcc emit even at -O0 (openssh builds with it).
+Anywhere else it stays a use, since it is how an optimizing compiler loads a
+zero (`xor esi, esi` before a call), and gcc -O0 writes `mov esi, 0` instead. A
 store to the caller's side of the entry stack pointer (a register parameter's
 home or save area, as PowerPC64 ELFv1 and Windows x64 provide) is neither:
 optimized code uses those slots too. A push and pop of the same
@@ -1528,18 +1592,48 @@ register is a save and restore, not a reload, and a load made at a call
 instruction is the callee's stack argument. A callee-saved register is
 *reused* when its incoming value is stored to the frame and the body writes it
 with something other than a frame address, a reload from the frame or the
-return address a call sets. The function is unoptimized when no parameter
-register is live and either some is spilled while at most one callee-saved
-register is reused (an unoptimizing compiler uses one, at most, for a
-temporary that spans a call), or no parameter register reaches the frame at
-all, a frame pointer (a callee-saved register holding a frame address)
-addresses the frame and no callee-saved register is reused. Anything else,
-including a function with no parameters and no frame pointer, is not. The
-detector reads no symbol and no type. Measured against the O0 and O2 builds of
-the decbench projects (x86-64 gcc, ARM Thumb gcc and i386 mingw; three ARM
-projects whose O0 builds are themselves optimized left out), its precision is
-0.998 or better on each architecture and its recall 0.85 on x86-64, 0.73 on ARM and 0.79
-on i386 PE.
+return address a call sets. A frame pointer is *set up* when the entry block
+points a callee-saved register at the very slot its own incoming value was
+saved to (`push rbp; mov rbp, rsp`, i386 `push ebp; mov ebp, esp`; gcc's
+Thumb frame pointer is set after the frame is allocated and is not one); a
+register pointed at a local buffer (`mov rbp, rsp` after the frame is allocated, as
+optimized code does to keep `&buf` across calls) is not one. The function is
+unoptimized when no parameter register is live and either some is spilled
+while at most one callee-saved register is reused (an unoptimizing compiler
+uses one, at most, for a temporary that spans a call), or none is spilled, no
+callee-saved register is reused, and the function sets up a frame pointer or
+addresses its frame through one (a callee-saved register holding a frame
+address) without storing a parameter it never loads back. The setup covers
+the -O0 functions with no frame access to count (`push rbp; mov rbp, rsp`
+around calls only) and those that store a parameter they never read; an
+optimizing compiler sets one up only for a frame of variable size. Anything
+else, including a function with no parameters and no frame pointer, is not.
+gcc -O0 does reuse two or more callee-saved registers for the results of calls
+nested in one expression (`error (0, errno, _("..."), quote (name))`) and for
+`register` variables, and those functions are still not called unoptimized:
+under the -O0 treatment they gain a `goto` their source does not have, mostly
+because `condfold auto` folds a chain into an ordinary block freely only in
+optimized code. The detector reads no symbol and no type. Measured against the
+O0 and O2 builds of the decbench projects (x86-64 gcc, ARM Thumb gcc and i386
+mingw; three ARM projects whose O0 builds are themselves optimized left out),
+it calls 89% of the O0 functions unoptimized (82% without the epilogue zeroing
+and frame pointer setup) and 24 of 27,627 O2 functions, the same 24 as
+before; it calls none of the optimized ARM firmware functions unoptimized
+that it did not before.
+
+A pass over a switch that `loweredswitch` re-rolled from the compiler's
+compare tree (chapter 02) does not decide again. The record of the switch
+keeps the verdict of the pass that read the tree, and the install hands it on
+before heritage (`kuna_unoptimized.rs (keep)`, from `kuna_loweredswitch.rs
+(ActionLowerSwitchInstall::install)`). The evidence of that pass describes
+kuna's rewrite, not the compiler's code: the installed `BRANCHIND` reads the
+selector wherever the tree's value reached its head, the incoming register when
+the tree reloaded it from the frame, and the tree's own reloads are swept with
+its blocks. Deciding again could call a function unoptimized on one pass and
+optimized on the other, so `returndup auto` gave an unoptimized function's
+switch arms a return each, and `loweredswitchkeep`, which compares what the two
+passes print, withdrew a switch whenever a rule the verdict gates printed a call
+differently on them.
 
 The guard's second family guards a slot the function writes with any value,
 against indexed STOREs of any width. A stack range whose writes include one
@@ -3236,38 +3330,63 @@ two, the split still happens at the COPY, as upstream does. This is a strict fix
 with no option (`tests/stages/kuna-aliasoverlap.xml` #5 to #8).
 
 **(kuna) Which constant integer writes into a byte array stay whole** (`option
-bytestorewidth on|off`, default off,
+bytestorewidth on|off`, default on,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_bytestorewidth.rs
-(keeps_whole)`). Upstream splits a constant COPY or STORE into one write per
+(stays_whole)`). Upstream splits a constant COPY or STORE into one write per
 component of its destination. Into a character array that is what makes GCC's
 inlined `memcpy(buf, "abc", 4)`, one `str w1,[x0]`, read as `buf[0] = 'a'; ...
 buf[3] = '\0';`, and what lets the stack-string recovery (chapter 05) join chunks
 into `builtin_strncpy`. A 4-byte integer that lands in a byte array printed the
 same way: one `movl $0x3,0x18(%rax)` through a record view whose `char` array
 covers offset 0x18 became `v1[1].preceding[0] = 3;` and three assignments of
-`0`, and a stack record whose leading `char` array a `strncpy` destination typed
-(so that its extent covers the integer fields after it) printed each field as
-four byte stores. A LOAD from the same address already prints as one access
-through a cast. With the option on, `SplitDatatype::split_copy` and
-`SplitDatatype::split_store` decline a constant write of two to eight bytes when
-its destination range lies inside one array of one-byte integer or character
-elements, its bytes are not all equal, and they do not read as text: one is a
-control character other than NUL, tab, newline and carriage return (`3` is
-`03 00 00 00`), or a byte above 0x7f is no part of UTF-8 in memory order (`0x8000`
-is `00 80 00 00`, `-2` is `fe ff ff ff`). The constant is the value itself or one
-of the forms the split itself evaluates, the `INT_ZEXT` of a constant and the
-`PIECE` of two. The write then prints at its own width
-(`*(unsigned int *)v1[1].preceding = 3;`). Text still splits, including a
-stack-string chunk that crosses the NUL between two strings (`"rld\0goo"`) or
-holds UTF-8 characters, whole or cut at either end. A zero or other one-byte fill
-still splits, because `memsetrecover` (above) joins those element stores into
-`builtin_memset`, and a write into distinct one-byte record fields still splits
-into its named fields. The option is off by default because byte content cannot
-tell an integer from a string chunk: `100` is the same bytes as the tail
-`"d\0\0\0"`. With it on, such an integer still splits, as does `0x80`, whose
-`80 00 00 00` can end a UTF-8 character, and a string chunk that holds an escape
-such as `\x1b` or a Latin-1 byte stays whole, which keeps the stack-string
-recovery from joining that string.
+`0`. A LOAD from the same address already prints as one access through a cast.
+With the option on, `SplitDatatype::split_copy` and `SplitDatatype::split_store`
+decline a constant write of two, four or eight bytes whose destination range
+lies inside one array of one-byte integer or character elements, unless a
+recovery may need its bytes. A write of three, five, six or seven bytes, which
+kuna narrows a partly overwritten initializer to, still splits, since kept whole
+it has no type to print at and reads as a piece (`rumble_packet._0_3_ = 0x800;`).
+So does a COPY that covers a whole byte array held in a register, since kept
+whole it prints as an assignment to the array itself (`v20 = 0;` for an
+`unsigned char v20 [4]`), and every later use of the register reads the array
+as a value with it. The decision reads the write beside its neighbours: the runs
+of constant writes in the same block that abut one another at its root (an
+address space, reached by a COPY or through a constant pointer read as an
+unsigned address, or one pointer plus constant offsets), clipped to the same
+array, as bytes in memory order. The write splits when its own bytes are text
+followed only by NULs: what an inlined `strcpy` or `strcat` of a literal writes
+(`"/\0"` as one 2-byte store) or a short initializer padded with NULs (`"ok"` in
+a `char s[8]`, one 8-byte store). It also splits when two of its bytes or more
+are characters and the NULs among them read as text too, which is how UTF-16
+text in a byte array (`"\\\0C\0"`, `0x43005c` whole) and a table of short
+NUL-separated strings (`"/.\0vd\0Hr"`) are written, so their characters still
+print one by one. It also splits while any run in the array
+holds what a recovery would take: characters to `MINIMUM_SEQUENCE_LENGTH` (four)
+elements, counting the leading non-NUL bytes and one NUL after them as
+`ArraySequence::form_byte_array` counts, or sixteen equal bytes,
+`MemsetSequence::MINIMUM_FILL_BYTES`, and while any run holds four characters
+with NULs among them, so the last write of a UTF-16 string (`"c\0\0\0"`, one
+character) splits with the rest. Both recoveries collect the array element
+by element and give up on the whole array at a wider write, so an integer kept
+whole beside a string, in the same run or apart from it, can cost the string;
+the check does not model where a recovery may start, so such an array splits as
+upstream even where no recovery follows. Any byte but NUL is a character there,
+so a string still splits and is joined whether one write or several make it,
+escapes and Latin-1 bytes included, and so does an integer whose leading
+non-NUL bytes and a NUL reach four (`-2`, `fe ff ff ff`; `1000000`,
+`40 42 0f 00`), as upstream splits it. A 2-byte write of one character and a NUL
+splits too, since an inlined `strcpy` of a one-character literal writes exactly
+that, so a `short` 100 splits. Everything else prints at its own width
+(`*(unsigned int *)v1[1].preceding = 3;`): 4- and 8-byte `0`, `3`, `100`
+(`64 00 00 00`, the bytes of the string tail `"d\0\0\0"`, which the recovery never
+joins alone and no inlined string copy writes), `0x20`, `0x8000`, and adjacent
+integer fields whose high bytes are zero, in an array that holds no string or
+fill. A run another constant write overlaps without abutting splits, as upstream
+does, and so does a write beside a constant wider than eight bytes in the array,
+whose bytes a constant's value does not hold. The constant is the value
+itself or one of the forms the split itself evaluates, the `INT_ZEXT` of a constant
+and the `PIECE` of two. A write into distinct one-byte record fields still splits
+into its named fields. Off keeps upstream's split of every such write.
 
 ### (kuna) `regnarrow` — a register local at the width its values fit
 
@@ -3436,6 +3555,13 @@ satisfy the two-block merge condition
    address-tied output; a MULTIEQUAL's readers must each tolerate the phi being
    pulled back into the predecessors (`test_multi_read` — a RETURN reader only
    in value position, an in-iblock reader only if COPY/SUBPIECE).
+
+In a function whose branches `iteregion auto` records (chapter 08), a
+candidate is also declined when its CBRANCH and the initblock's are both
+recorded and one of them is a conditional value
+(`decompiler/crates/kuna-decomp/src/p8_structure/kuna_o0select.rs (apart)`):
+the source tested the condition once for each `?:`, and the two branches print
+as two selects.
 
 If verification passes, `condexe.rs (ConditionalExecution::execute)` rewires
 the data-flow — each iblock op's output is replaced per consuming block, with

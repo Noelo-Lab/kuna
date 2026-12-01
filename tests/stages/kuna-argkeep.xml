@@ -1,0 +1,82 @@
+<decompilertest>
+<!--
+    kuna-owned correctness fix (no option): P4 argument recovery for a
+    register kept across a call (p4_calls/kuna_argkeep.rs, read by
+    kuna_calleepreserves.rs preserved_for_reader, checkCallDoubleUse and the
+    P3 heritage call guards).
+
+    gcc 11.4 -O2 of decompiler/crates/kuna-analysis/tests/fixtures/argkeep.c.
+    gcc loads an argument register once and keeps it across a call to a local
+    function it knows never writes it (-fipa-ra):
+        k_three:  mov edx,9 ; mov esi,7 ; mov edi,r8d ; call tally
+                  mov edi,r8d ; mov ecx,eax ; call take3 ; add eax,ecx
+    AncestorRealistic refuses a register that reaches a call through an
+    earlier call, and the callee-body proof that lets it through declined:
+    tally writes no memory, note_twice calls note, and drop's first
+    instruction reads EDI but its walk runs into a body too long to read.
+    So the later call lost the argument and every one after it, and the
+    earlier call printed them as its own: `tally(v2,7,9); take3(v2)`.
+    RDX is killed at every call by x86-64-gcc.cspec and needs the reader too.
+
+    Single pass (default): no earlier call prints a register it only carries
+    past, but for the control k_var (#1); take2 gets both arguments after note_twice, in k_two and in
+    k_own, which keeps its own incoming ESI (#2); take3 gets 7 and 9 after
+    tally and after scrub (#3), and the value gcc keeps in ECX across take3
+    for its own sum is not take3's fourth argument (#4); drop, whose walk is
+    abandoned after it reads EDI, gets both (#5); pick, which reads its second
+    argument on one path only, gets it (#6); take1 after note (#7). Controls:
+    spoil writes ESI through take2, so k_spoil loads ESI again and passes 5
+    (#8); vsum is variadic and only stores the registers past its count, for
+    its va_list, which is no read: it gets the count, which it reads, and the
+    three values set up before note stay where they were printed, on note (#9,
+    #10). On main before the fix #1 matched 6 lines, #3 one (k_store), #2, #4,
+    #5, #8, #9 and #10 none; #6 and #7 held already, beside a note() printed with the
+    argument it carried.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/argkeep_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>load function k_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_three</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_some</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_drop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_own</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_spoil</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function k_var</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ARGKEEP #1: no earlier call prints a register it only carries past, but for the variadic control" min="1" max="1">(note|note_twice|tally|scrub|spoil)\([^,()]*(\([^()]*\))?[^,()]*,</stringmatch>
+<stringmatch name="ARGKEEP #2: take2 gets both arguments after note_twice" min="2" max="2">take2\(v[0-9]+ &amp; 0xffffffff,(v[0-9]+|a1)\)</stringmatch>
+<stringmatch name="ARGKEEP #3: take3 gets 7 and 9 after tally and after scrub" min="2" max="2">take3\(v[0-9]+ &amp; 0xffffffff,v[0-9]+,9\)</stringmatch>
+<stringmatch name="ARGKEEP #4: the value kept in ECX across take3 is not its argument" min="1" max="1">return take3\(v[0-9]+ &amp; 0xffffffff,v[0-9]+,9\) \+ v[0-9]+;</stringmatch>
+<stringmatch name="ARGKEEP #5: drop reads EDI before its walk is abandoned and gets both" min="1" max="1">^ +drop\(v[0-9]+,v[0-9]+\);$</stringmatch>
+<stringmatch name="ARGKEEP #6: pick reads its second argument on one path" min="1" max="1">return pick\(v[0-9]+,v[0-9]+\);</stringmatch>
+<stringmatch name="ARGKEEP #7: take1 after note" min="1" max="1">return take1\(v[0-9]+\);</stringmatch>
+<stringmatch name="ARGKEEP #8: control, spoil writes ESI so k_spoil passes 5 again" min="1" max="1">return take2\(v[0-9]+,5\);</stringmatch>
+<stringmatch name="ARGKEEP #9: control, variadic vsum gets the count it reads" min="1" max="1">vsum\(v[0-9]+\);</stringmatch>
+<stringmatch name="ARGKEEP #10: control, note keeps the values vsum only saves" min="1" max="1">^ +note\(v[0-9]+,4,5,6\);$</stringmatch>
+</decompilertest>

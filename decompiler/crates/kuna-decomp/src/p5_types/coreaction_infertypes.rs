@@ -432,8 +432,7 @@ fn get_local_type(data: &Funcdata, vn: VarnodeId) -> (Rc<Datatype>, bool) {
         }
     }
     // for each reading op: newct = op->inputTypeLocal(slot); pick the more specific.
-    let descend: Vec<OpId> = v.descend_iter().collect();
-    for op in descend {
+    for op in v.descend_iter() {
         let slot = data.obank().get(op).map(|o| o.get_slot(vn)).unwrap_or(0);
         let newct = input_type_local(data, op, slot);
         ct = Some(match ct {
@@ -467,6 +466,7 @@ fn build_localtypes(data: &mut Funcdata) {
     if data.get_arch().elem_ptr {
         data.kuna_elemptr_begin_pass();
     }
+    let pass = crate::kuna_votememo::begin(data);
     for vn in order {
         let (vn_addr, vn_size, vn_type_lock);
         {
@@ -614,6 +614,7 @@ fn build_localtypes(data: &mut Funcdata) {
         }
         v.set_temp_type(ct);
     }
+    drop(pass);
     // (kuna `elemptr`) A candidate an earlier pass typed is now the index of
     // another base: the IR that pass built around it stays, so start over
     // without it.
@@ -1654,7 +1655,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // PropagationState: (vn, descend index, op, slot, inslot).
     struct PState {
         vn: VarnodeId,
-        descend: Vec<OpId>,
+        descend: smallvec::SmallVec<[OpId; 4]>,
         d_idx: usize,
         op: Option<OpId>,
         slot: int4,
@@ -1665,7 +1666,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // the Varnode has descendants start at the first; else start at the def with
     // inslot=-1.
     fn make_state(data: &Funcdata, vn: VarnodeId) -> PState {
-        let descend: Vec<OpId> =
+        let descend: smallvec::SmallVec<[OpId; 4]> =
             data.vbank().get(vn).map(|v| v.descend_iter().collect()).unwrap_or_default();
         let mut st = PState { vn, descend, d_idx: 0, op: None, slot: 0, inslot: -1 };
         if !st.descend.is_empty() {
