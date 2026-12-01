@@ -376,16 +376,34 @@ pub(crate) fn raw_case_entries(data: &Funcdata, head: BlockId, targets: &mut [Bl
 /// before an op reads it, before a call or tail call that may take it as a
 /// parameter, and before a return that may return it.
 pub(crate) fn raw_install_keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId]) -> bool {
-    keeps_values(data, head, targets, false)
+    keeps_values(data, head, targets, false, None)
 }
 
 /// [`raw_install_keeps_values`] with every raw read of a deleted value counted as
 /// a use, as the recogniser had it before reads were followed to their uses.
 pub(crate) fn raw_install_keeps_values_strictly(data: &Funcdata, head: BlockId, targets: &[BlockId]) -> bool {
-    keeps_values(data, head, targets, true)
+    keeps_values(data, head, targets, true, None)
 }
 
-fn keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId], strict: bool) -> bool {
+/// [`raw_install_keeps_values`] where a return takes only the storage `seen`
+/// says the function returns, and a call recorded in `seen` only the storage it
+/// passed its arguments in, as the detection graph showed them.
+pub(crate) fn raw_install_keeps_values_as_seen(data: &Funcdata, head: BlockId, targets: &[BlockId], seen: Seen) -> bool {
+    keeps_values(data, head, targets, false, Some(seen))
+}
+
+/// True when some path from `targets` uses the `size` bytes at `addr` before
+/// writing all of them, with returns and calls as `seen` shows them.
+pub(crate) fn used_from(data: &Funcdata, targets: &[BlockId], addr: &Address, size: int4, seen: Seen) -> bool {
+    uses_before_written(data, &BTreeSet::new(), targets, addr, size, Some(seen), false)
+}
+
+/// What the detection graph showed of the function's returns and calls: the
+/// storage its returns read, and by call address the storage of each call's
+/// arguments.
+pub(crate) type Seen<'a> = (&'a [(Address, int4)], &'a [(Address, Vec<(Address, int4)>)]);
+
+fn keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId], strict: bool, seen: Option<Seen>) -> bool {
     let removed = removed_blocks(data, head, targets);
     let mut written: Vec<(Address, int4)> = Vec::new();
     for &b in &removed {
@@ -410,7 +428,7 @@ fn keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId], strict: boo
             }
         }
     }
-    written.iter().all(|(addr, size)| !uses_before_written(data, &removed, targets, addr, *size, None, strict))
+    written.iter().all(|(addr, size)| { let u = uses_before_written(data, &removed, targets, addr, *size, seen, strict); if u && std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG used {:?}:{} strict={}", addr.get_space().map(|s| s.get_name().to_string()), addr.get_offset(), size); } !u })
 }
 
 /// True when some path from `targets` that avoids `removed` uses the `size`
@@ -432,7 +450,7 @@ pub(crate) fn read_before_written(
     size: int4,
     returns: Option<&[(Address, int4)]>,
 ) -> bool {
-    uses_before_written(data, removed, targets, addr, size, returns, false)
+    uses_before_written(data, removed, targets, addr, size, returns.map(|r| (r, &[][..])), false)
 }
 
 fn uses_before_written(
@@ -441,9 +459,11 @@ fn uses_before_written(
     targets: &[BlockId],
     addr: &Address,
     size: int4,
-    returns: Option<&[(Address, int4)]>,
+    seen: Option<Seen>,
     strict: bool,
 ) -> bool {
+    let returns = seen.map(|s| s.0);
+    let calls = seen.map_or(&[][..], |s| s.1);
     let space = match addr.get_space() {
         Some(s) => s.get_index(),
         None => return true,
@@ -498,7 +518,16 @@ fn uses_before_written(
             }
             match o.code() {
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
-                    if live.iter().any(|l| !modelled || proto.possible_input_param(&l.addr, l.size)) {
+                    let args = calls.iter().find(|(at, _)| at == o.get_addr()).map(|(_, args)| args);
+                    let taken = |l: &Loc| match args {
+                        Some(args) => args.iter().any(|(a, sz)| {
+                            a.get_space().map(|s| s.get_index()) == Some(l.space)
+                                && a.get_offset() < l.hi()
+                                && l.lo < a.get_offset().wrapping_add(*sz as uintb)
+                        }),
+                        None => !modelled || proto.possible_input_param(&l.addr, l.size),
+                    };
+                    if live.iter().any(taken) {
                         return true;
                     }
                     live.retain(|l| !(modelled && proto.has_effect(&l.addr, l.size) == crate::fspec::effect_type::KILLEDBYCALL));

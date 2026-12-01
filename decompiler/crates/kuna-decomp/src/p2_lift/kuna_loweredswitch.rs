@@ -104,6 +104,7 @@ use crate::kuna_loweredswitchlabels::{reconcile_range_signedness, LoweredSwitchS
 use crate::options::on_or_off;
 use crate::p2_lift::kuna_loweredswitchvalue::{verify_installed_switch_values, ValueCheck, ValueState};
 use crate::p2_lift::kuna_loweredswitchexact::{self, record_is_exact};
+use crate::p2_lift::kuna_bitswitch;
 use crate::p2_lift::kuna_loweredswitchpath;
 use crate::p2_lift::kuna_o0switch::{self, Form};
 use crate::p2_lift::kuna_loweredswitchheads::{case_body_entered_elsewhere, cascade_heads};
@@ -167,6 +168,14 @@ pub struct KunaLoweredSwitchRecord {
     /// (kuna) Recorded on the retry after a withdrawal: the compare-only
     /// cascade the previous recogniser chose.
     pub retry: bool,
+    /// (kuna) A switch an unoptimized function lowered to a bit test
+    /// ([`kuna_bitswitch`](crate::p2_lift::kuna_bitswitch)), which no other
+    /// cascade stands in for when it is withdrawn or declined.
+    pub bits: bool,
+    /// (kuna) For a bit-test switch, the storage each call of the function
+    /// passed its arguments in on the detection graph, by call address: the
+    /// install's raw value check counts a value a call takes only there.
+    pub calls: Vec<(Address, Vec<(Address, int4)>)>,
     /// (kuna) The [`kuna_unoptimized`](crate::p3_dataflow::kuna_unoptimized)
     /// verdict of the pass that read the compare tree, which the passes over
     /// the installed switch keep. It lasts as long as the record, so a later
@@ -1177,8 +1186,16 @@ fn recover_cascade(
         shape_without: None,
         base_shape,
         retry: false,
+        bits: false,
+        calls: Vec::new(),
         compiled: crate::p3_dataflow::kuna_unoptimized::verdict(data),
     })
+}
+
+/// Whether a constant-mask bit test of this function is a lowered `switch`: in
+/// a function the unoptimized detector flags, the only source of one.
+fn bit_tests_are_switches(data: &Funcdata) -> bool {
+    crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data) || std::env::var_os("KUNA_BITSWITCH_ALL").is_some()
 }
 
 /// (kuna `switchselector`) Is the switch value computed inside this function?
@@ -1329,7 +1346,7 @@ impl ActionLowerSwitchDetect {
             verify_installed_switch_values(data, &self.store);
             let store = self.store.borrow();
             let recs = store.records(data);
-            if !recs.iter().all(|r| r.value.state == ValueState::Withdrawn && !r.base_shape && !r.retry) {
+            if !recs.iter().all(|r| r.value.state == ValueState::Withdrawn && !r.base_shape && !r.retry && !r.bits) {
                 return 0;
             }
             skip = recs.iter().map(|r| r.branch_addr.clone()).collect();
@@ -1386,6 +1403,14 @@ impl ActionLowerSwitchDetect {
                 if self.record_cascade(data, &cmpmap, swvar, &pure_count, &skip) {
                     return 1; // a record was added (the C++ returns 0 to quiesce; see apply note)
                 }
+            }
+        }
+        if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG detect {} retry={} compiled={} unopt={}", data.get_name(), retry, data.get_arch().lowered_switch_compiled, crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)); }
+        if !retry && data.get_arch().lowered_switch_compiled && bit_tests_are_switches(data) {
+            if let Some((_, rec)) = kuna_bitswitch::recover(data) {
+                self.store.borrow_mut().push(data, rec);
+                data.set_restart_pending(true);
+                return 1;
             }
         }
         0
@@ -1664,7 +1689,8 @@ impl ActionLowerSwitchInstall {
                 &r.spine,
                 &r.returns,
                 r.linear,
-            ) {
+                r.bits.then_some(&r.calls[..]),
+            ).map(|x| { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG install {} -> {:?}", data.get_name(), x); } x }) {
                 Ok(Some((_idx, read_head_operand, strict))) => {
                     crate::p3_dataflow::kuna_unoptimized::keep(data, r.compiled);
                     if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {
@@ -1683,7 +1709,7 @@ impl ActionLowerSwitchInstall {
                 // have chosen gives way to the one it would.
                 Ok(None) | Err(_) => {
                     if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {
-                        if !rec.base_shape && !rec.retry {
+                        if !rec.base_shape && !rec.retry && !rec.bits {
                             rec.value.state = ValueState::Withdrawn;
                         }
                     }

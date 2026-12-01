@@ -2016,7 +2016,9 @@ impl Funcdata {
         path_spine: &[Address],
         path_returns: &[(Address, int4)],
         linear: bool,
+        bit_calls: Option<&[(Address, Vec<(Address, int4)>)]>,
     ) -> KunaResult<Option<(usize, bool, bool)>> {
+        let bits = bit_calls.is_some();
         use kuna_base::types::uintb;
 
         // Don't re-install if a table already exists for this branch address.
@@ -2090,9 +2092,10 @@ impl Funcdata {
             // reaches it by.
             let entered = out_blocks.clone();
             crate::p2_lift::kuna_loweredswitchexact::raw_case_entries(self, head, &mut out_blocks);
-            // Need at least 2 case edges + a default for a switch.
-            if out_blocks.len() < 3 {
-                return Ok(None);
+            // Need at least 2 case edges + a default for a switch; the cases of a
+            // bit test may share one body.
+            if out_blocks.len() < if bits { 2 } else { 3 } {
+                { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG decline C"); } return Ok(None); }
             }
 
             // The rewiring severs the head's out-edges, so everything reachable only
@@ -2100,12 +2103,16 @@ impl Funcdata {
             // sits down there, the cascade was a guard chain in front of a genuine
             // switch and installing would delete it — decline.
             if self.kuna_lowered_switch_strands_table(head, &out_blocks) {
-                return Ok(None);
+                { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG decline A"); } return Ok(None); }
             }
             // (kuna `loweredswitchexact`) Nothing a deleted compare block writes may be
             // read again on the raw p-code this edits.
-            if !crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values(self, head, &out_blocks) {
-                return Ok(None);
+            let keeps = match bit_calls {
+                Some(calls) => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values_as_seen(self, head, &out_blocks, (path_returns, calls)),
+                None => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values(self, head, &out_blocks),
+            };
+            if !keeps {
+                { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG decline B"); } return Ok(None); }
             }
             let strict = out_blocks == entered
                 && crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values_strictly(self, head, &out_blocks);
@@ -2167,6 +2174,7 @@ impl Funcdata {
             .and_then(|o| o.get_in(1))
             .and_then(|b| self.vbank().get(b))
             .and_then(|v| v.get_def());
+        let slice = if bits { crate::p2_lift::kuna_bitswitch::condition_slice(self, head, cbranch) } else { Vec::new() };
 
         // (3) Rewire the head block.
         //
@@ -2226,6 +2234,11 @@ impl Funcdata {
         // out-edge index equals the order of insertion.
         for &tb in &out_blocks {
             self.bblocks_mut().add_edge(head, tb);
+        }
+        // (kuna `bitswitch`) Drop what computed the replaced branch, such as the
+        // flag an unoptimizing gcc materializes for the range check.
+        if let Some(calls) = bit_calls {
+            crate::p2_lift::kuna_bitswitch::prune_condition(self, head, &slice, &out_blocks, (path_returns, calls));
         }
 
         // (4) Sweep the now-unreachable comparison-cascade spine.  structure_reset

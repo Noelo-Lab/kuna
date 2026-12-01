@@ -198,7 +198,7 @@ impl ActionLowerSwitchKeep {
             }
             match (&rec.shape_without, installed) {
                 (None, false) => rec.shape_without = Some(shape.clone()),
-                (Some(before), true) if shape.worse_than(before, !rec.base_shape) => {
+                (Some(before), true) if { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG keep {:?} vs {:?}", shape, before); } shape.worse_than(before, !rec.base_shape) && std::env::var_os("KUNA_BSW_NOKEEP").is_none() } => {
                     rec.value.state = ValueState::Withdrawn;
                     withdrawn = true;
                 }
