@@ -78,10 +78,17 @@ impl Escaped {
         i > 0 && self.reach[i - 1].1 >= off
     }
 
-    /// Whether any byte of `[first, last]` is reached.
-    fn reaches_any(&self, first: u64, last: u64) -> bool {
-        let i = self.reach.partition_point(|r| r.0 <= last);
-        i > 0 && self.reach[i - 1].1 >= first
+    /// The bytes of the 64-byte page at `base` that are reached, as a mask.
+    fn page_mask(&self, base: u64) -> u64 {
+        let last = base + 63;
+        let mut m = 0u64;
+        let mut i = self.reach.partition_point(|r| r.1 < base);
+        while let Some(&(first, end)) = self.reach.get(i).filter(|r| r.0 <= last) {
+            let (lo, hi) = (first.max(base) - base, end.min(last) - base);
+            m |= if hi - lo == 63 { u64::MAX } else { ((1u64 << (hi - lo + 1)) - 1) << lo };
+            i += 1;
+        }
+        m
     }
 }
 
@@ -487,15 +494,24 @@ impl<'p> Env<'p> {
         escaped.reaches(off) || (space.get_index() == self.ram.get_index() && !self.in_stack(off, 1) && self.image_byte(off).is_some())
     }
 
-    /// Whether no byte of the 64-byte page at `base` is [`Self::callee_writable`],
-    /// decided for the page at once: a frame page no escaped pointer reaches.
-    /// `false` only means the bytes must be asked one at a time.
-    fn callee_keeps_page(&self, escaped: &Escaped, space: &AddrSpace, base: u64) -> bool {
+    /// The bytes of the 64-byte page at `base` that are [`Self::callee_writable`],
+    /// as a mask, where the page decides it at once: on a frame page, or
+    /// outside `ram`, they are what an escaped pointer reaches, unless the
+    /// page also holds read-only data or code. `None` asks byte by byte.
+    fn callee_writable_page(&self, escaped: &Escaped, space: &AddrSpace, base: u64) -> Option<u64> {
         if !self.is_memory(space) {
-            return true;
+            return Some(0);
         }
-        let last = base.wrapping_add(63);
-        last > base && !escaped.reaches_any(base, last) && (space.get_index() != self.ram.get_index() || self.in_stack(base, 64))
+        let last = base.checked_add(63)?;
+        if space.get_index() == self.ram.get_index() && !self.in_stack(base, 64) {
+            return None;
+        }
+        let reached = escaped.page_mask(base);
+        let any = |r: &[(u64, u64)]| {
+            let i = r.partition_point(|x| x.0 <= last);
+            i > 0 && r[i - 1].1 >= base
+        };
+        (reached == 0 || !(any(&self.readonly) || any(&self.code_sections))).then_some(reached)
     }
 
     /// The bytes a callee given `p` reaches, `[first, last]`: the local object
@@ -1060,7 +1076,7 @@ impl<'e, 'p> State<'e, 'p> {
     /// What this side wrote outside the stack since its last call.
     pub fn writes(&self) -> Writes {
         let manage = self.env.prog.arch().manage();
-        let bytes = self.mem.iter().filter(|((sp, off), _)| manage.get_space(*sp).is_some_and(|s| self.env.observable(s, *off))).collect();
+        let bytes = self.mem.iter_sorted().filter(|((sp, off), _)| manage.get_space(*sp).is_some_and(|s| self.env.observable(s, *off))).collect();
         Writes { bytes, epoch: self.epoch, escaped: self.escaped.clone(), skip: BTreeSet::new(), objects: Vec::new() }
     }
 
@@ -1182,7 +1198,7 @@ impl<'e, 'p> State<'e, 'p> {
         let escaped = std::mem::take(&mut self.escaped);
         let manage = env.prog.arch().manage();
         self.mem.retain_pages(
-            |sp, page| manage.get_space(sp).is_some_and(|s| env.callee_keeps_page(&escaped, s, page << 6)),
+            |sp, page| manage.get_space(sp).map_or(Some(u64::MAX), |s| env.callee_writable_page(&escaped, s, page << 6)),
             |sp, off| manage.get_space(sp).is_some_and(|s| !env.callee_writable(&escaped, s, off)),
         );
         self.escaped = escaped;
