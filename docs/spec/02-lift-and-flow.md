@@ -3975,20 +3975,30 @@ last `__` of the stripped name is an exact list entry holding an `_` of its
 own, so `stub___stack_chk_fail` qualifies while `stub__stack_chk_fail_count`,
 `machine__exit` and `ui__abort` (single-word entries never take the prefix) do
 not. The callee's body is a stub (`kuna_noreturn_externmatch.rs
-(is_stub_body)`): its symbol states a size, and those bytes, every one of them
-mapped, decode as exactly one unconditional return or unconditional jump with
-no control transfer before it. And the call is the last instruction of the
-sized function symbol holding it (`kuna_noreturn_externmatch.rs
-(call_ends_function)`): its fall-through is at or past that symbol's end, so
-the compiler emitted nothing after it. The last condition is what makes the
+(is_stub_body)`): where its symbol states a size, those bytes, every one of
+them mapped, decode as exactly one unconditional return or unconditional jump
+with no control transfer before it; where it states none (a hand-written or
+patched-in stub whose `FUNC` symbol has size 0), its first instruction, every
+byte mapped, is an unconditional return, so nothing else runs from the entry
+whatever follows it. An unsized entry whose first instruction jumps does not
+qualify: without a size the jump may lead into the function's own body. And
+the call is the last instruction of the sized function symbol holding it
+(`kuna_noreturn_externmatch.rs (call_ends_function)`): its fall-through is at
+or past that symbol's end, so the compiler emitted nothing after it. Both
+lookups clear the ISA bit a Thumb or MIPS16 function symbol's address carries,
+so a sized Thumb stub is judged by its size and a Thumb caller ends where its
+symbol does. The last condition is what makes the
 rule safe. A one-instruction body is exactly what a compiler emits for an
 empty function or for a tail call to a returning one, so name and body alone
 would read a `hooks__pthread_exit(){}` or a `report__assert_fail` that jumps to
 a logger as no-return and drop the live code after every call to it; with live
 code after the call inside the caller, the call keeps its fall-through. A
-callee whose symbol states no size (an import, a bytechunk image), a body that
-runs on past its first instruction, or an instruction that runs past the
-mapped bytes is judged by the three sources above alone. Because the decision
+callee that has no body in the image or no function symbol (an import, a
+label without a function type), a body that runs on past its first
+instruction, or an instruction that runs past the mapped bytes is judged by
+the three sources above alone. So is a stub whose return also switches the
+ISA mode (`bx lr`, MIPS `jr ra`): the mode-switch user op before the return
+counts as a transfer, and only a plain return (`mov pc,lr`) is taken. Because the decision
 belongs to the call site, `is_no_return` (and with it the `bejoin` and
 `rustabi` callee queries) never reports a proxy stub as no-return.
 
