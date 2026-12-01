@@ -56,7 +56,7 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_248() {
+fn settable_count_is_249() {
     assert_eq!(kuna_num_settables(), 249);
     assert_eq!(SETTABLE_TABLE.len(), 249);
 }
