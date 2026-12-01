@@ -10,7 +10,8 @@
   at loads with ldr s0, [x0, w1, uxtw #2]. The element pointer rule typed the
   base unsigned int * from the index alone: the float printed as a
   reinterpretation of an unsigned int element, and decompile-all printed
-  unsigned int at(unsigned int *a0,..), returning in w0.
+  unsigned int at(unsigned int *a0,..), returning in w0. The rule now types
+  the base float *.
   Control: unsigned iat(unsigned *p, unsigned i) { return p[i]; } returns its
   element in w0 and keeps the element pointer.
   Stage: P5 type recovery, the element pointer rule (kuna_elemptr.rs
@@ -38,11 +39,11 @@
   <com>quit</com>
 </script>
 <stringmatch name="INDEXED-FLOAT-A64 #1: at returns the float it loads by index" min="1" max="1">
-^float4 at\(int8 a0,uint4 a1\)$
+^float4 at\(float4 \*a0,uint4 a1\)$
 ^\{$
-^  return \*\(float4 \*\)\(a0 \+ a1 \* 4UL\);$
+^  return a0\[a1\];$
 </stringmatch>
-<stringmatch name="INDEXED-FLOAT-A64 #2: mem returns the float of a member array" min="1" max="1">^float4 mem\(int8 a0,uint4 a1\)$</stringmatch>
+<stringmatch name="INDEXED-FLOAT-A64 #2: mem returns the float of a member array" min="1" max="1">^float4 mem\(float4 \*a0,uint4 a1\)$</stringmatch>
 <stringmatch name="INDEXED-FLOAT-A64 #3: no returned float is read through an integer element" min="0" max="0">union</stringmatch>
 <stringmatch name="INDEXED-FLOAT-A64 #4: an integer element returned in w0 keeps its element pointer" min="1" max="1">^uint4 iat\(uint4 \*a0,uint4 a1\)$</stringmatch>
 </decompilertest>

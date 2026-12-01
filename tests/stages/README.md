@@ -521,8 +521,9 @@ kept across `call w_mem; ret`; at a tail call no value is kept.
 
 `kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
 `float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a
-member of a record's float array among them: each returns the float its load
-reads, with no union reinterpretation of an `unsigned int` element, while an
+member of a record's float array among them: each indexes a `float *` (a
+`double *` for a `double`) and returns the float its load reads, with no union
+reinterpretation of an `unsigned int` element, while an
 element returned in `eax` (an `unsigned` array, the integer member of a
 union, a function that leaves a float dead in `xmm0`) keeps its element
 pointer. `kuna-indexedfloat-a64.xml` checks the same on AArch64

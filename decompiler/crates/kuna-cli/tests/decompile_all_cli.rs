@@ -3377,8 +3377,9 @@ fn a_return_stated_in_another_register_is_not_reinterpreted() {
 /// the base `unsigned int *` from the index alone, and the whole-binary run
 /// printed `unsigned int at(unsigned int *a0,unsigned int a1)`, returning in
 /// `eax`/`w0`; hard-float ARM's `atd` read its `d0` through a union over
-/// `unsigned long long *`. `iat` and `upun2` return an integer element in the
-/// general register and keep the element pointer.
+/// `unsigned long long *`. Each now indexes a `float *` (`double *` for `atd`).
+/// `iat` and `upun2` return an integer element in the general register and
+/// keep the element pointer.
 #[test]
 fn an_element_returned_as_a_float_keeps_its_float_return() {
     let fixture = |name: &str| repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name).to_str().unwrap().to_string();
@@ -3386,7 +3387,7 @@ fn an_element_returned_as_a_float_keeps_its_float_return() {
     for name in ["indexedfloat_x86_64.o", "indexedfloat_win64.obj", "indexedfloat_a64.o", "indexedfloat_armhf.o"] {
         let (stdout, stderr, ok) = run_kuna(&["decompile-all", &fixture(name), "--sleighpath", &sp]);
         assert!(ok, "kuna decompile-all {name} failed: {stderr}");
-        for want in ["float at(", "double atd(", "float mem(", "unsigned int iat(", "unsigned int upun2("] {
+        for want in ["float at(float *a0,", "double atd(double *a0,", "float mem(float *a0,", "unsigned int iat(", "unsigned int upun2("] {
             assert!(stdout.contains(want), "{name}: missing `{want}`:\n{stdout}");
         }
         assert!(!stdout.contains("union"), "{name}: a returned float read through an integer element:\n{stdout}");
