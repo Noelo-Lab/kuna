@@ -38,6 +38,7 @@ pub mod kuna_earlyreturn;
 pub mod kuna_fatalchain;
 pub(crate) mod kuna_foldentry;
 pub mod kuna_o0fold;
+pub mod kuna_nestand;
 pub mod kuna_returndup;
 pub mod kuna_returndupcalls;
 pub mod kuna_retsplitglobal;
