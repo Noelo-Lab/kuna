@@ -1520,6 +1520,7 @@ impl Action for ActionActiveParam {
                 // (kuna) `calleefilledarg`: an unfilled register the callee
                 // loads itself is no slot, and ends no argument list.
                 crate::p4_calls::kuna_calleefilledarg::mark(&mut fc, data);
+                crate::p4_calls::kuna_copiedconst::mark(&mut fc);
                 let written = crate::kuna_armfloatargs::written_inputs(&fc, data);
                 // resolveModel(activeinput) + deriveInputMap(activeinput): resolve
                 // the model and fill in the trial → parameter map.
