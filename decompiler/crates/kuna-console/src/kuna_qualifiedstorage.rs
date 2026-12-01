@@ -30,7 +30,7 @@ pub(crate) fn update(
     if pieces.outtype.is_some() {
         let model = program
             .arch()
-            .function_prototype_model(target.name())
+            .function_prototype_model_for(target.address(), target.name())
             .cloned();
         crate::assertions::lock_prototype_on_symbol(program, &target, &pieces, model.as_ref());
     }

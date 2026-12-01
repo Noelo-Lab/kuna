@@ -492,9 +492,9 @@ The first is a **declaration that names its convention** — `--assert 'prototyp
 <func> void * __stdcall f(...)'` and the console `map prototype` / `parse line
 extern` behind it (00 §0.2). The parser only classifies an identifier as a
 convention because the registry names it, so the resolution cannot fail: the
-resolved `ProtoModel` is recorded against the function
+resolved `ProtoModel` is recorded against its entry, or by name while unresolved
 (`decompiler/crates/kuna-decomp/src/infra/architecture.rs
-(Architecture::set_function_prototype_model)`) and used in both directions. The
+(Architecture::set_explicit_prototype_model_at)`) and used in both directions. The
 function's own prototype is seeded under it rather than under `defaultfp`, and
 the prototype-bearing `TypeCode` the declaration locks onto the symbol is built
 under it too — which is the copy a CALLER reads (`ArchContext::query_callee_proto`
@@ -513,10 +513,9 @@ before it failed with "Unknown prototype model". The demangler assigns a model
 automatically only for an MSVC name, which states its convention (`msvcsig`,
 01): the model is recorded against the function's entry ADDRESS
 (`decompiler/crates/kuna-decomp/src/infra/architecture.rs
-(Architecture::set_function_prototype_model_at)`), because the name-keyed record
-above is shared by every function of one spelling and an MSVC import set carries
+(Architecture::set_function_prototype_model_at)`), because an MSVC import set can carry
 overloads (`Arr::Arr()` and `Arr::Arr(class Arr const &)`); a name-keyed
-declaration for the same function still wins at the join. Its `TypeCode` lock may
+declaration takes precedence over a demangled model. An explicit convention at the entry takes precedence over both. Its `TypeCode` lock may
 declare the inputs only — a constructor states no return type — and such pieces
 (no `outtype`, no explicit output storage) build a prototype whose output is laid
 out as `void` and left unlocked, the same reading `seed_locked_from_pieces` gives
@@ -4300,6 +4299,18 @@ enables the INDIRECT-propagating variant, `decompiler/crates/kuna-decomp/src/inf
 input recovered off-center in its containing entry.
 
 ## 4.3 Call-site ops
+
+On x86-64 System V, an explicit fixed-arity `prototype` for a decompiled
+function also checks the incoming values of RDI, RSI, RDX, RCX, R8 and R9.
+After SSA simplification the assertion compares the parameter storage,
+including hidden result pointers and aggregate pieces, with entry values used
+by memory accesses, control flow, return values or declared call arguments.
+An uncovered register gives the corresponding directive a nonfatal rejection
+naming the function and register. The declared signature still governs the
+rendering. Variadic declarations permit additional incoming registers.
+Once a prototype resolves to an entry, its signature and explicit calling
+convention apply at that address, including when another local symbol has
+the same spelling.
 
 ### How a CALL op carries its spec
 

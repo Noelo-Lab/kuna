@@ -2200,6 +2200,8 @@ pub struct Architecture {
     /// overloads a demangled MSVC import set carries. A name-keyed declaration
     /// for the same function wins.
     declared_proto_models_at: std::collections::BTreeMap<(int4, uintb), Rc<ProtoModel>>,
+    /// A convention explicitly bound to a resolved entry overrides loader defaults.
+    explicit_proto_models_at: std::collections::BTreeMap<(int4, uintb), Rc<ProtoModel>>,
     /// The default prototype model (C++ `defaultfp`).  `None` until a cspec is
     /// parsed (or a default is seeded by [`build_default_proto`]).
     defaultfp: Option<Rc<ProtoModel>>,
@@ -2880,6 +2882,7 @@ impl Architecture {
             proto_models: std::collections::BTreeMap::new(),
             declared_proto_models: std::collections::BTreeMap::new(),
             declared_proto_models_at: std::collections::BTreeMap::new(),
+            explicit_proto_models_at: Default::default(),
             defaultfp: None,
             evalfp_current: None,
             evalfp_current_spec: None,
@@ -4057,14 +4060,16 @@ impl Architecture {
         // (`ArchContext::callee_proto_model`) is address-keyed — so the join
         // happens here, once per drive, rather than at every call site.
         ctx.callee_proto_models =
-            if self.declared_proto_models.is_empty() && self.declared_proto_models_at.is_empty() {
+            if self.declared_proto_models.is_empty()
+                && self.declared_proto_models_at.is_empty()
+                && self.explicit_proto_models_at.is_empty()
+            {
                 Vec::new()
             } else {
                 ctx.callee_protos
                     .iter()
                     .filter_map(|(space_index, offset, pieces)| {
-                        self.declared_proto_models
-                            .get(&pieces.name)
+                        self.explicit_or_named_model(Some((*space_index, *offset)), &pieces.name)
                             .or_else(|| self.declared_proto_models_at.get(&(*space_index, *offset)))
                             .map(|m| (*space_index, *offset, Rc::clone(m)))
                     })
@@ -5353,6 +5358,31 @@ impl Architecture {
                 self.kuna_callwide.clear();
             }
             self.declared_proto_models_at.insert((space.get_index(), addr.get_offset()), model);
+        }
+    }
+
+    fn explicit_or_named_model(&self, key: Option<(int4, uintb)>, name: &str) -> Option<&Rc<ProtoModel>> {
+        key.and_then(|k| self.explicit_proto_models_at.get(&k))
+            .or_else(|| self.function_prototype_model(name))
+    }
+
+    /// The explicit convention for this entry, falling back to a convention parked by name.
+    pub fn function_prototype_model_for(&self, entry: Option<&Address>, name: &str) -> Option<&Rc<ProtoModel>> {
+        let key = entry.and_then(|a| Some((a.get_space()?.get_index(), a.get_offset())));
+        self.explicit_or_named_model(key, name)
+    }
+
+    /// Replace the explicitly selected convention, retaining the loader's fallback.
+    pub fn set_explicit_prototype_model_at(&mut self, addr: &Address, model: Option<Rc<ProtoModel>>) {
+        let Some(space) = addr.get_space() else { return };
+        let key = (space.get_index(), addr.get_offset());
+        match model {
+            Some(m) if !self.explicit_proto_models_at.get(&key).is_some_and(|old| Rc::ptr_eq(old, &m)) => {
+                self.explicit_proto_models_at.insert(key, m);
+                self.kuna_callwide.clear();
+            }
+            None if self.explicit_proto_models_at.remove(&key).is_some() => self.kuna_callwide.clear(),
+            _ => {}
         }
     }
 

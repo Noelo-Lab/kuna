@@ -886,6 +886,12 @@ The console spelling is `map prototype <func> <C declaration>`, which is why
 extern <decl>` binds by the declared name and can only confirm a signature for
 a function that is already called that.
 
+When decompiling the body of a function with an explicit fixed-arity x86-64
+System V prototype, Kuna checks whether the body uses an incoming integer
+argument register outside the declared storage. The assertion report names the
+function and register. Normal mode emits the C with a diagnostic. With
+`--assert-strict` the same contradiction gives exit status 1.
+
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for
 a function you can name; an address is what you need when you cannot, and it is
