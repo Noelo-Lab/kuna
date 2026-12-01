@@ -77,6 +77,8 @@ fn in_the_frame(data: &Funcdata, node: &Varnode) -> bool {
 /// no narrower than the load: the float reaches the Symbol through the load's
 /// pointer, an integer element splits the array into scalars the index reads
 /// past, and a float element type does not take in the pieces of a wider word.
+/// No call may be handed a pointer into it: `int fd[2]; pipe(fd);` holds what
+/// the callee writes, and its declared `int *` would meet a `float` array.
 fn frame_holds_floats(data: &Funcdata, load: OpId, family: &[VarnodeId]) -> bool {
     let Some(o) = data.obank().get(load) else { return false };
     let Some(width) = o.get_out().and_then(|x| data.vbank().get(x)).map(|n| n.get_size()) else { return false };
@@ -98,10 +100,22 @@ fn frame_holds_floats(data: &Funcdata, load: OpId, family: &[VarnodeId]) -> bool
             && crate::kuna_floatreg::only_moved_as_a_float(data, id)
             && crate::kuna_floatreg::spells_exactly(data, id)
     });
+    let reached = |p: VarnodeId| match frame_offset(data, p) {
+        Some((at, _)) => at.wrapping_sub(lo) < hi.wrapping_sub(lo),
+        None => true,
+    };
+    let handed_to_a_call = || {
+        (0..data.num_calls()).any(|i| {
+            data.obank().get(data.get_call_specs(i).get_op()).filter(|op| !op.is_dead()).is_some_and(|op| {
+                (1..op.num_input()).filter_map(|s| op.get_in(s)).any(|p| from_the_frame(data, p) && reached(p))
+            })
+        })
+    };
     holds
+        && !handed_to_a_call()
         && data.obank().iter_code(OpCode::CPUI_LOAD).chain(data.obank().iter_code(OpCode::CPUI_STORE)).all(|a| {
             let Some(op) = data.obank().get(a).filter(|op| a != load && !op.is_dead()) else { return true };
-            let Some(p) = op.get_in(1).filter(|&p| crate::kuna_protoorder::addresses_a_frame_object(data, p)) else {
+            let Some(p) = op.get_in(1).filter(|&p| from_the_frame(data, p)) else {
                 return true;
             };
             let moved = if op.code() == OpCode::CPUI_LOAD { op.get_out() } else { op.get_in(2) };
@@ -117,6 +131,34 @@ fn frame_holds_floats(data: &Funcdata, load: OpId, family: &[VarnodeId]) -> bool
                 || family.contains(&value)
                 || (size >= width && crate::kuna_floatreg::only_moved_as_a_float(data, value))
         })
+}
+
+/// Is the pointer `ptr` computed from the stack pointer by any arithmetic, not
+/// only the additions `protoorder` follows?  AArch64's `bfi` builds an element
+/// address as the frame base OR'd with the scaled index.  A walk too long to
+/// finish answers yes.
+fn from_the_frame(data: &Funcdata, ptr: VarnodeId) -> bool {
+    let mut work = vec![ptr];
+    let mut seen: Vec<VarnodeId> = Vec::new();
+    while let Some(v) = work.pop() {
+        if seen.contains(&v) {
+            continue;
+        }
+        if seen.len() >= 64 {
+            return true;
+        }
+        seen.push(v);
+        let Some(node) = data.vbank().get(v) else { continue };
+        if node.is_spacebase() && !node.is_constant() {
+            return true;
+        }
+        let Some(o) = node.get_def().and_then(|d| data.obank().get(d)) else { continue };
+        if !matches!(o.code(), OpCode::CPUI_LOAD | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER) {
+            let n = if o.code() == OpCode::CPUI_INDIRECT { 1 } else { o.num_input() };
+            work.extend((0..n).filter_map(|i| o.get_in(i)));
+        }
+    }
+    false
 }
 
 /// Does `[off, last)` overlap `[lo, hi)` in one wrapping space?

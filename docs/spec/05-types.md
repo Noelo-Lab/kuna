@@ -3106,11 +3106,16 @@ than the load. An integer computed into one element (`unsigned v[2] = {x + 1,
 y * 3}` reloaded as a float, or a second index reading an element as an `int`)
 would print as a union pun, and the array would split into scalars the index
 reads past. A `double` array copied in four-byte pieces would split the same
-way. Where it holds, the float reaches the frame through the load's pointer:
-`float f3(float *p, unsigned i) { float v[2] = {p[0], p[1]}; g(); return
-v[i & 1]; }` prints `float f3(float *a0,..)` over a `float v1[2]`, and the
-spilled double of `get3` keeps its own type and is read through a `float *`
-cast. Nothing in the rule is x86's: AArch64's `ldr s0` from a frame array takes
+way. A frame pointer is any value computed from the stack pointer, whatever
+the arithmetic: AArch64's `bfi` ORs the scaled index into the frame base, and
+an integer stored through such an address counts like any other. And no call
+may be handed a pointer into the memory, since it holds whatever the callee
+writes: `int fd[2]; pipe(fd);` read back as a float would retype the array a
+declared `int *` fills. Where it holds, the float reaches the frame through
+the load's pointer: `float f3(float *p, unsigned i) { float v[2] = {p[0],
+p[1]}; g(); return v[i & 1]; }` prints `float f3(float *a0,..)` over a
+`float v1[2]`, and the spilled double of `get3` keeps its own type and is read
+through a `float *` cast. Nothing in the rule is x86's: AArch64's `ldr s0` from a frame array takes
 it the same way.
 
 The function returns one type in the register, so the candidate for one

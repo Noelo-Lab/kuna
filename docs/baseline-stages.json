@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6042,
-    6042
+    6046,
+    6046
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1231,6 +1231,10 @@
     "data:FRAME-RELOAD #4: every frame array stays whole",
     "data:FRAME-RELOAD #5: no index reads past a scalar",
     "data:FRAME-RELOAD #6: the integer computed into the frame stays an integer",
+    "data:FRAME-RELOAD #7: an array a callee fills keeps its integer type",
+    "data:FRAME-RELOAD-A64 #1: get3 returns the float its frame holds",
+    "data:FRAME-RELOAD-A64 #2: uw4 does not return its integer words as a float",
+    "data:FRAME-RELOAD-A64 #3: the words bfi addresses store integers into stay integers",
     "data:FRAMEPUBLISH-SEH #1: the push-ecx local below the published record does not make ECX a parameter",
     "data:FRAMEPUBLISH-SEH #2: the record's handler and state stores print",
     "data:FRAMEPUBLISH-SEH #3: stores below a published mid-array pointer that it indexes print",

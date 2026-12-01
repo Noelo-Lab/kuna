@@ -23,6 +23,12 @@
   four-byte pieces (movups/movaps) narrower than the double it returns. A
   float there would print union puns or split the array into scalars the
   index reads past.
+  lfillf hands its frame array to a callee that fills it with integers
+  (clang-14 -O2, linked alone by ld -Ttext=0x1200):
+    __attribute__((noinline)) void lfill(unsigned *o, unsigned x) { o[0] = x * 3; o[1] = x + 9; }
+    float lfillf(unsigned x, unsigned i) { unsigned v[2]; lfill(v, x); float f;
+      __builtin_memcpy(&f, &v[i & 1], 4); return f; }
+  The array holds what the callee writes, so it keeps its integer type.
 -->
 <bytechunk space="ram" offset="0x1000" readonly="true">
 534883ec1089f3f30f1007f30f11442408f30f104704f30f1144240ce81f0100
@@ -37,6 +43,10 @@ f30f1144240ce85500000083e3018b449c0883c0014189064183e701f3420f10
 00000083e301f20f1004dc4883c4105bc3662e0f1f8400000000000f1f440000
 c3
 </bytechunk>
+<bytechunk space="ram" offset="0x1200" readonly="true">
+8d0476890783c609897704c30f1f4000534883ec1089f389fe488d7c2408e8dd
+ffffff83e301f30f10449c084883c4105bc3
+</bytechunk>
 <symbol space="ram" offset="0x1000" name="f3"/>
 <symbol space="ram" offset="0x1030" name="dm"/>
 <symbol space="ram" offset="0x1060" name="pun"/>
@@ -44,6 +54,8 @@ c3
 <symbol space="ram" offset="0x10c0" name="twoi"/>
 <symbol space="ram" offset="0x1110" name="pieces"/>
 <symbol space="ram" offset="0x1140" name="g"/>
+<symbol space="ram" offset="0x1200" name="lfill"/>
+<symbol space="ram" offset="0x1210" name="lfillf"/>
 </binaryimage>
 <script>
   <com>read symbols</com>
@@ -63,6 +75,9 @@ c3
   <com>decompile</com>
   <com>print C</com>
   <com>lo fu pieces</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lfillf</com>
   <com>decompile</com>
   <com>print C</com>
   <com>quit</com>
@@ -88,7 +103,8 @@ c3
 ^  return v1\[a1 &amp; 1\];$
 </stringmatch>
 <stringmatch name="FRAME-RELOAD #3: no integer in the frame is printed through a union" min="0" max="0">union</stringmatch>
-<stringmatch name="FRAME-RELOAD #4: every frame array stays whole" min="6" max="6">^  [a-z0-9 ]+ v1 \[2\];.*$</stringmatch>
+<stringmatch name="FRAME-RELOAD #4: every frame array stays whole" min="7" max="7">^  [a-z0-9 ]+ v1 \[2\];.*$</stringmatch>
 <stringmatch name="FRAME-RELOAD #5: no index reads past a scalar" min="0" max="0">\(&amp;v[0-9]+\)\[</stringmatch>
 <stringmatch name="FRAME-RELOAD #6: the integer computed into the frame stays an integer" min="1" max="1">^  v1\[1\] = a1 \^ 5;$</stringmatch>
+<stringmatch name="FRAME-RELOAD #7: an array a callee fills keeps its integer type" min="0" max="0">^float4 lfillf\(</stringmatch>
 </decompilertest>
