@@ -2016,7 +2016,7 @@ impl Funcdata {
         path_spine: &[Address],
         path_returns: &[(Address, int4)],
         linear: bool,
-        bit_calls: Option<&[(Address, Vec<(Address, int4)>)]>,
+        bit_calls: Option<&[(Address, int4)]>,
     ) -> KunaResult<Option<(usize, bool, bool)>> {
         let bits = bit_calls.is_some();
         use kuna_base::types::uintb;
@@ -2108,7 +2108,7 @@ impl Funcdata {
             // (kuna `loweredswitchexact`) Nothing a deleted compare block writes may be
             // read again on the raw p-code this edits.
             let keeps = match bit_calls {
-                Some(calls) => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values_as_seen(self, head, &out_blocks, (path_returns, calls)),
+                Some(calls) => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values_as_seen(self, head, &out_blocks, crate::p2_lift::kuna_loweredswitchexact::Seen { returns: path_returns, calls: Some(calls) }),
                 None => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values(self, head, &out_blocks),
             };
             if !keeps {
@@ -2138,9 +2138,10 @@ impl Funcdata {
         // intact so heritage threads SSA through it and the printer names it.
         // (kuna `loweredswitchvalue`) Prefer what the head compare itself reads:
         // `var_addr` need not hold the compared value at the head.
-        use crate::p2_lift::kuna_loweredswitchvalue::{head_compare_operand, HeadOperand};
+        use crate::p2_lift::kuna_loweredswitchvalue::{head_compare_operand, head_compare_operand_through_offset, HeadOperand};
         let head_operand = if prefer_head_operand {
-            head_compare_operand(self, head, cbranch, var_addr, var_size)
+            let find = if bits { head_compare_operand_through_offset } else { head_compare_operand };
+            find(self, head, cbranch, var_addr, var_size)
                 .filter(|op| *op != HeadOperand::Storage(var_addr.clone()))
         } else {
             None
@@ -2156,6 +2157,7 @@ impl Funcdata {
                 return Ok(None);
             }
         }
+        if bits && std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG headop prefer={} var={}:{:#x}:{} found={:?}", prefer_head_operand, var_addr.get_space().map(|s| s.get_name().to_string()).unwrap_or_default(), var_addr.get_offset(), var_size, head_operand); }
         let read_head_operand = head_operand.is_some();
         let swvn = match head_operand {
             Some(_) => None,
@@ -2238,7 +2240,7 @@ impl Funcdata {
         // (kuna `bitswitch`) Drop what computed the replaced branch, such as the
         // flag an unoptimizing gcc materializes for the range check.
         if let Some(calls) = bit_calls {
-            crate::p2_lift::kuna_bitswitch::prune_condition(self, head, &slice, &out_blocks, (path_returns, calls));
+            crate::p2_lift::kuna_bitswitch::prune_condition(self, head, &slice, &out_blocks, crate::p2_lift::kuna_loweredswitchexact::Seen { returns: path_returns, calls: Some(calls) });
         }
 
         // (4) Sweep the now-unreachable comparison-cascade spine.  structure_reset

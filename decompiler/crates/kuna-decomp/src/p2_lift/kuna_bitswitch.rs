@@ -582,34 +582,18 @@ fn record(data: &Funcdata, head: BlockId, tree: &BTreeSet<BlockId>, nodes: &BTre
         base_shape: false,
         retry: false,
         bits: true,
-        calls: call_arguments(data),
+        calls: call_inputs(data),
         compiled: crate::p3_dataflow::kuna_unoptimized::verdict(data),
     })
 }
 
-
-/// The storage each call of `data` passes its arguments in, by call address: a
-/// variable argument's own storage, a constant one's from the call's
-/// prototype. A call with an argument of neither is left out.
-fn call_arguments(data: &Funcdata) -> Vec<(Address, Vec<(Address, int4)>)> {
-    let mut out: Vec<(Address, Vec<(Address, int4)>)> = Vec::new();
+/// The number of arguments each call of `data` passes, by call address.
+fn call_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
+    let mut out: Vec<(Address, int4)> = Vec::new();
     for fc in data.call_specs() {
         let Some(op) = data.obank().get(fc.get_op()) else { continue };
-        if !matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) || out.iter().any(|(a, _)| a == op.get_addr()) {
-            continue;
-        }
-        let args: Option<Vec<(Address, int4)>> = (1..op.num_input())
-            .map(|i| {
-                let v = data.vbank().get(op.get_in(i)?)?;
-                if !v.is_constant() {
-                    return Some((v.get_addr().clone(), v.get_size()));
-                }
-                let p = fc.proto().get_param(i - 1)?;
-                Some((p.get_address(), p.get_size()))
-            })
-            .collect();
-        if let Some(args) = args {
-            out.push((op.get_addr().clone(), args));
+        if matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) && !out.iter().any(|(a, _)| a == op.get_addr()) {
+            out.push((op.get_addr().clone(), op.num_input() - 1));
         }
     }
     out

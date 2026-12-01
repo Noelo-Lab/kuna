@@ -38,6 +38,9 @@ use crate::p2_lift::kuna_loweredswitchvalue::ValueState;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     pub gotos: int4,
+    /// The `goto`s with a switch's own goto block left out: its edges are the
+    /// switch's arms, which print once, as arms.
+    pub arm_gotos: int4,
     /// Conditions (of an `if` or a loop) whose code ends in a switch: the
     /// structurer's way of losing an arm that continues a loop, printed as
     /// `} while switch (...)`, which is not C.
@@ -52,6 +55,7 @@ impl Shape {
     pub fn measure(data: &Funcdata) -> Shape {
         let mut shape = Shape {
             gotos: printed_gotos(data),
+            arm_gotos: census(data, true),
             params: data.get_func_proto().num_params(),
             output: data.get_func_proto().get_output().get_size(),
             ..Shape::default()
@@ -83,12 +87,13 @@ impl Shape {
     /// condition, another parameter list, another width of a value the function
     /// returned, or another argument list of a call both have; and with
     /// `structure`, more gotos.
-    pub fn worse_than(&self, before: &Shape, structure: bool) -> bool {
+    pub fn worse_than(&self, before: &Shape, structure: bool, arms_once: bool) -> bool {
+        let gotos = |s: &Shape| if arms_once { s.arm_gotos } else { s.gotos };
         self.switch_conditions > before.switch_conditions
             || self.params != before.params
             || (before.output != 0 && self.output != before.output)
             || self.calls.iter().any(|(at, args)| before.calls.get(at).is_some_and(|b| b != args))
-            || (structure && self.gotos > before.gotos)
+            || (structure && gotos(self) > gotos(before))
     }
 }
 
@@ -97,6 +102,12 @@ impl Shape {
 /// ([`goto_rewrites`](crate::p8_structure::kuna_gotonext::goto_rewrites)) neither
 /// leaves out nor prints as `break;`, and the edges of multi-goto blocks.
 pub(crate) fn printed_gotos(data: &Funcdata) -> int4 {
+    census(data, false)
+}
+
+/// [`printed_gotos`], with `arms_once` leaving out the goto block of a switch's
+/// head, whose edges are the switch's arms.
+fn census(data: &Funcdata, arms_once: bool) -> int4 {
     let graph = data.sblocks_ref();
     let Some(root) = graph.root else { return 0 };
     let rw = crate::p8_structure::kuna_gotonext::goto_rewrites(
@@ -116,8 +127,11 @@ pub(crate) fn printed_gotos(data: &Funcdata) -> int4 {
                 }
             }
             BlockType::MultiGoto => {
+                let arms = blk.get_parent().is_some_and(|p| graph.block(p).get_type() == BlockType::Switch);
                 if let crate::block::BlockKind::MultiGoto { gotoedges, .. } = blk.kind() {
-                    n += gotoedges.len() as int4;
+                    if !(arms_once && arms) {
+                        n += gotoedges.len() as int4;
+                    }
                 }
             }
             BlockType::Switch => {
@@ -183,7 +197,10 @@ impl ActionLowerSwitchKeep {
         }
         let shape = Shape::measure(data);
         let mut withdrawn = false;
-        for i in 0..n {
+        for i in (0..n).rev() {
+            if withdrawn {
+                break;
+            }
             let installed = {
                 let store = self.store.borrow();
                 let rec = &store.records(data)[i];
@@ -198,7 +215,7 @@ impl ActionLowerSwitchKeep {
             }
             match (&rec.shape_without, installed) {
                 (None, false) => rec.shape_without = Some(shape.clone()),
-                (Some(before), true) if { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG keep {:?} vs {:?}", shape, before); } shape.worse_than(before, !rec.base_shape) && std::env::var_os("KUNA_BSW_NOKEEP").is_none() } => {
+                (Some(before), true) if { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG keep bits={} armgotos {}->{} gotos {}->{} conds {}->{} params {}->{} output {}->{} calls-differ {:?}", rec.bits, before.arm_gotos, shape.arm_gotos, before.gotos, shape.gotos, before.switch_conditions, shape.switch_conditions, before.params, shape.params, before.output, shape.output, shape.calls.iter().filter(|(at, args)| before.calls.get(*at).is_some_and(|b| b != *args)).map(|(at, args)| (at.get_offset(), args.clone(), before.calls.get(at).cloned())).collect::<Vec<_>>()); } shape.worse_than(before, !rec.base_shape, rec.bits || std::env::var_os("KUNA_BSW_CENSUS_ALL").is_some()) && std::env::var_os("KUNA_BSW_NOKEEP").is_none() } => {
                     rec.value.state = ValueState::Withdrawn;
                     withdrawn = true;
                 }
