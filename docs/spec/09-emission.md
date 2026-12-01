@@ -591,7 +591,7 @@ same kind of `ChainSlot` without `clause`, armed in `PrintC.chain_clause`
 and moved onto the operator stack only at its branch, so the statements
 before the test do not take it: its test is parenthesized when its first
 token binds more loosely than the chain's operator. This holds under both
-values. Without it the second clause of a chain nested in a comma-separated
+values, in C output. Without it the second clause of a chain nested in a comma-separated
 clause printed `s, a || (b || c) && (t, d)`, which C reads as
 `s, (a || ((b || c) && (t, d)))` rather than the
 `(s, a || b || c) && (t, d)` the blocks compute (u-boot's
