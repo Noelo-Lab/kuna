@@ -3583,11 +3583,15 @@ selector's sign bit set. The labels are read off the tree rather than the mask,
 so the equality and range tests of a binary-search tree whose leaf is a bit
 test fold into the same switch.
 
-A tree is refused when a case body or the default is also entered from a block
-outside it that the head does not dominate: openssh's `channel_still_open`
-continues its loop when `c == NULL` through the block its switch's `continue`
-arms reach, and the structurer lists that test before the switch and drops its
-jump.
+A case body or default that code before the switch also jumps to stays a case.
+openssh's `channel_still_open` continues its loop when `c == NULL` through the
+block its switch's `continue` arms reach; the structurer leaves a case with a
+predecessor outside the switch to the exit rule (chapter 08, continue cases),
+so the null test prints in front of the switch as `if (!c) continue;`, and the
+fold-entry check there keeps any fold that would move that jump from printing.
+The re-roll refused such a tree while the structurer dropped the jump instead;
+admitting it matched 10 more functions of the decbench unoptimized corpus
+(`channel_still_open` and three others of its kind in `ssh` and `sshd`).
 
 The record installs straight to its bodies
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs (Funcdata::kuna_install_lowered_switch)`),
