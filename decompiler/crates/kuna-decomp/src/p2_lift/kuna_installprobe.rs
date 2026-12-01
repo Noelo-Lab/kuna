@@ -18,50 +18,36 @@
 //! When that install declines, the function keeps the pass it has; otherwise it
 //! restarts as before.
 
+use std::cell::RefCell;
+
 use kuna_base::error::KunaResult;
 
 use crate::action::{breakflags, ActionContext};
 use crate::architecture::Architecture;
 use crate::funcdata::Funcdata;
-use crate::p2_lift::kuna_loweredswitch::{install_records, KunaLoweredSwitchRecord};
+use crate::p2_lift::kuna_loweredswitch::{install_records, key_for_func, KunaLoweredSwitchRecord, KunaLsKey};
 
-/// What a pass knows about a restart requested for a bit-test switch.
-#[derive(Clone, Debug, Default)]
-pub struct InstallProbe {
-    /// The pass dropped a call it lifted.
-    dropped_call: bool,
-    /// The restarts the pass requested.
-    requests: u32,
-    /// The records detection restarted for, with `requests` after its request.
-    pending: Option<(u32, Vec<KunaLoweredSwitchRecord>)>,
+thread_local! {
+    /// The records detection last restarted a function for, by function.
+    static OFFERED: RefCell<Option<(KunaLsKey, Vec<KunaLoweredSwitchRecord>)>> = const { RefCell::new(None) };
 }
 
-impl InstallProbe {
-    /// Note that simplification dropped a call.
-    pub(crate) fn note_dropped_call(&mut self) {
-        self.dropped_call = true;
+/// Offer `recs` for a probe right after detection requested the restart for
+/// them, when no restart was pending before: a lone bit-test record on a pass
+/// that dropped a call. A later restart request disarms it.
+pub(crate) fn offer(fd: &mut Funcdata, recs: &[KunaLoweredSwitchRecord]) {
+    if fd.kuna_dropped_call() && recs.len() == 1 && recs[0].bits {
+        fd.kuna_arm_install_probe();
+        OFFERED.with(|o| *o.borrow_mut() = Some((key_for_func(fd), recs.to_vec())));
     }
+}
 
-    /// Note a restart request.
-    pub(crate) fn note_restart_request(&mut self) {
-        self.requests = self.requests.wrapping_add(1);
-    }
-
-    /// Offer `recs` for a probe right after detection requested the restart
-    /// for them, when no restart was pending before: a lone bit-test record on
-    /// a pass that dropped a call.
-    pub(crate) fn offer(&mut self, recs: &[KunaLoweredSwitchRecord]) {
-        if self.dropped_call && recs.len() == 1 && recs[0].bits {
-            self.pending = Some((self.requests, recs.to_vec()));
-        }
-    }
-
-    /// The offered records, when nothing requested a restart since.
-    pub(crate) fn take_sole(&mut self) -> Option<Vec<KunaLoweredSwitchRecord>> {
-        match self.pending.take() {
-            Some((at, recs)) if at == self.requests => Some(recs),
-            _ => None,
-        }
+/// The records offered for `fd`, when nothing requested a restart since.
+pub(crate) fn take_sole(fd: &mut Funcdata) -> Option<Vec<KunaLoweredSwitchRecord>> {
+    let armed = fd.kuna_take_install_probe();
+    match OFFERED.with(|o| o.borrow_mut().take()) {
+        Some((key, recs)) if armed && key == key_for_func(fd) => Some(recs),
+        _ => None,
     }
 }
 

@@ -1435,7 +1435,7 @@ impl ActionLowerSwitchDetect {
                 data.set_restart_pending(true);
                 if sole {
                     let recs = self.store.borrow().records(data).to_vec();
-                    data.kuna_install_probe_mut().offer(&recs);
+                    crate::p2_lift::kuna_installprobe::offer(data, &recs);
                 }
                 1
             }

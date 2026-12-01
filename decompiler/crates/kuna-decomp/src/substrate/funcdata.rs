@@ -76,6 +76,10 @@ pub mod funcdata_flags {
     pub const typerecovery_exceeded: uint4 = 0x4000;
     /// Set if normalization will be performed
     pub const normalization_on: uint4 = 0x8000;
+    /// (kuna `loweredswitch auto`) Simplification dropped a call this pass lifted.
+    pub const kuna_dropped_call: uint4 = 0x10000;
+    /// (kuna `loweredswitch auto`) Detection's restart request is the latest.
+    pub const kuna_install_probe: uint4 = 0x20000;
 }
 
 /// \brief Container for data structures associated with a single function
@@ -337,9 +341,6 @@ pub struct Funcdata {
     /// (kuna `earlyrestart`) Set when heritage bumped a space's dead-code delay
     /// in this pass: the analysis is about to be thrown away and redone.
     kuna_restart_now: bool,
-    /// (kuna `loweredswitch auto`) What this pass knows about a restart
-    /// requested for a bit-test switch.
-    kuna_install_probe: crate::p2_lift::kuna_installprobe::InstallProbe,
     /// (kuna `deadwaves`) While a rule pool's pass records it, every op
     /// dead-op removal took out and the Varnodes it read
     /// (`infra/action.rs (ActionPool::apply_wave)`).
@@ -937,7 +938,6 @@ impl Funcdata {
             kuna_chainfold_given_up: false,
             kuna_chainfold_granted: false,
             kuna_restart_now: false,
-            kuna_install_probe: Default::default(),
             dead_wave_log: None,
             dead_cascade_now: false,
             render_budget: None,
@@ -2532,7 +2532,7 @@ impl Funcdata {
     /// remaining annotation Varnodes.  A no-op if the op has no registered spec.
     pub fn delete_call_specs(&mut self, op: OpId) {
         if let Some(idx) = self.qlst.iter().position(|fc| fc.get_op() == op) {
-            self.kuna_install_probe.note_dropped_call();
+            self.flags |= funcdata_flags::kuna_dropped_call;
             self.affecting_ops_changed();
             self.qlst.remove(idx);
         }
@@ -2891,10 +2891,23 @@ impl Funcdata {
         self.kuna_restart_now = true;
     }
 
-    /// (kuna `loweredswitch auto`) What this pass knows about a restart
-    /// requested for a bit-test switch.
-    pub(crate) fn kuna_install_probe_mut(&mut self) -> &mut crate::p2_lift::kuna_installprobe::InstallProbe {
-        &mut self.kuna_install_probe
+    /// (kuna `loweredswitch auto`) Did this pass drop a call it lifted?
+    pub(crate) fn kuna_dropped_call(&self) -> bool {
+        (self.flags & funcdata_flags::kuna_dropped_call) != 0
+    }
+
+    /// (kuna `loweredswitch auto`) Arm the install probe for the restart just
+    /// requested; any later request disarms it.
+    pub(crate) fn kuna_arm_install_probe(&mut self) {
+        self.flags |= funcdata_flags::kuna_install_probe;
+    }
+
+    /// (kuna `loweredswitch auto`) Was the install probe armed and not
+    /// disarmed since? Disarms it.
+    pub(crate) fn kuna_take_install_probe(&mut self) -> bool {
+        let armed = (self.flags & funcdata_flags::kuna_install_probe) != 0;
+        self.flags &= !funcdata_flags::kuna_install_probe;
+        armed
     }
 
     /// (kuna `deadcascade`) Set whether dead-op removal in the running pool
@@ -3697,11 +3710,8 @@ impl Funcdata {
     }
     /// Toggle whether analysis needs to be restarted (C++ `setRestartPending`).
     pub fn set_restart_pending(&mut self, val: bool) {
-        if val {
-            self.kuna_install_probe.note_restart_request();
-        }
         self.flags = if val {
-            self.flags | funcdata_flags::restart_pending
+            (self.flags | funcdata_flags::restart_pending) & !funcdata_flags::kuna_install_probe
         } else {
             self.flags & !funcdata_flags::restart_pending
         };
@@ -4827,7 +4837,9 @@ impl Funcdata {
             | funcdata_flags::typerecovery_on
             | funcdata_flags::double_precis_on
             | funcdata_flags::restart_pending
-            | funcdata_flags::normalization_on);
+            | funcdata_flags::normalization_on
+            | funcdata_flags::kuna_dropped_call
+            | funcdata_flags::kuna_install_probe);
         self.clean_up_index = 0;
         self.high_level_index = 0;
         self.cast_phase_index = 0;
@@ -4839,7 +4851,6 @@ impl Funcdata {
         self.kuna_chainfold_given_up = false;
         self.kuna_chainfold_granted = false;
         self.kuna_restart_now = false;
-        self.kuna_install_probe = Default::default();
         self.kuna_infertypes_settled = false;
         self.kuna_latch_joins = 0;
         self.kuna_latch_blocks.clear();

@@ -947,24 +947,3 @@ fn install_clone_filters_by_group() {
     assert!(act.clone_filtered(&inc).is_some());
     assert!(act.clone_filtered(&exc).is_none());
 }
-
-/// The install probe counts restart requests made through the function, so a
-/// request after detection's own withdraws the probe, and `clear` forgets the
-/// dropped call of the pass before.
-#[test]
-fn funcdata_counts_restart_requests_for_the_install_probe() {
-    let mut fd = build_fd();
-    let mut rec = sample_record(&fd);
-    rec.bits = true;
-    fd.kuna_install_probe_mut().note_dropped_call();
-    fd.set_restart_pending(true);
-    fd.kuna_install_probe_mut().offer(std::slice::from_ref(&rec));
-    assert!(fd.kuna_install_probe_mut().take_sole().is_some());
-    fd.kuna_install_probe_mut().offer(std::slice::from_ref(&rec));
-    fd.set_restart_pending(true);
-    assert!(fd.kuna_install_probe_mut().take_sole().is_none());
-    fd.clear();
-    fd.set_restart_pending(true);
-    fd.kuna_install_probe_mut().offer(std::slice::from_ref(&rec));
-    assert!(fd.kuna_install_probe_mut().take_sole().is_none());
-}

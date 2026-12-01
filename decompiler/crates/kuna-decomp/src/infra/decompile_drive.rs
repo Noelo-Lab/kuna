@@ -1482,7 +1482,7 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> 
         // (kuna `loweredswitch auto`) A restart requested only for a bit-test
         // switch whose install declines would compute this pass again.
         if reflow_requested && !abandoned && fd.has_restart_pending() && reflows + 1 < MAX_REFLOW {
-            if let Some(recs) = fd.kuna_install_probe_mut().take_sole() {
+            if let Some(recs) = crate::p2_lift::kuna_installprobe::take_sole(fd) {
                 if crate::p2_lift::kuna_installprobe::declines(arch, fd, recs, seeded_store)? {
                     fd.set_restart_pending(false);
                 }
