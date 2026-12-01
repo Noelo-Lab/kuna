@@ -729,6 +729,7 @@ pub struct ConsoleProgram {
     /// that passed none, which is what keeps the plane free.
     assertions: Rc<[crate::assertions::Directive]>,
     function_assertion_slots: Rc<[usize]>,
+    pub(crate) prototype_checks: crate::kuna_prototype_inputs::Checks,
     /// One slot per [`Self::assertions`] entry: what became of that directive.
     /// `None` until something claims it, so a directive no surface reached is
     /// still distinguishable from one that was applied.
@@ -739,6 +740,7 @@ pub struct ConsoleProgram {
     /// the decompile loop, because the drive rebuilds the `Funcdata` and the
     /// symbol-table prototype link does not survive that rebuild.
     pending_prototypes: BTreeMap<String, kuna_decomp::fspec::PrototypePieces>,
+    pending_prototype_entries: BTreeMap<Address, kuna_decomp::fspec::PrototypePieces>,
     /// Raw-input address-unit width and whether bit zero is an ARM state bit.
     raw_address_units: Option<(u64, bool)>,
     /// (kuna) The loader's **import pointer slots** as half-open `[lo, hi)` VMA
@@ -1432,6 +1434,8 @@ impl ConsoleProgram {
     /// Deliberately conservative: it only ever returns an entry the enumeration
     /// already knows, so an address that is not a discovered function start is
     /// still `None` and the caller keeps decompiling exactly where it was asked.
+    /// The cached inventory is address-ordered with one record per entry, so this
+    /// is a binary search, not a copy of the list per address (issue #1978).
     pub fn find_entry_at(&self, vma: u64) -> Option<FunctionEntry> {
         let vma = if self.is_declared_entry(vma) { vma } else {
             self.function_address_aliases.get(&vma).copied().unwrap_or(vma)
@@ -1440,9 +1444,11 @@ impl ConsoleProgram {
         if !self.anonymous_entries.is_empty() {
             return self.find_compact_entry_at(want);
         }
-        self.function_entries_canonical()
-            .into_iter()
-            .find(|e| e.addr.get_offset() == want)
+        let entries = self.function_entries_shared();
+        entries
+            .binary_search_by_key(&want, |e| e.addr.get_offset())
+            .ok()
+            .map(|at| entries[at].clone())
     }
 
     /// The address `selector` resolves to: a mapped numeric address with its
@@ -2725,6 +2731,7 @@ impl ConsoleProgram {
         {
             self.callwide_unavailable("selected function flow or storage assertions lack a full image proof");
         }
+        self.prototype_checks = Default::default();
         self.assertion_outcomes = vec![None; directives.len()];
         self.function_assertion_slots = directives.iter().enumerate()
             .filter(|(_, d)| d.body.is_function_scoped() && d.body.cross_function_prototype().is_none())
@@ -2785,7 +2792,17 @@ impl ConsoleProgram {
 
     /// The prototype parked for `func`, if any.
     pub fn pending_prototype(&self, func: &str) -> Option<&kuna_decomp::fspec::PrototypePieces> {
-        self.pending_prototypes.get(func)
+        let entry = self.resolve_entry(&EntrySelector::Name(func.to_owned())).ok();
+        self.pending_prototype_at(entry.as_ref().map(|e| &e.addr), func)
+    }
+
+    pub(crate) fn pending_prototype_at(&self, entry: Option<&Address>, name: &str) -> Option<&kuna_decomp::fspec::PrototypePieces> {
+        entry.and_then(|addr| self.pending_prototype_entries.get(addr))
+            .or_else(|| self.pending_prototypes.get(name))
+    }
+
+    pub(crate) fn remember_prototype(&mut self, target: &crate::assertions::ProtoTarget, pieces: kuna_decomp::fspec::PrototypePieces) {
+        crate::kuna_qualifiedstorage::remember(&mut self.pending_prototypes, &mut self.pending_prototype_entries, target, pieces);
     }
 
     /// Declare a function at `addr` — the in-process twin of the console
@@ -4622,8 +4639,10 @@ fn empty_program(
         entry_names: std::cell::RefCell::new(None),
         assertions: Rc::default(),
         function_assertion_slots: Rc::default(),
+        prototype_checks: Default::default(),
         assertion_outcomes: Vec::new(),
         pending_prototypes: BTreeMap::new(),
+        pending_prototype_entries: BTreeMap::new(),
         raw_address_units: None,
         import_slots: Default::default(),
         function_address_aliases: BTreeMap::new(),
@@ -4828,7 +4847,7 @@ pub(crate) fn bootstrap_image(
         let _load = enter_load(options, from_env);
         bootstrap_mz_bytes(path, &bytes, target, languages, isa)
     } else {
-        bootstrap_object(path, target, languages, isa, options, from_env)
+        bootstrap_object(path, None, target, languages, isa, options, from_env)
     }
 }
 
@@ -5173,9 +5192,12 @@ pub fn bootstrap_from_object_with_isa(
 /// they publish the image's Go toolchain version in
 /// [`GOVERSION_ENV`](kuna_decomp::kuna_goreg::GOVERSION_ENV) (cleared for a
 /// non-Go image). An explicit-options load leaves the environment alone and
-/// never reads it. The options are in force from the first byte read.
+/// never reads it. The options are in force from the first byte read. `read`
+/// is the file's bytes when the caller already holds them; `path` then only
+/// names the image.
 pub(crate) fn bootstrap_object(
     path: &str,
+    read: Option<Vec<u8>>,
     target: &str,
     languages: &(impl Languages + ?Sized),
     isa: Option<ArmIsa>,
@@ -5186,15 +5208,22 @@ pub(crate) fn bootstrap_object(
     let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
     let registry = build_registry();
 
-    let (bytes, load_notes) = match kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)? {
+    let mapped = match read {
+        Some(_) => None,
+        None => kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)?,
+    };
+    let (bytes, load_notes) = match mapped {
         Some(bytes) => (bytes, Vec::new()),
         None => {
             // Read the image bytes once: reused for the loader AND the analysis-pass
             // object::File view (the analyzers need a parsed object the loader drops).
-            let bytes = match kuna_analysis::loader::kuna_dyldcache::read_selected_image(Path::new(path)) {
-                Some(image) => image.map_err(|e| KunaError::lowlevel(format!("{path}: {e}")))?,
-                None => std::fs::read(path)
-                    .map_err(|e| KunaError::lowlevel(format!("Unable to open image file: {path}: {e}")))?,
+            let bytes = match read {
+                Some(bytes) => bytes,
+                None => match kuna_analysis::loader::kuna_dyldcache::read_selected_image(Path::new(path)) {
+                    Some(image) => image.map_err(|e| KunaError::lowlevel(format!("{path}: {e}")))?,
+                    None => std::fs::read(path)
+                        .map_err(|e| KunaError::lowlevel(format!("Unable to open image file: {path}: {e}")))?,
+                },
             };
             // (kuna `kernelcache`) IMG4 / IM4P / LZFSE / complzss unwrapping and MH_FILESET
             // entry selection, ahead of every other normalization.
@@ -5416,6 +5445,9 @@ pub(crate) fn bootstrap_object(
     let elfv1_tocs = loader.elfv1_descriptors().entry_tocs();
     let image_elfv1_toc = !loader.elfv1_descriptors().0.is_empty();
     let elf_functions = loader.elf_function_provenance().clone();
+    let call_imports: Vec<u64> = elf_functions.imports.iter().copied()
+        .chain(loader.reloc_symbols().iter().filter(|s| s.undefined).map(|s| s.vma))
+        .collect();
     let loader_aliases = loader.func_symbol_aliases();
 
     // (kuna `litpoolconst`) The image's executable read-only regions, read off the
@@ -5581,6 +5613,8 @@ pub(crate) fn bootstrap_object(
     let description = sleigh.base().unwrap().get_description().to_string();
 
     let mut prog = empty_program(sleigh, registry, ProgramContainer::Object, description);
+    prog.arch_mut().loader_call_imports = Rc::new(call_imports.iter()
+        .map(|&entry| Address::new(Rc::clone(&code_space), entry)).collect());
     if let Some(linkage) = mips_linkage {
         let (elf32, little) = (linkage.elf32, linkage.little);
         prog.arch_mut().loader_transfer_sites = Rc::new(linkage.transfers.into_iter()

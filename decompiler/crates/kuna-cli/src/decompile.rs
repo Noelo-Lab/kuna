@@ -432,6 +432,12 @@ fn assertion_outcomes(
     selected: Option<&str>,
 ) -> Vec<kuna_console::assertions::Outcome> {
     use kuna_console::assertions::Outcome;
+    if directives.is_empty() {
+        return Vec::new();
+    }
+    let prototype_warning = out.lines().rev().find_map(|raw| {
+        console_text(raw.trim()).strip_prefix("Prototype input warning for ")?.rsplit_once('\t')
+    });
     let failures = command_failures(out);
     let refusals: String = out
         .lines()
@@ -474,6 +480,15 @@ fn assertion_outcomes(
             }
         })
         .collect();
+    if let Some((line, reason)) = prototype_warning {
+        if let Some(i) = directives.iter().rposition(|d| {
+            matches!(d.body, kuna_console::assertions::Body::Prototype { .. })
+                && crate::assertdecl::console_form(d, selected).is_ok_and(|form| form.line == line)
+        }) {
+            outcomes[i].status = "rejected";
+            outcomes[i].detail = Some(reason.to_owned());
+        }
+    }
     let applied: Vec<bool> = outcomes.iter().map(|o| o.status == "applied").collect();
     let binds = |d: &kuna_console::assertions::Directive| crate::assertdecl::console_form(d, selected).is_ok();
     for i in kuna_console::assertions::restated_callees(directives, |i| applied[i], binds) {
@@ -1354,7 +1369,11 @@ fn run_in_process(req: &SingleRequest) -> i32 {
         });
     } else {
         argv.push("--functions".into());
-        argv.push(req.target.to_string());
+        argv.push(if req.target.starts_with('@') {
+            format!("@{}", req.target)
+        } else {
+            req.target.to_string()
+        });
     }
     if req.raw_image {
         argv.push("--raw-image".into());

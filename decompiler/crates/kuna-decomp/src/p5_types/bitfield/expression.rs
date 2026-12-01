@@ -57,6 +57,8 @@ pub struct BitFieldExpression {
     /// Offset of structure containing bitfield in encompassStruct (C++
     /// `offsetToBitStruct`).
     pub offset_to_bit_struct: int4,
+    /// Parent types and ordinary fields traversed to reach the bitfield owner.
+    pub member_path: Vec<(Rc<Datatype>, crate::dtype::TypeField)>,
 }
 
 impl BitFieldExpression {
@@ -73,7 +75,7 @@ impl BitFieldExpression {
     /// given data-type, then — given the least significant bit of the bitfield —
     /// descend into the structure immediately containing the bitfield (which may
     /// be a different, nested structure).
-    fn get_structures(&mut self, dt: &Rc<Datatype>, init_byte_off: int4, least_bit_off: int4, is_big_endian: bool) {
+    fn get_structures(&mut self, dt: &Rc<Datatype>, init_byte_off: int4, access_size: int4, least_bit_off: int4, is_big_endian: bool) {
         self.the_struct = None;
         self.byte_range_offset = if init_byte_off < 0 { 0 } else { init_byte_off };
         let encompass_struct: Rc<Datatype> = match dt.get_metatype() {
@@ -97,23 +99,22 @@ impl BitFieldExpression {
         let least_byte = least_bit_off / 8;
         if is_big_endian {
             // offset += (dt->getSize() - leastBitOff - 1);
-            offset += (dt.get_size() - least_byte - 1) as i64;
+            offset += i64::from(access_size - least_byte - 1);
         } else {
             offset += least_byte as i64;
         }
         let mut the_struct = encompass_struct;
         self.offset_to_bit_struct = 0;
-        // C++ `for(;;)`: descend while `getSubType` yields a nested struct.  The
-        // three break conditions (no subtype, a non-struct subtype, or a getSubType
-        // error which the struct walk never raises) collapse into one `while let`.
-        while let Ok((Some(tmp_dt), newoff)) = the_struct.get_sub_type(offset) {
-            if tmp_dt.get_metatype() != type_metatype::TYPE_STRUCT {
+        self.member_path.clear();
+        while let Some(field) = the_struct.struct_field_containing(offset) {
+            if field.field_type.get_metatype() != type_metatype::TYPE_STRUCT {
                 break;
             }
-            // offsetToBitStruct += (offset-newoff);
-            self.offset_to_bit_struct += (offset - newoff) as int4;
-            offset = newoff;
-            the_struct = tmp_dt;
+            let child = Rc::clone(&field.field_type);
+            self.member_path.push((Rc::clone(&the_struct), field.clone()));
+            self.offset_to_bit_struct += field.offset;
+            offset -= i64::from(field.offset);
+            the_struct = child;
         }
         self.the_struct = Some(the_struct);
     }
@@ -122,13 +123,11 @@ impl BitFieldExpression {
     /// `BitFieldExpression::recoverStructurePointer`, expression.cc:440-456).
     ///
     /// `vn` is the pointer input into the LOAD/STORE; `offset` is the byte range
-    /// offset.  If the access is already at offset 0 and the pointer's size
-    /// matches the structure, the pointer is returned as-is; otherwise a PTRSUB
-    /// writing the pointer at the matching offset is unwrapped.
+    /// offset. Keep the pointer at offset zero, including a PTRSUB selecting a
+    /// nested structure there. A matching nonzero PTRSUB selects its storage.
     fn recover_structure_pointer(&self, data: &Funcdata, vn: VarnodeId, offset: int4) -> Option<VarnodeId> {
         let v = data.vbank().get(vn)?;
-        let struct_size = self.the_struct.as_ref().map(|s| s.get_size()).unwrap_or(-1);
-        if offset == 0 && struct_size == v.get_size() {
+        if offset == 0 {
             return Some(vn);
         } else if v.is_written() {
             let ptr_sub = v.get_def()?;
@@ -141,10 +140,7 @@ impl BitFieldExpression {
                 }
             }
         }
-        if offset != 0 {
-            return None;
-        }
-        Some(vn)
+        None
     }
 }
 
@@ -161,7 +157,7 @@ pub fn get_pull_field(data: &Funcdata, pull: OpId) -> Option<TypeBitField> {
     let bit_size = data.vbank().get(o.get_in(2)?)?.get_offset() as int4;
     let is_big = data.vbank().get(in_vn)?.get_space().is_big_endian();
     let dt = data.vn_type_read_facing(in_vn, pull);
-    expr.get_structures(&dt, 0, least_bit_off, is_big);
+    expr.get_structures(&dt, 0, data.vbank().get(in_vn)?.get_size(), least_bit_off, is_big);
     let the_struct = expr.the_struct.as_ref()?;
     let in_size = data.vbank().get(in_vn)?.get_size();
     let range = BitRange::new(
@@ -206,7 +202,7 @@ impl InsertExpression {
             let least_bit_off = data.vbank().get(o.get_in(2)?)?.get_offset() as int4;
             let bit_size = data.vbank().get(o.get_in(3)?)?.get_offset() as int4;
             let sym_type = Rc::clone(sym_type);
-            expr.get_structures(&sym_type, hb.kuna_symbol_offset(), least_bit_off, spc.is_big_endian());
+            expr.get_structures(&sym_type, hb.kuna_symbol_offset(), v.get_size(), least_bit_off, spc.is_big_endian());
             let the_struct = expr.the_struct.as_ref()?;
             let range = BitRange::new(
                 expr.byte_range_offset - expr.offset_to_bit_struct,
@@ -308,7 +304,7 @@ impl InsertStoreExpression {
         let least_bit_off = data.vbank().get(io.get_in(2)?)?.get_offset() as int4;
         let bit_size = data.vbank().get(io.get_in(3)?)?.get_offset() as int4;
         let def_facing = data.vn_type_def_facing(value);
-        self.expr.get_structures(&def_facing, 0, least_bit_off, spc.is_big_endian());
+        self.expr.get_structures(&def_facing, 0, val_v.get_size(), least_bit_off, spc.is_big_endian());
         let the_struct = match &self.expr.the_struct {
             Some(s) => Rc::clone(s),
             None => return None,
@@ -334,6 +330,65 @@ impl InsertStoreExpression {
     }
 }
 
+/// The whole aggregate underneath an implied, representation-preserving value projection.
+struct AggregateValue {
+    base: VarnodeId,
+    read: OpId,
+    ty: Rc<Datatype>,
+    offset: i32,
+    named: bool,
+}
+
+impl AggregateValue {
+    fn recover(data: &Funcdata, input: VarnodeId, pull: OpId) -> Option<Self> {
+        let mut base = input;
+        let mut read = pull;
+        let mut offset = 0i32;
+        let mut v = data.vbank().get(base)?;
+        while v.is_implied() {
+            let Some(def) = v.get_def() else { break };
+            let op = data.obank().get(def)?;
+            if matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
+                let proto = data.get_call_specs(data.get_call_specs_index(def)?).proto();
+                let ty = proto.get_output_type()?.clone();
+                return Some(Self { base, read, ty, offset, named: false });
+            }
+            let parent = op.get_in(0)?;
+            let source = data.vbank().get(parent)?;
+            match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST if source.get_size() == v.get_size() => {}
+                OpCode::CPUI_SUBPIECE => {
+                    let cut = data.vbank().get(op.get_in(1)?)?;
+                    if !cut.is_constant() { return None; }
+                    let cut = i32::try_from(cut.get_offset()).ok()?;
+                    let excess = source.get_size().checked_sub(v.get_size())?;
+                    if !(0..=excess).contains(&cut) { return None; }
+                    let big = source.get_space().is_big_endian();
+                    offset = offset.checked_add(if big { excess - cut } else { cut })?;
+                }
+                _ => break,
+            }
+            read = def;
+            base = parent;
+            v = source;
+        }
+        if v.is_implied() || v.get_def().and_then(|op| data.obank().get(op)).is_some_and(|op| op.not_printed()) {
+            return None;
+        }
+        let symbol = v.get_high().and_then(|high| data.high_bank().get(high));
+        let (ty, named) = if let Some(h) = symbol.filter(|h| h.kuna_symbol_type().is_some()) {
+            offset = offset.checked_add(h.kuna_symbol_offset().max(0))?;
+            (h.kuna_symbol_type()?.clone(), true)
+        } else {
+            let high = v.get_high().and_then(|h| crate::kuna_declhightype::type_representative(data, h));
+            let ty = high.and_then(|id| data.vbank().get(id)).map(|node| node.get_type().clone())
+                .unwrap_or_else(|| data.vn_type_read_facing(base, read));
+            (ty, false)
+        };
+        Some(Self { base, read, ty, offset, named })
+    }
+}
+
 /// A read of a bitfield via a ZPULL or SPULL operator (C++ `PullExpression`,
 /// expression.hh:222-229).
 ///
@@ -352,6 +407,8 @@ pub struct PullExpression {
     /// `true` if the pull reads a bound symbol (no LOAD) — the symbol-detail
     /// render path (C++ `symbol != null`).
     pub has_symbol: bool,
+    /// Aggregate expression to render when the pull input selects a subpiece of it.
+    pub value_base: Option<(VarnodeId, OpId)>,
 }
 
 impl PullExpression {
@@ -364,6 +421,7 @@ impl PullExpression {
             load_op: None,
             struct_ptr: None,
             has_symbol: false,
+            value_base: None,
         };
         me.recover(data, pull);
         me
@@ -373,6 +431,10 @@ impl PullExpression {
         let po = data.obank().get(pull)?;
         let in_vn = po.get_in(0)?;
         let in_v = data.vbank().get(in_vn)?;
+        let least_bit_off = data.vbank().get(po.get_in(1)?)?.get_offset() as int4;
+        let bit_size = data.vbank().get(po.get_in(2)?)?.get_offset() as int4;
+        let in_size = in_v.get_size();
+        let big = in_v.get_space().is_big_endian();
         let dt: Rc<Datatype>;
         let offset: int4;
         let spc;
@@ -385,18 +447,32 @@ impl PullExpression {
             dt = data.vn_type_read_facing(in_vn, pull);
             offset = 0;
         } else {
-            // symbol = inVn->getHigh()->getSymbol(); if null return.
-            let high = in_v.get_high()?;
-            let hb = data.high_bank().get(high)?;
-            let sym_type = hb.kuna_symbol_type()?;
-            self.has_symbol = true;
+            if let Some(value) = AggregateValue::recover(data, in_vn, pull) {
+                self.expr.get_structures(&value.ty, value.offset, in_size, least_bit_off, big);
+                if let Some(owner) = &self.expr.the_struct {
+                    let bits = BitRange::new(self.expr.byte_range_offset - self.expr.offset_to_bit_struct,
+                        in_size, least_bit_off, bit_size, big);
+                    if let Some(field) = owner.find_matching_bit_field(&bits) {
+                        self.expr.bitfield = Some(field);
+                        self.value_base = Some((value.base, value.read));
+                        self.has_symbol = value.named;
+                        return Some(());
+                    }
+                }
+            }
             spc = Rc::clone(in_v.get_space());
-            dt = Rc::clone(sym_type);
-            offset = hb.kuna_symbol_offset();
+            let high = in_v.get_high().and_then(|id| data.high_bank().get(id));
+            if let Some((symbol, off)) = high.and_then(|h| Some((h.kuna_symbol_type()?, h.kuna_symbol_offset()))) {
+                self.has_symbol = true;
+                dt = Rc::clone(symbol);
+                offset = off;
+            } else {
+                // A subpiece expression can itself have the type of the nested structure.
+                dt = data.vn_type_read_facing(in_vn, pull);
+                offset = 0;
+            }
         }
-        let least_bit_off = data.vbank().get(po.get_in(1)?)?.get_offset() as int4;
-        let bit_size = data.vbank().get(po.get_in(2)?)?.get_offset() as int4;
-        self.expr.get_structures(&dt, offset, least_bit_off, spc.is_big_endian());
+        self.expr.get_structures(&dt, offset, in_v.get_size(), least_bit_off, spc.is_big_endian());
         let the_struct = match &self.expr.the_struct {
             Some(s) => Rc::clone(s),
             None => return None,

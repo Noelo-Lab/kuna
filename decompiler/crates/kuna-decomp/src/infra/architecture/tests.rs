@@ -118,7 +118,7 @@ fn kuna_anchor_flags_default_to_div_values() {
     assert!(arch.tail_call_tables);
     assert!(arch.switch_multi_pred);
     assert!(arch.region_loop_refine);
-    assert_eq!(arch.goto_reduce, crate::p8_structure::kuna_gotoreduce::GotoReduceMode::On);
+    assert_eq!(arch.goto_reduce, crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Auto);
     assert!(arch.flatten_ifelse);
     assert!(arch.revert_cross_jumps);
     assert!(arch.dedup_ite_tail);
@@ -334,6 +334,26 @@ fn build_arch_from_sla(sla_rel: &str) -> Option<Architecture> {
     let mut sleigh = Sleigh::new(Box::new(DummyImg), Box::new(ContextInternal::new()));
     sleigh.initialize_from_sla(&sla).expect("initialize from sla");
     Some(Architecture::new("ARM:LE:32:v7", sleigh))
+}
+
+#[test]
+fn sve_word_broadcast_uses_processor_evidence_with_a_numeric_session_id() {
+    let mut arch = build_arch_from_sla("Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
+        .expect("compiled AArch64 spec");
+    arch.archid = String::from("0");
+    arch.init_post_engine().expect("initialize native user ops");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
+
+    let pspec = repo_root().join("specs/Ghidra/Processors/AARCH64/data/languages/AARCH64.pspec");
+    arch.set_pspec_xml(std::fs::read(pspec).expect("read AArch64 processor spec"));
+    arch.parse_processor_config().expect("decode AArch64 processor spec");
+    let handle = arch.build_arch_handle();
+    assert!(handle.sve_dup_s_userop.is_some());
+    assert!(handle.sve_cntb_userop.is_some());
+
+    arch.set_pspec_xml(b"<processor_spec/>".to_vec());
+    arch.parse_processor_config().expect("replace processor spec");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
 }
 
 #[test]

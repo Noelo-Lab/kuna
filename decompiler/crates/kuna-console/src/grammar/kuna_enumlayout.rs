@@ -31,7 +31,11 @@ impl CParse<'_> {
             return Ok(None);
         }
         self.next()?;
-        let spec = self.specifier_qualifier_list()?;
+        let mut layout = super::kuna_recordlayout::Layout::default();
+        let spec = self.specifier_qualifier_list(&mut layout)?;
+        if !layout.is_plain() {
+            return self.layout_error("A packed or aligned enum is not supported");
+        }
         let Some(tp) = spec.type_specifier else {
             return self.syntax_error();
         };

@@ -13,6 +13,11 @@
 use super::*;
 use crate::printlanguage::{parentheses, ReversePolish};
 
+/// The Linux host the C round trips build and run on (kuna-cli's copy).
+#[allow(dead_code)]
+#[path = "../../../../kuna-cli/tests/common/linux_host.rs"]
+mod linux_host;
+
 #[test]
 fn max_line_size_bounds_the_comment_indent_and_survives_markup() {
     let mut print = PrintC::new();
@@ -2710,6 +2715,7 @@ mod w10_printc_cast_render {
     }
 
     fn execute_float_slice_expressions(cases: &[(type_metatype, u64, &str, String)]) {
+        use super::linux_host::OnLinux;
         use std::process::Command;
         let stem = std::env::temp_dir().join(format!(
             "kuna-float-slices-{}-{}",
@@ -2762,7 +2768,7 @@ mod w10_printc_cast_render {
                 &["rustc"]
             };
             for compiler in compilers {
-                if Command::new(compiler).arg("--version").output().is_err() {
+                if Command::new(compiler).arg("--version").on_linux().output().is_err() {
                     continue;
                 }
                 for optimized in [false, true] {
@@ -2792,6 +2798,7 @@ mod w10_printc_cast_render {
                         .arg(&file)
                         .arg("-o")
                         .arg(&executable)
+                        .on_linux()
                         .output()
                         .unwrap();
                     assert!(
@@ -2800,7 +2807,7 @@ mod w10_printc_cast_render {
                         String::from_utf8_lossy(&built.stderr)
                     );
                     assert!(
-                        Command::new(&executable).status().unwrap().success(),
+                        Command::new(&executable).on_linux().status().unwrap().success(),
                         "{compiler} optimized={optimized}"
                     );
                     std::fs::remove_file(executable).unwrap();
@@ -2995,6 +3002,18 @@ mod w10_printc_cast_render {
             let text = printer.emit_mut().output_str();
             assert!(text.starts_with("SUB"), "{text}");
             assert!(!text.contains("union"), "{text}");
+            let lane = fd.new_constant(4, 2);
+            fd.op_set_input(op, lane, 1).unwrap();
+            let mut printer = PrintC::new();
+            printer.set_output_stream();
+            printer.op_push_ir(&fd, &arch, op, None);
+            let text = printer.emit_mut().output_str();
+            let expected = format!(
+                "(short)(((union {{ {} from; {} to; }}){{ .from = workspace }}).to >> 0x10)",
+                if size == 4 { "float" } else { "double" },
+                if size == 4 { "unsigned int" } else { "unsigned long long" }
+            );
+            assert_eq!(text, expected);
             let zero = fd.new_constant(4, 0);
             fd.op_set_input(op, zero, 1).unwrap();
             fd.vbank_mut().get_mut(source).unwrap().update_type(named(
@@ -3490,3 +3509,154 @@ mod pointer_argument_records {
 }
 
 mod rust_literal_atoms;
+
+/// (kuna) An absolute index is resolved against the space the base points into,
+/// not the default data space: a Harvard target whose default space is code must
+/// still find a named object in its word-addressed data space.
+///
+/// The two-space fixture here is the smallest layout that reaches the rule: a
+/// byte-addressed default `code` space and a `wordsize=2` `data` space that is
+/// not the default.  A byte-addressed data space cannot exercise it, because a
+/// constant address that lands inside an object there folds into an
+/// address-exact `PTRSUB` and never reaches `index_offset_names_object`.  The
+/// base is the constant DATA spacebase address zero, so the named address is
+/// the index itself, the narrowed form the byte-stride `PTRADD` rule keeps.
+#[test]
+fn an_absolute_index_finds_an_object_in_a_non_default_word_space() {
+    use std::rc::Rc;
+
+    use kuna_base::address::{Address, RangeList};
+    use kuna_base::partmap::PartMap;
+    use kuna_base::space::{
+        addrspace_flags, spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace,
+    };
+
+    use crate::context::{ArchContext, GlobalEntry, GlobalQuery};
+    use crate::dtype::TypeFactory as _;
+
+    fn fixture(object_size: u64) -> (Funcdata, VarnodeId, VarnodeId, Rc<AddrSpace>, Rc<AddrSpace>) {
+        let mut manage = AddrSpaceManager::new();
+        manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manage.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let code = manage
+            .insert_space(Rc::new(AddrSpace::new(
+                spacetype::IPTR_PROCESSOR,
+                "code",
+                false,
+                4,
+                1,
+                3,
+                addrspace_flags::hasphysical,
+                1,
+                1,
+            )))
+            .unwrap();
+        let data = manage
+            .insert_space(Rc::new(AddrSpace::new(
+                spacetype::IPTR_PROCESSOR,
+                "data",
+                false,
+                2,
+                2,
+                4,
+                addrspace_flags::hasphysical,
+                1,
+                1,
+            )))
+            .unwrap();
+        manage
+            .set_default_code_space(manage.get_space_by_name("code").unwrap().get_index())
+            .unwrap();
+        // No `set_default_data_space`: the default data space stays `code`.
+        assert_eq!(
+            manage.get_default_data_space().unwrap().get_name(),
+            "code",
+            "the fixture needs a Harvard default-space split"
+        );
+
+        let mut ctx = ArchContext::new(manage);
+        ctx.types = Some(Rc::new(crate::dtype::TypeFactoryImpl::new()));
+        let code_space = Rc::clone(ctx.manage().get_space_by_name("code").unwrap());
+        let data_space = Rc::clone(ctx.manage().get_space_by_name("data").unwrap());
+        let types = ctx.types_rc().expect("type factory");
+        types.setup_sizes(Some(4), 8, 8);
+        let bank = Rc::new(crate::dtype::Datatype::new(
+            object_size as int4,
+            crate::dtype::type_metatype::TYPE_UNKNOWN,
+        ));
+        ctx.global_query = Some(Rc::new(GlobalQuery::new(
+            vec![GlobalEntry {
+                space_index: data_space.get_index(),
+                first: 0,
+                last: object_size - 1,
+                size: object_size as int4,
+                all_flags: 0,
+                addrtied: true,
+                uselimit: RangeList::default(),
+                symbol_name: "data_bank".to_owned(),
+                symbol_offset: 0,
+                symbol_type: Some(bank),
+                scope_path: Vec::new(),
+                is_function: false,
+                func_inject_id: -1,
+                func_no_return: false,
+                func_extra_pop: None,
+                symbol_id: 1,
+            }],
+            RangeList::default(),
+            PartMap::default(),
+        )));
+
+        let glb = Rc::new(ctx);
+        let entry = Address::new(Rc::clone(&code_space), 0x1000);
+        let mut fd = Funcdata::new("f", "f", glb, entry, 0x1000_0000, 0x40).unwrap();
+
+        // The base is the DATA spacebase constant: a pointer to the data
+        // space's `TypeSpacebase`, flagged `spacebase`, exactly as
+        // `construct_const_spacebase` builds it.
+        let types = fd.get_arch().types_rc().expect("type factory");
+        let sb = types
+            .get_type_spacebase(Rc::clone(&data_space), &Address::new_invalid())
+            .unwrap();
+        let ptr = types.get_type_pointer(2, sb, 2).unwrap();
+        let base = fd.new_constant(2, 0);
+        fd.vbank_mut()
+            .get_mut(base)
+            .unwrap()
+            .update_type_locked(ptr, true, true);
+        fd.vbank_mut().get_mut(base).unwrap().set_spacebase();
+        let index = fd.new_constant(2, 0x8000);
+        (fd, base, index, code_space, data_space)
+    }
+
+    // `0x8000` is inside a 64 KiB object at data offset 0.  The lookup must run
+    // in `data`; in `code` (the default data space) it would find nothing.
+    let (fd, base, index, _code, _data) = fixture(0x1_0000);
+    assert_eq!(
+        PrintC::pointer_value_space(&fd, base).map(|s| s.get_name().to_owned()),
+        Some("data".to_owned()),
+        "the base names the data space"
+    );
+    assert!(
+        fd.get_arch()
+            .query_container_global(
+                &kuna_base::address::Address::new(std::rc::Rc::clone(&_data), 0x8000),
+                1,
+                &kuna_base::address::Address::new_invalid()
+            )
+            .is_some(),
+        "the object covers 0x8000 in the data space"
+    );
+    assert!(
+        PrintC::index_offset_names_object(&fd, fd.get_arch().manage(), base, index, 2, 0),
+        "0x8000 names data_bank in the data space"
+    );
+
+    // The same bits name no object when the object ends below them, whichever
+    // space is consulted: the rule is a containment test, not a space test.
+    let (fd, base, index, _code, _data) = fixture(0x4000);
+    assert!(
+        !PrintC::index_offset_names_object(&fd, fd.get_arch().manage(), base, index, 2, 0),
+        "0x8000 is past the end of a 16 KiB object"
+    );
+}

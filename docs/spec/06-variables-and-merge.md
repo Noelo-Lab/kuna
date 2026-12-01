@@ -766,6 +766,16 @@ parameter in one variable, and if the reload that follows a call clobbering the
 same storage is called redundant and silenced, the emitted C returns the call's
 result on a path where the binary returns the parameter.
 
+Upstream looks only at the HighVariable's own instances. A variable that is a
+piece of a larger symbol shares its storage with the pieces laid over it, and a
+write of one of those changes it as well: a two-byte slot copied to, its two
+bytes then written one at a time, and the slot copied to again from the same
+source had the second COPY, which restores the slot, silenced. The writes of
+every variable whose piece intersects the high's piece count as intervening
+(`kuna_overlapwrites.rs (overlapping_writes)`), except those of ops already
+marked non-printing: a PIECE or SUBPIECE view of storage its inputs occupy
+writes nothing.
+
 The copy marker also runs
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_undefinedcopy.rs` for trim
 copies whose source is an INDIRECT creation explicitly marked as killed by a
@@ -2615,10 +2625,22 @@ The local holding a reach's base must also be able to hold it
 integers or unknowns, which ends at the next local and which the store writes by
 byte (`v1[i]`, `((char *)v5)[i]` for the `int4 v5[4]` an ARM word read gives), or,
 for a bounded reach, a float local; in both cases holding all of a bounded
-reach. Any other local is spoiled: a scalar has a fixed size an unbounded index
-can run past, and an array of other elements may not be indexable by byte at
-all (a 16-byte SSE zero-initializer at the base types the buffer `undefined16
-v1[2]`, printed as `v1[0][a0 % 0x18] = a1`, which does not compile). A float
+reach. A 1-, 2-, 4- or 8-byte integer or unknown scalar counts as a one-element
+array of its type. It is what the open range at the base becomes when the next
+local starts one element above it: an ARM handler that saves its second
+argument with `push {r0, r1, r4, lr}` above a 4-byte buffer it zeroes with a
+word store maps the buffer as `uint4 v5` below `uint4 v6`, and the walk writes
+it by byte (`v2 = &v5; ... *(uint1 *)v2 = *a0;`). An unbounded index can run
+past it as past any array that ends at the next local, and the slot check above
+withdraws the guard when anything a guard INDIRECT names lies there. Spoiling
+such a scalar would print the unguarded analysis, which reads the value stored
+before the indexed store in place of the bytes it writes: the zero folds into
+the byte read and deletes the test and call after the walk, and an x86-64
+`((char *)&v1)[a0] = a1` into an `unsigned short v1 = 0x1234` returns
+`0x1234`. Any other local is
+spoiled: an array of other elements may not be indexable by byte at all (a
+16-byte SSE zero-initializer at the base types the buffer `undefined16 v1[2]`,
+printed as `v1[0][a0 % 0x18] = a1`, which does not compile). A float
 piece is spoiled when no single local covers it, or when its local is read as
 an integer while a member of that variable is typed float
 (`kuna_storereach.rs (read_only_as_float)`): such a read prints as a cast,
@@ -3797,6 +3819,11 @@ COPY or arithmetic operations after lifting, so the ordinary STORE-only alias
 check is insufficient. Known frame ranges use byte overlap; unresolved pointers
 may observe locally aliased storage, while literal global addresses cannot name
 this frame. Marker versions are not writes. The check is enabled by stackviews.
+In a recovered body whose policy asks for it (`BodyPolicy::loads_before_frame_writes`,
+chapter [10](10-deobfuscation.md)) it is always on and counts every write of an
+address-tied frame Varnode: a devirtualized body's frame writes are direct
+COPYs, its reads go through computed addresses, and a read with two uses was
+printed inside both, the second after a write of the slot it reads.
 
 The bounded local policy (always on) is
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_localstackviews.rs`.

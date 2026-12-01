@@ -40,6 +40,10 @@ f30f1efa554889e5897dfc8b45fc83e83083f8360f97c284d2752648baff037e0000007e0089c148
        shared epilogue, so turn it off throughout to isolate earlyreturn. -->
   <com>option returndup off</com>
   <com>option earlyreturn off</com>
+  <!-- the witness is a range check and mask bit test, which loweredswitch auto
+       re-rolls into its switch in an unoptimized function; `on` keeps the
+       bit test this case was written against. -->
+  <com>option loweredswitch on</com>
   <com>lo fu f</com>
   <com>decompile</com>
   <com>print C</com>

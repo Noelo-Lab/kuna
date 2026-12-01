@@ -1,0 +1,147 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!-- GNU as
+.arch armv8.2-a+sve
+.text
+load_words:
+ dup z3.s, w3
+ whilelo p2.s, wzr, w2
+ ld1w {z3.s}, p2/z, [x1]
+ ptrue p1.s
+ st1w {z3.s}, p1, [x0]
+ mov w0, #1
+ ret
+load_before:
+ dup z3.s, w3
+ whilelo p2.s, wzr, w2
+ ld1w {z3.s}, p2/z, [x1, #-1, mul vl]
+ ptrue p1.s
+ st1w {z3.s}, p1, [x0]
+ mov w0, #1
+ ret
+load_index:
+ dup z3.s, w4
+ whilelo p2.s, wzr, w2
+ ld1w {z3.s}, p2/z, [x1, x3, lsl #2]
+ ptrue p1.s
+ st1w {z3.s}, p1, [x0]
+ mov w0, #1
+ ret
+store_broadcast:
+ dup z3.s, w1
+ ptrue p1.s
+ st1w {z3.s}, p1, [x0]
+ mov w0, #1
+ ret
+merge_words:
+ dup z3.s, w3
+ whilelo p2.s, wzr, w2
+ add z3.s, p2/m, z3.s, z3.s
+ ptrue p1.s
+ st1w {z3.s}, p1, [x0]
+ mov w0, #1
+ ret
+gather_words:
+ ldr z3, [x2]
+ ptrue p1.s
+ ld1w {z3.s}, p1/z, [x1, z3.s, uxtw #2]
+ st1w {z3.s}, p1, [x0]
+ mov w0, #1
+ ret
+broadcast_direct:
+ ptrue p1.s
+ dup z3.s, w1
+ st1w {z3.s}, p1, [x0]
+ mov w0, #1
+ ret
+stack_words:
+ sub sp, sp, #64
+ ldr z1, [x1]
+ ptrue p1.s, vl4
+ st1w {z1.s}, p1, [sp]
+ ptrue p2.s, vl1
+ mov x3, #1
+ ld1w {z2.s}, p2/z, [sp, x3, lsl #2]
+ st1w {z2.s}, p2, [x0]
+ add sp, sp, #64
+ mov w0, #1
+ ret
+discard_load:
+ ptrue p1.s
+ ld1w {z2.s}, p1/z, [x0]
+ mov w0, #1
+ ret
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+6338a005e20fa22523a840a5e1e3982503e440e520008052c0035fd6
+6338a005e20fa22523a84fa5e1e3982503e440e520008052c0035fd6
+8338a005e20fa225234843a5e1e3982503e440e520008052c0035fd6
+2338a005e1e3982503e440e520008052c0035fd6
+6338a005e20fa22563088004e1e3982503e440e520008052c0035fd6
+43408085e1e398252344238503e440e520008052c0035fd6
+e1e398252338a00503e440e520008052c0035fd6
+ff0301d12140808581e09825e1e740e522e09825230080d2e24b43a502e840e5ff03019120008052c0035fd6
+e1e3982502a440a520008052c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="load_words"/>
+<symbol space="ram" offset="0x101c" name="load_before"/>
+<symbol space="ram" offset="0x1038" name="load_index"/>
+<symbol space="ram" offset="0x1054" name="store_broadcast"/>
+<symbol space="ram" offset="0x1068" name="merge_words"/>
+<symbol space="ram" offset="0x1084" name="gather_words"/>
+<symbol space="ram" offset="0x109c" name="broadcast_direct"/>
+<symbol space="ram" offset="0x10b0" name="stack_words"/>
+<symbol space="ram" offset="0x10dc" name="discard_load"/>
+</binaryimage>
+<script>
+  <com>lo fu load_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu load_before</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu load_index</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store_broadcast</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu merge_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu gather_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu broadcast_direct</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu stack_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu discard_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LD1W: base-only load drops the seed argument" min="1" max="1">load_words\(unsigned long a0,unsigned long a1,unsigned int a2\)</stringmatch>
+<stringmatch name="LD1W: base and predicate reach the stored zeroing load" min="1" max="1">v1 = SVE_ld1w_s_vl\(SVE_whilelo\([^)]*\),a1,0\);
+SVE_st1w\(v1,SVE_ptrue\([^)]*\),a0,0\);</stringmatch>
+<stringmatch name="LD1W: negative VL displacement is sign extended" min="1" max="1">SVE_ld1w_s_vl\(SVE_whilelo\([^)]*\),a1,0xffffffffffffffff\)</stringmatch>
+<stringmatch name="LD1W: word index stays live and the fifth argument disappears" min="1" max="1">load_index\(unsigned long a0,unsigned long a1,unsigned int a2,unsigned long a3\)</stringmatch>
+<stringmatch name="LD1W: scalar base and full-width word index reach the load" min="1" max="1">SVE_ld1w_s_index\(SVE_whilelo\([^)]*\),a1,a3\)</stringmatch>
+<stringmatch name="DUP: a live broadcast supplies the stored vector" min="1" max="1">v1 = SVE_dup_s\(a1\);
+SVE_st1w\(v1,SVE_ptrue\([^)]*\),a0,0\);</stringmatch>
+<stringmatch name="LD1W: merging arithmetic keeps its scalar seed" min="1" max="1">merge_words\(unsigned long a0,unsigned long a1,unsigned int a2,unsigned int a3\)</stringmatch>
+<stringmatch name="LD1W: the merging add result reaches the store" min="1" max="1">v1 = SVE_dup_s\(a3\);
+v1 = SVE_add\(v1,SVE_whilelo\([^)]*\),v1,v1\);
+SVE_st1w\(v1,SVE_ptrue\([^)]*\),a0,0\);</stringmatch>
+<stringmatch name="LD1W: gather keeps the destination as its vector index" min="1" max="1">v2 = SVE_ldr\([^,]+,a2,0\);
+v4 = SVE_ptrue\([^,]+,0x1f\);
+SVE_st1w\(SVE_ld1w\(([^,]+,)?v4,a1,v2,0\),v4,a0,0\);</stringmatch>
+<stringmatch name="DUP: the word broadcast can be stored directly" min="1" max="1">SVE_st1w\(SVE_dup_s\(a1\),v2,a0,0\);</stringmatch>
+<stringmatch name="LD1W: index one reads the stack buffer written by the store" min="1" max="1">SVE_st1w\(v3,SVE_ptrue\(v4,4\),v1,0\);
+v6 = SVE_ptrue\(v5,1\);
+SVE_st1w\(SVE_ld1w_s_index\(v6,v1,1\),v6,a0,0\);</stringmatch>
+<stringmatch name="LD1W: an unused memory load can still fault" min="1" max="1">SVE_ld1w_s_vl\(SVE_ptrue\([^)]*\),a0,0\);
+return 1;</stringmatch>
+</decompilertest>

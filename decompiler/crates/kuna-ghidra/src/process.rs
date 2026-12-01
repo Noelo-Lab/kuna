@@ -1158,7 +1158,14 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
             CommandKind::DecompileAt => {}
         }
         if let Some(slot) = cmd.slot {
-            if let Some(session) = self.archlist[slot].as_ref() {
+            if let Some(session) = self.archlist[slot].as_mut() {
+                if cmd.kind == CommandKind::DecompileAt {
+                    if let Some(arch) = &session.architecture {
+                        for message in arch.types_impl().take_wire_warnings() {
+                            session.print_message(&message);
+                        }
+                    }
+                }
                 write_burst(self.client.borrow_mut().sout_mut(), BURST_MESSAGE_OPEN)?;
                 self.client
                     .borrow_mut()
@@ -1198,10 +1205,12 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
 /// (release.yml exports it job-wide), the workspace Cargo version on dev
 /// builds.
 pub fn kuna_banner_text() -> String {
-    format!(
-        "Kuna v{}",
-        option_env!("KUNA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-    )
+    format!("Kuna v{}", kuna_version())
+}
+
+/// The version `kuna_ghidra --version` and the banner report.
+pub fn kuna_version() -> &'static str {
+    option_env!("KUNA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// The DIV-77 ghidra-mode defaults layer (applied at registerProgram AND on

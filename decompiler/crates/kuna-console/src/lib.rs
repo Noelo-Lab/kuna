@@ -53,6 +53,7 @@ pub mod consolemain;
 mod kuna_buildstamp_fingerprint;
 pub mod assertions;
 mod kuna_qualifiedstorage;
+mod kuna_prototype_inputs;
 pub mod assertsyntax;
 mod kuna_callproto;
 pub mod kuna_cheader;

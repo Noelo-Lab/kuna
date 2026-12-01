@@ -31,7 +31,7 @@
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="ITANIUMRTTI-MACHO-CLASSIC #1: off leaves the vptr stores as addresses" min="1" max="1">v\d+ = 0x40a0;</stringmatch>
-<stringmatch name="ITANIUMRTTI-MACHO-CLASSIC #2: on names Square's vptr" min="1" max="1">v\d+ = Square_vptr;</stringmatch>
-<stringmatch name="ITANIUMRTTI-MACHO-CLASSIC #3: on names Circle's vptr" min="1" max="1">v\d+ = Circle_vptr;</stringmatch>
+<stringmatch name="ITANIUMRTTI-MACHO-CLASSIC #1: off leaves the vptr stores as addresses" min="1" max="1">v\d+ = \(a1\) \? 0x4058 : 0x40a0;</stringmatch>
+<stringmatch name="ITANIUMRTTI-MACHO-CLASSIC #2: on names Square's vptr" min="1" max="1">v\d+ = \(a1\) \? Circle_vptr : Square_vptr;</stringmatch>
+<stringmatch name="ITANIUMRTTI-MACHO-CLASSIC #3: on names Circle's vptr" min="1" max="1">v\d+ = \(a1\) \? Circle_vptr :</stringmatch>
 </decompilertest>

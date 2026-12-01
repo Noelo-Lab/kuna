@@ -101,6 +101,9 @@ pub struct IteAssignMatch {
     pub else_op: Option<OpId>,
     /// The assignment target (`true_op`'s output; storage-equal to `else_op`'s).
     pub dest: VarnodeId,
+    /// `else_op` is the condition leaf's last statement, which the select
+    /// replaces ([`crate::p8_structure::kuna_truthselect`]).
+    pub hoisted: bool,
 }
 
 /// \brief Rewrite a two-arm assignment diamond to a `?:` ternary (a port of angr's
@@ -197,8 +200,8 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
 /// Under `iteregion auto` the branch's record in an unoptimized function
 /// decides ([`crate::p8_structure::kuna_o0select`]): a recorded statement never
 /// matches, and a recorded conditional value matches with computed arms, with
-/// arms that write the same variable through different storage, and as an `if`
-/// without an `else` (`v = c ? A : v`).
+/// arms that write the same variable through different storage, as an `if`
+/// without an `else` (`v = c ? A : v`), and over a folded `&&`/`||` condition.
 pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
     let g = data.sblocks_ref();
     let blk = g.block(n);
@@ -216,18 +219,24 @@ pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatc
     // CBRANCH.  Leading statements are allowed (e.g. the `flags &= ~IFF_x` that
     // precedes each `_PF` diamond) — the printer emits them normally *before* the
     // ternary, so nothing is lost.
-    let cbranch = cond_cbranch(data, cond_block)?;
     use crate::p8_structure::kuna_o0select::{form_of, Form};
+    let cbranch = match cond_cbranch(data, cond_block) {
+        Some(op) => op,
+        None => chain_cbranch(data, cond_block).filter(|&op| form_of(data, op) == Some(Form::Value))?,
+    };
     let form = form_of(data, cbranch);
     let value = form == Some(Form::Value);
-    if form == Some(Form::Statement) || blk.get_size() == 2 && !value {
+    if form == Some(Form::Statement) {
         return None;
+    }
+    if blk.get_size() == 2 && !value {
+        return crate::p8_structure::kuna_truthselect::matched(data, cond_block, cbranch, true_clause);
     }
 
     // Each arm: a single leaf whose only printed op is a pure value assignment.
     let (true_op, dest_true) = single_assign_arm(data, true_clause, value)?;
     if blk.get_size() == 2 {
-        return Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: None, dest: dest_true });
+        return Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: None, dest: dest_true, hoisted: false });
     }
     let (else_op, dest_else) = single_assign_arm(data, blk.get_block(2), value)?;
 
@@ -237,7 +246,7 @@ pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatc
         return None;
     }
 
-    Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: Some(else_op), dest: dest_true })
+    Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: Some(else_op), dest: dest_true, hoisted: false })
 }
 
 fn same_high(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
@@ -291,6 +300,16 @@ fn cond_cbranch(data: &Funcdata, id: BlockId) -> Option<OpId> {
         return None;
     }
     Some(op)
+}
+
+/// The terminal `CBRANCH` of a condition component that is a folded `&&`/`||`
+/// chain ([`crate::p8_structure::kuna_iteboolean::cond_terminal_cbranch`]).
+fn chain_cbranch(data: &Funcdata, id: BlockId) -> Option<OpId> {
+    let tail = crate::p8_structure::kuna_itecondlist::cond_list_tail(data, id);
+    if data.sblocks_ref().block(tail).get_type() != BlockType::Condition {
+        return None;
+    }
+    crate::p8_structure::kuna_iteboolean::cond_terminal_cbranch(data, tail, 0)
 }
 
 /// If the structured leaf `id` is an arm whose single printed op is a pure

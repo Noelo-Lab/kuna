@@ -1058,37 +1058,25 @@ is b_3031=0b00 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & 
 
 # CASP{,A,AL,L} size=0b01 (b_3031)
 
-:casp^cas_var aa_Xs, aa_Xss, aa_Xt, aa_Xtt, [Rn_GPR64xsp]
-is b_3031=0b01 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Xs & aa_Xss & aa_Xt & aa_Xtt & Rn_GPR64xsp
+Xs_pair2: aa_Xss is aa_Xss { export aa_Xss; }
+Xs_pair2: xzr is aa_Xss=30 & xzr { tmp:8 = 0; export tmp; }
+Xt_pair2: aa_Xtt is aa_Xtt { export aa_Xtt; }
+Xt_pair2: xzr is aa_Xtt=30 & xzr { export 0:8; }
+
+:casp^cas_var aa_Xs, Xs_pair2, aa_Xt, Xt_pair2, [Rn_GPR64xsp]
+is b_3031=0b01 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Xs & Xs_pair2 & aa_Xt & Xt_pair2 & Rn_GPR64xsp
 {
-	local tmp_s:8 = aa_Xs;
-	local tmp_ss:8 = aa_Xss;
-	local tmp_t:8 = aa_Xt;
-	local tmp_tt:8 = aa_Xtt;
-
-@if DATA_ENDIAN == "little"
-	# for little endian, swap Xss/Xs and Xtt/Xt
-	tmp_s = aa_Xss;
-	tmp_ss = aa_Xs;
-	tmp_t = aa_Xtt;
-	tmp_tt = aa_Xt;
-@endif
-
-	local tmp_addr:8 = Rn_GPR64xsp;
-	local tmp_d:8 = *:8 tmp_addr;
-	tmp_addr = tmp_addr + 8;
-	local tmp_dd:8 = *:8 tmp_addr;
-
-	if (tmp_d != tmp_s) goto <skip>;
-	if (tmp_dd != tmp_ss) goto <skip>;
-
-	tmp_addr = Rn_GPR64xsp;
-	*:8 tmp_addr = tmp_t;
-	tmp_addr = tmp_addr + 8;
-	*:8 tmp_addr = tmp_tt;
+	# The first register corresponds to the lower address in either byte order.
+	local addr2:8 = Rn_GPR64xsp + 8;
+	local first:8 = *:8 Rn_GPR64xsp;
+	local second:8 = *:8 addr2;
+	if (first != aa_Xs) goto <skip>;
+	if (second != Xs_pair2) goto <skip>;
+	*:8 Rn_GPR64xsp = aa_Xt;
+	*:8 addr2 = Xt_pair2;
 <skip>
-	aa_Xs = tmp_d;
-	aa_Xss = tmp_dd;
+	aa_Xs = first;
+	Xs_pair2 = second;
 }
 
 # C6.2.45 CAS, CASA, CASAL, CASL page C6-1223 line 71996 MATCH x88a07c00/mask=xbfa07c00

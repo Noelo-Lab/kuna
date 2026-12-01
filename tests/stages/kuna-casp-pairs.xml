@@ -1,0 +1,68 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!-- GNU as
+.arch armv8.1-a+lse
+.text
+.global exchange, compare_zero, store_zero
+.type exchange,%function
+.type compare_zero,%function
+.type store_zero,%function
+exchange:
+ mov x4,#3
+ mov x5,#7
+ mov x2,#11
+ mov x3,#19
+ casp x4,x5,x2,x3,[x0]
+ stp x4,x5,[x1]
+ ret
+compare_zero:
+ mov x9,x30
+ mov x30,#5
+ mov x2,#13
+ mov x3,#23
+ caspa x30,xzr,x2,x3,[x0]
+ str x30,[x1]
+ ret x9
+store_zero:
+ mov x9,x30
+ mov x4,#17
+ mov x5,#29
+ mov x30,#31
+ caspl x4,x5,x30,xzr,[x0]
+ stp x4,x5,[x1]
+ ret x9
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+640080d2e50080d2620180d2630280d2027c2448241400a9c0035fd6
+e9031eaabe0080d2a20180d2e30280d2027c7e483e0000f920015fd6
+e9031eaa240280d2a50380d2fe0380d21efc2448241400a920015fd6
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="exchange"/>
+<symbol space="ram" offset="0x101c" name="compare_zero"/>
+<symbol space="ram" offset="0x1038" name="store_zero"/>
+</binaryimage>
+<script>
+  <com>parse line extern void exchange(long *pair, long *observed);</com>
+  <com>parse line extern void compare_zero(long *pair, long *observed);</com>
+  <com>parse line extern void store_zero(long *pair, long *observed);</com>
+  <com>lo fu exchange</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu compare_zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store_zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CASP: compare the first and second words in register order" min="1" max="1">if \(\(v1 == 3\) &amp;&amp; \(v2 == 7\)\)</stringmatch>
+<stringmatch name="CASP: store the first replacement at the base" min="1" max="1">\*pair = 0xb;</stringmatch>
+<stringmatch name="CASP: store the second replacement at base plus eight" min="1" max="1">pair\[1\] = 0x13;</stringmatch>
+<stringmatch name="CASP: compare the second word with zero for X30 and XZR" min="1" max="1">\(v1 == 5\) &amp;&amp; \(!pair\[1\]\)</stringmatch>
+<stringmatch name="CASP: store zero for the second replacement from XZR" min="1" max="1">pair\[1\] = 0;</stringmatch>
+<stringmatch name="CASP: read the old first word at the base" min="3" max="3">v1 = \*pair;</stringmatch>
+<stringmatch name="CASP: read the old second word at base plus eight" min="2" max="2">v2 = pair\[1\];</stringmatch>
+<stringmatch name="CASP: write back the old first word" min="3" max="3">\*observed = v1;</stringmatch>
+<stringmatch name="CASP: write back the old second word" min="2" max="2">observed\[1\] = v2;</stringmatch>
+</decompilertest>

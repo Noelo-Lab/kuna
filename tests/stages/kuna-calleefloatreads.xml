@@ -97,7 +97,7 @@
 <stringmatch name="calleefloatreads #4: by default caller takes the int it converts" min="1" max="1">^void caller\(int4 a0\)$</stringmatch>
 <stringmatch name="calleefloatreads #5: both passes forward pass's own xmm0 to half" min="2" max="2">v1 = \(float8\)half\(a0\); // tail-call</stringmatch>
 <stringmatch name="calleefloatreads #6: neither pass hands a variadic callee the float getf left in xmm0" min="2" max="2">^  vf\(k\);$</stringmatch>
-<stringmatch name="calleefloatreads #7: main takes argc alone" min="1" max="1">^int4 main\(int4 argc\)$</stringmatch>
+<stringmatch name="calleefloatreads #7: main takes argc alone" min="1" max="1">^int4 main\(int4 argc\)( // ternary)?$</stringmatch>
 <stringmatch name="calleefloatreads #8: main passes -7.5f to set_gi_bits" min="1" max="1">^  set_gi_bits\(dat_2070\);$</stringmatch>
 <stringmatch name="calleefloatreads #9: main passes the double it computes to wrapnegd" min="1" max="1">^  wrapnegd\(\(float8\)argc \* dat_2080\);$</stringmatch>
 <stringmatch name="calleefloatreads #10: twocalls takes the d0 it forwards" min="1" max="1">^float8 twocalls\(float8 a0\)$</stringmatch>

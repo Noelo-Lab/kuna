@@ -381,6 +381,32 @@ pub(crate) fn head_compare_operand(
     home: &Address,
     size: int4,
 ) -> Option<HeadOperand> {
+    head_operand(data, head, cbranch, home, size, false)
+}
+
+/// [`head_compare_operand`] for a compare of the switch value plus a constant
+/// (the `x - min` a bit-test switch compares): the walk also follows a register
+/// written by adding a constant to, or subtracting one from, a location, and
+/// follows copies and passes a write that extends a location into itself as
+/// it does for a selector held in a temporary.
+pub(crate) fn head_compare_operand_through_offset(
+    data: &Funcdata,
+    head: BlockId,
+    cbranch: OpId,
+    home: &Address,
+    size: int4,
+) -> Option<HeadOperand> {
+    head_operand(data, head, cbranch, home, size, true)
+}
+
+fn head_operand(
+    data: &Funcdata,
+    head: BlockId,
+    cbranch: OpId,
+    home: &Address,
+    size: int4,
+    through_offset: bool,
+) -> Option<HeadOperand> {
     let home_space = home.get_space()?.get_index();
     let home_temp = home.get_space()?.get_type() == spacetype::IPTR_INTERNAL;
     let mut ops = Vec::new();
@@ -428,7 +454,7 @@ pub(crate) fn head_compare_operand(
                 .iter()
                 .enumerate()
                 .rev()
-                .filter(|&(_, &o)| !(home_temp && extends_into_itself(data, o, space, off, sz)))
+                .filter(|&(_, &o)| !((home_temp || through_offset) && extends_into_itself(data, o, space, off, sz)))
                 .find_map(|(p, &o)| overlap(o).map(|exact| (o, p, exact)));
             let candidate = !home_temp && space == home_space && v.get_size() == size;
             if let Some((o, p, exact)) = prior {
@@ -440,11 +466,19 @@ pub(crate) fn head_compare_operand(
                         continue;
                     }
                 }
-                if home_temp && exact && data.obank().get(o)?.code() == OpCode::CPUI_COPY {
+                if (home_temp || through_offset) && exact && data.obank().get(o)?.code() == OpCode::CPUI_COPY {
                     if seen.insert(o) {
                         work.push((data.obank().get(o)?.get_in(0)?, p));
                     }
                     continue;
+                }
+                if through_offset && exact {
+                    if let Some(inner) = offset_input(data, o) {
+                        if seen.insert(o) {
+                            work.push((inner, p));
+                        }
+                        continue;
+                    }
                 }
             }
             match prior {
@@ -491,6 +525,18 @@ pub(crate) fn head_compare_operand(
         }
     }
     found
+}
+
+/// The non-constant input of `op` when it adds a constant to it or subtracts
+/// one from it.
+fn offset_input(data: &Funcdata, op: OpId) -> Option<VarnodeId> {
+    let o = data.obank().get(op)?;
+    let konst = |i: int4| o.get_in(i).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_constant());
+    match o.code() {
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if konst(1) && !konst(0) => o.get_in(0),
+        OpCode::CPUI_INT_ADD if konst(0) && !konst(1) => o.get_in(1),
+        _ => None,
+    }
 }
 
 /// Whether `op` zero- or sign-extends a location into storage whose low bytes
