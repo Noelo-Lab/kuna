@@ -114,12 +114,6 @@ pub(crate) enum Arg {
     Double,
 }
 
-impl Arg {
-    fn size(self) -> i32 {
-        if self == Arg::Word { 4 } else { 8 }
-    }
-}
-
 /// The arguments a printf format consumes, in order, on a 32-bit target, or
 /// `None` for a format this reading does not cover (positional `%N$`, an unknown
 /// conversion).
