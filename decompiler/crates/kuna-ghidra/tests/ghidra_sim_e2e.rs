@@ -630,8 +630,12 @@ const PIN_FAILLOG_VARDECL_UNRESOLVED: [usize; 3] = [0, 0, 0];
 // inside it, so the function is decompiled a second time without the join to
 // compare gotos (the joined form keeps fewer), and that second decompile re-asks
 // the p-code of instructions this session had already decoded.
-const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2382;
-const PIN_FAILLOG_DECODED_INSTS: usize = 1048;
+// (kuna `callkeep`) RAISED the total 2382 -> 2388 and the DISTINCT count
+// 1048 -> 1049, with every rendered pin above it unchanged. A callee whose own
+// walk stopped at a returning call has its call tree read, past those calls,
+// until a body writes the return storage: one instruction no earlier probe read.
+const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2388;
+const PIN_FAILLOG_DECODED_INSTS: usize = 1049;
 // Whole-session getMappedSymbols traffic: Phase 2 pinned this at 0 (the
 // providers did not exist); Phase 3 pins the real query-through traffic —
 // every distinct global address the pipeline probes, answered once (holes and
