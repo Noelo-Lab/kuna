@@ -653,7 +653,21 @@ impl FlowEnvironment for ArchFlowEnv {
             arch.tail_call_jumps,
             dest_is_known_function,
             dest_is_self,
+            || self.is_import_stub(dest),
         )
+    }
+
+    fn is_import_stub(&self, dest: &Address) -> bool {
+        let arch = self.arch();
+        if !arch.tail_call_jumps {
+            return false;
+        }
+        let Some(memory) = arch.manage().get_default_data_space() else {
+            return false;
+        };
+        self.query_call(dest).is_some()
+            && decode_raw_run(arch, dest, 2, 8)
+                .is_some_and(|ops| crate::kuna_tailcalljump::kuna_is_import_stub(&ops, memory.get_index()))
     }
 
     fn is_tail_call_table(
@@ -1027,7 +1041,7 @@ pub fn build_and_follow_flow_with_override_and_protos(
 /// — including the indirect override a prior `deindirect` installed — survives the
 /// clear, so the re-flow rebuilds the CALLIND straight as a direct CALL).
 #[allow(clippy::mutable_key_type)]
-fn follow_flow_on_fd(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
+pub(crate) fn follow_flow_on_fd(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
     let mut data = follow_lr_flow(arch, fd)?;
     let bindings = crate::kuna_ppc32piccalls::prove(&data, arch);
@@ -1479,6 +1493,15 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> 
         if spoiled {
             return Ok(total);
         }
+        // (kuna `loweredswitch auto`) A restart requested only for a bit-test
+        // switch whose install declines would compute this pass again.
+        if reflow_requested && !abandoned && fd.has_restart_pending() && reflows + 1 < MAX_REFLOW {
+            if let Some(recs) = crate::p2_lift::kuna_installprobe::take_sole(fd) {
+                if crate::p2_lift::kuna_installprobe::declines(arch, fd, recs, seeded_store)? {
+                    fd.set_restart_pending(false);
+                }
+            }
+        }
         // (kuna `bejoin evidence`) A call resolved mid-pass to a proven
         // callee read it unproven: run the pass again with its verdict.
         if !(reflow_requested && fd.has_restart_pending()) && !crate::kuna_bejoin::wide_callee_missed(arch, fd) {
@@ -1512,33 +1535,39 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> 
         if !seeded_store {
             fd.get_func_proto_mut().detach_store();
         }
-        // (kuna `rustabi`) The re-flow hands back a FRESH Funcdata, so the
-        // callee-body evidence has to be taken again or the call-output seam
-        // silently loses its veto on every restarted function.  Cached, so this
-        // is a map lookup per call.
-        crate::kuna_rustabi::seed_callee_return_writes(arch, fd);
-        // (kuna `bejoin evidence`) And the wide-return verdicts.
-        crate::kuna_bejoin::seed_wide_returns(arch, fd);
-        crate::p4_calls::kuna_callwide::seed(arch, fd);
-        // (kuna `calleedeadarg`) Same story for the entry-liveness probe the
-        // input-trial scoring seam consults.
-        crate::p4_calls::kuna_calleedeadarg::seed_callee_entry_dead(arch, fd);
-        crate::kuna_swiftcall::seed_self_readers(arch, fd);
-        // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
-        crate::p4_calls::kuna_zerofillreturn::seed(fd);
-        // (kuna `protoorder types`) And for the parameter types earlier callees stated.
-        crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
-        crate::p4_calls::kuna_callrettype::seed(arch, fd);
-        crate::p4_calls::kuna_narrowret::seed(arch, fd);
-        crate::p4_calls::kuna_voidret::seed(arch, fd);
-        crate::p4_calls::kuna_calleevote::seed(arch, fd);
-        crate::p4_calls::kuna_callerargs::seed(arch, fd);
-        crate::kuna_elemptr::seed(arch, fd);
-        // The call-guard seam's view of the callee's writes; shares rustabi's
-        // cache, so this is a map lookup.
-        crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
-        crate::kuna_calleememory::seed(arch, fd);
+        seed_after_reflow(arch, fd);
     }
+}
+
+/// Seed a re-flowed `fd` with what the drive knows about its callees, as every
+/// pass after the first starts.
+pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
+    // (kuna `rustabi`) The re-flow hands back a FRESH Funcdata, so the
+    // callee-body evidence has to be taken again or the call-output seam
+    // silently loses its veto on every restarted function.  Cached, so this
+    // is a map lookup per call.
+    crate::kuna_rustabi::seed_callee_return_writes(arch, fd);
+    // (kuna `bejoin evidence`) And the wide-return verdicts.
+    crate::kuna_bejoin::seed_wide_returns(arch, fd);
+    crate::p4_calls::kuna_callwide::seed(arch, fd);
+    // (kuna `calleedeadarg`) Same story for the entry-liveness probe the
+    // input-trial scoring seam consults.
+    crate::p4_calls::kuna_calleedeadarg::seed_callee_entry_dead(arch, fd);
+    crate::kuna_swiftcall::seed_self_readers(arch, fd);
+    // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
+    crate::p4_calls::kuna_zerofillreturn::seed(fd);
+    // (kuna `protoorder types`) And for the parameter types earlier callees stated.
+    crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
+    crate::p4_calls::kuna_callrettype::seed(arch, fd);
+    crate::p4_calls::kuna_narrowret::seed(arch, fd);
+    crate::p4_calls::kuna_voidret::seed(arch, fd);
+    crate::p4_calls::kuna_calleevote::seed(arch, fd);
+    crate::p4_calls::kuna_callerargs::seed(arch, fd);
+    crate::kuna_elemptr::seed(arch, fd);
+    // The call-guard seam's view of the callee's writes; shares rustabi's
+    // cache, so this is a map lookup.
+    crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
+    crate::kuna_calleememory::seed(arch, fd);
 }
 
 /// Publish analysis diagnostics after simplification. A recovered jump's

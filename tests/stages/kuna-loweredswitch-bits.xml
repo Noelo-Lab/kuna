@@ -1,0 +1,115 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option loweredswitch` value `auto` (the default), P2 switch-model: in
+    a function the per-function detector (p3_dataflow/kuna_unoptimized.rs)
+    calls unoptimized, a range check and a test of one bit of a constant mask
+    re-roll into the switch gcc lowered them from
+    (p2_lift/kuna_bitswitch.rs); the mask lists the case values.
+
+    gcc 11 -O0 (-fno-pic -fno-stack-protector -fcf-protection=none
+    -fno-asynchronous-unwind-tables), ld -Ttext=0x100000, of
+        void g(void);
+        int ecdsa(int t) { switch (t) { case 2: case 6: case 10: case 11: return 1; } return 0; }
+        int vowel(unsigned char c) { switch (c) { case 'a': case 'e': case 'i': case 'o': case 'u': return 1;
+                                                  case 'b': case 'c': case 'd': return 2; } return 0; }
+        __attribute__((optimize("O2"))) void skipws(int c)
+        { if (c == ' ' || c == '\t' || c == '\n' || c == '\r') g(); }
+        void g(void) {}
+    ecdsa tests `t u<= 11` and bit t of 0xc44; vowel tests `c - 'a' u<= 20`
+    and the bits of 0x104111 and 0xe of `1 << (c - 'a')`; skipws, compiled
+    optimized, tests `c u<= 32` and bit c of 0x100002600 with `bt`.
+    An installed switch stays for the rest of a session, so the bytes are
+    loaded twice and pass 2 reads the copy at 0x200000.
+
+    still_open (the same flags, ld -Ttext=0x110000 with `abort` a one-byte
+    `hlt` after it) is openssh's channel_still_open:
+        struct chan { int type; int id; };
+        int still_open(struct chan **chans, unsigned n) {
+            for (unsigned i = 0; i < n; i++) {
+                struct chan *c = chans[i];
+                if (c == NULL) continue;
+                switch (c->type) {
+                case 0: case 2: case 3: case 5: case 9: case 11: case 12: continue;
+                case 13: continue;
+                case 1: case 4: case 7: case 10: return 1;
+                default: abort();
+                } }
+            return 0; }
+    The null test jumps to the loop increment the `continue` arms reach,
+    which the re-roll once refused as a body entered from before the switch.
+    Its second copy (still_open_on) is at 0x210000.
+
+    Pass 1 (default auto): ecdsa and vowel print as switches (#1) whose labels
+    are exactly the masks' bits (#2 to #5), and skipws keeps its bit test (#6).
+    still_open prints `if (!...) continue;` in front of its switch (#9), whose
+    continue arms are the bits of 0x1a2d and 0x2000 (#10).
+    Pass 2 (option loweredswitch on, the shape rule alone): ecdsa_on and
+    vowel_on print their bit tests (#7, #8), and still_open_on its three
+    masks behind its null test (#11).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8b45fc83f80b0f97c284d27521ba440c000089c148d3ea4889d083e0014885c00f95c084c07407b801000000eb05b8000000005dc30f1f4000554889e589f88845fc0fb645fc83e86183f8140f97c284d2753dba0100000089c148d3e24889d04889c281e2114110004885d20f95c284d2750f83e00e4885c00f95c084c07509eb0eb801000000eb0cb802000000eb05b8000000005dc3669083ff20771048b80026000001000000480fa3f8720bc3662e0f1f840000000000eb0e66662e0f1f8400000000000f1f00554889e5905dc3</bytechunk>
+<bytechunk space="ram" offset="0x200000" readonly="true">554889e5897dfc8b45fc83f80b0f97c284d27521ba440c000089c148d3ea4889d083e0014885c00f95c084c07407b801000000eb05b8000000005dc30f1f4000554889e589f88845fc0fb645fc83e86183f8140f97c284d2753dba0100000089c148d3e24889d04889c281e2114110004885d20f95c284d2750f83e00e4885c00f95c084c07509eb0eb801000000eb0cb802000000eb05b8000000005dc3669083ff20771048b80026000001000000480fa3f8720bc3662e0f1f840000000000eb0e66662e0f1f8400000000000f1f00554889e5905dc3</bytechunk>
+<bytechunk space="ram" offset="0x110000" readonly="true">554889e54883ec2048897de88975e4c745fc00000000e98b0000008b45fc488d14c500000000488b45e84801d0488b00488945f048837df0007460488b45f08b0083f80d0f97c284d2754bba0100000089c148d3e24889d04889c281e22d1a00004885d20f95c284d275334889c281e2920400004885d20f95c284d2751125002000004885c00f95c084c07514eb07b801000000eb21e81e00000090eb0490eb01908345fc018b45fc3b45e40f8269ffffffb800000000c9c3f4</bytechunk>
+<bytechunk space="ram" offset="0x210000" readonly="true">554889e54883ec2048897de88975e4c745fc00000000e98b0000008b45fc488d14c500000000488b45e84801d0488b00488945f048837df0007460488b45f08b0083f80d0f97c284d2754bba0100000089c148d3e24889d04889c281e22d1a00004885d20f95c284d275334889c281e2920400004885d20f95c284d2751125002000004885c00f95c084c07514eb07b801000000eb21e81e00000090eb0490eb01908345fc018b45fc3b45e40f8269ffffffb800000000c9c3f4</bytechunk>
+<symbol space="ram" offset="0x100000" name="ecdsa"/>
+<symbol space="ram" offset="0x100040" name="vowel"/>
+<symbol space="ram" offset="0x1000a0" name="skipws"/>
+<symbol space="ram" offset="0x1000d0" name="g"/>
+<symbol space="ram" offset="0x200000" name="ecdsa_on"/>
+<symbol space="ram" offset="0x200040" name="vowel_on"/>
+<symbol space="ram" offset="0x2000a0" name="skipws_on"/>
+<symbol space="ram" offset="0x2000d0" name="g_on"/>
+<symbol space="ram" offset="0x110000" name="still_open"/>
+<symbol space="ram" offset="0x1100b9" name="abort"/>
+<symbol space="ram" offset="0x210000" name="still_open_on"/>
+<symbol space="ram" offset="0x2100b9" name="abort_on"/>
+</binaryimage>
+<script>
+  <com>option noreturn abort</com>
+  <com>option noreturn abort_on</com>
+  <com>lo fu ecdsa</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu vowel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu skipws</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu still_open</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option loweredswitch on</com>
+  <com>lo fu ecdsa_on</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu vowel_on</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu still_open_on</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="BITSWITCH #1: ecdsa's and vowel's bit tests print as switches (pass 1)" min="2" max="2">^  switch\(a0\) \{$</stringmatch>
+<stringmatch name="BITSWITCH #2: ecdsa's labels are the bits of 0xc44 (pass 1)" min="4" max="4">^    case (2|6|10|0xb):$</stringmatch>
+<stringmatch name="BITSWITCH #3: vowel's first arm is the bits of 0x104111 from 'a' (pass 1)" min="5" max="5">^    case '[aeiou]':$</stringmatch>
+<stringmatch name="BITSWITCH #4: vowel's second arm is the bits of 0xe from 'a' (pass 1)" min="3" max="3">^    case '[bcd]':$</stringmatch>
+<stringmatch name="BITSWITCH #5: no label beyond the masks' bits (pass 1)" min="12" max="12">^    case .*:$</stringmatch>
+<stringmatch name="BITSWITCH #6: skipws, compiled at -O2, keeps its bit test (pass 1)" min="1" max="1">0x100002600.* &gt;&gt; </stringmatch>
+<stringmatch name="BITSWITCH #7: with loweredswitch on ecdsa_on prints the bit test (pass 2)" min="1" max="1">return .*0xb.*0xc44.* &gt;&gt; </stringmatch>
+<stringmatch name="BITSWITCH #8: with loweredswitch on vowel_on prints both masks (pass 2)" min="2" max="2">^    if \(.* &amp; (0x104111|0xe)\)$</stringmatch>
+<stringmatch name="BITSWITCH #9: still_open's null test continues in front of its switch (pass 1)" min="1" max="1">^ +if \(!a0\[v[0-9]\]\) continue;$
+^ +switch\(\*a0\[v[0-9]\]\) \{$</stringmatch>
+<stringmatch name="BITSWITCH #10: still_open's continue arms are the bits of 0x1a2d and 0x2000 (pass 1)" min="1" max="1">^ +case 0:$
+^ +case 2:$
+^ +case 3:$
+^ +case 5:$
+^ +case 9:$
+^ +case 0xb:$
+^ +case 0xc:$
+^ +case 0xd:$
+^ +break;$</stringmatch>
+<stringmatch name="BITSWITCH #11: with loweredswitch on still_open_on prints its three masks (pass 2)" min="3" max="3">&amp; (0x1a2d|0x492|0x2000)\)</stringmatch>
+</decompilertest>

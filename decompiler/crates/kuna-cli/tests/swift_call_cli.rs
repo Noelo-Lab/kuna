@@ -52,8 +52,8 @@ fn an_arm64_caller_keeps_its_error_test() {
     assert!(debug.contains("altv(a0);"), "{debug}");
     assert!(debug.contains("swift_release("), "{debug}");
     let select = decompile("swift_call_arm64_elf", "0x112d4", &[]);
-    assert!(select.contains(" = 7;"), "{select}");
-    assert!(select.contains("if (!v"), "{select}");
+    assert!(select.contains(" = (!v"), "{select}");
+    assert!(select.contains(" : 7;"), "{select}");
 }
 
 #[test]

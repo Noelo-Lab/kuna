@@ -886,6 +886,16 @@ The console spelling is `map prototype <func> <C declaration>`, which is why
 extern <decl>` binds by the declared name and can only confirm a signature for
 a function that is already called that.
 
+When decompiling the body of a function with an explicit fixed-arity x86-64
+System V prototype, Kuna checks whether the body uses an incoming integer
+argument register outside the declared storage. The assertion report names the
+function and register, and its JSON row is `rejected` although the C is still
+rendered under the asserted prototype. Normal mode emits the C with a
+diagnostic. With `--assert-strict` the same contradiction gives exit status 1.
+A register is not reported when its entry value reaches a use only where
+control flow merges it with a value the body computed, or when the body only
+passes it to a callee with no declared prototype.
+
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for
 a function you can name; an address is what you need when you cannot, and it is
@@ -1348,7 +1358,12 @@ warning: --types bad.h:4: CURL_EXTERN CURL *curl_easy_init(void): rejected: Bad 
 
 What a header may say is what the `typedef` and `prototype` directives accept,
 with a few spellings rewritten first: `__attribute__((..))`, `__asm__(..)`,
-`__extension__`, `__restrict` and `_Noreturn` are dropped; a function body is
+`__extension__`, `__restrict` and `_Noreturn` are dropped, except an
+attribute's `aligned` and `packed` entries, `_Alignas` and
+`__declspec(align(N))`, which lay a record and its members out as the compiler
+does (one the layout cannot represent, such as a packed or aligned record with
+bitfields, a packed enum or `aligned` without a value, is reported as
+rejected); a function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C
@@ -1356,7 +1371,12 @@ gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
 declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
-`__builtin_va_list` is `void *`. Variable declarations are skipped. Not read,
+`__builtin_va_list` is `void *`. Variable declarations are skipped, but a
+`struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
+is stated without the variable, and a forward declaration (`struct s;`) gets
+its own row: an incomplete record until a definition completes it, and for an
+`enum` (C has no incomplete enum) a rejection unless the enum is already
+defined. Not read,
 and reported as rejected: `sizeof` in a constant expression, a flexible array
 member, an anonymous struct or union member, and an empty parameter list
 (`int f()`). Accepted wherever `--assert` is, with its limits: not with
@@ -3298,7 +3318,14 @@ the table is indexed by, or one it was copied from just above the comparison, wi
 no call in between that may overwrite it, and
 `jae` after `cmp $c` admits `c` cases where `ja` admits `c + 1`. A dispatch whose
 check compares another value, or that a branch enters between the check and the
-jump, is still not followed.
+jump, is still not followed. A block several branches enter is followed back the
+same way when all of them sit in one straight run that nothing else enters and
+that does not change the base (MSVC's `if (a && b && c) { ...; continue; }` above
+a switch). MSVC's byte-index switch (`movzx eax, byte ptr [rdi+rbx+map]; mov
+ecx,[rdi+rax*4+table]`) is read when its check compares the byte table's index:
+the jump table then has one entry per value the checked byte entries take, which
+must be every value up to the largest. A byte or halfword table indexed at
+another scale than its entry width, or sign-extended (`movsx`), is not read.
 
 A table the walk does not read is not silent. A computed jump whose target is an
 entry read out of a table (a pointer at an index scaled by its width, or a

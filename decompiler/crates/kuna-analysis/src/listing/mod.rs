@@ -677,6 +677,14 @@ impl Listing {
         }
     }
 
+    /// Test-only: the same Listing with `refs` as its cross-reference model.
+    #[cfg(test)]
+    pub(crate) fn with_refs_for_test(mut self, refs: Vec<Reference>) -> Listing {
+        self.refs = kuna_compactrefs::ReferenceIndex::new(refs);
+        self.has_refs = true;
+        self
+    }
+
     /// Seed the discovered-function model's `has_no_return` / `call_fixup` flags
     /// from the load-time Known passes (the `noreturn_known` / `callfixup` pass
     /// outputs, by entry VMA), so a Listing consumer can skip already-modeled

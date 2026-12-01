@@ -188,8 +188,7 @@ impl AnswerSource for CannedSource {
     }
 }
 
-#[test]
-fn test_decompile_at_emits_c() {
+fn return_session(coretypes: &[u8]) -> (Vec<u8>, Rc<AddrSpaceManager>) {
     // The tspec manager the mock uses to decode/encode <addr> elements.
     let registry = build_registry();
     let model = TspecModel::decode(TSPEC, &registry).expect("tspec parses");
@@ -208,7 +207,7 @@ fn test_decompile_at_emits_c() {
 
     // The proactive command stream: registerProgram + setAction + decompileAt.
     let mut commands = Vec::new();
-    cmd_register_program(&mut commands, PSPEC, CSPEC, TSPEC, CORETYPES);
+    cmd_register_program(&mut commands, PSPEC, CSPEC, TSPEC, coretypes);
     cmd_set_action(&mut commands, "0", "decompile", "c");
     cmd_decompile_at(&mut commands, "0", &addr_packed);
 
@@ -235,6 +234,12 @@ fn test_decompile_at_emits_c() {
     // shared state has no live borrower for the assertions below.
     let _ = process.into_inner();
 
+    (out, manager)
+}
+
+#[test]
+fn test_decompile_at_emits_c() {
+    let (out, manager) = return_session(CORETYPES);
     // Sanity: no engine-construction failure warning leaked into the stream.
     let text = String::from_utf8_lossy(&out);
     assert!(
@@ -306,4 +311,23 @@ fn test_decompile_at_emits_c() {
         "flattened markup C has no function body:\n{}",
         parsed.c_text
     );
+}
+
+#[test]
+fn decompile_reports_member_warning_after_successful_registration() {
+    let member = r#"<bitfield name="cross" id="0" offset="0" first="6" size="4"><typeref name="uint4"/></bitfield>"#;
+    let spec = std::str::from_utf8(CORETYPES).unwrap().replace(
+        "</coretypes>",
+        &format!(
+            r#"<type name="Packet" size="4" metatype="struct">{member}{}</type></coretypes>"#,
+            member.replace("cross", "duplicate")
+        ),
+    );
+    let (out, _) = return_session(spec.as_bytes());
+    let trace = ghidra_sim::trace_session(&out);
+    assert!(trace.responses[0].warnings.is_empty());
+    assert!(trace.responses[1].warnings.is_empty());
+    assert_eq!(trace.responses[2].warnings.trim(),
+        "Warning: structure Packet ignores field duplicate: overlapping or out-of-order field");
+    assert!(trace.responses[2].payload.as_ref().is_some_and(|doc| !doc.is_empty()));
 }

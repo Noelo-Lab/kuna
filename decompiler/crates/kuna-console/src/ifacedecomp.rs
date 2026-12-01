@@ -954,6 +954,7 @@ pub(crate) fn bind_prototype(
     let model = crate::assertions::declared_model(prog, &model);
     crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref());
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model, kuna_decomp::kuna_callwide::DeclarationSource::Parsed);
+    prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Command(format!("map prototype {func} {decl}")));
     crate::kuna_qualifiedstorage::remember(&mut dcp.pending_prototypes, &mut dcp.pending_prototype_entries, &target, pieces);
     Ok(())
 }
@@ -2638,7 +2639,7 @@ decomp_command!(
             if let Some(err) = spent {
                 return Err(IfaceError::execution(err.explain()));
             }
-            let refusals: Vec<String> = match (dcp.printed_checks.take(), dcp.conf.as_ref(), dcp.fd.as_ref()) {
+            let mut refusals: Vec<String> = match (dcp.printed_checks.take(), dcp.conf.as_ref(), dcp.fd.as_ref()) {
                 (Some((lines, expected)), Some(prog), Some(fd)) => {
                     crate::assertions::check_printed(prog.arch(), fd, &text, &expected)
                         .into_iter()
@@ -2650,6 +2651,13 @@ decomp_command!(
                 }
                 _ => Vec::new(),
             };
+            if let (Some(prog), Some(fd)) = (&dcp.conf, &dcp.fd) {
+                if let Some((crate::kuna_prototype_inputs::Source::Command(line), reason)) =
+                    prog.prototype_checks.check(prog.arch(), fd)
+                {
+                    refusals.push(format!("Prototype input warning for {line}\t{reason}\n"));
+                }
+            }
             (text, refusals)
         };
         status.file_out(&c);

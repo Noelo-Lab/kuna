@@ -3107,17 +3107,24 @@ text into top-level declarations: it blanks comments, skips `#` lines (a
 `# <line> "<file>"` marker re-anchors the position it reports), ends a
 declaration at a `;` outside braces and parentheses, drops a function body, and
 looks through an `extern "C" {` wrapper. Each declaration becomes one
-directive. One that starts with `typedef`, or that defines a `struct`, `union`
-or `enum`, is a `typedef` directive. One whose first parenthesis outside braces
-follows an identifier is a `prototype` directive for that identifier, so it
-binds a function or an import of that name and parks for a name the image does
-not have. Anything else (a variable, a forward declaration) states nothing and
-is skipped. Identical declarations are stated once, which is what makes a
+directive. One that starts with `typedef` is a `typedef` directive. One whose
+first parenthesis outside braces follows an identifier is a `prototype`
+directive for that identifier, so it binds a function or an import of that
+name and parks for a name the image does not have. A `struct`, `union` or
+`enum` declaration states its tag as a `typedef` directive whatever variables
+it also declares: a definition (`struct s { int a; } v;` states `struct s {
+int a; }`) or a standalone forward declaration (`struct s;`). A forward
+declaration declares an incomplete record, as a prototype naming `struct s *`
+does, so its size stays unknown until a definition completes it, and a
+forward `enum` the grammar refuses unless the enum is already defined. Anything
+else (a variable, including one whose record has no tag) states nothing and is
+skipped. Identical declarations are stated once, which is what makes a
 header that several others include harmless.
 
 The C grammar behind `typedef` and `prototype` reads plain declarations only,
 so the front end rewrites the spellings real headers use that it has no
-reading for: compiler decorations are removed, an enumerator value or array
+reading for: compiler decorations are removed, except the ones that set a
+record's layout (below), an enumerator value or array
 bound that is an integer constant expression over literals and earlier
 enumerators is replaced by its value, an unsized array parameter is spelled as
 a pointer, and `__builtin_va_list` is spelled `void *`, the storage every
@@ -3142,6 +3149,39 @@ reads as C does is left as written; a binary literal and an enumerator name are
 replaced, since the grammar has no reading for either. kuna runs no preprocessor unless `--types-cpp <cc>`
 names one; then each header is piped through `<cc> -E` and the output is what
 is cut.
+
+A decoration that sets a record's layout is kept for the grammar: the `aligned`
+and `packed` entries of an `__attribute__` (the others are removed),
+`_Alignas`, and `__declspec(align(N))` spelled as `aligned(N)`, moved after the
+keyword when it comes before `struct` or `union`, where MSVC reads it as the
+record's (`kuna_cheader.rs (undecorated)`). An alignment written as an integer
+constant expression is folded like an array bound. The grammar reads them after
+`struct` or `union`, after the tag and on a member; after the closing brace it
+reads an `__attribute__` as the record's, and leaves an `_Alignas` there to the
+member or object it aligns, as C does. A record that carries one is laid out as
+C does (`kuna_recordlayout.rs`): a member's alignment is its type's, 1 when the
+record or the member is packed, raised to any alignment the member states; a
+member starts at the next multiple of its alignment; the record's alignment is
+the largest of its members' and its own, and its size is rounded up to it.
+`struct Item { unsigned char tag; _Alignas(16) unsigned int value; }` puts
+`value` at 16 and is 32 bytes, as the compiler lays it out, and a getter reading
+offset 16 prints `p->value`. An alignment is a power of two or the alignment of
+a type, `_Alignof(type)`; GCC's `__alignof__` is a type's preferred alignment,
+which on i386 differs from the one a record uses for `long long` and `double`
+(and arrays of them), and is refused where they differ. A decoration the layout
+has no reading for refuses the declaration rather than giving it the natural
+layout: on a record with bitfields, on an enum, `aligned` without a value (the
+target's largest alignment), on a record larger than 2 GiB, and on a typedef
+whose alignment it would change (a tagged record the typedef defines stays
+defined; an anonymous one is dropped, and a declaration that names the refused
+typedef is refused with it). A decoration on a record named without its body
+before the record is defined (`struct __attribute__((packed)) s;`) is refused
+too: clang lays the later definition out by it and GCC ignores it, so the
+layout depends on the compiler; that definition itself is laid out as GCC lays
+it out. Once the record is defined, or on a parameter, a decoration sets no
+layout and is dropped, as both compilers ignore it. A record with no decoration
+keeps the grammar's own layout. `#pragma pack` is a `#` line, which the cut does not read: a record under
+it keeps its natural layout.
 
 The header's directives are placed ahead of the caller's own, whatever the
 order of the flags, and program-scoped directives are applied in order, so an

@@ -179,6 +179,8 @@ mod caller_stack_cli;
 mod castnarrow_round_trip;
 #[path = "sdivpow2_round_trip.rs"]
 mod sdivpow2_round_trip;
+#[path = "selectarith_round_trip.rs"]
+mod selectarith_round_trip;
 #[path = "strlenscan_round_trip.rs"]
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
@@ -354,8 +356,23 @@ mod retshape_round_trip;
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
 
+#[path = "bitswitch_round_trip.rs"]
+mod bitswitch_round_trip;
+
 #[path = "rangetest_round_trip.rs"]
 mod rangetest_round_trip;
+
+#[path = "chainassoc_round_trip.rs"]
+mod chainassoc_round_trip;
+
+#[path = "dropjump_round_trip.rs"]
+mod dropjump_round_trip;
+
+#[path = "callkeep_round_trip.rs"]
+mod callkeep_round_trip;
+
+#[path = "argkeep_round_trip.rs"]
+mod argkeep_round_trip;
 
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
@@ -364,6 +381,10 @@ mod tailform_round_trip;
 mod tailform_noreturn_round_trip;
 #[path = "fatalchain_round_trip.rs"]
 mod fatalchain_round_trip;
+#[path = "flag_select_round_trip.rs"]
+mod flag_select_round_trip;
+#[path = "chain_select_round_trip.rs"]
+mod chain_select_round_trip;
 
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;
@@ -743,6 +764,8 @@ mod x87_register_payload;
 #[path = "x87_free_operands.rs"]
 mod x87_free_operands;
 
+#[path = "prototype_inputs.rs"]
+mod prototype_inputs;
 #[path = "prototype_call_mechanisms.rs"]
 mod prototype_call_mechanisms;
 #[path = "ppc64_global_entry_toc.rs"]
@@ -822,6 +845,9 @@ mod intermediate_float_rounding;
 
 #[path = "pointer_slot_casts.rs"]
 mod pointer_slot_casts;
+
+#[path = "ptradd_absolute_index.rs"]
+mod ptradd_absolute_index;
 
 #[path = "implied_word_casts.rs"]
 mod implied_word_casts;
@@ -991,3 +1017,6 @@ mod bounds_checked_prototypes;
 
 #[path = "post_call_resume.rs"]
 mod post_call_resume;
+
+#[path = "avr_ptr_machine_cast.rs"]
+mod avr_ptr_machine_cast;

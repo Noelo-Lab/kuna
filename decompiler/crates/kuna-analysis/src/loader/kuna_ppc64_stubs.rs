@@ -15,7 +15,8 @@
 //! a defined function, whose own name would otherwise be replaced.
 
 use kuna_decomp::kuna_fasthash::FxHashSet;
-use object::read::{Object, ObjectSymbol};
+use object::read::elf::{Dyn, ProgramHeader};
+use object::read::{Object, ObjectSection, ObjectSymbol};
 use object::{RelocationFlags, SymbolKind};
 
 const STD_R2_24_R1: u32 = 0xf841_0018;
@@ -62,7 +63,7 @@ fn opens(w: u32) -> bool {
 
 /// The `.plt` slot a stub at `off` loads, the stub's length in bytes, and
 /// whether pc-relative callers enter it one word in, past its TOC save.
-/// `toc_base` is the TOC pointer, if the image has a TOC.
+/// `toc_base` is the TOC pointer when a single base applies to these stubs.
 #[inline]
 pub(super) fn stub_at(word: impl Fn(usize) -> Option<u32>, vma: u64, off: usize, toc_base: Option<u64>) -> Option<(u64, usize, bool)> {
     let mut at = off;
@@ -88,6 +89,26 @@ pub(super) fn stub_at(word: impl Fn(usize) -> Option<u32>, vma: u64, off: usize,
     };
     at += len;
     (word(at)? == MTCTR_R12 && word(at + 4)? == BCTR).then_some((slot, at + 8 - off, saves && toc.is_none()))
+}
+
+/// An r2-relative load identifies a slot only if the linker permits using one
+/// TOC for the image. Read the loader's PT_DYNAMIC table up to its terminator.
+pub(super) fn single_toc(file: &object::File) -> Option<u64> {
+    let object::File::Elf64(elf) = file else { return None };
+    let endian = elf.endian();
+    let mut segments = elf.elf_program_headers().iter().filter(|ph| ph.p_type(endian) == object::elf::PT_DYNAMIC);
+    let dynamic = segments.next()?.dynamic(endian, elf.data()).ok()??;
+    if segments.next().is_some() {
+        return None;
+    }
+    for entry in dynamic {
+        match entry.tag(endian) {
+            object::elf::DT_PPC64_OPT if entry.val(endian) & u64::from(object::elf::PPC64_OPT_MULTI_TOC) != 0 => return None,
+            object::elf::DT_NULL => return file.section_by_name(".got")?.address().checked_add(0x8000),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The slots `R_PPC64_JMP_SLOT` relocations name.

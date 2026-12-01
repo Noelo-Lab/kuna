@@ -1,0 +1,57 @@
+<decompilertest>
+<!--
+  Authored System V conditional tails into import stubs. Each caller is declared
+  without an extent and ends `test esi,esi; jne <entry>; ret`. free and release
+  are stubs, one jump through a slot at a fixed address; release reaches it
+  after endbr64 and through bnd jmp, as a .plt.sec entry does. helper is code.
+  A conditional jump to a stub calls it under tailcalljump on; under off it
+  follows the jump into the stub. A conditional jump from an unbounded function
+  to an entry that is not a stub keeps its flow. keep_rax leaves 7 in eax before
+  its conditional jump to free: the taken path returns what free leaves there,
+  so the 7 must not be printed as surviving the call. No bytes or names are
+  copied from an application binary.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">85f60f85f80f0000c3</bytechunk>
+<bytechunk space="ram" offset="0x1100" readonly="true">85f60f85f80f0000c3</bytechunk>
+<bytechunk space="ram" offset="0x1200" readonly="true">85f60f85f80f0000c3</bytechunk>
+<bytechunk space="ram" offset="0x1300" readonly="true">b80700000085f60f85f30c0000c3</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">ff25fa0f0000</bytechunk>
+<bytechunk space="ram" offset="0x2100" readonly="true">f30f1efaf2ff25fd0e0000</bytechunk>
+<bytechunk space="ram" offset="0x2200" readonly="true">b801000000c3</bytechunk>
+<bytechunk space="ram" offset="0x3000">00000000000000000000000000000000</bytechunk>
+</binaryimage>
+<script>
+<com>function bounds 0x1000 as drop_if</com>
+<com>function bounds 0x1100 as drop_endbr</com>
+<com>function bounds 0x1200 as keep_local</com>
+<com>function bounds 0x1300 as keep_rax</com>
+<com>function bounds 0x2000 as free</com>
+<com>function bounds 0x2100 as release</com>
+<com>function bounds 0x2200 as helper</com>
+<com>parse line extern void drop_if(char *buf, int owned);</com>
+<com>parse line extern void drop_endbr(char *buf, int owned);</com>
+<com>parse line extern int keep_local(char *buf, int owned);</com>
+<com>parse line extern long keep_rax(char *mem, int owned);</com>
+<com>parse line extern void free(void *ptr);</com>
+<com>parse line extern void release(void *ptr);</com>
+<com>parse line extern int helper(void);</com>
+<com>option tailcalljump on</com>
+<com>lo fu drop_if</com><com>decompile</com><com>print C</com>
+<com>lo fu drop_endbr</com><com>decompile</com><com>print C</com>
+<com>lo fu keep_local</com><com>decompile</com><com>print C</com>
+<com>lo fu keep_rax</com><com>decompile</com><com>print C</com>
+<com>option tailcalljump off</com>
+<com>lo fu drop_if</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="CONDITIONAL-TAIL-STUB #1: a conditional jump to a stub calls it" min="1" max="1">free\(buf\);</stringmatch>
+<stringmatch name="CONDITIONAL-TAIL-STUB #2: also through endbr64 and bnd jmp" min="1" max="1">release\(buf\);</stringmatch>
+<stringmatch name="CONDITIONAL-TAIL-STUB #3: an entry that is not a stub is not called" min="0" max="0">helper\(</stringmatch>
+<stringmatch name="CONDITIONAL-TAIL-STUB #4: the flow follows the jump into code that is not a stub" min="1" max="1">return 1;</stringmatch>
+<stringmatch name="CONDITIONAL-TAIL-STUB #5: off follows the jump into the stub" min="1" max="1">\(\*dat_3000\)\(\); // jump-as-call</stringmatch>
+<stringmatch name="CONDITIONAL-TAIL-STUB #6: a value left in rax is not kept across the stub call" min="0" max="0">free\(mem\);
+return 7;</stringmatch>
+<stringmatch name="CONDITIONAL-TAIL-STUB #7: the taken path returns what the stub call leaves in rax" min="1" max="1">free\(mem\);
+return [A-Za-z_]\w*;</stringmatch>
+</decompilertest>

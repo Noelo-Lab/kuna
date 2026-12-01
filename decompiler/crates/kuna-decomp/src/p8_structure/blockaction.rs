@@ -3857,12 +3857,14 @@ pub struct ActionBlockStructure {
     /// Per `o0jumps` gate state (off, on): the region structurer failed on this
     /// apply's graph, so a re-structuring of the same graph skips it.
     region_failed: [bool; 2],
+    /// The structure in place dropped a test from the complex set (`condfold`).
+    relaxed: bool,
 }
 
 impl ActionBlockStructure {
     /// Construct in group `g`.
     pub fn boxed(g: impl Into<String>) -> Box<dyn Action> {
-        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 2] })
+        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 2], relaxed: false })
     }
 }
 
@@ -3922,7 +3924,7 @@ impl Action for ActionBlockStructure {
         if !grouplist.contains(self.get_group()) {
             return None;
         }
-        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 2] }))
+        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 2], relaxed: false }))
     }
     fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // (kuna `loopcontinue auto`) when keeping the recorded jump statements'
@@ -3933,19 +3935,19 @@ impl Action for ActionBlockStructure {
         let saved = data.kuna_o0jumps.is_some().then(|| o0j::orientation(data));
         self.region_failed = [false; 2];
         o0j::set_gate(true);
-        let res = self.structure_held(data, ctx);
+        let res = self.structure_granted(data, ctx);
         if let Some(saved) = saved {
             let gated = if o0j::refused() && !ctx.deadline_expired() { o0j::gotos(data) } else { 0 };
             if gated > 0 {
                 data.sblocks_clear();
                 o0j::restore_orientation(data, &saved);
                 o0j::set_gate(false);
-                self.structure_held(data, ctx);
+                self.structure_granted(data, ctx);
                 if o0j::gotos(data) >= gated {
                     data.sblocks_clear();
                     o0j::restore_orientation(data, &saved);
                     o0j::set_gate(true);
-                    self.structure_held(data, ctx);
+                    self.structure_granted(data, ctx);
                 }
             }
         }
@@ -3955,13 +3957,53 @@ impl Action for ActionBlockStructure {
 }
 
 impl ActionBlockStructure {
+    /// (kuna `condfold auto`) An unoptimized function folds a chain into an
+    /// ordinary block only where that removes a goto the source did not write
+    /// ([`crate::p8_structure::kuna_o0fold`]).  Such a fold has already paid for
+    /// itself, so it does not ask the drive for a decompile without it.
+    fn structure_granted(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
+        use crate::p8_structure::kuna_o0fold as o0f;
+        data.set_chainfold_granted(false);
+        let drops = if data.sblocks_get_size() == 0 { crate::p8_structure::kuna_fatalchain::may_grant(data) } else { None };
+        let Some(drops) = drops else {
+            return self.structure_held(data, ctx);
+        };
+        let start = o0f::Start::save(data);
+        let count = self.base.count;
+        let res = self.structure_held(data, ctx);
+        let unrelaxed = !self.relaxed;
+        let (written, unwritten) = o0f::gotos(data);
+        if unwritten == 0 || (written > 0 && unrelaxed && start.fresh(&drops)) || ctx.deadline_expired() {
+            return res;
+        }
+        let plain = o0f::Structured::take(data, self.base.count - count);
+        let region_failed = self.region_failed;
+        start.restore(data, true);
+        if let Some(granted) = self.structure_relaxed(data, ctx, !unrelaxed) {
+            let (kept, left) = o0f::gotos(data);
+            if left < unwritten && kept >= written {
+                data.set_chainfold_any(start.any());
+                return granted;
+            }
+        }
+        self.region_failed = region_failed;
+        self.base.count += plain.restore(data);
+        res
+    }
+
     /// (kuna `condfold noreturn`) A structuring that relaxed a chain into a
     /// no-return call is kept only when it prints no goto; otherwise the function
     /// is structured again without the relaxation.
     fn structure_held(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
+        self.structure_relaxed(data, ctx, true).unwrap_or(0)
+    }
+
+    /// [`Self::structure_held`]; unless `hold`, `None` where it would structure
+    /// again without the relaxation, leaving the relaxed structure in place.
+    fn structure_relaxed(&mut self, data: &mut Funcdata, ctx: &mut ActionContext, hold: bool) -> Option<ApplyResult> {
         use crate::p8_structure::kuna_o0jumps as o0j;
         if data.sblocks_get_size() != 0 || !crate::p8_structure::kuna_fatalchain::pending(data) {
-            return self.structure_once(data, ctx);
+            return Some(self.structure_once(data, ctx));
         }
         let saved = o0j::orientation(data);
         let relaxed = data.fatalchain_relaxed().clone();
@@ -3972,7 +4014,10 @@ impl ActionBlockStructure {
             || o0j::gotos(data) == 0
             || !crate::p8_structure::kuna_fatalchain::folded_any(data, &relaxed)
         {
-            return res;
+            return Some(res);
+        }
+        if !hold {
+            return None;
         }
         if data.chainfold_any() && data.bblocks_get_size() >= crate::p8_structure::kuna_fatalchain::GIVE_UP_BLOCKS {
             data.set_chainfold_given_up();
@@ -3984,7 +4029,7 @@ impl ActionBlockStructure {
         data.set_fatalchain_hold(true);
         let held = self.structure_once(data, ctx);
         data.set_fatalchain_hold(false);
-        held
+        Some(held)
     }
 
     fn structure_once(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
@@ -3993,6 +4038,7 @@ impl ActionBlockStructure {
             crate::p8_structure::kuna_condstmts::record_hits(data);
             return 0; // Already structured
         }
+        self.relaxed = false;
         data.install_switch_defaults();
         // Cross-arena copy: mirror every bblocks BlockBasic into sblocks as a
         // BlockCopy leaf (the copy's `copy` field points back at the bblocks block
@@ -4121,7 +4167,9 @@ impl ActionBlockStructure {
                 switch_case_edges.entry((sbb, target)).or_insert((j, isdef));
             }
         }
+        let unrelaxed = complex_blocks.len();
         crate::p8_structure::kuna_fatalchain::relax(data, &mut complex_blocks);
+        self.relaxed = complex_blocks.len() < unrelaxed;
         // (kuna, `option condfold`) the condfold-admissible subset of the *complex*
         // blocks under either admission rule: a bounded, branch-free, comment-free
         // printed-statement prefix in front of the trailing CBRANCH (Rule A), or the
@@ -4175,6 +4223,16 @@ impl ActionBlockStructure {
                     (collapse_res, cc, flips, _) = collapse_once(data, loop_cond, inputs, guard_arm, apply_index);
                 }
             }
+        }
+        // (kuna `foldentry`) A structuring that moved a jump is replaced by the one
+        // that prints every jump as written.
+        if collapse_res.is_ok() && !crate::p8_structure::kuna_foldentry::kept(data, "CollapseStructure") {
+            data.reseed_sblocks_copy();
+            let sroot = data.sblocks_root();
+            crate::p8_structure::kuna_foldentry::mark_every_jump(data.sblocks_mut(), sroot);
+            let (switch_blocks, switch_case_edges) = crate::p8_structure::region_structurer::compute_switch_maps(data);
+            let inputs = (Default::default(), Default::default(), Default::default(), switch_blocks, switch_case_edges);
+            (collapse_res, cc, flips, _) = collapse_once(data, None, inputs, false, apply_index);
         }
         // Realize the deferred data-flow half of BlockBasic::negateCondition: each
         // recorded bblocks block has its trailing CBRANCH `boolean_flip`/

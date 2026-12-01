@@ -102,3 +102,25 @@ fn a_base_or_check_past_a_block_boundary_reaches_the_case_callees() {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");
     }
 }
+
+/// Issue #1824's follow-up on fixed bytes (`switchflow2_x86_64`): a byte-index
+/// switch after another switch on one base, and a dispatch block three
+/// branches of an `&&` chain enter, give the case callees their dispatcher;
+/// a byte table that skips a value, a check of another register, branches
+/// into the block that do not all leave one run with one base, and a byte or
+/// halfword table read at another scale than its width or sign-extended give
+/// none.
+#[test]
+fn a_byte_index_table_or_a_block_one_run_enters_reaches_the_case_callees() {
+    let binary = common::fixture("switchflow2_x86_64");
+    let path = std::path::Path::new(&binary);
+    for (dispatcher, prefix) in [("map_after", "t_m2"), ("chain", "t_c"), ("map_half", "t_h")] {
+        for n in 0..4 {
+            let callee = format!("{prefix}_{n}");
+            assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
+        }
+    }
+    for callee in ["t_p_0", "t_q_0", "t_w_0", "t_e_0", "t_s_0", "t_x_0", "t_y_0", "t_z_0", "t_l_0"] {
+        assert!(callers(path, callee, &[]).is_empty(), "{callee}");
+    }
+}
