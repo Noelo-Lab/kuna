@@ -80,8 +80,11 @@ on gcc x86-64: in two -O0 functions a switch gcc lowered to a range check and
 a test of one bit of a constant mask per body re-rolls, `ecdsa`'s labels the
 four bits of 0xc44 and `vowel`'s the bits of 0x104111 and 0xe counted from
 `'a'`, as two arms, and nothing else; `skipws`, compiled at -O2, keeps its
-`bt` test. Under `option loweredswitch on` the two -O0 functions print their
-bit tests, on a second copy of the bytes.
+`bt` test. `still_open`, openssh's `channel_still_open` shape, tests each
+pointer for null and continues through the block its switch's `continue` arms
+reach; it prints `if (!a0[v1]) continue;` in front of its re-rolled switch.
+Under `option loweredswitch on` the -O0 functions print their bit tests, on a
+second copy of the bytes.
 
 `kuna-restartproto.xml` checks that a function prints the same whether or not
 its analysis restarted, on gcc -O0 x86-64. `pick`'s three-case `switch`, whose
@@ -494,7 +497,9 @@ jumps to the loop increment that the `continue` arms run, and no arm leaves the
 switch otherwise. The region structurer folded the increment into the switch as
 a case entered only from it, which moved the null test's jump onto the switch,
 and both functions printed the switch with no null test. Each function now
-tests the entry before reading it.
+tests the entry before reading it, and since the `loweredswitch` keep pass
+counts a switch's own arms once, as arms, `fd` keeps its re-rolled switch: both
+print `if (!a0[v1]) continue;` in front of a switch with a `default:` arm.
 
 `kuna-jumptableslots.xml` checks the slot bound on a guard-bounded table past
 `jumptablemax`. gcc -O2 guards `x <= 0x28ff` and indexes a 41-entry table with

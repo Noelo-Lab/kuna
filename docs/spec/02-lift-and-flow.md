@@ -3616,8 +3616,8 @@ returned value and a third argument of the calls after the switch.
 
 A declined or withdrawn record renders as `option loweredswitch on` renders
 it, and no other cascade stands in for it. The keep pass judges the latest
-record first and counts a switch's own goto block once, as its arms, in a
-function with a bit-test record (below). `option loweredswitch on` keeps the
+record first and counts a switch's own goto block once, as its arms
+(below). `option loweredswitch on` keeps the
 bit tests everywhere. In optimized code gcc also makes bit tests of `||`
 chains and character-class tests; forced on there, the re-roll matched 4 more
 functions on the decbench O2 corpus while changing 212, 180 of them only
@@ -3736,10 +3736,16 @@ which reads better than its compare tree even with a goto or two.
 
 A bit-test switch is recorded beside a switch already installed, so a function
 can hold two records. The latest is judged first and a withdrawal ends the
-pass, so the bit test goes without taking the earlier switch with it. In a
-function with a bit-test record the census leaves out a switch's own goto
-block: its edges are the switch's arms, which print once, as arms, and counted
-there too every `case ...: break;` arm read as one more `goto`.
+pass, so the bit test goes without taking the earlier switch with it. The
+census leaves out a switch's own goto block: its edges are the switch's arms,
+which print once, as arms (an arm that really jumps is counted as the switch's
+`goto` case). Counted there too, every `case ...: break;` arm read as one more
+`goto`, and a correct switch printed as its compare tree instead: openssh's
+`mac_init`, or a loop whose `if (p == NULL) continue;` stands in front of a
+switch whose arms continue, return or do not return. Counting the arms once
+matched 8 more functions of the decbench unoptimized
+corpus and 4 more of the optimized one, lost none, and added no printed `goto`
+to any of the 116 functions it changed.
 
 The switch also reads its selector the way the compares it replaced did. An
 equality compare reads its operands as `int`, and a chain of equality tests with
