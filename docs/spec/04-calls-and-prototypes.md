@@ -6338,6 +6338,16 @@ before a terminal call remain conservative veto evidence, and explicit call
 effect overrides still take precedence. No no-return fact is inferred from a
 void declaration. Nothing is probed unless the rule is live.
 
+A walk that stopped at a returning direct call and nowhere else records that
+it did (`CalleeReturnWrites::stopped_at_call`), and for such a callee the
+driver also reads its call tree (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
+(seed)`): each body of the tree is decoded once more, past its returning
+direct calls (`kuna_rustabi.rs (probe_body_through_calls)`), and the union of
+their writes is cached per image beside the walk and rechecked against the
+no-return verdicts of every call it read. The walk's own summary is unchanged,
+so every rule that reads it answers as before; only the return-storage proof
+of chapter 03 reads the tree.
+
 When the classification says `ScalarPair`, `build_call_output_pair` completes the
 stubbed multi-trial branch: the CALL gains the `join`-space output covering both
 registers and each half becomes a `SUBPIECE` of it, inserted after the call, with

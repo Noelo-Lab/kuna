@@ -832,6 +832,48 @@ an entry decoded at the wrong address all decode to, and they write nothing but
 the stack pointer and the program counter; reading one as a promise about `RAX`
 deletes the call results the rest of a function is built on.
 
+**A void helper that writes only memory, or calls others.** gcc at `-O2`
+allocates registers across calls to local functions whose clobbers it knows
+(`-fipa-ra`), so a caller keeps a live sum in `EAX` across a call to
+`void work(int v) { sink += v; }`, which is `endbr64; add [rip+sink],edi;
+ret`. That body writes memory and the flags and no register the convention
+names, so the body-is-a-body test declined, `RAX` stayed killed, and the read
+after the call printed as `work`'s result: `v1 = work(1) * 2;` where the
+program computes `(v1 + 1) * 2`. A write to memory is work no stub does --
+`ret`, `endbr64; ret` and a placeholder write none -- so it is body evidence
+too: a `STORE`, or a direct memory operand, which x86 lifts to a `ram`
+varnode and not to a `STORE`
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs (wrote_memory)`).
+
+A callee that itself makes a call had no complete walk at all, since the walk
+stops at a returning call. When its walk stopped there and nowhere else, the
+callee's call tree answers instead, read as one walk over the union of its
+bodies (`kuna_callkeep.rs (read_tree)`): each body is read past its returning
+direct calls, and their targets join the tree, at most four calls deep and
+sixteen bodies in all. The tree proves nothing when any body in it is
+incomplete for any other reason (an indirect call or jump, so a PLT stub or an
+import, a user op, an undecodable byte, the per-body instruction budget), or
+when any body did no work of its own: two instructions, and a `STORE` or a
+write to something other than the stack pointer and the register its return
+transfers through. A stub inside a hand-built image stands for a callee whose
+writes are unknown. A call back into a body already in the tree, direct or
+mutual recursion, adds no instruction to the union, so that body is read once:
+every execution from the callee's entry to its return runs only instructions
+of the union, however deep the recursion. gcc reads a self-recursive call the
+same way and keeps a caller's `EAX` across such a callee. Only the void-helper
+arm reads the tree: the union must write none of the call's return storage,
+and the union is what the body-is-a-body test then reads. On the gcc x86-64
+model that storage is `RAX`, `RDX` (the high half of a pair) and the low
+halves of `XMM0` and `XMM1`, so a pointer kept in `RDX` across the same
+callee survives with the sum in `EAX`.
+
+A value such a callee preserves can reach the caller's own return as well.
+readline's `xor eax,eax; call _rl_reset_argument; ret` now returns 0, as its
+source does. The return recovery cannot tell that from a value only left
+behind: `persistcalls_sem_x86_64`'s void `snipsys` ends `syscall; jmp f1`,
+where `f1` only increments globals, and the syscall's result in `RAX` is now
+read as `snipsys`'s.
+
 Every ARM return and every MIPS `jr ra` runs the `setISAMode` user op, the
 marker of the instruction-set bit of the PC write the same instruction then
 transfers through (`bx lr`, `pop {...,pc}`, `jr ra`), and the walk used to stop

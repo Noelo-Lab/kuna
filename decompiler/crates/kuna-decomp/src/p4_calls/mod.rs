@@ -31,6 +31,7 @@ pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argume
 pub(crate) mod kuna_calleenoreturn;
 pub mod kuna_calleeretpreserves; // (kuna) the decoded callee's silence answers for the call's return register
 pub mod kuna_calleescratchbody; // (kuna) a scratch-only clobberer is still a body for calleepreserves
+pub mod kuna_callkeep; // (kuna) a callee's call tree answers for the return register a caller keeps across it
 pub mod kuna_callsitestackargs;
 pub mod kuna_dfunaffected;
 pub mod kuna_exclusivearguse; // (kuna) a dereference on the other arm of a branch does not compete with a call on this one

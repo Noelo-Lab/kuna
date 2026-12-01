@@ -564,6 +564,13 @@ pub struct Funcdata {
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
     >,
+    /// (kuna `callkeep`) Per direct-call-target union of the writes of the
+    /// callee and every function it calls, for a callee whose own walk stopped at
+    /// a returning call ([`crate::p4_calls::kuna_callkeep`]).
+    kuna_callee_tree_writes: std::collections::HashMap<
+        (int4, kuna_base::types::uintb),
+        std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    >,
     /// (kuna `bejoin evidence`) The model's output pair, the wide-return
     /// verdicts of this function and its callees, and the callees a call asked
     /// about without one. Seeded by the driver
@@ -968,6 +975,7 @@ impl Funcdata {
             kuna_wrapped_wire_storage: std::collections::BTreeMap::new(),
             kuna_wire_symbol_for_high: std::collections::BTreeMap::new(),
             kuna_callee_ret_writes: std::collections::HashMap::new(),
+            kuna_callee_tree_writes: std::collections::HashMap::new(),
             kuna_wide: None,
             kuna_callwide: None,
             kuna_callee_entry_dead: std::collections::HashMap::new(),
@@ -1369,6 +1377,27 @@ impl Funcdata {
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
         self.kuna_callee_ret_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
+    /// (kuna `callkeep`) Record the union of the writes of `entry`'s body and of
+    /// every function it calls.
+    pub fn kuna_set_callee_tree_writes(
+        &mut self,
+        entry: &Address,
+        writes: std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
+    ) {
+        if let Some(sp) = entry.get_space() {
+            self.kuna_callee_tree_writes.insert((sp.get_index(), entry.get_offset()), writes);
+        }
+    }
+
+    /// (kuna `callkeep`) The recorded call-tree union for `entry`, if one was taken.
+    pub fn kuna_callee_tree_writes(
+        &self,
+        entry: &Address,
+    ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
+        let sp = entry.get_space()?;
+        self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `calleedeadarg`) Record what a probe of `entry`'s body proved about

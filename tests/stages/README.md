@@ -496,6 +496,15 @@ a case entered only from it, which moved the null test's jump onto the switch,
 and both functions printed the switch with no null test. Each function now
 tests the entry before reading it.
 
+`kuna-callkeep.xml` checks values gcc -O2 keeps in EAX across a call to a
+local function it knows never writes EAX (`-fipa-ra`). The callee writes only
+memory and the flags (`w_mem`), calls such a function (`w_outer`) or calls
+itself (`w_rec`); the read after the call printed as the void callee's
+result and lost the caller's sum. Each caller now doubles the sum it kept.
+The controls write EAX on every path (`w_quot`), through the function they
+call (`c_wrap`) or on one path (the hand-written `a_maybe`), and their
+callers keep reading what they read before.
+
 `kuna-jumptableslots.xml` checks the slot bound on a guard-bounded table past
 `jumptablemax`. gcc -O2 guards `x <= 0x28ff` and indexes a 41-entry table with
 `x >> 8`, so the guard admits 0x2900 values over 41 slots. The table stays a
@@ -758,6 +767,7 @@ writeup, not here.
 | `kuna-switchunrolledsense.xml` | [Kuna #1028](https://github.com/Noelo-Lab/kuna/issues/1028) | P2 switch model (copies of the bound check on each predecessor of the dispatch, with opposite branch senses, bound the merged index) | `option switchmultipred on\|off` |
 | `kuna-switchcond.xml` | kuna-owned (bash `man2html` `scan_format`, invalid C) | P8 region structurer (a folded switch keeps one successor; no statement in a condition slot) | default correctness fix (no option) |
 | `kuna-dropjump.xml` | kuna-owned (a null test before a switch whose `continue` arms run the loop increment printed nowhere; channel_still_open's shape) | P8 region structurer (a continue case is entered only from the switch; a fold that moves a jump off a component other than its first is not kept, `kuna_foldentry.rs`) | default correctness fix (no option), single pass |
+| `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 

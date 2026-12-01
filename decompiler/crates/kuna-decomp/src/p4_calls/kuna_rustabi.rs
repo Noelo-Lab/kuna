@@ -407,6 +407,9 @@ pub struct CalleeReturnWrites {
     /// `mov eax,[rip+X]` lifts to a `ram` varnode)?
     reads_offstack_memory: bool,
     writes_stack_outside_return: bool,
+    /// Did an incomplete walk stop at a returning direct call, with nothing
+    /// else unresolved up to that point?
+    stopped_at_call: bool,
 }
 
 impl CalleeReturnWrites {
@@ -476,6 +479,55 @@ impl CalleeReturnWrites {
         self.complete
     }
 
+    /// Did an incomplete walk stop at a returning direct call, with nothing
+    /// else unresolved on the paths it had read?
+    pub fn stopped_at_call(&self) -> bool {
+        self.stopped_at_call
+    }
+
+    /// The direct call targets the walk met, each with whether it was read as
+    /// a no-return call.
+    pub(crate) fn call_facts(&self) -> &[(Address, bool)] {
+        &self.call_facts
+    }
+
+    /// A complete, empty summary to fold bodies into with [`Self::absorb`].
+    pub(crate) fn empty_union() -> Self {
+        CalleeReturnWrites { complete: true, ..Default::default() }
+    }
+
+    /// Fold `other` into this summary, as one walk that read both bodies would
+    /// record them: the union of their facts, complete only if both are.
+    pub(crate) fn absorb(&mut self, other: &CalleeReturnWrites) {
+        for w in &other.writes {
+            if !self.writes.contains(w) {
+                self.writes.push(*w);
+            }
+        }
+        for s in &other.store_spaces {
+            if !self.store_spaces.contains(s) {
+                self.store_spaces.push(*s);
+            }
+        }
+        for t in &other.return_targets {
+            if !self.return_targets.contains(t) {
+                self.return_targets.push(*t);
+            }
+        }
+        self.call_facts.extend(other.call_facts.iter().cloned());
+        self.complete &= other.complete;
+        self.instructions += other.instructions;
+        self.through_mode_switch |= other.through_mode_switch;
+        self.reads_nonreturn_memory |= other.reads_nonreturn_memory;
+        self.reads_offstack_memory |= other.reads_offstack_memory;
+        self.writes_stack_outside_return |= other.writes_stack_outside_return;
+    }
+
+    /// Mark this summary as proving nothing by absence.
+    pub(crate) fn set_incomplete(&mut self) {
+        self.complete = false;
+    }
+
     /// How many machine instructions the walk decoded.  A body of one is a bare
     /// `ret`, which is what a stub, a placeholder and an entry decoded at the
     /// wrong address all look like.
@@ -513,6 +565,7 @@ impl CalleeReturnWrites {
             reads_nonreturn_memory: false,
             reads_offstack_memory: false,
             writes_stack_outside_return: false,
+            stopped_at_call: false,
         }
     }
 
@@ -565,6 +618,7 @@ impl CalleeReturnWrites {
             reads_nonreturn_memory: false,
             reads_offstack_memory: false,
             writes_stack_outside_return: false,
+            stopped_at_call: false,
         }
     }
 }
@@ -623,6 +677,7 @@ struct ProbeEmit {
     targets: Vec<Address>,
     ends_flow: bool,
     calls: Vec<Address>,
+    returning_calls: Vec<Address>,
     internal_branch: bool,
     unresolved: bool,
     /// The `swi` user-op id, when a Windows `int 0x29` is known to end the path
@@ -663,12 +718,14 @@ impl ProbeEmit {
         let mut facts = Vec::new();
         for target in self.calls.drain(..) {
             let terminal = no_return(&target);
-            facts.push((target, terminal));
             if terminal && !self.internal_branch {
                 self.ends_flow = true;
-            } else {
+            } else if terminal || self.internal_branch {
                 self.unresolved = true;
+            } else {
+                self.returning_calls.push(target.clone());
             }
+            facts.push((target, terminal));
         }
         facts
     }
@@ -868,6 +925,33 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
 ) -> CalleeReturnWrites {
+    walk_body(tr, entry, userops, no_return, false).0
+}
+
+/// [`probe_callee_return_writes`] that reads past a returning direct call
+/// instead of stopping there, and lists the call targets it read past.
+///
+/// The summary covers only this body's own instructions: it is complete when
+/// every path reached a `RETURN` or a no-return call and nothing but returning
+/// direct calls was left unresolved, so what the listed callees write is
+/// still unknown. [`crate::p4_calls::kuna_callkeep`] answers for them.
+pub(crate) fn probe_body_through_calls<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    userops: ProbeUserOps,
+    no_return: impl Fn(&Address) -> bool,
+) -> (CalleeReturnWrites, Vec<Address>) {
+    walk_body(tr, entry, userops, no_return, true)
+}
+
+fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    userops: ProbeUserOps,
+    no_return: impl Fn(&Address) -> bool,
+    through_calls: bool,
+) -> (CalleeReturnWrites, Vec<Address>) {
+    let mut nested: Vec<Address> = Vec::new();
     let mut res = CalleeReturnWrites {
         writes: Vec::new(),
         store_spaces: Vec::new(),
@@ -879,14 +963,15 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
         reads_nonreturn_memory: false,
         reads_offstack_memory: false,
         writes_stack_outside_return: false,
+        stopped_at_call: false,
     };
     let Some(entry_space) = entry.get_space() else {
         res.complete = false;
-        return res;
+        return (res, nested);
     };
     if entry_space.get_type() != kuna_base::space::spacetype::IPTR_PROCESSOR {
         res.complete = false;
-        return res;
+        return (res, nested);
     }
     let return_stack: Vec<_> = ["ESP", "RSP"].iter()
         .filter_map(|name| tr.probe_register(name))
@@ -938,16 +1023,22 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
                 res.store_spaces.push(sp);
             }
         }
-        if emit.unresolved {
+        if emit.unresolved || (!through_calls && !emit.returning_calls.is_empty()) {
             res.complete = false;
+            res.stopped_at_call = !emit.unresolved;
             break;
+        }
+        for target in emit.returning_calls.drain(..) {
+            if !nested.contains(&target) {
+                nested.push(target);
+            }
         }
         todo.append(&mut emit.targets);
         if !emit.ends_flow {
             todo.push(&at + len as i64);
         }
     }
-    res
+    (res, nested)
 }
 
 /// What a CALL site can conclude about a two-register call output.
@@ -1079,8 +1170,11 @@ pub fn seed_callee_write_probe(
             let probed = probe_callee_return_writes(arch.translate(), &e, userops, no_return);
             arch.kuna_callee_write_cache.insert(key, Rc::new(probed));
         }
-        if let Some(w) = arch.kuna_callee_write_cache.get(&key) {
-            data.kuna_set_callee_ret_writes(&e, Rc::clone(w));
+        if let Some(w) = arch.kuna_callee_write_cache.get(&key).map(Rc::clone) {
+            data.kuna_set_callee_ret_writes(&e, Rc::clone(&w));
+            if w.stopped_at_call {
+                crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops);
+            }
         }
     }
 }

@@ -387,12 +387,12 @@ fn build_call_with_pair(fd: &mut Funcdata, hi_read: bool) -> (OpId, VarnodeId, V
 
 /// A summary that proves the callee wrote nothing at all.
 fn proves_nothing_written() -> CalleeReturnWrites {
-    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false }
+    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false }
 }
 
 /// A summary the probe could not complete: it proves nothing.
 fn proves_nothing() -> CalleeReturnWrites {
-    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: false, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false }
+    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: false, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false }
 }
 
 fn callee_entry(fd: &Funcdata) -> Address {
@@ -503,7 +503,7 @@ fn a_callee_that_writes_the_payload_still_pairs() {
     let (call, lo, hi) = build_call_with_pair(&mut fd, true);
     let entry = callee_entry(&fd);
     let ram_index = space(&fd, "ram").get_index();
-    let written = CalleeReturnWrites { writes: vec![(ram_index, 0x40, 8)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false };
+    let written = CalleeReturnWrites { writes: vec![(ram_index, 0x40, 8)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false };
     assert!(!written.proves_untouched(&Address::new(space(&fd, "ram"), 0x40), 8));
     fd.kuna_set_callee_ret_writes(&entry, Rc::new(written));
     assert_eq!(
@@ -518,7 +518,7 @@ fn a_callee_that_writes_the_payload_still_pairs() {
 fn a_partial_write_of_the_payload_register_counts() {
     let mut fd = build_call_fd(RustAbiMode::Always);
     let ram = space(&fd, "ram");
-    let w = CalleeReturnWrites { writes: vec![(ram.get_index(), 0x40, 4)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false };
+    let w = CalleeReturnWrites { writes: vec![(ram.get_index(), 0x40, 4)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false };
     assert!(
         !w.proves_untouched(&Address::new(Rc::clone(&ram), 0x40), 8),
         "`lea 0x7(%rdi),%edx` writes four bytes of an eight-byte half",
@@ -619,6 +619,7 @@ fn a_store_into_the_space_defeats_the_proof() {
         reads_nonreturn_memory: false,
         reads_offstack_memory: false,
         writes_stack_outside_return: false,
+        stopped_at_call: false,
     };
     assert!(!w.proves_untouched(&Address::new(Rc::clone(&ram), 0x40), 8));
     let _ = &mut fd;
@@ -641,7 +642,8 @@ fn write_probe_only_stops_at_unconditional_known_terminal_calls() {
         let facts = emit.resolve_calls(&|_| known);
         assert_eq!(facts, vec![(Address::new(space(&fd, "ram"), 0x2000), known)]);
         assert_eq!(emit.ends_flow, known && !conditional);
-        assert_eq!(emit.unresolved, !known || conditional);
+        assert_eq!(emit.unresolved, conditional);
+        assert_eq!(emit.returning_calls.is_empty(), known || conditional, "a returning call is read past or stops the walk");
     }
     let mut relative = ProbeEmit::default();
     relative.dump(&at, OpCode::CPUI_CALL, None, &[branch]);
