@@ -3302,38 +3302,63 @@ two, the split still happens at the COPY, as upstream does. This is a strict fix
 with no option (`tests/stages/kuna-aliasoverlap.xml` #5 to #8).
 
 **(kuna) Which constant integer writes into a byte array stay whole** (`option
-bytestorewidth on|off`, default off,
+bytestorewidth on|off`, default on,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_bytestorewidth.rs
-(keeps_whole)`). Upstream splits a constant COPY or STORE into one write per
+(stays_whole)`). Upstream splits a constant COPY or STORE into one write per
 component of its destination. Into a character array that is what makes GCC's
 inlined `memcpy(buf, "abc", 4)`, one `str w1,[x0]`, read as `buf[0] = 'a'; ...
 buf[3] = '\0';`, and what lets the stack-string recovery (chapter 05) join chunks
 into `builtin_strncpy`. A 4-byte integer that lands in a byte array printed the
 same way: one `movl $0x3,0x18(%rax)` through a record view whose `char` array
 covers offset 0x18 became `v1[1].preceding[0] = 3;` and three assignments of
-`0`, and a stack record whose leading `char` array a `strncpy` destination typed
-(so that its extent covers the integer fields after it) printed each field as
-four byte stores. A LOAD from the same address already prints as one access
-through a cast. With the option on, `SplitDatatype::split_copy` and
-`SplitDatatype::split_store` decline a constant write of two to eight bytes when
-its destination range lies inside one array of one-byte integer or character
-elements, its bytes are not all equal, and they do not read as text: one is a
-control character other than NUL, tab, newline and carriage return (`3` is
-`03 00 00 00`), or a byte above 0x7f is no part of UTF-8 in memory order (`0x8000`
-is `00 80 00 00`, `-2` is `fe ff ff ff`). The constant is the value itself or one
-of the forms the split itself evaluates, the `INT_ZEXT` of a constant and the
-`PIECE` of two. The write then prints at its own width
-(`*(unsigned int *)v1[1].preceding = 3;`). Text still splits, including a
-stack-string chunk that crosses the NUL between two strings (`"rld\0goo"`) or
-holds UTF-8 characters, whole or cut at either end. A zero or other one-byte fill
-still splits, because `memsetrecover` (above) joins those element stores into
-`builtin_memset`, and a write into distinct one-byte record fields still splits
-into its named fields. The option is off by default because byte content cannot
-tell an integer from a string chunk: `100` is the same bytes as the tail
-`"d\0\0\0"`. With it on, such an integer still splits, as does `0x80`, whose
-`80 00 00 00` can end a UTF-8 character, and a string chunk that holds an escape
-such as `\x1b` or a Latin-1 byte stays whole, which keeps the stack-string
-recovery from joining that string.
+`0`. A LOAD from the same address already prints as one access through a cast.
+With the option on, `SplitDatatype::split_copy` and `SplitDatatype::split_store`
+decline a constant write of two, four or eight bytes whose destination range
+lies inside one array of one-byte integer or character elements, unless a
+recovery may need its bytes. A write of three, five, six or seven bytes, which
+kuna narrows a partly overwritten initializer to, still splits, since kept whole
+it has no type to print at and reads as a piece (`rumble_packet._0_3_ = 0x800;`).
+So does a COPY that covers a whole byte array held in a register, since kept
+whole it prints as an assignment to the array itself (`v20 = 0;` for an
+`unsigned char v20 [4]`), and every later use of the register reads the array
+as a value with it. The decision reads the write beside its neighbours: the runs
+of constant writes in the same block that abut one another at its root (an
+address space, reached by a COPY or through a constant pointer read as an
+unsigned address, or one pointer plus constant offsets), clipped to the same
+array, as bytes in memory order. The write splits when its own bytes are text
+followed only by NULs: what an inlined `strcpy` or `strcat` of a literal writes
+(`"/\0"` as one 2-byte store) or a short initializer padded with NULs (`"ok"` in
+a `char s[8]`, one 8-byte store). It also splits when two of its bytes or more
+are characters and the NULs among them read as text too, which is how UTF-16
+text in a byte array (`"\\\0C\0"`, `0x43005c` whole) and a table of short
+NUL-separated strings (`"/.\0vd\0Hr"`) are written, so their characters still
+print one by one. It also splits while any run in the array
+holds what a recovery would take: characters to `MINIMUM_SEQUENCE_LENGTH` (four)
+elements, counting the leading non-NUL bytes and one NUL after them as
+`ArraySequence::form_byte_array` counts, or sixteen equal bytes,
+`MemsetSequence::MINIMUM_FILL_BYTES`, and while any run holds four characters
+with NULs among them, so the last write of a UTF-16 string (`"c\0\0\0"`, one
+character) splits with the rest. Both recoveries collect the array element
+by element and give up on the whole array at a wider write, so an integer kept
+whole beside a string, in the same run or apart from it, can cost the string;
+the check does not model where a recovery may start, so such an array splits as
+upstream even where no recovery follows. Any byte but NUL is a character there,
+so a string still splits and is joined whether one write or several make it,
+escapes and Latin-1 bytes included, and so does an integer whose leading
+non-NUL bytes and a NUL reach four (`-2`, `fe ff ff ff`; `1000000`,
+`40 42 0f 00`), as upstream splits it. A 2-byte write of one character and a NUL
+splits too, since an inlined `strcpy` of a one-character literal writes exactly
+that, so a `short` 100 splits. Everything else prints at its own width
+(`*(unsigned int *)v1[1].preceding = 3;`): 4- and 8-byte `0`, `3`, `100`
+(`64 00 00 00`, the bytes of the string tail `"d\0\0\0"`, which the recovery never
+joins alone and no inlined string copy writes), `0x20`, `0x8000`, and adjacent
+integer fields whose high bytes are zero, in an array that holds no string or
+fill. A run another constant write overlaps without abutting splits, as upstream
+does, and so does a write beside a constant wider than eight bytes in the array,
+whose bytes a constant's value does not hold. The constant is the value
+itself or one of the forms the split itself evaluates, the `INT_ZEXT` of a constant
+and the `PIECE` of two. A write into distinct one-byte record fields still splits
+into its named fields. Off keeps upstream's split of every such write.
 
 ### (kuna) `regnarrow` — a register local at the width its values fit
 

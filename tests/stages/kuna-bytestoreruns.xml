@@ -1,0 +1,118 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A">
+<!--
+    Which constant writes into a byte array keep their width, decided from the
+    writes beside them (`option bytestorewidth on|off`, default on,
+    p3_dataflow/kuna_bytestorewidth.rs in SplitDatatype).
+
+    byte_store_runs_{x86_64,aarch64}.so (source byte_store_runs.c, recipe in
+    the fixtures README) write constants at +0x18 of the node alloc_node returns,
+    which the script states as a View whose 20-byte char array starts the second
+    element there. A write stays whole unless its bytes are text, or the array
+    also holds what the string recovery counts as four characters or a fill
+    the fill recovery would take, since both give up on an array with a wider
+    write (put_fill's -1, ff ff ff ff, counts four):
+    put100 (64 00 00 00, the bytes of the string tail "d\0\0\0") and put8000
+    alone and put_pair's adjacent 3 and 5 keep their width; put_fill's -1,
+    put_text's escaped string over two stores, and put_mixed's "abc" and the
+    100 beside it still split (AArch64 copies put_text's string from .rodata,
+    so #5 counts the x86-64 pass). The last pass turns the option off, so #7
+    counts put_mixed's 100 on both targets and put100 off. In
+    rust_probestack_x86_64 (rust_probestack-build.txt) std::io::error::Error::fmt at 0x335c0
+    writes four characters and, eight bytes on, the integer 3 into one stack
+    array; the 3 splits so that the characters are still joined (#8).
+    put_wide's one store of the UTF-16 text "A\0B\0" (0x420041) splits into
+    its characters, since two characters with NULs among them read as text
+    (#9).
+
+    Asserts #1, #2, #4 and #7 fail on main, whose default splits every write
+    (so #7 also matches put100 there); #3, #5, #6, #8 and #9 hold on main too.
+-->
+  <bytechunk space="ram" offset="0x1000" readonly="true">c0035fd6</bytechunk>
+  <symbol space="ram" offset="0x1000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/byte_store_runs_x86_64.so</com>
+  <com>read symbols</com>
+  <com>parse line struct View { unsigned char preceding[20]; unsigned int word; };</com>
+  <com>map return 0x1050::%RAX View *</com>
+  <com>load function put3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put8000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_mixed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/byte_store_runs_aarch64.so</com>
+  <com>read symbols</com>
+  <com>parse line struct View { unsigned char preceding[20]; unsigned int word; };</com>
+  <com>map return 0x3c0::%x0 View *</com>
+  <com>load function put3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put8000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_mixed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/byte_store_runs_x86_64.so</com>
+  <com>option bytestorewidth off</com>
+  <com>read symbols</com>
+  <com>parse line struct View { unsigned char preceding[20]; unsigned int word; };</com>
+  <com>map return 0x1050::%RAX View *</com>
+  <com>load function put100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/rust_probestack_x86_64</com>
+  <com>read symbols</com>
+  <com>load addr 0x335c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="kuna-bytestoreruns #1: an integer alone keeps its width" min="2" max="2">\*\(unsigned int \*\)v1\[1\]\.preceding = 100;</stringmatch>
+<stringmatch name="kuna-bytestoreruns #2: 0x8000 alone keeps its width" min="2" max="2">\*\(unsigned int \*\)v1\[1\]\.preceding = 0x8000;</stringmatch>
+<stringmatch name="kuna-bytestoreruns #3: a fill still splits" min="2" max="2">v1\[1\]\.preceding\[3\] = 0xff;</stringmatch>
+<stringmatch name="kuna-bytestoreruns #4: two adjacent integers keep their widths" min="2" max="2">\*\(unsigned int \*\)&amp;v1\[1\]\.preceding\[4\] = 5;</stringmatch>
+<stringmatch name="kuna-bytestoreruns #5: a string over two stores still splits" min="1" max="1">v1\[1\]\.preceding\[8\] = 0x1b;</stringmatch>
+<stringmatch name="kuna-bytestoreruns #6: a string beside an integer still splits" min="2" max="2">v1\[1\]\.preceding\[4\] = 0x61;</stringmatch>
+<stringmatch name="kuna-bytestoreruns #7: an integer beside a string, and off, split as upstream" min="3" max="3">v1\[1\]\.preceding\[0\] = 100;</stringmatch>
+<stringmatch name="kuna-bytestoreruns #8: an integer in a stack array beside a string splits so the string is joined" min="1" max="1">builtin_strncpy\(s,</stringmatch>
+<stringmatch name="kuna-bytestoreruns #9: UTF-16 text in one store still splits into its characters" min="2" max="2">v1\[1\]\.preceding\[2\] = 0x42;</stringmatch>
+</decompilertest>

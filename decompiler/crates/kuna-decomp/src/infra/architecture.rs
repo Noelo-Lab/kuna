@@ -1362,7 +1362,7 @@ pub struct Architecture {
     /// is installed at architecture bootstrap, before any `option` line.
     pub cortexmpriv: bool,
     /// (kuna `bytestorewidth`) Keep a constant write into a byte array at its
-    /// native width unless its bytes read as text
+    /// native width unless a recovery needs its bytes
     /// ([`crate::p3_dataflow::kuna_bytestorewidth`]).
     pub byte_store_width: bool,
     /// (kuna `boolbranch`) Keep a 0/1 select under a branch instruction instead of
@@ -3072,7 +3072,7 @@ impl Architecture {
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.cortexmpriv = true; // (kuna) DIV-99: default-ON; the fixup is registered only on a language that declares the user-op (ARM), so inert elsewhere; "the core is privileged" is a modelling judgement, so `off` audits unprivileged Thread-mode code
-        self.byte_store_width = false; // (kuna) option bytestorewidth: opt-in
+        self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default return: a 0/1 select under a branch instruction keeps its if; conditional execution still folds
         self.bool_ret = true; // (kuna) option boolbranch default return: a whole-body short-circuit guard returning 1/0 prints one return of the condition
         self.select_arith = crate::p9_emit::kuna_selectarith::SelectArith::Auto; // (kuna) option selectarith default auto: arithmetic over one comparison prints as the select it computes in optimized functions
