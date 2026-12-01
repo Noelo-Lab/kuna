@@ -660,7 +660,21 @@ impl FlowEnvironment for ArchFlowEnv {
             arch.tail_call_jumps,
             dest_is_known_function,
             dest_is_self,
+            || self.is_import_stub(dest),
         )
+    }
+
+    fn is_import_stub(&self, dest: &Address) -> bool {
+        let arch = self.arch();
+        if !arch.tail_call_jumps {
+            return false;
+        }
+        let Some(memory) = arch.manage().get_default_data_space() else {
+            return false;
+        };
+        self.query_call(dest).is_some()
+            && decode_raw_run(arch, dest, 2, 8)
+                .is_some_and(|ops| crate::kuna_tailcalljump::kuna_is_import_stub(&ops, memory.get_index()))
     }
 
     fn is_tail_call_table(
