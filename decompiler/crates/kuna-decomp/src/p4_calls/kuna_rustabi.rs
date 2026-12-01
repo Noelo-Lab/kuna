@@ -514,7 +514,11 @@ impl CalleeReturnWrites {
                 self.return_targets.push(*t);
             }
         }
-        self.call_facts.extend(other.call_facts.iter().cloned());
+        for f in &other.call_facts {
+            if !self.call_facts.contains(f) {
+                self.call_facts.push(f.clone());
+            }
+        }
         self.complete &= other.complete;
         self.instructions += other.instructions;
         self.through_mode_switch |= other.through_mode_switch;
@@ -925,7 +929,7 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
 ) -> CalleeReturnWrites {
-    walk_body(tr, entry, userops, no_return, false).0
+    walk_body(tr, entry, userops, no_return, None).0
 }
 
 /// [`probe_callee_return_writes`] that reads past a returning direct call
@@ -934,14 +938,17 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
 /// The summary covers only this body's own instructions: it is complete when
 /// every path reached a `RETURN` or a no-return call and nothing but returning
 /// direct calls was left unresolved, so what the listed callees write is
-/// still unknown. [`crate::p4_calls::kuna_callkeep`] answers for them.
+/// still unknown. [`crate::p4_calls::kuna_callkeep`] answers for them. The
+/// walk stops, incomplete, at the first write to a `stop` range or `STORE`
+/// into its space: the caller asks only whether those stay untouched.
 pub(crate) fn probe_body_through_calls<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
     entry: &Address,
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
+    stop: &[(int4, u64, int4)],
 ) -> (CalleeReturnWrites, Vec<Address>) {
-    walk_body(tr, entry, userops, no_return, true)
+    walk_body(tr, entry, userops, no_return, Some(stop))
 }
 
 fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
@@ -949,7 +956,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
     entry: &Address,
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
-    through_calls: bool,
+    through_calls: Option<&[(int4, u64, int4)]>,
 ) -> (CalleeReturnWrites, Vec<Address>) {
     let mut nested: Vec<Address> = Vec::new();
     let mut res = CalleeReturnWrites {
@@ -1011,6 +1018,14 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.writes_stack_outside_return |= emit.changes_stack_outside_return(&return_stack);
         res.call_facts.extend(emit.resolve_calls(&no_return));
         res.instructions += 1;
+        let hits_stop = through_calls.is_some_and(|stop| {
+            stop.iter().any(|&(sidx, soff, ssz)| {
+                emit.store_spaces.contains(&sidx)
+                    || emit.writes.iter().any(|&(idx, off, sz)| {
+                        idx == sidx && off < soff + ssz as u64 && soff < off + sz as u64
+                    })
+            })
+        });
         res.writes.append(&mut emit.writes);
         res.through_mode_switch |= emit.mode_switched;
         for t in emit.return_targets.drain(..) {
@@ -1023,9 +1038,9 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
                 res.store_spaces.push(sp);
             }
         }
-        if emit.unresolved || (!through_calls && !emit.returning_calls.is_empty()) {
+        if emit.unresolved || hits_stop || (through_calls.is_none() && !emit.returning_calls.is_empty()) {
             res.complete = false;
-            res.stopped_at_call = !emit.unresolved;
+            res.stopped_at_call = !emit.unresolved && !hits_stop;
             break;
         }
         for target in emit.returning_calls.drain(..) {
@@ -1152,15 +1167,15 @@ pub fn seed_callee_write_probe(
             .get_op_by_name(MODE_SWITCH_USEROP.as_bytes())
             .map(|uo| uo.get_index() as u32),
     };
-    let mut entries: Vec<Address> = Vec::new();
+    let mut entries: Vec<(Address, int4)> = Vec::new();
     for i in 0..data.num_calls() {
         let e = data.get_call_specs(i).get_entry_address().clone();
         if e.is_invalid() {
             continue;
         }
-        entries.push(e);
+        entries.push((e, i));
     }
-    for e in entries {
+    for (e, i) in entries {
         let Some(sp) = e.get_space() else { continue };
         let key = (sp.get_index(), e.get_offset());
         let no_return = |target: &Address| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, target);
@@ -1173,7 +1188,8 @@ pub fn seed_callee_write_probe(
         if let Some(w) = arch.kuna_callee_write_cache.get(&key).map(Rc::clone) {
             data.kuna_set_callee_ret_writes(&e, Rc::clone(&w));
             if w.stopped_at_call {
-                crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops);
+                let storage = crate::p4_calls::kuna_callkeep::return_storage(data.get_call_specs(i).proto());
+                crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops, &w, &storage);
             }
         }
     }

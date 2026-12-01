@@ -131,13 +131,49 @@ fn did_work(manage: &kuna_base::space::AddrSpaceManager, w: &CalleeReturnWrites)
 /// bare `ret`.
 const MIN_TREE_BODY_INSTRUCTIONS: u32 = 2;
 
-/// Record, for `entry` (a direct call target whose own walk stopped at a
-/// returning call), the union of the writes of its call tree.
-pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata, entry: &Address, userops: ProbeUserOps) {
+/// The processor-space ranges of the return storage of `proto`'s model, as
+/// `(space index, offset, size)`, join pieces included. Empty when the call has
+/// no model.
+pub(crate) fn return_storage(proto: &crate::fspec::FuncProto) -> Vec<(int4, u64, int4)> {
+    let Some(model) = crate::kuna_rustabi::call_model(proto) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in model.output().get_entry() {
+        match entry.get_join_record() {
+            Some(join) => {
+                for i in 0..join.num_pieces() {
+                    let piece = join.get_piece(i);
+                    if let Some(sp) = piece.space.as_ref() {
+                        out.push((sp.get_index(), piece.offset, piece.size as int4));
+                    }
+                }
+            }
+            None => out.push((entry.get_space().get_index(), entry.get_base(), entry.get_size())),
+        }
+    }
+    out
+}
+
+/// Record, for `entry` (a direct call target whose own walk `walk` stopped at
+/// a returning call), the union of the writes of its call tree.
+///
+/// Only the void-helper arm reads the tree, and it needs every byte of the
+/// call's return storage (`storage`) untouched, so a tree is not read when the
+/// walk already wrote some of it, and stops at the first body that does.
+pub(crate) fn seed(
+    arch: &mut Architecture,
+    data: &mut Funcdata,
+    entry: &Address,
+    userops: ProbeUserOps,
+    walk: &CalleeReturnWrites,
+    storage: &[(int4, u64, int4)],
+) {
+    if storage.is_empty() || walk.written_ranges().iter().any(|w| touches(storage, w)) {
+        return;
+    }
     let Some(key) = key_of(entry) else { return };
     let fresh = arch.kuna_callkeep.trees.get(&key).is_some_and(|t| facts_hold(arch, t.call_facts()));
     if !fresh {
-        let tree = read_tree(arch, entry, userops);
+        let tree = read_tree(arch, entry, userops, storage);
         arch.kuna_callkeep.trees.insert(key, Rc::new(tree));
     }
     if let Some(t) = arch.kuna_callkeep.trees.get(&key) {
@@ -147,7 +183,12 @@ pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata, entry: &Address
 
 /// The union of the writes of `entry`'s body and of every body it calls,
 /// complete only when every body is and the tree fits its bounds.
-pub(crate) fn read_tree(arch: &mut Architecture, entry: &Address, userops: ProbeUserOps) -> CalleeReturnWrites {
+pub(crate) fn read_tree(
+    arch: &mut Architecture,
+    entry: &Address,
+    userops: ProbeUserOps,
+    storage: &[(int4, u64, int4)],
+) -> CalleeReturnWrites {
     let mut tree = CalleeReturnWrites::empty_union();
     let Some(root) = key_of(entry) else {
         tree.set_incomplete();
@@ -156,7 +197,7 @@ pub(crate) fn read_tree(arch: &mut Architecture, entry: &Address, userops: Probe
     let mut seen = vec![root];
     let mut queue = VecDeque::from([(entry.clone(), 0u32)]);
     while let Some((at, depth)) = queue.pop_front() {
-        let body = body_through_calls(arch, &at, userops);
+        let body = body_through_calls(arch, &at, userops, storage);
         tree.absorb(&body.0);
         if !tree.is_complete() || !did_work(arch.manage(), &body.0) {
             tree.set_incomplete();
@@ -185,6 +226,7 @@ fn body_through_calls(
     arch: &mut Architecture,
     at: &Address,
     userops: ProbeUserOps,
+    storage: &[(int4, u64, int4)],
 ) -> Rc<(CalleeReturnWrites, Vec<Address>)> {
     let Some(key) = key_of(at) else {
         let mut none = CalleeReturnWrites::empty_union();
@@ -194,7 +236,7 @@ fn body_through_calls(
     let reusable = arch.kuna_callkeep.bodies.get(&key).is_some_and(|b| facts_hold(arch, b.0.call_facts()));
     if !reusable {
         let no_return = |t: &Address| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, t);
-        let body = crate::kuna_rustabi::probe_body_through_calls(arch.translate(), at, userops, no_return);
+        let body = crate::kuna_rustabi::probe_body_through_calls(arch.translate(), at, userops, no_return, storage);
         arch.kuna_callkeep.bodies.insert(key, Rc::new(body));
     }
     Rc::clone(&arch.kuna_callkeep.bodies[&key])
@@ -203,6 +245,11 @@ fn body_through_calls(
 /// Do the no-return answers a walk was read under still hold?
 fn facts_hold(arch: &Architecture, facts: &[(Address, bool)]) -> bool {
     facts.iter().all(|(t, terminal)| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, t) == *terminal)
+}
+
+/// Does the write `(idx, off, size)` overlap any of `ranges`?
+fn touches(ranges: &[(int4, u64, int4)], &(idx, off, sz): &(int4, u64, int4)) -> bool {
+    ranges.iter().any(|&(ridx, roff, rsz)| idx == ridx && off < roff + rsz as u64 && roff < off + sz as u64)
 }
 
 fn key_of(a: &Address) -> Option<(int4, uintb)> {
