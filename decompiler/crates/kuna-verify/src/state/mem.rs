@@ -65,6 +65,44 @@ impl Mem {
         }
     }
 
+    /// The `size`-byte word at `off` when every byte of it is set: one page
+    /// lookup when it lies in one page.
+    pub(super) fn word(&self, sp: i32, off: u64, size: u64, big: bool) -> Option<u64> {
+        let i = off & 63;
+        let assemble = |byte: &dyn Fn(u64) -> Option<u8>| {
+            let mut v = 0u64;
+            for k in 0..size {
+                let shift = if big { size - 1 - k } else { k };
+                v |= u64::from(byte(k)?) << (shift * 8);
+            }
+            Some(v)
+        };
+        if i + size <= 64 {
+            let p = self.pages.get(&(sp, off >> 6))?;
+            let want = if size >= 64 { u64::MAX } else { ((1u64 << size) - 1) << i };
+            if p.set & want != want {
+                return None;
+            }
+            return assemble(&|k| Some(p.bytes[(i + k) as usize]));
+        }
+        assemble(&|k| self.get(sp, off + k))
+    }
+
+    /// [`Self::retain`], asking `page_keeps` first whether every byte of a
+    /// page stays, so a page it vouches for is not walked byte by byte.
+    pub(super) fn retain_pages(&mut self, mut page_keeps: impl FnMut(i32, u64) -> bool, mut keep: impl FnMut(i32, u64) -> bool) {
+        self.pages.retain(|&(sp, page), p| {
+            if page_keeps(sp, page) {
+                return p.set != 0;
+            }
+            let gone = (0..64u64).filter(|&i| p.set >> i & 1 == 1 && !keep(sp, page << 6 | i)).fold(0u64, |m, i| m | 1 << i);
+            if gone != 0 {
+                Rc::make_mut(p).set &= !gone;
+            }
+            p.set != 0
+        });
+    }
+
     pub(super) fn retain(&mut self, mut keep: impl FnMut(i32, u64) -> bool) {
         self.pages.retain(|&(sp, page), p| {
             let gone = (0..64u64).filter(|&i| p.set >> i & 1 == 1 && !keep(sp, page << 6 | i)).fold(0u64, |m, i| m | 1 << i);

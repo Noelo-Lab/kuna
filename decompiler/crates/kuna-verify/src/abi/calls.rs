@@ -279,15 +279,41 @@ fn listed(plain: &str) -> bool {
 /// Whether `name` does not return by definition: a name on Ghidra's lists or
 /// this one, or `error` and `error_at_line` with a nonzero `status`.
 pub fn known_noreturn(name: &str, first_arg: Option<u128>) -> bool {
-    let bare = name.split('@').next().unwrap_or(name);
-    let plain = bare.trim_start_matches('_');
-    if KNOWN_NORETURN.iter().any(|&k| k == bare || k.trim_start_matches('_') == plain)
-        || listed(plain)
-        || kuna_decomp::kuna_noreturn_externmatch::is_known_noreturn_name(bare)
-    {
-        return true;
+    NameNoReturn::of(name).with_status(first_arg)
+}
+
+/// What a callee's name alone says about whether it returns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameNoReturn {
+    No,
+    Always,
+    /// `error` and `error_at_line`: only with a nonzero `status`.
+    IfStatus,
+}
+
+impl NameNoReturn {
+    pub fn of(name: &str) -> Self {
+        let bare = name.split('@').next().unwrap_or(name);
+        let plain = bare.trim_start_matches('_');
+        if KNOWN_NORETURN.iter().any(|&k| k == bare || k.trim_start_matches('_') == plain)
+            || listed(plain)
+            || kuna_decomp::kuna_noreturn_externmatch::is_known_noreturn_name(bare)
+        {
+            NameNoReturn::Always
+        } else if matches!(plain, "error" | "error_at_line") {
+            NameNoReturn::IfStatus
+        } else {
+            NameNoReturn::No
+        }
     }
-    matches!(plain, "error" | "error_at_line") && first_arg.is_some_and(|s| s as u32 != 0)
+
+    pub fn with_status(self, first_arg: Option<u128>) -> bool {
+        match self {
+            NameNoReturn::Always => true,
+            NameNoReturn::IfStatus => first_arg.is_some_and(|s| s as u32 != 0),
+            NameNoReturn::No => false,
+        }
+    }
 }
 
 /// Whether only padding (instructions with no effect, or zero bytes) lies

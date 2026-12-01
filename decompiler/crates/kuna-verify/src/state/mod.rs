@@ -77,6 +77,12 @@ impl Escaped {
         let i = self.reach.partition_point(|r| r.0 <= off);
         i > 0 && self.reach[i - 1].1 >= off
     }
+
+    /// Whether any byte of `[first, last]` is reached.
+    fn reaches_any(&self, first: u64, last: u64) -> bool {
+        let i = self.reach.partition_point(|r| r.0 <= last);
+        i > 0 && self.reach[i - 1].1 >= first
+    }
 }
 
 /// The trap a store into read-only memory or code raises.
@@ -167,7 +173,10 @@ pub struct Env<'p> {
     /// The decompiled function, whose local symbols give the extent of a
     /// stack object whose address escapes.
     pub fd: Option<&'p kuna_decomp::funcdata::Funcdata>,
-    locals: RefCell<BTreeMap<u64, Option<(u64, u64)>>>,
+    locals: RefCell<HashMap<u64, Option<(u64, u64)>, BuildHasherDefault<Fast>>>,
+    /// What the name of the function each call target leads to says about
+    /// whether it returns: looked up once per target, not at every call.
+    pub(crate) noreturn_names: RefCell<HashMap<u64, crate::calls::NameNoReturn, BuildHasherDefault<Fast>>>,
 }
 
 fn splitmix(mut z: u64) -> u64 {
@@ -299,7 +308,8 @@ impl<'p> Env<'p> {
             entries: std::cell::OnceCell::new(),
             stack: Rc::clone(stack),
             fd: None,
-            locals: RefCell::new(BTreeMap::new()),
+            locals: RefCell::new(HashMap::default()),
+            noreturn_names: RefCell::new(HashMap::default()),
         })
     }
 
@@ -475,6 +485,17 @@ impl<'p> Env<'p> {
             return false;
         }
         escaped.reaches(off) || (space.get_index() == self.ram.get_index() && !self.in_stack(off, 1) && self.image_byte(off).is_some())
+    }
+
+    /// Whether no byte of the 64-byte page at `base` is [`Self::callee_writable`],
+    /// decided for the page at once: a frame page no escaped pointer reaches.
+    /// `false` only means the bytes must be asked one at a time.
+    fn callee_keeps_page(&self, escaped: &Escaped, space: &AddrSpace, base: u64) -> bool {
+        if !self.is_memory(space) {
+            return true;
+        }
+        let last = base.wrapping_add(63);
+        last > base && !escaped.reaches_any(base, last) && (space.get_index() != self.ram.get_index() || self.in_stack(base, 64))
     }
 
     /// The bytes a callee given `p` reaches, `[first, last]`: the local object
@@ -1114,17 +1135,7 @@ impl<'e, 'p> State<'e, 'p> {
             if sp != ram || !keep(off) {
                 continue;
             }
-            let mut v = 0u64;
-            let mut whole = true;
-            for i in 0..size {
-                let Some(b) = self.mem.get(ram, off + i) else {
-                    whole = false;
-                    break;
-                };
-                let shift = if big { size - 1 - i } else { i };
-                v |= u64::from(b) << (shift * 8);
-            }
-            if whole && self.env.in_stack(v, 1) {
+            if let Some(v) = self.mem.word(ram, off, size, big).filter(|&v| self.env.in_stack(v, 1)) {
                 words.push(v);
             }
         }
@@ -1170,7 +1181,10 @@ impl<'e, 'p> State<'e, 'p> {
         let env = self.env;
         let escaped = std::mem::take(&mut self.escaped);
         let manage = env.prog.arch().manage();
-        self.mem.retain(|sp, off| manage.get_space(sp).is_some_and(|s| !env.callee_writable(&escaped, s, off)));
+        self.mem.retain_pages(
+            |sp, page| manage.get_space(sp).is_some_and(|s| env.callee_keeps_page(&escaped, s, page << 6)),
+            |sp, off| manage.get_space(sp).is_some_and(|s| !env.callee_writable(&escaped, s, off)),
+        );
         self.escaped = escaped;
         self.epoch += 1;
     }

@@ -479,12 +479,8 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
     /// Whether `target` does not return by its definition (`known_noreturn`),
     /// reading `error`'s `status` from the convention's first argument register.
     fn known_noreturn(&mut self, target: u64) -> Result<bool, Halt> {
-        let prog = self.env.prog;
-        let Some(name) = prog.function_named_at(target).or_else(|| prog.function_named_at(through_thunks(self.env, target))) else {
-            return Ok(false);
-        };
-        let plain = name.split('@').next().unwrap_or(&name).trim_start_matches('_');
-        let first = match self.calls.int_regs.first().filter(|_| matches!(plain, "error" | "error_at_line")) {
+        let kind = noreturn_name(self.env, target);
+        let first = match self.calls.int_regs.first().filter(|_| kind == crate::calls::NameNoReturn::IfStatus) {
             Some(r) => {
                 let live = self.state.live.take();
                 let v = self.state.read_storage(&r.space, r.off, r.size);
@@ -493,7 +489,7 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
             }
             None => None,
         };
-        Ok(crate::calls::known_noreturn(&name, first))
+        Ok(kind.with_status(first))
     }
 
     /// For a call kuna says does not return: `None` when the machine stops
@@ -506,13 +502,7 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
         if site.laid_out_noreturn {
             return Ok(None);
         }
-        let name = self
-            .env
-            .prog
-            .function_named_at(target)
-            .or_else(|| self.env.prog.function_named_at(through_thunks(self.env, target)))
-            .unwrap_or_default();
-        if crate::calls::known_noreturn(&name, args.first().copied()) {
+        if noreturn_name(self.env, target).with_status(args.first().copied()) {
             return Ok(None);
         }
         if self.env.code_mapped(target & !1) && !leads_out(self.env, target) && !self.in_callee {
@@ -823,6 +813,21 @@ fn branch(
         state.end_instruction();
     }
     Ok(())
+}
+
+/// What the name of the function `target` leads to, directly or through
+/// thunks, says about whether it returns; cached per target in `env`.
+fn noreturn_name(env: &Env, target: u64) -> crate::calls::NameNoReturn {
+    if let Some(&k) = env.noreturn_names.borrow().get(&target) {
+        return k;
+    }
+    let prog = env.prog;
+    let k = prog
+        .function_named_at(target)
+        .or_else(|| prog.function_named_at(through_thunks(env, target)))
+        .map_or(crate::calls::NameNoReturn::No, |name| crate::calls::NameNoReturn::of(&name));
+    env.noreturn_names.borrow_mut().insert(target, k);
+    k
 }
 
 /// Steps a callee run for real may take before the call falls back to a stub.
