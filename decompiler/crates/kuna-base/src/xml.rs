@@ -2393,7 +2393,7 @@ mod tests {
         // and kuna-conditional-tail-stub / an unbounded function's conditional jump to an import stub calls it
         // and kuna-framerecord / an AArch64 frame record alone does not make a function unoptimized
         // and kuna-mips-weak-data / a MIPS object's nullable weak data pointer word is named ptr_<symbol>
-        assert_eq!(count, 999, "corpus file count drifted");
+        assert_eq!(count, 1000, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
