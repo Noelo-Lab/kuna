@@ -89,7 +89,7 @@ use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::Translate;
 
 use super::kuna_poolref::PoolImage;
-use super::kuna_switchflow::{self, Entry, Selector};
+use super::kuna_switchflow::{self, Entry, MapAt, MapRead, Selector};
 use super::xrefs::{decode, in_range, FullCapture, FullOp};
 
 /// Below this an accepted run is a coincidence rather than a table: a compiler
@@ -260,7 +260,8 @@ pub(super) fn register_targets(
     // is a forwarding veneer, which is the shape this must never walk back from.
     let Some(want) = key_of(branch, data_space) else { return TableRead::default() };
     let (slice, gap, crossed) = dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool);
-    let (dispatch, call, index) = fold_slice(slice.iter(), Vec::new(), from, data_space, pool, reach.preserved);
+    let Fold { dispatch, call, index, .. } =
+        fold_slice(slice.iter(), Vec::new(), from, data_space, pool, reach.preserved);
     let shape = match dispatch {
         Some(Val::Case { table, base }) => Shape::Delta { table, base },
         Some(Val::Entry { table, width, .. }) if width == pool.ptr_width() => Shape::Pointer { table },
@@ -285,7 +286,11 @@ pub(super) fn register_targets(
     let masked = index.and_then(|at| {
         mask_limit(translate, code_space, data_space, decoded, from, at, max_entries)
     });
-    let guard = guard_limit(translate, code_space, data_space, decoded, from, reach, index, crossed);
+    let map_at = |at: u64, op: usize, ops: &[FullOp]| {
+        let order: Vec<&(u64, Vec<FullOp>)> = slice.iter().collect();
+        kuna_switchflow::map_read(&order, at, op, ops, from, Vec::new(), data_space, pool, reach.preserved)
+    };
+    let guard = guard_limit(translate, code_space, data_space, decoded, from, reach, index, crossed, (&map_at, Some(pool)));
     if crossed && guard.is_err() && masked.is_none() {
         return TableRead { gap, ..TableRead::default() };
     }
@@ -332,10 +337,22 @@ pub(super) fn register_targets(
     }
 }
 
-/// The fold of a dispatch slice, in execution order, from `vals`: the value
-/// the computed jump or call at `from` branches on, whether it is a call, and
-/// the addend of the table-address sum the fold could not value, as
-/// (instruction, op, varnode).
+/// The fold of a dispatch slice ([`fold_slice`]).
+pub(super) struct Fold {
+    /// The value the computed jump or call branches on.
+    pub(super) dispatch: Option<Val>,
+    /// Whether it is a call.
+    pub(super) call: bool,
+    /// The addend of the table-address sum the fold could not value, as
+    /// (instruction, op, varnode).
+    pub(super) index: Option<(u64, usize, Key)>,
+    /// (kuna `switchflow`) The byte and halfword reads out of a constant-based
+    /// map at an unknown index, any of which may be what indexes the table.
+    pub(super) maps: Vec<MapRead>,
+}
+
+/// The fold of a dispatch slice, in execution order, from `vals`, up to the
+/// computed jump or call at `from`.
 pub(super) fn fold_slice<'s>(
     slice: impl Iterator<Item = &'s (u64, Vec<FullOp>)>,
     mut vals: Vec<(Key, Val)>,
@@ -343,13 +360,14 @@ pub(super) fn fold_slice<'s>(
     data_space: Option<&Rc<AddrSpace>>,
     pool: &PoolImage,
     preserved: &[(u64, u64)],
-) -> (Option<Val>, bool, Option<(u64, usize, Key)>) {
+) -> Fold {
     let mut index: Option<(u64, usize, Key)> = None;
+    let mut maps: Vec<MapRead> = Vec::new();
     for (vma, ops) in slice {
         for (i, op) in ops.iter().enumerate() {
             if matches!(op.opcode, OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND) && *vma == from {
                 let dispatch = op.ins.first().and_then(|vn| value_of(vn, &vals, data_space));
-                return (dispatch, op.opcode == OpCode::CPUI_CALLIND, index);
+                return Fold { dispatch, call: op.opcode == OpCode::CPUI_CALLIND, index, maps };
             }
             if leaves_registers_unknown(op.opcode) {
                 vals.retain(|(k, _)| survives(*k, preserved));
@@ -359,6 +377,11 @@ pub(super) fn fold_slice<'s>(
                 let unknown = op.ins.iter().find(|vn| value_of(vn, &vals, data_space).is_none());
                 if let Some(key) = unknown.and_then(|vn| key_of(vn, data_space)) {
                     index = Some((*vma, i, key));
+                }
+            }
+            if let (Some(Val::Entry { table, width: width @ (1 | 2), .. }), Some(at)) = (folded, index) {
+                if op.opcode == OpCode::CPUI_LOAD && at.0 == *vma && maps.len() < MAX_TRACKED {
+                    maps.push(MapRead { at: (*vma, i), map: table, width, index: at });
                 }
             }
             let Some(out) = &op.out else { continue };
@@ -371,7 +394,7 @@ pub(super) fn fold_slice<'s>(
             }
         }
     }
-    (None, false, index)
+    Fold { dispatch: None, call: false, index, maps }
 }
 
 /// The table a dispatch reads, as the fold reported it at the branch.
@@ -545,7 +568,12 @@ pub(super) struct TableRead {
 /// check of a slice that `crossed` a block boundary, bounds the table only when
 /// nothing on the run is entered by a branch and the comparison reads the index
 /// register `index` names, followed up the run ([`Selector`]) or copied just
-/// above the comparison, and its count is exact ([`guard_cases`]).
+/// above the comparison, and its count is exact ([`guard_cases`]). Where that
+/// register is the index of a map read (`map_at`) the table's own index came
+/// out of, the check counts map entries, and the table has one entry per
+/// value they take ([`kuna_switchflow::map_cases`]), read out of `image`;
+/// with no `image` the count is the check's own.
+#[allow(clippy::too_many_arguments)]
 fn guard_limit(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
@@ -555,13 +583,14 @@ fn guard_limit(
     reach: &Reach,
     index: Option<(u64, usize, Key)>,
     crossed: bool,
+    (map_at, image): (MapAt, Option<&PoolImage>),
 ) -> Result<usize, Option<u64>> {
     let max_entries = reach.max_entries;
     let mut cap = FullCapture::default();
     let mut cur = from;
     let mut ends_at: Option<u64> = None;
     let mut guard: Option<(Vec<FullOp>, usize, Vec<Key>)> = None;
-    let mut selector = Selector::new(index);
+    let mut selector = Selector::new(index, Some(map_at));
     let mut joined = false;
     let window = if reach.entered.is_some() { kuna_switchflow::MAX_FAR_GUARD_INSNS } else { reach.guard_insns() };
     for step in 0..window {
@@ -589,13 +618,18 @@ fn guard_limit(
                 && (compared.iter().any(|c| keys_overlap(*c, key))
                     || kuna_switchflow::copied_above(translate, code_space, data, decoded, entered, cur, key, &compared))
         };
+        let checked_count = |n: usize, compared: Vec<Key>| match (far_reads(compared), selector.map(), image) {
+            (false, ..) => Err(None),
+            (true, Some(m), Some(image)) => kuna_switchflow::map_cases(image, &m, n, max_entries).ok_or(None),
+            (true, ..) => Ok(n),
+        };
         match &guard {
             None => {
                 if let Some(at) = leaving_branch(ops, cur, len) {
                     let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
                     let (reads, feeding) = feeders(&ops[..at], want, data);
                     if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, false, checked) {
-                        return if !checked || far_reads(reads) { Ok(n) } else { Err(None) };
+                        return if !checked { Ok(n) } else { checked_count(n, reads) };
                     }
                     let reads = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
                     guard = Some((ops.to_vec(), at, reads));
@@ -607,7 +641,7 @@ fn guard_limit(
                 if !written.is_empty() {
                     let (compared, feeding) = feeders(ops, written, data);
                     let n = guard_cases(ops, &feeding, branch, *at, data, max_entries, false, checked).ok_or(None)?;
-                    return if !checked || far_reads(compared) { Ok(n) } else { Err(None) };
+                    return if !checked { Ok(n) } else { checked_count(n, compared) };
                 }
             }
         }
@@ -888,7 +922,8 @@ pub(super) fn is_constant(vn: &VarnodeData) -> bool {
 /// a call's return — is unknown and asks for nothing further.
 ///
 /// (kuna `switchflow`) Where the step back leaves the block, the slice may go
-/// on from the one decoded branch into its head instead
+/// on from the one decoded branch into its head instead, or from the first of
+/// several that all sit in one straight run ([`kuna_switchflow::one_run`])
 /// ([`kuna_switchflow::missing_base`] says when, and the table must have a
 /// checked range check or a mask), once per head: reaching a head again is a
 /// loop the base is not in. The flag says whether it did.
@@ -916,11 +951,27 @@ fn dispatch_slice(
         if heads.contains(&head) {
             return None;
         }
-        let Entry::One(branch) = (reach.entered?)(head) else { return None };
-        let index = kuna_switchflow::missing_base(out, need, from, data, pool, reach.preserved)?;
+        let entered = reach.entered?;
+        let entry = entered(head);
+        if !matches!(entry, Entry::One(_) | Entry::Many { .. }) {
+            return None;
+        }
+        let fold = kuna_switchflow::missing_base(out, need, from, data, pool, reach.preserved)?;
+        let map_at = |at: u64, op: usize, ops: &[FullOp]| {
+            let order: Vec<&(u64, Vec<FullOp>)> = out.iter().rev().collect();
+            let held = need.iter().map(|&k| (k, Val::Const(0))).collect();
+            kuna_switchflow::map_read(&order, at, op, ops, from, held, data, pool, reach.preserved)
+        };
+        let branch = match entry {
+            Entry::One(branch) => branch,
+            Entry::Many { first, last, count } => kuna_switchflow::one_run(
+                translate, code_space, data, decoded, entered, head, (first, last, count), need, reach.preserved,
+            )?,
+            _ => return None,
+        };
         let bounded = *bounded.get_or_init(|| {
-            guard_limit(translate, code_space, data, decoded, from, reach, index, true).is_ok()
-                || index.and_then(|at| mask_limit(translate, code_space, data, decoded, from, at, reach.max_entries)).is_some()
+            guard_limit(translate, code_space, data, decoded, from, reach, fold.index, true, (&map_at, None)).is_ok()
+                || fold.index.and_then(|at| mask_limit(translate, code_space, data, decoded, from, at, reach.max_entries)).is_some()
         });
         if !bounded {
             return None;

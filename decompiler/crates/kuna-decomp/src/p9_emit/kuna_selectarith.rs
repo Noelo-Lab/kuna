@@ -36,6 +36,12 @@
 //! of a sign-extended or borrowing wide value, not a choice. `C` is the boolean
 //! printed as an `if` condition prints it, evaluated once before either value.
 //!
+//! A returned select narrower than an `int` keeps its arithmetic under every
+//! value. The function's narrow return type is the engine's reading of a value
+//! the machine code computes in the whole register, and a caller that reads the
+//! whole register still gets it from the arithmetic, which C evaluates at `int`
+//! width; a compiler returning a narrow constant may write its low bytes alone.
+//!
 //! Each value prints as an integer literal of the destination's type: signed
 //! when the type is signed or the value is a negative number of magnitude below
 //! 0x100 (`-10`, not `0xfffffff6`), unsigned otherwise. [`arm_signs`] checks

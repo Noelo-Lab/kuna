@@ -17,10 +17,11 @@ pub(crate) fn plan(
     index: i32,
     offset: i64,
 ) -> Option<Extraction> {
-    if whole.is_incomplete() || whole.has_bitfields() || crate::kuna_typequal::is_volatile(whole) {
+    if whole.is_incomplete() || crate::kuna_typequal::is_volatile(whole) {
         return None;
     }
-    let field = &whole.get_field(index)?.field_type;
+    let member = whole.get_field(index)?;
+    let field = &member.field_type;
     let operation = fd.obank().get(op)?;
     let input = fd.vbank().get(operation.get_in(0)?)?;
     let output = operation.get_out()?;
@@ -45,6 +46,12 @@ pub(crate) fn plan(
         || offset.checked_add(i64::from(size))? > i64::from(field.get_size())
     {
         return None;
+    }
+    if whole.has_bitfields() {
+        let start = i64::from(member.offset).checked_add(offset)?;
+        if whole.has_bit_fields_in_range(i32::try_from(start).ok()?, size) {
+            return None;
+        }
     }
     let low_byte = if input.get_addr().get_space()?.is_big_endian() {
         i64::from(field.get_size() - size) - offset

@@ -29,9 +29,11 @@ An interior slice shifts the field first; its shift follows the input storage's
 byte order, so offset zero within a big-endian field denotes its high bytes.
 The field expression is evaluated once. Complete integer fields of the same
 type retain their existing spelling. Enum, float, pointer, boolean, volatile,
-incomplete and bitfield cases retain their existing paths, as do accesses
-through an explicit symbol. This corrects field extraction; it does not supply
-missing Rust signedness conversions in surrounding expressions.
+incomplete and bitfield cases retain their existing paths. An ordinary integer
+member still narrows when another member of the record contains bitfields.
+Accesses through an explicit symbol use their existing path. This corrects
+field extraction; it does not supply missing Rust signedness conversions in
+surrounding expressions.
 
 Standalone C output qualifies whole function-address expressions through
 `decompiler/crates/kuna-decomp/src/p9_emit/kuna_funcptrnames.rs`. A named
@@ -593,7 +595,14 @@ both values at the destination's width (`c ? -1 : 0x80000000` is an `unsigned
 int`, so -1 would come back as 0xffffffff in an 8-byte destination), both
 values print unsigned, which always converts back. `ternary` prints every site
 as `?:` in every function, a return as `return ( C ) ? A : B;`; `keep` prints
-the arithmetic, and C output only takes either form. On the decbench corpus
+the arithmetic, and C output only takes either form. A returned select
+narrower than an `int` keeps its arithmetic under every value
+(`printc.rs (PrintC::select_site)`): the narrow return type is the engine's
+reading of a value the machine code computes in the whole register, a caller
+declared with the wider type reads that whole register, and a C compiler
+returning a narrow constant may write its low bytes alone (clang at `-O0` on
+x86-64 does, leaving `-255` where the value is 1), while the arithmetic is
+evaluated at `int` width. On the decbench corpus
 the two returns make 78 more gcc -O2 functions structurally exact and lose one
 whose source returns a `?:`; the assignments and arguments are neutral there,
 except that a negative value is a computed `?:` operand to its extractor, which
