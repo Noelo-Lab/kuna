@@ -66,8 +66,10 @@ fn late_linking_preserves_existing_forwarded_register_claims() {
 
 #[test]
 fn option_parses_on_and_off_and_rejects_anything_else() {
-    assert!(OptionPassThrough.apply("on").unwrap().0);
-    assert!(!OptionPassThrough.apply("off").unwrap().0);
+    let parse = |v| OptionPassThrough.apply(v).map(|(on, imports, _)| (on, imports)).ok();
+    assert_eq!(parse("on"), Some((true, true)));
+    assert_eq!(parse("off"), Some((false, false)));
+    assert_eq!(parse("bodies"), Some((true, false)));
     assert!(OptionPassThrough.apply("args").is_err());
     assert_eq!(OptionPassThrough::NAME, "passthrough");
 }

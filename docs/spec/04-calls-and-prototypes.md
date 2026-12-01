@@ -6338,6 +6338,22 @@ before a terminal call remain conservative veto evidence, and explicit call
 effect overrides still take precedence. No no-return fact is inferred from a
 void declaration. Nothing is probed unless the rule is live.
 
+A walk that stopped at a returning direct call and nowhere else records that
+it did (`CalleeReturnWrites::stopped_at_call`), and for such a callee the
+driver also reads its call tree (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
+(seed)`): each body of the tree is decoded once more, past its returning
+direct calls (`kuna_rustabi.rs (probe_body_through_calls)`), and the union of
+their writes is cached per image beside the walk. A complete tree is
+rechecked against the no-return verdicts of every call it read before it is
+reused; an incomplete one proves nothing whatever those verdicts are now, and
+is reused as it is. The tree is not read when the walk
+already wrote some of the call's return storage, and a body's decode stops,
+incomplete, at its first write to that storage (`kuna_callkeep.rs
+(return_storage)`): the only rule that reads the tree needs all of it
+untouched, and most callees return a value. The walk's own summary is unchanged,
+so every rule that reads it answers as before; only the return-storage proof
+of chapter 03 reads the tree.
+
 When the classification says `ScalarPair`, `build_call_output_pair` completes the
 stubbed multi-trial branch: the CALL gains the `join`-space output covering both
 registers and each half becomes a `SUBPIECE` of it, inserted after the call, with
@@ -7245,7 +7261,7 @@ instructions; with no instruction bound it costs 5.0% and changes one line more.
 
 ### (kuna) `passthrough` — the register a function forwards to a callee that reads it
 
-(kuna) `passthrough` (default on,
+(kuna) `passthrough` (default `bodies`: on except the declared-import result,
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_passthrough.rs`) reads the
 statement `protoorder` makes in the one direction `types` never takes: it lets a
 callee's recovered parameter list add an argument at a call site, and so a
@@ -7996,6 +8012,42 @@ also repeats its callee's recovered type, so the nuttx callers of `getopt`
 compare against `0xffffffff` because `getopt_common` is recovered as returning
 `unsigned int`. No MIPS corpus with DWARF was measured.
 
+For a wrapper exported by the linked ELF dynamic symbol table, with one call
+and one normal RETURN, the final trial can read the declared scalar result of
+an import whose input list and result are both locked. A PLT stub or literal
+import slot must bind an undefined dynamic symbol. MIPS uses the external GOT
+entry's dynamic symbol and the matching executable resolver sequence for a
+lazy stub. Two GOT symbols claiming the same stub preclude this inference.
+PowerPC code stubs carry their decoded relocation slot. When section headers
+are absent, a dynamic hash table bounds the ELF symbol table used to identify
+exports and the bindings of relocated slots. A jump at a known function
+definition in an executable-segment scan belongs to that function. A format call remains variadic after
+the format fixes its argument count. If the import takes arguments, the
+wrapper must forward at least one of its own. An unchanged incoming stack
+slot can feed a register, remain in place or reach the outgoing slot through
+a same-width copy. The bounded walk examines each load at the operation that
+captured its bytes. An unknown store or a control-flow join ends the search.
+Dead returns and recognized no-return halts contribute no normal return.
+Other unresolved exits preclude the inference.
+
+The trial must read the call's own value in its declared register and width.
+An intervening instruction that consumes that register, including a memory
+address calculation, precludes forwarding.
+An injected self-copy preserves it, including the MIPS return-mode switch.
+A join, a post-call conditional or computed branch, an intervening store or
+user operation, a locked wrapper result, or
+an independently active return trial precludes this fallback. A source-void
+wrapper that discards the result can have identical code. Its own declaration
+takes precedence. The inference runs only under `passthrough on`; the default,
+`passthrough bodies`, applies every other rule here without it, and
+`passthrough off` turns them all off. It is the least certain of the passthrough
+rules and so not in the default: over 126 x86-64
+libraries and `-rdynamic` executables it changed 91 of 96,394 functions, and
+of the 72 distinct wrappers checked against DWARF or a public header 50 return
+the import's value while 22 are source `void`, most of them `memcpy` or
+`memset` wrappers whose callers already hold the destination; on the decbench
+corpus it changed 10 functions, 3 right and 7 source `void`.
+
 ### (kuna) A call through a stub the image binds to its own definition (`kuna_pltlocal.rs`)
 
 A shared library calls its own default-visibility functions through
@@ -8020,7 +8072,11 @@ symbol-bearing dynamic relocation naming a defined `STT_FUNC`, the pair
 (stub, definition) (`decompiler/crates/kuna-analysis/src/loader/kuna_pltlocal.rs
 (bind)`). The join is the relocation's symbol index, never a shared name (two
 versions of one symbol are two definitions), and an `STT_GNU_IFUNC` is skipped
-because its value is the resolver. The pairs reach the engine as
+because its value is the resolver. The PowerPC 32-bit PLT and PIC call stubs
+and the 64-bit ELFv1 stubs carry the slot they load, so they bind the same way;
+an ELFv1 definition in `.opd` is a function descriptor, and the pair names the
+code entry the descriptor holds (a descriptor whose entry cannot be read binds
+nothing). The pairs reach the engine as
 `Architecture::plt_local`. When flow builds the call spec of a direct call
 (`decompiler/crates/kuna-decomp/src/p2_lift/flow.rs (build_call_specs)`), a stub
 in that table whose definition is a known function and which declares no
@@ -8509,6 +8565,108 @@ arguments the source never passed (`sumi(2, x, 2.5 * (y + y + (y - x)))` with
 `fadd 3,2,2` scheduled above `lfs 0` prints a third argument `y + y`). It is
 therefore off by default and in no mode preset, and is meant for code built
 without optimization. With it off, upstream's refusal applies.
+
+### (kuna) `copiedconst` — a constant an import takes in two argument registers
+
+(kuna) `copiedconst` (default on for AArch64 and 32-bit ARM, inert elsewhere,
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_copiedconst.rs (mark)`) keeps
+the later of two argument registers that carry one constant at a call to an
+undeclared import. GCC compiles `ext_fill4(p, 64, 0, 64)` for AArch64 and 32-bit
+ARM at -O1 and above to `mov x3,#64; mov w2,#0; mov x1,x3; bl ext_fill4`: it
+sets the shared value once, in the later register, and copies it down. Walking
+on from x3, `only_op_use` reaches the call's x1 slot through the copy, and
+`check_call_double_use` refuses a value that also feeds an active argument of
+the same call. x1 was scored first and is active, so the x3 trial is inactive
+and, as the last one, dropped: `ext_fill4(v1,0x40,0)`. With the copy the other
+way round, x3 is unscored when x1's value reaches it, and both are kept.
+
+The refusal is right when the later register is scratch, and then the callee
+does not take it. Unoptimized code stages a load through it (`ldr r3,…; mov
+r0,r3; bl f1`). A parallel move breaks a cycle with it (`mov r3,r0; mov r0,r1;
+mov r1,r3` for `f2(y,x)`). Tail duplication copies a join block that took a
+merged value from it into each predecessor, leaving `mov x2,#64; mov x0,x2; bl
+ext2` on one path and a load into x2 on the other for `ext2(c ? *p : 64, 7)`.
+And `-fipa-ra` keeps a value in it across a call whose body the compiler saw,
+for a later call. A constant has no home register to protect, so the first two
+cannot produce it, as long as its own instruction states it: unoptimized code
+stages a literal-pool word the same way (GCC Thumb-1 at -O0 writes `ldr r2,=0x12345;
+ldr r3,=0x12345; movs r1,r2; movs r0,r3; bl ext2`), so a constant kuna folds out
+of memory does not count, and neither does an address two instructions build.
+`-fipa-ra` never applies to an import, since a compiler calls
+it through a stub it cannot see past, and the lazy resolver runs first. Tail
+duplication leaves a sibling call to the same callee that takes the same
+register by a copy from the same register.
+
+Unoptimized code is left alone. GCC at -O0 builds an argument that needs a
+conversion in a scratch register first, even an immediate: glibc declares
+`accept`'s address parameter as the transparent union `__SOCKADDR_ARG`, and GCC
+-O0 compiles `accept(fd, NULL, NULL)` for Thumb to `movs r3,#0; movs r2,#0; mov
+r1,r3`. Clang's -O0 instruction selector, in turn, reuses a constant it already
+set in the block (`mov w1,#7; mov w0,w1` for `ext2(7,7)`), a true double use.
+Nothing in the instructions tells the two apart, so a function
+`kuna_unoptimized::is_unoptimized` judges unoptimized keeps upstream's answer.
+The rule serves AArch64 and 32-bit ARM (`kuna_copiedconst.rs (applies_to)`, read
+when the architecture builds its context). On x86-64 a constant one instruction
+states can be an address unoptimized code stages: GCC -O0 compiles `open("f", h)`
+to `lea rdx,[rip+…]; mov esi,eax; mov rdi,rdx`, and a function it compiles
+without a frame pointer, storing its parameter but never reading it, escapes the
+detector. Every call the rule completed in the generated batches was on AArch64
+or ARM, apart from 11 on x86-64.
+
+The rule must decide the same way on every pass of a function: `loweredswitch`
+withdraws a re-rolled switch when a call prints differently on the pass over
+the switch than on the pass that read the compare tree, so the verdict holds
+across those passes (chapter 03).
+
+So before `fillinMap` the pass activates one trial of a direct CALL whose
+callee is in `Architecture::loader_call_imports` (an ELF image's PLT stubs, and
+a relocatable object's undefined functions at their synthetic addresses) and
+whose input list is still being recovered (no declared prototype, or past the
+fixed parameters of a variadic one such as libc's `ioctl`), when:
+
+* the model's general register entries up to the last active one all hold a
+  trial the positional rules keep (scored and not definitely unused, so an
+  inactive one among them is a slot the list fills anyway), the trial for the
+  next entry was scored inactive but not definitely unused, and no trial outside
+  those entries is active;
+* its value is a constant written in the call's block by a COPY or extension the
+  flow marked `kuna_liftconst` when it lifted the instruction (only while the rule
+  applies, so other targets skip the marking; an output and a
+  single constant input, so a load folded to a constant later, or an `adrp` and
+  `add` pair collapsed into one, is not marked; an address one instruction
+  states, as AArch64 `adr` or an x86-64 `lea` from `rip`, is),
+  read only by the call at that slot and by one copy in the same block (a COPY,
+  or an extension of a low SUBPIECE for a 32-bit `mov w1,w2`) of a part the
+  constant extends, whose output only the call reads, at an active slot. GCC
+  copies a low part only when the wider register holds the same integer: for
+  `ext4(p, 5, (unsigned)e, (unsigned long)e)` where `e == -3` it sets -3 in x3
+  and copies w3 into w2, while the low half of 1 << 32 (`mov x3,#0x100000000;
+  mov w1,w3`) is another value, 0. An op with no call in it whose output is a
+  register or temporary that nothing reads, or only other such ops, does not
+  count: the INDIRECT that guards the register at the call, and the flags a Thumb
+  `movs` computes and the next `movs` overwrites. A write to memory does;
+* nothing reads or writes the copy's register between the constant and the op
+  that writes it. Clang for Thumb-1 compiles `ext3(b, 1, g)` to `movs r3,#1; mov
+  r0,r1; mov r1,r3`: the constant waits in r3 while r1 still holds `b`, a
+  parallel move;
+* and no other call to the same callee takes that copy's register by a copy out
+  of the candidate's register, or reads the candidate's register there once the
+  rules have propagated such a copy.
+
+The value is read while the trials are scored (`kuna_copiedconst::note`, from
+`check_input_trial_use` when `ancestor_op_use` leaves the trial inactive), since
+by the time the input list is finalized the rules have folded the constant into
+both slots and the copy is gone. The trial is flagged there with the register
+the copy writes, and activated in `mark` only while that register's trial is
+still active.
+
+Activating the trial after every trial is scored leaves the positional rules
+unchanged: the list grows by one slot after the run of entries those rules keep,
+and no inactive run is shortened. A loaded value, an address two instructions
+build, a value with another reader, an in-image callee, an indirect call, a
+callee whose declared prototype fixes every argument and a call with an entry
+before the candidate the positional rules drop keep upstream's answer. With the
+option off, upstream's refusal applies.
 
 ### (kuna) `varargsave` — the System V variadic register-save prologue
 

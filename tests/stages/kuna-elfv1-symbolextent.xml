@@ -21,8 +21,10 @@
     a descriptor with no symbol names inside local (0x1144), and the target of a
     call from caller, which nothing calls, inside reached (0x1128).
 
-    Stage: P1 program prep (code/data partition), option aif (the drivers' default
-    on every architecture but x86-64).  Single pass per byte order.
+    Stage: P1 program prep (code/data partition), options aif and
+    funcstart_patterns (the drivers' defaults on every architecture but x86-64);
+    the walk reaches 0x1128 and 0x1144 from caller and the descriptor, and only
+    funcstart_patterns commits the starts it walks.  Single pass per byte order.
 
     Images: decompiler/crates/kuna-analysis/tests/fixtures/
     elfv1_symbol_extent_be.so and elfv1_symbol_extent_le.so
@@ -36,6 +38,7 @@
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elfv1_symbol_extent_be.so</com>
   <com>option listing on</com>
   <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
   <com>read symbols</com>
   <com>functions</com>
   <com>lo fu sample</com>
@@ -48,6 +51,7 @@
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elfv1_symbol_extent_le.so</com>
   <com>option listing on</com>
   <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
   <com>read symbols</com>
   <com>functions</com>
   <com>lo fu sample</com>

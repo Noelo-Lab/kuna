@@ -3272,9 +3272,14 @@ and the image entry both point at a 24-byte `.opd` record — code address, TOC 
 environment — so selecting a function by name used to decode the record as
 instructions. For a linked (`ET_EXEC`/`ET_DYN`) PowerPC64 ELF whose `e_flags` ABI
 field is 0 or 1 and whose `.opd` is file-backed, the image entry, every
-8-aligned function symbol defined in `.opd` and every `.dynamic` function pointer
-(`DT_INIT`, `DT_FINI` and the `DT_INIT_ARRAY`/`DT_FINI_ARRAY` elements) are read as
-descriptors. A descriptor
+8-aligned function symbol defined in `.opd`, every `.dynamic` function pointer
+(`DT_INIT`, `DT_FINI` and the `DT_INIT_ARRAY`/`DT_FINI_ARRAY` elements) and every
+other 8-aligned `.opd` word are read as descriptors, so a local function that only a
+data pointer names in a stripped image still gets its TOC. A named address is
+validated as before; a word only the scan reads also makes a descriptor of a final
+record shorter than 24 bytes, but not of a zero code word, nor of the TOC word right
+behind a descriptor already read, since two descriptors lie at least 16 bytes apart.
+A descriptor
 is used only when its code word is 4-aligned and lands on file-backed bytes of an
 `SHF_ALLOC|SHF_EXECINSTR` section; the loader's symbol stream and image entry then
 carry that code address, and every name at it is kept as an alias, so `answer`,
@@ -7432,7 +7437,12 @@ a named function is re-emitted as a "new" start and picks up a generated
 function start in its own right, which would yield a phantom entry that decodes
 mid-instruction to an empty body. The mask is gated to `Architecture::Arm`: on a
 byte-aligned ISA an odd entry address is genuine (x86-64 fixtures have real
-functions at `0x40071d` and `0x1357`), and AArch64 has no Thumb state. A
+functions at `0x40071d` and `0x1357`), and AArch64 has no Thumb state. On
+PowerPC64 ELFv1 a function symbol's value is its descriptor's address in `.opd`, not
+code, so the funcsym set holds the code word of that descriptor
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (symbol_code)`), and the
+names the Listing walk gives its seeds use the same mapping, the descriptor's name
+standing for a `.name` code symbol at the same code. A
 discovered ARM `main` whose GOT pointer had the Thumb LSB set
 also emits its own `TMode=1` paint (a stripped binary has no `$t` symbol to paint
 from). On a confirmed Cortex-M image the ELF `e_entry` seed is additionally
@@ -7736,11 +7746,10 @@ code word states its own size, as the `.name` symbols of the dot-symbol ABI (GCC
 bytes and is left out. A function whose code is itself 24 bytes is filtered like any
 other; so is a dot-symbol function whose `.name` symbol a stripped image did not keep,
 which under-protects a longer one and lets the descriptor's 24 bytes cover what follows a
-shorter one. The Listing walk is not seeded with the code behind ELFv1 symbols, so a call
-an exported body makes, or a descriptor with no symbol, may be seen by nothing but the
-guesses the rule drops: a start that the code word of a descriptor at any aligned
-`.opd` word names, or that a `bl` in executable code targets, is kept
-(`entry/mod.rs (elfv1_named_starts)`). The rule trusts the size: a symbol-less routine
+shorter one. A start that the code word of a descriptor at any aligned `.opd` word
+names, or that a `bl` in executable code targets, is kept
+(`entry/mod.rs (elfv1_named_starts)`): the Listing walk starts at those code words
+(§1.6), and the rule keeps them for the passes that run without it. The rule trusts the size: a symbol-less routine
 that hand-written assembly places inside another function's `.size`, and that only a
 data pointer reaches, loses its pattern start, as does one behind an ELFv1 descriptor
 symbol that states more than its code, such as 24 or 16 bytes for 8, with no `.name`
@@ -8370,7 +8379,12 @@ is attached only after the load-time passes run
 
 The build: seed with the union of real funcsym entries and the §1.5 oracle
 discoveries, exec-filtered and deduped (`passes.rs (listing_seeds)`), plus the full
-prologue-pattern starts when `funcstart_patterns` is on. The walk
+prologue-pattern starts when `funcstart_patterns` is on. On PowerPC64 ELFv1 a function
+symbol names a descriptor in `.opd`, which the executable-section filter drops, so the
+funcsym entries are the descriptors' code words, and the code word of every other
+validated `.opd` descriptor seeds the walk too: a stripped image keeps the descriptors of
+local functions whose address is taken, so a routine that only an export calls is found
+and the export is not sized across it. The walk
 (`decompiler/crates/kuna-analysis/src/listing/walk.rs (walk)`) is a two-level
 worklist mirroring the S2 flow-follower's design without its weight: an outer
 function worklist (every direct CALL target becomes a new function entry — the
@@ -9408,7 +9422,10 @@ it, or an aligned pointer-sized word in an allocated section holds its address; 
 lies within the first word of a hole that a return, a direct unconditional jump or a
 no-return call opens (the word admits the function behind a one-word A32 literal
 pool); or the instruction ending exactly at it is alignment padding (`nop`, `int3`,
-a self-move or self-`lea`), a return or an unconditional jump. A hole a computed jump
+a self-move or self-`lea`, or PowerPC's group-ending `ori r1,r1,0` or `ori r2,r2,0`,
+which the assembler writes as the last word of a fill; PowerPC's `nop`, which decodes
+as `ori r0,r0,0`, follows each call and is no boundary), a return or an unconditional
+jump. A hole a computed jump
 opens has no such boundary, which is exactly the unresolved-switch case. Like an
 uncorroborated refusal under `aif precise`, a refused fragment still consumes its
 body so the cursor
@@ -9433,9 +9450,20 @@ in front of one kuna already has; zero halfwords around ARM literal pools are
 accepted the same way, and an accepted zero run swallows the function behind it. A
 candidate whose first instruction is filler is therefore classified by the run of
 filler it opens. Zero fill (x86 `add [eax],al`, A32 `andeq r0,r0,r0`, Thumb
-`movs r0,r0`) is never probed. Padding — `nop` of any width, `int3`, a self-`lea`,
-or a register self-move on a 32-bit target — is not probed when the run ends
-exactly at a known function entry; when it ends at undecoded code the candidate is
+`movs r0,r0`) is never probed. Padding — `nop` of any width, a PowerPC `ori` of a
+register into itself with zero (the `nop` the SLEIGH spec spells `ori r0,r0,0`, and the
+group-ending `ori r1,r1,0` or `ori r2,r2,0` the assembler ends a POWER6-or-later fill
+with), `int3`, a self-`lea`, or a register self-move on a 32-bit target — is
+not probed when the run ends exactly at a known function entry, or at a decoded
+instruction in the body of the function in front of the run, the code its entry
+reaches along its own branches and fall-throughs without entering another entry: the
+run is then the filler in front of that function, or the alignment in front of one of
+its own blocks (GCC aligns loop heads and labels with the same `nop`s). Code that only
+another function reaches may be a function that opens with `nop`s, entered past them,
+so fill in front of it is probed as before, even when that code loops back to itself.
+Only the gap walk reads PowerPC's `ori` forms as padding: the `falseentry` run-in test
+does not, since a `nop` follows each call there and the compiler ends a dispatch group
+inside a block with `ori r1,r1,0` or `ori r2,r2,0`. When the run ends at undecoded code the candidate is
 probed as before, but an accept is planted on the first instruction after the
 padding, since that is where the function the walk just validated begins. Padding
 is never refused outright in front of undecoded code because it is also a

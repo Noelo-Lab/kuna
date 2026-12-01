@@ -832,6 +832,54 @@ an entry decoded at the wrong address all decode to, and they write nothing but
 the stack pointer and the program counter; reading one as a promise about `RAX`
 deletes the call results the rest of a function is built on.
 
+**A void helper that writes only memory, or calls others.** gcc at `-O2`
+allocates registers across calls to local functions whose clobbers it knows
+(`-fipa-ra`), so a caller keeps a live sum in `EAX` across a call to
+`void work(int v) { sink += v; }`, which is `endbr64; add [rip+sink],edi;
+ret`. That body writes memory and the flags and no register the convention
+names, so the body-is-a-body test declined, `RAX` stayed killed, and the read
+after the call printed as `work`'s result: `v1 = work(1) * 2;` where the
+program computes `(v1 + 1) * 2`. A write to memory is work no stub does --
+`ret`, `endbr64; ret` and a placeholder write none -- so it is body evidence
+too: a `STORE`, or a direct memory operand, which x86 lifts to a `ram`
+varnode and not to a `STORE`
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs (wrote_memory)`).
+
+A callee that itself makes a call had no complete walk at all, since the walk
+stops at a returning call. When its walk stopped there and nowhere else, the
+callee's call tree answers instead, read as one walk over the union of its
+bodies (`kuna_callkeep.rs (read_tree)`): each body is read past its returning
+direct calls, and their targets join the tree, at most four calls deep and
+sixteen bodies in all. The tree proves nothing when any body in it is
+incomplete for any other reason (an indirect call or jump, so a PLT stub or an
+import, a user op, an undecodable byte, the per-body instruction budget), or
+when any body did no work of its own: two instructions, and a `STORE` or a
+write to something other than the stack pointer and the register its return
+transfers through. A stub inside a hand-built image stands for a callee whose
+writes are unknown. A call back into a body already in the tree, direct or
+mutual recursion, adds no instruction to the union, so that body is read once:
+every execution from the callee's entry to its return runs only instructions
+of the union, however deep the recursion. gcc reads a self-recursive call the
+same way and keeps a caller's `EAX` across such a callee. Only the void-helper
+arm reads the tree: the union must write none of the call's return storage,
+and the union is what the body-is-a-body test then reads. On the gcc x86-64
+model that storage is `RAX`, `RDX` (the high half of a pair) and the low
+halves of `XMM0` and `XMM1`, so a pointer kept in `RDX` across the same
+callee survives with the sum in `EAX`.
+
+A value such a callee preserves can reach the caller's own return as well.
+readline's `xor eax,eax; call _rl_reset_argument; ret` now returns 0, as its
+source does. That `call; ret` is the tell: a compiler turns a call into a tail
+call only where the caller returns the callee's result or nothing (gcc's
+sibcall rule), so `r = g(); f(); return r;` is never `jmp f`, and keeping `r`
+in `EAX` across `f` is exactly why gcc did not jump. At a tail call -- a jump
+the flow turned into a call followed by the return it planted at the jump's
+own address (`kuna_callkeep.rs (is_tail_call)`) -- the return storage holds the
+callee's result, and a callee that writes none of it returns nothing, so no
+value is kept across it: `persistcalls_sem_x86_64`'s void `snipsys`, which ends
+`syscall; jmp f1` where `f1` only increments globals, does not return its
+syscall's result. The exact-cookie arm is separate evidence and does not ask.
+
 Every ARM return and every MIPS `jr ra` runs the `setISAMode` user op, the
 marker of the instruction-set bit of the PC write the same instruction then
 transfers through (`bx lr`, `pop {...,pc}`, `jr ra`), and the walk used to stop
@@ -1537,7 +1585,7 @@ gcc -O0 does reuse two or more callee-saved registers for the results of calls
 nested in one expression (`error (0, errno, _("..."), quote (name))`) and for
 `register` variables, and those functions are still not called unoptimized:
 under the -O0 treatment they gain a `goto` their source does not have, mostly
-because `condfold auto` folds a chain into an ordinary block only in
+because `condfold auto` folds a chain into an ordinary block freely only in
 optimized code. The detector reads no symbol and no type. Measured against the
 O0 and O2 builds of the decbench projects (x86-64 gcc, ARM Thumb gcc and i386
 mingw; three ARM projects whose O0 builds are themselves optimized left out),
@@ -1545,6 +1593,20 @@ it calls 89% of the O0 functions unoptimized (82% without the epilogue zeroing
 and frame pointer setup) and 24 of 27,627 O2 functions, the same 24 as
 before; it calls none of the optimized ARM firmware functions unoptimized
 that it did not before.
+
+A pass over a switch that `loweredswitch` re-rolled from the compiler's
+compare tree (chapter 02) does not decide again. The record of the switch
+keeps the verdict of the pass that read the tree, and the install hands it on
+before heritage (`kuna_unoptimized.rs (keep)`, from `kuna_loweredswitch.rs
+(ActionLowerSwitchInstall::install)`). The evidence of that pass describes
+kuna's rewrite, not the compiler's code: the installed `BRANCHIND` reads the
+selector wherever the tree's value reached its head, the incoming register when
+the tree reloaded it from the frame, and the tree's own reloads are swept with
+its blocks. Deciding again could call a function unoptimized on one pass and
+optimized on the other, so `returndup auto` gave an unoptimized function's
+switch arms a return each, and `loweredswitchkeep`, which compares what the two
+passes print, withdrew a switch whenever a rule the verdict gates printed a call
+differently on them.
 
 The guard's second family guards a slot the function writes with any value,
 against indexed STOREs of any width. A stack range whose writes include one

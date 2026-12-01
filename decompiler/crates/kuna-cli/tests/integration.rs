@@ -179,6 +179,8 @@ mod caller_stack_cli;
 mod castnarrow_round_trip;
 #[path = "sdivpow2_round_trip.rs"]
 mod sdivpow2_round_trip;
+#[path = "selectarith_round_trip.rs"]
+mod selectarith_round_trip;
 #[path = "strlenscan_round_trip.rs"]
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
@@ -354,8 +356,20 @@ mod retshape_round_trip;
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
 
+#[path = "bitswitch_round_trip.rs"]
+mod bitswitch_round_trip;
+
 #[path = "rangetest_round_trip.rs"]
 mod rangetest_round_trip;
+
+#[path = "chainassoc_round_trip.rs"]
+mod chainassoc_round_trip;
+
+#[path = "dropjump_round_trip.rs"]
+mod dropjump_round_trip;
+
+#[path = "callkeep_round_trip.rs"]
+mod callkeep_round_trip;
 
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
