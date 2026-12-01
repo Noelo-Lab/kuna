@@ -1982,11 +1982,13 @@ impl<'a> CParse<'a> {
             if ident.is_empty() {
                 return self.syntax_error();
             }
-            if is_struct {
-                self.old_struct(&ident)
-            } else {
-                self.old_union(&ident)
+            let record = if is_struct { self.old_struct(&ident)? } else { self.old_union(&ident)? };
+            if !layout.is_plain() && record.is_incomplete() {
+                return self.layout_error(
+                    "A packed or aligned record named before its definition: clang lays the definition out by it and GCC does not",
+                );
             }
+            Ok(record)
         }
     }
 

@@ -3167,15 +3167,20 @@ the largest of its members' and its own, and its size is rounded up to it.
 `value` at 16 and is 32 bytes, as the compiler lays it out, and a getter reading
 offset 16 prints `p->value`. An alignment is a power of two or the alignment of
 a type, `_Alignof(type)`; GCC's `__alignof__` is a type's preferred alignment,
-which on i386 differs from the one a record uses for `long long` and `double`,
-and is refused where they differ. A decoration the layout has no reading for
-refuses the declaration rather than giving it the natural layout: on a record
-with bitfields, on an enum, `aligned` without a value (the target's largest
-alignment), and on a typedef whose alignment it would change (a tagged record
-the typedef defines stays defined; an anonymous one is dropped). A decoration
-on a record named without its body, or on a parameter, sets no layout and is
-dropped, as GCC ignores it. A record with no decoration keeps the grammar's own
-layout. `#pragma pack` is a `#` line, which the cut does not read: a record under
+which on i386 differs from the one a record uses for `long long` and `double`
+(and arrays of them), and is refused where they differ. A decoration the layout
+has no reading for refuses the declaration rather than giving it the natural
+layout: on a record with bitfields, on an enum, `aligned` without a value (the
+target's largest alignment), on a record larger than 2 GiB, and on a typedef
+whose alignment it would change (a tagged record the typedef defines stays
+defined; an anonymous one is dropped, and a declaration that names the refused
+typedef is refused with it). A decoration on a record named without its body
+before the record is defined (`struct __attribute__((packed)) s;`) is refused
+too: clang lays the later definition out by it and GCC ignores it, so the
+layout depends on the compiler; that definition itself is laid out as GCC lays
+it out. Once the record is defined, or on a parameter, a decoration sets no
+layout and is dropped, as both compilers ignore it. A record with no decoration
+keeps the grammar's own layout. `#pragma pack` is a `#` line, which the cut does not read: a record under
 it keeps its natural layout.
 
 The header's directives are placed ahead of the caller's own, whatever the

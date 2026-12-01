@@ -1348,7 +1348,12 @@ warning: --types bad.h:4: CURL_EXTERN CURL *curl_easy_init(void): rejected: Bad 
 
 What a header may say is what the `typedef` and `prototype` directives accept,
 with a few spellings rewritten first: `__attribute__((..))`, `__asm__(..)`,
-`__extension__`, `__restrict` and `_Noreturn` are dropped; a function body is
+`__extension__`, `__restrict` and `_Noreturn` are dropped, except an
+attribute's `aligned` and `packed` entries, `_Alignas` and
+`__declspec(align(N))`, which lay a record and its members out as the compiler
+does (one the layout cannot represent, such as a packed or aligned record with
+bitfields, a packed enum or `aligned` without a value, is reported as
+rejected); a function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C

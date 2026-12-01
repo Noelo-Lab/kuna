@@ -125,8 +125,48 @@ fn an_alignas_after_the_brace_aligns_the_member_not_the_record() {
 #[test]
 fn a_decoration_that_sets_no_layout_is_dropped() {
     let f = factory();
-    parse(&f, "struct __attribute__((packed)) fwd;").unwrap();
     parse(&f, "extern void take(__attribute__((aligned(8))) int4 x);").unwrap();
     parse(&f, "struct after { int4 a; };").unwrap();
+    parse(&f, "struct __attribute__((packed)) after;").unwrap();
     assert_eq!(f.find_by_name("after").unwrap().unwrap().get_size(), 4);
+}
+
+#[test]
+fn a_decoration_before_the_definition_is_refused() {
+    let f = factory();
+    for decl in [
+        "struct __attribute__((packed)) fwd;",
+        "union __attribute__((aligned(8))) cell;",
+        "struct holder { struct __attribute__((packed)) later *p; };",
+    ] {
+        let got = parse(&f, decl).expect_err(decl);
+        assert!(got.contains("before its definition"), "{decl}: {got}");
+    }
+    assert!(f.find_by_name("holder").unwrap().is_none_or(|t| t.is_incomplete()));
+}
+
+#[test]
+fn gcc_preferred_alignment_of_an_array_is_refused_where_a_record_differs() {
+    let f = factory();
+    f.decode_alignment_map(&[(1, 1), (2, 2), (4, 4), (8, 4)]).unwrap();
+    f.set_core_type("int8", 8, meta::TYPE_INT, false).unwrap();
+    f.cache_core_types().unwrap();
+    for decl in [
+        "struct a { char c; char x __attribute__((aligned(__alignof__(int8)))); };",
+        "struct b { char c; char x __attribute__((aligned(__alignof__(int8[2])))); };",
+    ] {
+        let got = parse(&f, decl).expect_err(decl);
+        assert!(got.contains("preferred alignment"), "{decl}: {got}");
+    }
+    parse(&f, "struct c { char c; char x __attribute__((aligned(_Alignof(int8[2])))); };").unwrap();
+    let ct: Rc<Datatype> = f.find_by_name("c").unwrap().unwrap();
+    assert_eq!((ct.get_field(1).unwrap().offset, ct.get_size()), (4, 8));
+}
+
+#[test]
+fn a_record_too_large_for_a_type_size_is_refused() {
+    let f = factory();
+    let got = parse(&f, "struct big { char b[0x7ffffff0]; char d __attribute__((aligned(268435456))); };")
+        .expect_err("2 GiB");
+    assert!(got.contains("larger than 2 GiB"), "{got}");
 }

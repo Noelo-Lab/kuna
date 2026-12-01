@@ -15,17 +15,19 @@
 //!
 //! An `__attribute__` after the record's closing brace sets the record; an
 //! `_Alignas` there aligns the declared object, as C reads it. A decoration on a
-//! record reference without a body, or on a parameter, sets no layout and is
-//! dropped.
+//! parameter, or on a record reference without a body once the record is
+//! defined, sets no layout and is dropped.
 //!
 //! Where the layout has no reading, the declaration is refused instead of laid
 //! out wrongly: a decorated record with bitfields, a decorated enum, `aligned`
 //! with no value (the target's largest alignment), an alignment that is not a
-//! power of two, GCC's `__alignof__` of a scalar whose preferred alignment
-//! differs from its alignment in a record, and a decoration on any other
-//! declaration unless it is a typedef whose alignment it leaves as it is. A
-//! refused typedef drops the anonymous record it defined; a tagged one stays
-//! defined, since its own layout is right.
+//! power of two, GCC's `__alignof__` of a scalar (or an array of one) whose
+//! preferred alignment differs from its alignment in a record, a record larger
+//! than 2 GiB, a decoration on a record reference without a body before the
+//! record is defined (clang lays the later definition out by it, GCC ignores
+//! it), and a decoration on any other declaration unless it is a typedef whose
+//! alignment it leaves as it is. A refused typedef drops the anonymous record it
+//! defined; a tagged one stays defined, since its own layout is right.
 
 use std::rc::Rc;
 
@@ -59,23 +61,28 @@ pub(super) fn is_layout_word(word: &str) -> bool {
 }
 
 /// Offsets, size and alignment of `members` laid out by C's rules under the
-/// record's own `record` layout, at offset 0 for a union.
-pub(super) fn lay_out(members: &[(Rc<Datatype>, Layout)], record: Layout, union: bool) -> (Vec<int4>, int4, int4) {
+/// record's own `record` layout, at offset 0 for a union, or `None` for a
+/// record larger than a type size can hold.
+pub(super) fn lay_out(
+    members: &[(Rc<Datatype>, Layout)],
+    record: Layout,
+    union: bool,
+) -> Option<(Vec<int4>, int4, int4)> {
     let mut offsets = Vec::with_capacity(members.len());
-    let (mut end, mut align) = (0, record.align.max(1));
+    let (mut end, mut align) = (0i64, i64::from(record.align.max(1)));
     for (ty, own) in members {
         let packed = record.packed || own.packed;
         let natural = if packed { 1 } else { ty.get_alignment().max(1) };
-        let member = natural.max(own.align);
+        let member = i64::from(natural.max(own.align));
         let offset = if union { 0 } else { round_up(end, member) };
-        offsets.push(offset);
-        end = end.max(offset + ty.get_align_size());
+        offsets.push(int4::try_from(offset).ok()?);
+        end = end.max(offset + i64::from(ty.get_align_size()));
         align = align.max(member);
     }
-    (offsets, round_up(end, align), align)
+    Some((offsets, int4::try_from(round_up(end, align)).ok()?, int4::try_from(align).ok()?))
 }
 
-fn round_up(value: int4, align: int4) -> int4 {
+fn round_up(value: i64, align: i64) -> i64 {
     (value + align - 1) / align * align
 }
 
@@ -135,7 +142,8 @@ impl<'a> CParse<'a> {
     /// The alignment `aligned(..)` or `_Alignas(..)` states: a power of two, or
     /// the alignment of a type named directly or through `_Alignof(..)`. GCC's
     /// `__alignof__` is a type's preferred alignment, which on i386 is 8 for a
-    /// `long long` a record aligns to 4, so it is refused where the two differ.
+    /// `long long` (or an array of them) a record aligns to 4, so it is refused
+    /// where the two differ.
     fn alignment_value(&mut self) -> KunaResult<int4> {
         let value = match self.peek()? {
             PToken::Number(_) => match self.next()? {
@@ -148,11 +156,12 @@ impl<'a> CParse<'a> {
                 self.expect_punct(b'(')?;
                 let ty = self.alignment_type()?;
                 self.expect_punct(b')')?;
-                let scalar = !matches!(
-                    ty.get_metatype(),
-                    type_metatype::TYPE_STRUCT | type_metatype::TYPE_UNION | type_metatype::TYPE_ARRAY
-                );
-                if preferred && scalar && ty.get_size() <= 8 && ty.get_size() > ty.get_alignment() {
+                let mut base = Rc::clone(&ty);
+                while let Some(element) = base.get_array_base() {
+                    base = element;
+                }
+                let scalar = !matches!(base.get_metatype(), type_metatype::TYPE_STRUCT | type_metatype::TYPE_UNION);
+                if preferred && scalar && base.get_size() <= 8 && base.get_size() > base.get_alignment() {
                     return self.layout_error("__alignof__ of this type is its preferred alignment, which a record does not use here");
                 }
                 ty.get_alignment() as i64
@@ -243,7 +252,9 @@ impl<'a> CParse<'a> {
             }
             members.push((ty, *own));
         }
-        let (offsets, size, align) = lay_out(&members, record, union);
+        let Some((offsets, size, align)) = lay_out(&members, record, union) else {
+            return self.layout_error("A record larger than 2 GiB is not supported");
+        };
         let fields: Vec<TypeField> = declist
             .iter()
             .zip(members)
