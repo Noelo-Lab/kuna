@@ -2389,7 +2389,8 @@ mod tests {
         // and kuna-indexedfloat / a float loaded by index through a parameter and returned in xmm0 is a float
         // and kuna-indexedfloat-a64 / the same in s0
         // and kuna-arm-stack-vararg-double / an ARM hard-float double a variadic call takes on the stack is a double
-        assert_eq!(count, 996, "corpus file count drifted");
+        // and kuna-conditional-tail-stub / an unbounded function's conditional jump to an import stub calls it
+        assert_eq!(count, 997, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
