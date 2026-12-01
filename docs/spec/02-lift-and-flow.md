@@ -3583,11 +3583,15 @@ selector's sign bit set. The labels are read off the tree rather than the mask,
 so the equality and range tests of a binary-search tree whose leaf is a bit
 test fold into the same switch.
 
-A tree is refused when a case body or the default is also entered from a block
-outside it that the head does not dominate: openssh's `channel_still_open`
-continues its loop when `c == NULL` through the block its switch's `continue`
-arms reach, and the structurer lists that test before the switch and drops its
-jump.
+A case body or default that code before the switch also jumps to stays a case.
+openssh's `channel_still_open` continues its loop when `c == NULL` through the
+block its switch's `continue` arms reach; the structurer leaves a case with a
+predecessor outside the switch to the exit rule (chapter 08, continue cases),
+so the null test prints in front of the switch as `if (!c) continue;`, and the
+fold-entry check there keeps any fold that would move that jump from printing.
+The re-roll refused such a tree while the structurer dropped the jump instead;
+admitting it matched 10 more functions of the decbench unoptimized corpus
+(`channel_still_open` and three others of its kind in `ssh` and `sshd`).
 
 The record installs straight to its bodies
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs (Funcdata::kuna_install_lowered_switch)`),
@@ -3612,8 +3616,8 @@ returned value and a third argument of the calls after the switch.
 
 A declined or withdrawn record renders as `option loweredswitch on` renders
 it, and no other cascade stands in for it. The keep pass judges the latest
-record first and counts a switch's own goto block once, as its arms, in a
-function with a bit-test record (below). `option loweredswitch on` keeps the
+record first and counts a switch's own goto block once, as its arms
+(below). `option loweredswitch on` keeps the
 bit tests everywhere. In optimized code gcc also makes bit tests of `||`
 chains and character-class tests; forced on there, the re-roll matched 4 more
 functions on the decbench O2 corpus while changing 212, 180 of them only
@@ -3732,10 +3736,16 @@ which reads better than its compare tree even with a goto or two.
 
 A bit-test switch is recorded beside a switch already installed, so a function
 can hold two records. The latest is judged first and a withdrawal ends the
-pass, so the bit test goes without taking the earlier switch with it. In a
-function with a bit-test record the census leaves out a switch's own goto
-block: its edges are the switch's arms, which print once, as arms, and counted
-there too every `case ...: break;` arm read as one more `goto`.
+pass, so the bit test goes without taking the earlier switch with it. The
+census leaves out a switch's own goto block: its edges are the switch's arms,
+which print once, as arms (an arm that really jumps is counted as the switch's
+`goto` case). Counted there too, every `case ...: break;` arm read as one more
+`goto`, and a correct switch printed as its compare tree instead: openssh's
+`mac_init`, or a loop whose `if (p == NULL) continue;` stands in front of a
+switch whose arms continue, return or do not return. Counting the arms once
+matched 8 more functions of the decbench unoptimized
+corpus and 4 more of the optimized one, lost none, and added no printed `goto`
+to any of the 116 functions it changed.
 
 The switch also reads its selector the way the compares it replaced did. An
 equality compare reads its operands as `int`, and a chain of equality tests with

@@ -24,9 +24,8 @@
 //! The latest record is judged first and a withdrawal ends the pass, so a
 //! bit-test switch recorded beside an earlier one
 //! ([`kuna_bitswitch`](crate::p2_lift::kuna_bitswitch)) is withdrawn without
-//! the earlier one. In a function with a bit-test record the `goto`s are counted
-//! without a switch's own goto block, whose edges are the switch's arms and
-//! print once, as arms.
+//! the earlier one. The `goto`s are counted without a switch's own goto block,
+//! whose edges are the switch's arms and print once, as arms.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,10 +43,9 @@ use crate::p2_lift::kuna_loweredswitchvalue::ValueState;
 /// What a function prints, as far as a re-rolled switch may change it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
-    pub gotos: int4,
     /// The `goto`s with a switch's own goto block left out: its edges are the
     /// switch's arms, which print once, as arms.
-    pub arm_gotos: int4,
+    pub gotos: int4,
     /// Conditions (of an `if` or a loop) whose code ends in a switch: the
     /// structurer's way of losing an arm that continues a loop, printed as
     /// `} while switch (...)`, which is not C.
@@ -60,10 +58,8 @@ pub struct Shape {
 impl Shape {
     /// The shape of `data` as structured and prototyped now.
     pub fn measure(data: &Funcdata) -> Shape {
-        let (gotos, arm_gotos) = census(data);
         let mut shape = Shape {
-            gotos,
-            arm_gotos,
+            gotos: census(data).1,
             params: data.get_func_proto().num_params(),
             output: data.get_func_proto().get_output().get_size(),
             ..Shape::default()
@@ -95,13 +91,12 @@ impl Shape {
     /// condition, another parameter list, another width of a value the function
     /// returned, or another argument list of a call both have; and with
     /// `structure`, more gotos.
-    pub fn worse_than(&self, before: &Shape, structure: bool, arms_once: bool) -> bool {
-        let gotos = |s: &Shape| if arms_once { s.arm_gotos } else { s.gotos };
+    pub fn worse_than(&self, before: &Shape, structure: bool) -> bool {
         self.switch_conditions > before.switch_conditions
             || self.params != before.params
             || (before.output != 0 && self.output != before.output)
             || self.calls.iter().any(|(at, args)| before.calls.get(at).is_some_and(|b| b != args))
-            || (structure && gotos(self) > gotos(before))
+            || (structure && self.gotos > before.gotos)
     }
 }
 
@@ -205,7 +200,6 @@ impl ActionLowerSwitchKeep {
             return false;
         }
         let shape = Shape::measure(data);
-        let arms_once = self.store.borrow().records(data).iter().any(|r| r.bits);
         let mut withdrawn = false;
         for i in (0..n).rev() {
             if withdrawn {
@@ -225,7 +219,7 @@ impl ActionLowerSwitchKeep {
             }
             match (&rec.shape_without, installed) {
                 (None, false) => rec.shape_without = Some(shape.clone()),
-                (Some(before), true) if shape.worse_than(before, !rec.base_shape, arms_once) => {
+                (Some(before), true) if shape.worse_than(before, !rec.base_shape) => {
                     rec.value.state = ValueState::Withdrawn;
                     withdrawn = true;
                 }
