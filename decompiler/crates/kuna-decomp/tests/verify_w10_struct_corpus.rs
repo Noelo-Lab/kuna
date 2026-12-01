@@ -1121,11 +1121,16 @@ fn w10_ptr_flow_load_explicit_deref_keeps_base_inside_star() {
 /// (`IPTR_PROCESSOR && !is_register`) and must still surface as `vN`, never
 /// `dat_<addr>`. The datatest's own script locks the prototype, so its 675-assertion
 /// parity is unaffected.)
+///
+/// (kuna `kuna_floatlane.rs`, #1969: that XMM0 local was the 16-byte array the
+/// 8-byte return assembled around `rand_calc`'s float; the function now returns
+/// the float lane and declares no local. The witness is `heapstring`, whose
+/// RAX-backed pointer locals take the same branch.)
 #[test]
 fn verify_w10_hvnaming_register_local_gets_vn_not_dat() {
-    let path = repo_root().join("tests/datatests/floatconv.xml");
-    let dt = parse_datatest(&path).expect("parse floatconv.xml");
-    let rendered = render_corpus(&dt).expect("floatconv must decompile");
+    let path = repo_root().join("tests/datatests/heapstring.xml");
+    let dt = parse_datatest(&path).expect("parse heapstring.xml");
+    let rendered = render_corpus(&dt).expect("heapstring must decompile");
     // A register-backed local keeps its vN name and a register in its source union.
     let reg_named_local = count_matches(
         r"(?m)\bv[0-9]+ ?(\[[0-9]+\])?;[ \t]*// ([^\n]+ \| )?(r(ax|sp|bp|di|si|bx|cx|dx)|xmm[0-9]+)( \| [^\n]+)?$",
