@@ -764,6 +764,8 @@ mod x87_register_payload;
 #[path = "x87_free_operands.rs"]
 mod x87_free_operands;
 
+#[path = "prototype_inputs.rs"]
+mod prototype_inputs;
 #[path = "prototype_call_mechanisms.rs"]
 mod prototype_call_mechanisms;
 #[path = "ppc64_global_entry_toc.rs"]
