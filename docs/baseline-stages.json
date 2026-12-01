@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6024,
-    6024
+    6030,
+    6030
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1215,6 +1215,12 @@
     "data:FPU TRUNC VIEWS #3: keep genuine floating multiplication",
     "data:FPU TRUNC VIEWS #4: retain the floating storage write",
     "data:FPU TRUNC VIEWS #5: a clobber reads actual floating storage",
+    "data:FRAME-RELOAD #1: f3 returns the float its frame array holds",
+    "data:FRAME-RELOAD #2: dm returns the double its frame array holds",
+    "data:FRAME-RELOAD #3: no integer in the frame is printed through a union",
+    "data:FRAME-RELOAD #4: every frame array stays whole",
+    "data:FRAME-RELOAD #5: no index reads past a scalar",
+    "data:FRAME-RELOAD #6: the integer computed into the frame stays an integer",
     "data:FRAMEPUBLISH-SEH #1: the push-ecx local below the published record does not make ECX a parameter",
     "data:FRAMEPUBLISH-SEH #2: the record's handler and state stores print",
     "data:FRAMEPUBLISH-SEH #3: stores below a published mid-array pointer that it indexes print",
