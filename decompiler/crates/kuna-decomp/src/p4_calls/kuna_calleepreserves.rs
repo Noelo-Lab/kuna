@@ -123,6 +123,7 @@ pub fn seed_callee_preserves(
     data: &mut Funcdata,
 ) {
     crate::kuna_rustabi::seed_callee_write_probe(arch, data);
+    crate::p4_calls::kuna_argkeep::seed(arch, data);
 }
 
 /// Does the decoded body of `fc`'s callee prove it never writes
@@ -172,26 +173,62 @@ pub fn callee_preserves_range(
 /// The argument-recovery side of the same evidence. `AncestorRealistic` treats a
 /// register value that reaches a call through an earlier call as clobbered;
 /// gcc's interprocedural register allocation sets an argument register once and
-/// leaves it across calls of a leaf it knows does not write it. Both bodies must
-/// speak: the earlier callee proves it never writes the register (as
-/// [`callee_preserves_range`] decides), and `reader`'s callee reads it on entry
-/// before writing it. A stale register the next callee never reads stays out.
+/// leaves it across calls of a function it knows does not write it. Both bodies
+/// must speak: the earlier callee proves it never writes the register (as
+/// [`callee_preserves_range`] decides, or from its whole call tree,
+/// [`crate::p4_calls::kuna_argkeep::leaves_alone`]), and `reader`'s callee reads
+/// it on entry before writing it
+/// ([`crate::p4_calls::kuna_argkeep::reader_reads`]). A stale register the next
+/// callee never reads stays out.
 pub fn preserved_for_reader(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
-    let Some(o) = data.obank().get(indop) else { return false };
-    let (Some(out), Some(iop)) = (o.get_out(), o.get_in(1)) else { return false };
-    let Some(iop) = data.vbank().get(iop).filter(|v| v.get_space().get_type() == spacetype::IPTR_IOP) else {
-        return false;
-    };
-    let Some(out) = data.vbank().get(out) else { return false };
+    reader_evidence(data, indop, reader, true).is_some_and(|(shipped, strict)| shipped || strict)
+}
+
+/// [`preserved_for_reader`] on the argkeep evidence alone: the reader's read of
+/// the register is one that consumes it, not the store a variadic callee's
+/// register save makes. What decides whether two calls share one value
+/// (`checkCallDoubleUse`) and whether an earlier call gives a register up
+/// ([`crate::p4_calls::kuna_argkeep::release_carried`]) asks this.
+pub fn preserved_for_reader_strictly(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
+    reader_evidence(data, indop, reader, false).is_some_and(|(_, strict)| strict)
+}
+
+/// Does only the argkeep evidence carry the value of `indop` to `reader`, where
+/// the shipped evidence did not: an argument list the argkeep fix extended?
+pub fn preserved_only_by_argkeep(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
+    reader_evidence(data, indop, reader, false).is_some_and(|(shipped, strict)| strict && !shipped)
+}
+
+/// The two readings of [`preserved_for_reader`]: the shipped one (the reader's
+/// entry walk reads the register, a store included, and the earlier callee's
+/// one-body walk proves it untouched), and argkeep's
+/// ([`crate::p4_calls::kuna_argkeep::reader_reads`] and
+/// [`crate::p4_calls::kuna_argkeep::leaves_alone`]), the latter asked only
+/// where the pre-pipeline scan found `reader` reading the register past the
+/// earlier call ([`crate::p4_calls::kuna_argkeep::seed`]), and not at all when
+/// `shipped_enough` and the shipped reading already holds.
+fn reader_evidence(data: &Funcdata, indop: OpId, reader: OpId, shipped_enough: bool) -> Option<(bool, bool)> {
+    let o = data.obank().get(indop)?;
+    let (out, iop) = (o.get_out()?, o.get_in(1)?);
+    let iop = data.vbank().get(iop).filter(|v| v.get_space().get_type() == spacetype::IPTR_IOP)?;
+    let out = data.vbank().get(out)?;
     let (addr, size) = (out.get_addr(), out.get_size());
     let callop = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
     let direct_call = |op: OpId| {
         data.obank().get(op).filter(|c| c.code() == OpCode::CPUI_CALL)?;
         data.get_call_specs_index(op).map(|i| data.get_call_specs(i))
     };
-    let (Some(earlier), Some(later)) = (direct_call(callop), direct_call(reader)) else { return false };
-    data.kuna_callee_entry_dead(later.get_entry_address()).is_some_and(|d| d.proves_input(addr, size))
-        && callee_preserves_range(data, earlier, addr, size)
+    let (earlier, later) = (direct_call(callop)?, direct_call(reader)?);
+    let preserves = callee_preserves_range(data, earlier, addr, size);
+    let shipped = preserves
+        && data.kuna_callee_entry_dead(later.get_entry_address()).is_some_and(|d| d.proves_input(addr, size));
+    if shipped && shipped_enough {
+        return Some((true, false));
+    }
+    let strict = crate::p4_calls::kuna_argkeep::scanned_to(data, callop, addr, size, reader)
+        && crate::p4_calls::kuna_argkeep::reader_reads(data, later, addr, size)
+        && (preserves || crate::p4_calls::kuna_argkeep::leaves_alone(data, earlier, addr, size));
+    Some((shipped, strict))
 }
 
 /// Does the decoded body demonstrably depart from the convention the effect list

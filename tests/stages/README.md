@@ -519,6 +519,18 @@ call (`c_wrap`) or on one path (the hand-written `a_maybe`), and their
 callers keep reading what they read before. `k_keep` returns the value it
 kept across `call w_mem; ret`; at a tail call no value is kept.
 
+`kuna-argkeep.xml` checks argument registers gcc -O2 loads once and keeps
+across a call to a local function it knows never writes them (`-fipa-ra`).
+The later call lost the register and every argument after it, and the earlier
+call printed it as its own (`tally(v2,7,9); take3(v2)`). The earlier callee
+is a leaf that writes memory directly, stores, or computes only, or calls
+another function; the reader's walk may be abandoned after it reads the
+register. Each later call now gets its arguments and the earlier call loses
+the ones it only carried; a value gcc keeps across the later call for itself
+is not that call's argument. The controls are a callee that writes the
+register through the function it calls, and a variadic reader, which only
+stores the registers past its count and keeps today's output for them.
+
 `kuna-jumptableslots.xml` checks the slot bound on a guard-bounded table past
 `jumptablemax`. gcc -O2 guards `x <= 0x28ff` and indexes a 41-entry table with
 `x >> 8`, so the guard admits 0x2900 values over 41 slots. The table stays a
@@ -782,6 +794,7 @@ writeup, not here.
 | `kuna-switchcond.xml` | kuna-owned (bash `man2html` `scan_format`, invalid C) | P8 region structurer (a folded switch keeps one successor; no statement in a condition slot) | default correctness fix (no option) |
 | `kuna-dropjump.xml` | kuna-owned (a null test before a switch whose `continue` arms run the loop increment printed nowhere; channel_still_open's shape) | P8 region structurer (a continue case is entered only from the switch; a fold that moves a jump off a component other than its first is not kept, `kuna_foldentry.rs`) | default correctness fix (no option), single pass |
 | `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
+| `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 

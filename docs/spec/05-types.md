@@ -3937,6 +3937,30 @@ the pass's place in the string family; the guards are the engine rule's own
 (read-only backing, `1..=4096`, UTF-8 text, and for the no-relocation direct
 arm the NUL scan's minimum of four bytes).
 
+**Ghidra structure members.** A wire bitfield starting at bit `first` with
+width `size` occupies `(first + size + 7) / 8` bytes at its declared offset.
+Positions count from the least significant bit in the target's byte order.
+Kuna retains the declared member type and bit width even when the field fills
+whole bytes. A neighboring update can share its machine-word load and store,
+and signed fields still require their declared signedness. Structures with
+direct or nested bitfields participate in bitfield recovery.
+
+The decoder checks bit positions in memory order across ordinary members and
+bitfields. Disjoint members may share a byte. A member with invalid geometry,
+an overlap, or a position before the previous accepted member is omitted.
+The next decompile response identifies the first omitted member of each
+structure. Subsequent valid members keep their declared locations. A recovered
+field token carries its enclosing type and component ordinal so Ghidra can
+resolve the member. An older stream without an ordinal keeps the field name
+as plain text. The transform locates nested fields relative to the root
+object and visits intersecting fields from least to most significant in the
+accessed word, including fields whose minimal containers have different sizes.
+Recovery folds a pointer's definition away only when it is the storage
+displacement the recovery removed, or when every reader of the pointer is a
+load absorbed into a recovered field write, so no printed expression names
+it. A named pointer shared by two reads keeps its definition, and a saved
+call result keeps its original evaluation.
+
 **Bitfields** (`decompiler/crates/kuna-decomp/src/p5_types/bitfield.rs`).
 Pattern: a struct with sub-byte fields is accessed through shift/mask soup on
 a byte container. The six `cleanup` rules fire only when the container's type
