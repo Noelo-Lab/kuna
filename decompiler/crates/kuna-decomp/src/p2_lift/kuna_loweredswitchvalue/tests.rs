@@ -331,6 +331,8 @@ fn install_fake_switch(fd: &mut Funcdata, input_vn: VarnodeId, read_head_operand
         shape_without: None,
         base_shape: false,
         retry: false,
+        bits: false,
+        calls: Vec::new(),
         compiled: None,
     };
     store.borrow_mut().push(fd, rec);

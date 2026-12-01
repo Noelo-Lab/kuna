@@ -872,6 +872,8 @@ fn sample_record(fd: &Funcdata) -> KunaLoweredSwitchRecord {
         shape_without: None,
         base_shape: false,
         retry: false,
+        bits: false,
+        calls: Vec::new(),
         compiled: None,
     }
 }

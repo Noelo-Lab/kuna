@@ -20,6 +20,13 @@
 //! is the binary-search tree with a compare-only head over a register selector
 //! that the recogniser has always taken, which reads better than its compare
 //! tree even with a goto or two.
+//!
+//! The latest record is judged first and a withdrawal ends the pass, so a
+//! bit-test switch recorded beside an earlier one
+//! ([`kuna_bitswitch`](crate::p2_lift::kuna_bitswitch)) is withdrawn without
+//! the earlier one. In a function with a bit-test record the `goto`s are counted
+//! without a switch's own goto block, whose edges are the switch's arms and
+//! print once, as arms.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +45,9 @@ use crate::p2_lift::kuna_loweredswitchvalue::ValueState;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     pub gotos: int4,
+    /// The `goto`s with a switch's own goto block left out: its edges are the
+    /// switch's arms, which print once, as arms.
+    pub arm_gotos: int4,
     /// Conditions (of an `if` or a loop) whose code ends in a switch: the
     /// structurer's way of losing an arm that continues a loop, printed as
     /// `} while switch (...)`, which is not C.
@@ -50,8 +60,10 @@ pub struct Shape {
 impl Shape {
     /// The shape of `data` as structured and prototyped now.
     pub fn measure(data: &Funcdata) -> Shape {
+        let (gotos, arm_gotos) = census(data);
         let mut shape = Shape {
-            gotos: printed_gotos(data),
+            gotos,
+            arm_gotos,
             params: data.get_func_proto().num_params(),
             output: data.get_func_proto().get_output().get_size(),
             ..Shape::default()
@@ -83,12 +95,13 @@ impl Shape {
     /// condition, another parameter list, another width of a value the function
     /// returned, or another argument list of a call both have; and with
     /// `structure`, more gotos.
-    pub fn worse_than(&self, before: &Shape, structure: bool) -> bool {
+    pub fn worse_than(&self, before: &Shape, structure: bool, arms_once: bool) -> bool {
+        let gotos = |s: &Shape| if arms_once { s.arm_gotos } else { s.gotos };
         self.switch_conditions > before.switch_conditions
             || self.params != before.params
             || (before.output != 0 && self.output != before.output)
             || self.calls.iter().any(|(at, args)| before.calls.get(at).is_some_and(|b| b != args))
-            || (structure && self.gotos > before.gotos)
+            || (structure && gotos(self) > gotos(before))
     }
 }
 
@@ -97,8 +110,14 @@ impl Shape {
 /// ([`goto_rewrites`](crate::p8_structure::kuna_gotonext::goto_rewrites)) neither
 /// leaves out nor prints as `break;`, and the edges of multi-goto blocks.
 pub(crate) fn printed_gotos(data: &Funcdata) -> int4 {
+    census(data).0
+}
+
+/// [`printed_gotos`], and the same count without the goto block of a switch's
+/// head, whose edges are the switch's arms.
+fn census(data: &Funcdata) -> (int4, int4) {
     let graph = data.sblocks_ref();
-    let Some(root) = graph.root else { return 0 };
+    let Some(root) = graph.root else { return (0, 0) };
     let rw = crate::p8_structure::kuna_gotonext::goto_rewrites(
         graph,
         root,
@@ -106,6 +125,7 @@ pub(crate) fn printed_gotos(data: &Funcdata) -> int4 {
         &crate::p8_structure::kuna_switchmerge::SwitchPlans::default(),
     );
     let mut n = 0;
+    let mut arms = 0;
     let mut stack: Vec<BlockId> = vec![root];
     while let Some(b) = stack.pop() {
         let blk = graph.block(b);
@@ -118,6 +138,9 @@ pub(crate) fn printed_gotos(data: &Funcdata) -> int4 {
             BlockType::MultiGoto => {
                 if let crate::block::BlockKind::MultiGoto { gotoedges, .. } = blk.kind() {
                     n += gotoedges.len() as int4;
+                    if blk.get_parent().is_some_and(|p| graph.block(p).get_type() == BlockType::Switch) {
+                        arms += gotoedges.len() as int4;
+                    }
                 }
             }
             BlockType::Switch => {
@@ -138,7 +161,7 @@ pub(crate) fn printed_gotos(data: &Funcdata) -> int4 {
         }
         stack.extend(blk.get_list().iter().copied());
     }
-    n
+    (n, n - arms)
 }
 
 /// True when the last block `blk` runs, through nested lists, is a switch.
@@ -182,8 +205,12 @@ impl ActionLowerSwitchKeep {
             return false;
         }
         let shape = Shape::measure(data);
+        let arms_once = self.store.borrow().records(data).iter().any(|r| r.bits);
         let mut withdrawn = false;
-        for i in 0..n {
+        for i in (0..n).rev() {
+            if withdrawn {
+                break;
+            }
             let installed = {
                 let store = self.store.borrow();
                 let rec = &store.records(data)[i];
@@ -198,7 +225,7 @@ impl ActionLowerSwitchKeep {
             }
             match (&rec.shape_without, installed) {
                 (None, false) => rec.shape_without = Some(shape.clone()),
-                (Some(before), true) if shape.worse_than(before, !rec.base_shape) => {
+                (Some(before), true) if shape.worse_than(before, !rec.base_shape, arms_once) => {
                     rec.value.state = ValueState::Withdrawn;
                     withdrawn = true;
                 }
