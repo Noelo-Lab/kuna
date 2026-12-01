@@ -78,13 +78,13 @@ impl Checks {
         if inputs.is_empty() {
             return None;
         }
-        let live = used_values(fd);
+        let uses = observable_uses(fd);
         let missing: Vec<_> = candidates
             .iter()
             .filter_map(|(name, _, _)| {
                 inputs
                     .iter()
-                    .any(|(id, reg)| reg == name && live.contains(id))
+                    .any(|(id, reg)| reg == name && reaches_use(fd, *id, &uses))
                     .then_some(*name)
             })
             .collect();
@@ -101,27 +101,27 @@ impl Checks {
     }
 }
 
-/// Trace observable uses back through the surviving SSA definitions. A call
-/// result or INDIRECT side effect is a new value. Speculative call arguments
-/// alone cannot establish that the incoming value is used.
-fn used_values(fd: &Funcdata) -> HashSet<VarnodeId> {
-    let mut work = Vec::new();
+/// The values memory accesses, control flow, returns, persistent writes and
+/// declared call arguments consume. Speculative call arguments alone cannot
+/// establish that an incoming value is used.
+fn observable_uses(fd: &Funcdata) -> HashSet<VarnodeId> {
+    let mut uses = HashSet::new();
     for id in fd.obank().iter_alive() {
         let op = fd.obank().get(id).unwrap();
         match op.code() {
-            CPUI_LOAD | CPUI_CBRANCH => work.extend(op.get_in(1)),
-            CPUI_BRANCHIND | CPUI_CALLIND => work.extend(op.get_in(0)),
+            CPUI_LOAD | CPUI_CBRANCH => uses.extend(op.get_in(1)),
+            CPUI_BRANCHIND | CPUI_CALLIND => uses.extend(op.get_in(0)),
             CPUI_STORE | CPUI_CALLOTHER => {
-                work.extend((1..op.num_input()).filter_map(|i| op.get_in(i)))
+                uses.extend((1..op.num_input()).filter_map(|i| op.get_in(i)))
             }
-            CPUI_RETURN if op.get_halt_type() == 0 => work.extend(op.get_in(1)),
+            CPUI_RETURN if op.get_halt_type() == 0 => uses.extend(op.get_in(1)),
             _ => {}
         }
         if let Some(out) = op
             .get_out()
             .filter(|&v| fd.vbank().get(v).is_some_and(|n| n.is_persist()))
         {
-            work.push(out);
+            uses.insert(out);
         }
     }
     for i in 0..fd.num_calls() {
@@ -129,28 +129,54 @@ fn used_values(fd: &Funcdata) -> HashSet<VarnodeId> {
         if call.is_input_locked() {
             if let Some(op) = fd.obank().get(call.get_op()) {
                 let end = (op.num_input() - 1).min(call.proto().num_params());
-                work.extend((1..=end).filter_map(|slot| op.get_in(slot)));
+                uses.extend((1..=end).filter_map(|slot| op.get_in(slot)));
             }
         }
     }
-    let mut seen = HashSet::new();
+    uses
+}
+
+/// Whether the entry value `input` flows into one of `uses`. A call result or
+/// INDIRECT side effect is a new value. A merge carries the entry value only
+/// when every value it merges is computed from it: a merge with an independent
+/// value may stand for a path a correlated test never takes, as when gcc sinks
+/// a store guarded by a flag set beside the register.
+fn reaches_use(fd: &Funcdata, input: VarnodeId, uses: &HashSet<VarnodeId>) -> bool {
+    let derived = flow(fd, input, |_| true);
+    flow(fd, input, |op| {
+        op.code() != CPUI_MULTIEQUAL
+            || (0..op.num_input()).all(|i| op.get_in(i).is_some_and(|v| derived.contains(&v)))
+    })
+    .iter()
+    .any(|v| uses.contains(v))
+}
+
+fn flow(
+    fd: &Funcdata,
+    input: VarnodeId,
+    admits: impl Fn(&kuna_decomp::op::PcodeOp) -> bool,
+) -> HashSet<VarnodeId> {
+    let mut seen = HashSet::from([input]);
+    let mut work = vec![input];
     while let Some(id) = work.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let Some(op) = fd
-            .vbank()
-            .get(id)
-            .and_then(|v| v.get_def())
-            .and_then(|d| fd.obank().get(d))
-        else {
+        let Some(node) = fd.vbank().get(id) else {
             continue;
         };
-        if !matches!(
-            op.code(),
-            CPUI_INDIRECT | CPUI_CALL | CPUI_CALLIND | CPUI_CALLOTHER
-        ) {
-            work.extend((0..op.num_input()).filter_map(|i| op.get_in(i)));
+        for op in node.descend_iter().filter_map(|o| fd.obank().get(o)) {
+            if op.is_dead()
+                || matches!(
+                    op.code(),
+                    CPUI_INDIRECT | CPUI_CALL | CPUI_CALLIND | CPUI_CALLOTHER
+                )
+                || !admits(op)
+            {
+                continue;
+            }
+            if let Some(out) = op.get_out() {
+                if seen.insert(out) {
+                    work.push(out);
+                }
+            }
         }
     }
     seen

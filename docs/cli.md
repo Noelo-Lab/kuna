@@ -889,8 +889,12 @@ a function that is already called that.
 When decompiling the body of a function with an explicit fixed-arity x86-64
 System V prototype, Kuna checks whether the body uses an incoming integer
 argument register outside the declared storage. The assertion report names the
-function and register. Normal mode emits the C with a diagnostic. With
-`--assert-strict` the same contradiction gives exit status 1.
+function and register, and its JSON row is `rejected` although the C is still
+rendered under the asserted prototype. Normal mode emits the C with a
+diagnostic. With `--assert-strict` the same contradiction gives exit status 1.
+A register is not reported when its entry value reaches a use only where
+control flow merges it with a value the body computed, or when the body only
+passes it to a callee with no declared prototype.
 
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for

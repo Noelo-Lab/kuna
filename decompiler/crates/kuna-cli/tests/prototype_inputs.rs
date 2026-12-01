@@ -108,7 +108,10 @@ fn check_explicit_prototypes_on_both_surfaces() {
             ([SHORT, FULL], None),
             ([FULL, SHORT], Some("RSI")),
             ([SHORT, SHORT], Some("RSI")),
-            (["prototype score unsigned MSABI score(void)", SHORT], Some("RSI")),
+            (
+                ["prototype score unsigned MSABI score(void)", SHORT],
+                Some("RSI"),
+            ),
         ] {
             let mut facts = RECORDS.to_vec();
             facts.extend(prototypes);
@@ -198,5 +201,52 @@ fn address_bound_prototypes_stay_with_their_own_entry() {
                 assert_eq!(doc["assertions"][1]["status"], "applied");
             }
         }
+    }
+}
+
+/// `flagged` stores R8 only when the loop also set the flag in RCX, so its
+/// entry value never reaches the store; `count`'s RSI is merged only with its
+/// own decrements and stays an input.
+#[test]
+fn a_register_merged_with_an_unrelated_value_is_not_an_input() {
+    if common::process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        return;
+    }
+    let source = common::scratch_file("merged-inputs", "S");
+    std::fs::write(
+        &source,
+        ".text\n\
+         .globl flagged\n.type flagged,@function\nflagged:\n\
+         xor %ecx,%ecx\ntest %esi,%esi\nje 2f\n\
+         1: cmpl $1,(%rdi)\njne 3f\nmov 4(%rdi),%r8d\nmov $1,%ecx\n\
+         3: add $8,%rdi\nsub $1,%esi\njne 1b\n\
+         test %cl,%cl\nje 2f\nmov %r8d,sink(%rip)\n2: ret\n.size flagged,.-flagged\n\
+         .globl count\n.type count,@function\ncount:\n\
+         1: addl $1,sink(%rip)\nsub $1,%rsi\njne 1b\nret\n.size count,.-count\n\
+         .bss\nsink: .zero 4\n.section .note.GNU-stack,\"\",@progbits\n",
+    )
+    .unwrap();
+    let image = common::scratch_file("merged-inputs", "so");
+    common::process::required_output(
+        Command::new("cc")
+            .args(["-shared", "-nostdlib"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&image),
+    );
+    let image = image.to_str().unwrap();
+    for (name, fact, missing) in [
+        (
+            "flagged",
+            "prototype flagged void flagged(unsigned *opts, unsigned n)",
+            None,
+        ),
+        (
+            "count",
+            "prototype count void count(unsigned long unused)",
+            Some("RSI"),
+        ),
+    ] {
+        check(image, name, &[fact], missing, true, true);
     }
 }

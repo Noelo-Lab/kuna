@@ -4351,18 +4351,6 @@ input recovered off-center in its containing entry.
 
 ## 4.3 Call-site ops
 
-On x86-64 System V, an explicit fixed-arity `prototype` for a decompiled
-function also checks the incoming values of RDI, RSI, RDX, RCX, R8 and R9.
-After SSA simplification the assertion compares the parameter storage,
-including hidden result pointers and aggregate pieces, with entry values used
-by memory accesses, control flow, return values or declared call arguments.
-An uncovered register gives the corresponding directive a nonfatal rejection
-naming the function and register. The declared signature still governs the
-rendering. Variadic declarations permit additional incoming registers.
-Once a prototype resolves to an entry, its signature and explicit calling
-convention apply at that address, including when another local symbol has
-the same spelling.
-
 ### How a CALL op carries its spec
 
 Call specs are born at lift time: `decompiler/crates/kuna-decomp/src/p2_lift/flow.rs
@@ -10906,6 +10894,29 @@ remain explicit. Empty-return evidence is captured before this rewrite. Injected
 operations and operands outside the complete ten-byte stack-register bank retain
 their original inputs. Implementation:
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_x87free.rs`.
+
+### An asserted prototype checked against the registers its body reads (`kuna_prototype_inputs.rs`)
+
+On x86-64 System V, an explicit fixed-arity `prototype` for a decompiled
+function also checks the incoming values of RDI, RSI, RDX, RCX, R8 and R9.
+After SSA simplification the assertion compares the parameter storage,
+including hidden result pointers and aggregate pieces, with entry values used
+by memory accesses, control flow, return values, persistent writes or the
+arguments of calls whose prototype is locked. A call result or an INDIRECT
+side effect is a new value, so a register only forwarded to an undeclared
+callee does not count. A control-flow merge carries an entry value only when
+every value it merges is computed from that value: a loop counter decremented
+from RSI is still RSI, but a merge of the entry R8 with a value the body
+computed may be the path a correlated test never takes (gcc sinks a store
+guarded by a flag it set beside R8), so it does not count. Both rules accept a
+missed register rather than reject a correct declaration.
+An uncovered register gives the corresponding directive a nonfatal rejection
+naming the function and register. The declared signature still governs the
+rendering. Variadic declarations permit additional incoming registers.
+Once a prototype resolves to an entry, its signature and explicit calling
+convention apply at that address, including when another local symbol has
+the same spelling. The check lives in
+`decompiler/crates/kuna-console/src/kuna_prototype_inputs.rs`.
 
 ### Qualified register declarations bind to an entry (`kuna_qualifiedstorage.rs`, `kuna_qualifiedcall.rs`)
 
