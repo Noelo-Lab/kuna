@@ -104,13 +104,24 @@ pub(crate) fn recover(data: &Funcdata) -> Option<(BlockId, KunaLoweredSwitchReco
     None
 }
 
-/// True when some op shifts a constant by a computed amount, which every bit
-/// test does.
+/// True when the condition of some conditional branch tests a constant shifted
+/// by a computed amount, a few ops above the branch, as every bit test does.
 fn shifts_a_constant(data: &Funcdata) -> bool {
-    data.obank().iter_alive().filter_map(|op| data.obank().get(op)).any(|o| {
-        matches!(o.code(), OpCode::CPUI_INT_LEFT | OpCode::CPUI_INT_RIGHT)
-            && o.get_in(0).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.is_constant())
-            && o.get_in(1).and_then(|a| data.vbank().get(a)).is_some_and(|a| !a.is_constant())
+    fn shift_above(data: &Funcdata, vn: VarnodeId, depth: u32) -> bool {
+        let Some(o) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else { return false };
+        let konst = |i: int4| o.get_in(i).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_constant());
+        if matches!(o.code(), OpCode::CPUI_INT_LEFT | OpCode::CPUI_INT_RIGHT) && konst(0) && !konst(1) {
+            return true;
+        }
+        depth < 6 && evaluable(o.code()) && (0..o.num_input()).filter_map(|i| o.get_in(i)).any(|v| shift_above(data, v, depth + 1))
+    }
+    (0..data.bblocks_get_size()).any(|i| {
+        let b = data.bblocks_get_block(i);
+        data.bb_op_tail(b)
+            .and_then(|op| data.obank().get(op))
+            .filter(|op| op.code() == OpCode::CPUI_CBRANCH)
+            .and_then(|op| op.get_in(1))
+            .is_some_and(|c| shift_above(data, c, 0))
     })
 }
 
@@ -667,6 +678,7 @@ pub(crate) fn prune_condition(data: &mut Funcdata, head: BlockId, slice: &[crate
     }
     loop {
         let mut changed = false;
+        let mut used: BTreeMap<(Address, int4), bool> = BTreeMap::new();
         let ops = data.bb_ops(head);
         for (i, &op) in ops.iter().enumerate().rev() {
             if !candidates.contains(&op) || !prunable(data, op) {
@@ -689,7 +701,12 @@ pub(crate) fn prune_condition(data: &mut Funcdata, head: BlockId, slice: &[crate
                     break;
                 }
             }
-            if read || (!overwritten && crate::p2_lift::kuna_loweredswitchexact::used_from(data, targets, &addr, size, seen)) {
+            if read
+                || (!overwritten
+                    && *used
+                        .entry((addr.clone(), size))
+                        .or_insert_with(|| crate::p2_lift::kuna_loweredswitchexact::used_from(data, targets, &addr, size, seen)))
+            {
                 continue;
             }
             data.op_destroy(op);
