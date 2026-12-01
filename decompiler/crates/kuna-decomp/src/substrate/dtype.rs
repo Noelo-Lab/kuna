@@ -702,31 +702,16 @@ impl BitFieldTriple {
         BitFieldTriple { bitfield: bits, offset: off }
     }
 
-    /// Comparator putting bitfields in byte order, least to most significant
-    /// (C++ `BitFieldTriple::compare`, type.cc:932-949).  Returns `true` if
-    /// `op1` sorts strictly before `op2`, the strict-weak ordering `std::sort`
-    /// expects.  Mixed endianness is keyed off `op1`'s bitfield exactly as in
-    /// C++.
+    /// Least to most significant in the enclosing object. For big endian the
+    /// low byte is at the end of the field's container.
     pub fn compare(op1: &BitFieldTriple, op2: &BitFieldTriple) -> bool {
-        let is_big_endian = op1.bitfield.is_big_endian;
-        let byte_off1 = op1.offset + op1.bitfield.byte_offset;
-        let byte_off2 = op2.offset + op2.bitfield.byte_offset;
-        if byte_off1 != byte_off2 {
-            if is_big_endian {
-                // Return least significant container; bigger byte offset is less
-                // significant.
-                return byte_off1 > byte_off2;
-            }
-            // Smaller byte offset is less significant.
-            return byte_off1 < byte_off2;
-        }
-        let lsb1 = op1.bitfield.least_sig_bit;
-        let lsb2 = op2.bitfield.least_sig_bit;
-        if lsb1 != lsb2 {
-            return lsb1 < lsb2;
-        }
-        // fields start at the same bit
-        false
+        let position = |item: &BitFieldTriple| {
+            let field = &item.bitfield;
+            let offset = i64::from(item.offset) + i64::from(field.byte_offset);
+            let base = if field.is_big_endian { -offset - i64::from(field.byte_size) } else { offset };
+            base * 8 + i64::from(field.least_sig_bit)
+        };
+        position(op1) < position(op2)
     }
 }
 
@@ -2617,6 +2602,12 @@ impl Datatype {
         -1
     }
 
+    pub(crate) fn struct_field_containing(&self, offset: i64) -> Option<&TypeField> {
+        let (fields, _) = self.as_struct_fields()?;
+        let index = Self::get_field_iter(fields, i32::try_from(offset).ok()?);
+        fields.get(usize::try_from(index).ok()?)
+    }
+
     /// Faithful `std::upper_bound(first, last, value, comp)` over a slice with
     /// the comparator `comp(value, element)` (C++ `<algorithm>` semantics).
     /// Returns the index of the first element for which `comp(value, element)`
@@ -2662,9 +2653,9 @@ impl Datatype {
         };
         let start = Datatype::upper_bound_idx(bitfield, offset, TypeBitField::compare_max_byte);
         if start != bitfield.len() {
-            let range = BitRange::byte_range(offset, sz, bitfield[start].is_big_endian);
+            let range = i64::from(offset) * 8..(i64::from(offset) + i64::from(sz)) * 8;
             for cur_bit_field in &bitfield[start..] {
-                let code = cur_bit_field.bits().overlap_test(&range);
+                let code = cur_bit_field.bits().compare_memory_range(&range);
                 if code == 1 {
                     break;
                 }
@@ -2676,7 +2667,7 @@ impl Datatype {
         }
         let fstart = Datatype::upper_bound_idx(field, offset, TypeField::compare_max_byte);
         for cur_field in &field[fstart..] {
-            if cur_field.offset >= offset + sz {
+            if i64::from(cur_field.offset) >= i64::from(offset) + i64::from(sz) {
                 break;
             }
             if cur_field.field_type.get_metatype() != type_metatype::TYPE_STRUCT {
@@ -2706,9 +2697,9 @@ impl Datatype {
         };
         let start = Datatype::upper_bound_idx(bitfield, offset, TypeBitField::compare_max_byte);
         if start != bitfield.len() {
-            let range = BitRange::byte_range(offset, sz, bitfield[start].is_big_endian);
+            let range = i64::from(offset) * 8..(i64::from(offset) + i64::from(sz)) * 8;
             for cur_bit_field in &bitfield[start..] {
-                let code = cur_bit_field.bits().overlap_test(&range);
+                let code = cur_bit_field.bits().compare_memory_range(&range);
                 if code == 1 {
                     break;
                 }
@@ -2720,7 +2711,7 @@ impl Datatype {
         }
         let fstart = Datatype::upper_bound_idx(field, offset, TypeField::compare_max_byte);
         for cur_field in &field[fstart..] {
-            if cur_field.offset >= offset + sz {
+            if i64::from(cur_field.offset) >= i64::from(offset) + i64::from(sz) {
                 break;
             }
             if cur_field.field_type.get_metatype() != type_metatype::TYPE_STRUCT {
@@ -4442,6 +4433,8 @@ pub const ATTRIB_VARLENGTH: kuna_base::marshal::AttributeId =
 /// wire form matches by number and needs no registry).
 pub fn register_type_wire_ids(reg: &mut kuna_base::marshal::IdRegistry) {
     reg.register_element(&crate::kuna_typequal::ELEM_QUALIFIED);
+    reg.register_element(&crate::prettyprint::ids::ELEM_FIELD);
+    reg.register_element(&crate::prettyprint::ids::ELEM_BITFIELD);
     reg.register_element(&ELEM_CORETYPES);
     reg.register_element(&ELEM_DEF);
     reg.register_element(&ELEM_TYPEREF);
@@ -4776,10 +4769,14 @@ impl TypeBitField {
         let elem_bitfield = &crate::prettyprint::ids::ELEM_BITFIELD;
         encoder.open_element(elem_bitfield);
         encoder.write_string(&ATTRIB_NAME, self.name.as_bytes());
-        encoder.write_signed_integer(&ATTRIB_OFFSET, self.byte_offset as i64);
-        encoder.write_signed_integer(&ATTRIB_SIZE, self.num_bits as i64);
-        encoder
-            .write_signed_integer(&kuna_base::address::ATTRIB_FIRST, self.least_sig_bit as i64);
+        let mut bits = self.bits();
+        bits.minimize_container();
+        if self.ident >= 0 {
+            encoder.write_signed_integer(&kuna_base::marshal::ATTRIB_ID, i64::from(self.ident));
+        }
+        encoder.write_signed_integer(&ATTRIB_OFFSET, i64::from(bits.byte_offset));
+        encoder.write_signed_integer(&ATTRIB_SIZE, i64::from(bits.num_bits));
+        encoder.write_signed_integer(&kuna_base::address::ATTRIB_FIRST, i64::from(bits.least_sig_bit));
         self.field_type.encode_ref(encoder)?;
         encoder.close_element(elem_bitfield);
         Ok(())
@@ -4800,6 +4797,131 @@ pub trait RemoteTypeFetch {
         id: u64,
         decoder: &mut dyn Decoder,
     ) -> KunaResult<bool>;
+}
+
+/// Decoded attributes of a structure or union member, before layout validation.
+struct WireMember {
+    name: String,
+    offset: i32,
+    id: Option<i32>,
+    first: i32,
+    width: i32,
+    is_bitfield: bool,
+    dt: Rc<Datatype>,
+}
+
+impl WireMember {
+    fn decode(
+        factory: &TypeFactoryImpl,
+        decoder: &mut dyn Decoder,
+        is_union: bool,
+    ) -> KunaResult<Self> {
+        use crate::prettyprint::ids::{ELEM_BITFIELD, ELEM_FIELD};
+        let sub = decoder.open_element()?;
+        let is_bitfield = sub == ELEM_BITFIELD.get_id();
+        if !is_bitfield && sub != ELEM_FIELD.get_id() {
+            return Err(KunaError::decoder("Expected <field> or <bitfield>"));
+        }
+        let mut name = String::new();
+        let mut offset = if is_union { 0 } else { -1 };
+        let mut id = None;
+        let mut first = -1;
+        let mut width = -1;
+        loop {
+            let aid = decoder.get_next_attribute_id()?;
+            if aid == 0 {
+                break;
+            }
+            if aid == kuna_base::marshal::ATTRIB_NAME.get_id() {
+                name = String::from_utf8_lossy(&decoder.read_string()?).into_owned();
+            } else if aid == kuna_base::marshal::ATTRIB_OFFSET.get_id() {
+                offset = i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1);
+            } else if aid == kuna_base::marshal::ATTRIB_ID.get_id() {
+                id = Some(i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1));
+            } else if aid == kuna_base::address::ATTRIB_FIRST.get_id() {
+                first = i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1);
+            } else if aid == kuna_base::marshal::ATTRIB_SIZE.get_id() {
+                width = i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1);
+            }
+        }
+        let dt = factory.decode_type(decoder)?;
+        decoder.close_element(sub)?;
+        Ok(Self {
+            name,
+            offset,
+            id,
+            first,
+            width,
+            is_bitfield,
+            dt,
+        })
+    }
+
+    /// Occupied bits in increasing memory order, and the minimal bitfield container.
+    fn layout(
+        &self,
+        big: bool,
+        size: i32,
+    ) -> Result<(std::ops::Range<i64>, Option<BitRange>), &'static str> {
+        use type_metatype::*;
+        if self.name.is_empty()
+            || self.offset < 0
+            || self.id.is_some_and(|id| id < 0)
+            || self.dt.get_metatype() == TYPE_VOID
+        {
+            return Err("invalid field description");
+        }
+        let offset = i64::from(self.offset);
+        if !self.is_bitfield {
+            let end = offset + i64::from(self.dt.get_size());
+            if end > i64::from(size) {
+                return Err("field extends beyond the structure");
+            }
+            return Ok((offset * 8..end * 8, None));
+        }
+        let width = i64::from(self.width);
+        if self.first < 0
+            || width <= 0
+            || width > 8 * i64::from(self.dt.get_size())
+            || !matches!(
+                self.dt.get_metatype(),
+                TYPE_INT | TYPE_UINT | TYPE_BOOL | TYPE_ENUM_INT | TYPE_ENUM_UINT
+            )
+        {
+            return Err("invalid bitfield description");
+        }
+        let first = i64::from(self.first);
+        let bytes = (first + width + 7) / 8;
+        if offset + bytes > i64::from(size) {
+            return Err("bitfield extends beyond the structure");
+        }
+        let skip = self.first / 8;
+        let bits = BitRange::new(
+            if big { self.offset } else { self.offset + skip },
+            bytes as i32 - skip,
+            self.first % 8,
+            self.width,
+            big,
+        );
+        Ok((bits.memory_range(), Some(bits)))
+    }
+
+    fn into_field(self) -> TypeField {
+        TypeField::new(self.id.unwrap_or(self.offset), self.offset, self.name, self.dt)
+    }
+
+    fn into_bitfield(self, bits: BitRange) -> TypeBitField {
+        TypeBitField {
+            name: self.name,
+            field_type: self.dt,
+            ident: self.id.unwrap_or(-1),
+            byte_offset: bits.byte_offset,
+            byte_size: bits.byte_size,
+            least_sig_bit: bits.least_sig_bit,
+            num_bits: bits.num_bits,
+            is_big_endian: bits.is_big_endian,
+        }
+    }
 }
 
 /// The union of every wire type element's attributes, gathered by one scan
@@ -4998,6 +5120,7 @@ pub struct TypeFactoryImpl {
     /// `TypeFactoryGhidra`'s query back-pointer); `None` on the standalone path,
     /// where [`Self::find_by_id_or_remote`] degrades to the plain local lookup.
     remote_types: RefCell<Option<Rc<dyn RemoteTypeFetch>>>,
+    wire_warnings: RefCell<Vec<String>>,
     /// (kuna `dwarfvariants`) Recovered `DW_TAG_variant_part` geometry, keyed by
     /// the interned type name.  Read by nothing in the analysis -- see
     /// [`TypeFactory::kuna_record_variant_layout`].
@@ -5050,6 +5173,7 @@ impl TypeFactoryImpl {
             proto_models: RefCell::new(BTreeMap::new()),
             manager: RefCell::new(None),
             remote_types: RefCell::new(None),
+            wire_warnings: RefCell::new(Vec::new()),
             variant_layouts: RefCell::new(BTreeMap::new()),
             lang_facets: RefCell::new(BTreeMap::new()),
             named_pointers: RefCell::new(BTreeMap::new()),
@@ -5539,7 +5663,8 @@ impl TypeFactoryImpl {
             & (flags::opaque_string
                 | flags::variable_length
                 | flags::type_incomplete
-                | flags::has_bitfields);
+                | flags::has_bitfields
+                | flags::warning_issued);
         let newrc = Rc::new(newct);
         self.publish_completed_record(ct, &newrc)?;
         Ok(newrc)
@@ -5905,6 +6030,11 @@ impl TypeFactoryImpl {
         Ok(Some(self.decode_type(&mut dec)?))
     }
 
+    /// Diagnostics from decoded type definitions for the host's current command.
+    pub fn take_wire_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut self.wire_warnings.borrow_mut())
+    }
+
     /// Install (or clear) the ghidra-mode remote type source.
     pub fn set_remote_type_fetch(&self, remote: Option<Rc<dyn RemoteTypeFetch>>) {
         *self.remote_types.borrow_mut() = remote;
@@ -6161,61 +6291,52 @@ impl TypeFactoryImpl {
             }
             return Ok(stub);
         }
-        let mut fd: Vec<TypeField> = Vec::new();
-        let mut bit: Vec<TypeBitField> = Vec::new();
+        let mut fields = Vec::new();
+        let mut bitfields = Vec::new();
+        let mut end_bit = 0;
+        let mut extra_flags = 0;
+        let mut warning = None;
         while decoder.peek_element()? != 0 {
-            let sub = decoder.open_element()?;
-            let mut fname = String::new();
-            let mut foffset: int4 = 0;
-            let mut fid: int4 = int4::MIN;
-            let mut ffirst: int4 = 0;
-            let mut fsize: int4 = 0;
-            loop {
-                let aid = decoder.get_next_attribute_id()?;
-                if aid == 0 {
-                    break;
+            let member = WireMember::decode(self, decoder, is_union)?;
+            if is_union {
+                if !member.is_bitfield {
+                    fields.push(member.into_field());
                 }
-                if aid == kuna_base::marshal::ATTRIB_NAME.get_id() {
-                    fname =
-                        String::from_utf8_lossy(&decoder.read_string()?).into_owned();
-                } else if aid == kuna_base::marshal::ATTRIB_OFFSET.get_id() {
-                    foffset = decoder.read_signed_integer()? as int4;
-                } else if aid == kuna_base::marshal::ATTRIB_ID.get_id() {
-                    fid = decoder.read_signed_integer()? as int4;
-                } else if aid == kuna_base::address::ATTRIB_FIRST.get_id() {
-                    ffirst = decoder.read_signed_integer()? as int4;
-                } else if aid == kuna_base::marshal::ATTRIB_SIZE.get_id() {
-                    fsize = decoder.read_signed_integer()? as int4;
-                }
+                continue;
             }
-            let fct = self.decode_type(decoder)?;
-            if sub == crate::prettyprint::ids::ELEM_BITFIELD.get_id() {
-                // <bitfield name id offset size=numbits first=lsb> (type.cc:864-894).
-                let mut bf = TypeBitField::new(
-                    if fid == int4::MIN { foffset } else { fid },
-                    fsize,
-                    self.is_big_endian_impl(),
-                    fname,
-                    fct,
-                );
-                bf.byte_offset = foffset;
-                bf.least_sig_bit = ffirst;
-                bit.push(bf);
+            let layout = member.layout(self.is_big_endian_impl(), stub.size);
+            let (range, bits) = match layout {
+                Ok((range, bits)) if range.start >= end_bit => (range, bits),
+                other => {
+                    let reason = other.err().unwrap_or("overlapping or out-of-order field");
+                    warning.get_or_insert_with(|| format!(
+                        "Warning: structure {} ignores field {}: {reason}", stub.name, member.name
+                    ));
+                    continue;
+                }
+            };
+            end_bit = range.end;
+            if let Some(bits) = bits {
+                bitfields.push(member.into_bitfield(bits));
+                extra_flags |= flags::has_bitfields;
             } else {
-                fd.push(TypeField::new(
-                    if fid == int4::MIN { foffset } else { fid },
-                    foffset,
-                    fname,
-                    fct,
-                ));
+                if member.dt.has_bitfields() {
+                    extra_flags |= flags::has_bitfields;
+                }
+                fields.push(member.into_field());
             }
-            decoder.close_element_skipping(sub)?;
         }
         if is_union {
-            self.set_fields_union(&stub, fd, stub.size, stub.alignment, 0)
-        } else {
-            self.set_fields_struct(&stub, fd, bit, stub.size, stub.alignment, 0)
+            return self.set_fields_union(&stub, fields, stub.size, stub.alignment, 0);
         }
+        if warning.is_some() {
+            extra_flags |= flags::warning_issued;
+        }
+        let result = self.set_fields_struct(&stub, fields, bitfields, stub.size, stub.alignment, extra_flags)?;
+        if let Some(message) = warning {
+            self.wire_warnings.borrow_mut().push(message);
+        }
+        Ok(result)
     }
 
     /// One attribute scan collecting the union of every wire type element's

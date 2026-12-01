@@ -66,11 +66,37 @@ ${LD242} -m elf64lppc -shared --build-id=none -z max-page-size=0x1000 --power10-
 for f in both both-pld; do llvm-strip --strip-all -o "$f.elf" "$f.so"; done
 ```
 
+`group.s` assembles twice with different TOC sizes. GNU ld assigns the
+objects TOC bases of `0xbf00` and `0xc000`. The second object's `sample`
+calls the stub at `0x2a40`. With its caller's r2 the stub loads `0x14208`
+(`service_46`). Using the first TOC instead reaches `0x14108` (`service_52`).
+Both addresses carry a jump-slot relocation. The unstripped link records
+the target as `0000002d.plt_call.service_46`.
+
+Rebuild from this directory with GNU PowerPC64LE as and strip 2.46 and GNU ld
+2.47.20260726. Set `TMPDIR` to a scratch directory and `AS`, `LD`, and `STRIP`
+to those programs.
+
+```sh
+set -e
+out=$(mktemp -d "${TMPDIR:?}/plt.XXXXXXXX")
+for group in 0 1; do
+  "${AS}" -mpower8 --defsym second="$group" -o "$out/group$group.o" group.s
+done
+"${LD}" -m elf64lppc -shared -z max-page-size=0x1000 --build-id=none \
+  --no-toc-optimize --emit-stub-syms -o "$out/split.so" "$out/group0.o" "$out/group1.o"
+"${STRIP}" --strip-all -o split.elf "$out/split.so"
+```
+
 | File or tool | SHA-256 |
 | --- | --- |
 | calls.c | e7fbc74022b6579cdf63cbf6f7dac668648f31197b9fa058d4a007128d7cc97c |
 | provider.c | 4c2f7619339ce6c9d8b59f5db144ef797dcbe0b93924d15015116a97bc1ffd01 |
 | guards.s | e9b79e73c59a37cce54b3f4dffb7398d20dd09554a4685140ecd0e26ef4de273 |
+| group.s | 723a1f19a3eb663b77ad7b2b21d335bd82863bc113f1d89f514732b663e3bcce |
+| split.elf | 8fcc2db8cff20c0c1749c8a43f75227056558bcf754ce07af459fcf497255074 |
+| GNU PowerPC64LE as 2.46 | efe391a056d83f24b63183d3e201f19ca55440a56fa5e2324e358ad3ee40f524 |
+| GNU PowerPC64LE strip 2.46 | 0cd00db971aa078558c160028a317411b837e8cd7eb2c46682f6ef40b84f4771 |
 | toc.elf | 00219b1e803e8c70a6151121e1946bbd48002a5c036705cf111f3228978e04b5 |
 | localentry.elf | 335abd8c71135e2e47ca93eb4b99062dd6f8310a5ce21f696843cbe0b9cced35 |
 | notoc.elf | 477aa1b2aea5750ed060ffb0b22fcf654796b194fd2b3d91dcbd38550a64190b |

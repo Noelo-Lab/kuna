@@ -31,13 +31,18 @@ impl LoadImage for Bytes {
 }
 
 fn arm(bytes: Vec<u8>) -> (Sleigh, Rc<AddrSpace>) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let sla = std::fs::read(root.join("specs/Ghidra/Processors/ARM/data/languages/ARM7_le.sla"))
-        .expect("AIF tests require built ARM specs");
+    sleigh("ARM/data/languages/ARM7_le.sla", bytes, &[("TMode", 0), ("LRset", 0)])
+}
+
+/// A decoder for `spec` (under the processors directory) over `bytes` at [`BASE`].
+fn sleigh(spec: &str, bytes: Vec<u8>, context: &[(&str, u32)]) -> (Sleigh, Rc<AddrSpace>) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../specs/Ghidra/Processors");
+    let sla = std::fs::read(root.join(spec)).unwrap_or_else(|e| panic!("AIF tests require built specs: {spec}: {e}"));
     let mut engine = Sleigh::new(Box::new(Bytes(bytes)), Box::new(ContextInternal::new()));
     engine.initialize_from_sla(&sla).unwrap();
-    engine.set_context_default("TMode", 0);
-    engine.set_context_default("LRset", 0);
+    for &(name, value) in context {
+        engine.set_context_default(name, value);
+    }
     let space = Rc::clone(engine.base().manager().get_space_by_name("ram").unwrap());
     (engine, space)
 }
@@ -783,5 +788,77 @@ fn required_entry_must_be_a_reached_instruction_start() {
     for (required, reached) in [(BASE + 4, true), (ret, true), (BASE + 5, false), (ret + 4, false)] {
         let body = check_valid_subroutine_with_policy(&mut decoder, &listing, BASE, BASE, end, false, Some(required));
         assert_eq!(body.is_some(), reached, "required address {required:#x}");
+    }
+}
+
+/// Twenty functions open with two NOPs, so the fill in front of a decoded block
+/// shares their fingerprint and falls into it. PowerPC's fill ends in the
+/// group-ending `ori r2,r2,0`. Fill in front of a block that the function in front of
+/// it reaches, directly or through a loop test behind the block, is not probed. Fill in
+/// front of a block that only another function jumps to is, even when the block loops
+/// to itself, since that may be a function that opens with `nop`s.
+#[test]
+fn padding_in_front_of_decoded_code_is_not_a_function() {
+    let arm = [0xe320_f000, 0xe320_f000, 0xe3a0_0007, 0xe12f_ff1e, 0xea00_0002, 0xeaff_fffc, 0x1aff_fffd, 0xeaff_fffb, 0xea00_0003];
+    let ppc = [0x6000_0000, 0x6042_0000, 0x3860_0007, 0x4e80_0020, 0x4800_0010, 0x4bff_fff8, 0x4082_fffc, 0x4bff_fff4, 0x4800_0014];
+    let targets: [(&str, &[(&str, u32)], bool, [u32; 9]); 3] = [
+        ("ARM/data/languages/ARM7_le.sla", &[("TMode", 0), ("LRset", 0)], false, arm),
+        ("PowerPC/data/languages/ppc_64_be.sla", &[], true, ppc),
+        ("PowerPC/data/languages/ppc_64_le.sla", &[], false, ppc),
+    ];
+    let branch = BASE + 16 * 20;
+    for (spec, context, big, [nop, fill_end, mov, ret, skip, back, loop_back, far_back, skip_to_test]) in targets {
+        let own = (vec![skip, nop, nop, fill_end, mov, ret], vec![branch], vec![branch, branch + 16, branch + 20],
+            vec![(branch, branch + 16)]);
+        let around = (vec![skip_to_test, nop, nop, fill_end, mov, loop_back, ret], vec![branch],
+            vec![branch, branch + 16, branch + 20, branch + 24], vec![(branch, branch + 20), (branch + 20, branch + 16)]);
+        let other = (vec![ret, nop, nop, fill_end, mov, ret, back], vec![branch, branch + 24],
+            vec![branch, branch + 16, branch + 20, branch + 24], vec![(branch + 24, branch + 16)]);
+        let looping = (vec![ret, nop, nop, fill_end, mov, loop_back, ret, far_back], vec![branch, branch + 28],
+            vec![branch, branch + 16, branch + 20, branch + 24, branch + 28], vec![(branch + 20, branch + 16), (branch + 28, branch + 16)]);
+        let cases = [("own", own), ("around", around), ("other", other), ("looping", looping)];
+        for (case, (tail, extra_entries, tail_insns, jumps)) in cases {
+            let words: Vec<u32> = [nop, nop, mov, ret].repeat(20).into_iter().chain(tail).collect();
+            let bytes = words.iter().flat_map(|w| if big { w.to_be_bytes() } else { w.to_le_bytes() }).collect::<Vec<u8>>();
+            let end = BASE + bytes.len() as u64;
+            let (engine, space) = sleigh(spec, bytes, context);
+            let leaves: Vec<u64> = (0..20).map(|i| BASE + 16 * i).collect();
+            let insns = leaves
+                .iter()
+                .flat_map(|&at| [at, at + 4, at + 8, at + 12])
+                .chain(tail_insns)
+                .map(|addr| {
+                    let decoded = decode_one(&engine, addr, &space, true, false).unwrap();
+                    let c = crate::listing::classify::classify(&decoded.ops, addr, decoded.len);
+                    Insn {
+                        addr,
+                        len: decoded.len,
+                        fall_through: c.fall_through,
+                        flow: c.flow,
+                        flows: c.flows,
+                        mnemonic: decoded.mnemonic.into(),
+                        operands: decoded.operands,
+                        pcode: None,
+                    }
+                })
+                .collect();
+            let funcs = leaves
+                .into_iter()
+                .chain(extra_entries)
+                .map(|entry| DiscoveredFunction { entry, name: None, from_symbol: true, has_no_return: false, call_fixup: None })
+                .collect();
+            let jumps = jumps.into_iter()
+                .map(|(from, to)| crate::listing::Reference { from, to, kind: crate::listing::RefKind::Code, op_index: None })
+                .collect();
+            let listing = Listing::from_model_for_test(insns, funcs, Vec::new(), vec![(BASE, end)]).with_refs_for_test(jumps);
+            assert!(listing.is_instruction_start(branch + 16) && listing.function_at(branch + 16).is_none(), "{spec}");
+            for noppad in [false, true] {
+                let mut decoder = GapDecoder::new(&engine, Rc::clone(&space), listing.exec_ranges());
+                let policy = GapWalk { strict: true, corroborate: false, bracket: None, noppad, poolslide: None };
+                let found = aif_candidates(&listing, &listing, &mut decoder, policy, &BTreeMap::new(), None, None);
+                let expected: &[u64] = if noppad && matches!(case, "own" | "around") { &[] } else { &[branch + 4] };
+                assert_eq!(found, expected, "{spec}, {case} jump, padding classifier {}", if noppad { "on" } else { "off" });
+            }
+        }
     }
 }

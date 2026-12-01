@@ -399,6 +399,16 @@ fn filler(mnemonic: &str, operands: &str, wide: bool) -> bool {
 mod tests {
     use super::*;
 
+    /// A PowerPC `nop` follows each call, and the compiler ends a dispatch group inside a
+    /// block with `ori r2,r2,0`, so neither is filler that runs into nothing.
+    #[test]
+    fn a_powerpc_nop_is_no_filler() {
+        for operands in ["r0,r0,0x0", "r1,r1,0x0", "r2,r2,0x0"] {
+            assert!(!filler("ori", operands, true), "ori {operands}");
+        }
+        assert!(filler("nop", "", true));
+    }
+
     fn insn(len: u32, kind: FlowKind, fall: bool, flows: &[u64]) -> Step {
         Step {
             len,

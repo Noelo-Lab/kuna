@@ -64,8 +64,10 @@ mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;
 mod kuna_switchextent;
+mod kuna_switchflow;
 mod kuna_switchtable;
 mod kuna_thumbswitch;
+mod kuna_unreadtable;
 mod kuna_a32switch;
 mod kuna_x86listingswitch;
 pub(crate) mod kuna_decodememo;
@@ -667,6 +669,14 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
         }
+    }
+
+    /// Test-only: the same Listing with `refs` as its cross-reference model.
+    #[cfg(test)]
+    pub(crate) fn with_refs_for_test(mut self, refs: Vec<Reference>) -> Listing {
+        self.refs = kuna_compactrefs::ReferenceIndex::new(refs);
+        self.has_refs = true;
+        self
     }
 
     /// Seed the discovered-function model's `has_no_return` / `call_fixup` flags

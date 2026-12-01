@@ -1828,3 +1828,12 @@ fn prototype_return_qualifiers_and_typedefs_survive() {
     assert!(kuna_decomp::kuna_typequal::is_volatile(&alias));
     assert_eq!(C_SPELLER.declarator(&SpellCtx::OFF, &alias), ("Register".into(), "".into()));
 }
+
+#[test]
+fn an_enum_named_before_its_definition_says_so() {
+    let f = factory();
+    let err = super::parse_c("enum later;", &f, org(), &[], |_, _| Ok(())).expect_err("no incomplete enum");
+    assert!(err.explain().contains("before its definition"), "{}", err.explain());
+    super::parse_c("enum later { A };", &f, org(), &[], |_, _| Ok(())).unwrap();
+    super::parse_c("enum later;", &f, org(), &[], |_, _| Ok(())).unwrap();
+}

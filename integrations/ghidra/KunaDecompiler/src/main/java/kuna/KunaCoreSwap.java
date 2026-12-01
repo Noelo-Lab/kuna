@@ -5,7 +5,10 @@ package kuna;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.util.concurrent.TimeUnit;
 
 import ghidra.app.decompiler.DecompileProcessFactory;
 import ghidra.framework.Application;
@@ -57,6 +60,15 @@ public final class KunaCoreSwap {
 	private static final String KUNA_EXECNAME = "kuna_ghidra";
 	private static final String KUNA_WIN_EXECNAME = "kuna_ghidra.exe";
 
+	/**
+	 * The statically linked Linux build shipped beside {@value #KUNA_EXECNAME}. It
+	 * needs nothing of the host's C library, so it starts where the glibc build does
+	 * not; it is the second choice because it decompiles about a fifth slower.
+	 */
+	private static final String KUNA_STATIC_EXECNAME = "kuna_ghidra_static";
+
+	private static final long PROBE_TIMEOUT_SECONDS = 10;
+
 	// Mirror DecompileProcessFactory.EXECNAME / WIN32_EXECNAME (Ghidra 12.2, :29-30)
 	private static final String STOCK_EXECNAME = "decompile";
 	private static final String STOCK_WIN_EXECNAME = "decompile.exe";
@@ -104,10 +116,16 @@ public final class KunaCoreSwap {
 		return Platform.CURRENT_PLATFORM.getOperatingSystem() == OperatingSystem.WINDOWS;
 	}
 
+	private static boolean isLinux() {
+		return Platform.CURRENT_PLATFORM.getOperatingSystem() == OperatingSystem.LINUX;
+	}
+
 	/**
 	 * Resolves the kuna decompiler binary: (1) the {@value #EXE_PROPERTY} system
 	 * property, (2) this extension's {@code os/<platform>/kuna_ghidra} via the two-arg
-	 * module-scoped {@link Application#getOSFile(String, String)}.
+	 * module-scoped {@link Application#getOSFile(String, String)}. On Linux, where
+	 * that build does not start on the host (see {@link #starts(File)}), the
+	 * {@value #KUNA_STATIC_EXECNAME} beside it is returned instead.
 	 *
 	 * @return the executable file (exists and is executable)
 	 * @throws FileNotFoundException with user-actionable instructions if not found
@@ -125,7 +143,18 @@ public final class KunaCoreSwap {
 
 		String exeName = isWindows() ? KUNA_WIN_EXECNAME : KUNA_EXECNAME;
 		try {
-			return checkExecutable(Application.getOSFile(MODULE_NAME, exeName));
+			File binary = checkExecutable(Application.getOSFile(MODULE_NAME, exeName));
+			if (isLinux() && !starts(binary)) {
+				File fallback = findStaticBinary();
+				if (fallback != null) {
+					Msg.info(KunaCoreSwap.class, binary.getAbsolutePath() +
+						" does not start on this system (its glibc is older than the one " +
+						"the binary was built against, or is missing); using the " +
+						"statically linked " + fallback.getName() + " instead");
+					return fallback;
+				}
+			}
+			return binary;
 		}
 		catch (OSFileNotFoundException e) {
 			throw new FileNotFoundException("The kuna decompiler binary '" + exeName +
@@ -136,6 +165,64 @@ public final class KunaCoreSwap {
 				MODULE_NAME + "/os/" + Platform.CURRENT_PLATFORM.getDirectoryName() + "/\n\n" +
 				"Alternatively point the JVM property -D" + EXE_PROPERTY +
 				"=/abs/path/to/" + exeName + " at a build.");
+		}
+	}
+
+	/**
+	 * @return the static build shipped in this extension, or null when there is none
+	 *         (a zip built from source carries only the host's own build)
+	 */
+	private static File findStaticBinary() {
+		try {
+			return checkExecutable(Application.getOSFile(MODULE_NAME, KUNA_STATIC_EXECNAME));
+		}
+		catch (FileNotFoundException e) {
+			return null;
+		}
+	}
+
+	/**
+	 * Runs {@code <binary> --version} to learn whether the binary starts here. A glibc
+	 * build fails before reaching its own code where the host's glibc lacks a symbol
+	 * version it was linked against (Ubuntu 20.04, Debian 11, RHEL 8), and cannot be
+	 * executed at all where its loader is missing (Alpine, NixOS).
+	 *
+	 * Its input is closed so that a build from before {@code --version} existed, which
+	 * would wait for a command instead, exits at once and reads as not starting.
+	 *
+	 * @return true if the process ran and exited 0
+	 */
+	private static boolean starts(File binary) {
+		Process process = null;
+		try {
+			process = new ProcessBuilder(binary.getAbsolutePath(), "--version")
+					.redirectErrorStream(true)
+					.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+					.start();
+			closeQuietly(process.getOutputStream());
+			return process.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS) &&
+				process.exitValue() == 0;
+		}
+		catch (IOException e) {
+			return false;
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return false;
+		}
+		finally {
+			if (process != null) {
+				process.destroyForcibly();
+			}
+		}
+	}
+
+	private static void closeQuietly(OutputStream stream) {
+		try {
+			stream.close();
+		}
+		catch (IOException e) {
+			// The process has already exited; its status is what the caller reads.
 		}
 	}
 

@@ -411,9 +411,9 @@ pub(crate) fn macho_function_starts(file: &object::File, bytes: &[u8]) -> Vec<u6
 
 /// The starts that something other than a guess names in a PowerPC64 ELFv1 image, sorted:
 /// the code word of a descriptor at any aligned `.opd` word, and the target of a `bl` in
-/// executable code. The walk is not seeded with an exported body there, so a call or
-/// descriptor that names one of these may be seen by nothing but the guesses that
-/// [`inside_body`] drops, and they are kept.
+/// executable code. The Listing walk starts at those code words, but the passes that run
+/// without it may see these starts only through the guesses that [`inside_body`] drops, so
+/// they are kept.
 pub(crate) fn elfv1_named_starts(file: &object::File) -> Vec<u64> {
     let mut out = crate::loader::elfv1::Descriptors::code_words(file);
     if out.is_empty() {
@@ -464,19 +464,27 @@ pub(crate) fn stated_function_bodies(file: &object::File, bytes: &[u8]) -> Vec<(
 /// scan here, and the commit seam's `find_function` overlap check is the final
 /// idempotency guard). Sorted/deduped to support `binary_search`.
 fn existing_function_addrs_for_file(file: &object::File) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
-    for sym in file.symbols().chain(file.dynamic_symbols()) {
-        if sym.kind() != SymbolKind::Text {
-            continue;
-        }
-        let addr = thumb_masked(file, sym.address());
-        if addr != 0 {
-            out.push(addr);
-        }
-    }
+    let mut out = function_symbol_code(file);
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The code address of every defined function symbol ([`symbol_code`]).
+fn function_symbol_code(file: &object::File) -> Vec<u64> {
+    let descriptors = crate::loader::elfv1::Descriptors::read(file);
+    file.symbols()
+        .chain(file.dynamic_symbols())
+        .filter(|sym| sym.kind() == SymbolKind::Text)
+        .map(|sym| symbol_code(file, &descriptors, sym.address()))
+        .filter(|&addr| addr != 0)
+        .collect()
+}
+
+/// The code a function symbol's value names: on PowerPC64 ELFv1 the code word of the
+/// descriptor it names, elsewhere the value with ARM's Thumb bit cleared.
+pub(crate) fn symbol_code(file: &object::File, descriptors: &crate::loader::elfv1::Descriptors, value: u64) -> u64 {
+    descriptors.code_address(thumb_masked(file, value))
 }
 
 // ===========================================================================
@@ -844,21 +852,13 @@ pub(crate) fn thumb_masked(file: &object::File, addr: u64) -> u64 {
     }
 }
 
-/// Sorted VMAs of every already-named function: `.symtab`/`.dynsym` *defined*
-/// FUNC symbols (UND imports have `st_value == 0`) plus PLT import stubs. The
-/// commit seam's `find_function` already no-ops a covered address, but skipping
-/// these here keeps the emitted set to genuinely *new* starts.
+/// Sorted code VMAs of every already-named function: `.symtab`/`.dynsym`
+/// *defined* FUNC symbols (UND imports have `st_value == 0`), on PowerPC64 ELFv1
+/// the code their descriptors name ([`function_symbol_code`]), plus PLT import
+/// stubs. The commit seam's `find_function` already no-ops a covered address, but
+/// skipping these here keeps the emitted set to genuinely *new* starts.
 pub(crate) fn existing_function_addrs(file: &object::File, bytes: &[u8]) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
-    for sym in file.symbols().chain(file.dynamic_symbols()) {
-        if sym.kind() != SymbolKind::Text {
-            continue;
-        }
-        let addr = thumb_masked(file, sym.address());
-        if addr != 0 {
-            out.push(addr);
-        }
-    }
+    let mut out = function_symbol_code(file);
     // Import stubs, through the format seam (ELF: PLT/GOT). `bytes` is unused for
     // ELF; PE/Mach-O re-parse it inside their `resolve_imports`.
     for p in crate::loader::format::resolve_imports(file, bytes) {
@@ -2958,7 +2958,9 @@ mod tests {
     }
 
     /// The array slots carry RELA relative relocations, so the stored words decide nothing,
-    /// and a slot that another relocation writes is left out.
+    /// and a slot that another relocation writes is left out, also from the descriptors read
+    /// at the `.dynamic` pointers. Every descriptor still names its code and TOC, so the
+    /// loader, which also reads unnamed descriptors, knows all five TOCs.
     #[test]
     fn elfv1_array_slots_follow_their_relocations_not_their_stored_words() {
         for name in ["elfv1_initfini_be", "elfv1_initfini_le"] {
@@ -2998,9 +3000,11 @@ mod tests {
                     .map(|(a, n)| (a, Some(n))).collect();
                 assert_eq!(names, expected.iter().filter(|e| e.1.is_some())
                     .map(|e| (e.0, e.1.map(str::to_string))).collect::<Vec<_>>(), "{name} {variant}");
+                let named = crate::loader::elfv1::Descriptors::read_at(&file, &dynamic_function_pointers(&file));
+                assert_eq!(named.entry_tocs().into_keys().collect::<Vec<_>>(), entries, "{name} {variant}");
                 let image = crate::loadimage_object::ObjectLoadImage::from_bytes_silent(name, &bytes).unwrap();
                 let tocs: Vec<_> = image.elfv1_descriptors().entry_tocs().into_keys().collect();
-                assert_eq!(tocs, entries, "{name} {variant}");
+                assert_eq!(tocs, all.iter().map(|e| e.0).collect::<Vec<_>>(), "{name} {variant}");
             }
         }
     }

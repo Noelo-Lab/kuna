@@ -253,6 +253,42 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
+compare the first register against the doubleword at the base address and
+the second against the doubleword at base plus eight, in both byte orders.
+On a match the replacement pair is stored in that same order. Both outcomes
+write the old words back to the expected pair. When a pair ends in XZR,
+that operand reads as zero and discards writeback.
+
+The AArch64 SVE scalar counts `CNTB`, `CNTH`, `CNTW` and `CNTD` overwrite
+the destination X register. Each element width has its own user operation
+taking the encoded predicate pattern and the decoded multiplier. The active
+vector length stays implicit in that operation. Scalar increments and
+decrements also take the previous value of the destination.
+
+Single-predicate `WHILELO` takes two unsigned W or X bounds and the
+encoded element size (log2 bytes). Its predicate user operation overwrites
+the destination. N is set when the first bound is below the limit, Z is its
+inverse, and V is clear. C is set when the active prefix does not fill the
+vector. The lift compares the unsigned distance between the bounds with
+the current lane count, obtained from `CNTB ALL` and the element size.
+Dead-code removal drops the native AArch64 byte-count query when its
+result is unused. A live count still reads the current vector length.
+
+Contiguous single-register `LD1W {Zd.S}, Pg/Z` defines the full modeled Z
+register. Both word-load user ops take the governing predicate, scalar base
+and displacement separately. `SVE_ld1w_s_vl` scales its sign-extended
+displacement by the current vector length in bytes. `SVE_ld1w_s_index`
+scales its 64-bit index by four. Both add the offset modulo 2^64 and zero
+inactive lanes. `SVE_dup_s` broadcasts one W register or WSP into all
+modeled word lanes. Its result can be discarded when overwritten.
+
+The unpredicated SVE2 `EOR3 Zdn.D, Zdn.D, Zm.D, Zk.D` reads the old
+destination and both other Z registers, even when register numbers coincide.
+It lifts to two bitwise XORs over the full Z register in the language model.
+The model gives each Z register 32 bytes. It does not vary that width with the
+hardware vector length.
+
 The AArch64 sign-extending byte and halfword loads with a `W` destination
 (`ldrsb`, `ldrsh`, `ldursb`, `ldursh`, `ldtrsb` and `ldtrsh`, in every
 addressing form) sign-extend the loaded value to 32 bits and zero bits 63:32
@@ -352,6 +388,12 @@ The non-annulled register branches (`brz`, `brlez`, `brlz`, `brnz`, `brgz`,
 that register keeps its new value without changing the branch. Annulled forms
 already tested the register first. This is a SLEIGH correctness repair,
 without an inference option.
+
+A SPARC direct `call` whose executed delay slot restores the caller's window
+or overwrites `%o7` can return through that link instead of continuing at the
+instruction after the slot. When the slot proves this case, the lift keeps
+the slot effects, the call and the return, but supplies no local continuation
+to listing or decompilation. This does not mark the callee as non-returning.
 
 PowerPC `lwarx` sets the reservation (`RESERVE`, its length and its address)
 before loading the word, as the ISA constructor does. `stwcx.` and `stdcx.`
@@ -1211,11 +1253,34 @@ An entry inside the asserted extent stays local, and a target that is unknown,
 mid-function, self-directed, or a relative p-code destination is never recovered
 by this rule. It does not infer conditional tails from frame teardown. A
 conditional with remaining p-code in its instruction keeps the original flow,
-as does an unbounded conditional. `off` retains clipping for an out-of-extent
-conditional even when its target is declared. A false edge that itself crosses
-the bound still receives the missing halt and out-of-bounds warning.
+as does an unbounded conditional, except into an import stub (below). `off`
+retains clipping for an out-of-extent conditional even when its target is
+declared. A false edge that itself crosses the bound still receives the missing
+halt and out-of-bounds warning.
 `tests/stages/kuna-conditional-tail.xml` pins argument order, both direct modes,
 backward value-returning tails, no-return callees, inlining, and these refusals.
+
+**Conditional tails into import stubs.** Discovery can name an address-taken
+block inside a function as an entry, so without an extent a conditional jump to
+an entry may stay within the function, which is why an unbounded conditional
+keeps its flow. An import stub is never the function's own code: a known entry
+whose first instruction, after an optional `endbr`, is an indirect jump through
+a slot at a fixed address, read directly or loaded from a constant address, as
+a PLT entry's `jmp *slot(%rip)`, a `.plt.sec` entry's `endbr64; bnd jmp
+*slot(%rip)` or a PE thunk's `jmp [iat]`. A conditional jump to one is
+therefore recovered as a conditional tail even in an unbounded function, under
+`on` and `direct` alike, so `jne free@plt` calls `free` instead of following
+the jump into the stub and printing its jump through the slot as an unnamed
+indirect call. The stub is recognised from the instruction's raw p-code,
+decoded out of band only under `on` and `direct`, so a stub that loads its slot
+through more than one instruction, as an AArch64 PLT entry does, is not
+recognised. The call and the return planted after it share the jump's
+address, as they do for a bounded conditional, so a later pass that asks
+whether a call is a tail call (a live RETURN at the call's address) sees one,
+and a value left in the return register before the jump is never printed as
+surviving the import call. `tests/stages/kuna-conditional-tail-stub.xml` pins
+the call, the flow under `off`, the refusal of a non-stub entry from an
+unbounded function, and a value left in `rax` before the jump.
 
 `option tailcalljump` takes three values. `off` disables the rule, `direct`
 applies it to direct jumps only, and `on` (the default) also applies it to a
@@ -2581,13 +2646,41 @@ the case targets.
    proof. Each selector value is then emulated in order with its LOADs
    collected; the first one that reads a byte of the map ends the table, and
    the earlier values keep their rows. A table whose first row already lies
-   in the map is left alone. The `selector_domain.S` fixture places a
-   three-row table directly before its byte map, as MSVC lays out its
-   two-stage tables; with a 70,000-entry or writable map, rows 3 to 255 were
-   read from the map and from the bytes after it, and flow left for the
-   addresses they named. Only the selector's own map ends the table: a map
-   placed before the table, another switch's map after it, or padding between
-   table and map is still read as rows.
+   in the map is left alone. When no guard bounds any upstream index, the
+   map's extent is unknown but its start is not:
+   `kuna_bytemaprows.rs (map_base)` takes the constants in the selector LOAD's
+   address (their sum, when the rest of the address is one term), and the map
+   runs up from there. A row read at or past that base is read from the map,
+   as before, unless the compiler folded the index's normalization into the
+   constant (`map - 2 + tag`, or gcc's `movzbl cls-97(%rdi)`), which puts the
+   table's last real rows past the base. So a row there ends the table only
+   when it lands outside the function's own code (between its entry and the
+   next known entry, in its section, `kuna_bytemaprows.rs (own_code)`) and
+   every byte it reads is a selector value below its own
+   (`kuna_bytemaprows.rs (map_bytes)`), as each map byte names a row already
+   kept. A real row that lands outside the function, such as a case gcc moves
+   to the function's split-off `.cold` part below its entry, holds an address
+   or an offset instead and is kept: with the destination test alone, gcc
+   -O2's `switch (cls[c - 'a'])` with an unreachable default ended at its
+   first cold case and lost the cases after it. A row that comes back below
+   the base after one past it leaves the table alone. The cut also runs after
+   a proven domain: an index whose range only its width bounds (a byte tag
+   read straight from memory) reads a shorter map's following bytes as map
+   values, and their rows lie in the map. Before this, a two-stage table whose
+   bounds check the guard analysis did not find (in the stage fixture the
+   check is repeated on both arms of two branches before the dispatch) kept
+   all 256 values of the map byte. In a 34 MB image the rows read from the map
+   named code all over it, mostly below the function where the run-on cut
+   keeps them, and the flow decoded that code for up to 90 seconds, or until
+   the budget stopped it (#1157). The `kuna-bytemap-noguard.xml` stage pins
+   the plain base, the folded base, the byte tag and a folded table with a row
+   in a split-off part. The `selector_domain.S` fixture places a three-row
+   table directly before its byte map, as MSVC lays out its two-stage tables;
+   with a 70,000-entry or writable map, rows 3 to 255 were read from the map
+   and from the bytes after it, and flow left for the addresses they named.
+   Only the selector's own map ends the table: a map placed before the table,
+   another switch's map after it, or padding between table and map is still
+   read as rows.
    **Stranded rows.** The smallest range can belong to a variable in front of
    a map: in `switch (map[mode])` one guard bounds `mode` and a second bounds
    `map[mode] - 8` to the table, and `mode`'s range is the smaller. A value of
@@ -3131,7 +3224,10 @@ strand phi state:
   `JumpTable` (signed labels recorded from the cascade's controlling comparisons)
   carrying a `JumpModelTrivial`, and sweeps the orphaned compare spine via
   unreachable-block removal. Heritage then rebuilds SSA over the corrected CFG
-  and the ordinary structurer/printer emit the switch.
+  and the ordinary structurer/printer emit the switch. The record also keeps the
+  `kuna_unoptimized` verdict of the pass that read the compare tree, and the
+  install hands it to the restarted pass before heritage (chapter 03), since
+  that pass's own evidence would describe the rewrite.
 
   Label interpretation is recovered with the structure rather than inferred
   later from case bits. `INT_SLESS`/`INT_SLESSEQUAL` range nodes prove signed
@@ -3470,6 +3566,111 @@ decbench corpus's unoptimized functions the polarity separates 841 of 842
 x86-64 switch cascades and every Thumb one from the if-chains. `option loweredswitch on` restores the shape rule everywhere, and
 `linear`, `tree` and `all` widen the shape rule without reading the record.
 
+### A switch lowered to a bit test (part of `loweredswitch auto`)
+
+gcc lowers a switch whose cases share a few bodies to one unsigned range check
+of `x - min` and a test of one bit of a constant mask per body, at `-O0` as
+well as optimized; with two or three bodies `1 << (x - min)` is computed once
+and masked once per body, the last test's clear edge going to the default:
+
+```text
+switch (t) { case 2: case 6: case 10: case 11: return 1; } return 0;
+cmp eax,11 ; seta dl ; test dl,dl ; jne D ; mov edx,0xc44 ; shr rdx,cl ; ... ; je D
+```
+
+Bit `i` of a mask sends `min + i` to its body, so the mask lists the case
+values. An unoptimizing gcc tests a value against a mask only when it lowers a
+switch, so in a function the detector of chapter 03 calls unoptimized the bit
+test is the source's switch, and under `auto` it re-rolls there.
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_bitswitch.rs (recover)` runs
+when detection records no other cascade, and once more on the pass over an
+installed switch of another cascade. A node is a conditional branch whose
+condition is computed from one value `x` and constants alone, through copies,
+extensions, truncations, arithmetic, logic, shifts and compares, which
+`kuna_bitswitch.rs (eval)` computes exactly; a bit node shifts a constant by an
+amount computed from `x`. The tree at a head takes every node over `x` that a
+node of the tree branches to and that computes nothing else, and a tree with a
+bit node is evaluated at every value of `x` that can change an outcome: all
+256 for a one-byte `x`. For a wider one `kuna_bitswitch.rs (breakpoints)`
+reduces each compare to an affine map of `x` (an extension of `x` plus a
+constant, at some width) against a constant, whose outcome can change only where
+the map reaches the constant, its neighbours or a wrap point, and each shift to
+the window of values whose amount is below 64, where the 6-bit mask and a byte
+truncation change nothing. Those values, the windows and `x`'s own wrap points
+are evaluated; a value outside a window that reaches its shift refuses the
+tree, because there the shift repeats every 64 values, and every other value
+goes where the evaluated value below it goes. The default is where the values
+no test singles out go (for a byte, where most values go), and every value sent
+elsewhere is a label of the body it reaches, at most 64 and none with the
+selector's sign bit set. The labels are read off the tree rather than the mask,
+so the equality and range tests of a binary-search tree whose leaf is a bit
+test fold into the same switch.
+
+A case body or default that code before the switch also jumps to stays a case.
+openssh's `channel_still_open` continues its loop when `c == NULL` through the
+block its switch's `continue` arms reach; the structurer leaves a case with a
+predecessor outside the switch to the exit rule (chapter 08, continue cases),
+so the null test prints in front of the switch as `if (!c) continue;`, and the
+fold-entry check there keeps any fold that would move that jump from printing.
+The re-roll refused such a tree while the structurer dropped the jump instead;
+admitting it matched 10 more functions of the decbench unoptimized corpus
+(`channel_still_open` and three others of its kind in `ssh` and `sshd`).
+
+The record installs straight to its bodies
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs (Funcdata::kuna_install_lowered_switch)`),
+where two out-edges suffice (one shared body and the default), the head
+compare's operand is followed back through the subtraction of the minimum
+(`kuna_loweredswitchvalue.rs (head_compare_operand_through_offset)`, which also
+follows copies and passes x86-64's extension of a 32-bit write into its
+register), so the switch reads `x` and its labels are the case values. The
+bit test leaves the mask and the shift in `RDX` and `RCX`, which can return a
+second value or pass a third and fourth argument, so the raw value check
+(`kuna_loweredswitchexact.rs (raw_install_keeps_values_as_seen)`) takes a
+return to read only what the detection graph saw the function return, and a
+call to take a register only when it is among the first `n` parameter
+registers of its class in the prototype model, `n` the arguments the call
+passed on the detection graph; it also follows a value byte by byte, since
+`mov eax,...` writes the low half of `RAX` before extending into the rest.
+After the rewiring `kuna_bitswitch.rs (prune_condition)` deletes the head's ops
+that computed only the replaced branch, the `seta dl ; test dl,dl` an
+unoptimizing gcc materializes for the range check and what reads it, when
+nothing reads what they wrote; left in place, `DL` became a ninth byte of the
+returned value and a third argument of the calls after the switch.
+
+The raw value check reads every call of the raw p-code, and a call the
+detection graph no longer has, one simplification found unreachable, takes
+every parameter register. gnulib's `__strftime_internal`, behind `date`, `ls`,
+`du`, `find`, `tar` and a dozen more programs of the corpus, re-rolls the flag
+loop of its directives, and the shift amount left in `RCX` reaches a `fputc`
+the simplified graph dropped, so the install declines. Its restart computed the
+first pass again, on the program's largest function: 6.8% of gcc -O0 `tar`'s
+instructions. So when detection records a function's only switch, a bit test,
+on a pass that dropped a call and requested no other restart, the driver
+decides the install first
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_installprobe.rs (declines)`):
+it lifts the function again on the side, as a nested drive that publishes
+nothing, on the function's override, with its prototype cleared as the restart
+clears it and the same seeds, runs the decompile root to a start break on the
+install, and installs the record there with the install's own code
+(`kuna_loweredswitch.rs (install_records)`). When that declines, the function
+keeps the pass it has, which is what the restart printed; otherwise it
+restarts as before. The side lift matches the restart's p-code at the install
+slot but for the call-spec ids its annotations count from, on every bit-test
+record of the decbench unoptimized corpus. There exactly the 16 copies of
+`__strftime_internal` are decided this way, all declined, and no switch that
+installs pays for a side lift.
+
+A declined or withdrawn record renders as `option loweredswitch on` renders
+it, and no other cascade stands in for it. The keep pass judges the latest
+record first and counts a switch's own goto block once, as its arms
+(below). `option loweredswitch on` keeps the
+bit tests everywhere. In optimized code gcc also makes bit tests of `||`
+chains and character-class tests; forced on there, the re-roll matched 4 more
+functions on the decbench O2 corpus while changing 212, 180 of them only
+through the `int` a re-rolled callee's selector gives its callers' parameters,
+so optimized functions keep their bit tests. On the unoptimized corpus it
+matches 42 more functions and loses none.
+
 ### Where a cascade starts and what the install must keep (part of `loweredswitch`)
 
 A cascade head may hold code of its own before its compare — the call whose
@@ -3578,6 +3779,19 @@ register selector, on the variable with the most compare-only compares, whose
 install enters every case body directly and keeps every value with each raw read
 of it counted as a use: the cascade the recogniser always took and installed,
 which reads better than its compare tree even with a goto or two.
+
+A bit-test switch is recorded beside a switch already installed, so a function
+can hold two records. The latest is judged first and a withdrawal ends the
+pass, so the bit test goes without taking the earlier switch with it. The
+census leaves out a switch's own goto block: its edges are the switch's arms,
+which print once, as arms (an arm that really jumps is counted as the switch's
+`goto` case). Counted there too, every `case ...: break;` arm read as one more
+`goto`, and a correct switch printed as its compare tree instead: openssh's
+`mac_init`, or a loop whose `if (p == NULL) continue;` stands in front of a
+switch whose arms continue, return or do not return. Counting the arms once
+matched 8 more functions of the decbench unoptimized
+corpus and 4 more of the optimized one, lost none, and added no printed `goto`
+to any of the 116 functions it changed.
 
 The switch also reads its selector the way the compares it replaced did. An
 equality compare reads its operands as `int`, and a chain of equality tests with
@@ -4574,6 +4788,17 @@ traps sit behind a `w0` compare and an `x0` bit test and stay, and plain-AArch64
 bytechunks of the real check, the same compare, a `mov x30` forgery in the
 guard block and in an earlier block, an `x30` load from a non-frame address, and
 a guard that traps when the bits agree).
+
+## 2.11 Recovered bodies
+
+Before the `FlowInfo` is built, `decompile_drive.rs (generate_flow_once)` asks
+the deobfuscation plane whether the function is lifted from a recovered body
+instead of its bytes, and after the plain flow `generate_flow` asks it once
+more (chapter [10](10-deobfuscation.md), §10.1). When a body is recovered, the
+flow follower lifts its overlay through the ordinary translator calls, its
+mapped-byte checks accept overlay addresses, and the instruction bound is at
+least 4,000,000. VM devirtualization (the `devirtualize` technique of `option deobfuscate`) is the plane's first
+deobfuscator (§10.2).
 
 ## Darwin AArch64 stack probes
 
