@@ -1274,9 +1274,13 @@ the jump into the stub and printing its jump through the slot as an unnamed
 indirect call. The stub is recognised from the instruction's raw p-code,
 decoded out of band only under `on` and `direct`, so a stub that loads its slot
 through more than one instruction, as an AArch64 PLT entry does, is not
-recognised. `tests/stages/kuna-conditional-tail-stub.xml` pins the call, the
-flow under `off`, and the refusal of a non-stub entry from an unbounded
-function.
+recognised. The call and the return planted after it share the jump's
+address, as they do for a bounded conditional, so a later pass that asks
+whether a call is a tail call (a live RETURN at the call's address) sees one,
+and a value left in the return register before the jump is never printed as
+surviving the import call. `tests/stages/kuna-conditional-tail-stub.xml` pins
+the call, the flow under `off`, the refusal of a non-stub entry from an
+unbounded function, and a value left in `rax` before the jump.
 
 `option tailcalljump` takes three values. `off` disables the rule, `direct`
 applies it to direct jumps only, and `on` (the default) also applies it to a
