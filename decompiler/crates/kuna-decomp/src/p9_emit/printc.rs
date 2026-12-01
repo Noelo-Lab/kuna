@@ -5587,7 +5587,10 @@ impl PrintC {
     /// (kuna `selectarith`) The select the statement `inst` prints: the variable
     /// it assigns (`None` for a returned value), the select, and whether a
     /// returned one prints as two returns. C output only, never inside a comma
-    /// expression.
+    /// expression. A returned select narrower than an `int` keeps its
+    /// arithmetic: a compiler may return a narrow constant in the low bytes of
+    /// the register alone, while the arithmetic is computed at `int` width as
+    /// the machine code computes it.
     fn select_site(
         &self,
         fd: &Funcdata,
@@ -5599,6 +5602,9 @@ impl PrintC {
         }
         let auto = self.select_mode(fd, arch)?;
         let (dest, sel) = crate::kuna_selectarith::site(fd, inst)?;
+        if dest.is_none() && sel.size < 4 {
+            return None;
+        }
         Some((dest, sel, auto))
     }
 

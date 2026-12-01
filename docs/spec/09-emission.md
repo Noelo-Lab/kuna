@@ -595,7 +595,14 @@ both values at the destination's width (`c ? -1 : 0x80000000` is an `unsigned
 int`, so -1 would come back as 0xffffffff in an 8-byte destination), both
 values print unsigned, which always converts back. `ternary` prints every site
 as `?:` in every function, a return as `return ( C ) ? A : B;`; `keep` prints
-the arithmetic, and C output only takes either form. On the decbench corpus
+the arithmetic, and C output only takes either form. A returned select
+narrower than an `int` keeps its arithmetic under every value
+(`printc.rs (PrintC::select_site)`): the narrow return type is the engine's
+reading of a value the machine code computes in the whole register, a caller
+declared with the wider type reads that whole register, and a C compiler
+returning a narrow constant may write its low bytes alone (clang at `-O0` on
+x86-64 does, leaving `-255` where the value is 1), while the arithmetic is
+evaluated at `int` width. On the decbench corpus
 the two returns make 78 more gcc -O2 functions structurally exact and lose one
 whose source returns a `?:`; the assignments and arguments are neutral there,
 except that a negative value is a computed `?:` operand to its extractor, which

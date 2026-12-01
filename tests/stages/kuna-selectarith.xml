@@ -24,6 +24,11 @@
     comparisons, which takes three values, keeps its arithmetic (#7).
     Pass 2 (option selectarith keep): set_name, set_mode and width print the
     arithmetic (#8, #9, #10).
+
+    The last pass loads globalstore_gcc_O2_x86_64 and prints w_eqc, whose
+    return type the engine narrows to char: a returned select narrower than an
+    int keeps its arithmetic (clang at -O0 returns a char constant in AL alone,
+    and the fixture's caller reads the whole of EAX).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 4883ff0119c083e0f6c3660f1f44000083ff01b80100000083d8ff8905df0f00
@@ -71,6 +76,13 @@
   <com>lo fu width</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalstore_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>option selectarith auto</com>
+  <com>lo fu w_eqc</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="SELECTARITH #1: set_name's returned select tests its comparison (pass 1)" min="1" max="1">^  if \(!k\)$</stringmatch>
@@ -83,4 +95,5 @@
 <stringmatch name="SELECTARITH #8: with selectarith keep set_name prints the arithmetic (pass 2)" min="1" max="1">^  return -\(uint4\)\(k == NULL\) &amp; 0xfffffff6;$</stringmatch>
 <stringmatch name="SELECTARITH #9: with selectarith keep set_mode prints the arithmetic (pass 2)" min="1" max="1">^  dat_101000 = 2 - \(uint4\)\(x == 0\);$</stringmatch>
 <stringmatch name="SELECTARITH #10: with selectarith keep width prints the arithmetic (pass 2)" min="1" max="1">^  return \(-\(uint8\)\(x == 0\) &amp; 0xfffffffffffffff8\) \+ 0x18;$</stringmatch>
+<stringmatch name="SELECTARITH #11: a char-returning select keeps its arithmetic under auto (a narrow constant return may leave the register's high bytes unset)" min="1" max="1">^  return \(a0 != '\\xff'\) \+ '\\x01';$</stringmatch>
 </decompilertest>
