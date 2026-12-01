@@ -768,7 +768,8 @@ selectors as opaque identifiers. `--no-vars` suppresses these records.
 
 For Android ELF, `decompile --json`, `decompile-all --json` and project
 `index.jsonl` rows carry `java_calls` and `binder_services` when the respective
-analysis recovers evidence for that function. A Java call records its native
+analysis recovers evidence for that function (`java_calls` only with
+`--option jnicalls on`, which is off by default). A Java call records its native
 `owner` and `site`, dispatch and argument form, and a list of targets with
 class, name, JVM descriptor and native `lookup` instruction. A known class
 also supplies a JVM `key` such as `Ltest/Bridge;->count(I)I`. A null class
@@ -2974,8 +2975,8 @@ kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
-kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --json
-kuna xrefs libplayer.so --from 0x5084 --kind java-call --json
+kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
+kuna xrefs libplayer.so --from 0x5084 --kind java-call --option jnicalls on --json
 ```
 
 The navigation query: `--to` returns everything that references the target — call
@@ -3108,7 +3109,8 @@ selected address, and stderr says so with
 Flags: `--json`, `--kind call,jump,data,read,write,pointer,java-call` (repeatable-by-comma
 filter), plus the shared `--mode`, `--option N V`, `--slice`, `--target`, `--sleighpath`.
 
-On an Android ELF, a JVM lookup key in `--to` accepts the complete class,
+On an Android ELF with `--option jnicalls on` (Java call recovery is off by
+default), a JVM lookup key in `--to` accepts the complete class,
 method name and descriptor, including the return type. Quote the key so the
 shell preserves it. A key such as `Ldemo/Player;->seek(I)V` can be copied
 directly from a JNI call comment in the decompiled code. Each matching row

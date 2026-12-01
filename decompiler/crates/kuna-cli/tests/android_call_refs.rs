@@ -24,12 +24,16 @@ fn json(args: &[&str]) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+fn java(args: &[&str]) -> Value {
+    json(&[args, &["--option", "jnicalls", "on"][..]].concat())
+}
+
 fn selector(name: &str) -> String {
     format!("Java_demo_Bridge_{name}__Ldemo_Player_2I")
 }
 
 fn refs(lib: &str, function: &str) -> Vec<Value> {
-    json(&[
+    java(&[
         "xrefs",
         lib,
         "--from",
@@ -64,7 +68,7 @@ fn method_ids_survive_helpers_and_caches_on_all_android_abis() {
         assert_eq!(call["incomplete"], true, "{abi}: a cached ID can be replaced by unwalked code");
         assert_eq!(call["dispatch"], "virtual");
         assert_ne!(call["site"], call["targets"][0]["lookup"]);
-        let by_pc = json(&[
+        let by_pc = java(&[
             "xrefs",
             &lib,
             "--from",
@@ -74,7 +78,7 @@ fn method_ids_survive_helpers_and_caches_on_all_android_abis() {
             "--json",
         ]);
         assert_eq!(by_pc["xrefs"][0]["targets"], call["targets"], "{abi}");
-        let reverse = json(&["xrefs", &lib, "--to", key, "--json"]);
+        let reverse = java(&["xrefs", &lib, "--to", key, "--json"]);
         assert_eq!(reverse["coverage"]["enabled"], true);
         assert_eq!(reverse["coverage"]["limited"], false, "{abi}");
         assert!(
@@ -85,7 +89,7 @@ fn method_ids_survive_helpers_and_caches_on_all_android_abis() {
                 .any(|row| row["owner"] == call["owner"] && row["site"] == call["site"]),
             "{abi}: {reverse}"
         );
-        let registered = json(&[
+        let registered = java(&[
             "xrefs",
             &lib,
             "--to",
@@ -116,12 +120,10 @@ fn method_ids_survive_helpers_and_caches_on_all_android_abis() {
             BTreeSet::from(["Ldemo/Player;->left()V", "Ldemo/Player;->right()V"])
         );
         assert_eq!(choice[0]["incomplete"], false);
-        let disabled = json(&[
-            "xrefs", &lib, "--to", key, "--option", "jnicalls", "off", "--json",
-        ]);
-        assert_eq!(disabled["count"], 0);
-        assert_eq!(disabled["coverage"]["enabled"], false);
-        let short = json(&["xrefs", &lib, "--to", "Ldemo/Short;->level()I", "--json"]);
+        let default = json(&["xrefs", &lib, "--to", key, "--json"]);
+        assert_eq!(default["count"], 0, "{abi}: jnicalls is off by default");
+        assert_eq!(default["coverage"]["enabled"], false);
+        let short = java(&["xrefs", &lib, "--to", "Ldemo/Short;->level()I", "--json"]);
         let rows = short["xrefs"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{abi}: {short}");
         assert_eq!(
@@ -129,7 +131,7 @@ fn method_ids_survive_helpers_and_caches_on_all_android_abis() {
             "Java_demo_Bridge_shortName"
         );
         assert_eq!(rows[0]["incomplete"], true);
-        let unrelated = json(&[
+        let unrelated = java(&[
             "xrefs",
             &lib,
             "--from",
@@ -151,7 +153,7 @@ fn distinct_dispatch_families_and_uncertain_handles_remain_distinguishable() {
         ("Ldemo/Player;->step(I)V", "nonvirtual", "variadic", true),
         ("Ldemo/Player;->step(I)V", "virtual", "V", false),
     ] {
-        let reverse = json(&["xrefs", &lib, "--to", key, "--kind", "java-call", "--json"]);
+        let reverse = java(&["xrefs", &lib, "--to", key, "--kind", "java-call", "--json"]);
         assert!(
             reverse["xrefs"]
                 .as_array()

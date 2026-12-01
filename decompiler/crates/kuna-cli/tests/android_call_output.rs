@@ -48,13 +48,14 @@ fn dense_binder_transactions_annotate_their_own_case_labels() {
 
 #[test]
 fn single_parallel_batch_and_stream_agree_on_android_targets() {
-    for (directory, selector, other, field, option) in [
+    for (directory, selector, other, field, option, default_on) in [
         (
             "android-java-calls",
             "Java_demo_Bridge_direct__Ldemo_Player_2I",
             "Java_demo_Bridge_cached__Ldemo_Player_2I",
             "java_calls",
             "jnicalls",
+            false,
         ),
         (
             "android-binder",
@@ -62,42 +63,56 @@ fn single_parallel_batch_and_stream_agree_on_android_targets() {
             "define_level",
             "binder_services",
             "ndkbinder",
+            true,
         ),
     ] {
+        let (on, off): (&[&str], &[&str]) = if default_on {
+            (&[], &["--option", option, "off"])
+        } else {
+            (&["--option", option, "on"], &[])
+        };
         let image = common::repo_root().join(format!(
             "tests/fixtures/{directory}/aarch64-linux-android.so"
         ));
         let image = image.to_str().unwrap();
         let selected = format!("{selector},{other}");
         let single: Value =
-            serde_json::from_str(&run(&["decompile", image, selector, "--json"])).unwrap();
+            serde_json::from_str(&run(
+                &[&["decompile", image, selector, "--json"][..], on].concat()
+            ))
+            .unwrap();
         let row = &single["functions"][0];
         let off: Value = serde_json::from_str(&run(&[
-            "decompile",
-            image,
-            row["address_hex"].as_str().unwrap(),
-            "--addr",
-            "--json",
-            "--option",
-            option,
-            "off",
-        ]))
+            &[
+                "decompile",
+                image,
+                row["address_hex"].as_str().unwrap(),
+                "--addr",
+                "--json",
+            ][..],
+            off,
+        ]
+        .concat()))
         .unwrap();
         assert!(off["functions"][0].get(field).is_none());
         let facts = row[field].as_array().unwrap();
         assert!(!facts.is_empty());
 
         let batch: Value = serde_json::from_str(&run(&[
-            "decompile-all",
-            image,
-            "--functions",
-            &selected,
-            "--jobs",
-            "2",
-            "--jobs-chunk",
-            "1",
-            "--json",
-        ]))
+            &[
+                "decompile-all",
+                image,
+                "--functions",
+                &selected,
+                "--jobs",
+                "2",
+                "--jobs-chunk",
+                "1",
+                "--json",
+            ][..],
+            on,
+        ]
+        .concat()))
         .unwrap();
         let matching = batch["functions"]
             .as_array()
@@ -109,18 +124,22 @@ fn single_parallel_batch_and_stream_agree_on_android_targets() {
 
         let dir = tempfile::tempdir().unwrap();
         run(&[
-            "decompile-project",
-            image,
-            "--functions",
-            &selected,
-            "--stream",
-            "--jobs",
-            "2",
-            "--jobs-chunk",
-            "1",
-            "-o",
-            dir.path().to_str().unwrap(),
-        ]);
+            &[
+                "decompile-project",
+                image,
+                "--functions",
+                &selected,
+                "--stream",
+                "--jobs",
+                "2",
+                "--jobs-chunk",
+                "1",
+                "-o",
+                dir.path().to_str().unwrap(),
+            ][..],
+            on,
+        ]
+        .concat());
         let index_file = fs::read_to_string(dir.path().join("index.jsonl")).unwrap();
         let index = index_file
             .lines()

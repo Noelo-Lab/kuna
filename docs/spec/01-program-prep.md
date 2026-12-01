@@ -3398,6 +3398,13 @@ return is recovered from code. A short export name alone supplies neither the
 Java descriptor nor the static/instance flag.
 
 On these Android targets, `jnicalls` recovers calls in the other direction.
+It is off by default, an exception to the rule that a target-gated pass ships
+on: across 13 real APK libraries (C++ JNI code, Flutter, Xamarin) it resolved
+one Java call, and its load-time walk added 8.4% instructions on the ARM Xamarin
+runtime `libmonodroid.so`, over the 5% speed budget. No mode preset enables it;
+`--option jnicalls on` runs it, which pays off on a library whose C code calls
+Java through `JNIEnv` directly. Without it a native JNI call prints with no
+Java target, and `java_calls` and Java `xrefs` rows are absent.
 It starts at the VM initialization hook and native functions with an established
 JNI environment. A short JNI export or a primitive-only long export can also
 yield a candidate when the same native function looks up a constant class,

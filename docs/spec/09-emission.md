@@ -18,8 +18,9 @@ Field order, optional fields, numeric spelling and the trailing newline are pres
 `scripts/bench_functions_macho.py` generates an arm64 Mach-O with a configurable
 number of one-instruction functions for reproducing inventory memory measurements.
 
-On Android, the printer attaches a comment to a JNI call expression when the
-native call instruction and owning function match a recovered Java call. The
+On Android, with `jnicalls` on, the printer attaches a comment to a JNI call
+expression when the native call instruction and owning function match a
+recovered Java call. The
 comment prints each distinct known Java target in the same form as the JSON
 `key` and the `xrefs --to` selector, for example `/* Ldemo/Player;->seek(I)V */`.
 Multiple candidates are separated by ` | `. The dispatch family and lookup

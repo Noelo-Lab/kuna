@@ -1,5 +1,11 @@
 # Native calls to Java
 
+The option is off by default. Across 13 real APK libraries (C++ JNI code,
+Flutter, Xamarin) it resolved one Java call, and on the ARM Xamarin runtime
+`libmonodroid.so` `kuna functions` still executed 8.4% more instructions with it
+on, over the 5% speed budget. Turn it on for a library whose C code calls Java
+through `JNIEnv` directly, as this mock does.
+
 The stripped player mock looks up `demo/Player.seek(I)V` in two places. The
 first native method invokes its own lookup. A second native method reads an
 ID saved by a helper during `JNI_OnLoad`. Query the full managed signature
@@ -7,7 +13,7 @@ to find both native callers.
 
 ```sh
 kuna xrefs tests/fixtures/android-java-calls/aarch64-linux-android.so \
-  --to 'Ldemo/Player;->seek(I)V'
+  --to 'Ldemo/Player;->seek(I)V' --option jnicalls on
 ```
 
 Both rows have a native call address and a separate lookup instruction. A

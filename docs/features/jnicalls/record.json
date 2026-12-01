@@ -8,7 +8,7 @@
   "flag": "analysis_jnicalls",
   "source_decompiler": "kuna",
   "change_kind": "analysis-enablement",
-  "default_on": true,
+  "default_on": false,
   "ablation_changed": 0,
   "parity": "OK",
   "speed_command": "taskset -c 30 python3 -m scripts.pipeline.timeit --option jnicalls --binary tests/fixtures/android-java-calls/aarch64-linux-android.so --selector Java_demo_Bridge_cached__Ldemo_Player_2I --func-addr 0x5084 --repeat 31",

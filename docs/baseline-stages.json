@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6101,
-    6101
+    6102,
+    6102
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4830,6 +4830,8 @@
     "data:iteregion #3: fix (on) -- the diamond collapses to a single ?: ternary (on pass only)",
     "data:iteregion #4: fix (on) -- the rewrite is logged",
     "data:iteregion #5: p-code untouched -- the merged variable still feeds the call in BOTH passes",
+    "data:jnicalls is off by default: the cached call prints with no Java target",
+    "data:jnicalls on annotates the cached Java lookup",
     "data:joined LR operands reach their common destination",
     "data:jtsharepartial #2: all three passes are in the scanned stream (one memcpy_opt definition each), so the counts above are not one dropped pass",
     "data:kernelbug #1: the WARN site prints with its file and line",
@@ -5897,7 +5899,6 @@
     "data:the call never passes the ABI pointer",
     "data:the converted call uses variable-valued arguments",
     "data:the dead arm of the square test prints only when off",
-    "data:the default annotates the cached Java lookup",
     "data:the default policy keeps the Pair and Handle stores published through a volatile global",
     "data:the default policy keeps the Pair and Handle stores published through an ordinary global",
     "data:the entry partition never loses the input",

@@ -682,8 +682,8 @@ Three tiers:
 | no Class::vftable or RTTI_ labels in a windows pe with polymorphic classes | [`rtti`](#rtti----on--off-default-on) |
 | Android native methods appear as sub_<addr> despite a RegisterNatives table | [`jniregister`](#jniregister----on--off-default-on) |
 | registered JNI methods have generic integer parameters instead of Java types | [`jniregister`](#jniregister----on--off-default-on) |
-| JNI calls show only an opaque jmethodID | [`jnicalls`](#jnicalls----on--off-default-on) |
-| Java methods called by native code have no visible cross-references | [`jnicalls`](#jnicalls----on--off-default-on) |
+| JNI calls show only an opaque jmethodID | [`jnicalls`](#jnicalls----on--off-default-off) |
+| Java methods called by native code have no visible cross-references | [`jnicalls`](#jnicalls----on--off-default-off) |
 | native Binder dispatch callback is anonymous | [`ndkbinder`](#ndkbinder----on--off-default-on) |
 | numbered Binder request branches have no method names | [`ndkbinder`](#ndkbinder----on--off-default-on) |
 | gcc/clang c++ class names missing and vtables left as unnamed DAT_ data | [`itaniumrtti`](#itaniumrtti----on--off-default-on) |
@@ -2366,13 +2366,13 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-android-jni
 - **Example:** `kuna decompile libexample.so 0x1200 --addr --option jniregister off`
 
-### `jnicalls` -- on | off, default `on`
+### `jnicalls` -- on | off, default `off`
 
 - **Symptoms:** JNI calls show only an opaque jmethodID; Java methods called by native code have no visible cross-references.
-- **What it does:** Android ELF libraries can invoke Java methods through JNIEnv. Associate a native call instruction with the lookup class, name, JVM descriptor and method-ID producer supported by the ELF.
-- **When to flip:** On by default. Inspect native-to-Java dispatch and cached method IDs; turn off to omit these call annotations and symbolic references.
+- **What it does:** Android ELF libraries can invoke Java methods through JNIEnv. Associate a native call instruction with the lookup class, name, JVM descriptor and method-ID producer supported by the ELF. Off by default for cost and yield: across 13 real APK libraries (C++ JNI code, Flutter, Xamarin) it resolved one Java call, while its load-time walk still added 8.4% instructions on the Xamarin runtime libmonodroid.so (ARM), over the 5% speed budget. No mode preset turns it on.
+- **When to flip:** Off by default. Turn on for an Android library whose C code calls Java through JNIEnv directly, with method IDs looked up in JNI_OnLoad or in the native method itself, to see which Java method each native call invokes as a call comment, `java_calls` JSON and `kuna xrefs --to` rows. On the C++ JNI libraries measured it almost never found a target.
 - **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-android-java-calls
-- **Example:** `kuna xrefs libexample.so --to 'Ldemo/Player;->seek(I)V'`
+- **Example:** `kuna xrefs libexample.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on`
 
 ### `ndkbinder` -- on | off, default `on`
 

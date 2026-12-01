@@ -2837,7 +2837,7 @@ impl Architecture {
             analysis_rtti: false,
             analysis_itaniumrtti: false,
             analysis_jniregister: true,
-            analysis_jnicalls: true,
+            analysis_jnicalls: false,
             analysis_ndkbinder: true,
             analysis_panicloc: false,
             analysis_aif: crate::kuna_aif::AifMode::Off,
@@ -3224,7 +3224,7 @@ impl Architecture {
         self.analysis_fid_strict = false;
         self.analysis_flirt = false;
         self.analysis_jniregister = true;
-        self.analysis_jnicalls = true;
+        self.analysis_jnicalls = false;
         self.analysis_ndkbinder = true;
         self.analysis_rtti = true; // MSVC RTTI / vftable recovery (PE-only pass)
         self.analysis_panicloc = true; // (kuna) default-on, Rust images only: the pass is registered for a rustc-detected image and the XML datatest path never runs an analysis pass (0/675)
