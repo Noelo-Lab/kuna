@@ -208,6 +208,36 @@ pub(crate) fn dynamic_imports(bytes: &[u8]) -> Option<DynImports> {
     let syment = get(DT_SYMENT).filter(|&s| s >= abi_syment).unwrap_or(abi_syment);
 
     let mut got_to_name: HashMap<u64, Vec<u8>> = HashMap::new();
+    visit_relocations(&img, &get, |_, r_offset, r_info, _| {
+        let sym = if img.is64 { r_info >> 32 } else { r_info >> 8 };
+        if sym == 0 {
+            return;
+        }
+        let Some(st_off) =
+            sym.checked_mul(syment).and_then(|d| symtab.checked_add(d)).and_then(|v| img.off_of(v))
+        else {
+            return;
+        };
+        let Some(st_name) = img.u32at(st_off) else {
+            return;
+        };
+        if st_name == 0 {
+            return;
+        }
+        let Some(name) = strtab.checked_add(u64::from(st_name)).and_then(|v| img.cstr_at(v)) else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        got_to_name.entry(r_offset).or_insert_with(|| super::elf_plt::strip_version(name));
+
+    });
+    Some(DynImports { got_to_name, pltgot })
+}
+
+/// Shared REL/RELA traversal for symbol naming and import binding.
+fn visit_relocations(img: &Image, get: &impl Fn(u64) -> Option<u64>, mut visit: impl FnMut(usize, u64, u64, u64)) {
     // `DT_JMPREL` is read first because its `JUMP_SLOT` entries are the stub
     // targets and `DT_RELA`/`DT_REL` may cover the same slots in a `-z now` image
     // whose linker folded the two tables.  `DT_PLTREL` says which of the two entry
@@ -224,10 +254,9 @@ pub(crate) fn dynamic_imports(bytes: &[u8]) -> Option<DynImports> {
         let (Some(base), Some(size)) = (base, size) else {
             continue;
         };
-        read_reloc_table(&img, base, size, rela, symtab, syment, strtab, &mut got_to_name);
+        visit_reloc_table(img, base, size, rela, &mut visit);
     }
 
-    Some(DynImports { got_to_name, pltgot })
 }
 
 /// The `(d_tag, d_un)` pairs of the `PT_DYNAMIC` segment, up to `DT_NULL`.
@@ -250,19 +279,8 @@ fn dynamic_tags(img: &Image) -> Option<Vec<(u64, u64)>> {
     Some(out)
 }
 
-/// Walk one `RELA`/`REL` table, inserting `r_offset → symbol name` for every
-/// entry that names a symbol. Silently stops at the first unreadable entry.
-#[allow(clippy::too_many_arguments)]
-fn read_reloc_table(
-    img: &Image,
-    base: u64,
-    size: u64,
-    rela: bool,
-    symtab: u64,
-    syment: u64,
-    strtab: u64,
-    out: &mut HashMap<u64, Vec<u8>>,
-) {
+/// Visit each complete relocation's file offset, slot, info and explicit addend.
+fn visit_reloc_table(img: &Image, base: u64, size: u64, rela: bool, visit: &mut impl FnMut(usize, u64, u64, u64)) {
     let entsz: u64 = match (img.is64, rela) {
         (true, true) => 24,
         (true, false) => 16,
@@ -283,30 +301,16 @@ fn read_reloc_table(
         else {
             return;
         };
-        let sym = if img.is64 { r_info >> 32 } else { r_info >> 8 };
-        if sym == 0 {
-            continue;
-        }
-        let Some(st_off) =
-            sym.checked_mul(syment).and_then(|d| symtab.checked_add(d)).and_then(|v| img.off_of(v))
-        else {
-            continue;
-        };
-        let Some(st_name) = img.u32at(st_off) else {
-            continue;
-        };
-        if st_name == 0 {
-            continue;
-        }
-        let Some(name) = strtab.checked_add(u64::from(st_name)).and_then(|v| img.cstr_at(v)) else {
-            continue;
-        };
-        if name.is_empty() {
-            continue;
-        }
-        out.entry(r_offset).or_insert_with(|| super::elf_plt::strip_version(name));
+        let addend = if rela {
+            let Some(value) = img.wordat(off + if img.is64 {16} else {8}) else { return };
+            value
+        } else { 0 };
+        visit(off, r_offset, r_info, addend);
     }
 }
+
+mod bindings;
+pub(crate) use bindings::bindings;
 
 #[cfg(test)]
 mod tests;
