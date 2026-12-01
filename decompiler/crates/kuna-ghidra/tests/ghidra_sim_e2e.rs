@@ -644,7 +644,12 @@ const PIN_FAILLOG_DECODED_INSTS: usize = 1049;
 // strrchr and __ctype_b_loc recur after flushNative; strcmp,
 // __explicit_bzero_chk and fseeko are queried once. The rendered-C and
 // instruction-query pins above stay unchanged.
-const PIN_FAILLOG_GETMAPPED_TOTAL: u64 = 1455;
+// (kuna `tailcalljump` import stubs) RAISED the total 1455 -> 1530, with every
+// rendered and instruction-query pin above unchanged. A conditional jump in a
+// function with no declared extent asks whether its target is a known function
+// entry, an import stub it would call, and each target no earlier probe asked
+// is one query. A target that is not an entry is never decoded.
+const PIN_FAILLOG_GETMAPPED_TOTAL: u64 = 1530;
 
 /// The CLI arm of the differential runs `formatstring off` and `libcnames off`,
 /// like for like with the wire session (see `PIN_FAILLOG_DIFF_FLOOR`).
