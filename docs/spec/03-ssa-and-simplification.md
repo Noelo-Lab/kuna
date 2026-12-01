@@ -1606,7 +1606,44 @@ addresses its frame through one (a callee-saved register holding a frame
 address) without storing a parameter it never loads back. The setup covers
 the -O0 functions with no frame access to count (`push rbp; mov rbp, rsp`
 around calls only) and those that store a parameter they never read; an
-optimizing compiler sets one up only for a frame of variable size. Anything
+optimizing compiler sets one up only for a frame of variable size. AArch64 is
+the exception: its optimized code keeps the frame record (`stp x29,x30,[sp,#-N]!;
+mov x29,sp`) in every function that calls another, so there a function with no
+spilled parameter needs more than a frame pointer, set up or addressed through:
+a value *homed* in the frame (`kuna_unoptimized.rs (homed)`). A value is homed
+when a slot of the function's own frame is loaded back while the register it
+was stored from still holds it: on every path into the load a store of the
+load's bytes filled the slot, with no call, no store through a pointer that is
+not a frame address and no other write to any of those bytes after it. The
+slots held at the end of each block are followed forward through the blocks to
+a fixed point, and a block with several predecessors holds what all of them
+hold; a function of more than 4,096 blocks, or one not settled after 64
+rounds, counts only a reload in the store's own block. A load whose value is
+only stored on is a copy from memory to memory (`ldp x2,x3,[sp,#64]; stp
+x2,x3,[sp,#32]`, a `va_list` copied through general registers), not a reload.
+The analysis runs only when the verdict depends on it. Unoptimized code homes
+every local and reloads it
+for each use (`str x0,[sp,#24]; ldr x0,[sp,#24]`); optimized code reloads a
+slot only once a call has clobbered the register, as GCC does to keep a value
+or a parameter across calls without a callee-saved register, or a store may
+have changed the slot (a local whose address escaped, the stack protector's
+canary on the path that skipped the call). The save of a callee-saved register
+or of the return address is no such store. So `sample`, GCC -O2 for `void *p =
+alloc(64); if (p) ext_fill4(p, 64, 0, 64); return p;`, is optimized, and
+`copiedconst` and `returndup auto` treat it so. A -O0 function shows no homed
+value when it touches no frame slot but the record, or reloads what it stored
+only after a call; nothing in it tells -O0 from optimized code, and it prints as
+optimized code does (`tests/stages/kuna-framerecord.xml`). An optimized function
+that reads back a `volatile` local does home a value and is still called
+unoptimized. The same evidence stays off `kuna_unoptimized.rs
+(frame_pointer)`, which chapter 08's `returndup auto` reads: on AArch64 a frame
+addressed through x29 says nothing, since Clang does so at -O2. Measured on GCC 15.2,
+GCC 7.5 and Clang 21 builds of BusyBox 1.37.0 and of generated C: the detector
+called 5.3% of the GCC 15.2 -O2 BusyBox functions and 14.6% of the generated
+ones unoptimized and now calls 0.6% and 1.6%, each by a spilled parameter (a
+homed value decides none of some 214,000 optimized functions); of the -O0
+functions it called unoptimized, it still calls 89% (BusyBox) and 70%
+(generated) so. Anything
 else, including a function with no parameters and no frame pointer, is not.
 gcc -O0 does reuse two or more callee-saved registers for the results of calls
 nested in one expression (`error (0, errno, _("..."), quote (name))`) and for
