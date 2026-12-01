@@ -1196,7 +1196,7 @@ fn recover_cascade(
 /// Whether a constant-mask bit test of this function is a lowered `switch`: in
 /// a function the unoptimized detector flags, the only source of one.
 fn bit_tests_are_switches(data: &Funcdata) -> bool {
-    crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data) || std::env::var_os("KUNA_BITSWITCH_ALL").is_some()
+    crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
 }
 
 /// (kuna `switchselector`) Is the switch value computed inside this function?
@@ -1411,7 +1411,6 @@ impl ActionLowerSwitchDetect {
                 }
             }
         }
-        if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG detect {} retry={} compiled={} unopt={}", data.get_name(), retry, data.get_arch().lowered_switch_compiled, crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)); }
         if retry {
             return 0;
         }
@@ -1708,7 +1707,7 @@ impl ActionLowerSwitchInstall {
                 &r.returns,
                 r.linear,
                 r.bits.then_some(&r.calls[..]),
-            ).map(|x| { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG install {} -> {:?}", data.get_name(), x); } x }) {
+            ) {
                 Ok(Some((_idx, read_head_operand, strict))) => {
                     crate::p3_dataflow::kuna_unoptimized::keep(data, r.compiled);
                     if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {

@@ -74,7 +74,6 @@ pub(crate) fn recover(data: &Funcdata) -> Option<(BlockId, KunaLoweredSwitchReco
             selectors.push(n.x);
         }
     }
-    if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG nodes {:?} selectors {:?}", nodes.iter().map(|(b, n)| (b, n.bit, n.pure, n.x)).collect::<Vec<_>>(), selectors); }
     for x in selectors {
         let over: Vec<BlockId> = order.iter().copied().filter(|b| nodes[b].x == x).collect();
         let children: BTreeSet<BlockId> =
@@ -89,9 +88,7 @@ pub(crate) fn recover(data: &Funcdata) -> Option<(BlockId, KunaLoweredSwitchReco
             }
             let i = tried;
             tried += 1;
-            let r = record(data, head, &tree, &nodes, x);
-            if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG head {:?} tree {:?} rec {:?}", head, tree, r.as_ref().map(|r| (&r.case_vals, &r.case_targets, &r.default_target))); }
-            let Some(rec) = r else { continue };
+            let Some(rec) = record(data, head, &tree, &nodes, x) else { continue };
             if i > 0
                 && (data.bblocks_ref().block(head).size_in() > 1
                     || crate::p2_lift::kuna_loweredswitchheads::case_body_entered_elsewhere(data, head, &rec))
@@ -631,7 +628,6 @@ pub(crate) fn condition_slice(data: &Funcdata, head: BlockId, cbranch: crate::co
         let Some(op) = data.obank().get(ops[w]) else { continue };
         work.extend((0..op.num_input()).filter_map(|i| op.get_in(i)).map(|v| (v, w)));
     }
-    if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG slice {:?}", slice.iter().map(|&i| (data.obank().get(ops[i]).map(|o| (o.get_addr().get_offset(), o.code())))).collect::<Vec<_>>()); }
     slice.into_iter().map(|i| ops[i]).collect()
 }
 
@@ -727,43 +723,6 @@ fn location(data: &Funcdata, vn: VarnodeId) -> Option<Loc> {
     Some(Loc(s.get_index(), v.get_offset(), v.get_offset().wrapping_add(v.get_size() as uintb)))
 }
 
-/// TEMP debug: a compact dump of the basic blocks and their ops.
-pub(crate) fn debug_dump(data: &Funcdata) -> String {
-    let mut out = String::new();
-    let vn = |v: Option<VarnodeId>| -> String {
-        match v.and_then(|v| data.vbank().get(v)) {
-            Some(x) if x.is_constant() => format!("#{:#x}", x.get_offset()),
-            Some(x) => format!("{}{:#x}:{}", x.get_addr().get_space().map(|s| s.get_name().chars().next().unwrap_or('?')).unwrap_or('?'), x.get_offset(), x.get_size()),
-            None => "-".into(),
-        }
-    };
-    for i in 0..data.bblocks_get_size() {
-        let b = data.bblocks_get_block(i);
-        let blk = data.bblocks_ref().block(b);
-        let outs: Vec<String> = (0..blk.size_out()).map(|k| format!("{:#x}", block_get_start(&data.bblocks_ref().arena, blk.get_out(k)).get_offset())).collect();
-        out.push_str(&format!("B{} {:#x} -> {:?}\n", i, block_get_start(&data.bblocks_ref().arena, b).get_offset(), outs));
-        for op in data.bb_ops(b) {
-            let Some(o) = data.obank().get(op) else { continue };
-            let ins: Vec<String> = (0..o.num_input()).map(|k| vn(o.get_in(k))).collect();
-            out.push_str(&format!("   {:#x} {} = {:?} {}\n", o.get_addr().get_offset(), vn(o.get_out()), o.code(), ins.join(" ")));
-        }
-    }
-    out
-}
-
-/// TEMP debug: the structured block tree.
-pub(crate) fn debug_tree(data: &Funcdata) -> String {
-    let graph = data.sblocks_ref();
-    let mut out = String::new();
-    let Some(root) = graph.root else { return out };
-    let mut stack = vec![(root, 0usize)];
-    while let Some((b, d)) = stack.pop() {
-        let blk = graph.block(b);
-        let leaf = graph.get_front_leaf(b).map(|l| block_get_start(&data.bblocks_ref().arena, data.bblocks_get_block(0)).get_offset() * 0 + block_get_start(&graph.arena, l).get_offset());
-        out.push_str(&format!("{}{:?} {:?} leaf={:x?} goto={:?}/{:?}\n", "  ".repeat(d), blk.get_type(), b, leaf, blk.get_goto_target(), blk.get_if_goto_target()));
-        for i in (0..blk.get_size()).rev() {
-            stack.push((blk.get_block(i), d + 1));
-        }
-    }
-    out
-}
+#[cfg(test)]
+#[path = "kuna_bitswitch/tests.rs"]
+mod tests;

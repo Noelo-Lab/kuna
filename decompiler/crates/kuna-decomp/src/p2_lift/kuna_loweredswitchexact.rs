@@ -448,7 +448,7 @@ fn keeps_values(data: &Funcdata, head: BlockId, targets: &[BlockId], strict: boo
             }
         }
     }
-    written.iter().all(|(addr, size)| { let u = uses_before_written(data, &removed, targets, addr, *size, seen, strict); if u && std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG used {:?}:{} strict={}", addr.get_space().map(|s| s.get_name().to_string()), addr.get_offset(), size); } !u })
+    written.iter().all(|(addr, size)| !uses_before_written(data, &removed, targets, addr, *size, seen, strict))
 }
 
 /// True when some path from `targets` that avoids `removed` uses the `size`
@@ -523,7 +523,6 @@ fn uses_before_written(
             let out = o.get_out().and_then(|v| data.vbank().get(v)).and_then(|v| {
                 v.get_addr().get_space().map(|s| Loc { space: s.get_index(), lo: v.get_offset(), size: v.get_size(), addr: v.get_addr().clone() })
             });
-            let dbg = std::env::var_os("KUNA_BSW_DBG").is_some() && !strict;
             if reads {
                 if strict {
                     return true;
@@ -534,7 +533,7 @@ fn uses_before_written(
                             live.push(out);
                         }
                     }
-                    _ => { if dbg { eprintln!("BSWDBG use-by-stmt {:#x} {:?}", o.get_addr().get_offset(), o.code()); } return true },
+                    _ => return true,
                 }
                 continue;
             }
@@ -549,7 +548,6 @@ fn uses_before_written(
                         None => !modelled || proto.possible_input_param(&l.addr, l.size),
                     };
                     if live.iter().any(taken) {
-                        if dbg { eprintln!("BSWDBG use-by-call {:#x} args={:?} live={:?}", o.get_addr().get_offset(), args, live.iter().map(|l| (l.lo, l.size, parameter_position(proto, &l.addr, l.size))).collect::<Vec<_>>()); }
                         return true;
                     }
                     live.retain(|l| !(modelled && proto.has_effect(&l.addr, l.size) == crate::fspec::effect_type::KILLEDBYCALL));
@@ -564,7 +562,6 @@ fn uses_before_written(
                         None => !modelled || proto.possible_output_param(&l.addr, l.size),
                     };
                     if live.iter().any(returned) {
-                        if dbg { eprintln!("BSWDBG use-by-return {:#x}", o.get_addr().get_offset()); }
                         return true;
                     }
                 }
@@ -588,7 +585,6 @@ fn uses_before_written(
         let returns_here = returns.is_some()
             && data.bb_op_tail(b).and_then(|op| data.obank().get(op)).is_some_and(|op| op.code() == OpCode::CPUI_RETURN);
         if blk.size_out() == 0 && !returns_here && live.iter().any(|l| !modelled || proto.possible_input_param(&l.addr, l.size)) {
-            if std::env::var_os("KUNA_BSW_DBG").is_some() && !strict { eprintln!("BSWDBG use-by-exit block"); }
             return true;
         }
         stack.extend((0..blk.size_out()).map(|i| (blk.get_out(i), live.clone())));

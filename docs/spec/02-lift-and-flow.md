@@ -3543,6 +3543,84 @@ decbench corpus's unoptimized functions the polarity separates 841 of 842
 x86-64 switch cascades and every Thumb one from the if-chains. `option loweredswitch on` restores the shape rule everywhere, and
 `linear`, `tree` and `all` widen the shape rule without reading the record.
 
+### A switch lowered to a bit test (part of `loweredswitch auto`)
+
+gcc lowers a switch whose cases share a few bodies to one unsigned range check
+of `x - min` and a test of one bit of a constant mask per body, at `-O0` as
+well as optimized; with two or three bodies `1 << (x - min)` is computed once
+and masked once per body, the last test's clear edge going to the default:
+
+```text
+switch (t) { case 2: case 6: case 10: case 11: return 1; } return 0;
+cmp eax,11 ; seta dl ; test dl,dl ; jne D ; mov edx,0xc44 ; shr rdx,cl ; ... ; je D
+```
+
+Bit `i` of a mask sends `min + i` to its body, so the mask lists the case
+values. An unoptimizing gcc tests a value against a mask only when it lowers a
+switch, so in a function the detector of chapter 03 calls unoptimized the bit
+test is the source's switch, and under `auto` it re-rolls there.
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_bitswitch.rs (recover)` runs
+when detection records no other cascade, and once more on the pass over an
+installed switch of another cascade. A node is a conditional branch whose
+condition is computed from one value `x` and constants alone, through copies,
+extensions, truncations, arithmetic, logic, shifts and compares, which
+`kuna_bitswitch.rs (eval)` computes exactly; a bit node shifts a constant by an
+amount computed from `x`. The tree at a head takes every node over `x` that a
+node of the tree branches to and that computes nothing else, and a tree with a
+bit node is evaluated at every value of `x` that can change an outcome: all
+256 for a one-byte `x`. For a wider one `kuna_bitswitch.rs (breakpoints)`
+reduces each compare to an affine map of `x` (an extension of `x` plus a
+constant, at some width) against a constant, whose outcome can change only where
+the map reaches the constant, its neighbours or a wrap point, and each shift to
+the window of values whose amount is below 64, where the 6-bit mask and a byte
+truncation change nothing. Those values, the windows and `x`'s own wrap points
+are evaluated; a value outside a window that reaches its shift refuses the
+tree, because there the shift repeats every 64 values, and every other value
+goes where the evaluated value below it goes. The default is where the values
+no test singles out go (for a byte, where most values go), and every value sent
+elsewhere is a label of the body it reaches, at most 64 and none with the
+selector's sign bit set. The labels are read off the tree rather than the mask,
+so the equality and range tests of a binary-search tree whose leaf is a bit
+test fold into the same switch.
+
+A tree is refused when a case body or the default is also entered from a block
+outside it that the head does not dominate: openssh's `channel_still_open`
+continues its loop when `c == NULL` through the block its switch's `continue`
+arms reach, and the structurer lists that test before the switch and drops its
+jump.
+
+The record installs straight to its bodies
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs (Funcdata::kuna_install_lowered_switch)`),
+where two out-edges suffice (one shared body and the default), the head
+compare's operand is followed back through the subtraction of the minimum
+(`kuna_loweredswitchvalue.rs (head_compare_operand_through_offset)`, which also
+follows copies and passes x86-64's extension of a 32-bit write into its
+register), so the switch reads `x` and its labels are the case values. The
+bit test leaves the mask and the shift in `RDX` and `RCX`, which can return a
+second value or pass a third and fourth argument, so the raw value check
+(`kuna_loweredswitchexact.rs (raw_install_keeps_values_as_seen)`) takes a
+return to read only what the detection graph saw the function return, and a
+call to take a register only when it is among the first `n` parameter
+registers of its class in the prototype model, `n` the arguments the call
+passed on the detection graph; it also follows a value byte by byte, since
+`mov eax,...` writes the low half of `RAX` before extending into the rest.
+After the rewiring `kuna_bitswitch.rs (prune_condition)` deletes the head's ops
+that computed only the replaced branch, the `seta dl ; test dl,dl` an
+unoptimizing gcc materializes for the range check and what reads it, when
+nothing reads what they wrote; left in place, `DL` became a ninth byte of the
+returned value and a third argument of the calls after the switch.
+
+A declined or withdrawn record renders as `option loweredswitch on` renders
+it, and no other cascade stands in for it. The keep pass judges the latest
+record first and counts a switch's own goto block once, as its arms, in a
+function with a bit-test record (below). `option loweredswitch on` keeps the
+bit tests everywhere. In optimized code gcc also makes bit tests of `||`
+chains and character-class tests; forced on there, the re-roll matched 4 more
+functions on the decbench O2 corpus while changing 212, 180 of them only
+through the `int` a re-rolled callee's selector gives its callers' parameters,
+so optimized functions keep their bit tests. On the unoptimized corpus it
+matches 42 more functions and loses none.
+
 ### Where a cascade starts and what the install must keep (part of `loweredswitch`)
 
 A cascade head may hold code of its own before its compare — the call whose
@@ -3651,6 +3729,13 @@ register selector, on the variable with the most compare-only compares, whose
 install enters every case body directly and keeps every value with each raw read
 of it counted as a use: the cascade the recogniser always took and installed,
 which reads better than its compare tree even with a goto or two.
+
+A bit-test switch is recorded beside a switch already installed, so a function
+can hold two records. The latest is judged first and a withdrawal ends the
+pass, so the bit test goes without taking the earlier switch with it. In a
+function with a bit-test record the census leaves out a switch's own goto
+block: its edges are the switch's arms, which print once, as arms, and counted
+there too every `case ...: break;` arm read as one more `goto`.
 
 The switch also reads its selector the way the compares it replaced did. An
 equality compare reads its operands as `int`, and a chain of equality tests with

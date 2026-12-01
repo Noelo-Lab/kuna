@@ -20,6 +20,13 @@
 //! is the binary-search tree with a compare-only head over a register selector
 //! that the recogniser has always taken, which reads better than its compare
 //! tree even with a goto or two.
+//!
+//! The latest record is judged first and a withdrawal ends the pass, so a
+//! bit-test switch recorded beside an earlier one
+//! ([`kuna_bitswitch`](crate::p2_lift::kuna_bitswitch)) is withdrawn without
+//! the earlier one. In a function with a bit-test record the `goto`s are counted
+//! without a switch's own goto block, whose edges are the switch's arms and
+//! print once, as arms.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -196,7 +203,7 @@ impl ActionLowerSwitchKeep {
             return false;
         }
         let shape = Shape::measure(data);
-        if std::env::var_os("KUNA_BSW_DUMP").is_some() { eprintln!("BSWDUMP\n{}\nTREE\n{}", crate::p2_lift::kuna_bitswitch::debug_dump(data), crate::p2_lift::kuna_bitswitch::debug_tree(data)); }
+        let arms_once = self.store.borrow().records(data).iter().any(|r| r.bits);
         let mut withdrawn = false;
         for i in (0..n).rev() {
             if withdrawn {
@@ -216,7 +223,7 @@ impl ActionLowerSwitchKeep {
             }
             match (&rec.shape_without, installed) {
                 (None, false) => rec.shape_without = Some(shape.clone()),
-                (Some(before), true) if { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG keep bits={} armgotos {}->{} gotos {}->{} conds {}->{} params {}->{} output {}->{} calls-differ {:?}", rec.bits, before.arm_gotos, shape.arm_gotos, before.gotos, shape.gotos, before.switch_conditions, shape.switch_conditions, before.params, shape.params, before.output, shape.output, shape.calls.iter().filter(|(at, args)| before.calls.get(*at).is_some_and(|b| b != *args)).map(|(at, args)| (at.get_offset(), args.clone(), before.calls.get(at).cloned())).collect::<Vec<_>>()); } shape.worse_than(before, !rec.base_shape, rec.bits || std::env::var_os("KUNA_BSW_CENSUS_ALL").is_some()) && std::env::var_os("KUNA_BSW_NOKEEP").is_none() } => {
+                (Some(before), true) if shape.worse_than(before, !rec.base_shape, arms_once) => {
                     rec.value.state = ValueState::Withdrawn;
                     withdrawn = true;
                 }

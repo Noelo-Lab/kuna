@@ -2095,7 +2095,7 @@ impl Funcdata {
             // Need at least 2 case edges + a default for a switch; the cases of a
             // bit test may share one body.
             if out_blocks.len() < if bits { 2 } else { 3 } {
-                { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG decline C"); } return Ok(None); }
+                return Ok(None);
             }
 
             // The rewiring severs the head's out-edges, so everything reachable only
@@ -2103,7 +2103,7 @@ impl Funcdata {
             // sits down there, the cascade was a guard chain in front of a genuine
             // switch and installing would delete it — decline.
             if self.kuna_lowered_switch_strands_table(head, &out_blocks) {
-                { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG decline A"); } return Ok(None); }
+                return Ok(None);
             }
             // (kuna `loweredswitchexact`) Nothing a deleted compare block writes may be
             // read again on the raw p-code this edits.
@@ -2112,7 +2112,7 @@ impl Funcdata {
                 None => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values(self, head, &out_blocks),
             };
             if !keeps {
-                { if std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG decline B"); } return Ok(None); }
+                return Ok(None);
             }
             let strict = out_blocks == entered
                 && crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values_strictly(self, head, &out_blocks);
@@ -2157,7 +2157,6 @@ impl Funcdata {
                 return Ok(None);
             }
         }
-        if bits && std::env::var_os("KUNA_BSW_DBG").is_some() { eprintln!("BSWDBG headop prefer={} var={}:{:#x}:{} found={:?}", prefer_head_operand, var_addr.get_space().map(|s| s.get_name().to_string()).unwrap_or_default(), var_addr.get_offset(), var_size, head_operand); }
         let read_head_operand = head_operand.is_some();
         let swvn = match head_operand {
             Some(_) => None,
