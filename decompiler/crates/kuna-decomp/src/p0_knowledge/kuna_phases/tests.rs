@@ -725,6 +725,10 @@ fn option_values_live_value_present_for_78() {
                             // over two fields; its live value is read from
                             // `Architecture::bool_ret` and `bool_branch_keep`.
                             | "boolbranch"
+                            // (kuna) `passthrough` takes `on|off|bodies` over
+                            // two fields; its live value is read from
+                            // `Architecture::pass_through` and `pass_through_imports`.
+                            | "passthrough"
                     ) || PASS_GATES.contains(&st.option),
                     "unexpected option with no live reader: {}",
                     st.option
@@ -908,8 +912,9 @@ fn option_values_live_value_present_for_78() {
     // +1 for `varargsave` (live_field = vararg_save).
     // +1 for `boolbranch` (live_field = bool_branch_keep).
     // -1: `boolbranch` became three-valued (fold|keep|return) with no `live_field`.
+    // -1: `passthrough` became three-valued (on|off|bodies) with no `live_field`.
     // +1 for `copiedconst` (live_field = copied_const).
-    assert_eq!(with_live, 90);
+    assert_eq!(with_live, 89);
 }
 
 #[test]

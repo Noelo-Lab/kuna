@@ -7245,7 +7245,7 @@ instructions; with no instruction bound it costs 5.0% and changes one line more.
 
 ### (kuna) `passthrough` — the register a function forwards to a callee that reads it
 
-(kuna) `passthrough` (default on,
+(kuna) `passthrough` (default `bodies`: on except the declared-import result,
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_passthrough.rs`) reads the
 statement `protoorder` makes in the one direction `types` never takes: it lets a
 callee's recovered parameter list add an argument at a call site, and so a
@@ -7996,6 +7996,42 @@ also repeats its callee's recovered type, so the nuttx callers of `getopt`
 compare against `0xffffffff` because `getopt_common` is recovered as returning
 `unsigned int`. No MIPS corpus with DWARF was measured.
 
+For a wrapper exported by the linked ELF dynamic symbol table, with one call
+and one normal RETURN, the final trial can read the declared scalar result of
+an import whose input list and result are both locked. A PLT stub or literal
+import slot must bind an undefined dynamic symbol. MIPS uses the external GOT
+entry's dynamic symbol and the matching executable resolver sequence for a
+lazy stub. Two GOT symbols claiming the same stub preclude this inference.
+PowerPC code stubs carry their decoded relocation slot. When section headers
+are absent, a dynamic hash table bounds the ELF symbol table used to identify
+exports and the bindings of relocated slots. A jump at a known function
+definition in an executable-segment scan belongs to that function. A format call remains variadic after
+the format fixes its argument count. If the import takes arguments, the
+wrapper must forward at least one of its own. An unchanged incoming stack
+slot can feed a register, remain in place or reach the outgoing slot through
+a same-width copy. The bounded walk examines each load at the operation that
+captured its bytes. An unknown store or a control-flow join ends the search.
+Dead returns and recognized no-return halts contribute no normal return.
+Other unresolved exits preclude the inference.
+
+The trial must read the call's own value in its declared register and width.
+An intervening instruction that consumes that register, including a memory
+address calculation, precludes forwarding.
+An injected self-copy preserves it, including the MIPS return-mode switch.
+A join, a post-call conditional or computed branch, an intervening store or
+user operation, a locked wrapper result, or
+an independently active return trial precludes this fallback. A source-void
+wrapper that discards the result can have identical code. Its own declaration
+takes precedence. The inference runs only under `passthrough on`; the default,
+`passthrough bodies`, applies every other rule here without it, and
+`passthrough off` turns them all off. It is the least certain of the passthrough
+rules and so not in the default: over 126 x86-64
+libraries and `-rdynamic` executables it changed 91 of 96,394 functions, and
+of the 72 distinct wrappers checked against DWARF or a public header 50 return
+the import's value while 22 are source `void`, most of them `memcpy` or
+`memset` wrappers whose callers already hold the destination; on the decbench
+corpus it changed 10 functions, 3 right and 7 source `void`.
+
 ### (kuna) A call through a stub the image binds to its own definition (`kuna_pltlocal.rs`)
 
 A shared library calls its own default-visibility functions through
@@ -8020,7 +8056,11 @@ symbol-bearing dynamic relocation naming a defined `STT_FUNC`, the pair
 (stub, definition) (`decompiler/crates/kuna-analysis/src/loader/kuna_pltlocal.rs
 (bind)`). The join is the relocation's symbol index, never a shared name (two
 versions of one symbol are two definitions), and an `STT_GNU_IFUNC` is skipped
-because its value is the resolver. The pairs reach the engine as
+because its value is the resolver. The PowerPC 32-bit PLT and PIC call stubs
+and the 64-bit ELFv1 stubs carry the slot they load, so they bind the same way;
+an ELFv1 definition in `.opd` is a function descriptor, and the pair names the
+code entry the descriptor holds (a descriptor whose entry cannot be read binds
+nothing). The pairs reach the engine as
 `Architecture::plt_local`. When flow builds the call spec of a direct call
 (`decompiler/crates/kuna-decomp/src/p2_lift/flow.rs (build_call_specs)`), a stub
 in that table whose definition is a known function and which declares no

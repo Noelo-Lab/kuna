@@ -117,7 +117,7 @@ fn exact_indirect_target_slot(
 ///
 /// The flag says the slot was read through the call's own instruction
 /// ([`crate::p4_calls::kuna_slotargs`]).
-fn indirect_target_slot(
+pub(super) fn indirect_target_slot(
     data: &Funcdata,
     call_op: crate::context::OpId,
 ) -> Option<(Address, int4, bool)> {
@@ -1969,6 +1969,7 @@ impl Action for ActionReturnRecovery {
             }
             let handed_back =
                 whole_pair.is_none() && crate::p4_calls::kuna_bejoinpass::settle_return(data, &mut active, &return_ops);
+            crate::p4_calls::kuna_passthrough::recover_declared_result(data, &mut active, &return_ops);
             let manager_rc = data.get_arch().manage.clone();
             let _ = data.get_func_proto().derive_output_map(&mut active, &manager_rc);
             crate::p4_calls::kuna_voidret::whole_or_none(data, &mut active);

@@ -1537,7 +1537,7 @@ gcc -O0 does reuse two or more callee-saved registers for the results of calls
 nested in one expression (`error (0, errno, _("..."), quote (name))`) and for
 `register` variables, and those functions are still not called unoptimized:
 under the -O0 treatment they gain a `goto` their source does not have, mostly
-because `condfold auto` folds a chain into an ordinary block only in
+because `condfold auto` folds a chain into an ordinary block freely only in
 optimized code. The detector reads no symbol and no type. Measured against the
 O0 and O2 builds of the decbench projects (x86-64 gcc, ARM Thumb gcc and i386
 mingw; three ARM projects whose O0 builds are themselves optimized left out),

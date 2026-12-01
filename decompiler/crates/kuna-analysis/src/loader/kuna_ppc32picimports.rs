@@ -1505,7 +1505,7 @@ fn resolver_exit(file: &object::File<'_>, code: &[(u32, u32)]) -> BTreeSet<u32> 
     exits
 }
 
-type Found = Vec<(u64, Vec<u8>)>;
+type Found = Vec<PltSym>;
 
 /// One image buffer's ABI proof, computed at most once while a load holds it.
 #[derive(Clone)]
@@ -1588,7 +1588,7 @@ pub(super) fn resolve(
     imports: &[PltSym],
 ) -> Vec<PltSym> {
     let prove_found = || -> Found {
-        prove(file, slots, imports).into_iter().map(|s| (s.addr, s.name)).collect()
+        prove(file, slots, imports)
     };
     let memo = match file {
         object::File::Elf32(elf) => {
@@ -1597,14 +1597,10 @@ pub(super) fn resolve(
         }
         _ => None,
     };
-    let found = match memo {
+    match memo {
         Some(found) => found.get_or_init(prove_found).clone(),
         None => prove_found(),
-    };
-    found
-        .into_iter()
-        .map(|(addr, name)| PltSym { addr, name, slot: None })
-        .collect()
+    }
 }
 
 /// FDE ranges and LSDA call-site landing pads. `None` when exception tables
@@ -2075,7 +2071,7 @@ fn prove(
             out.push(PltSym {
                 addr: u64::from(stub),
                 name: image.slots[&u64::from(*slot)].clone(),
-                slot: None,
+                slot: Some(u64::from(*slot)),
             });
         }
     }
