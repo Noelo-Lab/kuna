@@ -1038,9 +1038,13 @@ pub fn is_forwarded_input(data: &Funcdata, vn: VarnodeId, addr: &Address, size: 
 }
 
 /// The VFP inputs floating operations, stated callee contracts or
-/// single-precision moves ([`single_move`]) take as floats.
+/// single-precision moves ([`single_move`]) take as floats, and a whole
+/// d-register input a printf-style call takes on the stack where its format
+/// prints a double ([`crate::kuna_vfpstackvararg`]), unless the function also
+/// reads part of that register as a float.
 fn typed_inputs(data: &Funcdata) -> Vec<(Address, i32)> {
     let mut out = Vec::new();
+    let mut stacked_out: Vec<(Address, i32)> = Vec::new();
     for op in data
         .obank()
         .iter_alive()
@@ -1098,6 +1102,7 @@ fn typed_inputs(data: &Funcdata) -> Vec<(Address, i32)> {
         let Some(op) = data.obank().get(call.get_op()).filter(|o| !o.is_dead()) else {
             continue;
         };
+        let mut double_slots: Option<Vec<Address>> = None;
         for slot in 1..op.num_input() {
             if let Some(storage) = op
                 .get_in(slot)
@@ -1131,10 +1136,33 @@ fn typed_inputs(data: &Funcdata) -> Vec<(Address, i32)> {
                     });
                 if declared || recovered {
                     out.push(storage);
+                    continue;
+                }
+                let stacked = storage.1 == 8
+                    && data.find_varnode_input(8, &storage.0).is_some()
+                    && passed.as_ref().is_some_and(|(p, n)| {
+                        *n == 8
+                            && double_slots
+                                .get_or_insert_with(|| crate::kuna_vfpstackvararg::double_slots(data, call))
+                                .contains(p)
+                    });
+                if stacked {
+                    stacked_out.push(storage);
                 }
             }
         }
     }
+    let space = |a: &Address| a.get_space().map(|s| s.get_index());
+    let part_read = |(a, z): &(Address, i32)| {
+        out.iter().any(|(b, w)| {
+            w < z
+                && space(a) == space(b)
+                && b.get_offset() < a.get_offset() + *z as u64
+                && a.get_offset() < b.get_offset() + *w as u64
+        })
+    };
+    let whole: Vec<(Address, i32)> = stacked_out.into_iter().filter(|s| !part_read(s)).collect();
+    out.extend(whole);
     out
 }
 

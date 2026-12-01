@@ -9,7 +9,9 @@ name: Release binaries
 #
 # The release also ships a ready-to-install KunaDecompiler Ghidra extension
 # zip with prebuilt kuna_ghidra backends for every platform (the ghidra-ext
-# job), so airgapped users can install without cargo or network access.
+# job), so airgapped users can install without cargo or network access. On
+# Linux it carries two per architecture: the glibc build, and the static musl
+# build the plugin falls back to where the glibc one cannot start.
 #
 # Cadence: ONE release a night, batching whatever landed that day, not one per
 # merge. A busy day used to publish ~18 releases and ~18 tags.
@@ -30,7 +32,15 @@ on:
     branches: [main]
     paths: [VERSION]
   # Cut a release on demand from the Actions tab (also re-runs a failed one).
+  # With dry_run every job but `release` runs: the archives and the extension
+  # zip are built, checked and kept as workflow artifacts, and nothing is
+  # tagged or published -- how a change to this file is tried from its branch.
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and package everything, publish nothing"
+        type: boolean
+        default: false
 
 # `gh release create` pushes the tag and the release.
 permissions:
@@ -66,7 +76,10 @@ jobs:
         run: |
           ver="$(bash scripts/version.sh)"
           echo "version=$ver" | tee -a "$GITHUB_OUTPUT"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$ver" >/dev/null; then
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "dry run -- building v$ver, publishing nothing"
+          elif git ls-remote --exit-code --tags origin "refs/tags/v$ver" >/dev/null; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "tag v$ver already exists -- skipping (re-run of a released commit)"
           else
@@ -92,6 +105,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             name: linux-arm64
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            name: linux-arm64-musl
           - target: aarch64-apple-darwin
             os: macos-latest
             name: macos-arm64
@@ -142,15 +158,19 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} -p kuna-cli -p kuna-ghidra --features kuna-cli/embed-specs
 
       # x86_64-apple-darwin is cross-compiled on the arm64 runner; skip running it.
-      - name: Smoke test (kuna --version reports the release version)
+      # kuna_ghidra --version is also how the extension tells that a backend
+      # starts on the host it was installed on.
+      - name: Smoke test (--version reports the release version)
         if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
           ext=""
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
-          out="$(./decompiler/target/${{ matrix.target }}/release/kuna$ext --version)"
-          echo "$out"
-          [ "$out" = "kuna ${{ needs.version.outputs.version }}" ]
+          for bin in kuna kuna_ghidra; do
+            out="$(./decompiler/target/${{ matrix.target }}/release/$bin$ext --version)"
+            echo "$out"
+            [ "$out" = "$bin ${{ needs.version.outputs.version }}" ]
+          done
 
       # The binary alone, away from the checkout and with no spec override,
       # must decompile: nothing beside it is shipped.
@@ -249,7 +269,13 @@ jobs:
   # prebuilt kuna_ghidra backends for all five platforms, built with Ghidra's
   # own support/buildExtension.gradle against the pinned Ghidra release (which
   # stamps the extension version so the installer's version gate matches).
-  # The zip must carry unix modes with 0755 on the four unix binaries --
+  # A glibc build starts only where the host's glibc is at least as new as the
+  # runner's and the loader sits at the usual path, which rules out Ubuntu
+  # 20.04, Debian 11, RHEL 8, Alpine and NixOS. So each Linux directory also
+  # carries the musl row's static build as kuna_ghidra_static, and the plugin
+  # uses it where kuna_ghidra does not start. The glibc build stays the first
+  # choice because the musl one decompiles about a fifth slower.
+  # The zip must carry unix modes with 0755 on the six unix binaries --
   # Ghidra's extension installer re-applies them at install time. Gradle 9
   # normalizes archive modes (reproducible archives), so the extension's
   # build.gradle pins 0755 on the kuna_ghidra entries; the zipinfo step below
@@ -295,7 +321,9 @@ jobs:
         run: |
           ext=integrations/ghidra/KunaDecompiler
           install -D -m 755 ghidra-bins/ghidra-bin-linux-x86_64/kuna_ghidra "$ext/os/linux_x86_64/kuna_ghidra"
+          install -D -m 755 ghidra-bins/ghidra-bin-linux-x86_64-musl/kuna_ghidra "$ext/os/linux_x86_64/kuna_ghidra_static"
           install -D -m 755 ghidra-bins/ghidra-bin-linux-arm64/kuna_ghidra "$ext/os/linux_arm_64/kuna_ghidra"
+          install -D -m 755 ghidra-bins/ghidra-bin-linux-arm64-musl/kuna_ghidra "$ext/os/linux_arm_64/kuna_ghidra_static"
           install -D -m 755 ghidra-bins/ghidra-bin-macos-x86_64/kuna_ghidra "$ext/os/mac_x86_64/kuna_ghidra"
           install -D -m 755 ghidra-bins/ghidra-bin-macos-arm64/kuna_ghidra "$ext/os/mac_arm_64/kuna_ghidra"
           install -D -m 644 ghidra-bins/ghidra-bin-windows-x86_64/kuna_ghidra.exe "$ext/os/win_x86_64/kuna_ghidra.exe"
@@ -311,9 +339,11 @@ jobs:
           export GHIDRA_INSTALL_DIR="$GITHUB_WORKSPACE/ghidra-install/ghidra_${GHIDRA_VERSION}_PUBLIC"
           gradle buildExtension
 
-      # Install-correctness gate: all five os/ binaries present, the four unix
-      # ones mode 0755 (Ghidra's installer re-applies exactly these bits), the
-      # version gate satisfied. Then rename so the asset states both versions.
+      # Install-correctness gate: every os/ binary present, the six unix ones
+      # mode 0755 (Ghidra's installer re-applies exactly these bits), the two
+      # static ones free of a program interpreter and of needed libraries (so
+      # nothing of the host's libc is loaded), the version gate satisfied.
+      # Then rename so the asset states both versions.
       - name: Verify the zip and stage it for release
         run: |
           zip="$(ls integrations/ghidra/KunaDecompiler/dist/ghidra_*_KunaDecompiler.zip)"
@@ -323,6 +353,15 @@ jobs:
             echo "$listing" | grep -E "^-rwxr-xr-x .* KunaDecompiler/os/$p/kuna_ghidra$"
           done
           echo "$listing" | grep -E " KunaDecompiler/os/win_x86_64/kuna_ghidra\.exe$"
+          for p in linux_x86_64 linux_arm_64; do
+            echo "$listing" | grep -E "^-rwxr-xr-x .* KunaDecompiler/os/$p/kuna_ghidra_static$"
+            unzip -p "$zip" "KunaDecompiler/os/$p/kuna_ghidra_static" > "kuna_ghidra_static.$p"
+            headers="$(readelf -lW "kuna_ghidra_static.$p"; readelf -dW "kuna_ghidra_static.$p")"
+            if grep -E "INTERP|NEEDED" <<<"$headers"; then
+              echo "os/$p/kuna_ghidra_static is dynamically linked" >&2
+              exit 1
+            fi
+          done
           [ "$(zipinfo -1 "$zip" | cut -d/ -f1 | sort -u)" = "KunaDecompiler" ]
           unzip -p "$zip" KunaDecompiler/extension.properties | grep -qx "version=$GHIDRA_VERSION"
           mkdir -p dist
@@ -336,6 +375,7 @@ jobs:
 
   release:
     needs: [version, build, specs, ghidra-ext]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -358,5 +398,5 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "kuna v$ver" \
             --generate-notes \
-            --notes "$(printf 'Each archive ships `kuna`, one self-contained binary: the decompiler console and the SLEIGH compiler are built in, and so are the compiled SLEIGH specs (unpacked once into the user cache directory on first use). `kuna-v%s-specs.tar.gz` is the same spec tree, for `KUNA_SPECS`. See docs/release.md.\n\n`kuna-v%s-KunaDecompiler-ghidra_%s.zip` is the ready-to-install KunaDecompiler extension for **Ghidra %s** (in Ghidra: File -> Install Extensions... -> `+` -> pick the zip -> restart -> enable KunaDecompilerPlugin). It bundles prebuilt `kuna_ghidra` backends for Linux x86_64/arm64, macOS x86_64/arm64, and Windows x86_64, so it installs fully airgapped: the Ghidra release zip plus this zip are the only two files needed -- no network, no Rust toolchain. The zip is version-locked to Ghidra %s; other Ghidra 12.x versions can choose "Install Anyway" at the version-mismatch dialog (compatibility unverified).' "$ver" "$ver" "$GHIDRA_VERSION" "$GHIDRA_VERSION" "$GHIDRA_VERSION")" \
+            --notes "$(printf 'Each archive ships `kuna`, one self-contained binary: the decompiler console and the SLEIGH compiler are built in, and so are the compiled SLEIGH specs (unpacked once into the user cache directory on first use). `kuna-v%s-specs.tar.gz` is the same spec tree, for `KUNA_SPECS`. See docs/release.md.\n\n`kuna-v%s-KunaDecompiler-ghidra_%s.zip` is the ready-to-install KunaDecompiler extension for **Ghidra %s** (in Ghidra: File -> Install Extensions... -> `+` -> pick the zip -> restart -> enable KunaDecompilerPlugin). It bundles prebuilt `kuna_ghidra` backends for Linux x86_64/arm64 (each with a statically linked one, used automatically on a host whose glibc is too old or absent, as on Ubuntu 20.04, Alpine and NixOS), macOS x86_64/arm64, and Windows x86_64, so it installs fully airgapped: the Ghidra release zip plus this zip are the only two files needed -- no network, no Rust toolchain. The zip is version-locked to Ghidra %s; other Ghidra 12.x versions can choose "Install Anyway" at the version-mismatch dialog (compatibility unverified).' "$ver" "$ver" "$GHIDRA_VERSION" "$GHIDRA_VERSION" "$GHIDRA_VERSION")" \
             dist/*

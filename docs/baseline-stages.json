@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6080,
-    6080
+    6088,
+    6088
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3416,6 +3416,14 @@
     "data:Stack pointer retype #7",
     "data:Stack pointer retype #8",
     "data:Stack pointer retype #9",
+    "data:Stack variadic double #1: show_s takes its double whole",
+    "data:Stack variadic double #2: the call passes the ints, then the double",
+    "data:Stack variadic double #3: fmtlf_armhf's show2 takes its double",
+    "data:Stack variadic double #4 (control): a long long the core registers store prints as on main",
+    "data:Stack variadic double #5: only the armfloatargs off pass keeps the integer",
+    "data:Stack variadic double #6 (control): a double's bits printed with %llx keep the integer",
+    "data:Stack variadic double #7 (control): two floats printed as one %llx stay two parameters",
+    "data:Stack variadic double #8 (control): a format in writable data is no evidence",
     "data:Stated first destination labels the target operand",
     "data:Stated second destination labels the target operand",
     "data:Stated third destination labels the target operand",

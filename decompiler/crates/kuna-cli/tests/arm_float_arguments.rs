@@ -674,6 +674,31 @@ fn a_double_handed_on_in_a_core_pair_is_a_double_parameter() {
     }
 }
 
+#[test]
+fn a_double_handed_to_a_variadic_callee_on_the_stack_is_a_double_parameter() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kuna-analysis/tests/fixtures");
+    for build in ["arm", "thumb"] {
+        let bytes = std::fs::read(fixtures.join(format!("armfloatargs_stackvararg_{build}.o"))).unwrap();
+        let code = decompile_with(&bytes, &[]);
+        for line in [
+            "void show_s(double a0,unsigned int a1,unsigned int a2)",
+            "  __printf_chk(2,\"%d %d %lf\\n\",a1,a2,a0);",
+            "  show_s((double)(long long)a0 + (double)(long long)a0,a0,a0); // tail-call\n",
+            "void show_ll(unsigned int a0,unsigned int a1,unsigned int a2,unsigned int a3)",
+            "void show_bits(unsigned long long a0,unsigned int a1,unsigned int a2)",
+            "void show_two(unsigned int a0,unsigned int a1,unsigned int a2,unsigned int a3)",
+            "void show_mut(unsigned long long a0,unsigned int a1,unsigned int a2)",
+        ] {
+            assert!(code.contains(line), "{build}: lacks {line}\n{code}");
+        }
+    }
+    let image = std::fs::read(fixtures.join("fmtlf_armhf")).unwrap();
+    let code = decompile_with(&image, &[]);
+    assert!(code.contains("void show2(double a0,unsigned int a1)"), "{code}");
+    assert!(code.contains("  show2(v2 + v2,argc);"), "{code}");
+}
+
 // clang 14 hard-float ARM and Thumb builds of `armfloatargs_early.c`: `C2`
 // and `C9` return early through `bxgt lr` (`it gt; bxgt lr` in Thumb). `C2`
 // never reads its second float, which `W2` leaves holding `GF2`'s leftover, so
