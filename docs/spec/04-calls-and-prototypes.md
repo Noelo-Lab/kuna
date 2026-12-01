@@ -1551,7 +1551,9 @@ that machinery.
   GOT call) reaches the import's parked `win32sigs` or libc pieces here.
   Before, it reached them only on a restart some other change forced, so one
   import was declared in one function and guessed in the next, and on x86-64
-  never (`LoadLibraryW()` lost its argument). Two limits keep that declaration
+  never (`LoadLibraryW()` lost its argument). A call through a register the
+  slot was loaded into takes the same declaration at de-indirection (*De-indirection
+  and the proto-change restart*). Two limits keep that declaration
   to what the caller's code shows
   (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotargs.rs`). Only the
   parameters are locked: the pieces are seeded input-only, so the result stays
@@ -4506,7 +4508,52 @@ re-lifts the site as a direct call from the start
 declaration is parked only as pieces holds an unlocked one; a call whose inputs
 the early slot query above already locked keeps its own declaration as the
 prototype to merge, so de-indirection never trades a declared parameter list
-for a recovered one. Then it tries to merge the discovered callee prototype **in place**:
+for a recovered one. (kuna) A call through a register that a load from an
+import slot filled (`mov rbx,[__imp_VirtualProtect]; call rbx`, MSVC's
+`mov esi,[__imp_X]; call esi`, gcc -O0's `mov eax,[__imp_X]; call eax`, Rust's
+`mov r12,[rip+read@GOT]; call r12`: the shape a compiler gives an import it
+calls more than once) is invisible to the early slot query, which sees only
+the register, so it first resolves here, where the symbol's prototype is the
+unlocked one. The parked declaration then reached the call only when
+something else restarted the function and the re-flow built the call direct:
+one `VirtualProtect` took the declaration and the next, in a function nothing
+restarted, lost its fourth argument. When the resolved target is an external
+import slot whose exact symbol is the import's FunctionSymbol (a data
+declaration at the slot shadows it, as it does for the early query) and that
+holds parked pieces, the merge now takes the prototype the early slot query
+gives `call [slot]`
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs`): the
+declared parameters, locked, the result left to recovery, seeded as
+`ActionDefaultParams` seeds a declared callee (the two share
+`kuna_slotdeindirect::seed`). Every declared stack parameter must be a slot
+the caller wrote for this call, the `backed` test of the early query; that
+walk reads raw p-code, which heritage has rewritten by now, so
+`ActionDefaultParams` records its answer for each call through a register
+(`kuna_slotargs::Backing`, kept on the call spec, with which of the slots were
+pushed) and a declaration with a stack slot outside it is not merged: a call
+that pushes two of `VirtualProtect`'s four arguments keeps its two.
+
+The declared pop becomes the call's only where the stack solver would read it
+wrong or where it changes nothing. It is taken when the caller pushed the
+arguments, since the solver reads an unresolved call's pop off the push run in
+front of it and so credits a `__cdecl` callee with popping them (msvcrt's
+`free` called twice through ESI before one `add esp,8` read the second call's
+argument from the slot above), and when the declaration's model states its
+pop itself (`__cdecl`, every x86-64 and RISC model). A `__stdcall` pop computed
+from the parameter list of a call whose caller writes its arguments into a
+fixed frame with `mov [esp+k]` is not taken: the solver already reads that pop
+off the `sub esp,n` re-reservation after the call (`calleepopframe`, §6), and a
+stated pop there changes its reading of the next undeclared call, which moved
+every later frame offset of a gcc -O2 function by 16 bytes; such a call keeps
+the pop it has. A declaration under another model whose effects and parameter
+and return storage match the call's own model (x86-32's `__cdecl` against the
+default `__stdcall`) is laid out under the call's model with the declared pop,
+so resolving it does not restart the function; one whose storage differs
+(`__thiscall`, `__fastcall`) keeps its model and restarts it, as any
+incompatible locked callee does. An import with no parked declaration is
+unchanged.
+
+`ActionDeindirect` then tries to merge the discovered callee prototype **in place**:
 `FuncCallSpecs::late_restriction` accepts when the site has no model yet, or
 when the models are compatible (same or aliased `ProtoModel`, `is_compatible`),
 varargs only while input recovery is still active, and — for locked callee

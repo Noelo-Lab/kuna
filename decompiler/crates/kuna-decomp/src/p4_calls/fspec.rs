@@ -7113,6 +7113,9 @@ pub struct FuncCallSpecs {
     /// (kuna `calleereginputs`) The stack bytes the caller removes right after
     /// this indirect call. See [`crate::p4_calls::kuna_calleereginputs`].
     callind_cleanup: u32,
+    /// (kuna) For a call through a register, the argument slots its caller
+    /// wrote for it. See [`crate::p4_calls::kuna_slotdeindirect`].
+    register_call_backing: Option<Box<crate::p4_calls::kuna_slotargs::Backing>>,
 }
 
 impl FuncCallSpecs {
@@ -7157,6 +7160,7 @@ impl FuncCallSpecs {
             callee_stack_window: None,
             callee_return_pop: None,
             callind_cleanup: 0,
+            register_call_backing: None,
         }
     }
 
@@ -7197,6 +7201,7 @@ impl FuncCallSpecs {
         res.callee_stack_window = self.callee_stack_window;
         res.callee_return_pop = self.callee_return_pop;
         res.callind_cleanup = self.callind_cleanup;
+        res.register_call_backing = self.register_call_backing.clone();
         res
     }
 
@@ -7636,6 +7641,17 @@ impl FuncCallSpecs {
     /// Record the stack bytes the caller removes right after this indirect call.
     pub fn set_callind_cleanup(&mut self, bytes: u32) {
         self.callind_cleanup = bytes;
+    }
+
+    /// (kuna) The argument slots the caller of this call through a register
+    /// wrote for it. See [`crate::p4_calls::kuna_slotdeindirect`].
+    pub fn register_call_backing(&self) -> Option<&crate::p4_calls::kuna_slotargs::Backing> {
+        self.register_call_backing.as_deref()
+    }
+
+    /// (kuna) Record [`Self::register_call_backing`].
+    pub fn set_register_call_backing(&mut self, backing: crate::p4_calls::kuna_slotargs::Backing) {
+        self.register_call_backing = Some(Box::new(backing));
     }
 
     /// (kuna `tailcalljump`) Record the register that carried this tail call's

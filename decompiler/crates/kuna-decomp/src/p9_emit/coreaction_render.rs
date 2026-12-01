@@ -1405,6 +1405,8 @@ impl Action for ActionDeindirect {
                     let mut declared = crate::fspec::FuncProto::new();
                     declared.copy(data.get_call_specs(i).proto());
                     std::rc::Rc::new(declared)
+                } else if v.is_persist() && v.is_external_ref() && !proto.is_input_locked() {
+                    crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name).unwrap_or(proto)
                 } else {
                     proto
                 };
