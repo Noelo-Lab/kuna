@@ -56,7 +56,7 @@ triggers:
 |---|---|---|
 | `schedule` | 06:00 UTC daily (~02:00 America/New_York) | The normal path. Whatever landed that day ships together. |
 | `push` to `main`, `paths: [VERSION]` | A MAJOR bump lands | A major is an intentional milestone; it should not wait for the night. |
-| `workflow_dispatch` | On demand, Actions tab | Cut a release now, or re-run a failed one. |
+| `workflow_dispatch` | On demand, Actions tab | Cut a release now, or re-run a failed one. With the `dry_run` input, build and check everything and publish nothing. |
 
 There is deliberately **no "has anything changed?" guard**, because the version
 scheme already is one: a commit that already carries a release tag reports that
@@ -67,6 +67,14 @@ downstream job skips. A quiet day costs one
 
 Before this, every push to `main` released: one busy day produced **18 releases
 and 18 tags**.
+
+A change to the workflow itself is tried before it merges with a dry run from
+its branch: every job but **release** runs, the archives and the extension zip
+are left as workflow artifacts, and no tag or release is created.
+
+```bash
+gh workflow run release.yml --ref <branch> -f dry_run=true
+```
 
 ### The jobs
 
@@ -84,10 +92,12 @@ and 18 tags**.
    `--features kuna-cli/embed-specs`) and `kuna-ghidra` for:
    - Linux `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (native,
      on the `ubuntu-24.04-arm` runner)
-   - Linux `x86_64-unknown-linux-musl` — a fully static build (no glibc
-     dependency, runs on any Linux). kuna pulls in no C via a `cc`-crate
-     dependency, so the musl target links self-contained; `rustup target add`
-     is the only extra setup.
+   - Linux `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` —
+     fully static builds (no glibc dependency, they run on any Linux). kuna
+     pulls in no C via a `cc`-crate dependency, so the musl targets link
+     self-contained; `rustup target add` is the only extra setup. They
+     decompile about a fifth slower than the glibc builds, which is why both
+     kinds ship.
    - macOS `aarch64-apple-darwin` and `x86_64-apple-darwin` (the latter
      cross-compiled on the arm64 runner)
    - Windows `x86_64-pc-windows-msvc`
@@ -95,9 +105,9 @@ and 18 tags**.
    `kuna`, `LICENSE`, `NOTICE` — `kuna` is self-contained: the decompiler
    console (`decomp_dbg`) and the SLEIGH compiler (`slacomp`) are built in
    as hidden subcommands, and `embed-specs` carries the compiled SLEIGH tree.
-   Two smoke tests assert `kuna --version` prints the release version and
-   that the binary, copied alone into an empty directory with no spec
-   override, decompiles a fixture. (`decomp_test_dbg` is not shipped — the
+   Two smoke tests assert `kuna --version` and `kuna_ghidra --version` print
+   the release version and that `kuna`, copied alone into an empty directory
+   with no spec override, decompiles a fixture. (`decomp_test_dbg` is not shipped — the
    datatest harness only makes sense inside the repo.) The `kuna_ghidra`
    binaries are not in the archives: each row uploads its binary as a
    `ghidra-bin-<platform>` workflow artifact for the **ghidra-ext** job.
@@ -106,13 +116,19 @@ and 18 tags**.
    downloads the pinned Ghidra release (version *and* full asset URL are
    pinned in the workflow's `env`, since the asset filename embeds a build
    date; the zip is cached with `actions/cache` under a key derived from the
-   asset filename, so bumping the URL always invalidates it), stages the five
+   asset filename, so bumping the URL always invalidates it), stages the seven
    `ghidra-bin-*` binaries into the extension's `os/<platform>/` dirs
    (restoring the exec bits that artifact upload drops), and runs Ghidra's own
    `support/buildExtension.gradle` via the runner's preinstalled Gradle under
-   Java 21. The job asserts with `zipinfo` that all five `os/` binaries are in
-   the zip and the four unix ones carry mode 0755 — Ghidra's extension
-   installer re-applies exactly those bits at install time. (Gradle 9
+   Java 21. Each Linux directory gets two: the glibc row's `kuna_ghidra`, and
+   the musl row's as `kuna_ghidra_static`, which the plugin spawns where
+   `kuna_ghidra` does not start — a glibc build needs a glibc at least as new
+   as the runner's, so alone it fails on Ubuntu 20.04, Debian 11, RHEL 8,
+   Alpine and NixOS. The job asserts with `zipinfo` that every `os/` binary is
+   in the zip and the six unix ones carry mode 0755 — Ghidra's extension
+   installer re-applies exactly those bits at install time — and with
+   `readelf` that the two static ones have no interpreter and no needed
+   library. (Gradle 9
    normalizes archive entry modes for reproducibility, which would strip the
    exec bits; the extension's `build.gradle` pins 0755 on the `kuna_ghidra`
    entries explicitly, so the zip is correct under both Gradle 8 and 9.)
