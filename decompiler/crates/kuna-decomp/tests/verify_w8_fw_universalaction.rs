@@ -139,10 +139,13 @@ fn w8_fw_universalaction_allgroups_full_order_count_head_tail() {
     );
 
     let tail: Vec<&str> =
-        lines.iter().rev().take(10).map(|l| name_of(l)).collect::<Vec<_>>().into_iter().rev().collect();
+        lines.iter().rev().take(11).map(|l| name_of(l)).collect::<Vec<_>>().into_iter().rev().collect();
     assert_eq!(
         tail,
-        vec!["fatalchain", "retshape", "tailform", "boolret", "iteregion", "iteboolean", "paramcopyhoist", "lowerswitchkeep", "prototypewarnings", "stop"]
+        vec![
+            "fatalchain", "retshape", "tailform", "boolret", "iteregion", "iteboolean", "nestand", "paramcopyhoist",
+            "lowerswitchkeep", "prototypewarnings", "stop",
+        ]
     );
 
     // `directwrite` (protorecovery_b) appears 3x total (protorecovery_a twice +

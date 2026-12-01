@@ -192,6 +192,15 @@ outer chain, where it prints with no parentheses of its own, and it takes
 them under both values (they were missing, so C read it as
 `c == ':' || (c == ' ' && k != 3)`).
 
+`kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
+-O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
+printed before the inner test, prints as `if (a && b) S` when the second test
+is a call or a load inlined into its comparison, and a nest under a chain
+`if (a1 && a2) { if (b) S }` extends the chain in the optimized image but stays
+in the unoptimized one. An `else` on either `if`, a second statement in the
+outer body and an inner test that assigns its call's value first keep their
+`if`s. Under `option condfold noreturn` every nest prints as before.
+
 `kuna-sdivpow2.xml` checks signed divisions by a power of two whose
 correction of a negative dividend gcc x86-64 emits as a conditional move
 (`lea; test; cmovs; sar`): `x / 8` at -O0 and `x / 1024` of a `long` at -O2
