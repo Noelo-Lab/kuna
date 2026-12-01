@@ -118,7 +118,9 @@ impl AnalysisPass for ItaniumCtorsPass {
             members.extend(ctor_members);
             symbols.retain(|s| !named_already(ctx, s.addr));
             out.symbols = symbols;
-            super::kuna_itaniumclasses::emit(&walker, &classes, &members, &mut out);
+            if ctx.arch.itaniumrtti_types {
+                super::kuna_itaniumclasses::emit(&walker, &classes, &members, &mut out);
+            }
         }
         out
     }

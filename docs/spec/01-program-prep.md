@@ -6014,6 +6014,15 @@ every other binary's pass list is byte-identical to before the pass existed):
   build a class on the heap (`Dog * make_dog`). Pinned by
   `tests/stages/kuna-itaniumclasses.xml`.
 
+  The typing is what `itaniumrtti on`, the default, adds. `itaniumrtti names`
+  keeps every name above (the typeinfo, vtable and slot labels, and the
+  constructors and destructors) and skips the typing: no `<C>_vtbl`, no layout,
+  no `this` hint, and no walk of the members. Its output is the pass's output
+  before class typing existed, so `Shape::area` keeps `void *a0` and
+  `((int *)a0)[2]`. It is the value for a recovered type that reads wrong, such
+  as a field access that lands inside a member or a base destructor call that
+  needs a cast. `off` drops the pass.
+
   The pass is blind to a `-fno-rtti` build by construction: no typeinfo is emitted,
   so no anchor exists and the output is empty. Independent code-pointer-run scanning
   — which would find such vtables heuristically — is deliberately **not** part of

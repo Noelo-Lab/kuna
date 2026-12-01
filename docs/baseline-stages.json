@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6106,
-    6106
+    6108,
+    6108
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4792,8 +4792,10 @@
     "data:isolate: the second value is its own local after it",
     "data:itaniumclasses #10: on: a class with no size gets only the name",
     "data:itaniumclasses #11: on: a by-value return slot is not this",
+    "data:itaniumclasses #12: names: Shape::area prints as before class typing",
+    "data:itaniumclasses #13: names: Circle's constructor stores the untyped vptr label",
     "data:itaniumclasses #1: off: Shape::area takes an untyped object",
-    "data:itaniumclasses #2: off: its member is read by index",
+    "data:itaniumclasses #2: off and names: its member is read by index",
     "data:itaniumclasses #3: on: Shape::area takes a Shape *this",
     "data:itaniumclasses #4: on: the member is a field of the sized class",
     "data:itaniumclasses #5: on: Circle::area takes a Circle *this",
