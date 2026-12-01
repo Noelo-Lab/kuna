@@ -2913,6 +2913,44 @@ to that head, which `loopcontinue` prints as `continue;`, and the switch then
 folds with the one exit. Continue cases to two different loop heads keep the
 first case's head and split the rest.
 
+A continue case is a case entered only from the switch. A loop's `if (p ==
+NULL) continue;` in front of a switch whose `continue` arms run the loop
+increment jumps to the same block those arms reach, so that block has a second
+predecessor outside the switch. Taken as a continue case, it was folded into the
+`BlockSwitch`, and the null test's edge to it moved onto the switch itself: both
+of the test's edges then led to the switch, merged into one, and the test was
+listed in front of the switch with its branch printed nowhere (`switch
+(p->type)` read through a null pointer). `RegionStructurer::try_switch_cases`
+leaves such a case to the exit rule, which makes a case with a second
+predecessor the exit as `ruleBlockSwitch` does, so the null test folds as an
+`if` around the switch or as a `continue;`. The shape is the compiler's for any
+switch whose arms all continue, return or do not return: a gcc -O0 jump table
+over dense cases lost its null test the same way as the compare tree
+`loweredswitch` re-rolls from sparse ones.
+
+### A fold is entered only at its entry (`foldentry`)
+
+Every schema of both engines collapses a set of components into one node,
+and `block.rs (BlockGraph::self_identify)` then moves each edge that enters
+the set from outside onto the new node. For the first component, where the
+node starts, that is the same jump. For any other it is not: the jump would
+land at the start of the fold, and where its source also jumps to the first
+component the two edges merge and a conditional branch prints nowhere, as the
+null test above did. The upstream schemas never build such a fold, because
+each requires the components after the first to be entered only from inside
+it. `self_identify` counts every edge it moves from a later component
+(`BlockGraph::side_entries`), and
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_foldentry.rs (kept)`
+reads the count when a structuring finishes. A debug build panics, so a test
+that reaches such a fold fails. The region structurer reports the structuring
+as failed, and `ActionBlockStructure` structures the function again with
+`CollapseStructure` from a fresh copy of the blocks. A `CollapseStructure`
+result that moved an edge is replaced by the structuring in which every edge
+but a switch's own is a goto (`kuna_foldentry.rs (mark_every_jump)`), which
+prints each jump as written. The check adds one comparison per edge a fold
+moves. On the decbench corpus (both levels, 513 binaries) no function moved an
+edge before the continue-case rule above was fixed, nor after.
+
 Whatever produced it, no schema puts a block that prints a statement into a
 condition slot. `kuna_switchcond.rs (renders_branch)` is false for a switch, an
 `if`, a loop or a goto at the end of any nesting of lists, and the if/else,
