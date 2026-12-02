@@ -1046,41 +1046,7 @@ impl TypeDeclarator {
         if self.basetype.is_none() {
             return Ok(false); // No basetype
         }
-
-        let mut count = 0;
-        if (self.flags & flags::F_TYPEDEF) != 0 {
-            count += 1;
-        }
-        if (self.flags & flags::F_EXTERN) != 0 {
-            count += 1;
-        }
-        if (self.flags & flags::F_STATIC) != 0 {
-            count += 1;
-        }
-        if (self.flags & flags::F_AUTO) != 0 {
-            count += 1;
-        }
-        if (self.flags & flags::F_REGISTER) != 0 {
-            count += 1;
-        }
-        if count > 1 {
-            return Err(KunaError::parse("Multiple storage specifiers"));
-        }
-
-        count = 0;
-        if (self.flags & flags::F_CONST) != 0 {
-            count += 1;
-        }
-        if (self.flags & flags::F_RESTRICT) != 0 {
-            count += 1;
-        }
-        if (self.flags & flags::F_VOLATILE) != 0 {
-            count += 1;
-        }
-        if count > 1 {
-            return Err(KunaError::parse("Multiple type qualifiers"));
-        }
-
+        self.check_specifier_counts()?;
         for m in &self.mods {
             if !m.is_valid() {
                 return Ok(false);
@@ -1113,6 +1079,7 @@ impl TypeDeclarator {
         Ok(true)
     }
 
+    /// The storage-specifier and type-qualifier checks of C++ `TypeDeclarator::isValid`.
     fn check_specifier_counts(&self) -> KunaResult<()> {
         let mut count = 0;
         if (self.flags & flags::F_TYPEDEF) != 0 {

@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+  <!--
+      kuna flexarray: a struct declared with a trailing flexible array member.
+
+      gcc -O2 -fno-inline x86-64 code for
+        struct Packet { int len; char data[]; };
+        char first_byte(struct Packet *p) { return p->data[0]; }
+      reads the byte just past the 4-byte header.  Before flexible array
+      members parsed, the declaration was refused as bad C syntax, the prototype
+      naming `Packet` with it, and the function printed as a cast through an
+      untyped pointer.  One pass pins the declared signature and the member access.
+  -->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+0fb64704c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="first_byte"/>
+</binaryimage>
+<script>
+  <com>parse line struct Packet { int4 len; char data[]; };</com>
+  <com>parse line extern char first_byte(Packet *p);</com>
+  <com>lo fu first_byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-FLEXARRAY #1: the prototype naming the flexible-array struct is accepted" min="1" max="1">char first_byte\(Packet \*p\)</stringmatch>
+<stringmatch name="KUNA-FLEXARRAY #2: the read past the header is the flexible array's first element" min="1" max="1">return p-&gt;data\[0\];</stringmatch>
+</decompilertest>

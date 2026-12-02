@@ -685,6 +685,11 @@ for that read in front of the call's guard INDIRECTs, not between them and the
 call, so the call keeps its output and the function returns it instead of a
 variable nothing assigns.
 
+`kuna-flexarray.xml` declares `struct Packet { int4 len; char data[]; }`, whose
+trailing flexible array member the C grammar once refused, and a prototype taking
+a `Packet *`. gcc -O2 x86-64 code that reads the byte past the header prints as
+`p->data[0]` under the declared signature.
+
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of

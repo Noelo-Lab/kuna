@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6218,
-    6218
+    6220,
+    6220
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1912,6 +1912,8 @@
     "data:KUNA-DECLAREDLIBCPROTO #3: the arguments never go untyped",
     "data:KUNA-DECLAREDLIBCPROTO #4: the parked signature types them",
     "data:KUNA-ENTRYMAINPROTO #1: the XML path renders the source form x <= 8",
+    "data:KUNA-FLEXARRAY #1: the prototype naming the flexible-array struct is accepted",
+    "data:KUNA-FLEXARRAY #2: the read past the header is the flexible array's first element",
     "data:KUNA-GLOBALREF #1: off, memset's buffer is a cast integer",
     "data:KUNA-GLOBALREF #2: on, it is the address of the global",
     "data:KUNA-GLOBALREF #3: off, the non-string char pointer is a cast integer",
