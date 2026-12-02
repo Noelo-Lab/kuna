@@ -2401,7 +2401,9 @@ mod tests {
         // and kuna-itaniumclasses / an Itanium class's members take a typed this
         // and kuna-itaniumrtti-gotslot / an ARM32 GOT slot holding a typeinfo address is no vtable
         // and kuna-slotdeindirect / an import called through a register loaded from its slot takes its declaration
-        assert_eq!(count, 1011, "corpus file count drifted");
+        // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
+        // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
+        assert_eq!(count, 1013, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
