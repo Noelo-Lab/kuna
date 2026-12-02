@@ -44,6 +44,8 @@
     constant diamond `if (...) v1 = 1; else v1 = 0;`.
     Pass 2 (option iteboolean on, the default) proves the fix: one boolean
     assignment `v1 = ((a0) && (...));` with the short-circuit condition intact.
+    Both passes run under `option iteregion on`: with the default `auto` the
+    function's recorded conditional value already prints the diamond as `?:`.
 -->
 <bytechunk space="ram" offset="0x101000">
 f30f1efa554889e548897de88975e448837de800741a488b45e84883c0048b00
@@ -54,6 +56,7 @@ e401d05dc3
 </binaryimage>
 <script>
   <com>option truthycond on</com>
+  <com>option iteregion on</com>
   <com>option iteboolean off</com>
   <com>lo fu f</com>
   <com>decompile</com>

@@ -575,14 +575,16 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
 }
 
 /// Build the Listing/xref tier's seed set from a parsed object: the union of
-/// the real funcsym entries (`entry::existing_function_addrs`) and the
-/// discovered entry points (`entry::collect_entries`), restricted to
-/// executable sections, sorted and deduped (design §3.1).
+/// the real funcsym entries (`entry::existing_function_addrs`, the code behind
+/// each PowerPC64 ELFv1 descriptor symbol), the code word of every other
+/// validated ELFv1 descriptor (a stripped image keeps those of local functions
+/// whose address is taken) and the discovered entry points
+/// (`entry::collect_entries`), restricted to executable sections, sorted and
+/// deduped (design §3.1).
 ///
-/// Both halves are already exec-section-filtered upstream (`collect_entries`
-/// filters; `existing_function_addrs` are real FUNC syms), but we apply the
-/// `in_executable_section` gate to both to be robust against a funcsym pointing
-/// at a non-exec address.
+/// `collect_entries` filters its own entries and a descriptor's code word lies in
+/// executable code, but a funcsym may point at a non-exec address, so the
+/// `in_executable_section` gate applies to all three.
 ///
 /// Container-derived seeds for callers without a selected decoder. The live
 /// driver uses `listing_seeds_for_language` so explicit decoder overrides also
@@ -603,6 +605,7 @@ fn listing_seeds_for_language(
     };
     let mut seeds: Vec<u64> = crate::entry::existing_function_addrs(file, bytes)
         .into_iter()
+        .chain(crate::loader::elfv1::Descriptors::code_words(file))
         .chain(entries)
         .filter(|&vma| crate::entry::in_executable_section(&execs, vma))
         .collect();
@@ -1354,8 +1357,9 @@ pub fn run_listing_consumers_replaying_observed(
                 bracket(listing.exec_ranges()), None,
             ));
             let bodies = crate::entry::sized_function_bodies(&file);
+            let named = crate::entry::elfv1_named_starts(&file);
             aif_out.entries = checked.entries;
-            aif_out.entries.retain(|&vma| !crate::entry::inside_body(&bodies, vma));
+            aif_out.entries.retain(|&vma| !crate::entry::inside_body(&bodies, vma) || named.binary_search(&vma).is_ok());
             if !checked.pool_entries.is_empty() {
                 let mut pool_out = AnalysisOutput::default();
                 pool_out.entries = checked.pool_entries;
@@ -1602,16 +1606,20 @@ pub fn image_on_disk_path(image: &ObjectLoadImage) -> Option<&std::path::Path> {
 /// Extract `(addr, name)` for every text/function symbol in the object — the name
 /// overlay the Listing seeds its `DiscoveredFunction`s with, so a discovered
 /// callee resolves to its real name (e.g. the static `die` wrapper) instead of
-/// `sub_<addr>`. ASCII/UTF-8 names only (a non-UTF-8 name is skipped).
+/// `sub_<addr>`. `addr` is the code the symbol names, as in the funcsym seeds
+/// (`entry::symbol_code`), so an ELFv1 `.name` code symbol drops out where its
+/// descriptor symbol names the same code. ASCII/UTF-8 names only (a non-UTF-8 name
+/// is skipped).
 fn funcsym_names(file: &object::File) -> Vec<(u64, String)> {
     use object::read::{Object, ObjectSymbol};
     use object::SymbolKind;
+    let descriptors = crate::loader::elfv1::Descriptors::read(file);
     let mut out: Vec<(u64, String)> = Vec::new();
     for sym in file.symbols().chain(file.dynamic_symbols()) {
         if sym.kind() != SymbolKind::Text {
             continue;
         }
-        let addr = sym.address();
+        let addr = crate::entry::symbol_code(file, &descriptors, sym.address());
         if addr == 0 {
             continue;
         }
@@ -1621,6 +1629,8 @@ fn funcsym_names(file: &object::File) -> Vec<(u64, String)> {
             }
         }
     }
+    let named: std::collections::HashSet<(u64, String)> = out.iter().cloned().collect();
+    out.retain(|(addr, name)| !name.strip_prefix('.').is_some_and(|plain| named.contains(&(*addr, plain.to_string()))));
     out
 }
 
@@ -1754,6 +1764,25 @@ fn sanitize_all_names(split: &mut [(&'static str, AnalysisOutput)]) {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+
+    /// The names the walk's seeds take sit at the code their symbols name: a Thumb symbol's
+    /// value without its mode bit, and an ELFv1 descriptor symbol's code word, where the
+    /// descriptor's name stands for its `.name` code symbol.
+    #[test]
+    fn seed_names_sit_at_the_code_their_symbols_name() {
+        let names = |name: &str| {
+            let bytes = std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            funcsym_names(&object::File::parse(&*bytes).unwrap())
+        };
+        let thumb = names("arm_static_thumb_so_o2_le32");
+        assert!(thumb.contains(&(0x1fc, "thumb_first".into())) && thumb.contains(&(0x204, "arm_export".into())), "{thumb:x?}");
+        for image in ["elfv1_export_roots_be.so", "elfv1_export_roots_le.so"] {
+            let elfv1 = names(image);
+            assert!(elfv1.contains(&(0x268, "caller".into())) && elfv1.contains(&(0x298, "pointer".into())), "{image}: {elfv1:x?}");
+        }
+        let dotted = names("elfv1_symbol_extent_be.so");
+        assert!(dotted.contains(&(0x10cc, "dotted".into())) && !dotted.iter().any(|n| n.1 == ".dotted"), "{dotted:x?}");
+    }
 
     use super::*;
     use crate::pass::AnalysisPass;

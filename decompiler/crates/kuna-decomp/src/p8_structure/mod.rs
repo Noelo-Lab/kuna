@@ -4,7 +4,7 @@
 //! `lib.rs` so public paths (`kuna_decomp::<module>`) are unchanged.
 
 pub mod blockaction;
-mod kuna_domindex;
+mod kuna_compgraph;
 pub mod kuna_clonephiorder;
 pub mod kuna_condfold;
 pub mod kuna_condstmts;
@@ -27,6 +27,7 @@ pub mod kuna_loopbreak_recovery;
 pub mod kuna_loopcontinue;
 pub mod kuna_loopcond;
 pub mod kuna_looptest;
+pub mod kuna_o0gotos;
 pub mod kuna_o0jumps;
 pub mod kuna_o0returns;
 pub mod kuna_o0select;
@@ -34,6 +35,10 @@ pub mod kuna_orchain;
 pub mod kuna_rettriangle;
 pub mod kuna_outline;
 pub mod kuna_earlyreturn;
+pub mod kuna_fatalchain;
+pub(crate) mod kuna_foldentry;
+pub mod kuna_o0fold;
+pub mod kuna_nestand;
 pub mod kuna_returndup;
 pub mod kuna_returndupcalls;
 pub mod kuna_retsplitglobal;
@@ -43,4 +48,5 @@ pub mod kuna_retshape;
 pub mod kuna_tailform;
 pub mod kuna_tailform_weights;
 pub mod kuna_taildup;
+pub mod kuna_truthselect;
 pub mod region_structurer;

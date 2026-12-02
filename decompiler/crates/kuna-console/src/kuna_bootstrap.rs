@@ -111,13 +111,24 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// Load an object-format binary: ELF, PE, Mach-O or COFF, as
     /// [`bootstrap_from_object`](crate::engine::bootstrap_from_object) does.
     pub fn object(&self, path: &str) -> KunaResult<ConsoleProgram> {
+        self.load_object(path, None)
+    }
+
+    /// Load an object-format binary from `bytes`, the contents of the file
+    /// `path` names, without reading `path`.
+    pub fn object_bytes(&self, path: &str, bytes: &[u8]) -> KunaResult<ConsoleProgram> {
+        self.load_object(path, Some(bytes.to_vec()))
+    }
+
+    fn load_object(&self, path: &str, read: Option<Vec<u8>>) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         match self.options {
             Some(options) => {
-                bootstrap_object(path, self.target, self.languages, isa, options, false)
+                bootstrap_object(path, read, self.target, self.languages, isa, options, false)
             }
             None => bootstrap_object(
                 path,
+                read,
                 self.target,
                 self.languages,
                 isa,
@@ -169,7 +180,15 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     pub fn raw(&self, path: &str, base: u64, entries: &[u64]) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         let _load = self.enter();
-        bootstrap_raw_image(path, self.target, base, entries, isa, self.languages, None)
+        bootstrap_raw_image(path, self.target, base, Some(entries), isa, self.languages, None)
+    }
+
+    /// Load a headerless image for byte and instruction queries, without
+    /// declaring a function entry or triggering function discovery.
+    pub fn raw_view(&self, path: &str, base: u64) -> KunaResult<ConsoleProgram> {
+        let isa = self.resolved_isa()?;
+        let _load = self.enter();
+        bootstrap_raw_image(path, self.target, base, None, isa, self.languages, None)
     }
 
     /// Load a UEFI TE image, as [`bootstrap_from_te`](crate::engine::bootstrap_from_te) does.

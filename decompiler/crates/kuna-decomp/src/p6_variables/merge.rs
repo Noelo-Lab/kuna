@@ -190,6 +190,10 @@ pub trait MergeContext: HighContext {
     /// Drive `bank.update_cover(high)` across the bank-split (the `updateHigh`
     /// rebuild step; the cache purge stays in [`MergeIntersect`]).
     fn bank_update_cover_for(&mut self, high: HighVariableId);
+    /// Forward stale member Covers to their HighVariables' dirty flags.
+    fn sync_cover_dirty(&mut self) {}
+    /// Rebuild `vn`'s Cover if it is stale (C++ `Varnode::getCover`).
+    fn vn_refresh_cover(&mut self, _vn: VarnodeId) {}
 
     // --- Bank-mediated HighVariable / piece introspection (boundary: variable.rs
     //     does not expose `high->piece`/group offsets/size publicly) ----------
@@ -384,6 +388,10 @@ pub trait MergeContext: HighContext {
     fn op_insert_end_pred(&mut self, copyop: OpId, op: OpId, slot: int4);
     /// `data.opMarkNonPrinting(op)`.  STUB(W7-funcdata): not yet on Funcdata.
     fn op_mark_non_printing(&mut self, op: OpId);
+    /// (kuna) Is `op` marked non-printing?
+    fn op_not_printed(&self, _op: OpId) -> bool {
+        false
+    }
 
     // --- Block reads -------------------------------------------------------
     /// `data.getBasicBlocks().getSize()`.
@@ -1067,6 +1075,7 @@ impl MergeIntersect {
         cache: &mut HighIntersectTest,
         a: HighVariableId,
     ) -> bool {
+        ctx.sync_cover_dirty();
         if !ctx.high_is_cover_dirty(a) {
             return true;
         }
@@ -1453,6 +1462,7 @@ impl Merge {
             if ctx.vn_copy_shadow(b, a) {
                 continue; // Intersection with a or shadows of a is allowed
             }
+            ctx.vn_refresh_cover(b);
             let bcover = ctx.vn_cover_ref(b);
             if 2 == bcover.intersect(&high_cover) {
                 return true;
@@ -1472,6 +1482,7 @@ impl Merge {
                     if ctx.vn_partial_copy_shadow(b, a, off) {
                         continue;
                     }
+                    ctx.vn_refresh_cover(b);
                     let bcover = ctx.vn_cover_ref(b);
                     if 2 == bcover.intersect(&high_cover) {
                         return true;
@@ -2259,6 +2270,12 @@ impl Merge {
                 return false; // intervening; subOp not redundant
             }
         }
+        for op in super::kuna_overlapwrites::overlapping_writes(ctx, high) {
+            let (blk, point) = ctx.op_cover_point(op);
+            if range.contain(blk, point, 1) {
+                return false;
+            }
+        }
         true
     }
 
@@ -2291,6 +2308,9 @@ impl Merge {
         pos: int4,
         size: int4,
     ) {
+        if let Some(piece) = ctx.high_piece(high) {
+            ctx.bank_update_piece_intersections(piece);
+        }
         for sub_op in ctx.redundant_copies(high, &copy[pos as usize..(pos + size) as usize]) {
             ctx.op_mark_non_printing(sub_op);
         }

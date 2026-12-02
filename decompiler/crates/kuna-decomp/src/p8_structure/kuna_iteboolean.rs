@@ -273,7 +273,7 @@ pub fn match_ite_boolean(data: &Funcdata, n: BlockId) -> Option<IteBoolMatch> {
 /// folded `&&`/`||` chain) *every* clause of which is itself one.  `None` for
 /// anything else — a loop, a nested `if`, or a labelled goto target, none of which
 /// the printer renders inside the `if (...)` header either.
-fn cond_terminal_cbranch(data: &Funcdata, id: BlockId, depth: u32) -> Option<OpId> {
+pub(crate) fn cond_terminal_cbranch(data: &Funcdata, id: BlockId, depth: u32) -> Option<OpId> {
     if depth > MAX_CONDITION_DEPTH {
         return None;
     }

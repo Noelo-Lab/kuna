@@ -117,7 +117,7 @@ fn exact_indirect_target_slot(
 ///
 /// The flag says the slot was read through the call's own instruction
 /// ([`crate::p4_calls::kuna_slotargs`]).
-fn indirect_target_slot(
+pub(super) fn indirect_target_slot(
     data: &Funcdata,
     call_op: crate::context::OpId,
 ) -> Option<(Address, int4, bool)> {
@@ -1187,6 +1187,7 @@ impl Action for ActionFuncLink {
         crate::p4_calls::kuna_voidret::plant(data);
         crate::kuna_retcallhalf::plant(data);
         crate::kuna_floatreg::note_float_pairs(data);
+        crate::p4_calls::kuna_vfpcorepair::note_moves(data);
         0
     }
 }
@@ -1403,6 +1404,13 @@ impl Action for ActionActiveParam {
         // aliascheck.gather(&data, getStackSpace(), true): deferred local-alias
         // checker for the spacebase-parameter branch.
         let mut aliascheck = data.build_alias_checker_deferred();
+        // (kuna deobf) A recovered body may ask for its input trials to be
+        // judged by their data flow alone.
+        if data.kuna_body().policy.inputs_by_dataflow {
+            if let Some(c) = aliascheck.as_mut() {
+                c.assume_no_pointers();
+            }
+        }
         let mut held = crate::p4_calls::kuna_calleestackargs::Contenders::default();
         let manager_rc = data.get_arch().manage.clone();
         // (kuna) `calleearityfwd`: call sites that finalize with an empty argument
@@ -1512,6 +1520,7 @@ impl Action for ActionActiveParam {
                 // (kuna) `calleefilledarg`: an unfilled register the callee
                 // loads itself is no slot, and ends no argument list.
                 crate::p4_calls::kuna_calleefilledarg::mark(&mut fc, data);
+                crate::p4_calls::kuna_copiedconst::mark(&mut fc);
                 let written = crate::kuna_armfloatargs::written_inputs(&fc, data);
                 // resolveModel(activeinput) + deriveInputMap(activeinput): resolve
                 // the model and fill in the trial → parameter map.
@@ -1521,6 +1530,7 @@ impl Action for ActionActiveParam {
                 // arguments are arguments whatever the positional rules made
                 // of the gap in front of them.
                 crate::p4_calls::kuna_formattail::keep_declared_trials(&mut fc);
+                crate::p4_calls::kuna_wholeinputarg::widen(&mut fc, data);
                 let fixup = build_input_from_trials(&mut fc, data);
                 if let Some(p) = fixup.rescue {
                     pending_rescue.push(p);
@@ -1931,6 +1941,7 @@ impl Action for ActionReturnRecovery {
             }
         }
 
+        crate::p4_calls::kuna_epiloguepop::note_pops(data, &mut active, &return_ops);
         crate::p4_calls::kuna_voidret::score_forced(data, &mut active, &return_ops, maxancestor);
         crate::p4_calls::kuna_condexeret::end_pass(&mut active, cond_failed);
         active.finish_pass();
@@ -1943,8 +1954,11 @@ impl Action for ActionReturnRecovery {
             crate::p4_calls::kuna_passthrough::keep_tail_return_whole(data, &mut active);
             crate::p4_calls::kuna_zerofillreturn::drop_zero_fill(data, &mut active, &return_ops);
             crate::kuna_armfloatreturn::narrow_returns(data, &mut active);
+            crate::p4_calls::kuna_floatlane::narrow_returns(data, &mut active, &return_ops);
             crate::kuna_retsysreg::drop_set_aside(data, &mut active, &return_ops);
             crate::p4_calls::kuna_x87emptyreturn::drop_empty(data, &mut active, &return_ops);
+            crate::p4_calls::kuna_quotientreturn::drop_quotient(data, &mut active, &return_ops);
+            crate::p4_calls::kuna_epiloguepop::yield_to_other_class(data, &mut active);
             let own_input = crate::kuna_retcallhalf::accept(data, &mut active, &return_ops);
             crate::p4_calls::kuna_callwide::retain_pair(data, &mut active, &return_ops);
             crate::kuna_bejoin::keep_proven_pair(data, &mut active, &return_ops);
@@ -1956,6 +1970,7 @@ impl Action for ActionReturnRecovery {
             }
             let handed_back =
                 whole_pair.is_none() && crate::p4_calls::kuna_bejoinpass::settle_return(data, &mut active, &return_ops);
+            crate::p4_calls::kuna_passthrough::recover_declared_result(data, &mut active, &return_ops);
             let manager_rc = data.get_arch().manage.clone();
             let _ = data.get_func_proto().derive_output_map(&mut active, &manager_rc);
             crate::p4_calls::kuna_voidret::whole_or_none(data, &mut active);
@@ -2123,6 +2138,7 @@ impl Action for ActionInputPrototype {
                     triallist.push(vn);
                 }
             }
+            crate::kuna_homespill::mark(data, &mut active);
             crate::kuna_armfloatargs::mark_own_reads(&mut active, data);
             let manager = data.get_arch().manage.clone();
             let _ = data.get_func_proto_mut().resolve_model(&active);

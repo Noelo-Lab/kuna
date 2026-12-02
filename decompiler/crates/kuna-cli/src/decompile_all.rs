@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_base::address::Address;
 use kuna_console::engine::{
-    bootstrap_from_image_with_isa, bootstrap_from_raw, ArmIsa, ConsoleProgram, EntryLookupError,
+    bootstrap_from_image_with_isa, bootstrap_from_raw, ArmIsa, Bootstrap, ConsoleProgram, EntryLookupError,
     EntrySelector, FunctionEntry, ObjectLocation,
 };
 // The decompile loop + result shape live in the shared decompile-project core
@@ -46,6 +46,7 @@ use crate::args::take_value as take;
 use crate::callgraph::CallGraph;
 use crate::jobs;
 use crate::jsonfmt::{dumps_indent2, Json};
+use crate::listfile::{ListReader, Listed};
 #[cfg(test)]
 use crate::loadtime::last_option_value;
 use crate::loadtime::{apply_to_process as apply_loadtime_env, is_loadtime_gate};
@@ -1589,12 +1590,14 @@ fn list_functions(args: &Args) -> Result<(ConsoleProgram, Vec<FunctionEntry>), S
 
 /// Which bundle of driver defaults a surface takes in [`load_program`].
 ///
-/// Both variants take the same DISCOVERY policy (DIV-20/DIV-68); they differ only
-/// in whether the Listing is built on an architecture where it discovers nothing.
+/// Inventory and decompilation share discovery policy; byte-oriented queries
+/// do not need function discovery on a headerless image.
 #[derive(Clone, Copy)]
 pub(crate) enum DriverDefaults {
     /// `kuna functions` — enumeration only.
     Inventory,
+    /// `disassemble`, `read`, and `raw-pcode` over explicitly mapped bytes.
+    RawView,
     /// `kuna functions` — inventory without body-only string markup.
     Functions,
     /// `kuna decompile-all` / `kuna decompile-project` — enumeration plus bodies.
@@ -1621,7 +1624,7 @@ impl DriverDefaults {
     /// second decode of the same bytes. The DIV-20/DIV-68 discovery flags it
     /// still takes — the reference walk consumes both of them directly.
     fn wants_listing(&self) -> bool {
-        !matches!(self, DriverDefaults::Query)
+        !matches!(self, DriverDefaults::Query | DriverDefaults::RawView)
     }
 
     fn functions_inventory(&self) -> bool {
@@ -1798,7 +1801,10 @@ fn load_program_with_rust_profiles(
 
     let spec_roots = spec_roots(args.sleighpath.as_deref());
     let target = args.target.as_deref().unwrap_or("");
-    let mut prog = if args.raw_image {
+    let mut prog = if args.raw_image && matches!(defaults, DriverDefaults::RawView) {
+        Bootstrap::new(&spec_roots).target(target).arm_isa(args.isa)
+            .raw_view(&binary, args.base.expect("raw parser requires --base"))
+    } else if args.raw_image {
         // (kuna `--jobs`) A raw image's discovery (`rawdiscover`) is a serial
         // sweep and descent, not the lane-parallel object walk, so the decode
         // lanes have nothing to run. Say so, rather than accept the flag and do
@@ -3014,6 +3020,7 @@ pub(crate) fn parse_args_with_filters(
     let mut names: Option<Vec<String>> = None;
     let mut addrs: Vec<EntrySelector> = Vec::new();
     let mut entry_seeds: Vec<EntrySelector> = Vec::new();
+    let mut lists = ListReader::default();
     let mut no_vars = false;
     let mut omit = Omit::default();
     let mut coverage = false;
@@ -3025,6 +3032,7 @@ pub(crate) fn parse_args_with_filters(
     let mut assert_strict = false;
     let mut types: Vec<String> = Vec::new();
     let mut types_cpp: Option<String> = None;
+    let mut svd: Option<String> = None;
     let mut mode: Option<String> = None;
     let mut slice: Option<String> = None;
     let mut target: Option<String> = None;
@@ -3071,17 +3079,27 @@ pub(crate) fn parse_args_with_filters(
             "--coverage" if cmd == "decompile-all" => coverage = true,
             "--functions" => {
                 let v = take(argv, &mut i, "--functions")?;
-                names = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
+                let list = names.get_or_insert_with(Vec::new);
+                match lists.read_names("--functions", &v)? {
+                    Listed::Inline(v) => list.extend(
+                        v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                    ),
+                    Listed::File { entries, .. } => list.extend(entries.into_iter().map(|(_, name)| name)),
+                }
             }
             "--addr" | "--entry" => {
                 let flag = a;
                 let v = take(argv, &mut i, flag)?;
-                let selector = parse_entry_selector(&v)?;
+                let selectors = lists.read(flag, &v)?.parse_each(flag, parse_entry_selector, |entry| {
+                    parse_entry_selector(entry).or_else(|e| {
+                        crate::listfile::declared_start(entry).map(EntrySelector::Numeric).ok_or(e)
+                    })
+                })?;
                 if flag == "--entry" {
                     saw_entry = true;
-                    entry_seeds.push(selector);
+                    entry_seeds.extend(selectors);
                 } else {
-                    addrs.push(selector);
+                    addrs.extend(selectors);
                 }
             }
             "--define-function" => {
@@ -3095,6 +3113,11 @@ pub(crate) fn parse_args_with_filters(
             "--assert-strict" => assert_strict = true,
             "--types" => types.push(take(argv, &mut i, "--types")?),
             "--types-cpp" => types_cpp = Some(take(argv, &mut i, "--types-cpp")?),
+            "--svd" if cmd != "functions" => {
+                if svd.replace(take(argv, &mut i, "--svd")?).is_some() {
+                    return Err("only one --svd file is allowed per image".into());
+                }
+            }
             "--jobs" if jobs_flag => {
                 let v = take(argv, &mut i, "--jobs")?;
                 (jobs, jobs_auto) = jobs::parse_jobs(&v)?;
@@ -3210,7 +3233,7 @@ pub(crate) fn parse_args_with_filters(
     }
 
     let binary = binary.ok_or_else(|| format!("{cmd} requires <binary>"))?;
-    let assertions = crate::assertdecl::with_types(&types, types_cpp.as_deref(), assertions)?;
+    let assertions = crate::assertdecl::with_imports(&types, types_cpp.as_deref(), svd.as_deref(), assertions)?;
     if filters.rust_signature_manifest.is_some() {
         if apply_rust_signatures.is_some() {
             return Err("--rust-signature-manifest and --apply-rust-signatures are exclusive".into());
@@ -3327,6 +3350,9 @@ pub(crate) fn parse_args_with_filters(
                 "--jobs does not apply to --raw-image input (the entry seeds are the load)"
                     .into(),
             );
+        }
+        if svd.is_some() {
+            return Err("--svd requires --jobs 1".into());
         }
         if !assertions.is_empty() && (cmd != "decompile-all" || assertions.iter().any(|directive|
             !matches!(directive.body, kuna_console::assertions::Body::JumpTable { .. })))
@@ -3447,7 +3473,7 @@ fn parse_entry_selector(s: &str) -> Result<EntrySelector, String> {
 
 fn usage_decompile_all() {
     eprintln!(
-        "usage: kuna decompile-all <binary> [--json] [--functions a,b,..] [--addr 0xVMA].. \\\n\
+        "usage: kuna decompile-all <binary> [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. \\\n\
          \x20                   [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--coverage] \\\n\
          \x20                   [--max-fn-seconds N] [--max-fn-memory MiB] \\\n\
          \x20                   [--mode auto|reliable|aggressive|fast] \\\n\
@@ -3455,6 +3481,7 @@ fn usage_decompile_all() {
          \x20                   [--filter REGEX] [--min-size N] [--max-size N] \\\n\
          \x20                   [--reachable-from <name|0xaddr>] [--sort addr|size|name] [--limit N] \\\n\
          \x20                   [--summary] [--define-function S[-E][=N]|@FILE].. \\\n\
+         \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \x20                   [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
          \n\
@@ -3512,6 +3539,13 @@ fn usage_decompile_all() {
          --define-function <start[-end][=name] | @file> (repeatable) declares where a\n\
          function starts and ends: start names an entry discovery missed, the\n\
          exclusive end bounds its flow so it stops swallowing its neighbours.\n\
+         --svd FILE maps CMSIS-SVD peripheral registers as named volatile globals\n\
+         in a serial decompilation (--jobs 1).\n\
+         \n\
+         --functions and --addr are repeatable and add up. @FILE reads the list\n\
+         from a file, one entry per line with # comments (an --addr file may hold\n\
+         --define-function lines and selects their starts); @- reads stdin, and\n\
+         @@NAME is the name @NAME.\n\
          \n\
          Triage (narrows the run BEFORE decompiling, so it is also what makes it\n\
          cheap): --filter REGEX matches the name or any alias; --min-size/--max-size\n\

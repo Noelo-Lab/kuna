@@ -904,13 +904,13 @@ impl Action for ActionConstantPtr {
 
 /// C++ `ActionConstantPtr::searchForSpaceAttribute` (coreaction.cc:972): from a
 /// constant, walk forward through INT_ADD/COPY/INDIRECT/MULTIEQUAL (up to 3 hops)
-/// looking for a LOAD/STORE whose space-id constant names the access space, or a
-/// pointer data-type carrying a space attribute.  Returns the discovered space or
+/// looking for the address operand of a LOAD or STORE, or a pointer data-type
+/// carrying a space attribute. Returns the discovered space or
 /// `None`.
 fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) -> Option<Rc<AddrSpace>> {
     for _ in 0..3 {
         // If the Varnode is explicitly a pointer carrying a space attribute, use it.
-        let dt = Rc::clone(data.vbank().get(vn)?.get_type());
+        let dt = data.vbank().get(vn)?.get_type();
         if dt.get_metatype() == type_metatype::TYPE_PTR {
             if let Some(spc) = dt.get_pointer_space() {
                 if spc.get_addr_size() as int4 == data.vbank().get(vn)?.get_size() {
@@ -934,34 +934,22 @@ fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) 
                     None => break,
                 }
             }
-            OpCode::CPUI_LOAD => {
-                let in0 = data.obank().get(op)?.get_in(0)?;
-                return Some(space_from_const(data, in0));
-            }
-            OpCode::CPUI_STORE => {
-                let in1 = data.obank().get(op)?.get_in(1)?;
-                if in1 == vn {
-                    let in0 = data.obank().get(op)?.get_in(0)?;
-                    return Some(space_from_const(data, in0));
+            OpCode::CPUI_LOAD | OpCode::CPUI_STORE => {
+                let access = data.obank().get(op)?;
+                if access.get_in(1) != Some(vn) {
+                    return None;
                 }
-                return None;
+                return Some(space_from_const(data, access.get_in(0)?));
             }
             _ => return None,
         }
     }
-    // C++ tail descend scan: any LOAD/STORE reading vn directly.
-    let descend: Vec<OpId> = data.vbank().get(vn)?.descend_iter().collect();
-    for op in descend {
-        let opc = data.obank().get(op)?.code();
-        if opc == OpCode::CPUI_LOAD {
-            let in0 = data.obank().get(op)?.get_in(0)?;
-            return Some(space_from_const(data, in0));
-        } else if opc == OpCode::CPUI_STORE {
-            let in1 = data.obank().get(op)?.get_in(1)?;
-            if in1 == vn {
-                let in0 = data.obank().get(op)?.get_in(0)?;
-                return Some(space_from_const(data, in0));
-            }
+    for op in data.vbank().get(vn)?.descend_iter() {
+        let access = data.obank().get(op)?;
+        if matches!(access.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE)
+            && access.get_in(1) == Some(vn)
+        {
+            return Some(space_from_const(data, access.get_in(0)?));
         }
     }
     None
@@ -1072,6 +1060,45 @@ fn check_call_input(data: &Funcdata, op: OpId, slot: int4) -> bool {
     data.get_arch().infer_pointers()
 }
 
+/// Whether a constant in a word-addressed `spc` has neither an address use in
+/// `spc` nor an exact function entry (accepted on the function-entry escape's
+/// two readings).
+fn lacks_word_address_use(
+    data: &Funcdata,
+    spc: &Rc<AddrSpace>,
+    vn: VarnodeId,
+    op: OpId,
+    opc: OpCode,
+    numeric: &HashSet<uintb>,
+    op_addr: &Address,
+) -> bool {
+    let Some(constant) = data.vbank().get(vn) else {
+        return false;
+    };
+    let (offset, size) = (constant.get_offset(), constant.get_size());
+    search_for_space_attribute(data, vn, op).is_none_or(|access| access.get_index() != spc.get_index())
+        && !(crate::kuna_inferfuncentry::entry_escape_applies(opc, numeric.contains(&offset))
+            && kuna_const_is_function_entry(data, spc, offset, size, op_addr))
+}
+
+/// Whether `op` COPYs into the unlocked stack-base register. That register's
+/// inferred pointer type is not by itself an address use.
+fn copies_to_inferred_stack_base(data: &Funcdata, op: OpId) -> bool {
+    let Some(copy) = data.obank().get(op).filter(|o| o.code() == OpCode::CPUI_COPY) else {
+        return false;
+    };
+    let Some(out) = copy.get_out().and_then(|id| data.vbank().get(id)) else {
+        return false;
+    };
+    let Some(base) = data.get_arch().manage().get_stack_space().and_then(|s| s.get_spacebase(0).ok()) else {
+        return false;
+    };
+    !out.is_type_lock()
+        && out.get_size() as u32 == base.size
+        && out.get_offset() == base.offset
+        && out.get_addr().get_space().zip(base.space.as_ref()).is_some_and(|(a, b)| a.get_index() == b.get_index())
+}
+
 /// C++ `ActionConstantPtr::isPointer` (coreaction.cc:1085): determine if the given
 /// constant Varnode might be a pointer; if so return the global Symbol it points
 /// to and the resolved Address (the C++ `rampoint`).  `full_encoding` receives the
@@ -1092,9 +1119,15 @@ fn is_pointer(
 
     let mut needexacthit;
     let rampoint;
-    // Are we explicitly marked as a pointer?
-    let read_facing_meta = data.vbank().get(vn)?.get_type_read_facing(op).get_metatype();
-    if read_facing_meta == type_metatype::TYPE_PTR {
+    let constant = data.vbank().get(vn)?;
+    if constant.get_type_read_facing(op).get_metatype() == type_metatype::TYPE_PTR {
+        if spc.get_word_size() != 1
+            && !constant.is_type_lock()
+            && copies_to_inferred_stack_base(data, op)
+            && lacks_word_address_use(data, spc, vn, op, OpCode::CPUI_COPY, numeric, &op_addr)
+        {
+            return None;
+        }
         rampoint = glb.resolve_constant(spc, vn_offset, vn_size, &op_addr, full_encoding).ok()?;
         needexacthit = false;
     } else {
@@ -1183,6 +1216,9 @@ fn is_pointer(
             _ => true,
         };
         if !declared_ok {
+            return None;
+        }
+        if spc.get_word_size() != 1 && lacks_word_address_use(data, spc, vn, op, opc, numeric, &op_addr) {
             return None;
         }
         rampoint = glb.resolve_constant(spc, vn_offset, vn_size, &op_addr, full_encoding).ok()?;
@@ -1396,6 +1432,7 @@ impl Action for ActionDeindirect {
                     .and_then(|ty| ty.get_code_prototype().cloned())
                     .and_then(|proto| crate::kuna_typedcallabi::admit(data, proto));
                 if let Some(proto) = proto {
+                    let proto = crate::p4_calls::kuna_jnigetenv::specialized(data, op, &proto).unwrap_or(proto);
                     let pending = data.has_restart_pending();
                     let mut fc = data.replace_call_specs(i);
                     let mut recovered = crate::fspec::FuncProto::new();
@@ -2206,6 +2243,31 @@ fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
     }
 }
 
+/// Native SVE CNTB and the scalar word broadcast only define their result.
+fn dc_discardable_call(data: &Funcdata, op: OpId) -> bool {
+    if crate::kuna_roundingops::is_pure_call(data, op) {
+        return true;
+    }
+    let arch = data.get_arch();
+    if arch.sve_cntb_userop.is_none() && arch.sve_dup_s_userop.is_none() {
+        return false;
+    }
+    let o = data.obank().get(op).expect("deadcode: stale op");
+    if o.code() != OpCode::CPUI_CALLOTHER {
+        return false;
+    }
+    let Some(id) = o.get_in(0).and_then(|vn| data.vbank().get(vn)).filter(|vn| vn.is_constant()) else {
+        return false;
+    };
+    let size = o.get_out().and_then(|vn| data.vbank().get(vn)).map(|vn| vn.get_size());
+    let expected = match (o.num_input(), size) {
+        (3, Some(8)) => arch.sve_cntb_userop,
+        (2, Some(32)) if o.get_in(1).and_then(|vn| data.vbank().get(vn)).is_some_and(|vn| vn.get_size() == 4) => arch.sve_dup_s_userop,
+        _ => None,
+    };
+    expected.map(u64::from) == Some(id.get_offset())
+}
+
 /// C++ `ActionDeadCode::neverConsumed` (coreaction.cc:3971): a Varnode none of
 /// whose bits are consumed is eliminated — every reader's input is replaced
 /// with a zero constant, and its defining op is destroyed (calls keep the op
@@ -2227,7 +2289,7 @@ fn dc_never_consumed(data: &mut Funcdata, vn: VarnodeId) -> bool {
         data.op_set_input(op, zero, slot).expect("neverConsumed: opSetInput");
     }
     let op = data.vbank().get(vn).expect("neverConsumed: stale vn").get_def().expect("def");
-    if data.obank().get(op).expect("neverConsumed: stale op").is_call() && !crate::kuna_roundingops::is_pure_call(data, op) {
+    if data.obank().get(op).expect("neverConsumed: stale op").is_call() && !dc_discardable_call(data, op) {
         data.op_unset_output(op);
     } else {
         data.op_destroy(op);
@@ -2527,7 +2589,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
         data.obank_mut().get_mut(op).expect("deadcode: stale op").clear_indirect_source();
         let (is_call, is_assignment, opc, n) = {
             let o = data.obank().get(op).expect("deadcode: stale op");
-            (o.is_call() && !crate::kuna_roundingops::is_pure_call(data, op), o.is_assignment(), o.code(), o.num_input())
+            (o.is_call() && !dc_discardable_call(data, op), o.is_assignment(), o.code(), o.num_input())
         };
         if is_call {
             if data.obank().get(op).expect("stale op").is_call_without_spec() {
@@ -2651,7 +2713,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
                 // Not even vacuously consumed -> remove the defining op.
                 let op = data.vbank().get(vn).expect("sweep: stale vn").get_def().expect("def");
                 changecount += 1;
-                if data.obank().get(op).expect("sweep: stale op").is_call() && !crate::kuna_roundingops::is_pure_call(data, op) {
+                if data.obank().get(op).expect("sweep: stale op").is_call() && !dc_discardable_call(data, op) {
                     data.op_unset_output(op);
                 } else {
                     data.op_destroy(op);

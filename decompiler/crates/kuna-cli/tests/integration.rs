@@ -1,4 +1,7 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
+#[path = "cxx_allocation_operators.rs"]
+mod cxx_allocation_operators;
+
 #[path = "ppc32_computed_lr.rs"]
 mod ppc32_computed_lr;
 #[path = "mips_elf_selection.rs"]
@@ -8,6 +11,8 @@ mod return_branch_cli;
 #[path = "riscv_zcmp.rs"]
 mod riscv_zcmp;
 mod common;
+#[path = "android_jni.rs"]
+mod android_jni;
 #[path = "rust_signature_summary.rs"]
 mod rust_signature_summary;
 #[path = "sparc_prologue_start.rs"]
@@ -51,8 +56,13 @@ mod archive_members_cli;
 
 #[path = "assert_callee.rs"]
 mod assert_callee;
+#[path = "assert_named_data.rs"]
+mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
 mod stated_jump_targets;
+
+#[path = "assert_import.rs"]
+mod assert_import;
 
 #[path = "array_member_bits.rs"]
 mod array_member_bits;
@@ -169,6 +179,8 @@ mod caller_stack_cli;
 mod castnarrow_round_trip;
 #[path = "sdivpow2_round_trip.rs"]
 mod sdivpow2_round_trip;
+#[path = "selectarith_round_trip.rs"]
+mod selectarith_round_trip;
 #[path = "strlenscan_round_trip.rs"]
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
@@ -281,6 +293,8 @@ mod entry_ret_dispatch_cli;
 
 #[path = "entry_selectors.rs"]
 mod entry_selectors;
+#[path = "selection_files_cli.rs"]
+mod selection_files_cli;
 
 #[path = "explicit_branch_assertion_cli.rs"]
 mod explicit_branch_assertion_cli;
@@ -342,14 +356,35 @@ mod retshape_round_trip;
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
 
+#[path = "bitswitch_round_trip.rs"]
+mod bitswitch_round_trip;
+
 #[path = "rangetest_round_trip.rs"]
 mod rangetest_round_trip;
+
+#[path = "chainassoc_round_trip.rs"]
+mod chainassoc_round_trip;
+
+#[path = "dropjump_round_trip.rs"]
+mod dropjump_round_trip;
+
+#[path = "callkeep_round_trip.rs"]
+mod callkeep_round_trip;
+
+#[path = "argkeep_round_trip.rs"]
+mod argkeep_round_trip;
 
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
 
 #[path = "tailform_noreturn_round_trip.rs"]
 mod tailform_noreturn_round_trip;
+#[path = "fatalchain_round_trip.rs"]
+mod fatalchain_round_trip;
+#[path = "flag_select_round_trip.rs"]
+mod flag_select_round_trip;
+#[path = "chain_select_round_trip.rs"]
+mod chain_select_round_trip;
 
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;
@@ -388,6 +423,10 @@ mod narrow_extension;
 
 #[path = "narrow_switch_labels.rs"]
 mod narrow_switch_labels;
+#[path = "narrow_compare_emission.rs"]
+mod narrow_compare_emission;
+#[path = "narrow_multiply_emission.rs"]
+mod narrow_multiply_emission;
 
 #[path = "narrow_zext_returns.rs"]
 mod narrow_zext_returns;
@@ -580,6 +619,9 @@ mod unpack_pklite_cli;
 #[path = "unstructured_goto_cli.rs"]
 mod unstructured_goto_cli;
 
+#[path = "svd_cli.rs"]
+mod svd_cli;
+
 #[path = "variadic_return_register.rs"]
 mod variadic_return_register;
 
@@ -639,6 +681,9 @@ mod xrefs_switch_case_calls;
 
 #[path = "xrefs_unflagged_cli.rs"]
 mod xrefs_unflagged_cli;
+
+#[path = "xrefs_unread_tables.rs"]
+mod xrefs_unread_tables;
 
 #[path = "zero_extended_returns.rs"]
 mod zero_extended_returns;
@@ -722,6 +767,8 @@ mod x87_register_payload;
 #[path = "x87_free_operands.rs"]
 mod x87_free_operands;
 
+#[path = "prototype_inputs.rs"]
+mod prototype_inputs;
 #[path = "prototype_call_mechanisms.rs"]
 mod prototype_call_mechanisms;
 #[path = "ppc64_global_entry_toc.rs"]
@@ -801,6 +848,9 @@ mod intermediate_float_rounding;
 
 #[path = "pointer_slot_casts.rs"]
 mod pointer_slot_casts;
+
+#[path = "ptradd_absolute_index.rs"]
+mod ptradd_absolute_index;
 
 #[path = "implied_word_casts.rs"]
 mod implied_word_casts;
@@ -922,6 +972,8 @@ mod high_address_branches;
 
 #[path = "mips_import_flow.rs"]
 mod mips_import_flow;
+#[path = "octeon_elf32.rs"]
+mod octeon_elf32;
 
 #[path = "qualified_call.rs"]
 mod qualified_call;
@@ -952,6 +1004,8 @@ mod nullable_relocations;
 
 #[path = "call_site_prototype.rs"]
 mod call_site_prototype;
+#[path = "homespill_assert.rs"]
+mod homespill_assert;
 
 #[path = "xrefs_immutable_got.rs"]
 mod xrefs_immutable_got;
@@ -963,3 +1017,9 @@ mod types_header;
 mod assert_storage_names;
 #[path = "bounds_checked_prototypes.rs"]
 mod bounds_checked_prototypes;
+
+#[path = "post_call_resume.rs"]
+mod post_call_resume;
+
+#[path = "avr_ptr_machine_cast.rs"]
+mod avr_ptr_machine_cast;

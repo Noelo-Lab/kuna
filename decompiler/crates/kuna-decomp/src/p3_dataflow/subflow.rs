@@ -4539,7 +4539,7 @@ impl SplitDatatype {
         }
         if data.get_arch().byte_store_width {
             let big = data.vbank().get(out_vn).expect("stale out").get_space().is_big_endian();
-            if super::kuna_bytestorewidth::keeps_constant_whole(data, in_vn, out_type, big) {
+            if super::kuna_bytestorewidth::keeps_constant_whole(data, copy_op, in_vn, out_type, big) {
                 return Ok(false);
             }
         }
@@ -4718,7 +4718,7 @@ impl SplitDatatype {
         if data.get_arch().byte_store_width && load_op.is_none() {
             let store_in0 = data.obank().get(store_op).expect("stale store").get_in(0).expect("store in0");
             let big = space_from_const(data, store_in0).is_big_endian();
-            if super::kuna_bytestorewidth::keeps_constant_whole(data, in_vn, out_type, big) {
+            if super::kuna_bytestorewidth::keeps_constant_whole(data, store_op, in_vn, out_type, big) {
                 return Ok(false);
             }
         }

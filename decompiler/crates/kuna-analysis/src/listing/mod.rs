@@ -64,8 +64,10 @@ mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;
 mod kuna_switchextent;
+mod kuna_switchflow;
 mod kuna_switchtable;
 mod kuna_thumbswitch;
+mod kuna_unreadtable;
 mod kuna_a32switch;
 mod kuna_x86listingswitch;
 pub(crate) mod kuna_decodememo;
@@ -669,6 +671,14 @@ impl Listing {
         }
     }
 
+    /// Test-only: the same Listing with `refs` as its cross-reference model.
+    #[cfg(test)]
+    pub(crate) fn with_refs_for_test(mut self, refs: Vec<Reference>) -> Listing {
+        self.refs = kuna_compactrefs::ReferenceIndex::new(refs);
+        self.has_refs = true;
+        self
+    }
+
     /// Seed the discovered-function model's `has_no_return` / `call_fixup` flags
     /// from the load-time Known passes (the `noreturn_known` / `callfixup` pass
     /// outputs, by entry VMA), so a Listing consumer can skip already-modeled
@@ -977,6 +987,7 @@ mod tests {
         Insn {
             addr,
             len: 1,
+            call_count: 0,
             fall_through: addr.checked_add(1),
             flow: Default::default(),
             flows: Vec::new(),
@@ -1066,7 +1077,7 @@ mod tests {
                 assert!(resumed.function_at(0x100510).is_none());
                 let partition = |listing: &Listing| {
                     listing.instructions()
-                        .map(|(&at, insn)| (at, insn.len, insn.fall_through, insn.flow, insn.flows.clone()))
+                        .map(|(&at, insn)| (at, insn.len, insn.fall_through, insn.flow, insn.call_count, insn.flows.clone()))
                         .collect::<Vec<_>>()
                 };
                 assert_eq!(partition(&resumed), partition(&fresh));

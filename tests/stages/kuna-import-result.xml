@@ -1,0 +1,215 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/wrappers.so</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>map prototype discard void discard(char *s);</com>
+  <com>load function length</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map prototype record int record(int x);</com>
+  <com>load function local_discard</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function literal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function discard</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function discard_callback</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function unstated</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function reset</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function store_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function regular</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function locate_char</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function separate</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function conditional</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option passthrough off</com>
+  <com>load function length</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option passthrough bodies</com>
+  <com>load function length</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/mips-wrappers.so</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>load function length</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/i386-wrappers.so</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>load function compare</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function literal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function replaced</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/boundaries.so</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>map return unknown::%RAX uint8</com>
+  <com>load function consume_line</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function constant_unknown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map prototype 0x1030 int4 local_target(int4 x);</com>
+  <com>load function through_local</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function seventh</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/mips-wrappers.so</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>map prototype 0x12fc int4 unknown(int4 x);</com>
+  <com>load function unstated</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/i386-boundaries.elf</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>load function untouched</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function saved</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/aarch64-boundaries.so</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>load function checked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/import-result/ppc32-boundaries.elf</com>
+  <com>read symbols</com>
+  <com>option passthrough on</com>
+  <com>load function untouched</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function index_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="import result: forward size_t" min="1" max="1">uint8 length\(char \*a0\)</stringmatch>
+<stringmatch name="import result: forward signed int" min="2" max="2">int4 compare\(</stringmatch>
+<stringmatch name="import result: return the length with either call sequence" min="3" max="3">uint[48] (length|regular)\(char \*a0\)
+\{
+  return strlen\(a0\);</stringmatch>
+<stringmatch name="import result: return the comparison" min="2" max="2">  return memcmp\(a0,a1,a2\);</stringmatch>
+<stringmatch name="import result: off and bodies keep the length wrapper void" min="2" max="2">void length\(char \*a0\)</stringmatch>
+<stringmatch name="import result: off and bodies keep the comparison wrapper void" min="2" max="2">void compare\(</stringmatch>
+<stringmatch name="import result: declared void wrapper" min="1" max="1">void discard\(char \*s\)
+\{
+  strlen\(s\);.*$
+\}</stringmatch>
+<stringmatch name="import result: void import" min="1" max="1">void release\(void \*a0\)</stringmatch>
+<stringmatch name="import result: unknown import" min="1" max="1">void unstated\(void\)</stringmatch>
+<stringmatch name="import result: keep the post-call store" min="1" max="1">void store_after\(.*\)
+\{
+  strlen\(a0\);
+  \*a1 = 0x2a;</stringmatch>
+<stringmatch name="import result: keep the clobber" min="1" max="1">reset\(.*\)
+\{
+  strlen\(a0\);
+  return 0;</stringmatch>
+<stringmatch name="import result: keep independent result" min="1" max="1">separate\(.*\)
+\{
+  strlen\(a0\);
+  return [^;]+;</stringmatch>
+<stringmatch name="import result: regular call and return" min="1" max="1">uint8 regular\(char \*a0\)</stringmatch>
+<stringmatch name="import result: forward a pointer through a GOT slot" min="1" max="1">char \* *locate_char\(.*\)
+\{
+  return strchr\(a0,a1\);</stringmatch>
+<stringmatch name="import result: preserve the alternative return" min="1" max="1">  if \(!a0\)
+    return 0;</stringmatch>
+<stringmatch name="import result: MIPS returns the declared word through the mode switch" min="1" max="1">uint4 length\(char \*a0\)
+\{
+  return strlen\(a0\);</stringmatch>
+<stringmatch name="import result: a call supplied only a literal keeps its wrapper void" min="2" max="2">void literal\(void\)</stringmatch>
+<stringmatch name="import result: a local declared callee remains outside import recovery" min="1" max="1">void local_discard\(int4 a0\)</stringmatch>
+<stringmatch name="import result: i386 forwards the arguments on its stack" min="1" max="1">int4 compare\(void \*a0,void \*a1,uint4 a2\)
+\{
+  return memcmp\(a0,a1,a2\);</stringmatch>
+<stringmatch name="import result: an internal callback with no declared result stays void" min="1" max="1">void discard_callback\(char \*a0\)
+\{
+  strlen\(a0\);.*$
+\}</stringmatch>
+<stringmatch name="import result: overwriting an incoming stack slot kills the forwarded argument" min="1" max="1">void replaced\(void\)
+\{
+  strlen\("fixed"\);</stringmatch>
+<stringmatch name="import result: output alone does not declare zero arguments" min="1" max="1">void constant_unknown\(void\)</stringmatch>
+<stringmatch name="import result: a PLT jump slot bound to a definition is local" min="1" max="1">void through_local\(int4 a0\)</stringmatch>
+<stringmatch name="import result: a stub marker may coincide with an undefined MIPS symbol" min="1" max="1">int4 unstated\(int4 a0\)
+\{
+  return unknown\(a0\);</stringmatch>
+<stringmatch name="import result: a tail jump keeps the incoming stack slot" min="1" max="1">uint4 untouched\(char \*a0\)
+\{
+  return strlen\(a0\); // tail-call</stringmatch>
+<stringmatch name="import result: overwriting the slot after its load preserves the snapshot" min="1" max="1">uint4 saved\(char \*a0\)
+\{
+  return strlen\(a0\);</stringmatch>
+<stringmatch name="import result: an incoming stack argument feeds a register formal" min="1" max="1">len = strlen\(a6\);.*$
+  return len;</stringmatch>
+<stringmatch name="import result: a trap leaves just one normal return" min="1" max="1">uint8 checked\(char \*a0\)
+\{
+  if \(a0\)
+    return strlen\(a0\);</stringmatch>
+<stringmatch name="import result: the loop consumes the result in its exit test" min="1" max="1">void consume_line\(.*\)
+\{
+  while \(getc\(a0\) != 10\)</stringmatch>
+<stringmatch name="import result: a PowerPC code stub uses its separate slot" min="1" max="1">uint4 untouched\(char \*a0\)
+\{
+  return strlen\(a0\);$</stringmatch>
+<stringmatch name="import result: an indexed load consumes the PPC return register" min="1" max="1">void index_read\(</stringmatch>
+</decompilertest>

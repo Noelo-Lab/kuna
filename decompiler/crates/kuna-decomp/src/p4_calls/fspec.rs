@@ -998,6 +998,15 @@ pub mod param_trial_flags {
     /// (kuna) `passthrough`: the caller forwards its own incoming register
     /// here untouched and the callee takes it, so the slot is filled.
     pub const FORWARDED: uint4 = 0x4000;
+    /// (kuna) The value at every live RETURN is the register an epilogue pop
+    /// wrote.
+    pub const EPILOGUE_POP: uint4 = 0x8000;
+    /// (kuna) `armfloatargs`: the AAPCS-VFP back-fill slot, holding only what
+    /// the caller left there; no later argument fills it.
+    pub const BACKFILL_HOLE: uint4 = 0x10000;
+    /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
+    /// by a copy out of this one.
+    pub const COPIED_CONST: uint4 = 0x20000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1025,6 +1034,8 @@ pub struct ParamTrial {
     /// Argument position if a fixed arg of a varargs function, else -1 (C++
     /// `fixedPosition`).
     fixed_position: int4,
+    /// (kuna) `copiedconst`: the register the noted constant is copied into.
+    copied_into: Option<Address>,
 }
 
 impl ParamTrial {
@@ -1038,6 +1049,7 @@ impl ParamTrial {
             entry: None,
             offset: -1,
             fixed_position: -1,
+            copied_into: None,
         }
     }
 
@@ -1176,7 +1188,21 @@ impl ParamTrial {
     pub fn is_callee_filled(&self) -> bool { self.flags & param_trial_flags::CALLEE_FILLED != 0 }
     /// (kuna) `passthrough`: the caller forwards the callee's parameter here.
     pub fn set_forwarded(&mut self) { self.flags |= param_trial_flags::FORWARDED; }
+    /// (kuna) `copiedconst`: a constant the call also takes in the earlier
+    /// register at `into`.
+    pub fn set_copied_const(&mut self, into: Address) {
+        self.flags |= param_trial_flags::COPIED_CONST;
+        self.copied_into = Some(into);
+    }
+    pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
+    pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
+    /// (kuna) The value at every live RETURN is the register an epilogue pop wrote.
+    pub fn set_epilogue_pop(&mut self) { self.flags |= param_trial_flags::EPILOGUE_POP; }
+    pub fn has_epilogue_pop(&self) -> bool { self.flags & param_trial_flags::EPILOGUE_POP != 0 }
+    /// (kuna) `armfloatargs`: this is the back-fill slot below doubles.
+    pub fn set_backfill_hole(&mut self) { self.flags |= param_trial_flags::BACKFILL_HOLE; }
+    pub fn is_backfill_hole(&self) -> bool { self.flags & param_trial_flags::BACKFILL_HOLE != 0 }
 
     /// Does this show solid movement into the Varnode (C++ `hasAncestorSolid`)?
     pub fn has_ancestor_solid(&self) -> bool {
@@ -2234,6 +2260,9 @@ impl ParamListStandard {
     /// places those doubles past the pair without this slot, so leaving it out
     /// keeps the remaining parameters in the storage the convention assigns. A
     /// slot the body reads on entry, such as one spilled at -O0, is a parameter.
+    /// A later hit counts only through a trial that is active or used: the
+    /// scratch `s13` and `d7` an -O0 caller computes in still hold values at
+    /// the call, and are no arguments.
     fn backfill_hole(&self, active: &ParamActive, hitlist: &[Option<usize>], grp: usize) -> bool {
         if !self.backfill_holes || grp == 0 {
             return false;
@@ -2260,12 +2289,48 @@ impl ParamListStandard {
         if !paired || !hitlist[grp - 1].is_some_and(|e| float(e, 4)) {
             return false;
         }
+        let live = |e: usize| {
+            (0..active.get_num_trials()).any(|t| {
+                let trial = active.get_trial(t);
+                trial.get_entry() == Some(e) && (trial.is_active() || trial.is_used())
+            })
+        };
         let mut later = hitlist[grp + 1..]
             .iter()
             .flatten()
-            .filter(|&&e| self.entry[e].get_type() == type_class::TYPECLASS_FLOAT)
+            .filter(|&&e| self.entry[e].get_type() == type_class::TYPECLASS_FLOAT && live(e))
             .peekable();
         later.peek().is_some() && later.all(|&e| float(e, 8))
+    }
+
+    /// (kuna) `armfloatargs`: a single-precision trial in the back-fill slot
+    /// ([`Self::backfill_hole`]) that holds only what the caller left there, no
+    /// value it wrote for the call, is that hole, which no later argument fills:
+    /// `sink_fd(f, d * 2.0)` passes `f` in s0 and the double in d1, and s1 still
+    /// holding half of the caller's entry d0 is no argument.
+    fn drop_held_backfill(&self, active: &mut ParamActive, hitlist: &mut [Option<usize>]) {
+        if !self.backfill_holes {
+            return;
+        }
+        for grp in 1..hitlist.len() {
+            let Some(e) = hitlist[grp] else { continue };
+            if self.entry[e].get_type() != type_class::TYPECLASS_FLOAT || self.entry[e].get_size() != 4 {
+                continue;
+            }
+            let trials: Vec<int4> =
+                (0..active.get_num_trials()).filter(|&t| active.get_trial(t).get_entry() == Some(e)).collect();
+            if trials.iter().any(|&t| active.get_trial(t).is_active() || active.get_trial(t).is_unref()) {
+                continue;
+            }
+            hitlist[grp] = None;
+            if self.backfill_hole(active, hitlist, grp) {
+                for t in trials {
+                    active.get_trial_mut(t).set_backfill_hole();
+                }
+            } else {
+                hitlist[grp] = Some(e);
+            }
+        }
     }
 
     /// (kuna) `armfloatreturn`: the d-register entry that fills the hole at
@@ -3065,6 +3130,8 @@ impl ParamListStandard {
             }
         }
 
+        self.drop_held_backfill(active, &mut hitlist);
+
         // Fill in unreferenced trials for missing groups.  `i` is the group
         // index (passed to selectUnreferenceEntry), not just a position.
         let mut covered = 0usize;
@@ -3496,7 +3563,7 @@ impl ParamListStandard {
             };
             // (kuna) `calleefilledarg`: a hole the callee fills itself is
             // never materialised as an argument.
-            if defnouse || active.is_callee_filled(i) {
+            if defnouse || active.is_callee_filled(i) || active.get_trial(i).is_backfill_hole() {
                 continue;
             }
             if !is_act {
@@ -5688,6 +5755,11 @@ impl FuncProto {
             self.store = Some(Box::new(ProtoStoreInternal::new(void_type)));
         }
     }
+    /// Drop the backing store, leaving the prototype as it was before any
+    /// store was attached.
+    pub fn detach_store(&mut self) {
+        self.store = None;
+    }
     /// Borrow the store (panics if none).
     fn store(&self) -> &dyn ProtoStore {
         self.store.as_deref().expect("FuncProto::store: null")
@@ -6969,6 +7041,7 @@ pub struct FuncCallSpecs {
     /// Relative offset of the stack-pointer at the time of this call (C++
     /// `stackoffset`).
     stackoffset: uintb,
+    stackoffset_verified: bool,
     /// Slot containing the temporary stack-tracing placeholder, or -1 if unused
     /// (C++ `stackPlaceholderSlot`).
     stack_placeholder_slot: int4,
@@ -7062,6 +7135,7 @@ impl FuncCallSpecs {
             has_fd: false,
             effective_extrapop: EXTRAPOP_UNKNOWN, // ProtoModel::extrapop_unknown
             stackoffset: OFFSET_UNKNOWN,
+            stackoffset_verified: false,
             stack_placeholder_slot: -1,
             paramshift: 0,
             match_call_count: 0,
@@ -7191,6 +7265,11 @@ impl FuncCallSpecs {
     /// `getSpacebaseOffset`).
     pub fn get_spacebase_offset(&self) -> uintb {
         self.stackoffset
+    }
+
+    /// Callee-entry offset resolved successfully in this caller's canonical stack space.
+    pub(crate) fn verified_spacebase_offset(&self) -> Option<uintb> {
+        (self.stackoffset_verified && self.stackoffset != OFFSET_UNKNOWN).then_some(self.stackoffset)
     }
     /// Determine the side-effect of \b this call on a memory range, first
     /// translating a stack address into the callee's spacebase point of view
@@ -7974,6 +8053,7 @@ impl FuncCallSpecs {
         data: &mut Funcdata,
         phvn: VarnodeId,
     ) -> KunaResult<()> {
+        self.stackoffset_verified = false;
         let refvn_id = {
             let phv = data.vbank().get(phvn).expect("resolveSpacebaseRelative: stale phvn");
             let def = phv.get_def().expect("resolveSpacebaseRelative: phvn not written");
@@ -7985,6 +8065,9 @@ impl FuncCallSpecs {
         };
         let refvn = data.vbank().get(refvn_id).expect("resolveSpacebaseRelative: stale refvn");
         let spacebase = Rc::clone(refvn.get_space());
+        let canonical = spacebase.get_type() == spacetype::IPTR_SPACEBASE
+            && data.get_arch().manage().get_stack_space()
+                .is_some_and(|stack| Rc::ptr_eq(stack, &spacebase));
         // STUB(w6-fspec-3 W4): when spacebase is not IPTR_SPACEBASE the C++ emits
         // data.warningHeader("This function may have set the stack pointer");
         // warningHeader is a W4 Funcdata surface, so the warning is not emitted here.
@@ -7998,6 +8081,7 @@ impl FuncCallSpecs {
                 .get_in(self.stack_placeholder_slot);
             if in_at_slot == Some(phvn) {
                 self.abort_spacebase_relative(data);
+                self.stackoffset_verified = canonical;
                 return Ok(());
             }
         }
@@ -8031,6 +8115,7 @@ impl FuncCallSpecs {
             }
             self.stackoffset = self.stackoffset.wsub(addr.get_offset());
             self.stackoffset = spacebase.wrap_offset(self.stackoffset);
+            self.stackoffset_verified = canonical;
             return Ok(());
         }
         Err(KunaError::lowlevel("Unresolved stack placeholder"))

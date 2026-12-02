@@ -484,6 +484,11 @@ pub fn universal_sched(
         rrow!("doublein", "doubleprecis", crate::double::RuleDoubleIn::new("doubleprecis")),
         rrow!("doubleout", "doubleprecis", crate::double::RuleDoubleOut::new("doubleprecis")),
         rrow!("stackprobeloop", "analysis", crate::kuna_stackprobeloop::RuleStackProbeLoop::new("analysis")),
+        // (kuna deobf) residue rules, inert unless the body's policy asks for them.
+        rrow!("residuelogic", "analysis", crate::kuna_residuerules::RuleResidueLogic::new("analysis")),
+        rrow!("residuearith", "analysis", crate::kuna_residuerules::RuleResidueArith::new("analysis")),
+        rrow!("residuepiece", "analysis", crate::kuna_residuerules::RuleResiduePiece::new("analysis")),
+        rrow!("residuecarry", "analysis", crate::kuna_residuerules::RuleResidueCarry::new("analysis")),
     ];
     oppool1_rules.extend(extra_pool_rules);
 
@@ -873,6 +878,9 @@ pub fn universal_sched(
             act!(crate::p8_structure::kuna_dedupitetail::ActionDedupIteTail::boxed("blockrecovery")),
             // (kuna) tailform: choose the wrapped or guard form of each function-tail
             // `if` by the size of its conditional tail (print-tree edit only).
+            // (kuna `condfold noreturn`) `if (chain) { R } f();` with `f` not
+            // returning prints as `if (!chain) f(); R`, at any depth.
+            act!(crate::p8_structure::kuna_fatalchain::ActionFatalChain::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_retshape::ActionRetShape::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_tailform::ActionTailForm::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_boolret::ActionBoolRet::boxed("blockrecovery")),
@@ -889,6 +897,8 @@ pub fn universal_sched(
             // of the constant if/else P3 RuleConditionalMove cannot fold.
             // Print-only mark; no p-code is touched, so OFF is byte-identical.
             act!(crate::p8_structure::kuna_iteboolean::ActionIteBoolean::boxed("blockrecovery")),
+            // (kuna `condfold auto`) `if (a) { if (b) S }` prints `if (a && b) S`.
+            act!(crate::p8_structure::kuna_nestand::ActionNestAnd::boxed("blockrecovery")),
             // (kuna) paramcopyhoist (option `paramcopyhoist`, default-OFF - a runtime
             // choice).  Re-anchors an unmodified incoming parameter's trim COPY in the
             // entry block so its copy-shadow prints with the other parameter spills.

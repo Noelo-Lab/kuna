@@ -21,7 +21,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use kuna_console::engine::bootstrap_from_object;
+use kuna_console::engine::{bootstrap_from_object, Bootstrap};
 use kuna_console::ifacedecomp::{
     execute, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE,
 };
@@ -114,8 +114,20 @@ fn build_go_flags(
 fn bootstrap(bin: &str) -> kuna_console::engine::ConsoleProgram {
     let specs = repo_root().join("specs");
     let spec_roots = vec![specs.to_str().unwrap().to_string()];
-    let mut prog = bootstrap_from_object(bin, "", &spec_roots)
-        .expect("bootstrap fixture with built processor specs");
+    committed(bootstrap_from_object(bin, "", &spec_roots))
+}
+
+/// [`bootstrap`] for an image held in memory, which `name` only labels.
+fn bootstrap_bytes(name: &str, bytes: &[u8]) -> kuna_console::engine::ConsoleProgram {
+    let specs = repo_root().join("specs");
+    let spec_roots = vec![specs.to_str().unwrap().to_string()];
+    committed(Bootstrap::new(&spec_roots).object_bytes(name, bytes))
+}
+
+fn committed(
+    loaded: kuna_base::error::KunaResult<kuna_console::engine::ConsoleProgram>,
+) -> kuna_console::engine::ConsoleProgram {
+    let mut prog = loaded.expect("bootstrap fixture with built processor specs");
     // The analysis-pass facts are committed at `read symbols` (gated by the per-pass
     // flags), not eagerly at bootstrap — trigger that commit here.
     prog.commit_pending_analysis().expect("analysis commit succeeds");
@@ -335,8 +347,9 @@ fn fast_inventory_walk_leaves_pclntab_functions_to_the_table() {
 
 /// Zero the 4-byte magic of every `pcHeader` in the file at `bin` (a magic
 /// followed by two zero pad bytes, a quantum of 1, 2 or 4 and a pointer size of
-/// 4 or 8), writing the result to `out`. Returns how many were wiped.
-fn wipe_pclntab_magic(bin: &std::path::Path, out: &std::path::Path) -> usize {
+/// 4 or 8). Returns the image and how many were wiped. The image stays in memory:
+/// written out, the Windows one is what antivirus takes a packed Go trojan for.
+fn wipe_pclntab_magic(bin: &std::path::Path) -> (Vec<u8>, usize) {
     let mut bytes = std::fs::read(bin).expect("read fixture");
     let hits: Vec<usize> = bytes
         .windows(8)
@@ -354,8 +367,7 @@ fn wipe_pclntab_magic(bin: &std::path::Path, out: &std::path::Path) -> usize {
     for &i in &hits {
         bytes[i..i + 4].fill(0);
     }
-    std::fs::write(out, bytes).expect("write wiped fixture");
-    hits.len()
+    (bytes, hits.len())
 }
 
 /// A packer that overwrites the `pcHeader` magic leaves the table and
@@ -371,14 +383,14 @@ fn wiped_pclntab_magic_recovers_the_same_functions() {
     for (goos, goarch) in [("linux", "amd64"), ("windows", "amd64"), ("darwin", "arm64"), ("linux", "386")] {
         let dir = std::env::temp_dir().join(format!("kuna_go_wiped_{goos}_{goarch}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let (intact, wiped) = (dir.join("go_stripped"), dir.join("go_wiped"));
+        let intact = dir.join("go_stripped");
         if !build_go(&dir, &intact, goos, goarch, /* strip */ true) {
             let _ = std::fs::remove_dir_all(&dir);
             panic!("installed Go compiler failed to build the {goos}/{goarch} fixture");
         }
-        assert_eq!(wipe_pclntab_magic(&intact, &wiped), 1, "{goos}/{goarch}: one pcHeader to wipe");
-        let inventory = |bin: &std::path::Path| {
-            let prog = bootstrap(bin.to_str().expect("utf8 path"));
+        let (wiped, hits) = wipe_pclntab_magic(&intact);
+        assert_eq!(hits, 1, "{goos}/{goarch}: one pcHeader to wipe");
+        let inventory = |prog: kuna_console::engine::ConsoleProgram| {
             let entries: Vec<(u64, String, u64)> = prog
                 .function_entries_canonical()
                 .into_iter()
@@ -386,8 +398,8 @@ fn wiped_pclntab_magic_recovers_the_same_functions() {
                 .collect();
             (prog, entries)
         };
-        let (_, want) = inventory(&intact);
-        let (prog, got) = inventory(&wiped);
+        let (_, want) = inventory(bootstrap(intact.to_str().expect("utf8 path")));
+        let (prog, got) = inventory(bootstrap_bytes("go_wiped", &wiped));
         assert!(want.iter().any(|e| e.1 == "main.compute"), "{goos}/{goarch}: intact names recovered");
         assert_eq!(got.len(), want.len(), "{goos}/{goarch}: function count");
         assert!(got == want, "{goos}/{goarch}: the wiped image's inventory differs from the intact one");

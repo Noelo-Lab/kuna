@@ -32,6 +32,13 @@ pub struct MipsLinkage {
     pub transfers: Vec<(u64, u64)>,
 }
 
+impl MipsLinkage {
+    /// Entries whose complete instructions and GOT symbol index match a lazy-binding stub.
+    pub(crate) fn stub_entries(&self) -> impl Iterator<Item = u64> + '_ {
+        self.transfers.iter().map(|&(call, _)| call - RESOLVER_CALL)
+    }
+}
+
 /// The class and byte order of a MIPS ELF, with no stubs: what a relocatable
 /// object, which has none, contributes. `None` off MIPS ELF.
 pub fn class_linkage(file: &object::File<'_>) -> Option<MipsLinkage> {
@@ -57,7 +64,12 @@ fn scan_transfers(file: &object::File<'_>) -> Vec<(u64, u64)> {
         return Vec::new();
     }
     let Ok(bytes) = section.data() else { return Vec::new(); };
-    super::elf_plt::mips_stub_identities(file).into_iter().filter_map(|(entry, index)| {
+    let identities = super::elf_plt::mips_stub_identities(file);
+    let mut claimed = std::collections::HashSet::new();
+    let ambiguous: std::collections::HashSet<_> = identities.iter()
+        .filter_map(|&(entry, _)| (!claimed.insert(entry)).then_some(entry)).collect();
+    identities.into_iter().filter_map(|(entry, index)| {
+        if ambiguous.contains(&entry) { return None; }
         if entry & 3 != 0 { return None; }
         let offset = usize::try_from(entry.checked_sub(section.address())?).ok()?;
         if !is_resolver_stub(bytes.get(offset..)?, file.is_little_endian(), index) {
