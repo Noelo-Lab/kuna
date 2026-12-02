@@ -62,6 +62,13 @@ use ghidra_sim::{
     ParsedDoc, SessionTrace, QUERY_COMMAND_IDS,
 };
 
+#[test]
+fn ghidra_sim_cli_oracle_resolves_small_ppc32_imports_at_load() {
+    let binary = repo_root().join("decompiler/crates/kuna-cli/tests/fixtures/ppc32-pic-abi.elf");
+    let oracle = SimOracle::bootstrap(&binary);
+    assert_eq!(oracle.prog.function_named_at(0x1800).as_deref(), Some("extra"));
+}
+
 /// One driven ghidra-mode session over a vendored ELF.
 struct SessionRun {
     oracle: SimOracle,
