@@ -24,6 +24,43 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual([k for k, _, _ in out], ["known", "fixed", "changed", "changed", "mismatch"])
         self.assertEqual(set(c.FAILING), {"mismatch", "unsupported", "fixed", "changed"})
 
+    def test_the_same_bits_in_a_register_the_code_does_not_read_are_not_a_match(self):
+        rv = c.ARCHES["riscv64"]
+        loc = {"size": 16, "pieces": [{"space": "register", "name": "a1", "size": 8},
+                                       {"space": "register", "name": "a0", "size": 8}]}
+        want = bytes(range(16))
+        kind, _, what = c.judge(rv, "w", loc, want, want, want, ["A0", "FA0"], "callee")
+        self.assertEqual(kind, "mismatch")
+        self.assertEqual(what, "kuna reads it from a1 + a0; the compiled callee reads it from A0 + FA0")
+        self.assertEqual(c.judge(rv, "w", loc, want, want, want, ["A0", "A1"], "callee")[0], "match")
+
+    def test_pieces_in_the_right_registers_but_the_wrong_order_are_a_mismatch(self):
+        rv = c.ARCHES["riscv64"]
+        loc = {"size": 16, "pieces": [{"space": "register", "name": "a0", "size": 8},
+                                       {"space": "register", "name": "a1", "size": 8}]}
+        want = bytes(range(16))
+        swapped = want[8:] + want[:8]
+        kind, _, what = c.judge(rv, "w", loc, swapped, want, want, ["A0", "A1"], "callee")
+        self.assertEqual(kind, "mismatch")
+        self.assertIn("out of order", what)
+
+    def test_a_value_no_spot_reaches_or_the_code_alters_is_not_judged(self):
+        rv = c.ARCHES["riscv64"]
+        loc = {"size": 8, "pieces": [{"space": "register", "name": "a0", "size": 8}]}
+        want = bytes(range(8))
+        self.assertEqual(c.judge(rv, "w", loc, want, want, want, [], "callee")[0], "unsupported")
+        self.assertEqual(c.judge(rv, "w", loc, want, want, bytes(8), ["A0"], "callee")[0], "unsupported")
+
+    def test_storage_maps_to_the_spots_it_lies_in(self):
+        stack = {"space": "stack", "offset": 4, "size": 12}
+        self.assertEqual(c.spots_of(c.ARCHES["x86"], {"pieces": [stack]}), {"stack[0x4]", "stack[0x8]", "stack[0xc]"})
+        q = {"space": "register", "name": "q1", "size": 16}
+        self.assertEqual(c.spots_of(c.ARCHES["arm-hf"], {"pieces": [q]}), {"D2", "D3"})
+        s3 = {"space": "register", "name": "s3", "size": 4}
+        self.assertEqual(c.spots_of(c.ARCHES["arm-hf"], {"pieces": [s3]}), {"D1"})
+        self.assertEqual(c.spots_of(c.ARCHES["x86-64"], {"pieces": [{"space": "register", "name": "XMM0_Qa", "size": 8}]}),
+                         {"XMM0"})
+
     def test_struct_layout_follows_the_abi(self):
         self.assertEqual(c.type_size(c.ARCHES["x86"], "struct S_ld"), 12)
         self.assertEqual(c.type_size(c.ARCHES["x86-64"], "struct S_ld"), 16)

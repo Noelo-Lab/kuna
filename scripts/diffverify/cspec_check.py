@@ -7,9 +7,12 @@ compiler instead. For each architecture it builds small probe functions with
 clang, runs them under Unicorn, and compares what the compiled code does with
 what `kuna-verify abi-model` says kuna's model assigns for the same prototypes:
 
-- arguments: a caller passes a distinct marker in every parameter; at the
-  callee's entry each marker must be in the storage kuna assigns;
-- return values: a callee returns a marker; it must be in kuna's output storage;
+- arguments: a caller passes a distinct marker in every parameter and the
+  callee stores each; the spots the callee reads each from (found by changing
+  one register or stack slot at a time) must be the storage kuna assigns, and
+  that storage must hold the marker;
+- return values: a callee returns a marker and its caller stores it; the same
+  test is made of kuna's output storage at the return;
 - preserved registers: a function keeping many values across a call must return
   with every register kuna lists as `unaffected` unchanged, and must still work
   when the call clobbers every register kuna does not list;
@@ -258,7 +261,9 @@ def sources(arch):
     sinks, probes, kuna = list(decls), list(decls), list(decls)
     for name, params in PARAM_CASES.items():
         plist = ", ".join(f"{t} p{i}" for i, t in enumerate(params))
-        sinks.append(f"void sink_{name}({plist}) {{ }}")
+        sinks.extend(f"{t} out_{name}_{i};" for i, t in enumerate(params))
+        body = " ".join(f"out_{name}_{i} = p{i};" for i in range(len(params)))
+        sinks.append(f"void sink_{name}({plist}) {{ {body} }}")
         args = ", ".join(marker(arch, t, i)[0] for i, t in enumerate(params))
         probes.append(f"void sink_{name}({plist});")
         probes.append(f"void probe_{name}(void) {{ sink_{name}({args}); }}")
@@ -269,6 +274,9 @@ def sources(arch):
         key = t.replace(" ", "_").replace("*", "p")
         lit, _ = marker(arch, t, 5)
         sinks.append(f"{t} ret_{key}(void) {{ return {lit}; }}")
+        probes.append(f"{t} ret_{key}(void);")
+        probes.append(f"{t} outret_{key};")
+        probes.append(f"void use_{key}(void) {{ outret_{key} = ret_{key}(); }}")
         kuna.append(f"extern {t} ret_{key}(void);")
     sinks.append("void touch(void) { }")
     sinks.append("long src(long i) { return i * 0x9e3779b1 + 0x1234; }")
@@ -325,7 +333,7 @@ def build(arch, work):
     symbols = {}
     for line in nm.splitlines():
         parts = line.split()
-        if len(parts) >= 3 and parts[1] in "tT":
+        if len(parts) >= 3 and parts[1] in ("t", "T", "b", "B", "d", "D"):
             symbols[parts[0]] = int(parts[2], 16)
     return elf, symbols, kuna_decls
 
@@ -450,6 +458,23 @@ class Machine:
         v = self.read(reg)
         return ((v >> (8 * off)) & ((1 << (8 * p["size"])) - 1)).to_bytes(p["size"], "little")
 
+    def flip(self, spot, sp):
+        """Change every byte of one storage spot (`spots`)."""
+        slot = re.fullmatch(r"stack\[(0x[0-9a-f]+)\]", spot)
+        if slot:
+            at = sp + int(slot.group(1), 16)
+            old = bytes(self.mu.mem_read(at, self.arch.ptr_size))
+            self.mu.mem_write(at, bytes(b ^ 0xA5 for b in old))
+        elif spot == "ST0":
+            top = (self.mu.reg_read(X86.UC_X86_REG_FPSW) >> 11) & 7
+            reg = getattr(X86, f"UC_X86_REG_FP{top}")
+            v = self.mu.reg_read(reg)
+            mantissa, exponent = (v[0], v[1]) if isinstance(v, tuple) else (v & (1 << 64) - 1, v >> 64)
+            self.mu.reg_write(reg, (mantissa ^ (0x3F << 56), exponent))
+        else:
+            w = self.width(spot)
+            self.write(spot, self.read(spot) ^ int.from_bytes(b"\xa5" * w, "little"), w)
+
     def location(self, loc, sp):
         parts = []
         single = loc["size"] if len(loc["pieces"]) == 1 else None
@@ -459,6 +484,91 @@ class Machine:
                 return None, p.get("name") or p.get("base")
             parts.append(got)
         return b"".join(parts), None
+
+
+STACK_SPAN = 0x100
+
+
+def spots(arch):
+    """Every storage a value can be passed or returned in: each register, the
+    x87 top of stack on i386, and each stack slot above the stack pointer."""
+    out = arch.containers() + (["ST0"] if arch.name == "x86" else [])
+    return out + [f"stack[{o:#x}]" for o in range(0, STACK_SPAN, arch.ptr_size)]
+
+
+def spots_of(arch, loc):
+    """The spots kuna's storage for one value lies in."""
+    out = set()
+    for p in loc["pieces"]:
+        if p["space"] == "stack":
+            n = arch.ptr_size
+            out.update(f"stack[{o:#x}]" for o in range(p["offset"] // n * n, p["offset"] + p["size"], n))
+            continue
+        name = p.get("name") or ""
+        q = re.fullmatch(r"q(\d+)", name.lower())
+        if arch.uc_arch == uc.UC_ARCH_X86 and re.fullmatch(r"ST\d", name):
+            out.add(name.upper())
+        elif arch.uc_arch == uc.UC_ARCH_ARM and q:
+            out.update(f"D{2 * int(q.group(1)) + k}" for k in range((p["size"] + 7) // 8))
+        else:
+            found = arch.alias(name) or arch.alias(p.get("base") or "")
+            out.add(found[0] if found else name)
+    return out
+
+
+def readers(m, arch, entry, until, sp, outs):
+    """Where the compiled code reads each value it stores. Runs from `entry`
+    to `until` once as the machine is, then once per spot with that spot's
+    bytes changed; a stored value that changes was read from that spot. `outs`
+    lists each global the code stores a value in, as (address, size).
+
+    Returns (stored, reads, sp, pc): what each global received on the
+    unchanged run, the spots each was read from, and where that run left the
+    stack pointer and stopped. `stored` is None when it did not reach `until`.
+    A changed run that does not reach `until` (the return address, a saved
+    register) says nothing about the values and is left out."""
+    ctx = m.mu.context_save()
+    low = sp - 0x400
+    saved = bytes(m.mu.mem_read(low, 0x800))
+
+    def run(spot):
+        m.mu.context_restore(ctx)
+        m.mu.mem_write(low, saved)
+        for at, size in outs:
+            m.mu.mem_write(at, b"\0" * size)
+        if spot:
+            m.flip(spot, sp)
+        pc = m.run(entry, until)
+        return pc, [bytes(m.mu.mem_read(at, size)) for at, size in outs] if pc == until else None
+
+    pc, stored = run(None)
+    if stored is None:
+        return None, None, None, pc
+    after = m.mu.reg_read(arch.reg(arch.sp))
+    reads = [[] for _ in outs]
+    for spot in spots(arch):
+        _, got = run(spot)
+        for i, value in enumerate(got or []):
+            if value != stored[i]:
+                reads[i].append(spot)
+    return stored, reads, after, pc
+
+
+def judge(arch, where, loc, got, want, stored, reads, side):
+    """One value's finding: kuna's storage `loc` holding `got` against the
+    compiled code, which stored `stored` after reading it from `reads`. Two
+    storages can hold the same bits (a scratch register the compiler built the
+    constant in), so the storage the code reads is compared, not only the bits."""
+    if stored != want:
+        return "unsupported", where, f"the compiled {side} stores {stored.hex()}, not the {want.hex()} passed"
+    if not reads:
+        return "unsupported", where, f"changing no register or stack slot changes what the compiled {side} stores"
+    if spots_of(arch, loc) != set(reads):
+        return "mismatch", where, f"kuna reads it from {describe(loc)}; the compiled {side} reads it from {' + '.join(reads)}"
+    if got != want:
+        return "mismatch", where, (f"kuna reads it from {describe(loc)}, which holds {got.hex()}; the compiled {side} "
+                                   f"reads {want.hex()} from there, so kuna's pieces are out of order or misplaced")
+    return "match", where, describe(loc)
 
 
 def x87(reg, size):
@@ -486,37 +596,38 @@ def check_params(arch, m, symbols, models, findings):
             findings.append(("mismatch", f"sink_{name}", f"kuna's prototype has {len(model['params'])} parameters, "
                              f"the declaration {len(params)}"))
             continue
-        for i, (t, loc) in enumerate(zip(params, model["params"])):
-            _, want = marker(arch, t, i)
-            where = f"sink_{name} parameter {i + 1} ({t})"
-            if loc["size"] != len(want):
-                findings.append(("mismatch", where, f"kuna gives it {loc['size']} bytes, the ABI {len(want)}"))
-                continue
-            got, unmapped = m.location(loc, sp)
-            if unmapped:
-                findings.append(("unsupported", where, f"no Unicorn register for {unmapped}"))
-            elif got == want:
-                findings.append(("match", where, describe(loc)))
-            else:
-                findings.append(("mismatch", where, f"kuna reads it from {describe(loc)}, which holds {got.hex()}; "
-                                 f"the compiled caller put {want.hex()} {locate(m, arch, want, sp)}"))
-        sp0 = sp
         if arch.link:
             m.mu.reg_write(arch.reg(arch.link), EXIT)
         else:
-            m.mu.mem_write(sp0, EXIT.to_bytes(arch.ptr_size, "little"))
-        pc = m.run(symbols[f"sink_{name}"], EXIT)
-        popped = m.mu.reg_read(arch.reg(arch.sp)) - sp0
-        if pc != EXIT:
+            m.mu.mem_write(sp, EXIT.to_bytes(arch.ptr_size, "little"))
+        wants = [marker(arch, t, i)[1] for i, t in enumerate(params)]
+        held = [m.location(loc, sp) for loc in model["params"]]
+        outs = [(symbols[f"out_{name}_{i}"], len(w)) for i, w in enumerate(wants)]
+        stored, reads, after, pc = readers(m, arch, symbols[f"sink_{name}"], EXIT, sp, outs)
+        for i, (t, loc) in enumerate(zip(params, model["params"])):
+            where = f"sink_{name} parameter {i + 1} ({t})"
+            got, unmapped = held[i]
+            if loc["size"] != len(wants[i]):
+                findings.append(("mismatch", where, f"kuna gives it {loc['size']} bytes, the ABI {len(wants[i])}"))
+            elif unmapped:
+                findings.append(("unsupported", where, f"no Unicorn register for {unmapped}"))
+            elif stored is None:
+                findings.append(("unsupported", where, f"sink_{name} did not return: {stopped(pc)}"))
+            else:
+                findings.append(judge(arch, where, loc, got, wants[i], stored[i], reads[i], "callee"))
+        if stored is None:
             findings.append(("unsupported", f"sink_{name} stack cleanup", f"did not return: {stopped(pc)}"))
-        elif popped != model["extrapop"]:
+        elif after - sp != model["extrapop"]:
             findings.append(("mismatch", f"sink_{name} stack cleanup",
-                             f"kuna's extrapop is {model['extrapop']}, the compiled callee pops {popped}"))
+                             f"kuna's extrapop is {model['extrapop']}, the compiled callee pops {after - sp}"))
         else:
-            findings.append(("match", f"sink_{name} stack cleanup", f"extrapop {popped}"))
+            findings.append(("match", f"sink_{name} stack cleanup", f"extrapop {after - sp}"))
 
 
 def check_returns(arch, m, symbols, models, findings):
+    """Each `use_*` probe calls a `ret_*` function and stores what it returns;
+    the run stops where the call returns to, kuna's output storage is read
+    there, and the rest of the probe shows where the caller reads the value."""
     for t in RETURN_CASES:
         key = t.replace(" ", "_").replace("*", "p")
         fn = f"ret_{key}"
@@ -526,24 +637,34 @@ def check_returns(arch, m, symbols, models, findings):
         if model is None or model.get("output") is None:
             findings.append(("unsupported", fn, "kuna gives it no output"))
             continue
-        sp = m.start(symbols[fn], {})
-        pc = m.run(symbols[fn], EXIT)
         _, want = marker(arch, t, 5)
         loc = model["output"]
         where = f"{fn} return ({t})"
-        if pc != EXIT:
-            findings.append(("unsupported", where, f"did not return: {stopped(pc)}"))
-        elif loc["size"] != len(want):
+        if loc["size"] != len(want):
             findings.append(("mismatch", where, f"kuna gives it {loc['size']} bytes, the ABI {len(want)}"))
             continue
+        use = symbols[f"use_{key}"]
+        sp = m.start(use, {})
+        pc = m.run(use, symbols[fn])
+        if pc != symbols[fn]:
+            findings.append(("unsupported", where, f"use_{key} did not reach {fn}: {stopped(pc)}"))
+            continue
+        sp = m.mu.reg_read(arch.reg(arch.sp))
+        back = m.read(arch.link) if arch.link else int.from_bytes(bytes(m.mu.mem_read(sp, arch.ptr_size)), "little")
+        pc = m.run(symbols[fn], back)
+        if pc != back:
+            findings.append(("unsupported", where, f"did not return: {stopped(pc)}"))
+            continue
+        sp = m.mu.reg_read(arch.reg(arch.sp))
         got, unmapped = m.location(loc, sp)
         if unmapped:
             findings.append(("unsupported", where, f"no Unicorn register for {unmapped}"))
-        elif got == want:
-            findings.append(("match", where, describe(loc)))
+            continue
+        stored, reads, _, pc = readers(m, arch, back, EXIT, sp, [(symbols[f"outret_{key}"], len(want))])
+        if stored is None:
+            findings.append(("unsupported", where, f"use_{key} did not return: {stopped(pc)}"))
         else:
-            findings.append(("mismatch", where, f"kuna reads it from {describe(loc)}, which holds {got.hex()}; "
-                             f"the compiled callee returned {want.hex()} {locate(m, arch, want, sp)}"))
+            findings.append(judge(arch, where, loc, got, want, stored[0], reads[0], "caller"))
 
 
 def covered(arch, pieces):
@@ -667,21 +788,6 @@ def stopped(pc):
 def describe(loc):
     return " + ".join(p.get("name") or p.get("base") or f"stack[{p['offset']:#x}]" if p["space"] != "stack"
                       else f"stack[{p['offset']:#x}]" for p in loc["pieces"])
-
-
-def locate(m, arch, want, sp):
-    """Where the marker actually is, for the report."""
-    spots = []
-    for reg in arch.containers():
-        v = m.read(reg).to_bytes(m.width(reg), "little")
-        at = v.find(want)
-        if at >= 0:
-            spots.append(f"{reg}" + (f"+{at}" if at else ""))
-    stack = bytes(m.mu.mem_read(sp, 0x100))
-    at = stack.find(want)
-    if at >= 0:
-        spots.append(f"stack[{at:#x}]")
-    return f"(found in {', '.join(spots)})" if spots else "(found nowhere)"
 
 
 def check_arch(arch, verify, sleighpath, keep_dir=None, plant=None):

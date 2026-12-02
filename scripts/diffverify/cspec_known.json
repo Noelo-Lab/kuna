@@ -1,8 +1,14 @@
 [
   {"arch": "arm-hf", "where": "sink_mixed parameter 8 (float)", "kind": "mismatch",
-   "what": "kuna reads it from s6, which holds 00000000; the compiled caller put 00000441 (found in D1+4)",
+   "what": "kuna reads it from s6; the compiled callee reads it from D1",
    "reason": "AAPCS-VFP back-fills a float into the s register a double left free (s3 here); kuna's ARM model takes s registers in order"},
   {"arch": "arm-hf", "where": "sink_mixed parameter 10 (double)", "kind": "mismatch",
-   "what": "kuna reads it from d4, which holds 0000000000000000; the compiled caller put 0000000000002940 (found in D3)",
-   "reason": "after that back-fill the next double is d3; kuna's model, which did not back-fill, reads d4"}
+   "what": "kuna reads it from d4; the compiled callee reads it from D3",
+   "reason": "after that back-fill the next double is d3; kuna's model, which did not back-fill, reads d4"},
+  {"arch": "riscv64", "where": "sink_s_ld parameter 1 (struct S_ld)", "kind": "mismatch",
+   "what": "kuna reads it from a1 + a0; the compiled callee reads it from A0 + FA0",
+   "reason": "the lp64d psABI passes a structure of one integer and one floating-point field in an integer and a floating-point register; kuna's riscv64-fp.cspec, as Ghidra's, has no rule for it and joins two integer registers"},
+  {"arch": "riscv64", "where": "ret_struct_S_ld return (struct S_ld)", "kind": "mismatch",
+   "what": "kuna reads it from a1 + a0; the compiled caller reads it from A0 + FA0",
+   "reason": "the same psABI rule for a returned structure of one integer and one floating-point field (a0 and fa0)"}
 ]
