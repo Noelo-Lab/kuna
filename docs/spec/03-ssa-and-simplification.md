@@ -1065,7 +1065,11 @@ recovered returning `double` or nothing, and their callers converted the
 `double` to `float` (`v25 = (float)ifunc_4d250();`). A later heritage pass
 over the 8-byte slot alone revisits the 4-byte result as an older marker; the
 revisit guard above rebuilds the call's creation, so the result is not
-rewritten into the slot's value from before the call.
+rewritten into the slot's value from before the call. It rebuilds it over the
+whole slot, though, so a call such a pass revisits reads all eight bytes
+again: libopenal's non-tail `expf` and `cosf` calls, whose `XMM0_Qa` a later
+call's argument reads, keep an 8-byte result, and their PLT stubs are still
+recovered `void`.
 `off` disables the partial-range guards; `in` and `full` retain their broader
 opt-in behavior.
 
