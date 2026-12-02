@@ -55,7 +55,7 @@ fn shared_entry_return_is_included_and_stops_the_flow() {
         "the success path still loses the shared RET:\n{c}"
     );
     assert!(
-        c.contains("return 0xffffffff;"),
+        c.contains("return -1;"),
         "the error path still loses the shared RET:\n{c}"
     );
     assert!(
