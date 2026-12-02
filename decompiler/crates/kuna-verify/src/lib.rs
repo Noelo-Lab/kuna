@@ -24,7 +24,7 @@ pub use abi::{calls, contract, divergence};
 pub use compare::check;
 pub use graph::program;
 pub use semantics::{storage, value, x87};
-pub use tools::mutate;
+pub use tools::{localize, mutate};
 
 use std::time::{Duration, Instant};
 
