@@ -141,6 +141,7 @@ error, and 0 otherwise.
 ```sh
 kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
 kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S]
+kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
 common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
 ```
@@ -158,6 +159,15 @@ common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--call-reruns N (4)
   is killed and its file reported as an error. With `--jobs 1` every file runs in one
   process, so each datatest puts back the load-option environment its `option` commands
   wrote; the next file loads as it would in a process of its own.
+- **`localize`** names candidate rule applications after which a function starts to
+  differ, by holding rules back one at a time (`c3-results.md`), under the same
+  `--contract` as `check`. For each rule it bisects the number of applications allowed:
+  with `k - 1` the function agrees over every run, with `k` it differs. Bisection assumes
+  that once an application makes the function differ, later ones do not undo it; a rewrite
+  that a later one cancels can hide an earlier application, so `k` is a candidate to look
+  at, not a proof that it is the first or the only cause. Holding a rule back also
+  changes which rules apply after it, so a culprit may be one side of an interaction
+  rather than the direct cause.
 - **`mutate`** plants faults in kuna's side and reports how many the check catches
   (`mutation.md`). A file or function that fails to load, or a worker that fails
   to finish, gives exit status 3.
@@ -219,7 +229,7 @@ The crate is grouped by folder; the old module paths (`crate::check`, `crate::ca
 | `graph/` | `mod.rs`, `program.rs` | kuna's side: compiling a `Funcdata` for repeated runs, and running it |
 | `abi/` | `mod.rs`, `calls.rs`, `contract.rs`, `divergence.rs` | calling conventions, per-call facts both sides share, C contracts, declared divergences |
 | `compare/` | `check.rs`, `observe.rs`, `setup.rs` | the runs and the verdict; comparing calls, memory and system calls; each run's starting state |
-| `tools/` | `mutate.rs` | mutation testing |
+| `tools/` | `localize.rs`, `mutate.rs` | rule localization, mutation testing |
 | `report/` | `mod.rs` | output |
 
 A later tier gets a folder of its own (`symbolic/` for Tier S, `printer/` for Tier P).
@@ -257,7 +267,9 @@ It is not a replacement for review. What it does not cover:
   quality are outside what running the IR can see.
 
 **Feedback an agent can act on.** A `DIFFERS` names an input, the call or byte that
-differs and what each side did. That is a place to start debugging, not only a verdict, which is what an agent fixing its own change needs.
+differs and what each side did; `localize` then names candidate rule applications after
+which the function starts to differ (`c3-results.md`). That is a place to start debugging, not
+only a verdict, which is what an agent fixing its own change needs.
 
 **What is not claimed.** `AGREES` means the runs made agreed, not that the two are
 equivalent on every input. The check covers semantic correctness of the decompile only:
@@ -271,7 +283,7 @@ the same model and the same reasoning budget in every arm:
 |---|---|
 | A | an agent writes the change and an agent reviews it |
 | B | A, plus the existing tests (`make test`, `make test-stages`, `make rust-test`) |
-| C | B, plus `kuna-verify`: a corpus baseline and the changed functions |
+| C | B, plus `kuna-verify`: a corpus baseline, the changed functions, `localize` on each `DIFFERS` |
 
 Measured per arm: regressions that reach main, defects found before merge, fixes that
 succeed, tokens spent, and fixes a maintainer has to add after merge. The tasks can be
@@ -284,7 +296,8 @@ run yet.
 2. **Rule out the harness** before naming a kuna bug (`triage.md`). The model has been
    wrong before, about RTOS context switches, libgcc's multi-level returns, no-return
    calls and joined return registers. `triage.md` lists them.
-3. **Reduce it** to a few lines of C where you can (`clang --target=...`). Check that
+3. **Name the rule** with `localize` when a rule rather than an action is responsible.
+4. **Reduce it** to a few lines of C where you can (`clang --target=...`). Check that
    `kuna decompile` prints the same wrong C, then file it or fix it.
 
 ## 9. Not done yet
@@ -386,6 +399,7 @@ run yet.
 | `analysis.md` | the analysis behind the proposal |
 | `c1-results.md` | slice C1: register-only leaf functions |
 | `c2-results.md` | slice C2: memory and calls |
+| `c3-results.md` | slice C3: rule localization |
 | `c4-results.md` | slice C4 on the test corpus: precision and recall against restored bugs |
 | `c4-decbench-results.md` | slice C4 on the decbench binaries: harness defects found, every `DIFFERS` sorted by cause, the issues filed |
 | `triage.md` | how to decide whether a difference is the spec's, the emulator's, the checker's or the harness's |

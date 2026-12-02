@@ -3,6 +3,7 @@
 //! ```text
 //! kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
 //! kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S]
+//! kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 //! kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N]
 //! common: [--runs N] [--seed S] [--budget OPS] [--json] [--sleighpath DIR]
 //! ```
@@ -27,13 +28,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
-use kuna_verify::{check_binary_each, check_datatest, session, Options, Report, Row, Verdict};
+use kuna_verify::{check_binary_each, check_datatest, localize, session, Options, Report, Row, Verdict};
 use serde_json::{json, Value};
 
 
 const USAGE: &str = "usage:
   kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
   kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S]
+  kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
   kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
 options: --runs N (256)  --seed S  --budget OPS (200000)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
 
@@ -52,6 +54,7 @@ struct Args {
     /// a worker process, which is what a time limit can stop.
     timed: bool,
     per_function: usize,
+    pass: Option<usize>,
     /// Flags a worker process gets again.
     forward: Vec<String>,
 }
@@ -70,6 +73,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         file_seconds: 1200,
         timed: false,
         per_function: 6,
+        pass: None,
         forward: Vec::new(),
     };
     let mut it = argv.iter();
@@ -121,6 +125,10 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 a.timed = true;
             }
             "--per-function" => a.per_function = num(it.next(), "--per-function")?.max(1) as usize,
+            "--pass" => {
+                let p = num(it.next(), "--pass")?;
+                a.pass = Some(usize::try_from(p).ok().filter(|&p| p > 0).ok_or("--pass counts from 1")?);
+            }
             "--json" => a.json = true,
             "--all" => a.all = true,
             "--trace" => {
@@ -639,6 +647,30 @@ fn run_corpus(a: &Args) -> Result<ExitCode, String> {
     Ok(exit_code(&rows, errors.len()))
 }
 
+/// Name the first rule application after which a decompile differs.
+fn run_localize(a: &Args) -> Result<ExitCode, String> {
+    let [target, function] = a.positional.as_slice() else {
+        return Err(USAGE.to_string());
+    };
+    let roots = spec_roots(a.sleighpath.as_deref());
+    let source = match &a.contract {
+        Some(f) => Some((std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, f.clone())),
+        None => None,
+    };
+    let src = if target.ends_with(".xml") {
+        localize::Source::Datatest(target)
+    } else {
+        let contract = source.as_ref().map(|(s, n)| (s.as_str(), n.as_str()));
+        localize::Source::Binary { path: target, functions: vec![function.clone()], options: &a.options, contract }
+    };
+    let found = localize::localize(&src, &roots, function, a.pass, &a.opts)?;
+    print!("{}", found.render());
+    Ok(match found.finding {
+        localize::Finding::NotDiffering(_) => ExitCode::SUCCESS,
+        _ => ExitCode::from(1),
+    })
+}
+
 /// `corpus`: the file count and the wall time of the whole run; a file count
 /// of 0 is a `check` run over workers, which has a wall time but no files.
 fn print_summary(a: &Args, slowest: &[(f64, String)], rows: &[Row], corpus: Option<(usize, f64)>) {
@@ -691,6 +723,7 @@ fn main() -> ExitCode {
         "corpus" => run_corpus(&a),
         "shard" => run_shard(&a),
         "chunk" => run_chunk_worker(&a),
+        "localize" => run_localize(&a),
         "mutate" => run_mutate(&a),
         _ => Err(USAGE.to_string()),
     });

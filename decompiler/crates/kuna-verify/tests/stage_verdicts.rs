@@ -212,3 +212,17 @@ fn an_indirect_jump_out_of_the_image_is_not_a_return() {
     let v = verdicts("kuna-gottailcall");
     assert!(of(&v, &["notfn"]).iter().all(|l| l.contains("indirect jump") && l.contains("out of the image")), "{v:?}");
 }
+
+/// C3 names the rule application after which `csc` differs with `narrowext`
+/// off: the `propagatecopy` at 0x10036 that carries the unextended byte on.
+#[test]
+fn localize_names_the_copy_rule() {
+    use kuna_verify::localize::{localize, Finding, Source};
+    let specs = repo().join("specs").to_string_lossy().into_owned();
+    let path = repo().join("tests/stages/kuna-narrowext.xml").to_string_lossy().into_owned();
+    let found = localize(&Source::Datatest(&path), &[specs], "csc", None, &Options::default()).unwrap();
+    let text = found.render();
+    let Finding::Rules { culprits, .. } = found.finding else { panic!("{text}") };
+    let latest = culprits.last().unwrap();
+    assert_eq!((latest.rule.as_str(), latest.addr), ("propagatecopy", Some(0x10036)), "{text}");
+}
