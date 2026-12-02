@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6366,
-    6366
+    6379,
+    6379
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2772,6 +2772,19 @@
     "data:PPCISA #1: the bad-instruction halt gives the ISA hint",
     "data:PPCISA #2: the supported override is actionable",
     "data:PPCISA #3: the selected decoder still halts",
+    "data:PREPARED-RETURN #10: the tail call to a callee that overwrites r0 takes no argument",
+    "data:PREPARED-RETURN #11: a floating-point argument the callee stores stays",
+    "data:PREPARED-RETURN #12: a Thumb callee takes no argument, from ARM and from a Thumb caller that copied the value ahead of the branch",
+    "data:PREPARED-RETURN #13: a value copied into the register on the calling arm stays an argument",
+    "data:PREPARED-RETURN #1: a callee that only returns takes no argument: PPC32, a merged value, AArch64",
+    "data:PREPARED-RETURN #2: a callee with a body that reads no argument register takes no argument",
+    "data:PREPARED-RETURN #3: a callee that reads the register keeps its argument, PPC32 and AArch64",
+    "data:PREPARED-RETURN #4: an undeclared external keeps its argument",
+    "data:PREPARED-RETURN #5: a callee whose result the caller reads keeps its argument, PPC32 and AArch64",
+    "data:PREPARED-RETURN #6: a callee that reads a later argument register keeps both",
+    "data:PREPARED-RETURN #7: a value computed on the calling arm stays an argument",
+    "data:PREPARED-RETURN #8: a callee that hands the register to one that leaves it alone keeps its argument",
+    "data:PREPARED-RETURN #9: a function that returns its value or a tail call's result is not void",
     "data:PROTORANGES HOMESLOT #1: the call is never passed a raw stack location",
     "data:PROTORANGES HOMESLOT #2: the home slot is declared as a local",
     "data:PROTORANGES HOMESLOT #3: worker_proc is stored into that local",

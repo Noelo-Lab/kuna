@@ -289,7 +289,7 @@ pub fn check_input_trial_use(
             };
             crate::p4_calls::kuna_calleedeadarg::trial_is_dead_in_callee(
                 data, idx, slot, &trial_addr, trial_size,
-            )
+            ) || crate::p4_calls::kuna_preparedreturn::trial_is_prepared_return(data, idx, slot, &trial_addr, trial_size)
         } {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if {
