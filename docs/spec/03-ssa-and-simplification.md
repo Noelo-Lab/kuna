@@ -1065,11 +1065,22 @@ recovered returning `double` or nothing, and their callers converted the
 `double` to `float` (`v25 = (float)ifunc_4d250();`). A later heritage pass
 over the 8-byte slot alone revisits the 4-byte result as an older marker; the
 revisit guard above rebuilds the call's creation, so the result is not
-rewritten into the slot's value from before the call. It rebuilds it over the
-whole slot, though, so a call such a pass revisits reads all eight bytes
-again: libopenal's non-tail `expf` and `cosf` calls, whose `XMM0_Qa` a later
-call's argument reads, keep an 8-byte result, and their PLT stubs are still
-recovered `void`.
+rewritten into the slot's value from before the call, and it rebuilds it at the
+width of the output trial the call holds when that trial is the low lane of the
+float its callee returns, whether the revisited range is wider than the slot or
+the slot itself (`heritage.rs (Heritage::guard_trial_overlap)`): the result
+stays the four bytes and the four above it are a value of their own. Rebuilt
+over the whole slot, the result read all eight bytes again and its trial
+widened to them. A later call's argument read of `XMM0_Qa` is what revisits the
+slot, so every such call kept an 8-byte result: libopenal's `cosf`, `expf` and
+`logf` PLT stubs were recovered `void` and glibc's `expf` and `logf` ifunc
+trampolines `double` (`v7 = (float)ifunc_391b0();`), and a caller that keeps
+the float's bits printed them as the low half of an 8-byte variable
+(`v13 = ca(); ... (unsigned int)v13`). They are `float` again. Where the
+reading argument is the 8-byte slot a call's recovery filled by position below
+a later float argument, it now shows the four undefined bytes above the result
+(`cc(CONCAT44(v18,v8),v1 + dat_200c)`, `v18` never assigned) where it showed
+the result widened; the argument is not the one the binary passes either way.
 `off` disables the partial-range guards; `in` and `full` retain their broader
 opt-in behavior.
 

@@ -2103,7 +2103,7 @@ impl Heritage {
                     {
                         effecttype = effect_type::KILLEDBYCALL;
                     }
-                    if output_character == Containment::ContainedBy
+                    if matches!(output_character, Containment::ContainedBy | Containment::ContainsJustified)
                         && self.guard_trial_overlap(fd, fc, addr, &trans_addr, size, write)
                     {
                         effecttype = effect_type::UNAFFECTED;
@@ -2642,7 +2642,10 @@ impl Heritage {
     /// (kuna) Rebuild the pieces of [`Self::guard_output_overlap`] for the
     /// return storage inside `[addr, addr+size)` that the active call `fc`
     /// already holds an output trial for, as a call guarded again for its effect
-    /// registers none ([`super::kuna_revisitcalls`]).
+    /// registers none ([`super::kuna_revisitcalls`]). A trial that is the low
+    /// lane of the slot holding the float the callee returns
+    /// ([`super::kuna_calloverlap::float_lane_output`]) keeps that width, also
+    /// when the range is the slot itself.
     fn guard_trial_overlap(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -2658,8 +2661,24 @@ impl Heritage {
             return false;
         }
         let trunc_addr = addr + vdata.offset.wrapping_sub(trans_addr.get_offset()) as i64;
-        let trunc_size = vdata.size as int4;
-        if fc.get_active_output().which_trial(&trunc_addr, trunc_size) < 0 {
+        let mut trunc_size = vdata.size as int4;
+        let index = fc.get_active_output().which_trial(&trunc_addr, trunc_size);
+        if index < 0 {
+            return false;
+        }
+        let trial = fc.get_active_output().get_trial(index);
+        let (trial_addr, trial_size) = (trial.get_address().clone(), trial.get_size());
+        if trial_addr == trunc_addr
+            && trial_size < trunc_size
+            && super::kuna_calloverlap::callee_float_return(fd, fc).is_some_and(|(at, width)| {
+                width == trial_size
+                    && at.get_offset() == vdata.offset
+                    && at.get_space().map(|s| s.get_index()) == trans_addr.get_space().map(|s| s.get_index())
+            })
+        {
+            trunc_size = trial_size;
+        }
+        if trunc_size >= size {
             return false;
         }
         self.guard_output_overlap(fd, fc.get_op(), addr, size, &trunc_addr, trunc_size, write);
