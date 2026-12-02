@@ -3596,17 +3596,15 @@ fn suppress_pdb_interior_entries(
         )
         .ok()?;
         let classified = kuna_analysis::listing::classify::classify(&insn.ops, vma, insn.len);
-        let (calls, jumps) = if classified.flow.is_call {
-            (classified.flows, Vec::new())
-        } else {
-            (Vec::new(), classified.flows)
-        };
+        let fall_through = classified.fall_through;
+        let is_call = classified.flow.is_call;
+        let (calls, jumps) = classified.into_calls_and_branches();
         Some(kuna_analysis::pdb::kuna_pdbinterior::InsnFlow {
             len: insn.len,
-            fall_through: classified.fall_through,
+            fall_through,
             jumps,
             calls,
-            is_call: classified.flow.is_call,
+            is_call,
         })
     };
     kuna_analysis::pdb::kuna_pdbinterior::suppress_owned_interior_entries(
@@ -5572,6 +5570,7 @@ pub(crate) fn bootstrap_object(
         sleigh.base_mut().unwrap().rust_string_writer_methods = metadata.writers.methods;
         sleigh.base_mut().unwrap().rust_fmt_write_relro = metadata.writers.relro;
         sleigh.base_mut().unwrap().rust_io_writer_profiles = metadata.io_writers;
+        sleigh.base_mut().unwrap().rust_fmt_constructors = metadata.constructors;
     }
     // (kuna `pebnames`) The same kind of one-bit image fact: is this a Windows
     // GUI/console PE, whose segment base holds a user-mode TEB?  `option pebnames

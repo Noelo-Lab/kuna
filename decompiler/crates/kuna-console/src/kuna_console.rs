@@ -1663,6 +1663,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     );
     // (kuna) Nor this: an import a packer stripped from the import table.
     status.register_com(Box::new(crate::ifacedecomp::IfcMapImport), &["map", "import"]);
+    status.register_com(Box::new(crate::ifacedecomp::IfcMmioMask), &["map", "mmio-mask"]);
 }
 
 /// Join tokens with single spaces — C++ `joinTokens(tokens,0,tokens.size())`.
