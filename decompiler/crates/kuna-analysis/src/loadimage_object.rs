@@ -211,6 +211,8 @@ impl From<Vec<u8>> for SegmentData {
 
 #[derive(Debug)]
 struct Segment {
+    /// Permissions from the program header that supplied the file data.
+    flags: Option<u32>,
     /// Virtual address the bytes map to (C++ `asection::vma`).
     vma: u64,
     /// The bytes present at `vma`, shared from the input image until a relocation
@@ -230,7 +232,7 @@ impl Segment {
     /// A segment whose file data is its whole RAM footprint.
     fn file_backed(vma: u64, data: Vec<u8>) -> Segment {
         let memsz = data.len() as u64; // cast: segment byte count
-        Segment { vma, data: data.into(), memsz }
+        Segment { vma, data: data.into(), memsz, flags: None }
     }
 
     /// The mapped extent at [`Self::vma`] — the file data plus any zero-filled
@@ -964,6 +966,7 @@ impl ObjectLoadImage {
                 continue;
             }
             segments.push(Segment {
+                flags: Some(bits),
                 vma,
                 data: SegmentData::from_slice(data, shared_image.as_ref()),
                 memsz,
@@ -1884,6 +1887,23 @@ impl LoadImage for ObjectLoadImage {
             }
         }
         windowed_load_fill(&*self.bytes, &self.buffer, &self.bufoffset, ptr, addr)
+    }
+
+    fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        let supplied = self.in_code_space(addr) && (0..u64::from(size)).all(|i| {
+            let Some(at) = addr.get_offset().checked_add(i) else { return false };
+            let Some((index, _)) = self.bytes.find_section(at) else { return false };
+            let segment = &self.bytes.segments[index];
+            at.checked_sub(segment.vma).is_some_and(|offset| offset < segment.data.len() as u64)
+        });
+        Some(supplied)
+    }
+
+    fn backing_segment_flags(&self, offset: u64) -> Option<u32> {
+        let (index, _) = self.bytes.find_section(offset)?;
+        let segment = &self.bytes.segments[index];
+        (offset.checked_sub(segment.vma)? < segment.data.len() as u64)
+            .then_some(segment.flags).flatten()
     }
 
     fn shared_bytes(&self) -> Option<Arc<dyn ImageBytes>> {
@@ -3688,8 +3708,8 @@ mod tests {
     #[test]
     fn a_virtual_tail_stops_at_the_next_segment() {
         let mut segs = vec![
-            Segment { vma: 0x1000, data: vec![1, 2, 3, 4].into(), memsz: 0x4000 },
-            Segment { vma: 0x2000, data: vec![9].into(), memsz: 0x10 },
+            Segment { flags: None, vma: 0x1000, data: vec![1, 2, 3, 4].into(), memsz: 0x4000 },
+            Segment { flags: None, vma: 0x2000, data: vec![9].into(), memsz: 0x10 },
         ];
         clamp_virtual_tails(&mut segs);
         assert_eq!(segs[0].mapped_size(), 0x1000, "trimmed to where the next segment starts");
