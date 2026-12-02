@@ -1553,8 +1553,6 @@ pub struct ArchContext {
     /// every hand-built fixture and every XML `<binaryimage>` load, which is why
     /// the datatest parity oracle cannot see this field.
     pub dynreloc_const: Rc<Vec<(u64, u64)>>,
-    /// Sorted (GOT slot, local implementation) pairs subject to ELF interposition.
-    pub preemptible_functions: Rc<Vec<(u64, u64)>>,
     /// (kuna `litpoolconst`, `ptrfromuse`) `[start, stop]` (inclusive) offsets of
     /// the image's executable, non-writable, file-backed regions — the
     /// instruction stream, and so the literal pools embedded in it. A read
@@ -1936,7 +1934,6 @@ impl ArchContext {
             // (kuna) No dynamic-relocation const slots until a real ELF load
             // installs them (see `Architecture::dynreloc_const`).
             dynreloc_const: Rc::new(Vec::new()),
-            preemptible_functions: Rc::default(),
             // (kuna) No executable read-only ranges until a real object load
             // installs them (see `Architecture::litpool_const`).
             litpool_const: Rc::new(Vec::new()),

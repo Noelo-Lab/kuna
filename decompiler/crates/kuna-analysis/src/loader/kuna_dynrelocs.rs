@@ -84,8 +84,6 @@ pub struct DynRelocs {
     /// `[start, stop]` **inclusive** byte ranges of the written slots that
     /// `PT_GNU_RELRO` covers — the ones a reader may treat as constant.
     pub const_ranges: Vec<(u64, u64)>,
-    /// (slot, local definition) candidates subject to dynamic function binding.
-    pub preemptible_functions: Vec<(u64, u64)>,
 }
 
 /// The `RELATIVE` / `GLOB_DAT` / `JUMP_SLOT` `r_type` triple for `machine`, or
@@ -259,14 +257,9 @@ pub fn resolve(file: &object::File, bytes: &[u8]) -> DynRelocs {
         let Some(value) = fixup.written() else { continue };
         if fixup.kind == FixupKind::Bind {
             let symbol = fixup.symbol.and_then(|idx| dynsym.as_ref()?.symbol_by_index(idx).ok());
-            if let Some(s) = symbol {
-                if matches!(s.flags(), object::SymbolFlags::Elf { st_info, .. }
-                    if st_info & 15 == object::elf::STT_GNU_IFUNC) {
-                    continue;
-                }
-                if runtime_function_binding(file, &s) {
-                    out.preemptible_functions.push((offset, value));
-                }
+            if symbol.is_some_and(|s| matches!(s.flags(), object::SymbolFlags::Elf { st_info, .. }
+                if st_info & 15 == object::elf::STT_GNU_IFUNC)) {
+                continue;
             }
         }
         out.writes.push(DynRelocWrite { vma: offset, value, width: table.width as u8 });
@@ -280,20 +273,6 @@ pub fn resolve(file: &object::File, bytes: &[u8]) -> DynRelocs {
     }
 
     out
-}
-
-/// A default-visible function in a shared image
-/// can bind elsewhere, including an untyped assembly entry in executable text.
-fn runtime_function_binding<'a>(file: &object::File<'a>, symbol: &impl ObjectSymbol<'a>) -> bool {
-    use object::ObjectSection;
-    let object::SymbolFlags::Elf { st_info, st_other } = symbol.flags() else { return true };
-    let kind = st_info & 15;
-    file.kind() == object::ObjectKind::Dynamic
-        && !symbol.is_local() && st_other & 3 == object::elf::STV_DEFAULT
-        && (kind == object::elf::STT_FUNC
-            || (kind == object::elf::STT_NOTYPE && symbol.section_index()
-                .and_then(|index| file.section_by_index(index).ok())
-                .is_some_and(|section| section.kind() == object::SectionKind::Text)))
 }
 
 /// A linked ELF image's dynamic-relocation tables, as [`resolve`] and
@@ -768,7 +747,7 @@ fn macho_chained(file: &object::File, bytes: &[u8]) -> DynRelocs {
         .filter(|&(vma, _)| fixups.in_readonly_segment(vma))
         .map(|(vma, _)| (vma, vma.wrapping_add(width as u64 - 1)))
         .collect();
-    DynRelocs { writes, const_ranges, preemptible_functions: Vec::new() }
+    DynRelocs { writes, const_ranges }
 }
 
 #[cfg(test)]

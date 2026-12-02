@@ -5434,9 +5434,6 @@ pub(crate) fn bootstrap_object(
     // paints `Varnode::readonly`; this second list is what lets
     // `ActionVarnodeProps` FOLD those particular reads without the program-wide
     // `option readonly`. Empty for a non-ELF, an `ET_REL` object, or the gate off.
-    let mut preemptible = std::mem::take(&mut loader.preemptible_functions);
-    preemptible.sort_unstable();
-    sleigh.base_mut().unwrap().preemptible_functions = Rc::new(preemptible);
     let dynreloc_const: Vec<(u64, u64)> = loader.dynreloc_const_ranges().to_vec();
 
     // (kuna, RE-need `bulk-decompilation-decodes-pe`) The import pointer slots,

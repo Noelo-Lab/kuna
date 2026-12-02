@@ -305,8 +305,6 @@ pub struct Architecture {
     /// every per-function handle by `build_arch_handle`. Empty on every other
     /// path, so it is inert for the XML datatest oracle.
     pub dynreloc_const: Rc<Vec<(u64, u64)>>,
-    /// Sorted (GOT slot, local implementation) pairs subject to ELF interposition.
-    pub preemptible_functions: Rc<Vec<(u64, u64)>>,
     /// (kuna `pltlocal`) `(stub, definition)` for each PLT stub the image's own
     /// dynamic relocations bind to a function it defines, ascending by stub
     /// (`ObjectLoadImage::plt_local_targets`). Installed by the ELF bootstrap;
@@ -2499,7 +2497,6 @@ impl Architecture {
             aggressive_ext_trim: false,
             readonlypropagate: false,
             dynreloc_const: Rc::new(Vec::new()),
-            preemptible_functions: Rc::default(),
             plt_local: Rc::new(Vec::new()),
             litpool_const: Rc::new(Vec::new()),
             arm_pool_extents: Rc::new(Vec::new()),
@@ -4039,7 +4036,6 @@ impl Architecture {
         // (kuna `dynrelocs`) Carry the PT_GNU_RELRO-frozen dynamic-relocation
         // slots so `ActionVarnodeProps` folds those loads with global read-only
         // propagation still off. `Rc` clone: the list is built once at load.
-        ctx.preemptible_functions = Rc::clone(&self.preemptible_functions);
         ctx.dynreloc_const = Rc::clone(&self.dynreloc_const);
         ctx.litpool_const = Rc::clone(&self.litpool_const);
         // Carry the data-type-splitting toggle bits (C++ `glb->split_datatype_config`)

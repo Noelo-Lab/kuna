@@ -2454,10 +2454,9 @@ funcsym stream:
   produces nothing rather than guessing at a number that means something else
   there.
 
-  A default-visible function definition in a shared object may be interposed.
-  The loader retains its local address as an ABI-recovery candidate. The
-  read-only fold withholds that address when its prototype carries no-return.
-  Direct calls to the local implementation can still use the body fact.
+  A `GLOB_DAT`/`JUMP_SLOT` bound to an `STT_GNU_IFUNC` the image defines is not
+  written: the symbol's value is the resolver, and the loader stores the
+  implementation the resolver picks, which no static read can know.
 
   Applying the relocation is only half of it. `.got` is `SHF_WRITE`, so nothing
   downstream would trust a value read out of it, and the constant fold of
