@@ -161,6 +161,7 @@ struct TypeInfo {
     /// Byte extent of the object, used to reject a pointer *inside* a typeinfo from
     /// being read as a vtable header.
     size: u64,
+    flavor: Flavor,
 }
 
 /// A recovered sub-vtable: one polymorphic base subobject's slice of a `_ZTV<C>`
@@ -369,6 +370,7 @@ fn class_vtables(typeinfos: &[TypeInfo], subs: &[SubVtable]) -> Vec<ClassVtables
                     .iter()
                     .filter_map(|a| index.get(a).copied())
                     .collect(),
+                single: ti.flavor != Flavor::VmiClass && own.len() == 1 && own[0].offset_to_top == 0,
                 primary_slots,
                 vptrs: own.iter().map(|s| s.first_slot).collect(),
             }
@@ -488,7 +490,7 @@ fn decode_typeinfos(
     for (addr, flavor, name_addr, class) in named {
         let flavor = flavor.unwrap_or_else(|| sniff_flavor(img, rk, addr, &accepted));
         let (bases, size) = read_bases(img, rk, addr, flavor, &accepted);
-        out.push(TypeInfo { addr, name_addr, class, bases, size });
+        out.push(TypeInfo { addr, name_addr, class, bases, size, flavor });
     }
     out
 }
@@ -589,6 +591,12 @@ fn recover_subvtables(
         // Reject a pointer that lies INSIDE a typeinfo object: a base-class pointer
         // in an si/vmi typeinfo also holds a typeinfo address, but is not a vtable.
         if typeinfos.iter().any(|t| header >= t.addr && header < t.addr + t.size) {
+            continue;
+        }
+        // Offset-to-top is a constant the loader never writes: a header word a
+        // relocation or bind fills is another slot (an ARM32 GOT entry beside a
+        // GOT slot holding a typeinfo address).
+        if relocated.contains(&header) {
             continue;
         }
         let Some(raw_top) = read_ptr(img, rk, header) else {
@@ -965,6 +973,25 @@ mod tests {
     }
 
     #[test]
+    fn a_got_slot_holding_a_typeinfo_is_no_vtable() {
+        let (rodata, mut rel, rk) = synth();
+        // A GOT @0x70c0: an import slot reading 0, a slot holding Shape's
+        // typeinfo, then two code pointers.
+        for (off, x) in [(0xc0usize, 0u64), (0xc8, 0x7080), (0xd0, 0x1030), (0xd8, 0x1040)] {
+            rel[off..off + 8].copy_from_slice(&x.to_le_bytes());
+        }
+        let img = ImageBytes::from_spans(vec![(0x5000, &rodata), (0x7000, &rel)]);
+        let tis = decode_typeinfos(&img, &rk, &[(0x7080u64, Some(Flavor::Class))]);
+        let text = TextRanges::for_test(vec![(0x1000, 0x2000)]);
+        let headers = |relocated: &HashSet<u64>| -> Vec<u64> {
+            let subs = recover_subvtables(&img, &rk, &text, relocated, &tis);
+            subs.iter().map(|s| s.header).collect()
+        };
+        assert_eq!(headers(&HashSet::new()), vec![0x7000, 0x70c0]);
+        assert_eq!(headers(&[0x70c0u64].into_iter().collect()), vec![0x7000]);
+    }
+
+    #[test]
     fn decodes_class_names_and_single_inheritance() {
         let (tis, _, _) = decode_synth();
         let names: Vec<&str> = tis.iter().map(|t| t.class.as_str()).collect();
@@ -1015,6 +1042,7 @@ mod tests {
             class: "Drawable".into(),
             bases: vec![],
             size: 16,
+            flavor: Flavor::Class,
         };
         let widget = TypeInfo {
             addr: 0x70c0,
@@ -1022,6 +1050,7 @@ mod tests {
             class: "Widget".into(),
             bases: vec![(0x7080, 16)],
             size: 56,
+            flavor: Flavor::VmiClass,
         };
         let by_addr: HashMap<u64, &TypeInfo> =
             [(shape.addr, &shape), (widget.addr, &widget)].into_iter().collect();

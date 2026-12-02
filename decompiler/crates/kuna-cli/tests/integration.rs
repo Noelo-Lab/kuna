@@ -11,6 +11,10 @@ mod return_branch_cli;
 #[path = "riscv_zcmp.rs"]
 mod riscv_zcmp;
 mod common;
+#[path = "android_call_refs.rs"]
+mod android_call_refs;
+#[path = "android_call_output.rs"]
+mod android_call_output;
 #[path = "android_jni.rs"]
 mod android_jni;
 #[path = "rust_signature_summary.rs"]
@@ -408,6 +412,9 @@ mod mapped_flow_boundary;
 
 #[path = "mixed_tail_returns.rs"]
 mod mixed_tail_returns;
+
+#[path = "tail_return_widths.rs"]
+mod tail_return_widths;
 
 #[path = "mips_stub_noreturn.rs"]
 mod mips_stub_noreturn;

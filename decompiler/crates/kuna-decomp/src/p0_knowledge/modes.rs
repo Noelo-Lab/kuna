@@ -556,6 +556,8 @@ mod tests {
         /// `rustprobestack` did not clear its default wall-time confidence bounds.
         /// `highsliceguard` added 10.8% CPU time when recovering the upstream table.
         /// `rustarrayzero` missed the initial default-on CPU median budget.
+        /// `jnicalls` resolved one Java call across 13 real APK libraries and
+        /// added 8.4% instructions on an ARM `libmonodroid.so` under 500 KiB.
         const EXCLUDED_ON_PURPOSE: &[&str] =
             &["dwarf_lines",
               "nulterminator", "msvcstrappend",
@@ -577,7 +579,8 @@ mod tests {
               // return. On the decbench corpus the preset's ordering matched the
               // source's control flow in 9 fewer O2 and 82 fewer O0 functions
               // than the default ordering, and in none more.
-              "regionedgeorder"];
+              "regionedgeorder",
+              "jnicalls"];
 
         /// Default-off options that predate this test and are **not** in the preset,
         /// i.e. are currently unreachable on the default path. Each is a genuine open

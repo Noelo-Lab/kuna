@@ -2396,9 +2396,14 @@ mod tests {
         // and kuna-sparc-call-continuation / a delayed call has one function target
         // and kuna-sparc64-large-frame / an untrained, corroborated SPARC64 gap entry
         // and kuna-sparc32-call-gap / a speculative caller does not absorb the following entry
+        // and kuna-mips-float-arguments / MIPS N32, R6 O32 and O64 arguments take their GCC registers and slots
+        // and kuna-gotslotimports / a call through an import's GOT slot takes the import's prototype and no-return
+        // and kuna-itaniumclasses / an Itanium class's members take a typed this
+        // and kuna-itaniumrtti-gotslot / an ARM32 GOT slot holding a typeinfo address is no vtable
+        // and kuna-slotdeindirect / an import called through a register loaded from its slot takes its declaration
         // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
-        assert_eq!(count, 1006, "corpus file count drifted");
+        assert_eq!(count, 1013, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

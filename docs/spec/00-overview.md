@@ -3455,6 +3455,36 @@ Kuna enters and leaves its scopes inside each synchronous call; a caller that
 enters one itself must not hold it across an `.await` on a shared executor
 thread.
 
+(kuna) **Memory-map loading.** A headerless firmware image can be loaded from a
+caller-supplied memory map through
+`decompiler/crates/kuna-console/src/kuna_bootstrap.rs (Bootstrap)`
+(`Bootstrap::memory_map`) and
+`decompiler/crates/kuna-console/src/kuna_loadmap.rs (LoadMap)`.
+Each backed region carries its own `Arc<[u8]>` bytes so one map can combine
+slices of a file, separate firmware banks, or in-memory buffers without Kuna
+performing filesystem I/O.
+`decompiler/crates/kuna-console/src/kuna_memorymap.rs (plan)` validates the map
+against the target address space: at most 1024 non-empty regions that do not
+overlap in memory, none of them ending on the last byte of a 64-bit space
+(region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
+may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
+though an entry the caller places in one is still decoded, reading zeros);
+at least one executable region is present; and at least one entry seeds discovery. All regions attach
+to the default code space (unified-space targets; Harvard architectures with
+separate data spaces are not modeled). Addresses arrive in target address units
+and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
+executable ranges. Read-only and literal-pool folding apply only to byte-backed
+regions without write access, so zero-filled RAM or ROM regions never fold to
+zero, while volatile regions mark their address ranges with `volatil` so every
+peripheral access survives. Entries carry optional names that win over
+generated `sub_<hex>` names at `read symbols`.
+A memory-map program exposes its regions through
+`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
+the view-based reference and string queries, including
+`decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
+`string_uses_in`, and `data_uses_in`.
+
 ## 0.3 The IR substrate
 
 Code-type identity distinguishes indirect value parameters from ordinary
