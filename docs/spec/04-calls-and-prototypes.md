@@ -10195,7 +10195,12 @@ shared object's string can sit where a small integer would, so before heritage
 the assembly names the whole register as its destination (`LEA RAX,[0x3a0]`,
 where `MOV EAX,0x3a0` names `EAX`); `RulePropagateCopy` carries the mark to a
 COPY that takes the marked COPY's constant, as the block duplication of a
-shared return does. A value any RETURN computes, loads or receives from a call
+shared return does. It reads the instruction of a COPY or an OR of a constant
+that sets bit 31 the same way: gcc writes an AArch64 `unsigned long`'s
+`0xffffffff` as `mov x0,#0xffffffff` (an ORR from `xzr`) and its `0x80000000`
+as `mov x0,#0x80000000`, where an `int`'s `-1` is `mov w0,#-1`, so a constant
+an instruction writes through `x0` keeps the register. x86-64 and clang's
+AArch64 code write both through the low word. A value any RETURN computes, loads or receives from a call
 leaves the function to upstream's own trims. The pull itself is upstream's: it
 takes every RETURN to the word or none, it checks the dead-code consumption of
 each, and `kuna_zextreturn::zero_extended_word` (chapter

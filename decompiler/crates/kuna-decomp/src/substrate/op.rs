@@ -244,10 +244,10 @@ pub mod pcodeop_addlflags {
     /// instruction states, as decoded: no load, no register input. Set by the
     /// flow only while the option applies; read by [`crate::p4_calls::kuna_copiedconst`].
     pub const kuna_liftconst: uint4 = 0x10000000;
-    /// (kuna) This COPY writes a constant into the whole of an 8-byte return
-    /// register through an instruction that names the whole register (`lea`
-    /// to `rax`), as decoded, or copies such a COPY's constant. Set and read
-    /// by [`crate::p4_calls::kuna_wordreturn`].
+    /// (kuna) This COPY or OR writes a constant into the whole of an 8-byte
+    /// return register through an instruction that names the whole register
+    /// (`lea` to `rax`, `mov x0,#0xffffffff`), as decoded, or copies such a
+    /// COPY's constant. Set and read by [`crate::p4_calls::kuna_wordreturn`].
     pub const kuna_widecopy: uint4 = 0x20000000;
 }
 

@@ -25,15 +25,19 @@
 //! and `adrp` write the whole register, and a non-PIE `mov $global,%eax` is a
 //! 32-bit write of one. So a constant that could address something in the
 //! image keeps the register, and [`seed`] marks, on the freshly lifted p-code,
-//! the constants below the first page's end that an instruction naming the
-//! whole register writes (`LEA RAX,[0x3a0]` in a small shared object, which
-//! reads like `MOV EAX,0x3a0` once lifted); `RulePropagateCopy` carries the
-//! mark to the COPYs that take its constant. The flow is upstream's return
-//! pull, unchanged: it takes every RETURN to the word or none, it reads the
-//! dead-code consumption of the RETURNs, and `kuna_zextreturn::zero_extended_word`
-//! keeps the whole register where the callers say the upper half is part of
-//! the value (a caller computing with all of `rax`). A RETURN that computes its value is
-//! left to upstream's own trims. The rule runs on x86-64 and AArch64, where a
+//! the constants below the first page's end or with bit 31 set that an
+//! instruction naming the whole register writes (`LEA RAX,[0x3a0]` in a small
+//! shared object, which reads like `MOV EAX,0x3a0` once lifted; AArch64
+//! `mov x0,#0xffffffff` for an `unsigned long`, where `mov w0,#-1` is an
+//! `int`); `RulePropagateCopy` carries the mark to the COPYs that take its
+//! constant. The flow is upstream's return pull, unchanged: it takes every
+//! RETURN to the word or none, it reads the dead-code consumption of the
+//! RETURNs, and `kuna_zextreturn::zero_extended_word` keeps the whole register
+//! where the callers say the upper half is part of the value (a caller
+//! computing with all of `rax`): x86-64 and clang's AArch64 code write an
+//! `unsigned long` `0xffffffff` through the low word too, and only such a
+//! caller tells it from an `int`. A RETURN that computes its value is left to
+//! upstream's own trims. The rule runs on x86-64 and AArch64, where a
 //! write of the low 32 bits zeroes the rest of the register; MIPS64, RISC-V
 //! and the other 64-bit targets sign-extend a 32-bit result or write the whole
 //! register, so a zero-extended word there is a 64-bit value. Go and Rust
@@ -56,7 +60,8 @@ use crate::infra::architecture::Architecture;
 use crate::op::pcodeop_addlflags::kuna_widecopy;
 use crate::op::PcodeOp;
 
-/// The first page: the only constants whose instruction is read.
+/// The first page: with the words that set bit 31, the only constants whose
+/// instruction is read.
 const FIRST_PAGE: u64 = 0x1000;
 
 /// The 8-byte general output registers of `fd`'s model, with their names.
@@ -86,9 +91,10 @@ fn names_destination(arch: &Architecture, at: &Address, register: &str) -> bool 
     body.split(',').next().is_some_and(|d| d.trim().eq_ignore_ascii_case(register))
 }
 
-/// Mark the COPYs of a nonzero constant in the first page into an 8-byte
-/// general return register of `fd` whose instruction writes the whole
-/// register, on the freshly lifted p-code.
+/// Mark the COPYs of a nonzero constant in the first page or with bit 31 set
+/// into an 8-byte general return register of `fd`, and the ORs of such a
+/// constant into it (AArch64 `orr x0,xzr,#0xffffffff`, `movk`), whose
+/// instruction writes the whole register, on the freshly lifted p-code.
 pub fn seed(arch: &Architecture, fd: &mut Funcdata) {
     let lang = fd.get_arch().source_lang;
     if !fd.get_arch().zext_word_writes || lang.is_go() || lang.is_rust() {
@@ -100,10 +106,16 @@ pub fn seed(arch: &Architecture, fd: &mut Funcdata) {
     }
     let mut marks: Vec<OpId> = Vec::new();
     for id in fd.obank().iter_alive() {
-        let Some(op) = fd.obank().get(id).filter(|o| o.code() == OpCode::CPUI_COPY) else { continue };
+        let Some(op) = fd.obank().get(id) else { continue };
+        let slot = match op.code() {
+            OpCode::CPUI_COPY => 0,
+            OpCode::CPUI_INT_OR => 1,
+            _ => continue,
+        };
         let Some(out) = op.get_out().and_then(|v| fd.vbank().get(v)) else { continue };
-        let Some(input) = op.get_in(0).and_then(|v| fd.vbank().get(v)) else { continue };
-        if out.get_size() != 8 || !input.is_constant() || !(1..FIRST_PAGE).contains(&input.get_offset()) {
+        let Some(input) = op.get_in(slot).and_then(|v| fd.vbank().get(v)) else { continue };
+        let c = input.get_offset();
+        if out.get_size() != 8 || !input.is_constant() || c == 0 || (c >= FIRST_PAGE && c >> 31 != 1) {
             continue;
         }
         let Some((_, name)) = registers.iter().find(|(addr, _)| addr == out.get_addr()) else { continue };

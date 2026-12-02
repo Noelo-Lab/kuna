@@ -19,7 +19,9 @@
     one of its constants is -65536 to -1. No option: a fix.
     Fixtures: decompiler/crates/kuna-analysis/tests/fixtures/wordreturn.c,
     built as wordreturn_x86_64 (gcc 11.4 -O2 -fno-pie -no-pie -static) and
-    wordreturn_a64.o (clang 14 -O2 aarch64); the recipe is in the source.
+    wordreturn_a64.o (clang 14 -O2 aarch64), and wordreturn_a64gcc.c, built
+    as wordreturn_a64gcc.o (gcc 12.2 -O2 aarch64); the recipes are in the
+    sources.
         status   -1 / 0 / 7 on three paths                 int, return -1
         failed   stores, then returns -1                    int, return -1
         shifted  0xffffffffu or a logical shift: the shift says unsigned
@@ -27,9 +29,13 @@
         whole    4294967295L or a 64-bit load               unsigned long
         wide     -1 through `mov $-1,%rax`                  unsigned long
         name     a non-PIE `mov $greeting,%eax` or NULL     char *
-    #1-#4, #6 and #10 fail before the fix (`unsigned long status`,
-    `return 0xffffffff;`, `unsigned long magic`); #5 and #7-#9 are the
-    controls and hold before and after.
+        umax     gcc's `mov x0,#0xffffffff` or 0           unsigned long
+        lbit     gcc's `mov x0,#0x80000000` or 0           unsigned long
+        ineg     gcc's `mov w0,#-1` or 0                   int, return -1
+    #1-#4, #6, #10 and #12 fail before the fix (`unsigned long status`,
+    `return 0xffffffff;`, `unsigned long magic`); #5, #7-#9 and #11 are the
+    controls and hold before and after: an AArch64 instruction that names
+    the whole register writes a 64-bit value.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -71,12 +77,24 @@
   <com>load function wide</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wordreturn_a64gcc.o</com>
+  <com>read symbols</com>
+  <com>load function umax</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lbit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ineg</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="WORDRETURN #1: status returns an int on both targets" min="2" max="2">^int4 status\(void \*a0\)</stringmatch>
 <stringmatch name="WORDRETURN #2: failed returns an int on both targets" min="2" max="2">^int4 failed\(void \*a0\)$</stringmatch>
 <stringmatch name="WORDRETURN #3: the x86-64 status returns -1" min="1" max="1">^    return -1;$</stringmatch>
-<stringmatch name="WORDRETURN #4: failed and the AArch64 status return -1" min="3" max="3">^  return -1;$</stringmatch>
+<stringmatch name="WORDRETURN #4: failed, the AArch64 status and gcc's ineg return -1" min="4" max="4">^  return -1;$</stringmatch>
 <stringmatch name="WORDRETURN #5: a logical shift keeps shifted unsigned" min="1" max="1">^uint4 shifted\(void \*a0\)$</stringmatch>
 <stringmatch name="WORDRETURN #6: 0xdeadbeef narrows and keeps its bit pattern" min="1" max="1">^unsigned int magic\(void \*a0\) // return-dupe$
 ^\{$
@@ -86,5 +104,7 @@
 <stringmatch name="WORDRETURN #7: a 64-bit load keeps whole's register" min="1" max="1">^unsigned long whole\(void \*a0\)</stringmatch>
 <stringmatch name="WORDRETURN #8: a 64-bit write of -1 keeps wide's register on both targets" min="2" max="2">^unsigned long wide\(void \*a0\)$</stringmatch>
 <stringmatch name="WORDRETURN #9: a 32-bit write of an address keeps the pointer" min="1" max="1">^char \* name\(void \*a0\)</stringmatch>
-<stringmatch name="WORDRETURN #10: 0xffffffff stays only where the value is unsigned or 64 bits" min="2" max="2">return 0xffffffff;$</stringmatch>
+<stringmatch name="WORDRETURN #10: 0xffffffff stays only where the value is unsigned or 64 bits" min="3" max="3">return 0xffffffff;$</stringmatch>
+<stringmatch name="WORDRETURN #11: a constant gcc writes through x0 keeps the register" min="2" max="2">^unsigned long (umax|lbit)\(void \*a0\)$</stringmatch>
+<stringmatch name="WORDRETURN #12: a constant gcc writes through w0 is an int" min="1" max="1">^int4 ineg\(void \*a0\)$</stringmatch>
 </decompilertest>
