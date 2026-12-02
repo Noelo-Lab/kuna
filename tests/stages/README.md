@@ -678,6 +678,13 @@ read a float argument register: an x86-64 `xmm0` written after a `pxor`, an
 ARM hard-float double forwarded or computed in `d0`, and a variadic callee
 that must not receive a leftover `xmm0`.
 
+`kuna-guardrunjoin.xml` loads the committed gcc -O2 `guardrunjoin` object and
+decompiles `ach`, whose tail call reads the eight-byte `XMM0_Qa` after the
+function wrote its low lane apart from the rest. Heritage joins the two halves
+for that read in front of the call's guard INDIRECTs, not between them and the
+call, so the call keeps its output and the function returns it instead of a
+variable nothing assigns.
+
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of
