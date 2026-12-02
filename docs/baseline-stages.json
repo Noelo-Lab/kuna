@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6108,
-    6108
+    6112,
+    6112
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4818,6 +4818,10 @@
     "data:itaniumctors #7: on: it calls the base constructor by name",
     "data:itaniumctors #8: no virtual destructor: the constructor stays unnamed",
     "data:itaniumctors #9: no virtual destructor: the destructor stays unnamed",
+    "data:itaniumgotslot #1: the function after the typeinfo GOT slot is no virtual method",
+    "data:itaniumgotslot #2: nor is the one after the import slot",
+    "data:itaniumgotslot #3: Tag gets no slot names",
+    "data:itaniumgotslot #4: Real's vtable is still recovered",
     "data:itaniumvfunc #1: off: the Drawable thunk and its target are unnamed",
     "data:itaniumvfunc #2: off: the destructor slot call is unnamed",
     "data:itaniumvfunc #3: on: the thunk is named for its sub-vtable slot",

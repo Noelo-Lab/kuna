@@ -593,6 +593,12 @@ fn recover_subvtables(
         if typeinfos.iter().any(|t| header >= t.addr && header < t.addr + t.size) {
             continue;
         }
+        // Offset-to-top is a constant the loader never writes: a header word a
+        // relocation or bind fills is another slot (an ARM32 GOT entry beside a
+        // GOT slot holding a typeinfo address).
+        if relocated.contains(&header) {
+            continue;
+        }
         let Some(raw_top) = read_ptr(img, rk, header) else {
             continue;
         };
@@ -964,6 +970,25 @@ mod tests {
         let text = TextRanges::for_test(vec![(0x1000, 0x2000)]);
         let subs = recover_subvtables(&img, &rk, &text, &HashSet::new(), &tis);
         (tis, subs, rk)
+    }
+
+    #[test]
+    fn a_got_slot_holding_a_typeinfo_is_no_vtable() {
+        let (rodata, mut rel, rk) = synth();
+        // A GOT @0x70c0: an import slot reading 0, a slot holding Shape's
+        // typeinfo, then two code pointers.
+        for (off, x) in [(0xc0usize, 0u64), (0xc8, 0x7080), (0xd0, 0x1030), (0xd8, 0x1040)] {
+            rel[off..off + 8].copy_from_slice(&x.to_le_bytes());
+        }
+        let img = ImageBytes::from_spans(vec![(0x5000, &rodata), (0x7000, &rel)]);
+        let tis = decode_typeinfos(&img, &rk, &[(0x7080u64, Some(Flavor::Class))]);
+        let text = TextRanges::for_test(vec![(0x1000, 0x2000)]);
+        let headers = |relocated: &HashSet<u64>| -> Vec<u64> {
+            let subs = recover_subvtables(&img, &rk, &text, relocated, &tis);
+            subs.iter().map(|s| s.header).collect()
+        };
+        assert_eq!(headers(&HashSet::new()), vec![0x7000, 0x70c0]);
+        assert_eq!(headers(&[0x70c0u64].into_iter().collect()), vec![0x7000]);
     }
 
     #[test]

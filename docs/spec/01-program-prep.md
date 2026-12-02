@@ -5868,10 +5868,16 @@ every other binary's pass list is byte-identical to before the pass existed):
   ABI constraints reject the coincidental hits (chiefly the base-class pointers
   inside other typeinfo objects, which also hold a typeinfo address) — `offset-to-top`
   is always `≤ 0`, and a real sub-vtable has at least one slot pointing into an
-  executable section. A slot whose file word is zero but which carries a dynamic
-  relocation is an *imported* virtual method (`__cxa_pure_virtual`, a base method
-  defined in another image), so the walk steps over it instead of terminating and an
-  abstract interface keeps its true extent.
+  executable section. `offset-to-top` is also a constant no dynamic relocation or
+  Mach-O bind writes, so a candidate whose header word one writes is dropped. In
+  ARM32 PIC code `typeid(T)` loads `T`'s typeinfo from a GOT slot; the slot before
+  it is often an import's `GLOB_DAT` slot, which reads 0, and the slots after it
+  hold code addresses, so without that check `T` got a vtable in `.got` and its
+  slots' functions were named `T::vfunc_<i>` (pinned by
+  `tests/stages/kuna-itaniumrtti-gotslot.xml`). A slot whose file word is zero but
+  which carries a dynamic relocation is an *imported* virtual method
+  (`__cxa_pure_virtual`, a base method defined in another image), so the walk steps
+  over it instead of terminating and an abstract interface keeps its true extent.
 
   The pass emits `<C>_typeinfo`, `<C>_typeinfo_name`, `<C>_vtable` and `<C>_vptr`
   data labels — the last being the value an object's vptr actually holds, two words
