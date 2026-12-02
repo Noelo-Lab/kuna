@@ -19,6 +19,7 @@ K=decompiler/target/release/kuna-verify
 $K check ./prog main parse_args          # some functions of a binary
 $K check ./prog --all --jobs 10          # every function
 $K corpus tests/datatests tests/stages   # every function the test corpus decompiles
+make verify-corpus                       # the same against docs/baseline-verify.json
 ```
 
 A difference looks like this (#794's fixture, with the option that brings the bug back):
@@ -114,7 +115,7 @@ ins16  DIFFERS  (run 1 of 256)
 | `SKIPPED(reason)` | reserved for Tier S. |
 
 Exit status: 1 when a function differs, 3 when a file could not be checked, 2 for a usage
-error, and 0 otherwise.
+error, and 0 otherwise. With `--baseline`, it is 1 only for a regression (§6).
 
 ### Reading a report
 
@@ -140,7 +141,7 @@ error, and 0 otherwise.
 
 ```sh
 kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
-kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S]
+kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
 common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
@@ -230,21 +231,40 @@ The crate is grouped by folder; the old module paths (`crate::check`, `crate::ca
 | `abi/` | `mod.rs`, `calls.rs`, `contract.rs`, `divergence.rs` | calling conventions, per-call facts both sides share, C contracts, declared divergences |
 | `compare/` | `check.rs`, `observe.rs`, `setup.rs` | the runs and the verdict; comparing calls, memory and system calls; each run's starting state |
 | `tools/` | `localize.rs`, `mutate.rs` | rule localization, mutation testing |
-| `report/` | `mod.rs` | output |
+| `report/` | `mod.rs`, `baseline.rs` | output; the corpus baseline |
 
 A later tier gets a folder of its own (`symbolic/` for Tier S, `printer/` for Tier P).
 
 ## 6. In CI
 
-Not yet. A corpus baseline that CI compares each change against, and the CI step that
-runs it, are a separate change. Until then `corpus` over `tests/datatests` and
-`tests/stages` gives the same verdicts to compare by hand.
+`make verify-corpus` runs `corpus` over `tests/datatests` and `tests/stages` against
+`docs/baseline-verify.json`. It runs as a non-gating step of the parity-gates job, which
+uploads the verdict table and its own recording of the baseline.
+
+The baseline keeps each function's verdict class, not its values: `AGREES(n)` with its
+run count, `DIFFERS(where)` with the place it first differs (`return`, `unassigned`,
+`call 1 at 0x18000c005`, `memory at exit`), `DIVERGES(id)`, and `UNKNOWN(reason)` without
+addresses. A change that moves no verdict leaves the file as it is.
+
+| change | result |
+|---|---|
+| a function that agreed, or a new function, now differs; a file can no longer be checked | regression: fails the step |
+| a function that agreed now has a difference traced to a guess (`UNKNOWN(prototype-suspect)` and the like) | regression |
+| a function that agreed is `UNKNOWN`, no longer checked, or agrees on at most half the runs it agreed on | lost coverage: a warning |
+| a function that differed now differs elsewhere, agrees, or is `UNKNOWN` | listed |
+
+A difference that moves stays a notice so a change that rewrites an output the check
+already flags does not have to re-record the baseline, while the reviewer still sees it.
+Rows are paired by function and occurrence, so a file whose function list changed is
+still compared. Re-record the baseline with
+`make verify-corpus VERIFY_ARGS='--save-baseline docs/baseline-verify.json'`, and say why
+in the commit.
 
 ## 7. As a check on pull requests
 
 The check is deterministic: its verdict comes from running the machine code, not from a
 model's judgement, so it holds every pull request to the same bar whichever agent wrote
-it. It has done two things review did not:
+it. It has done three things review did not:
 
 - **Found bugs in merged code.** The decbench run found seven kuna bugs (#1916–#1922)
   and three errors in the vendored SLEIGH specs (Tier L), all in code that
@@ -252,6 +272,8 @@ it. It has done two things review did not:
 - **Confirmed fixes on its own.** The stage tests #1924 and #1927 added give `DIFFERS`
   in their pass with the fix turned off and `AGREES` in the default pass, without anyone
   reading the printed C.
+- **Gates regressions.** `make verify-corpus` (§6) names every function a change makes
+  differ.
 
 It is not a replacement for review. What it does not cover:
 

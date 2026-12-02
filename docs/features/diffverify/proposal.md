@@ -337,14 +337,18 @@ first, and S1 reuses C5's expressions.
 gate only once the `DIFFERS` set is empty or every entry is a declared divergence, with a
 baseline file like `docs/baseline.json`.
 
-That job, `make verify-corpus` and a `continue-on-error` step of the parity-gates job
-in `.github/workflows/tests.yml`, comes in a change of its own. Each function's verdict
-class over `tests/datatests` + `tests/stages` is pinned in `docs/baseline-verify.json`:
-- `AGREES`, `DIFFERS`, `DIVERGES(id)` or `UNKNOWN(reason)`;
-- no run count and no address, so the file changes only when a verdict does.
+That job exists: `make verify-corpus`, and a `continue-on-error` step of the parity-gates
+job in `.github/workflows/tests.yml`. Each function's verdict class over
+`tests/datatests` + `tests/stages` is pinned in `docs/baseline-verify.json`:
+- `AGREES(n)`, `DIFFERS(where)`, `DIVERGES(id)` or `UNKNOWN(reason)`, where `where` is
+  the place a run first differs (`return`, `call 1 at 0x10`, `memory at exit`);
+- no values and no address an `UNKNOWN` names, so the file changes only when a verdict
+  or the place of a difference does.
 
 A function that now differs, or a file that can no longer be checked, is an error
-annotation, and `make verify-corpus` exits 1. Every other change is a notice. The step
+annotation, and `make verify-corpus` exits 1. A function that agreed and agrees no
+longer, or on at most half the runs, is a warning. Every other change, a difference
+that moved among them, is a notice. The step
 uploads the verdict table and its own recording of the baseline. Re-record:
 `make verify-corpus VERIFY_ARGS='--save-baseline docs/baseline-verify.json'`.
 
