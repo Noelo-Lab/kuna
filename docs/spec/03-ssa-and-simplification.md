@@ -326,6 +326,24 @@ smaller size, the stale MULTIEQUAL/INDIRECT/return-COPY markers from the earlier
 pass are deleted and the old outputs re-derived as SUBPIECEs of the new full
 range (`heritage.rs (Heritage::remove_revisited_markers)`).
 
+**The join of a refined read stays in front of a guard run (kuna).** A read of
+a refined range becomes the PIECE of its pieces, inserted in front of the op
+that reads it (`heritage.rs (Heritage::concat_pieces)`). Upstream inserts it
+directly before that op. When the op is a CALL, the INDIRECTs that guard the
+call already stand there, so the PIECE landed between them and the CALL: it
+read the pieces after the call's own INDIRECTs, its creation of the return slot
+among them, and the walk that collects the call's output trials, which runs
+back from the CALL over INDIRECTs only (chapter 04, `ActionActiveReturn`),
+stopped at it, so the call kept no output and its creation was left as a
+variable nothing assigns. A pass that reads the 8-byte `XMM0_Qa` as a tail
+call's argument after the function wrote the low lane apart from the rest
+splits that range: gcc -O2's glibc-shaped `acoshf` (`addss %xmm1,%xmm0; jmp
+lg`) printed `lg(CONCAT44((int)(a0 >> 0x20),v2),..); return v2;` with `v2`
+never assigned. The PIECEs now go in front of the guard run, as
+`op_insert_before` places any other op, and the call returns its result
+(`tests/stages/kuna-guardrunjoin.xml`). Its argument is still the input there,
+not the sum the binary passes.
+
 **Refining a revisited range (kuna, #1034).** The two meet when a later pass's
 access joins ranges an earlier pass heritaged apart: an 8-byte read at
 `rsp+0x13`, seen only once a spilled pointer resolves, joins the slots at
@@ -1065,11 +1083,22 @@ recovered returning `double` or nothing, and their callers converted the
 `double` to `float` (`v25 = (float)ifunc_4d250();`). A later heritage pass
 over the 8-byte slot alone revisits the 4-byte result as an older marker; the
 revisit guard above rebuilds the call's creation, so the result is not
-rewritten into the slot's value from before the call. It rebuilds it over the
-whole slot, though, so a call such a pass revisits reads all eight bytes
-again: libopenal's non-tail `expf` and `cosf` calls, whose `XMM0_Qa` a later
-call's argument reads, keep an 8-byte result, and their PLT stubs are still
-recovered `void`.
+rewritten into the slot's value from before the call, and it rebuilds it at the
+width of the output trial the call holds when that trial is the low lane of the
+float its callee returns, whether the revisited range is wider than the slot or
+the slot itself (`heritage.rs (Heritage::guard_trial_overlap)`): the result
+stays the four bytes and the four above it are a value of their own. Rebuilt
+over the whole slot, the result read all eight bytes again and its trial
+widened to them. A later call's argument read of `XMM0_Qa` is what revisits the
+slot, so every such call kept an 8-byte result: libopenal's `cosf`, `expf` and
+`logf` PLT stubs were recovered `void` and glibc's `expf` and `logf` ifunc
+trampolines `double` (`v7 = (float)ifunc_391b0();`), and a caller that keeps
+the float's bits printed them as the low half of an 8-byte variable
+(`v13 = ca(); ... (unsigned int)v13`). They are `float` again. Where the
+reading argument is the 8-byte slot a call's recovery filled by position below
+a later float argument, it now shows the four undefined bytes above the result
+(`cc(CONCAT44(v18,v8),v1 + dat_200c)`, `v18` never assigned) where it showed
+the result widened; the argument is not the one the binary passes either way.
 `off` disables the partial-range guards; `in` and `full` retain their broader
 opt-in behavior.
 

@@ -1,0 +1,31 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- P3 heritage refinement, the join of a call's refined input. No issue
+     number: found while measuring the x86-64 float-call fixes. `ach`
+     (decompiler/crates/kuna-analysis/tests/fixtures/guardrunjoin.c, gcc -O2)
+     ends `addss %xmm1,%xmm0; jmp lg`. A later pass reads the 8-byte XMM0_Qa as
+     the tail call's argument, and heritage splits that range in two, so it
+     joins the halves with a PIECE inserted directly in front of the call:
+     between the call and the INDIRECTs that guard it. The PIECE then read the
+     low half after the call's own creation of it, and the backward walk that
+     finds a call's output trial stopped at the PIECE, so the call kept no
+     output and its creation stayed a variable nothing assigns:
+     `lg(CONCAT44((int)(a0 >> 0x20),v2),..); return v2;`. The join now goes in
+     front of the guard run, as op_insert_before places any other op, and the
+     call returns its result. Correctness fix, no option; one pass, default
+     settings. #1 and #2 fail before the fix. The argument itself is still the
+     input, not the sum the binary passes.
+-->
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/guardrunjoin_x86_64_gcc_O2.o</com>
+  <com>read symbols</com>
+  <com>load function ach</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="guardrunjoin #1: the tail call returns its result" min="1" max="1">^  return (\([a-z0-9]+\))?lg\(.*// tail-call$</stringmatch>
+<stringmatch name="guardrunjoin #2: no call drops its result for an unassigned return" min="0" max="0">^  (lg\(|return v[0-9]+;$)</stringmatch>
+<stringmatch name="guardrunjoin #3: the other tail call is unchanged" min="1" max="1">^ +return (\([a-z0-9]+\))?lg2\(.*// tail-call$</stringmatch>
+</decompilertest>

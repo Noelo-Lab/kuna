@@ -3208,7 +3208,9 @@ The shape that reaches it is `RulePullsubIndirect` pulling a SUBPIECE through th
 guard INDIRECT of a frame slot whose upper half is read after the call. A `prev`
 that is not an INDIRECT marker, an INDIRECT whose second input is not an iop
 annotation, and an iop that decodes to a dead op are all left where they were
-going.
+going. Heritage's refinement keeps the run whole too: the PIECE that joins a
+refined read by the CALL goes in front of the run (chapter 03, *The join of a
+refined read stays in front of a guard run*).
 
 The function's own return runs in mainloop
 (`coreaction_protos.rs (ActionReturnRecovery)`): every live RETURN op's trial
