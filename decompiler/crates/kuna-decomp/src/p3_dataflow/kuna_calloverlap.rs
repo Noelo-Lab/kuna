@@ -31,7 +31,8 @@
 //!   eight-byte register's low four-byte general ABI slot on a truncated 32-bit
 //!   address target, including e500 GPRs. The output guard also takes the
 //!   model's first float return slot at the low end of a wider register
-//!   ([`auto_float_output`]).
+//!   ([`auto_float_output`]), or, at a tail call, the narrower float the
+//!   callee returns there ([`float_lane_output`]).
 //! * [`LEVEL_IN`] — the input guard only.  Recovers the dropped argument but
 //!   leaves the call's return value unrecovered.
 //! * [`LEVEL_FULL`] — both upstream partial-range guards. Complete register partitions
@@ -194,6 +195,53 @@ pub(crate) fn auto_float_output(
     let key = (space.get_index(), entry.get_offset());
     fd.kuna_callret_stated(key).is_none()
         && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void))
+}
+
+/// The storage of the float the callee of `fc` returns, when its output is
+/// not locked and the run states or recovered it returning a float.
+pub(crate) fn callee_float_return(
+    fd: &crate::funcdata::Funcdata,
+    fc: &crate::fspec::FuncCallSpecs,
+) -> Option<(kuna_base::address::Address, int4)> {
+    if fc.proto().is_output_locked() {
+        return None;
+    }
+    let entry = fc.get_entry_address();
+    let key = (entry.get_space()?.get_index(), entry.get_offset());
+    match fd.kuna_callret_stated(key) {
+        Some(stated) => (stated.ct.get_metatype() == crate::dtype::type_metatype::TYPE_FLOAT)
+            .then(|| (stated.addr.clone(), stated.size)),
+        None if fd.kuna_callee_returns(key) == Some(crate::kuna_voidret::Returns::Float) => {
+            fd.kuna_callee_return_storage(key).cloned()
+        }
+        None => None,
+    }
+}
+
+/// The width of the float the callee of the tail call `fc` returns at the low
+/// end of the model's first float return slot, when that slot is the only
+/// output slot inside this wider register range, at its low end, and the
+/// callee returns a float narrower than the slot there
+/// ([`callee_float_return`]): an x86-64 `float` in the low lane of `XMM0_Qa`.
+/// The output guard takes that width, so a caller that clears or moves `xmm0`
+/// whole elsewhere returns the float its tail call returns. A call with code
+/// after it is left alone: a later heritage pass over the 8-byte slot would
+/// rewrite the 4-byte result into the slot's value from before the call.
+pub(crate) fn float_lane_output(
+    fd: &crate::funcdata::Funcdata,
+    fc: &crate::fspec::FuncCallSpecs,
+    addr: &kuna_base::address::Address,
+    size: int4,
+) -> Option<int4> {
+    let (slot, slot_size) = float_output_slot(fc.proto(), addr, size)?;
+    let call = fd.obank().get(fc.get_op())?;
+    if !fd.obank().iter_at(call.get_addr()).any(|(_, id)| {
+        fd.obank().get(id).is_some_and(|op| op.code() == kuna_num::opcodes::OpCode::CPUI_RETURN && !op.is_dead())
+    }) {
+        return None;
+    }
+    let (at, width) = callee_float_return(fd, fc)?;
+    (at == slot && width < slot_size).then_some(width)
 }
 
 /// The model's first float return slot of `proto`, when the output is not

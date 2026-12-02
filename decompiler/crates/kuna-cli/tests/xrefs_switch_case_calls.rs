@@ -81,3 +81,46 @@ fn a_far_dispatch_reaches_its_case_callees() {
         assert_eq!(callers(path, callee, &[]), ["o0_dispatch"], "{callee}");
     }
 }
+
+/// Issue #1824 on fixed bytes (`switchflow_x86_64`): a table base hoisted above
+/// an if/else `jmp`, the second of two switches on one base, a range check
+/// twenty instructions up and one on a copy of the selector each give the case
+/// callees their dispatcher, and a far check of another register, one a branch
+/// bypasses, one a call separates from the index, and a base above a block
+/// boundary under a check of another value give none.
+#[test]
+fn a_base_or_check_past_a_block_boundary_reaches_the_case_callees() {
+    let binary = common::fixture("switchflow_x86_64");
+    let path = std::path::Path::new(&binary);
+    for (dispatcher, prefix) in [("hoisted", "t_h"), ("shared", "t_s2"), ("far_guard", "t_f"), ("far_copy", "t_c")] {
+        for n in 0..4 {
+            let callee = format!("{prefix}_{n}");
+            assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
+        }
+    }
+    for callee in ["t_o_0", "t_j_0", "t_x_0", "t_k_0"] {
+        assert!(callers(path, callee, &[]).is_empty(), "{callee}");
+    }
+}
+
+/// Issue #1824's follow-up on fixed bytes (`switchflow2_x86_64`): a byte-index
+/// switch after another switch on one base, and a dispatch block three
+/// branches of an `&&` chain enter, give the case callees their dispatcher;
+/// a byte table that skips a value, a check of another register, branches
+/// into the block that do not all leave one run with one base, and a byte or
+/// halfword table read at another scale than its width or sign-extended give
+/// none.
+#[test]
+fn a_byte_index_table_or_a_block_one_run_enters_reaches_the_case_callees() {
+    let binary = common::fixture("switchflow2_x86_64");
+    let path = std::path::Path::new(&binary);
+    for (dispatcher, prefix) in [("map_after", "t_m2"), ("chain", "t_c"), ("map_half", "t_h")] {
+        for n in 0..4 {
+            let callee = format!("{prefix}_{n}");
+            assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
+        }
+    }
+    for callee in ["t_p_0", "t_q_0", "t_w_0", "t_e_0", "t_s_0", "t_x_0", "t_y_0", "t_z_0", "t_l_0"] {
+        assert!(callers(path, callee, &[]).is_empty(), "{callee}");
+    }
+}

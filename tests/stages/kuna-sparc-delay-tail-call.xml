@@ -1,0 +1,26 @@
+<decompilertest>
+<binaryimage arch="sparc:BE:32:default">
+<!-- forward: save; call sink; restore %i0,2,%o0. The following nested delay transfer is unreachable. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">9de3bf984000003f91ee20024000003d4000003c01000000</bytechunk>
+<bytechunk space="ram" offset="0x1100" readonly="true">81c3e008912a2001</bytechunk>
+<!-- ordinary: save; call sink; mov %i0,%o0; ret; restore %o0,1,%o0. -->
+<bytechunk space="ram" offset="0x1200" readonly="true">9de3bf987fffffbf9010001881c7e00891ea2001</bytechunk>
+<symbol space="ram" offset="0x1000" name="forward"/>
+<symbol space="ram" offset="0x1100" name="sink"/>
+<symbol space="ram" offset="0x1200" name="ordinary"/>
+</binaryimage>
+<script>
+<com>parse line extern int sink(int x);</com>
+<com>parse line extern int forward(int x);</com>
+<com>parse line extern int ordinary(int x);</com>
+<com>load function forward</com>
+<com>decompile</com>
+<com>print C</com>
+<com>load function ordinary</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="SPARC tail calls keep the argument produced by RESTORE" min="1" max="1">sink\([^;]* \+ 2(,[^;]*)?\);</stringmatch>
+<stringmatch name="SPARC ordinary calls keep the work after the delay slot" min="1" max="1">return sink\([^;]*\) \+ 1;</stringmatch>
+</decompilertest>

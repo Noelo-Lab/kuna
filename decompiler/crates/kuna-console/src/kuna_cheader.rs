@@ -2,9 +2,10 @@
 //!
 //! A header is cut into its top-level declarations and each one becomes an
 //! ordinary [`Directive`]: a function declaration is a `prototype` for the
-//! function or import of that name, and a struct, union, enum or typedef is a
-//! `typedef`. They are placed ahead of the caller's own `--assert` directives,
-//! so a directive stated on the command line still wins. Each directive keeps
+//! function or import of that name, and a typedef, or the tag a struct, union
+//! or enum declaration defines or declares, is a `typedef`. They are placed
+//! ahead of the caller's own `--assert` directives, so a directive stated on the
+//! command line still wins. Each directive keeps
 //! its `file:line` in [`Directive::raw`] behind [`ORIGIN`], which is how a
 //! declaration the C grammar refuses is reported without stopping the others.
 //!
@@ -13,7 +14,11 @@
 //! re-anchors the reported position) and a macro left in a declaration is a
 //! rejected declaration. Compiler decorations the grammar has no reading for
 //! (`__attribute__((..))`, `__asm__(..)`, `__extension__`, `__restrict`) are
-//! dropped; variable declarations are not facts about a type and are skipped.
+//! dropped, except those that set a record's layout: an attribute's `aligned`
+//! and `packed` entries, `_Alignas`, and `__declspec(align(N))` (spelled as
+//! `aligned(N)`, after the keyword when it precedes `struct`), which the grammar
+//! lays the record out by. Variable declarations are not facts about a type and
+//! are skipped.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -294,7 +299,19 @@ impl Tail {
         if !cur.trim_end().ends_with(')') {
             return false;
         }
-        if let Some(last) = undecorated(&words(&cur[self.read..])).last() {
+        let toks = undecorated(&words(&cur[self.read..]));
+        let mut last = None;
+        let mut i = 0;
+        while i < toks.len() {
+            let after = past_decorations(&toks, i);
+            if after == i {
+                last = Some(&toks[i]);
+                i += 1;
+            } else {
+                i = after;
+            }
+        }
+        if let Some(last) = last {
             self.paren = last == ")";
         }
         self.read = cur.len();
@@ -347,16 +364,31 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 /// Drop the compiler decorations the C grammar has no reading for, and spell
-/// `__builtin_va_list` as the pointer every supported ABI passes it as.
+/// `__builtin_va_list` as the pointer every supported ABI passes it as. The
+/// decorations that change a record's layout stay for the grammar: the
+/// `aligned` and `packed` entries of an attribute, `_Alignas`, and
+/// `__declspec(align(N))` spelled as `aligned(N)`.
 fn undecorated(toks: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(toks.len());
     let mut i = 0;
     while i < toks.len() {
         match toks[i] {
-            "__attribute__" | "__attribute" | "__asm__" | "__asm" | "__declspec" | "_Alignas"
+            "__attribute__" | "__attribute" | "__asm__" | "__asm" | "__declspec"
                 if toks.get(i + 1) == Some(&"(") =>
             {
-                i = matching(toks, i + 1, "(", ")").map_or(toks.len(), |close| close + 1);
+                let close = matching(toks, i + 1, "(", ")");
+                if let Some(close) = close {
+                    let kept = layout_attributes(toks[i], &toks[i + 2..close]);
+                    let record = toks.get(close + 1).filter(|t| matches!(**t, "struct" | "union"));
+                    if let (true, Some(keyword)) = (toks[i] == "__declspec" && !kept.is_empty(), record) {
+                        out.push(keyword.to_string());
+                        out.extend(kept);
+                        i = close + 2;
+                        continue;
+                    }
+                    out.extend(kept);
+                }
+                i = close.map_or(toks.len(), |close| close + 1);
                 continue;
             }
             "__extension__" | "__restrict" | "__restrict__" | "restrict" | "_Noreturn"
@@ -369,6 +401,54 @@ fn undecorated(toks: &[&str]) -> Vec<String> {
         }
         i += 1;
     }
+    out
+}
+
+/// The layout entries of one decoration whose argument tokens are `inner`, as
+/// an `__attribute__` the grammar reads, or nothing.
+fn layout_attributes(word: &str, inner: &[&str]) -> Vec<String> {
+    let entries: Vec<&[&str]> = match (word, inner) {
+        ("__declspec", ["align", "(", value @ .., ")"]) if !value.is_empty() => {
+            return [["__attribute__", "(", "(", "aligned", "("].as_slice(), value, [")", ")", ")"].as_slice()]
+                .concat()
+                .into_iter()
+                .map(String::from)
+                .collect();
+        }
+        ("__attribute__" | "__attribute", ["(", list @ .., ")"]) => {
+            let mut entries = Vec::new();
+            let (mut depth, mut start) = (0usize, 0);
+            for (at, tok) in list.iter().enumerate() {
+                match *tok {
+                    "(" => depth += 1,
+                    ")" => depth = depth.saturating_sub(1),
+                    "," if depth == 0 => {
+                        entries.push(&list[start..at]);
+                        start = at + 1;
+                    }
+                    _ => {}
+                }
+            }
+            entries.push(&list[start..]);
+            entries
+        }
+        _ => return Vec::new(),
+    };
+    let kept: Vec<&[&str]> = entries
+        .into_iter()
+        .filter(|e| matches!(e.first(), Some(&("aligned" | "__aligned__" | "packed" | "__packed__"))))
+        .collect();
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = ["__attribute__", "(", "("].map(String::from).to_vec();
+    for (n, entry) in kept.iter().enumerate() {
+        if n > 0 {
+            out.push(",".into());
+        }
+        out.extend(entry.iter().map(|t| t.to_string()));
+    }
+    out.extend([")".to_string(), ")".to_string()]);
     out
 }
 
@@ -657,6 +737,18 @@ fn fold_constants(toks: Vec<String>, known: &mut BTreeMap<String, i128>) -> Vec<
     let mut i = 0;
     while i < toks.len() {
         let tok = toks[i].as_str();
+        if matches!(tok, "aligned" | "__aligned__" | "_Alignas" | "alignas") && toks.get(i + 1).is_some_and(|t| t == "(") {
+            if let Some(close) = matching(&toks, i + 1, "(", ")") {
+                let inner = &toks[i + 2..close];
+                if let Some(value) = whole_constant(inner, known).filter(|_| inner.len() > 1) {
+                    out.extend([toks[i].clone(), "(".to_string()]);
+                    push_value(&mut out, value);
+                    out.push(")".to_string());
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
         let close = match tok {
             "[" => closers[i],
             "{" if enum_opens(&toks, i) => closers[i],
@@ -772,12 +864,20 @@ fn classify(text: &str, known: &mut BTreeMap<String, i128>) -> Option<Body> {
         .take_while(|t| matches!(t.as_str(), "extern" | "static" | "inline"))
         .count();
     let decl = &toks[lead..];
+    let tag = |end: usize| tag_declaration(&decl[..end]).map(|tag| Body::Typedef { decl: join(tag) });
     let mut braces = 0usize;
-    for (i, tok) in decl.iter().enumerate() {
-        match tok.as_str() {
+    let mut i = 0;
+    while i < decl.len() {
+        let after = past_decorations(decl, i);
+        if after != i {
+            i = after;
+            continue;
+        }
+        match decl[i].as_str() {
             "{" => braces += 1,
             "}" => braces = braces.saturating_sub(1),
-            "=" if braces == 0 => return None,
+            "=" if braces == 0 => return tag(i),
+            "(" if braces == 0 && matches!(decl.get(i + 1).map(String::as_str), Some("*" | "^")) => return tag(i),
             "(" if braces == 0 => {
                 let name = decl.get(i.checked_sub(1)?)?;
                 if i < 2 || !is_identifier(name) {
@@ -786,12 +886,74 @@ fn classify(text: &str, known: &mut BTreeMap<String, i128>) -> Option<Body> {
                 let func = name.clone();
                 return Some(Body::Prototype { func, decl: join(&pointer_parameters(decl.to_vec())) });
             }
-            _ => continue,
+            _ => {}
+        }
+        i += 1;
+    }
+    tag(decl.len())
+}
+
+/// The index past the `__attribute__`s that start at `at`, or `at` itself:
+/// after a record's closing brace they set the record, while an `_Alignas` there
+/// aligns the object the declaration declares.
+fn past_attributes(toks: &[String], mut at: usize) -> usize {
+    while toks.get(at).is_some_and(|t| t == "__attribute__") && toks.get(at + 1).is_some_and(|t| t == "(") {
+        at = matching(toks, at + 1, "(", ")").map_or(toks.len(), |close| close + 1);
+    }
+    at
+}
+
+/// The index past the layout decorations ([`undecorated`] keeps) that start at
+/// `at`, or `at` itself.
+fn past_decorations(toks: &[String], mut at: usize) -> usize {
+    while toks.get(at).is_some_and(|t| matches!(t.as_str(), "__attribute__" | "_Alignas" | "alignas"))
+        && toks.get(at + 1).is_some_and(|t| t == "(")
+    {
+        at = matching(toks, at + 1, "(", ")").map_or(toks.len(), |close| close + 1);
+    }
+    at
+}
+
+/// Qualifiers and storage classes a variable of a record type may start with.
+const QUALIFIERS: &[&str] = &["const", "volatile", "register", "auto", "_Thread_local", "thread_local", "__thread"];
+
+/// The tag a `struct`, `union` or `enum` declaration names or defines, without
+/// the qualifiers before it or the variables after it: `const struct s { int a; }
+/// v` states `struct s { int a; }`, and `struct s` alone declares the tag. A
+/// record with no tag states nothing beyond the variable it types. The
+/// record's layout decorations stay with it.
+fn tag_declaration(decl: &[String]) -> Option<&[String]> {
+    let mut first = 0;
+    loop {
+        let after = past_decorations(decl, first);
+        if after != first {
+            first = after;
+        } else if decl.get(first).is_some_and(|t| QUALIFIERS.contains(&t.as_str())) {
+            first += 1;
+        } else {
+            break;
         }
     }
-    let tagged = matches!(decl.first()?.as_str(), "struct" | "union" | "enum");
-    let defines = decl.last().is_some_and(|t| t == "}");
-    (tagged && defines).then(|| Body::Typedef { decl: join(decl) })
+    let decl = decl.get(first..)?;
+    let keyword = decl.first()?.as_str();
+    if !matches!(keyword, "struct" | "union" | "enum") {
+        return None;
+    }
+    let tag = past_decorations(decl, 1);
+    let named = decl.get(tag).is_some_and(|t| is_identifier(t));
+    let mut open = past_decorations(decl, if named { tag + 1 } else { tag });
+    if keyword == "enum" && decl.get(open).is_some_and(|t| t == ":") {
+        open = decl.iter().position(|t| t == "{")?;
+    }
+    match decl.get(open).map(String::as_str) {
+        Some("{") => {
+            let close = matching(decl, open, "{", "}")?;
+            let end = past_attributes(decl, close + 1);
+            (named || end == decl.len()).then(|| &decl[..end])
+        }
+        None if named => Some(decl),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -87,7 +87,9 @@ use super::kuna_pltstub::PltStubs;
 use super::kuna_poolref::PoolImage;
 use super::kuna_regcarry::{self, Machine as CarryMachine};
 use super::kuna_calltable;
+use super::kuna_switchflow;
 use super::kuna_switchtable;
+use super::kuna_unreadtable;
 use super::model::{FlowKind, FlowType, RawOp};
 #[path = "kuna_prefixreuse.rs"]
 mod kuna_prefixreuse;
@@ -185,6 +187,10 @@ pub struct XrefIndex {
     flow: Option<FlowGraph>,
     /// Every jump table the walk read, in walk order.
     switches: Vec<SwitchTable>,
+    /// (kuna `unreadtable`) The decoded computed jumps on a register that the
+    /// walk read no table at, in address order, classified on demand
+    /// ([`XrefIndex::unread_tables`]).
+    unread: Vec<Unread>,
     /// The targets of decoded direct calls and branches that lie outside the
     /// sections the walk decodes.
     stopped: BTreeSet<u64>,
@@ -602,6 +608,58 @@ impl XrefIndex {
     pub fn has_indirect_calls(&self, entry: u64) -> bool {
         self.indirect_callers.contains(&entry)
     }
+
+    /// (kuna `unreadtable`) Every decoded computed jump that indexes a table of
+    /// jump targets the walk read nothing from, in address order: a switch
+    /// whose base or range check it could not prove, or an unchecked table.
+    /// Whatever is reached only through one was not decoded, so a reference
+    /// made there is in no answer. A jump through a pointer, a forwarding
+    /// veneer and a return are not ones ([`super::kuna_unreadtable`]).
+    ///
+    /// With `entry`, only the ones dispatched from the function entered there,
+    /// by the ownership rule [`Self::refs_from_function`] buckets references
+    /// by. The jumps are classified here rather than by the walk, re-reading
+    /// the code above each from `file` through `arch` (the program the index
+    /// was built over), so a caller that never asks pays nothing.
+    pub fn unread_tables(&self, file: &object::File, arch: &Architecture, entry: Option<u64>) -> Vec<u64> {
+        let asked: Vec<&Unread> =
+            self.unread.iter().filter(|u| entry.is_none_or(|e| self.function_containing(u.at) == Some(e))).collect();
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let (Some(code_space), Some(pool), Some(image)) = (
+            arch.manage().get_default_code_space().map(Rc::clone),
+            PoolImage::new(file),
+            kuna_unreadtable::image(file),
+        ) else {
+            return Vec::new();
+        };
+        let translate = arch.translate();
+        let data_space = arch.manage().get_default_data_space().cloned();
+        let exec = super::ExecutableCoverage::from_object(file).ranges;
+        let mapped = range_union(mapped_ranges(file));
+        let preserved = kuna_switchtable::preserved_registers(arch);
+        let sp = arch.manage().get_stack_space().and_then(|s| s.get_spacebase(0).ok());
+        let reach = kuna_unreadtable::Reach {
+            pool: &pool,
+            image: &image,
+            exec: &exec,
+            preserved: &preserved,
+            mapped: &mapped,
+            sp: sp.map(|b| kuna_switchtable::Key::Reg(b.offset, b.size)),
+            funcs: &self.funcs,
+        };
+        let decoded = |at: u64| self.decoded.contains(&at);
+        asked
+            .into_iter()
+            .filter(|u| {
+                let _selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, u.at, u.mode);
+                let ops = u.ops(arch);
+                kuna_unreadtable::indexes_table(translate, &code_space, data_space.as_ref(), &decoded, u.at, &ops, &reach)
+            })
+            .map(|u| u.at)
+            .collect()
+    }
 }
 
 /// One emitted p-code op, whole: the opcode, the output varnode, and every
@@ -902,6 +960,7 @@ fn descend(
         settled: false,
         named: Some(&named),
         next_table: arch.switch_extent.then_some(&next_table),
+        entered: None,
     };
     let arm = file.architecture() == object::Architecture::Arm;
     let pic_image = pool.as_ref().map(|pool| kuna_picpool::Image {
@@ -1283,7 +1342,7 @@ fn descend(
                         translate,
                         &code_space,
                         data_space.as_ref(),
-                        &st.decoded,
+                        &st,
                         vma,
                         Some(&branch),
                         p,
@@ -1367,8 +1426,9 @@ fn descend(
                 };
                 c.fall_through = None;
                 c.flows.clear();
+                c.call_count = 0;
             }
-            let proven_call = if c.flow.is_call && c.flows.is_empty() {
+            let proven_call = if c.flow.is_call && c.calls().is_empty() {
                 got_calls.as_ref().zip(data_space.as_ref())
                     .and_then(|(calls, data)| calls.target(cap.ops(), data))
             } else {
@@ -1378,7 +1438,8 @@ fn descend(
                 !super::kuna_gotcall::has_stated_callee(arch, &code_space, vma)
             });
             if let Some((_, target)) = proven_call {
-                c.flows.push(target);
+                c.flows.insert(0, target);
+                c.call_count = 1;
             }
             let skip = a32_tables.as_ref().and_then(|_| c.predicated_skip(vma, len));
             let mut condition = condskip.then(|| c.condition_skip(&raw, vma, len)).flatten();
@@ -1387,9 +1448,7 @@ fn descend(
             }
             if let Some(flow) = st.flow.as_mut() {
                 flow.insns.push((vma, len, c.fall_through.is_some()));
-                if !c.flow.is_call {
-                    flow.jumps.extend(c.flows.iter().map(|&to| (vma, to)));
-                }
+                flow.jumps.extend(c.branches().iter().map(|&to| (vma, to)));
             }
             let formed = pcform.as_ref().map_or_else(Formed::default, |p| p.formed(vma, len));
             let mut drefs = if mapped.is_empty() {
@@ -1409,7 +1468,7 @@ fn descend(
                     vma,
                     ops: cap.ops(),
                     fall: c.fall_through,
-                    branches: if c.flow.is_call { &[] } else { &c.flows },
+                    branches: c.branches(),
                     calls: c.flow.is_call,
                     formed,
                 });
@@ -1423,7 +1482,7 @@ fn descend(
                     len,
                     fall: c.fall_through,
                     ops: cap.ops(),
-                    branches: if c.flow.is_call { &[] } else { &c.flows },
+                    branches: c.branches(),
                 };
                 picpool.step(img, insn, || insn_queue.iter().map(|&(at, _)| at).collect())
             });
@@ -1458,17 +1517,18 @@ fn descend(
                 st.indirect_call_sites.insert(vma);
             }
 
-            for &target in &c.flows {
-                let kind = if c.flow.is_call { XrefKind::Call } else { XrefKind::Jump };
+            for (index, &target) in c.flows.iter().enumerate() {
+                let is_call = index < c.call_count;
+                let kind = if is_call { XrefKind::Call } else { XrefKind::Jump };
                 let outside_walk = sections_are_runtime && !in_range(&exec_set, target);
-                if condition == Some(target) {
+                if !is_call && condition == Some(target) {
                     condition = None;
                     if c.fall_through.is_none() {
                         st.skips.push((vma, target, entry, mode));
                     }
-                } else if condskip || Some(target) != skip {
+                } else if is_call || condskip || Some(target) != skip {
                     st.file(vma, target, kind, &text);
-                    if outside_walk && c.flow.is_call && focus.contains(&target)
+                    if outside_walk && is_call && focus.contains(&target)
                         && raw.iter().any(|op| {
                             op.opcode == OpCode::CPUI_CALL && absolute_branch_target(op) == Some(target)
                         })
@@ -1481,7 +1541,7 @@ fn descend(
                 if outside_walk {
                     stopped.insert(target);
                 }
-                if c.flow.is_call {
+                if is_call {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
                     if let Some(context) = &mut walk_context { context.called(target, target_mode); }
@@ -1491,6 +1551,9 @@ fn descend(
                 } else {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
+                    if pool.is_some() {
+                        st.entries.record(target, vma);
+                    }
                     insn_queue.push_back((target, target_mode));
                 }
             }
@@ -1544,7 +1607,7 @@ fn descend(
                             translate,
                             &code_space,
                             data_space.as_ref(),
-                            &st.decoded,
+                            &st,
                             vma,
                             branch,
                             p,
@@ -1588,6 +1651,10 @@ fn descend(
                         st.take_switch(vma, entry, &cases, stated, max_entries, &text);
                         picpool.cases(vma, &cases);
                         insn_queue.extend(cases.iter().map(|&target| (target, mode)));
+                    }
+                    let unread = !call_table && (unbounded || cases.is_empty());
+                    if branch.is_some_and(|b| unread && kuna_switchtable::key_of(b, data_space.as_ref()).is_some()) {
+                        st.unread.push(Unread::new(vma, mode, cap.ops()));
                     }
                 }
             }
@@ -1826,7 +1893,8 @@ fn render_frame_flow(listing: &mut super::Listing, state: &State) {
     for call in state.refs.iter().filter(|r| r.kind == XrefKind::Call) {
         let insn = listing.insns.get_mut(&call.from).unwrap();
         insn.flow.is_call = true;
-        insn.flows.push(call.to);
+        insn.flows.insert(insn.call_count as usize, call.to);
+        insn.call_count += 1;
     }
 }
 
@@ -1876,6 +1944,7 @@ fn partition_listing(
             super::Insn {
                 addr,
                 len,
+                call_count: 0,
                 fall_through: None,
                 flow: super::FlowType::default(),
                 flows: Vec::new(),
@@ -1997,6 +2066,46 @@ struct State {
     /// files a `Jump` only when `to` is then another function's entry, and only
     /// then is `from` rendered, in the `mode` the walk decoded it in.
     skips: Vec<(u64, u64, u64, Option<u32>)>,
+    /// (kuna `switchflow`) The decoded branches and switch cases into each
+    /// address, for the table reads that step back across a block boundary.
+    entries: kuna_switchflow::Entries,
+    /// (kuna `unreadtable`) The computed jumps no read resolved when decoded;
+    /// [`State::finish`] keeps the ones no later read did.
+    unread: Vec<Unread>,
+}
+
+/// (kuna `unreadtable`) A decoded computed jump on a register that no read
+/// resolved to a table: its address, decode mode and p-code, each varnode
+/// held as (space index, offset, size) so the index stays shareable across
+/// threads.
+pub(super) struct Unread {
+    pub(super) at: u64,
+    pub(super) mode: Option<u32>,
+    ops: Vec<(OpCode, Option<Slot>, Vec<Slot>)>,
+}
+
+type Slot = (i32, u64, u32);
+
+impl Unread {
+    fn new(at: u64, mode: Option<u32>, ops: &[FullOp]) -> Self {
+        let slot = |vn: &VarnodeData| (vn.space.as_ref().map_or(-1, |s| s.get_index()), vn.offset, vn.size);
+        let ops = ops.iter().map(|op| (op.opcode, op.out.as_ref().map(slot), op.ins.iter().map(slot).collect())).collect();
+        Unread { at, mode, ops }
+    }
+
+    /// The p-code again, its spaces looked up in `arch`.
+    pub(super) fn ops(&self, arch: &Architecture) -> Vec<FullOp> {
+        let manage = arch.manage();
+        let vn = |&(space, offset, size): &Slot| VarnodeData {
+            space: (space >= 0).then(|| manage.get_space(space).cloned()).flatten(),
+            offset,
+            size,
+        };
+        self.ops
+            .iter()
+            .map(|(opcode, out, ins)| FullOp { opcode: *opcode, out: out.as_ref().map(vn), ins: ins.iter().map(vn).collect() })
+            .collect()
+    }
 }
 
 impl State {
@@ -2015,6 +2124,8 @@ impl State {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         }
     }
 
@@ -2044,6 +2155,7 @@ impl State {
             flow.jumps.extend(cases.iter().map(|&to| (vma, to)));
         }
         for &target in cases {
+            self.entries.record(target, vma);
             self.carry.enter(target);
             self.file(vma, target, XrefKind::Jump, text);
         }
@@ -2107,6 +2219,14 @@ impl State {
         for (&entry, v) in &veneers {
             veneers_of_slot.entry(v.slot).or_default().push(entry);
         }
+        let read: BTreeSet<u64> = self.switches.iter().map(|s| s.dispatch).collect();
+        let called: BTreeSet<u64> = self.unread.iter().map(|u| u.at).collect();
+        let called: BTreeSet<u64> =
+            refs.iter().filter(|r| r.kind == XrefKind::Call && called.contains(&r.from)).map(|r| r.from).collect();
+        let mut unread = std::mem::take(&mut self.unread);
+        unread.retain(|u| !read.contains(&u.at) && !called.contains(&u.at) && self.decoded.contains(&u.at));
+        unread.sort_by_key(|u| u.at);
+        unread.dedup_by_key(|u| u.at);
         XrefIndex {
             refs,
             by_source,
@@ -2122,6 +2242,7 @@ impl State {
             insns,
             flow: self.flow,
             switches: self.switches,
+            unread,
             stopped: BTreeSet::new(),
             stopped_direct_calls: BTreeMap::new(),
         }
@@ -2183,6 +2304,7 @@ fn empty() -> XrefIndex {
         insns: 0,
         flow: None,
         switches: Vec::new(),
+        unread: Vec::new(),
         stopped: BTreeSet::new(),
         stopped_direct_calls: BTreeMap::new(),
     }
@@ -2196,7 +2318,7 @@ fn branch_cases(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
     data_space: Option<&Rc<AddrSpace>>,
-    decoded: &HashSet<u64>,
+    st: &State,
     vma: u64,
     branch: Option<&VarnodeData>,
     pool: &PoolImage,
@@ -2204,10 +2326,14 @@ fn branch_cases(
     reach: &kuna_switchtable::Reach,
     thumb_tables: Option<&super::kuna_thumbswitch::HalfwordTables<'_>>,
 ) -> kuna_switchtable::TableRead {
-    let decoded = |at: u64| decoded.contains(&at);
+    let decoded = |at: u64| st.decoded.contains(&at);
+    let entered = |at: u64| {
+        if st.funcs.contains(&at) { kuna_switchflow::Entry::Several } else { st.entries.at(at) }
+    };
+    let reach = kuna_switchtable::Reach { entered: Some(&entered), ..*reach };
     let mut read = match branch {
         Some(branch) => kuna_switchtable::register_targets(
-            translate, code_space, data_space, &decoded, vma, branch, pool, exec, reach,
+            translate, code_space, data_space, &decoded, vma, branch, pool, exec, &reach,
         ),
         None => kuna_switchtable::TableRead::default(),
     };
@@ -3098,6 +3224,8 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         };
         for e in edges {
             st.file(e.from, e.to, e.kind, "");
@@ -3158,6 +3286,8 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         };
         st.file(0x1188, 0x4008, XrefKind::Read, "");
         let index = st.finish(BTreeMap::new(), false);
@@ -3196,6 +3326,8 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         };
         let index = st.finish(BTreeMap::new(), true);
         assert_eq!(index.function_containing(0x1001), Some(0x1000));

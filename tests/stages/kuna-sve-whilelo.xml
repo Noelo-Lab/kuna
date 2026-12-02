@@ -1,0 +1,120 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!-- GNU as
+.arch armv8.2-a+sve
+.text
+any_word:
+ cmp w2, #7
+ whilelo p0.s, w0, w1
+ cset w0, ne
+ ret
+first_byte:
+ cmp x2, #7
+ whilelo p7.b, x0, x1
+ cset w0, mi
+ ret
+last_half:
+ whilelo p8.h, w0, w1
+ cset w0, cc
+ ret
+carry_double:
+ whilelo p15.d, x0, x1
+ cset w0, cs
+ ret
+overflow_clear:
+ cmp x2, #1
+ whilelo p2.d, x0, x1
+ cset w0, vs
+ ret
+store_choice:
+ cmp w3, #7
+ whilelo p3.s, x0, x1
+ b.eq 1f
+ mov w4, #23
+ str w4, [x2]
+ ret
+ 1: mov w4, #41
+ str w4, [x2]
+ ret
+store_pred:
+ whilelo p5.h, xzr, x0
+ str p5, [x1]
+ ret
+empty_alias:
+ whilelo p0.b, w0, w0
+ cset w0, eq
+ ret
+scalar_only:
+ cmp w2, #19
+ cset w0, ne
+ ret
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+5f1c0071000ca125e0079f1ac0035fd6
+5f1c00f1071c2125e0579f1ac0035fd6
+080c6125e0279f1ac0035fd6
+0f1ce125e0379f1ac0035fd6
+5f0400f1021ce125e0779f1ac0035fd6
+7f1c0071031ca12580000054e4028052440000b9c0035fd624058052440000b9c0035fd6
+e51f6025250080e5c0035fd6
+000c2025e0179f1ac0035fd6
+5f4c0071e0079f1ac0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="any_word"/>
+<symbol space="ram" offset="0x1010" name="first_byte"/>
+<symbol space="ram" offset="0x1020" name="last_half"/>
+<symbol space="ram" offset="0x102c" name="carry_double"/>
+<symbol space="ram" offset="0x1038" name="overflow_clear"/>
+<symbol space="ram" offset="0x1048" name="store_choice"/>
+<symbol space="ram" offset="0x106c" name="store_pred"/>
+<symbol space="ram" offset="0x1078" name="empty_alias"/>
+<symbol space="ram" offset="0x1084" name="scalar_only"/>
+</binaryimage>
+<script>
+  <com>lo fu any_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu first_byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu last_half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu carry_double</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu overflow_clear</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store_choice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store_pred</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu empty_alias</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu scalar_only</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WHILELO: W bounds determine any active word" min="1" max="1">bool any_word\(uint4 a0,uint4 a1\)</stringmatch>
+<stringmatch name="WHILELO: X bounds determine the first byte" min="1" max="1">bool first_byte\(uint8 a0,uint8 a1\)</stringmatch>
+<stringmatch name="WHILELO: N and NE test unsigned bounds" min="2" max="2">return a0 &lt; a1;</stringmatch>
+<stringmatch name="WHILELO: full halfword predicate uses the runtime lane count" min="1" max="1">v1 = SVE_cntb\(0x1f,1\);
+return a0 &lt; a1 &amp;&amp; v1 &gt;&gt; 1 &lt;= \(uint8\)\(a1 - a0\);</stringmatch>
+<stringmatch name="WHILELO: carry tests the empty or short doubleword prefix" min="1" max="1">v1 = SVE_cntb\(0x1f,1\);
+return a1 &lt;= a0 \|\| a1 - a0 &lt; v1 &gt;&gt; 3;</stringmatch>
+<stringmatch name="WHILELO: overflow is clear" min="1" max="1">return 0;</stringmatch>
+<stringmatch name="WHILELO: active and empty paths store their respective values" min="1" max="1">if \(a0 &lt; a1\) \{
+\*a2 = 0x17;
+return;
+\}
+\*a2 = 0x29;</stringmatch>
+<stringmatch name="WHILELO: the halfword predicate from zero reaches its store" min="1" max="1">SVE_str\(SVE_whilelo\(0,a0,1\),a1,0\);</stringmatch>
+<stringmatch name="WHILELO: equal W operands set Z" min="1" max="1">return 1;</stringmatch>
+<stringmatch name="WHILELO: scalar comparison remains live in the control" min="1" max="1">return a2 != 0x13;</stringmatch>
+<stringmatch name="WHILELO: unused byte counts are discarded" min="0" max="0">^\s*SVE_cntb\(</stringmatch>
+</decompilertest>

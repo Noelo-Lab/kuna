@@ -57,5 +57,5 @@
 <stringmatch name="WORD-INDEX #4: a word index on a function entry still names the function" min="1" max="1">^  return helper;$</stringmatch>
 <stringmatch name="WORD-INDEX #5: a branch-selected stack register value stays numeric" min="1" max="1">0x65ad</stringmatch>
 <stringmatch name="WORD-INDEX #6: only the address-valued output names a cell address" min="1" max="1">&amp;(cell|other)\b</stringmatch>
-<stringmatch name="WORD-INDEX #7: a function entry selected through the stack register keeps its name" min="1" max="1">= helper2;$</stringmatch>
+<stringmatch name="WORD-INDEX #7: a function entry selected through the stack register keeps its name" min="1" max="1">\? helper2 : helper;$</stringmatch>
 </decompilertest>

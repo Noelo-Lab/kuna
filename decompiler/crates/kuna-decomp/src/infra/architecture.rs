@@ -270,6 +270,9 @@ pub struct Architecture {
     pub loader_transfer_sites: Rc<std::collections::BTreeSet<Address>>,
     /// MIPS GOT import entries identified by the loader, never ordinary definitions.
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
+    /// The entries of an ELF image's imports: its PLT stubs, and an object's
+    /// undefined functions at their synthetic addresses.
+    pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.
     pub loader_glibc_imports: Rc<std::collections::BTreeMap<Address, String>>,
@@ -686,6 +689,10 @@ pub struct Architecture {
     /// Objective-C selector stub loads itself ends no argument list.  See
     /// [`crate::p4_calls::kuna_calleefilledarg`].
     pub callee_filled_arg: bool,
+    /// (kuna) `option copiedconst`: a constant an undeclared import takes in two
+    /// argument registers is an argument in the later one.  See
+    /// [`crate::p4_calls::kuna_copiedconst`].
+    pub copied_const: bool,
     /// (kuna) `option bejoin`: when a two-register value joins with its high
     /// word in the first register where the ABI puts it there.  Read by
     /// [`crate::p4_calls::kuna_bejoin`] through the `ArchContext` handle.
@@ -841,6 +848,14 @@ pub struct Architecture {
     /// (kuna) Reconstruct a compiler-lowered comparison cascade into a switch
     /// (C++ `recover_lowered_switch`).
     pub recover_lowered_switch: bool,
+    /// (kuna deobf) Which deobfuscation techniques run (option `deobfuscate`).
+    pub deobfuscate: crate::kuna_deobf::Selection,
+    /// (kuna deobf) Recovered bodies by entry offset (restarts re-flow); an
+    /// option that changes what a deobfuscator recovers clears it.
+    pub deobf_bodies: std::collections::BTreeMap<u64, Rc<crate::kuna_body::RecoveredBody>>,
+    /// (kuna devirtualize) The image's executable sections large enough to hold
+    /// an interpreter, computed once; detection never looks further without two.
+    pub devirt_vm_sections: Option<Vec<(u64, u64)>>,
     /// (kuna) An unread zero element right after an open stack character
     /// array is that array's terminator, and the array ends after it (option
     /// `nulterminator`).  See [`crate::p6_variables::kuna_nulterminator`].
@@ -867,6 +882,10 @@ pub struct Architecture {
     /// prototype reads it becomes a parameter (option `passthrough`).  See
     /// [`crate::p4_calls::kuna_passthrough`].
     pub pass_through: bool,
+    /// (kuna) Under `pass_through`, a declared import result an exported
+    /// wrapper hands back is its return value too (option `passthrough`
+    /// `on`, not `bodies`).
+    pub pass_through_imports: bool,
     /// (kuna) A value a function returns beside a claimed tail-call result is
     /// its return value too (option `mixedtailret`).  See
     /// [`crate::p4_calls::kuna_mixedtailret`].
@@ -1345,7 +1364,7 @@ pub struct Architecture {
     /// is installed at architecture bootstrap, before any `option` line.
     pub cortexmpriv: bool,
     /// (kuna `bytestorewidth`) Keep a constant write into a byte array at its
-    /// native width unless its bytes read as text
+    /// native width unless a recovery needs its bytes
     /// ([`crate::p3_dataflow::kuna_bytestorewidth`]).
     pub byte_store_width: bool,
     /// (kuna `boolbranch`) Keep a 0/1 select under a branch instruction instead of
@@ -1355,6 +1374,9 @@ pub struct Architecture {
     /// short-circuit condition returning 1 or 0 prints one `return` of the
     /// condition ([`crate::p8_structure::kuna_boolret`]).
     pub bool_ret: bool,
+    /// (kuna `selectarith`) How arithmetic over one comparison's 0/1 result
+    /// prints ([`crate::p9_emit::kuna_selectarith`]).
+    pub select_arith: crate::p9_emit::kuna_selectarith::SelectArith,
     /// (kuna `acleintrinsics`) On AArch64, lift the memory-tagging instructions
     /// with their tag effect (`kuna_memtag`) and print the barrier, hint and
     /// memory-tagging user ops as ACLE intrinsics (`kuna_acleintrinsics`).
@@ -1391,6 +1413,10 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_rustabi::CalleeReturnWrites>,
     >,
+    /// (kuna `callkeep`) Per-image cache of callee bodies read past their
+    /// returning calls, and of the call trees they reach
+    /// ([`crate::p4_calls::kuna_callkeep`]).
+    pub kuna_callkeep: crate::p4_calls::kuna_callkeep::Cache,
     /// (kuna `bejoin evidence`) Per-image cache of the wide-return proof
     /// ([`crate::kuna_bejoin::seed_wide_returns`]): the model's pair, each
     /// function's verdict, keyed by its `(space index, entry offset)` so a
@@ -2176,6 +2202,8 @@ pub struct Architecture {
     /// overloads a demangled MSVC import set carries. A name-keyed declaration
     /// for the same function wins.
     declared_proto_models_at: std::collections::BTreeMap<(int4, uintb), Rc<ProtoModel>>,
+    /// A convention explicitly bound to a resolved entry overrides loader defaults.
+    explicit_proto_models_at: std::collections::BTreeMap<(int4, uintb), Rc<ProtoModel>>,
     /// The default prototype model (C++ `defaultfp`).  `None` until a cspec is
     /// parsed (or a default is seeded by [`build_default_proto`]).
     defaultfp: Option<Rc<ProtoModel>>,
@@ -2213,6 +2241,8 @@ pub struct Architecture {
     /// real mode.  `None` when the frontend did not supply it (then the engine
     /// keeps the `.sla`-default zero context).
     pspec_xml: Option<Vec<u8>>,
+    /// The processor spec selects the AArch64 user-op library, including in Ghidra sessions.
+    aarch64_userop_lib: bool,
     /// The pspec `<default_symbols>` outside the default code space by address,
     /// kept by [`Self::build_symbols`] for the flow's `query_call_label`: a direct
     /// call whose target carries one of these labels and no FunctionSymbol
@@ -2439,6 +2469,7 @@ impl Architecture {
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
+            loader_call_imports: Rc::default(),
             loader_glibc_imports: Rc::default(),
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),
@@ -2557,6 +2588,7 @@ impl Architecture {
             ret_split_limit: None,
             stack_addr_arg_trial: false,
             callee_filled_arg: false, // (kuna) option calleefilledarg; reset_defaults sets the shipped default
+            copied_const: false, // (kuna) option copiedconst; reset_defaults sets the shipped default
             be_join: crate::kuna_bejoin::BeJoinMode::Off, // (kuna) option bejoin; reset_defaults sets the shipped default
             be_join_pass: crate::kuna_bejoinpass::BeJoinPassMode::Off, // (kuna) option bejoinpass; reset_defaults sets the shipped default
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off, // (kuna) option octeoneffects; reset_defaults sets the shipped default
@@ -2600,6 +2632,9 @@ impl Architecture {
             libc_names: false, // (kuna) option libcnames; reset_defaults sets the shipped default
             recover_array_stride: false,
             recover_lowered_switch: false,
+            deobfuscate: crate::kuna_deobf::Selection::Only(Vec::new()), // (kuna) option deobfuscate; reset_defaults sets the shipped default
+            deobf_bodies: std::collections::BTreeMap::new(),
+            devirt_vm_sections: None,
             nul_terminator: false,
             end_ptr_bound: true,
             cast_object: false, // (kuna) option castobject; reset_defaults sets the shipped default
@@ -2612,6 +2647,7 @@ impl Architecture {
             arm_float_return: false, // (kuna) option armfloatreturn
             narrow_ext: crate::kuna_narrowext::NarrowExtMode::Off, // (kuna) option narrowext; reset_defaults sets the shipped default
             pass_through: true, // (kuna) option passthrough; reset_defaults sets the shipped default
+            pass_through_imports: false, // (kuna) option passthrough `bodies` (the default); reset_defaults sets the shipped default
             mixed_tail_ret: false, // (kuna) option mixedtailret; reset_defaults sets the shipped default
             cache_return: true, // (kuna) option cachereturn; reset_defaults sets the shipped default
             readonly_calls: Some(crate::p3_dataflow::heritage::READONLY_CROSS_PRODUCT),
@@ -2694,12 +2730,14 @@ impl Architecture {
             byte_store_width: false, // (kuna) option bytestorewidth; reset_defaults sets the shipped default
             bool_branch_keep: false, // (kuna) option boolbranch; reset_defaults sets the shipped default
             bool_ret: false, // (kuna) option boolbranch return; reset_defaults sets the shipped default
+            select_arith: crate::p9_emit::kuna_selectarith::SelectArith::Keep, // (kuna) option selectarith; reset_defaults sets the shipped default
             acle_intrinsics: false, // (kuna) option acleintrinsics; reset_defaults sets the shipped default
             cortexmpriv_inject: None, // (kuna) set by init_userops_and_fixups when the language declares the user-op
             present_lessequal: false,
             kuna_fn_budget: None,   // (kuna) decompile-all watchdog: no budget by default
             kuna_fn_deadline: None, // (kuna) set per drive from kuna_fn_budget
             kuna_callee_write_cache: std::collections::HashMap::new(),
+            kuna_callkeep: Default::default(),
             kuna_wide: crate::kuna_bejoin::WideCache::default(),
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
             kuna_callee_dead_cache: std::collections::HashMap::new(),
@@ -2847,12 +2885,14 @@ impl Architecture {
             proto_models: std::collections::BTreeMap::new(),
             declared_proto_models: std::collections::BTreeMap::new(),
             declared_proto_models_at: std::collections::BTreeMap::new(),
+            explicit_proto_models_at: Default::default(),
             defaultfp: None,
             evalfp_current: None,
             evalfp_current_spec: None,
             default_return_addr: None,
             cspec_xml: None,
             pspec_xml: None,
+            aarch64_userop_lib: false,
             pspec_symbols: std::collections::HashMap::new(),
             coretypes_xml: None,
             split_records: Vec::new(),
@@ -2926,6 +2966,7 @@ impl Architecture {
         self.ret_split_global = true; // (kuna) DIV-PENDING default-on: a shared RETURN block that stores to GLOBALS is not the bare epilogue `ActionReturnSplit::isSplittable` assumes, so it is no longer cloned into every predecessor. One-directional (it can only decline a split) and byte-identical (0/675) on the datatest corpus; restore the upstream predicate with `option retsplitglobal off`
         self.ret_split_limit = Some(crate::p8_structure::kuna_retsplitlimit::DEFAULT_LIMIT); // (kuna) GH-1034 default-on: a return block whose split would clone more than 2^20 ops keeps its gotos
         self.stack_addr_arg_trial = false;
+        self.copied_const = true; // (kuna) option copiedconst default-on: a constant an undeclared import takes in two argument registers is an argument in the later one
         self.callee_filled_arg = true; // (kuna) option calleefilledarg default-on: at an objc_msgSend$<sel> selector stub, a definitely-unused argument register the stub writes before reading is no parameter slot, so the positional rule does not end the list there; inert outside Objective-C (0/675)
         self.be_join = crate::kuna_bejoin::BeJoinMode::Callers; // (kuna) option bejoin default `callers` (#904): a big-endian or AVR pair joins high word first, as the ABI returns it, only where the instructions prove one wide value (a sign or zero extension, a product's halves made apart, two adjacent loads, a proven callee's pair) or a caller reads the second register after the call; `evidence` drops the callers, `on` is the instruction-shape guess, which also reads an int over the high half of a 64-bit temporary as that long long
         self.octeon_effects = crate::kuna_octeoneffects::OcteonEffectsMode::Atomic; // (kuna) option octeoneffects default `atomic` (0/675)
@@ -2956,6 +2997,7 @@ impl Architecture {
         self.stack_alias_deadstore = false; // (kuna) default: upstream byte-identical (GH-8500)
         self.recover_array_stride = true; // (kuna) DIV-3 default-on (GH-8724)
         self.recover_lowered_switch = true; // (kuna) default-on (angr port)
+        self.deobfuscate = crate::kuna_deobf::Selection::Auto; // (kuna) option deobfuscate default auto: each technique acts where it detects its obfuscation
         self.lowered_switch_linear = false; // (kuna) `loweredswitch linear` is opt-in: a linear chain also reads as a hand-written if/else-if
         self.lowered_switch_tree = false; // (kuna) `loweredswitch tree` is opt-in: the 16-case cap is the structurer's fail-safe
         self.lowered_switch_compiled = true; // (kuna) `loweredswitch auto` default: in unoptimized functions the compiled test layout decides switch vs if-chain
@@ -2987,7 +3029,7 @@ impl Architecture {
         self.cond_stmts = crate::p8_structure::kuna_condstmts::DEFAULT_CAP; // (kuna) condstmts default-on: a folded condition operand prints at most 3 statements before its test (0/675 ablation)
         self.cond_fold_chain = crate::p8_structure::kuna_fatalchain::ChainFold::Auto; // (kuna) condfold default `auto`: a chain of tests into one no-return call folds into one condition, and in an optimized function a chain into any block it alone enters
         self.cond_fold = 0; // (kuna) default-OFF opt-in (angr Phoenix MultiStatementExpression short-circuit relaxation: fold `A || B` across a sibling carrying a bounded prefix, rendered as a comma expression; OFF is byte-identical)
-        self.goto_reduce = crate::p8_structure::kuna_gotoreduce::GotoReduceMode::On; // (kuna) gotoreduce default `on`: call-free return tails and return tails with a call (angr SAILR ReturnDuplicator/ReturnDuplicatorLow; 0/675 ablation)
+        self.goto_reduce = crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Auto; // (kuna) gotoreduce default `auto`: `on` (call-free return tails and return tails with a call), except an unoptimized function keeps the gotos to its labels
         self.flatten_ifelse = true; // (kuna) DIV-13 default-on (angr IfElseFlattener; 0/675 ablation)
         self.revert_cross_jumps = true; // (kuna) DIV-13 default-on (angr SAILR CrossJumpReverter; 0/675 ablation)
         self.dedup_ite_tail = true; // (kuna) DIV-13 default-on (angr structurer ITE region-dedup — merge duplicated if/else tails; 0/675 ablation)
@@ -3033,9 +3075,10 @@ impl Architecture {
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.cortexmpriv = true; // (kuna) DIV-99: default-ON; the fixup is registered only on a language that declares the user-op (ARM), so inert elsewhere; "the core is privileged" is a modelling judgement, so `off` audits unprivileged Thread-mode code
-        self.byte_store_width = false; // (kuna) option bytestorewidth: opt-in
+        self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default return: a 0/1 select under a branch instruction keeps its if; conditional execution still folds
         self.bool_ret = true; // (kuna) option boolbranch default return: a whole-body short-circuit guard returning 1/0 prints one return of the condition
+        self.select_arith = crate::p9_emit::kuna_selectarith::SelectArith::Auto; // (kuna) option selectarith default auto: arithmetic over one comparison prints as the select it computes in optimized functions
         self.acle_intrinsics = true; // (kuna) option acleintrinsics default-on; reads the AArch64 `ShowMemTag` context and AArch64 user-op names only, so inert on every other target
         self.float_globals = true; // (kuna) option floatglobals default-on
         self.call_target_type = true; // (kuna) option calltargettype default-on; acts only with `ctypes` on, and `option calltargettype off` keeps the upstream `code *` spellings
@@ -3050,6 +3093,7 @@ impl Architecture {
         self.narrow_ext = crate::kuna_narrowext::NarrowExtMode::Abi; // (kuna) option narrowext default `abi`: a narrow integer argument or return value is extended as the RISC-V and LoongArch procedure-call standards state
         self.arm_float_return = true; // (kuna) option armfloatreturn: default-ON; inert unless the ELF states the VFP procedure-call standard
         self.pass_through = true; // (kuna) option passthrough default-on: over 574 slices in 25 projects (the 444-slice decbench corpus plus 130 slices of 17 disjoint projects) 4,107 of 4,346 gained parameters are DWARF-confirmed, NONE contradicted, 239 thunks DWARF does not describe, 0 parameters and 0 call arguments lost; the return arm is 5,458 of 5,615 confirmed, its 157 misses all the undecidable `void` tail-call wrapper; docs/features/passthrough/dwarf-confirmation.md
+        self.pass_through_imports = false; // (kuna) option passthrough default `bodies`: `on` adds the declared import result
         self.cache_return = true; // (kuna) option cachereturn default-on: a lazy accessor's cache-cell return, Swift images only; 0/675 datatests
         self.mixed_tail_ret = false; // (kuna) option mixedtailret default-off: a void guard that leaves the value it tested in the return register beside a tail call compiles to the same bytes; see the phases.toml row
         self.kuna_calleeargs = true;
@@ -3603,7 +3647,7 @@ impl Architecture {
         self.build_arch_handle_for_entry(None)
     }
 
-    fn build_arch_handle_for_entry(&self, entry: Option<&Address>) -> ArchHandle {
+    pub(crate) fn build_arch_handle_for_entry(&self, entry: Option<&Address>) -> ArchHandle {
         let manage = self.translate.manager_rc();
         let mut ctx = ArchContext::new_shared(manage);
         ctx.call_mechanisms = Rc::clone(&self.call_mechanisms);
@@ -3699,6 +3743,8 @@ impl Architecture {
         ctx.retsysreg_cop_userops = ids(crate::kuna_retsysreg::COP_USEROP_NAMES);
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;
+        ctx.copied_const = self.copied_const && crate::p4_calls::kuna_copiedconst::applies_to(&self.archid);
+        ctx.frame_record_kept = self.archid.starts_with("AARCH64:");
         // (kuna) carry the big-endian pair-order gate so `kuna_bejoin` reaches
         // `option bejoin` via `glb`.
         ctx.be_join = self.be_join;
@@ -3763,6 +3809,15 @@ impl Architecture {
                 self.userops.get_op_by_name(name).map(|u| (u.get_index() as kuna_base::types::uint4, width))
             })
             .collect();
+        if self.aarch64_userop_lib || self.archid.starts_with("AARCH64:") {
+            ctx.sve_cntb_userop = self.userops
+                .get_op_by_name(b"SVE_cntb")
+                .filter(|op| op.is_unspecialized())
+                .map(|op| op.get_index() as u32);
+            ctx.sve_dup_s_userop = self.userops.get_op_by_name(b"SVE_dup_s")
+                .filter(|op| op.is_unspecialized())
+                .map(|op| op.get_index() as u32);
+        }
         ctx.float_rounding_userops = crate::kuna_roundingops::USEROP_NAMES
             .iter()
             .filter_map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))
@@ -3803,6 +3858,7 @@ impl Architecture {
         ctx.msvc_builders = Rc::clone(&self.msvc_builders);
         ctx.arg_clobber = self.arg_clobber; // argclobber
         ctx.pass_through = self.pass_through; // passthrough
+        ctx.pass_through_imports = self.pass_through_imports; // passthrough on|bodies
         ctx.mixed_tail_ret = self.mixed_tail_ret; // mixedtailret
         ctx.cache_return = self.cache_return; // cachereturn
         ctx.readonly_calls = self.readonly_calls;
@@ -3852,6 +3908,7 @@ impl Architecture {
             crate::kuna_octeoneffects::userop_ids(&self.userops, self.octeon_effects, &self.octeon_upstream_inject);
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
         ctx.x64_syscall_memory_target = self.archid == "x86:LE:64:default:gcc";
+        ctx.x64_float_lane = self.archid.starts_with("x86:LE:64:");
         ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
         ctx.syscall_regs_userops =
@@ -3998,6 +4055,7 @@ impl Architecture {
         ctx.callee_protos = callee_protos;
         ctx.loader_transfer_sites = Rc::clone(&self.loader_transfer_sites);
         ctx.loader_mips_imports = Rc::clone(&self.loader_mips_imports);
+        ctx.loader_call_imports = Rc::clone(&self.loader_call_imports);
         ctx.loader_glibc_imports = Rc::clone(&self.loader_glibc_imports);
         ctx.nullable_relocations = Rc::clone(&self.nullable_relocations);
         ctx.nullable_literal_values = Rc::clone(&self.nullable_literal_values);
@@ -4007,14 +4065,16 @@ impl Architecture {
         // (`ArchContext::callee_proto_model`) is address-keyed — so the join
         // happens here, once per drive, rather than at every call site.
         ctx.callee_proto_models =
-            if self.declared_proto_models.is_empty() && self.declared_proto_models_at.is_empty() {
+            if self.declared_proto_models.is_empty()
+                && self.declared_proto_models_at.is_empty()
+                && self.explicit_proto_models_at.is_empty()
+            {
                 Vec::new()
             } else {
                 ctx.callee_protos
                     .iter()
                     .filter_map(|(space_index, offset, pieces)| {
-                        self.declared_proto_models
-                            .get(&pieces.name)
+                        self.explicit_or_named_model(Some((*space_index, *offset)), &pieces.name)
                             .or_else(|| self.declared_proto_models_at.get(&(*space_index, *offset)))
                             .map(|m| (*space_index, *offset, Rc::clone(m)))
                     })
@@ -5306,6 +5366,31 @@ impl Architecture {
         }
     }
 
+    fn explicit_or_named_model(&self, key: Option<(int4, uintb)>, name: &str) -> Option<&Rc<ProtoModel>> {
+        key.and_then(|k| self.explicit_proto_models_at.get(&k))
+            .or_else(|| self.function_prototype_model(name))
+    }
+
+    /// The explicit convention for this entry, falling back to a convention parked by name.
+    pub fn function_prototype_model_for(&self, entry: Option<&Address>, name: &str) -> Option<&Rc<ProtoModel>> {
+        let key = entry.and_then(|a| Some((a.get_space()?.get_index(), a.get_offset())));
+        self.explicit_or_named_model(key, name)
+    }
+
+    /// Replace the explicitly selected convention, retaining the loader's fallback.
+    pub fn set_explicit_prototype_model_at(&mut self, addr: &Address, model: Option<Rc<ProtoModel>>) {
+        let Some(space) = addr.get_space() else { return };
+        let key = (space.get_index(), addr.get_offset());
+        match model {
+            Some(m) if !self.explicit_proto_models_at.get(&key).is_some_and(|old| Rc::ptr_eq(old, &m)) => {
+                self.explicit_proto_models_at.insert(key, m);
+                self.kuna_callwide.clear();
+            }
+            None if self.explicit_proto_models_at.remove(&key).is_some() => self.kuna_callwide.clear(),
+            _ => {}
+        }
+    }
+
     /// Register a prototype model under its name (C++ `protoModels[name] =`).
     pub fn register_model(&mut self, model: Rc<ProtoModel>) {
         if !self.proto_models.get(model.get_name()).is_some_and(|old| Rc::ptr_eq(old, &model)) {
@@ -5710,11 +5795,17 @@ impl Architecture {
 
         // A replacement pspec describes the entire grid, including an absent property.
         let mut section_stride = None;
+        self.aarch64_userop_lib = false;
         if let Some(properties) = find_child(&pspec, "properties") {
             for property in properties.get_children() {
-                if property.get_name() == "property"
-                    && attr_str(property, "key").as_deref() == Some("kuna.aif.sectionInstructionStride")
-                {
+                if property.get_name() != "property" {
+                    continue;
+                }
+                let key = attr_str(property, "key");
+                if key.as_deref() == Some("useropLibs") {
+                    self.aarch64_userop_lib = attr_str(property, "value").is_some_and(|libs|
+                        libs.split(',').any(|lib| lib.trim() == "aarch64"));
+                } else if key.as_deref() == Some("kuna.aif.sectionInstructionStride") {
                     let stride = attr_str(property, "value")
                         .and_then(|value| value.parse::<core::num::NonZeroU32>().ok())
                         .ok_or_else(|| KunaError::lowlevel("sectionInstructionStride requires a positive byte count"))?;
