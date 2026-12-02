@@ -833,6 +833,7 @@ fn padding_in_front_of_decoded_code_is_not_a_function() {
                     Insn {
                         addr,
                         len: decoded.len,
+                        call_count: c.calls().len() as u32,
                         fall_through: c.fall_through,
                         flow: c.flow,
                         flows: c.flows,
