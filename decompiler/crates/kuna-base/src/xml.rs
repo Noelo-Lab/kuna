@@ -2360,6 +2360,7 @@ mod tests {
         // and kuna-arm-opaque-double / an ARM hard-float double written for an opaque callee is its argument
         // and kuna-passthroughfwdstack / a forwarder's call with a stack argument takes the target's whole run
         // and kuna-gotoreduce-auto / an unoptimized function keeps the goto statements it was written with
+        // and kuna-revisitcalls / a revisit that retires a call's creation guards the call again
         // and kuna-wholeinputarg / a stated parameter the caller hands on whole is passed whole
         // and kuna-wholeinputarg-be / its big-endian twin
         // and kuna-arm-variadic-double / an ARM hard-float double handed on in a core pair is a parameter
@@ -2391,7 +2392,7 @@ mod tests {
         // and kuna-arm-stack-vararg-double / an ARM hard-float double a variadic call takes on the stack is a double
         // and kuna-floatlane / a float returned in the low lane of xmm0 is that lane, not the register half
         // and kuna-conditional-tail-stub / an unbounded function's conditional jump to an import stub calls it
-        assert_eq!(count, 998, "corpus file count drifted");
+        assert_eq!(count, 999, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
