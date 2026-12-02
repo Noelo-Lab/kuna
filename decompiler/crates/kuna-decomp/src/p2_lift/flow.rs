@@ -267,6 +267,15 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// Does the decoded language implement Octeon's conditional exception return here?
+    fn octeon_saved_pcs(&self, _site: &Address) -> Option<[kuna_base::space::VarnodeStorage; 2]> {
+        None
+    }
+
+    /// Size of a decodable Octeon continuation prefix through its first transfer,
+    /// including the delay slot when the transfer has one.
+    fn octeon_resume_span(&self, _entry: &Address) -> Option<u32> { None }
+
     /// The ISA-mode marker does not change general-register values.
     fn is_isa_mode_switch(&self, _userop_index: uintb) -> bool {
         false
@@ -1562,9 +1571,19 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                 let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
                 self.data.op_set_opcode(curop, branchind);
             }
-            if self.is_computed_return(curop) {
-                let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
-                self.data.op_set_opcode(curop, branchind);
+            match self.computed_return(curop) {
+                Some(crate::kuna_returnbranch::ReturnTarget::Computed) => {
+                    let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
+                    self.data.op_set_opcode(curop, branchind);
+                }
+                Some(crate::kuna_returnbranch::ReturnTarget::SavedPcs(values)) if cursor.is_none() =>
+                {
+                    self.follow_saved_pcs(curop, values)?;
+                    *isfallthru = false;
+                    *startbasic = true;
+                    return Ok(self.data.obank().dead_back());
+                }
+                _ => {}
             }
             match self.data.obank().get(curop).expect("xref_control_flow: stale op").code() {
                 OpCode::CPUI_CBRANCH => {
@@ -1956,14 +1975,23 @@ following this call as a branch"
     /// Is the RETURN `op` a computed jump? A stated PPC32 link-register jump
     /// already has its complete target set; other deferred LR returns keep the
     /// path-sensitive proof for later.
-    fn is_computed_return(&self, op: OpId) -> bool {
+    fn computed_return(&self, op: OpId) -> Option<crate::kuna_returnbranch::ReturnTarget> {
         if self.env.defers_return_classification(&self.data, op) {
             let ret = self.data.obank().get(op).expect("deferred return");
-            return self.env.stated_jump_targets(ret.get_addr()).is_some();
+            return self.env.stated_jump_targets(ret.get_addr()).map(|_| crate::kuna_returnbranch::ReturnTarget::Computed);
         }
-        crate::kuna_returnbranch::computed_target(
+        crate::kuna_returnbranch::return_target(
             &self.data, op, &self.visited, |index| self.env.is_isa_mode_switch(index),
-        )
+            |site| self.env.octeon_saved_pcs(site),
+        ).map(|candidate| {
+            if matches!(candidate, crate::kuna_returnbranch::ReturnTarget::SavedPcs(_))
+                && self.data.obank().get(op).is_some_and(|ret| self.env.stated_jump_targets(ret.get_addr()).is_some())
+            {
+                crate::kuna_returnbranch::ReturnTarget::Computed
+            } else {
+                candidate
+            }
+        })
     }
 
     /// Is `addr` part of this function's caller-declared extent?  `get_size()`

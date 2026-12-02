@@ -1326,3 +1326,15 @@ unallocated encoding still stops its function.
 for, while a `qsort` comparator that reads the same two members of both
 parameters keeps `void *` for both. Under `off` every read is an element of a
 cast `void *`.
+
+`kuna-mips-exception-pc.xml` checks Octeon EPC readback, the sign-extended
+word and full doubleword stores, consecutive writes, and a write from zero.
+The exception-return paths check both saved PCs, the two Status write widths,
+an intervening store and a local continuation. A second dispatch bypasses the
+initial EPC write and can resume at a different address. Address zero is a
+valid continuation when backed by code. XML decoder padding keeps its
+indirect transfer.
+
+`kuna-mips-exception-pc-n32.xml` recovers a local continuation when both
+saved PCs contain its canonical sign-extended N32 address and the exception
+level is unknown. A zero-extended PC with the same low word stays indirect.
