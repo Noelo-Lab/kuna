@@ -87,3 +87,42 @@ Set `TMPDIR` to a writable scratch directory. Run `sh abi/build.sh` and
 | `readelf` | `97af8aa8807d5874bb2c1bf1af9b0702bb87d2457f8ec784b143d1ea824b45b4` |
 | `slots/o32-shared.so` | `767f2528e9d3f724dc5bb4e737c064a91fbfae76b9c28162496338311b7f3a47` |
 | `slots/scoped.so` | `5fc4fc93f682f849692ee7c94c4599dccfb2f619ab591f4a142d9cf17bb26f81` |
+
+### Debian N64 C++ caller
+
+In `n64/forward.cc`, `forward(x, y)` calls `api::record(x, y)` and then
+returns `y + 3`. Debian 12's MIPS64 G++ generates the big-endian N64 shared
+library directly from this source. With `-mno-explicit-relocs` the assembler
+expands the call, and `--emit-relocs` retains both `R_MIPS_CALL16` and
+`R_MIPS_JALR` for `_ZN3api6recordEii`. The DWARF call site records the
+return PC after the delay slot and refers to the declaration with two integer
+parameters.
+
+To rebuild from this fixture directory, set `TMPDIR` to an empty writable
+scratch directory. The build used Debian's `g++-12-mips64-linux-gnuabi64`
+(12.2.0-14cross5), `binutils-mips64-linux-gnuabi64` (2.40-2cross2) and
+`libc6-dev-mips64-cross` (2.36-8cross2).
+
+```sh
+export TMPDIR="${TMPDIR:?set TMPDIR to a scratch directory}"
+cp n64/forward.cc "$TMPDIR/"
+(
+  cd "$TMPDIR" &&
+  mips64-linux-gnuabi64-g++-12 -O2 -g -fPIC -shared \
+    -mno-explicit-relocs -Wl,--emit-relocs \
+    -fdebug-prefix-map="$PWD"=. forward.cc -o libforward.so
+)
+cmp "$TMPDIR/libforward.so" n64/libforward.so
+```
+
+Run `kuna decompile n64/libforward.so forward` to check the call. The CLI
+regression uses the checked-in library.
+
+| Input, tool or output | SHA-256 |
+| --- | --- |
+| `forward.cc` | `6b2642913b19eed3bfc6435ea254611d5e14837fa1e41b2c37bf97b81a40bf58` |
+| G++ driver | `fbebbb49e2ca7032d474d3abb3712609c7df623f10a079090fa7afdda40f6f8d` |
+| cc1plus | `fb00746567393937fa72071092445177fe95d37fa8b50d0e1f86da7a31e63c7b` |
+| GNU as | `088a029a6c3c3678b3d11ba33a1379485eff0bc5a673cb5c76ba8677a2feaf9e` |
+| GNU ld | `910b8ebd35ebf7cd10082a1c4ee9222570df1c886561fdc4648059cfe98ac386` |
+| `libforward.so` | `3c321a02fbea26a49c2fda13f65a0a7193819928cf4f0675c27e77a8525ffabe` |
