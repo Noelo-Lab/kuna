@@ -3113,6 +3113,25 @@ printer spells every NaN `NAN` or `-NAN`, which compile back to the canonical
 quiet NaN, so a NaN with any other payload, a signalling NaN included, refuses,
 which is what keeps a literal-pool `vldr s0` of 0x7fc00123 its bits.
 
+A mask that flips or clears the value's sign bit is a float operation on it
+here, not an integer one (`kuna_protoorder.rs (signed_refuses)`, the same
+refusals read with `kuna_protoorder.rs (sign_manipulation)` as a float op): an
+`INT_XOR` with the sign bit of its width is a negation and an `INT_AND` with
+every bit but the sign is a magnitude (upstream's
+`TypeOp::floatSignManipulation`). x86 has no other way to negate a float, so
+`float neg(float *p) { return -*p; }` is `movss xmm0,[rdi]; xorps xmm0,[mask]`,
+and once the mask is a constant (chapter 03) the value returned is `*a0 ^
+0x80000000`; it printed `unsigned int neg(unsigned int *a0)`, returning in
+`eax`. The value the mask reads must take the float too, since the type passes
+carry it through the mask both ways, so each such operand is refused like the
+returned value itself (`kuna_floatreg.rs (signed_operand_refuses)`, four masks
+deep): a function input, a value that crosses a call as no float, or a load
+through a pointer that moves integers refuses the vote. Where it holds the
+function returns a float or a double, the operand's pointer becomes a `float *`
+or `double *`, and `RuleFloatSignCleanup` prints the mask as `-*a0` or
+`ABS(..)`. A mask over a float input is left to `floatbits` (above), which
+types the input with the return.
+
 One of `protoorder`'s refusals gives way here: the one for a value loaded
 through a frame address, which refuses every callee vote because the type
 would reach the frame through the load's pointer. A function that returns such

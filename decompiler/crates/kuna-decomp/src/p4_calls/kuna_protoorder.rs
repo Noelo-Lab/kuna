@@ -520,6 +520,9 @@ enum Reading<'a> {
     Input,
     /// An input whose other calls speak only through a declared prototype.
     DeclaredInput,
+    /// A value returned in a float register: a mask that flips or clears its
+    /// sign bit is a float operation on it.
+    Signed,
 }
 
 /// (kuna `calleevote`) Does anything the function does with its input `vn`
@@ -531,6 +534,25 @@ pub(crate) fn input_refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bo
         || family_refuses(data, vn, Reading::Input, ct)
         || indexes_a_pointer(data, vn)
         || splits_a_wide_constant(data, &value_family(data, vn), ct, 0)
+}
+
+/// (kuna `floatreg`) [`input_refuses`] for a float returned in a float
+/// register, where a mask that flips or clears the value's sign bit
+/// ([`crate::typeop::float_sign_manipulation`]) negates it or takes its
+/// magnitude as a float.
+pub(crate) fn signed_refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
+    class_of(ct).is_none()
+        || family_refuses(data, vn, Reading::Signed, ct)
+        || indexes_a_pointer(data, vn)
+        || splits_a_wide_constant(data, &value_family(data, vn), ct, 0)
+}
+
+/// Is the op `op` a mask that flips or clears the sign bit of its first
+/// input, a float negation or magnitude?
+pub(crate) fn sign_manipulation(data: &Funcdata, op: OpId) -> bool {
+    let Some(o) = data.obank().get(op) else { return false };
+    let constant = o.get_in(1).and_then(|c| data.vbank().get(c)).filter(|c| c.is_constant()).map(|c| (c.get_size(), c.get_offset()));
+    crate::typeop::float_sign_manipulation(o.code(), constant) != OpCode::CPUI_MAX
 }
 
 /// (kuna `callerptr`) [`input_refuses`], with the class a call reads the value as
@@ -676,6 +698,7 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                 Some(OpCode::CPUI_LOAD) if matches!(reading, Reading::Member(_)) && !own(def) => {
                     loaded_elsewhere = true;
                 }
+                Some(_) if matches!(reading, Reading::Signed) && sign_manipulation(data, def) => float_seen = true,
                 Some(code) => match produced_class(code) {
                     Some(Class::Float) => float_seen = true,
                     Some(Class::Integer) => integer_seen = true,
@@ -713,6 +736,9 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                             None => {}
                         }
                     }
+                }
+                _ if matches!(reading, Reading::Signed) && o.get_in(0) == Some(v) && sign_manipulation(data, r) => {
+                    float_seen = true
                 }
                 code => match read_class(code) {
                     Some(Class::Float) => float_seen = true,
