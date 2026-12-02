@@ -525,6 +525,8 @@ pub enum DatatypeFilter {
     Homogeneous { meta_type: type_metatype, max_primitives: int4, size: SizeRestriction },
     /// A struct with direct floating fields, allowing different precisions and padding.
     FloatFields { max_primitives: int4, size: SizeRestriction },
+    /// A struct of one direct floating field and one direct integer field.
+    FloatIntegerFields { size: SizeRestriction },
 }
 
 /// The size-restriction state shared by every [`DatatypeFilter`] (C++
@@ -644,6 +646,9 @@ impl DatatypeFilter {
                 size.filter_on_size(dt)
                     && super::kuna_aggregateabi::float_fields(dt, *max_primitives)
             }
+            DatatypeFilter::FloatIntegerFields { size } => {
+                size.filter_on_size(dt) && super::kuna_aggregateabi::float_integer_fields(dt)
+            }
             // HomogeneousAggregate::filter (modelrules.cc:412-430).
             DatatypeFilter::Homogeneous { meta_type, max_primitives, size: _ } => {
                 let meta = dt.get_metatype();
@@ -686,6 +691,8 @@ impl DatatypeFilter {
                 max_primitives: 2,
                 size: SizeRestriction::new_for_decode(),
             }
+        } else if nm == b"float-integer-struct" {
+            DatatypeFilter::FloatIntegerFields { size: SizeRestriction::new_for_decode() }
         } else if nm == b"homogeneous-float-aggregate" {
             DatatypeFilter::Homogeneous {
                 meta_type: type_metatype::TYPE_FLOAT,
@@ -709,7 +716,9 @@ impl DatatypeFilter {
     fn decode(&mut self, decoder: &mut dyn Decoder) -> KunaResult<()> {
         match self {
             DatatypeFilter::SizeRestricted(sz) => sz.decode(decoder),
-            DatatypeFilter::MetaType { size, .. } => size.decode(decoder),
+            DatatypeFilter::MetaType { size, .. } | DatatypeFilter::FloatIntegerFields { size } => {
+                size.decode(decoder)
+            }
             DatatypeFilter::Homogeneous { max_primitives, size, .. }
             | DatatypeFilter::FloatFields { max_primitives, size } => {
                 // HomogeneousAggregate::decode (modelrules.cc:432-445).
@@ -1856,9 +1865,6 @@ impl AssignAction {
                     }
                 }
                 decoder.close_element(elem_id)?;
-                if *direct_fields && !matches!(resource.get_type(), ParamListType::StandardOut | ParamListType::RegisterOut) {
-                    return Err(KunaError::decoder("Direct-field member joins require output resources"));
-                }
                 Ok(())
             }
             // MultiSlotDualAssign::decode (modelrules.cc:1300-1330).

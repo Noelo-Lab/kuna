@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6218,
-    6218
+    6230,
+    6230
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2937,6 +2937,18 @@
     "data:REXPREFIX #6: repz cmpsb after an ignored REX.W compares bytes through a wrapping esi and edi",
     "data:REXPREFIX #6b: a 32-bit-address repz cmpsb is no builtin_memcmp",
     "data:RIP-relative call through the protected exit slot ends flow",
+    "data:RISC-V 32 ID argument reads s.a from a0 and s.b from fa0",
+    "data:RISC-V 32 ID call passes b in fa0",
+    "data:RISC-V 32 ID call passes the whole structure",
+    "data:RISC-V 32 ID result returns b in fa0",
+    "data:RISC-V FD argument reads both fields",
+    "data:RISC-V FI argument reads s.a from fa0 and s.b from a0",
+    "data:RISC-V LD argument falls back to a0 + a1 without a free FPR",
+    "data:RISC-V LD argument reads s.b from fa0",
+    "data:RISC-V LD call passes b in fa0",
+    "data:RISC-V LD call passes the whole structure",
+    "data:RISC-V LD result returns b in fa0",
+    "data:RISC-V no field is read from an unnamed register",
     "data:RUST LOWERED LABELS #1: the first unsigned high-bit pattern is retained",
     "data:RUST LOWERED LABELS #2: the second unsigned high-bit pattern is retained",
     "data:RUST LOWERED LABELS #3: a lowered match is emitted",
