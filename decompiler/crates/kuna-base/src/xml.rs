@@ -2400,7 +2400,8 @@ mod tests {
         // and kuna-gotslotimports / a call through an import's GOT slot takes the import's prototype and no-return
         // and kuna-itaniumclasses / an Itanium class's members take a typed this
         // and kuna-itaniumrtti-gotslot / an ARM32 GOT slot holding a typeinfo address is no vtable
-        assert_eq!(count, 1010, "corpus file count drifted");
+        // and kuna-slotdeindirect / an import called through a register loaded from its slot takes its declaration
+        assert_eq!(count, 1011, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

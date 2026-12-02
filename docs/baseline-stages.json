@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6194,
-    6194
+    6202,
+    6202
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3149,6 +3149,14 @@
     "data:SIGNEDREAD #6: the unsigned compare keeps its unsigned operand",
     "data:SIGNEDREAD-A64 #1: the word index sign-extends sig - 1",
     "data:SIGNEDREAD-A64 #2: no zero extension of sig - 1",
+    "data:SLOTDEINDIRECT #1: x86-64 VirtualProtect through RBX takes its declaration",
+    "data:SLOTDEINDIRECT #2: x86-64 WriteFile through RBX keeps its stack argument",
+    "data:SLOTDEINDIRECT #3: an undeclared import through RBX keeps its recovered argument",
+    "data:SLOTDEINDIRECT #4: i386 VirtualProtect through ESI takes its declaration",
+    "data:SLOTDEINDIRECT #5: i386 CloseHandle through EDI takes its HANDLE parameter",
+    "data:SLOTDEINDIRECT #6: i386 __cdecl free through ESI takes one argument per call",
+    "data:SLOTDEINDIRECT #7: the second free reads the second parameter",
+    "data:SLOTDEINDIRECT #8: a call that pushes two of four declared arguments keeps its two",
     "data:SPARC call gap: the hidden caller's frame is recovered by AIF",
     "data:SPARC call gap: the previous call does not consume the next frame",
     "data:SPARC call roles: actual callee is discovered",
