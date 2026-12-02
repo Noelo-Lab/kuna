@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6100,
-    6100
+    6103,
+    6103
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4654,6 +4654,9 @@
     "data:guarded stack read: saved value reaches consumer",
     "data:guarded stack read: the capture never precedes the success branch",
     "data:guarded stack read: volatile reads retain observable qualifiers",
+    "data:guardrunjoin #1: the tail call returns its result",
+    "data:guardrunjoin #2: no call drops its result for an unassigned return",
+    "data:guardrunjoin #3: the other tail call is unchanged",
     "data:halfword load stays zero extended",
     "data:hiddenretarg #10: a callee whose svc reads the caller's x8 keeps the syscall number",
     "data:hiddenretarg #11: a callee that reads x8 keeps a null-page constant there",

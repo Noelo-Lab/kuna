@@ -641,6 +641,13 @@ its call and every result is assigned, stored or summed. Its CLI companion,
 same fixture under the default callee-first `decompile-all`, where stated float
 returns reach callers that move `xmm0` whole.
 
+`kuna-guardrunjoin.xml` loads the committed gcc -O2 `guardrunjoin` object and
+decompiles `ach`, whose tail call reads the eight-byte `XMM0_Qa` after the
+function wrote its low lane apart from the rest. Heritage joins the two halves
+for that read in front of the call's guard INDIRECTs, not between them and the
+call, so the call keeps its output and the function returns it instead of a
+variable nothing assigns.
+
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of

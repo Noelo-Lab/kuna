@@ -4807,7 +4807,8 @@ impl Heritage {
     /// least-significant.  The Varnodes become inputs to a chain of PIECE ops
     /// whose final output is `finalvn`.  Returns the final unified Varnode.  When
     /// `insertop` is `None` the chain is inserted at the beginning of the entry
-    /// block; otherwise before `insertop`.
+    /// block; otherwise before `insertop` and (kuna) the INDIRECTs guarding it,
+    /// as `op_insert_before` places it, so a CALL's guard run stays unbroken.
     //
     // `needless_range_loop`: the index `i` selects the last piece (`i == n-1` ->
     // wire `finalvn` as the output) and `vnlist[i]` is the current piece — both
@@ -4891,7 +4892,10 @@ impl Heritage {
                 fd.op_set_input(newop, vn, 0).expect("concat_pieces: set in0");
                 fd.op_set_input(newop, preexist, 1).expect("concat_pieces: set in1");
             }
-            fd.op_insert(newop, bl, before);
+            match insertop {
+                Some(op) => fd.op_insert_before(newop, op),
+                None => fd.op_insert(newop, bl, before),
+            }
             preexist = newvn;
         }
         preexist
