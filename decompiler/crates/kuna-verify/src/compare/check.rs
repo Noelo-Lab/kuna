@@ -7,6 +7,8 @@
 //! typed contract is given, at the contract's width with kuna's value converted
 //! to the contract type by C's rules.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use kuna_base::space::spacetype;
@@ -16,7 +18,7 @@ use kuna_decomp::funcdata::Funcdata;
 use crate::abi::{self, Claim};
 use crate::contract::{CKind, CType, Contract};
 use crate::divergence;
-use crate::calls::{self, Record};
+use crate::calls::{self, Calls, Record};
 use crate::program::{self, Program};
 use crate::report::{Report, Verdict};
 use crate::state::{Env, State};
@@ -144,12 +146,86 @@ const SHORT_BUDGET: u64 = 8;
 /// `bool` any value: the 0-or-1 domain is kuna's claim, not the program's.
 const DOMAIN_RUNS: u32 = 64;
 
+/// A function's machine-side setup, built once and shared by the checks of
+/// its mutants: the environment, kuna's claim and the call sites.
+pub struct Prepared<'p> {
+    env: Env<'p>,
+    claim: Claim,
+    machine_calls: Calls,
+    assumed: bool,
+}
+
+/// What the checks of one function's mutants share: its setup, and the
+/// machine's unmodified runs, which no mutant of kuna's side changes.
+pub struct Shared<'e, 'p> {
+    prepared: &'e Prepared<'p>,
+    machines: RefCell<HashMap<(u32, u64), Result<machine::Outcome<'e, 'p>, Halt>>>,
+}
+
+impl<'e, 'p> Shared<'e, 'p> {
+    pub fn new(prepared: &'e Prepared<'p>) -> Self {
+        Shared { prepared, machines: RefCell::default() }
+    }
+}
+
+fn early(fd: &Funcdata, started: Instant, verdict: Verdict) -> Report {
+    Report { function: fd.get_name().to_string(), verdict, lines: Vec::new(), suspects: Vec::new(), elapsed: started.elapsed(), concolic: None }
+}
+
+/// Build `fd`'s machine-side setup; a report when the function cannot be
+/// checked at all.
+pub fn prepare<'p>(prog: &'p ConsoleProgram, fd: &'p Funcdata, opts: &Options, free_domain: bool) -> Result<Prepared<'p>, Report> {
+    let started = Instant::now();
+    let mut env = Env::new(prog, opts.seed).map_err(|h| early(fd, started, Verdict::from_halt(&h)))?;
+    env.fd = Some(fd);
+    let claim = abi::claim(prog, fd);
+    if let Some(out) = claim
+        .storage
+        .as_ref()
+        .filter(|o| matches!(o.space.get_type(), spacetype::IPTR_INTERNAL | spacetype::IPTR_CONSTANT))
+    {
+        let at = format!("{}:{:#x}", out.space.get_name(), out.off);
+        return Err(early(fd, started, Verdict::Unknown(format!("UNKNOWN(return storage {at} is not machine state)"))));
+    }
+    env.extensions = abi::extensions(fd, &env, prog);
+    env.tracked = tracked(prog, fd, &mut env);
+    env.booleans = booleans(fd, &env);
+    let assumed = !fd.get_func_proto().is_input_locked() && !env.booleans.is_empty();
+    if free_domain {
+        env.booleans.clear();
+    }
+    env.kernel.set(kernel_returns(prog));
+    let machine_calls = calls::sites(fd, &env);
+    env.arg_regs = machine_calls.input_regs.clone();
+    env.scratch_regs = veneer_registers(prog);
+    Ok(Prepared { env, claim, machine_calls, assumed })
+}
+
 pub fn check_function(prog: &ConsoleProgram, fd: &Funcdata, contract: Option<&Contract>, opts: &Options) -> Report {
+    let started = Instant::now();
+    let mut report = match prepare(prog, fd, opts, false) {
+        Ok(p) => check_prepared(prog, fd, contract, opts, &Shared::new(&p), false),
+        Err(r) => r,
+    };
+    report.elapsed = started.elapsed();
+    report
+}
+
+/// `check_function` on a shared setup, keeping the machine's runs for the
+/// checks of mutants that follow.
+pub fn check_shared(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, shared: &Shared) -> Report {
+    check_prepared(prog, fd, None, opts, shared, true)
+}
+
+fn check_prepared(prog: &ConsoleProgram, fd: &Funcdata, contract: Option<&Contract>, opts: &Options, shared: &Shared, keep: bool) -> Report {
     let mut work = crate::concolic::Worklist::default();
-    let (mut report, assumed) = check_runs(prog, fd, contract, opts, &mut work, None, &mut None, false);
-    if assumed && matches!(report.verdict, Verdict::Agrees(_)) {
+    let mut report = check_runs(prog, fd, contract, opts, &mut work, None, &mut None, shared, keep);
+    if shared.prepared.assumed && matches!(report.verdict, Verdict::Agrees(_)) {
         let free = Options { runs: opts.runs.min(DOMAIN_RUNS), concolic: 0, ..*opts };
-        let (wide, _) = check_runs(prog, fd, contract, &free, &mut crate::concolic::Worklist::default(), None, &mut None, true);
+        let wide = match prepare(prog, fd, &free, true) {
+            Ok(p) => check_runs(prog, fd, contract, &free, &mut crate::concolic::Worklist::default(), None, &mut None, &Shared::new(&p), false),
+            Err(r) => r,
+        };
         if matches!(wide.verdict, Verdict::Differs { .. }) {
             report.verdict = Verdict::Unknown(
                 "UNKNOWN(assumed-domain: agrees only while a parameter kuna's recovered prototype types bool holds 0 or 1)".into(),
@@ -184,14 +260,20 @@ pub fn check_function(prog: &ConsoleProgram, fd: &Funcdata, contract: Option<&Co
 /// Check `fd` with mutant `m` planted on kuna's side: the report, what the
 /// mutant changed, and whether a run reached it. `None` when it does not apply.
 pub fn check_mutant(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, m: crate::mutate::Mutation) -> Option<(Report, String, bool)> {
+    let p = prepare(prog, fd, opts, false).ok()?;
+    check_mutant_shared(prog, fd, opts, m, &Shared::new(&p))
+}
+
+/// `check_mutant` on a shared setup, reusing the machine's runs.
+pub fn check_mutant_shared(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, m: crate::mutate::Mutation, shared: &Shared) -> Option<(Report, String, bool)> {
     let mut work = crate::concolic::Worklist::default();
     let mut got = None;
     let reached = std::rc::Rc::new(std::cell::Cell::new(false));
-    let (report, _) = check_runs(prog, fd, None, opts, &mut work, Some((m, std::rc::Rc::clone(&reached))), &mut got, false);
+    let report = check_runs(prog, fd, None, opts, &mut work, Some((m, std::rc::Rc::clone(&reached))), &mut got, shared, true);
     got.map(|what| (report, what, reached.get()))
 }
 
-fn check_runs(
+fn check_runs<'e, 'p>(
     prog: &ConsoleProgram,
     fd: &Funcdata,
     contract: Option<&Contract>,
@@ -199,36 +281,15 @@ fn check_runs(
     work: &mut crate::concolic::Worklist,
     mutation: Option<(crate::mutate::Mutation, std::rc::Rc<std::cell::Cell<bool>>)>,
     mutated: &mut Option<String>,
-    free_domain: bool,
-) -> (Report, bool) {
+    shared: &Shared<'e, 'p>,
+    keep: bool,
+) -> Report {
     let started = Instant::now();
-    let assumed = std::cell::Cell::new(false);
     let finish = |verdict: Verdict, lines: Vec<String>, suspects: Vec<String>| {
-        let r = Report { function: fd.get_name().to_string(), verdict, lines, suspects, elapsed: started.elapsed(), concolic: None };
-        (r, assumed.get())
+        Report { function: fd.get_name().to_string(), verdict, lines, suspects, elapsed: started.elapsed(), concolic: None }
     };
-    let mut env = match Env::new(prog, opts.seed) {
-        Ok(e) => e,
-        Err(h) => return finish(Verdict::from_halt(&h), Vec::new(), Vec::new()),
-    };
-    env.fd = Some(fd);
-    let claim = abi::claim(prog, fd);
-    if let Some(out) = claim
-        .storage
-        .as_ref()
-        .filter(|o| matches!(o.space.get_type(), spacetype::IPTR_INTERNAL | spacetype::IPTR_CONSTANT))
-    {
-        let at = format!("{}:{:#x}", out.space.get_name(), out.off);
-        return finish(Verdict::Unknown(format!("UNKNOWN(return storage {at} is not machine state)")), Vec::new(), Vec::new());
-    }
-    env.extensions = abi::extensions(fd, &env, prog);
-    env.tracked = tracked(prog, fd, &mut env);
-    env.booleans = booleans(fd, &env);
-    assumed.set(!fd.get_func_proto().is_input_locked() && !env.booleans.is_empty());
-    if free_domain {
-        env.booleans.clear();
-    }
-    env.kernel.set(kernel_returns(prog));
+    let env: &'e Env<'p> = &shared.prepared.env;
+    let claim = &shared.prepared.claim;
     let contract_storage = match contract.filter(|c| !c.ret.is_void()) {
         Some(c) => match abi::return_storage(prog, fd, &c.ret) {
             Ok(s) => Some(s),
@@ -236,32 +297,49 @@ fn check_runs(
         },
         None => None,
     };
-    let compare = Compare { prog, claim: &claim, contract: contract.zip(contract_storage.as_ref()) };
-    let mut upper = UpperWatch::new(prog, fd, &claim);
-    let mut machine_calls = calls::sites(fd, &env);
-    env.arg_regs = machine_calls.input_regs.clone();
-    env.scratch_regs = veneer_registers(prog);
-    let mut calls = machine_calls.clone();
+    let compare = Compare { prog, claim, contract: contract.zip(contract_storage.as_ref()) };
+    let mut upper = UpperWatch::new(prog, fd, claim);
+    let mut machine_calls = std::borrow::Cow::Borrowed(&shared.prepared.machine_calls);
+    let mut calls = machine_calls.as_ref().clone();
     let mut program: Program = program::compile(prog, fd, &calls);
+    let keep = keep && opts.concolic == 0;
+    let mut noreturn_site = None;
     if let Some((m, reached)) = mutation {
         program.reached = reached;
-        match crate::mutate::apply(&mut program, &mut calls, &env, m) {
+        match crate::mutate::apply(&mut program, &mut calls, env, m) {
             Some(what) => {
                 if m.operator == crate::mutate::Operator::NoReturn {
                     let at = program.blocks[m.block].ops[m.op].at;
-                    if let Some(s) = machine_calls.by_addr.get_mut(&at) {
+                    if let Some(s) = machine_calls.to_mut().by_addr.get_mut(&at) {
                         s.noreturn = true;
                     }
+                    noreturn_site = Some(at);
                 }
                 *mutated = Some(what)
             }
             None => return finish(Verdict::Unknown("UNKNOWN(mutant does not apply)".into()), Vec::new(), Vec::new()),
         }
     }
-    let calls = calls;
-    let machine_calls = machine_calls;
-    let program = program;
+    let machine_calls: &Calls = &machine_calls;
     let entry = fd.get_address().get_offset();
+    let base_machine = |run: u32, budget: u64| -> Result<machine::Outcome<'e, 'p>, Halt> {
+        if !keep {
+            return machine::run(env, run, entry, budget, machine_calls, None);
+        }
+        let kept = shared.machines.borrow().get(&(run, budget)).cloned();
+        match (kept, noreturn_site) {
+            (Some(r), None) => r,
+            (Some(Ok(mo)), Some(at)) if !mo.sites_reached.contains(&at) => Ok(mo),
+            (_, Some(_)) => machine::run(env, run, entry, budget, machine_calls, None),
+            (None, None) => {
+                let r = machine::run(env, run, entry, budget, machine_calls, None);
+                shared.machines.borrow_mut().insert((run, budget), r.clone());
+                r
+            }
+        }
+    };
+    let calls = calls;
+    let program = program;
     let left_cfg = |mo: &machine::Outcome| mo.indirect.iter().any(|t| !program.starts.contains(t));
     let mut agreed = 0u32;
     let mut unverified_runs = 0u32;
@@ -274,7 +352,7 @@ fn check_runs(
     let mut unknown: Option<Halt> = None;
     let mut diverged: Option<&'static str> = None;
     let mut call_suspects: Vec<String> = Vec::new();
-    let perturb = unassigned(prog, &env, fd, &claim, &program, &calls);
+    let perturb = unassigned(prog, env, fd, claim, &program, &calls);
     let mut perturbed_runs = 0u32;
     let mut kernel_shows = false;
     let mut queue: std::collections::VecDeque<(u32, Option<crate::concolic::Inputs>, Option<u64>)> =
@@ -291,20 +369,20 @@ fn check_runs(
         env.record_path.set(opts.concolic > 0 && (inputs.is_some() || run < RECORDED_RUNS));
         let short = both_budget_runs >= opts.budget_runs;
         let run_budget = if short { opts.budget / SHORT_BUDGET } else { opts.budget };
-        let mut m = machine::run(&env, run, entry, run_budget, &machine_calls, None);
+        let mut m = base_machine(run, run_budget);
         env.record_path.set(false);
         if let Some(path) = m.as_ref().ok().and_then(|mo| mo.path.clone()).filter(|p| !p.branches.is_empty()) {
             work.add(run, inputs.clone(), path);
         }
-        let mut g = graph::run(&env, &program, run, run_budget, &calls, m.as_ref().map(|mo| mo.calls.as_slice()).unwrap_or(&[]), None);
+        let mut g = graph::run(env, &program, run, run_budget, &calls, m.as_ref().map(|mo| mo.calls.as_slice()).unwrap_or(&[]), None);
         if short && matches!(m, Err(Halt::Budget)) != matches!(g, Err(Halt::Budget)) {
-            m = machine::run(&env, run, entry, opts.budget, &machine_calls, None);
-            g = graph::run(&env, &program, run, opts.budget, &calls, m.as_ref().map(|mo| mo.calls.as_slice()).unwrap_or(&[]), None);
+            m = base_machine(run, opts.budget);
+            g = graph::run(env, &program, run, opts.budget, &calls, m.as_ref().map(|mo| mo.calls.as_slice()).unwrap_or(&[]), None);
         }
         let overlap = g.as_ref().ok().and_then(|go| go.overlapping_copy);
         let rerun_machine = |with_args: Option<&machine::WithArgs>| match overlap {
-            Some(copy) => machine::run_before_copy(&env, run, entry, opts.budget, &machine_calls, with_args, copy.checkpoint),
-            None => machine::run(&env, run, entry, opts.budget, &machine_calls, with_args),
+            Some(copy) => machine::run_before_copy(env, run, entry, opts.budget, machine_calls, with_args, copy.checkpoint),
+            None => machine::run(env, run, entry, opts.budget, machine_calls, with_args),
         };
         if overlap.is_some() && m.is_ok() {
             m = rerun_machine(None);
@@ -352,7 +430,7 @@ fn check_runs(
                     env.kernel.set(true);
                     let alt = rerun_machine(None);
                     env.kernel.set(false);
-                    if alt.is_ok_and(|alt| matches!(machine_differs(prog, &env, run, &machine_calls, &compare, &mo, &alt), Ok(Some(_)))) {
+                    if alt.is_ok_and(|alt| matches!(machine_differs(prog, env, run, machine_calls, &compare, &mo, &alt), Ok(Some(_)))) {
                         kernel_shows = true;
                     }
                 }
@@ -372,7 +450,7 @@ fn check_runs(
             env.keep_clobbers.set(true);
             let alt = rerun_machine(None);
             env.keep_clobbers.set(false);
-            if let Some(d) = alt.and_then(|alt| machine_differs(prog, &env, run, &machine_calls, &compare, &mo, &alt))
+            if let Some(d) = alt.and_then(|alt| machine_differs(prog, env, run, machine_calls, &compare, &mo, &alt))
                 .unwrap_or_else(|h| Some(Verdict::from_halt(&h).label())) {
                 let reg = Storage::new(&env.register, o & !(u64::from(env.sp.1) - 1), env.sp.1).name(prog);
                 unknown.get_or_insert(Halt::AbiViolation(format!(
@@ -383,7 +461,7 @@ fn check_runs(
         }
         let differs = |mut lines: Vec<String>| {
             let at = usize::from(lines.first().is_some_and(|l| l.starts_with("contract")));
-            lines.insert(at, input_line(prog, &env, run, &claim));
+            lines.insert(at, input_line(prog, env, run, claim));
             if let Some(a) = aim {
                 lines.insert(at + 1, format!("concolic an input z3 gave to take the branch at {a:#x} the other way"));
             }
@@ -425,7 +503,7 @@ fn check_runs(
         } else {
             (go.calls.as_slice(), go.events.as_slice())
         };
-        let mut cc = compare_calls(prog, &env, run, &calls, &mo.calls, graph_calls);
+        let mut cc = compare_calls(prog, env, run, &calls, &mo.calls, graph_calls);
         let mut rerun_failed = None;
         let unchecked = go.call_inputs.len().saturating_sub(opts.call_reruns as usize) + go.unkept_inputs;
         for ci in go.call_inputs.iter().take(opts.call_reruns as usize) {
@@ -435,10 +513,10 @@ fn check_runs(
             let observe = |with: &machine::WithArgs| -> Result<Option<String>, String> {
                 let alt = rerun_machine(Some(with)).map_err(|h| format!("the machine could not be rerun with kuna's arguments: {}", h.render()))?;
                 let callee_difference = callee_differs(
-                    prog, &machine_calls, with.call.and_then(|k| mo.calls.get(k)),
+                    prog, machine_calls, with.call.and_then(|k| mo.calls.get(k)),
                     with.call.and_then(|k| alt.calls.get(k)), !with.stack_bytes.is_empty(),
                 ).map_err(str::to_string)?;
-                match machine_differs(prog, &env, run, &machine_calls, &compare, &mo, &alt) {
+                match machine_differs(prog, env, run, machine_calls, &compare, &mo, &alt) {
                     Ok(d) => Ok(d.or(callee_difference)),
                     Err(_) if callee_difference.is_some() => Ok(callee_difference),
                     Err(h) => Err(format!("the return could not be compared: {}", h.render())),
@@ -476,7 +554,7 @@ fn check_runs(
         if cc.differs.is_none() && !cc.stop {
             cc.differs = compare_events(prog, &mo.events, graph_events);
             if let Some((copy, actual)) = overlap.zip(mo.copy_operands).filter(|_| cc.differs.is_none()) {
-                cc.differs = compare_writes(&env, run, &mo.state.writes(), &go.writes, None)
+                cc.differs = compare_writes(env, run, &mo.state.writes(), &go.writes, None)
                     .map(|d| vec![format!("memory before overlapping copy: {d}")])
                     .or_else(|| (actual != copy.operands).then(|| vec![format!(
                         "overlapping copy at {:#x}: machine {actual}; kuna {}",
@@ -495,11 +573,11 @@ fn check_runs(
             env.stub_recovered.set(true);
             let alt = rerun_machine(None);
             env.stub_recovered.set(false);
-            !matches!(alt.and_then(|alt| machine_differs(prog, &env, run, &machine_calls, &compare, &mo, &alt)), Ok(None))
+            !matches!(alt.and_then(|alt| machine_differs(prog, env, run, machine_calls, &compare, &mo, &alt)), Ok(None))
         };
         let doubtful = suspect || mo.guessed || narrowing;
         let doubt = |lines: &[String]| if suspect { Halt::Doubtful(lines.join("; ")) } else { Halt::Guessed(lines.join("; ")) };
-        let undefined = (go.read_uninitialized && (mo.state.read_uninitialized || mo.state.read_saved)) || smashed(&env, &mo.state);
+        let undefined = (go.read_uninitialized && (mo.state.read_uninitialized || mo.state.read_saved)) || smashed(env, &mo.state);
         for s in cc.suspects {
             if call_suspects.len() < 4 && !call_suspects.contains(&s) {
                 call_suspects.push(s);
@@ -571,7 +649,7 @@ fn check_runs(
         let mut ms = mo.state;
         let outcome = if mo.noreturn { Ok(Outcome::Same) } else { compare.run(&mut ms, go.ret) };
         let outcome = match outcome {
-            Ok(o @ (Outcome::Same | Outcome::Declared(_))) => match compare_writes(&env, run, &ms.writes(), &go.writes, None) {
+            Ok(o @ (Outcome::Same | Outcome::Declared(_))) => match compare_writes(env, run, &ms.writes(), &go.writes, None) {
                 Some(d) => Ok(Outcome::Differs(vec![format!("memory at exit: {d}")])),
                 None => Ok(o),
             },
@@ -608,8 +686,8 @@ fn check_runs(
             perturbed_runs += 1;
             let replay: &[Record] = mo.calls.as_slice();
             for u in &perturb {
-                let d = match graph::run(&env, &program, run, opts.budget, &calls, replay, Some(&u.perturb)) {
-                    Ok(gp) => match depends(prog, &env, run, &calls, &claim, &go, &gp) {
+                let d = match graph::run(env, &program, run, opts.budget, &calls, replay, Some(&u.perturb)) {
+                    Ok(gp) => match depends(prog, env, run, &calls, claim, &go, &gp) {
                         Some(d) => d,
                         None => continue,
                     },
@@ -624,12 +702,12 @@ fn check_runs(
                     let with = if u.entry.is_empty() {
                         machine::WithArgs { call: None, bytes: Vec::new(), stack_bytes: Vec::new(), kill_salt: 0x5a5a_5a5a }
                     } else {
-                        machine::WithArgs { call: None, bytes: entry_bytes(&env, u, run), stack_bytes: Vec::new(), kill_salt: 0 }
+                        machine::WithArgs { call: None, bytes: entry_bytes(env, u, run), stack_bytes: Vec::new(), kill_salt: 0 }
                     };
-                    let base = machine::run(&env, run, entry, opts.budget, &machine_calls, None);
-                    let alt = machine::run(&env, run, entry, opts.budget, &machine_calls, Some(&with));
+                    let base = base_machine(run, opts.budget);
+                    let alt = machine::run(env, run, entry, opts.budget, machine_calls, Some(&with));
                     match (base, alt) {
-                        (Ok(b), Ok(a)) if matches!(machine_differs(prog, &env, run, &machine_calls, &compare, &b, &a), Ok(None)) => {}
+                        (Ok(b), Ok(a)) if matches!(machine_differs(prog, env, run, machine_calls, &compare, &b, &a), Ok(None)) => {}
                         _ => continue,
                     }
                 }
@@ -644,7 +722,7 @@ fn check_runs(
         agreed += 1;
     }
     *env.concolic_inputs.borrow_mut() = None;
-    let mut suspects = abi::unclaimed_inputs(prog, &env, fd, &claim);
+    let mut suspects = abi::unclaimed_inputs(prog, env, fd, claim);
     suspects.extend(call_suspects);
     if agreed >= opts.runs {
         if let Some(w) = upper {

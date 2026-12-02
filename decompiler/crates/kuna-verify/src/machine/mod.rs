@@ -251,6 +251,7 @@ const RETURN_SLACK: u64 = 8;
 const STACK_SWITCH: u64 = 1 << 20;
 
 /// How the machine run ended.
+#[derive(Clone)]
 pub struct Outcome<'e, 'p> {
     pub state: State<'e, 'p>,
     /// Every indirect branch target taken inside the image.
@@ -277,6 +278,8 @@ pub struct Outcome<'e, 'p> {
     pub events: Vec<crate::calls::UserEvent>,
     /// C5: the run's path, when `Env::record_path` was on.
     pub path: Option<crate::concolic::Path>,
+    /// Every call site the run reached, a discarded callee run's included.
+    pub sites_reached: Vec<u64>,
 }
 
 struct Machine<'e, 'p, 'c> {
@@ -324,6 +327,7 @@ struct Machine<'e, 'p, 'c> {
     convention: Vec<(u64, u64)>,
     /// C5: each byte's expression over the inputs, and the path so far.
     shadow: Option<Shadow>,
+    sites_reached: Vec<u64>,
 }
 
 /// The state restored when a concrete execution is discarded. Steps spent
@@ -410,6 +414,7 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
             restoring: Vec::new(),
             convention: Vec::new(),
             shadow: env.record_path.get().then(Shadow::default),
+            sites_reached: Vec::new(),
         }
     }
 
@@ -439,6 +444,9 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
     /// Record one of the function's own calls for the comparison, with kuna's
     /// arguments as the machine holds them.
     fn record(&mut self, at: u64, target: Option<u64>, indirect: bool) -> Result<Vec<u128>, Halt> {
+        if !self.sites_reached.contains(&at) {
+            self.sites_reached.push(at);
+        }
         let site = self.calls.site(at).clone();
         let mut args = Vec::with_capacity(site.args.len());
         for a in &site.args {
@@ -789,6 +797,7 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
             events: self.events,
             convention: self.convention,
             path: self.shadow.map(|s| s.path),
+            sites_reached: self.sites_reached,
         }
     }
 }

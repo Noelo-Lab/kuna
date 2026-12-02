@@ -263,6 +263,91 @@ impl Inputs {
 
 /// Evaluate a value-producing op. `ins` holds each input's value and size.
 pub fn eval(opc: OpCode, out_size: u32, ins: &[(u128, u32)]) -> Result<u128, Halt> {
+    match eval_int(opc, out_size, ins) {
+        Some(v) => Ok(v),
+        None => eval_any(opc, out_size, ins),
+    }
+}
+
+/// The integer ops runs spend most of their time in, on operands of at most
+/// eight bytes: the behavior table's arithmetic, step for step, without its
+/// dispatch. `None` for anything else, which `eval_any` decides.
+fn eval_int(opc: OpCode, out: u32, ins: &[(u128, u32)]) -> Option<u128> {
+    use kuna_base::address::{calc_mask, sign_extend_sized, signbit_negative, uintb_negate};
+    use OpCode::*;
+    let small = |s: u32| (1..=8).contains(&s);
+    if !small(out) || !ins.iter().all(|&(_, s)| small(s)) || (same_size(opc) && ins.iter().any(|&(_, s)| s != out)) {
+        return None;
+    }
+    let (a, sa) = ins.first().map(|&(v, s)| (v as u64, s as i32))?;
+    let so = out as i32;
+    let b = || ins.get(1).map(|&(v, _)| v as u64);
+    let sign = |v: u64| (v.wrapping_shr((sa * 8 - 1) as u32) & 1) as u32;
+    let signed_less = |b: u64, or_equal: bool| {
+        let m = 0x80u64.wrapping_shl((8 * (sa - 1)) as u32);
+        let (x, y) = (a & m, b & m);
+        u64::from(if x != y { x != 0 } else if or_equal { a <= b } else { a < b })
+    };
+    let r = match opc {
+        CPUI_INT_ADD => a.wrapping_add(b()?) & calc_mask(so),
+        CPUI_INT_SUB => a.wrapping_sub(b()?) & calc_mask(so),
+        CPUI_INT_MULT => a.wrapping_mul(b()?) & calc_mask(so),
+        CPUI_INT_AND | CPUI_BOOL_AND => a & b()?,
+        CPUI_INT_OR | CPUI_BOOL_OR => a | b()?,
+        CPUI_INT_XOR | CPUI_BOOL_XOR => a ^ b()?,
+        CPUI_INT_EQUAL => u64::from(a == b()?),
+        CPUI_INT_NOTEQUAL => u64::from(a != b()?),
+        CPUI_INT_LESS => u64::from(a < b()?),
+        CPUI_INT_LESSEQUAL => u64::from(a <= b()?),
+        CPUI_INT_SLESS => signed_less(b()?, false),
+        CPUI_INT_SLESSEQUAL => signed_less(b()?, true),
+        CPUI_INT_ZEXT => a,
+        CPUI_INT_SEXT => sign_extend_sized(a, sa, so),
+        CPUI_INT_CARRY => u64::from(a > (a.wrapping_add(b()?) & calc_mask(sa))),
+        CPUI_INT_SCARRY => {
+            let b = b()?;
+            u64::from((sign(a.wrapping_add(b)) ^ sign(a)) & (sign(a) ^ sign(b) ^ 1))
+        }
+        CPUI_INT_SBORROW => {
+            let b = b()?;
+            let r = sign(a.wrapping_sub(b));
+            u64::from((sign(a) ^ r) & (r ^ sign(b) ^ 1))
+        }
+        CPUI_INT_2COMP => uintb_negate(a.wrapping_sub(1), sa),
+        CPUI_INT_NEGATE => uintb_negate(a, sa),
+        CPUI_BOOL_NEGATE => a ^ 1,
+        CPUI_INT_LEFT => {
+            let b = b()?;
+            if b >= (so * 8) as u64 { 0 } else { a.wrapping_shl(b as u32) & calc_mask(so) }
+        }
+        CPUI_INT_RIGHT => {
+            let b = b()?;
+            if b >= (so * 8) as u64 { 0 } else { (a & calc_mask(so)).wrapping_shr(b as u32) }
+        }
+        CPUI_INT_SRIGHT => {
+            let b = b()?;
+            let negative = signbit_negative(a, sa);
+            if b >= (so * 8) as u64 {
+                if negative { calc_mask(so) } else { 0 }
+            } else if negative {
+                let m = calc_mask(sa);
+                a.wrapping_shr(b as u32) | (m.wrapping_shr(b as u32) ^ m)
+            } else {
+                a.wrapping_shr(b as u32)
+            }
+        }
+        CPUI_PIECE => a.wrapping_shl((so - sa).wrapping_mul(8) as u32) | b()?,
+        CPUI_SUBPIECE => {
+            let b = b()?;
+            if b >= 8 { 0 } else { a.wrapping_shr((b * 8) as u32) & calc_mask(so) }
+        }
+        _ => return None,
+    };
+    Some(u128::from(r) & mask(out))
+}
+
+/// Evaluate any value-producing op.
+fn eval_any(opc: OpCode, out_size: u32, ins: &[(u128, u32)]) -> Result<u128, Halt> {
     if out_size > MAX_SIZE || ins.iter().any(|&(_, s)| s > MAX_SIZE) {
         return Err(Halt::Unsupported(format!("{} wider than {MAX_SIZE} bytes", get_opname(opc))));
     }
@@ -345,6 +430,45 @@ mod tests {
         assert_eq!(eval(OpCode::CPUI_PTRADD, 4, &[(0x100, 4), (3, 4), (4, 4)]), Ok(0x10c));
         assert_eq!(eval(OpCode::CPUI_PTRSUB, 4, &[(0xfffffff0, 4), (0x20, 4)]), Ok(0x10));
         assert_eq!(eval(OpCode::CPUI_CAST, 2, &[(0x12345, 4)]), Ok(0x2345));
+    }
+
+    #[test]
+    fn the_integer_fast_path_matches_the_behavior_table() {
+        use OpCode::*;
+        let ops = [
+            CPUI_INT_ADD, CPUI_INT_SUB, CPUI_INT_MULT, CPUI_INT_AND, CPUI_INT_OR, CPUI_INT_XOR, CPUI_BOOL_AND,
+            CPUI_BOOL_OR, CPUI_BOOL_XOR, CPUI_INT_EQUAL, CPUI_INT_NOTEQUAL, CPUI_INT_LESS, CPUI_INT_LESSEQUAL,
+            CPUI_INT_SLESS, CPUI_INT_SLESSEQUAL, CPUI_INT_ZEXT, CPUI_INT_SEXT, CPUI_INT_CARRY, CPUI_INT_SCARRY,
+            CPUI_INT_SBORROW, CPUI_INT_2COMP, CPUI_INT_NEGATE, CPUI_BOOL_NEGATE, CPUI_INT_LEFT, CPUI_INT_RIGHT,
+            CPUI_INT_SRIGHT, CPUI_PIECE, CPUI_SUBPIECE,
+        ];
+        let mut z = 0x6b75_6e61u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut x = z;
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            x ^ (x >> 31)
+        };
+        let edges = [0u64, 1, 7, 8, 31, 32, 63, 64, 0x7f, 0x80, 0xff, 0x7fff_ffff, 0x8000_0000, u64::MAX];
+        let mut checked = 0;
+        for opc in ops {
+            for out in 1..=8u32 {
+                for sa in 1..=8u32 {
+                    for sb in [sa, 1, 4, 8] {
+                        for k in 0..64 {
+                            let pick = |r: u64, k: usize| if k % 3 == 0 { edges[(r % edges.len() as u64) as usize] } else { r };
+                            let (r1, r2) = (next(), next());
+                            let ins = [(u128::from(pick(r1, k)), sa), (u128::from(pick(r2, k / 2)), sb)];
+                            let Some(fast) = eval_int(opc, out, &ins) else { continue };
+                            assert_eq!(Ok(fast), eval_any(opc, out, &ins), "{opc:?} out {out} ins {ins:x?}");
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 50_000, "{checked}");
     }
 
     #[test]

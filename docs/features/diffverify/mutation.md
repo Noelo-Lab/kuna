@@ -16,7 +16,9 @@ kuna-verify mutate <binary> <function>... --per-function 6 --json    # some func
 A mutant changes one op of the compiled decompiled side (`src/graph/program.rs`) or the facts
 kuna's side reads about one call. The machine side keeps its own copy of the call facts,
 so a mutant never changes how the reference run is made. The one exception is `noreturn`,
-below. Up to `--per-function` mutants (6) are taken per function,
+below. The machine's runs are therefore made once per function, by the check of the
+unmutated function, and reused by each of its mutants; a `noreturn` mutant reuses only a
+run that never reached its call. Up to `--per-function` mutants (6) are taken per function,
 one operator after another, so each kind is tried where the function has one.
 
 | operator | the fault |

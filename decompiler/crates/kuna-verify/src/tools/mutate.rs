@@ -264,9 +264,12 @@ impl Outcome {
 }
 
 /// Up to `per_function` mutants of `fd`, taking each operator in turn so every
-/// kind is tried; none when the unmutated function does not agree.
+/// kind is tried; none when the unmutated function does not agree. The
+/// machine side is the same for every mutant, so its runs are made once.
 pub fn mutate_function(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, per_function: usize) -> Vec<Outcome> {
-    let base = crate::check::check_function(prog, fd, None, opts);
+    let Ok(prepared) = crate::check::prepare(prog, fd, opts, false) else { return Vec::new() };
+    let shared = crate::check::Shared::new(&prepared);
+    let base = crate::check::check_shared(prog, fd, opts, &shared);
     if !matches!(base.verdict, Verdict::Agrees(_)) {
         return Vec::new();
     }
@@ -298,7 +301,7 @@ pub fn mutate_function(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, per
         .into_iter()
         .filter_map(|m| {
             let started = Instant::now();
-            let (report, what, reached) = crate::check::check_mutant(prog, fd, opts, m)?;
+            let (report, what, reached) = crate::check::check_mutant_shared(prog, fd, opts, m, &shared)?;
             Some(Outcome {
                 function: fd.get_name().to_string(),
                 operator: m.operator,
