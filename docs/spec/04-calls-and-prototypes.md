@@ -10248,12 +10248,17 @@ zero-extends it; a `double`'s mask leaves the low lane alone and stops at the
 high half of an 8-byte load, so `-*d` keeps its 8 bytes. Where both operands
 are values the operation writes the bytes itself: the low lane is computed,
 and the bytes above are left over only where one operand's are undefined -- the
-clobber of a call whose callee returns nothing there or at most a `float` in
-the low lane (stated or recovered; `kuna_floatlane.rs (clobbered)`), or a merge
-of such clobbers with zeros -- or where both are the function's register inputs
+clobber of a call whose callee states it returns nothing there, or returns at
+most a `float` in the low lane (stated or recovered;
+`kuna_floatlane.rs (clobbered)`), or a merge of such clobbers with zeros -- or
+where both are the function's register inputs
 a mask signed (clang's `copysignf(x, y)`, two `andps` and an `orps`); anything
 else there is data. A callee that may return a `double` leaves its high half,
-so `nextdown(x) = -nextup(-x)` keeps its `double`. And the bytes above a zero
+so `nextdown(x) = -nextup(-x)` keeps its `double`, and so does a callee only
+recovered as returning nothing: a mingw `-O0` DLL calls `sin` and `cos`
+through thunks to imports nothing declares, which are `void` until their
+callers vote, and reading their clobber as undefined narrowed `fabs(sin(x))`
+and `-cos(x)` to a 4-byte return that dropped the mask. And the bytes above a zero
 extension (`movd xmm0,eax`) are zero. libm's float functions take these
 paths beside an untouched input and an `addss` one: `asinhf`'s `copysignf`
 after a call, `scalbnf`'s `movd` path and `__ynf_finite`'s `orps` of

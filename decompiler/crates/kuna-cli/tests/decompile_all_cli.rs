@@ -2936,6 +2936,24 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
     }
 }
 
+/// `signthunk_mingw_O0.dll` (recipe in its `.c`): mingw -O0 takes the
+/// magnitude of `sin(x)` and negates `cos(x)`, `double`s returned through
+/// thunks to imports nothing declares, with an 8-byte mask. The thunks are
+/// `void` until their callers vote, and the high half of the `double` they
+/// leave is not undefined: each function keeps its mask and its 8 bytes.
+#[test]
+fn a_double_masked_after_an_undeclared_import_keeps_its_mask() {
+    let sp = specs();
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/signthunk_mingw_O0.dll");
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", bin.to_str().unwrap(), "--sleighpath", &sp, "--jobs", "1"]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    for (name, masks) in [("absin ", ["0x7fffffffffffffff", "ABS("]), ("negcos ", ["0x8000000000000000", "-cos("])] {
+        let printed = printed_functions(&stdout, &[name]);
+        assert!(masks.iter().any(|m| printed.contains(m)), "`{name}` lost its mask:\n{stdout}");
+        assert!(!printed.contains("unsigned int ") && !printed.contains("float "), "`{name}` narrowed its double:\n{stdout}");
+    }
+}
+
 /// `floatret_wrap_{gcc,clang}_O0`: `set_tz` and `restore_cwd` return what one
 /// of two calls returns in `eax`, `gi_as_f`/`set_gi_bits` move a float's bits
 /// through the `int` global `gi` that `use_gi` computes with, and `wrapneg`,

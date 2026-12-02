@@ -49,10 +49,10 @@
 //! it what they were, or the sign bit alone where they were zero (a whole
 //! 16-byte `pand` or `pxor` works on integer lanes). clang's `float
 //! neg(float *p) { return -*p; }` (`movss`, then `xorps` with the sign bit in
-//! every lane) returns its low lane. Bytes a call leaves above the float or
-//! the nothing its callee returns are undefined ([`clobbered`]), and so is
-//! anything a logical operation combines with them, while a zero extension
-//! leaves zero.
+//! every lane) returns its low lane. Bytes a call leaves above the float its
+//! callee returns, or where it states it returns nothing, are undefined
+//! ([`clobbered`]), and so is anything a logical operation combines with
+//! them, while a zero extension leaves zero.
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype;
@@ -89,8 +89,8 @@ enum Bytes {
     /// The low lane a call left: the callee's result, which says nothing of
     /// the type the function returns unless a mask has `signed` it since.
     Callee { signed: bool },
-    /// Undefined: what a call that returns nothing there left above the
-    /// lane, merged or combined by a logical operation with anything.
+    /// Undefined: what a call stated to return nothing there left above
+    /// the lane, merged or combined by a logical operation with anything.
     Junk,
     /// The sign bit alone, which a mask that flips or sets the sign of every
     /// lane leaves in a zero lane above the one it negates.
@@ -655,9 +655,10 @@ fn float_result(data: &Funcdata, hi: VarnodeId, lo: VarnodeId, base: &Address) -
 
 /// Is `vn` what a call left in `base`'s register above the low lane where
 /// its callee returns at most a `float` there: an INDIRECT the call creates
-/// for a callee stated or recovered returning nothing, a value outside the
-/// register, or a 4-byte float at `base`? A callee that may return a
-/// `double` there leaves its high half.
+/// for a callee stated returning nothing, a value outside the register, or a
+/// 4-byte float at `base`? A callee that may return a `double` there leaves
+/// its high half, and so does one only recovered returning nothing: a thunk
+/// to an import nothing declares is `void` until its callers vote.
 fn clobbered(data: &Funcdata, vn: VarnodeId, base: &Address) -> bool {
     let created = data
         .vbank()
@@ -678,10 +679,7 @@ fn clobbered(data: &Funcdata, vn: VarnodeId, base: &Address) -> bool {
     }
     let entry = fc.get_entry_address();
     let Some(key) = entry.get_space().map(|s| (s.get_index(), entry.get_offset())) else { return false };
-    match data.kuna_callret_stated(key) {
-        Some(stated) => outside(&stated.addr, base),
-        None => data.kuna_callee_returns(key) == Some(crate::kuna_voidret::Returns::Void),
-    }
+    data.kuna_callret_stated(key).is_some_and(|stated| outside(&stated.addr, base))
 }
 
 /// Is `at` outside the vector register `base` starts?
