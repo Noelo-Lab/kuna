@@ -10893,10 +10893,11 @@ a function in. The composition itself is a one-instruction constant fold over
 **both** a pool word and a constant the instruction materialised from its own
 address contributed to it (`inst_start + 8` on A32, `+ 4` on Thumb). That second taint is the whole guard: `add r0,r0,#4`
 on the same word can land on a real literal, and only the missing PC separates it
-from a reference. A value that stays in a temporary is not reported, for the same
-reason PIC base folding does not report one — the GOT idiom `ldr r1,[pool]; ldr
-r1,[pc,r1]` composes its slot address into a temporary and dereferences it, and
-the slot is not what the instruction formed.
+from a reference. A value that stays in a temporary is not reported as an
+address taken, for the same reason PIC base folding does not report one — the GOT
+idiom `ldr r1,[pool]; ldr r1,[pc,r1]` composes its slot address into a temporary
+and dereferences it, and the slot is not what the instruction formed. It is what
+the instruction reads, and that is filed as a read (below).
 
 The `checkOperands` address floor is deliberately not applied to the composed
 value. That floor asks whether an *immediate* is an address or an integer; here
@@ -10938,6 +10939,19 @@ instruction or knows a function at the even address, or when the nearest ARM
 mapping symbol at or below it is `$t`; a `$d` or `$a` there leaves it at its own
 address. An image with no mapping symbols says nothing either way, and the
 Thumb pointer, by far the commoner of the two, is assumed.
+
+Clang reaches a slot with no base register at all. A32 adds the pool word to the
+PC inside the load (`ldr r0,[pool]; ldr r0,[pc,r0]`), and Thumb composes the
+slot's own address and loads through it (`ldr r0,[pool]; add r0,pc; ldr
+r0,[r0]`). Each load files a read of the slot, and the slot's file word is
+followed exactly as it is through a base. The A32 sum is held in no register, so
+the load is what vouches for it: it is a read of whatever mapped address the PC
+and the pool word name, in `.got` or outside it, and it consumes the word as a
+displacement, so the word is not also filed as a pointer. Thumb's load must be
+through the composed address itself; that address plus an immediate is, like a
+base plus one, arithmetic that names nothing. Before this, a slot reached either
+way was referenced by no load, and `kuna xrefs --to` it answered with nothing or
+with the address-taken row alone.
 
 (kuna) **Accesses through a held address** (ARM only, always on):
 the slot's word, a PC-composed address and a GOTOFF address are each the address
@@ -11003,10 +11017,11 @@ agree. A pool word does not cross a branch, so a slot load reached by a branch, 
 GCC merges the tails of switch cases into one shared `ldr r3,[r6,r3]`, files
 nothing, even when every path brings the same offset. Code that a function walked
 later reaches by jumping into a body already walked is not part of that body's
-meet. A pool word the PC meets only inside an address (`ldr r3,[pc,r3]`, the A32
-read of a TLS initial-exec slot) composes nothing a register holds, so the slot is
-not read, and a word that is itself a mapped address keeps its pointer edge from
-the load. A position-independent static image with no GOT and no `.dynamic`
+meet. The A32 read of a TLS initial-exec slot is the PC-relative pair with the
+`mrc` that fetches the thread pointer between its two loads (`ldr r3,[pool]; mrc
+...; ldr r3,[pc,r3]`), as GCC and Clang both schedule it; that user-defined
+operation ends the word's run, so the slot is not read and a word that is itself
+a mapped address keeps its pointer edge from the load. A position-independent static image with no GOT and no `.dynamic`
 section (code that touches only its own strings and statics) is read as
 firmware. And in an image stripped of its mapping symbols, a datum at an odd
 address inside an executable section is filed one byte low.
