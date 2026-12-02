@@ -4512,6 +4512,14 @@ is silently dropped by the final input rewrite (`funcdata_callsite.rs
 never registered as trials at all: `Heritage::guard_calls` skips spacebase
 ranges while `get_spacebase_offset()` still reads `OFFSET_UNKNOWN`.
 
+The bounded Rust formatting-constructor consumer additionally requires
+`FuncCallSpecs::verified_spacebase_offset()`. This fact is set only after
+successful resolution in the caller's canonical stack space. An error or a
+non-stack reference does not establish it, even if the legacy raw offset was
+recorded. A call-spec clone must resolve its own fact. The existing raw-offset
+consumers and their behavior are unchanged; P9 uses the stronger fact to compare
+the constructor's exact scratch ranges with the live descriptor and payload.
+
 That final rewrite only runs where the call spec recovered its own arguments. A
 call whose callee carries a **declared** prototype is input-locked before
 `ActionFuncLink` ever registers a trial (§4.2), so no later pass rewrites its
@@ -4606,6 +4614,15 @@ declared parameter types. A call requesting another interface, such as JVMTI,
 keeps the generic parameter. When another indirect call passes the same output
 address without a known JNI version, the shared location retains its generic
 type. The receiver type and field must both agree with the loaded JNI declaration (`kuna_jnigetenv.rs`).
+
+For Android native-to-Java invocations the NDK slot establishes the dispatch
+and argument form. A method reference records the class used for lookup, name,
+complete JVM descriptor and lookup instruction. Only compatible staticness,
+method-return family and constructor semantics support a named invocation.
+An unknown argument in a `jvalue` array or `va_list` does not invalidate a
+separately proven method ID. Method annotations preserve the native indirect
+call and its actual operands. Binder callback prototypes at loader-proven entries
+use the NDK service ABI, including the transaction code and input/output parcels.
 
 A prototype whose storage puts a parameter or the return value in one of its
 model's floating-point entries is forced only where the image states a

@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
+objects, including a read-only pointer with a relocation addend, a guarded
+load, a store, a callable import and a colliding data symbol.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot
@@ -352,6 +356,22 @@ entries, section boundaries, overlapping decodes and terminal padding before
 zero fill. The four-byte MIPS grid checks both direct and padding-adjusted
 entry candidates with delay slots. The fixture languages reuse the stock
 decoders and calling conventions through the stage corpus's `specs/` directory.
+
+`kuna-sparc-call-continuation.xml` checks that raw-image discovery follows
+the continuation of a SPARC delayed call inside its caller, without adding
+it as a third function beside the caller and callee.
+
+`kuna-sparc64-large-frame.xml` checks that AIF can find a large frame
+without a matching trained fingerprint. Mismatched temporaries and an
+uncorroborated frame-shaped byte sequence are not entries.
+
+`kuna-sparc32-call-gap.xml` checks that a terminating call in a speculative
+gap body does not consume the following independent entry.
+
+`ghangr-rustfmtconstructor.xml` checks one exact Rust Arguments constructor
+return to stderr, preserves its once-only producer and constructor, and retains
+stdout, option-off, body/version refusals and ordinary optimized formatting.
+The fixtures are independently authored, non-executable static input.
 
 `ghangr-go-paniccheck-return.xml` checks that a returning Go panic helper
 falls through to the terminal `runtime.gopanic` call. It also checks the
