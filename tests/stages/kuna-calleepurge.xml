@@ -81,7 +81,7 @@ c3
 <stringmatch name="CALLEEPURGE #4: the locals the callee writes are read back, not split" min="1" max="1">return \(float10\)\(float4\)\(\(float10\)v4 \+ \(float10\)v3\);</stringmatch>
 <stringmatch name="CALLEEPURGE #5: the frame-pointer __stdcall add2 takes its two arguments" min="1" max="1">= sub_4011a0\(a0,a1\);</stringmatch>
 <stringmatch name="CALLEEPURGE #6: the second add2 call reads the third argument past the first one's pop" min="1" max="1">sub_4011a0\(a2,v[0-9]+\);</stringmatch>
-<stringmatch name="CALLEEPURGE #7: both LCMapStringW calls around the alloca helper keep six arguments" min="2" max="2">LCMapStringW\(a0,a1,a2,a3,[^,()]+,[^,()]+\)</stringmatch>
+<stringmatch name="CALLEEPURGE #7: both LCMapStringW calls around the alloca helper keep six arguments" min="2" max="2">LCMapStringW\(a0,a1,a2,a3,(\([^()]+\))?[^,()]+,[^,()]+\)</stringmatch>
 <stringmatch name="CALLEEPURGE #8: freea keeps the buffer the alloca helper made room for" min="1" max="1">sub_4010f0\([^()]+\);</stringmatch>
 <stringmatch name="CALLEEPURGE #9: the call inside the SEH-framed function keeps both arguments" min="1" max="1">= sub_4011a0\(v[0-9]+,v[0-9]+\);</stringmatch>
 <stringmatch name="CALLEEPURGE #10: a caller of a stack-moving helper keeps its proven pop at every depth" min="1" max="1">sub_4010d0\(a0\);</stringmatch>

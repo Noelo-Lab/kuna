@@ -9,11 +9,14 @@ use std::rc::Rc;
 use kuna_analysis::loadimage_te::synthetic::TeImage;
 use kuna_base::error::KunaResult;
 use kuna_base::xml::{DocumentStorage, Element};
-use kuna_console::engine::{language_database, Bootstrap, ConsoleProgram};
+use kuna_console::engine::{
+    language_database, ArmIsa, Bootstrap, ConsoleProgram, LoadEntry, LoadMap, LoadRegion,
+};
 use kuna_console::project::{decompile_entry, DecompileOptions};
 use kuna_decomp::kuna_loadoptions::{environment_fallbacks, LoadOptions};
 
 const X86_64: &str = "x86:LE:64:default";
+const CORTEX: &str = "ARM:LE:32:Cortex";
 /// `lea rax, [rdi+rbx]; ret`
 const X86_ADD: [u8; 5] = [0x48, 0x8d, 0x04, 0x1f, 0xc3];
 /// Thumb `movs r0, #7; bx lr`, which decodes as something else in A32.
@@ -122,6 +125,13 @@ fn xml_root() -> Rc<Element> {
         .clone()
 }
 
+fn flash_map(bytes: &[u8]) -> LoadMap {
+    LoadMap::new()
+        .region(LoadRegion::bytes(0x0800_0000, bytes).executable(true))
+        .region(LoadRegion::zero_filled(0x2000_0000, 0x1000))
+        .entry(LoadEntry::new(0x0800_0000).named("seven"))
+}
+
 type Load<'a> = dyn Fn() -> KunaResult<ConsoleProgram> + 'a;
 
 #[test]
@@ -134,6 +144,7 @@ fn explicit_options_reach_every_input_without_the_environment() {
     let mz_bytes = dos_image();
     let mz = Scratch::new("bootstrap-scoped-mz", "exe", &mz_bytes);
     let xml = Scratch::new("bootstrap-scoped-xml", "xml", XML_IMAGE.as_bytes());
+    let map = flash_map(&THUMB_RETURN_7);
     let fauxware = fixture("fauxware");
     let options = LoadOptions {
         goabi: false,
@@ -148,6 +159,14 @@ fn explicit_options_reach_every_input_without_the_environment() {
         (
             "raw",
             Box::new(|| load.target(X86_64).raw(raw.path(), 0x1000, &[0x1000])),
+        ),
+        (
+            "memory map",
+            Box::new(|| {
+                load.target(CORTEX)
+                    .arm_isa(Some(ArmIsa::Thumb))
+                    .memory_map("flash.bin", &map)
+            }),
         ),
         ("te", Box::new(|| load.te(te.path()))),
         ("te bytes", Box::new(|| load.te_bytes(te.path(), &te_bytes))),

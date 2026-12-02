@@ -278,6 +278,20 @@ the stub `exit` keeps today's `exit();`. The same glibc image keeps
 `strlen(a0) + 1`, and `sincos`, which no table declares on MIPS, keeps today's
 recovery.
 
+`kuna-gotslotimports.xml` loads GCC x86-64 shared objects whose `-fno-plt`
+code calls and tail-jumps through each import's `GLOB_DAT` slot. Where a PLT
+caller in the same link gives the import a `.plt.got` stub,
+- `first`'s `strlen(a0)` keeps its argument, as do `release`'s `free(a0)`,
+  `length`'s `strlen(a0)` and `same`'s `memcmp(a0,a1,a2)`;
+- `check`'s `exit(2)` is no-return, and so it is where no stub exists.
+
+Main printed `strlen()`, `free()` and `memcmp()`, and ran past `exit` into the
+next function or unmapped memory. The PLT callers and the no-stub image's
+calls stay unchanged. So do the slot calls of a last load with `option
+importdata off`: there no symbol sits at a slot, so its facts park nowhere. A
+strict fix with one pass. The fixtures and their recipe are in
+`tests/fixtures/got-slot-imports/`.
+
 `kuna-ppc64-plt-stubs.xml` checks PowerPC64 ELFv2 shared objects whose
 wrappers call `free` and `strlen` through each linker stub form: GNU ld's
 TOC stub with and without the `r2` save, its pc-relative stub for Power10
@@ -301,6 +315,19 @@ for files under 500 KiB, the same call prints as the import `extra`.
 `option regionedgeorder on` cuts the edge from that test into the function's
 exit and prints `if (x) return; x = 1;`, as the preset did while it carried
 the option.
+
+`kuna-mips-float-arguments.xml` loads GCC 7.3 PIC images for N32 (both byte
+orders), MIPS32r6 O32 and O64. It uses `map prototype` to check declared
+arguments against GCC's registers and stack slots. On N32,
+`intdbl(2,3.125,91)` passes `3.125` in `f13` and `91` in `a2`. On O64,
+a double after an integer occupies `a1`. N32's ninth `float` sits at its stack
+slot's low address. R6 O32 passes a float after an integer in a GPR word, and O64 puts a
+variadic call's named double in `a0`. Structure and union result pointers consume
+`a0` on both old ABIs. O64 wrappers also forward one or two FP registers to
+undeclared sinks. The declared callees read the same positions. Main
+read `a0`, `a1` or an unset slot for each of these. An N64 build of the N32
+source and two controls already right on main stay unchanged. A strict fix with
+one pass. The fixtures and their recipe are in `tests/fixtures/mips-float-arguments/`.
 
 `kuna-mips-octeon-elf32-o64.xml` loads big-endian Octeon ELF32 images without a
 target: one declaring O64, one declaring no ABI with GCC's `.mdebug.abiO64`
@@ -799,10 +826,13 @@ writeup, not here.
 | `kuna-extent-direct-branch.xml` | [Kuna #850](https://github.com/Noelo-Lab/kuna/issues/850) | S2 flow classification (in-extent direct and recovered indirect branches vs tail-call inference; out-of-extent veneer control) | `option tailcalljump on\|off` |
 | `kuna-conditional-tail.xml` | Authored bounded conditional forwarding | P2 flow classification (a known out-of-extent entry is called only on the taken path) | `option tailcalljump on\|direct\|off` |
 | `kuna-conditional-tail-stub.xml` | Authored conditional jumps into import stubs | P2 flow classification (an unbounded function's conditional jump to a stub, one jump through a fixed slot, is called on the taken path, and a value left in rax is not kept across the call; one to code keeps its flow) | `option tailcalljump on\|off` |
+| `kuna-slotdeindirect.xml` | Authored calls through a register loaded from an import slot | P9 `ActionDeindirect` with P4 call prototypes (an x86-64 or i386 import called through a register its IAT slot was loaded into takes the import's declared parameters when the call resolves; a call that writes fewer argument slots than the declaration states keeps its own) | always on |
 | `kuna-swiftdemangle.xml` | Swift name demangling | P1 environment-binding (the loader's symbol-name demangle seam + the ObjC pass's class-name rendering) | always on |
 | `kuna-itaniumvfunc.xml` | Authored Itanium slot naming | P1 external-refinement (a virtual slot is named `<C>::vfunc_<i>`, or `<C>::vfunc_for_<Base>_<i>` in a secondary sub-vtable, never after its vtable) | `option itaniumrtti off\|on` |
 | `kuna-swiftmetadata.xml` | Authored Swift runtime-metadata recovery | P1 external-refinement (the `swift5_*` reflection-section walk names accessors, vtable slots, witnesses and descriptors) | `option swiftmetadata on\|off` |
 | `kuna-itaniumctors.xml` | Authored Itanium constructor/destructor naming | P1 external-refinement (a function storing a class's vptr through `this` is `C::C`, or `C::~C` in the class's own vtable; a class without a virtual destructor, an inlining factory and optimized helpers a constructor or destructor was inlined into are left alone) | `option itaniumrtti off\|on` with `option listing on` |
+| `kuna-itaniumclasses.xml` | Authored Itanium class types | P1 external-refinement (a single-inheritance class gets a `<C>_vtbl` and, sized by its deleting destructor's `operator delete(this, N)`, a layout from the accesses through `this`; its members take an unlocked `C *this`; multiple inheritance, an unsized class's type and a by-value return slot are left alone; `names` keeps the names and none of the types) | `option itaniumrtti off\|names\|on` with `option listing on` |
+| `kuna-itaniumrtti-gotslot.xml` | Authored ARM32 GOT slot beside a typeinfo | P1 external-refinement (a sub-vtable header word a dynamic relocation writes is no offset-to-top, so a GOT slot holding a typeinfo address names no slots; a real vtable in the same library is still recovered) | default `itaniumrtti on` with `option listing on`, one pass (a strict fix) |
 | `kuna-swifttypes.xml` | Authored Swift type layouts | P1 external-refinement (struct and class layouts from static type metadata; the `self` of getters pinned to the `swiftself` register) | `option swifttypes on\|off` |
 | `kuna-swifticf.xml` | Authored Swift names on folded code | P1 external-refinement (a function several metadata records claim is named after what they agree on, or not at all, and takes no type's `self`) | `option swiftmetadata on\|off` |
 | `kuna-swiftcall.xml` | Swift calling convention | P1 external-refinement (methods, initializers, accessors and witnesses bound to the `__swiftcall` model derived from the compiler spec's default with a typed `self` hint; P4 throwing calls hand back the `swifterror` register) | `option swiftcall on\|off` |
