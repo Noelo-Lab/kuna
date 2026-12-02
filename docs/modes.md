@@ -224,10 +224,17 @@ are inert off their target). These are not, and the invariant test's
   `f ? a / b : c`) then keeps only the high word or returns nothing, where the
   default returns every word.
 
+- **`jnicalls`** — the Android native-to-Java call walk. Across 13 real APK
+  libraries (C++ JNI code, Flutter, Xamarin) it resolved one Java call, and its
+  load-time walk added 8.4% instructions on the ARM Xamarin runtime
+  `libmonodroid.so` (235 KB, so `auto` would pick `aggressive` for it), over the
+  5% speed budget. Turn it on for a library whose C code calls Java through
+  `JNIEnv` directly.
+
 These therefore stay manual per-run opt-ins (`--option dwarf_lines on`,
 `--option formatstring full`,
 `--option msvcstrappend on`, `--option bejoin on`, `--option regsigned on`,
-`--option regionedgeorder on`, `--option libgccsigs on`)
+`--option regionedgeorder on`, `--option libgccsigs on`, `--option jnicalls on`)
 even under `--mode aggressive`; a named `--option` still wins over the preset by
 last-write precedence. For `formatstring` only the `full` loop above is excluded:
 its `static` default reads the same format constants out of the image at load, so

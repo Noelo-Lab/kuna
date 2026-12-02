@@ -3198,6 +3198,23 @@ declaration the grammar refuses is a `rejected` row and a warning, the others
 still apply, and such a row never fails the run, under `--assert-strict` too:
 a header is loaded as far as it parses.
 
+(kuna) **CMSIS-SVD register layouts (`--svd`).** `kuna_svd` turns one caller-supplied
+device description into program-scoped `data` assertions. It resolves explicit
+`derivedFrom` inheritance, then applies the enclosing register-size defaults.
+Each address is the sum of the peripheral base, enclosing cluster offsets, the
+register offset, and each array index times its stride. The first non-alternate
+definition at an address takes precedence over an alternate definition. Each
+register is a volatile unsigned scalar of its declared size; neither
+read-only access metadata nor a reset value makes it constant. The assertions
+are applied before explicit `--assert` declarations. The loader mapping and
+instruction-level access widths are unchanged.
+Register fields also supply `mmio-mask` assertions keyed by the register's
+address and byte width. Field geometry comes from `bitOffset`/`bitWidth`,
+`lsb`/`msb`, or `[msb:lsb]` and uses bit strides for field arrays. A mask
+described by different field names in one register is not supplied. If
+several register views share an address, their widths and field masks must
+agree before a mask is supplied; the primary register name is still used.
+
 A `flow` directive is the sharpest of the function-scoped ones, and the only
 one that changes which bytes are in the function at all. P2 classifies the flow
 out of each instruction — branch, call, call-that-does-not-return, return — and
@@ -3437,6 +3454,36 @@ releasing a scope out of order removes only its own options.
 Kuna enters and leaves its scopes inside each synchronous call; a caller that
 enters one itself must not hold it across an `.await` on a shared executor
 thread.
+
+(kuna) **Memory-map loading.** A headerless firmware image can be loaded from a
+caller-supplied memory map through
+`decompiler/crates/kuna-console/src/kuna_bootstrap.rs (Bootstrap)`
+(`Bootstrap::memory_map`) and
+`decompiler/crates/kuna-console/src/kuna_loadmap.rs (LoadMap)`.
+Each backed region carries its own `Arc<[u8]>` bytes so one map can combine
+slices of a file, separate firmware banks, or in-memory buffers without Kuna
+performing filesystem I/O.
+`decompiler/crates/kuna-console/src/kuna_memorymap.rs (plan)` validates the map
+against the target address space: at most 1024 non-empty regions that do not
+overlap in memory, none of them ending on the last byte of a 64-bit space
+(region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
+may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
+though an entry the caller places in one is still decoded, reading zeros);
+at least one executable region is present; and at least one entry seeds discovery. All regions attach
+to the default code space (unified-space targets; Harvard architectures with
+separate data spaces are not modeled). Addresses arrive in target address units
+and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
+executable ranges. Read-only and literal-pool folding apply only to byte-backed
+regions without write access, so zero-filled RAM or ROM regions never fold to
+zero, while volatile regions mark their address ranges with `volatil` so every
+peripheral access survives. Entries carry optional names that win over
+generated `sub_<hex>` names at `read symbols`.
+A memory-map program exposes its regions through
+`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
+the view-based reference and string queries, including
+`decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
+`string_uses_in`, and `data_uses_in`.
 
 ## 0.3 The IR substrate
 

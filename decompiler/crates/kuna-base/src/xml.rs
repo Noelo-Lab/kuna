@@ -2389,10 +2389,16 @@ mod tests {
         // and kuna-indexedfloat / a float loaded by index through a parameter and returned in xmm0 is a float
         // and kuna-indexedfloat-a64 / the same in s0
         // and kuna-arm-stack-vararg-double / an ARM hard-float double a variadic call takes on the stack is a double
-        // and kuna-gotslotimports / a call through an import's GOT slot takes the import's prototype and no-return
         // and kuna-floatlane / a float returned in the low lane of xmm0 is that lane, not the register half
         // and kuna-conditional-tail-stub / an unbounded function's conditional jump to an import stub calls it
-        assert_eq!(count, 999, "corpus file count drifted");
+        // and kuna-framerecord / an AArch64 frame record alone does not make a function unoptimized
+        // and kuna-mips-weak-data / a MIPS object's nullable weak data pointer word is named ptr_<symbol>
+        // and kuna-sparc-call-continuation / a delayed call has one function target
+        // and kuna-sparc64-large-frame / an untrained, corroborated SPARC64 gap entry
+        // and kuna-sparc32-call-gap / a speculative caller does not absorb the following entry
+        // and kuna-mips-float-arguments / MIPS N32, R6 O32 and O64 arguments take their GCC registers and slots
+        // and kuna-gotslotimports / a call through an import's GOT slot takes the import's prototype and no-return
+        assert_eq!(count, 1008, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
