@@ -2939,8 +2939,10 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
 /// `floatret_wrap_{gcc,clang}_O0`: `set_tz` and `restore_cwd` return what one
 /// of two calls returns in `eax`, `gi_as_f`/`set_gi_bits` move a float's bits
 /// through the `int` global `gi` that `use_gi` computes with, and `wrapneg`,
-/// `wrapabs`, `wrapnegd` and `twice` hand back the result of a callee whose
-/// recovery computes on the bits (`xorps`, `andps`) and returns an integer.
+/// `wrapnegd` and `twice` hand back the result of a callee whose recovery
+/// computes on the bits (`xor` in a general register) and returns an integer,
+/// while `wrapabs` hands back `absf`'s `andps` with the magnitude mask, which
+/// is a `float`.
 /// Before, `set_tz` returned the rest of `rax` it never set (`unsigned long`,
 /// `return v2;`), `gi_as_f` returned `gi` converted to a float, and the wrappers
 /// returned `(float)absf(a0)` -- each a value the binary does not compute. The
@@ -2971,7 +2973,8 @@ fn a_wrapper_returns_its_callees_result_round_trip() {
     assert!(ok, "kuna decompile-all failed: {stderr}");
     for want in [
         "unsigned int wrapneg(unsigned int a0)",
-        "unsigned int wrapabs(unsigned int a0)",
+        "float absf(float a0)",
+        "float wrapabs(float a0)",
         "unsigned long wrapnegd(unsigned long a0)",
         "unsigned int twice(unsigned int a0)",
     ] {
@@ -2996,21 +2999,32 @@ fn a_wrapper_returns_its_callees_result_round_trip() {
         }
     }
     let src = format!(
-        "#include <stdio.h>\n#include <string.h>\n{BITS}{globals}{printed}\n\
+        "#include <stdio.h>\n#include <string.h>\n{BITS}\
+         #define ABS(x) _Generic((x), float: __builtin_fabsf, double: __builtin_fabs)(x)\n\
+         static float f32(unsigned int u) {{ float f; memcpy(&f, &u, 4); return f; }}\n{globals}{printed}\n\
          int main(void) {{\n{init}  printf(\"%llx %llx %llx %llx\\n\", BITS(wrapneg(0x3fc00000u)) & 0xffffffff, \
-         BITS(wrapabs(0xbfa00000u)) & 0xffffffff, BITS(wrapnegd(0x3ff8000000000000ul)), BITS(twice(0x40400000u)) & 0xffffffff);\n  return 0;\n}}\n"
+         BITS(wrapabs(f32(0xbfa00000u))) & 0xffffffff, BITS(wrapnegd(0x3ff8000000000000ul)), BITS(twice(0x40400000u)) & 0xffffffff);\n  return 0;\n}}\n"
     );
     for (cc, got) in compile_and_run_each("floatret-wrap-clang", &src) {
         assert_eq!(got, "bfc00000 3fa00000 bff8000000000000 40400000", "{cc}: the printed C computes something else:\n{printed}");
     }
 
-    // gcc -O2 tail-jumps to the callee; the wrapper takes no parameter of its own
-    // (a separate gap), so this one is checked as text: the callee's integer bits
+    // gcc -O2 tail-jumps to the callee and negates and masks with `xorps` and
+    // `andps`, so `negf`, `absf` and their wrappers are floats. `wrapnegd` hands
+    // on the bits of a `double` flipped by `xorpd` and takes no parameter of its
+    // own (a separate gap), so it is checked as text: the callee's integer bits
     // are returned as they are, not converted.
     let bin = fixture("floatret_wrap_gcc_O2");
     let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp]);
     assert!(ok, "kuna decompile-all failed: {stderr}");
-    for want in ["unsigned long wrapneg(void)", "return negf(); // tail-call", "unsigned long wrapnegd(void)", "return negd(); // tail-call"] {
+    for want in [
+        "float negf(float a0)",
+        "float wrapneg(float a0)",
+        "return negf(a0); // tail-call",
+        "float wrapabs(float a0)",
+        "unsigned long wrapnegd(void)",
+        "return negd(); // tail-call",
+    ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
     }
     let printed = printed_functions(&stdout, &["wrapneg ", "wrapabs ", "wrapnegd ", "twice "]);
