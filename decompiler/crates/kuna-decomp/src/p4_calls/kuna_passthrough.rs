@@ -152,13 +152,16 @@
 //! The callees may state different widths at the same register (under
 //! `narrowret`, on a little-endian image). The widest is taken when every
 //! narrower callee states that it zero-extends its value. Otherwise the claim
-//! is the narrowest ([`narrowest_tail_width`]): a function that reaches a
-//! narrower callee by a plain tail jump cannot return more than that callee
-//! writes (widening would need code after the call, and then it is not a tail
-//! jump), so with direct tail jumps the narrowest stated width is the
-//! function's own. openssh `globexp1` tail-jumps to `glob0` and to `globexp2`
-//! (which calls it back), one stated `int` and the other `unsigned long`, and
-//! returns `int`. That width must be at least four bytes, an integer in one
+//! is the narrowest ([`narrowest_tail_width`]), a judgement: a tail jump hands
+//! back what its callee leaves, so differing statements mean one of them is
+//! wrong or the function is `void`, and the usual cause is a wider statement
+//! read from a zero-extending 32-bit write (`mov $-1,%eax` recovered as an
+//! `unsigned long` `0xffffffff`). openssh `globexp1` tail-jumps to `glob0` and
+//! to `globexp2` (which calls it back), one stated `int` and the other
+//! `unsigned long`, and returns `int`. It is wrong for a `void` function whose
+//! callees return different widths (perl `Perl_write_to_stderr`), and for a
+//! 64-bit callee stated four bytes because its value is a zero-extended 32-bit
+//! result. That width must be at least four bytes, an integer in one
 //! register, and one whose upper bytes the convention leaves to the caller
 //! (x86, AArch64): where the callee extends a narrow return into the whole
 //! register (RISC-V, LoongArch, MIPS64, PowerPC64), the narrow callee already
@@ -1435,7 +1438,7 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
 
 /// The width a function returns at `addr` when its tail callees state
 /// different `widths` there and a narrower one does not zero-extend: the
-/// narrowest, which a plain tail jump to that callee cannot widen. `None`
+/// narrowest, the likelier of the statements (see the module header). `None`
 /// below four bytes, for a `float` statement (a float narrows only by a
 /// conversion after the call), for a register pair, and where the convention
 /// has the callee extend a value of that width into the bytes above it

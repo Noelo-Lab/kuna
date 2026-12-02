@@ -7871,15 +7871,25 @@ one on the other is not declared to return either half-word, which its callers
 would then extend as the binary does not.
 
 When a narrower callee does not state that it zero-extends, the claim takes the
-**narrowest** stated width instead (`narrowest_tail_width`). A function that
-reaches a narrower callee by a plain tail jump cannot return more than that
-callee writes (widening would need code after the call, and then it is not a
-tail jump), so with direct tail jumps the narrowest stated width is the
-function's own. openssh `globexp1` tail-jumps to `glob0` and to `globexp2`
-(which calls it back), one stated `int` and the other `unsigned long`; it
-printed `void` (DWARF `int`) and now returns `int`, as do iproute2's
-`do_iprule` family, openssh
-`channel_setup_local_fwd_listener` and readline `rl_delete_or_show_completions`.
+**narrowest** stated width instead (`narrowest_tail_width`). A tail jump hands
+back what its callee leaves, so statements that differ mean either that one of
+them is wrong or that the function is `void`. The usual cause is a wider
+statement read from a zero-extending 32-bit write: `mov $-1,%eax` leaves
+`0xffffffff` in `rax`, and the callee is recovered as an `unsigned long`
+beside a sibling stated `int`. openssh `globexp1` tail-jumps to `glob0` and to
+`globexp2` (which calls it back), one stated `int` and the other `unsigned
+long`; it printed `void` (DWARF `int`) and now returns `int`, as do iproute2's
+`do_iprule` family (whose `iprule_list_flush_or_save` returns `0xffffffff`),
+openssh `channel_setup_local_fwd_listener` and readline
+`rl_delete_or_show_completions`. Like the rest of this claim it is a judgement,
+and it is wrong in two cases. A `void` function whose callees do return
+different widths is handed the narrower: perl's `Perl_write_to_stderr`
+tail-calls `Perl_magic_methcall` (an `SV *`) and `PerlIO_flush` (an `int`) and
+prints `unsigned int`. And a 64-bit callee whose value is a zero-extended 32-bit
+result (`long f(long *g) { return (unsigned)g[1]; }`, `mov 8(%rdi),%eax`) is
+stated four bytes, so a `long` function that tail-calls it and a `long` callee
+prints `unsigned int`, where the refusal left it `void` for `voidret` to type
+`long` from its callers' reads.
 Two conditions keep the claim conservative. The narrowest width must be at
 least four bytes, an integer (a `float` beside a `double` narrows only by a
 conversion, which is code after the call) and a single register. And the
