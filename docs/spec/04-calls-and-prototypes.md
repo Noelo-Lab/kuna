@@ -7976,6 +7976,42 @@ that tail-calls a `uint8_t` callee on one path and a sign-extending `int16_t`
 one on the other is not declared to return either half-word, which its callers
 would then extend as the binary does not.
 
+When a narrower callee does not state that it zero-extends, the claim takes the
+**narrowest** stated width instead (`narrowest_tail_width`). A tail jump hands
+back what its callee leaves, so statements that differ mean either that one of
+them is wrong or that the function is `void`. The usual cause is a wider
+statement read from a zero-extending 32-bit write: `mov $-1,%eax` leaves
+`0xffffffff` in `rax`, and the callee is recovered as an `unsigned long`
+beside a sibling stated `int`. openssh `globexp1` tail-jumps to `glob0` and to
+`globexp2` (which calls it back), one stated `int` and the other `unsigned
+long`; it printed `void` (DWARF `int`) and now returns `int`, as do iproute2's
+`do_iprule` family (whose `iprule_list_flush_or_save` returns `0xffffffff`),
+openssh `channel_setup_local_fwd_listener` and readline
+`rl_delete_or_show_completions`. Like the rest of this claim it is a judgement,
+and it is wrong in two cases. A `void` function whose callees do return
+different widths is handed the narrower: perl's `Perl_write_to_stderr`
+tail-calls `Perl_magic_methcall` (an `SV *`) and `PerlIO_flush` (an `int`) and
+prints `unsigned int`. And a 64-bit callee whose value is a zero-extended 32-bit
+result (`long f(long *g) { return (unsigned)g[1]; }`, `mov 8(%rdi),%eax`) is
+stated four bytes, so a `long` function that tail-calls it and a `long` callee
+prints `unsigned int`, where the refusal left it `void` for `voidret` to type
+`long` from its callers' reads.
+Two conditions keep the claim conservative. The narrowest width must be at
+least four bytes, an integer (a `float` beside a `double` narrows only by a
+conversion, which is code after the call) and a single register. And the
+convention must leave the bytes above that width to the caller
+(`caller_extends_returns_from`, which at four bytes and more holds on x86 and
+AArch64, Apple's included). Where the callee extends a narrow
+return into its whole register (RISC-V, LoongArch, MIPS64 and PowerPC64
+sign-extend a 32-bit `int`), the narrow callee already hands back a valid wide
+value, a wide function may tail-jump to it, and the claim is refused as before.
+The narrowest width is no claim on bytes a callee does not write, since every
+callee states at least that much; it can be wider than the source's type when
+the callees compute a truth value in a whole 32-bit register (findutils
+`print_name` tail-jumps to two `bool` functions that write `eax` with `shr
+$31` and `mov $1`, and prints `unsigned int` where `voidret` had read its
+callers' `char`).
+
 A callee with **no parameters** states its return the same way: `protoorder`
 records the return value of a function whose list is empty, where it used to
 decline the whole statement as saying nothing, so `int f(void) { return getv();

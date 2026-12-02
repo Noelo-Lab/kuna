@@ -148,6 +148,24 @@
 //! `call f; ret` does. The claim yields to a return value the function computes
 //! itself in another storage class ([`returns_own_value`]): `bl f;
 //! vadd.f32 s0,s16,s16; pop {r4,pc}` returns `s0`, not `f`'s leftover `r0`.
+//!
+//! The callees may state different widths at the same register (under
+//! `narrowret`, on a little-endian image). The widest is taken when every
+//! narrower callee states that it zero-extends its value. Otherwise the claim
+//! is the narrowest ([`narrowest_tail_width`]), a judgement: a tail jump hands
+//! back what its callee leaves, so differing statements mean one of them is
+//! wrong or the function is `void`, and the usual cause is a wider statement
+//! read from a zero-extending 32-bit write (`mov $-1,%eax` recovered as an
+//! `unsigned long` `0xffffffff`). openssh `globexp1` tail-jumps to `glob0` and
+//! to `globexp2` (which calls it back), one stated `int` and the other
+//! `unsigned long`, and returns `int`. It is wrong for a `void` function whose
+//! callees return different widths (perl `Perl_write_to_stderr`), and for a
+//! 64-bit callee stated four bytes because its value is a zero-extended 32-bit
+//! result. That width must be at least four bytes, an integer in one
+//! register, and one whose upper bytes the convention leaves to the caller
+//! (x86, AArch64): where the callee extends a narrow return into the whole
+//! register (RISC-V, LoongArch, MIPS64, PowerPC64), the narrow callee already
+//! returns a valid wide value and the claim is refused.
 
 use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
@@ -1322,10 +1340,10 @@ fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp
 /// between ([`touched_after`]), every one of those callees states a non-`void`
 /// return in the same storage (under `narrowret`, on a little-endian image, at
 /// the same register, the widest taken when it is at least four bytes and every
-/// narrower one is a value its callee states it zero-extends), and that storage is
-/// a register or a register
-/// pair ([`register_pieces`]) the function's model returns in and no op of the
-/// function touches.
+/// narrower one is a value its callee states it zero-extends, else the
+/// narrowest when [`narrowest_tail_width`] allows it), and that storage is a
+/// register or a register pair ([`register_pieces`]) the function's model
+/// returns in and no op of the function touches.
 ///
 /// A register that carries no argument ([`return_only`]: x86 `eax`, MIPS `v0`)
 /// may also be touched BEFORE the call, which overwrites it, so `mov
@@ -1356,6 +1374,7 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
     let mut paths: Vec<(OpId, OpId)> = Vec::new();
     let mut own: Vec<OpId> = Vec::new();
     let mut widths: Vec<(int4, bool)> = Vec::new();
+    let mut float = false;
     let narrow_tails = data.get_arch().narrow_ret
         && !data.get_arch().manage().get_default_code_space().is_some_and(|c| c.is_big_endian());
     let beside_own = data.get_arch().mixed_tail_ret;
@@ -1372,7 +1391,8 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
         if fc.proto().is_output_locked() || !fc.is_output_active() {
             return None;
         }
-        let (addr, size, _) = data.kuna_protoorder_types(fc.get_entry_address())?.output.clone()?;
+        let (addr, size, ct) = data.kuna_protoorder_types(fc.get_entry_address())?.output.clone()?;
+        float |= ct.get_metatype() == crate::dtype::type_metatype::TYPE_FLOAT;
         let zero_extended = narrow_tails
             && fc.get_entry_address().get_space().is_some_and(|sp| {
                 data.kuna_narrowret((sp.get_index(), fc.get_entry_address().get_offset()))
@@ -1389,10 +1409,12 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
         }
         paths.push((call, r));
     }
-    let (addr, size) = storage?;
-    if widths.iter().any(|&(w, zext)| w < size && !(zext && size >= 4)) {
-        return None;
-    }
+    let (addr, widest) = storage?;
+    let size = if widths.iter().any(|&(w, zext)| w < widest && !(zext && widest >= 4)) {
+        narrowest_tail_width(data, &addr, &widths, float)?
+    } else {
+        widest
+    };
     let pieces = register_pieces(data, &addr, size)?;
     let proto = data.get_func_proto();
     let mixed = !own.is_empty();
@@ -1412,6 +1434,19 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
         }
     }
     Some((pieces, producers, mixed))
+}
+
+/// The width a function returns at `addr` when its tail callees state
+/// different `widths` there and a narrower one does not zero-extend: the
+/// narrowest, the likelier of the statements (see the module header). `None`
+/// below four bytes, for a `float` statement (a float narrows only by a
+/// conversion after the call), for a register pair, and where the convention
+/// has the callee extend a value of that width into the bytes above it
+/// (`caller_extends_returns_from`: only x86 and AArch64 leave them to the
+/// caller).
+fn narrowest_tail_width(data: &Funcdata, addr: &Address, widths: &[(int4, bool)], float: bool) -> Option<int4> {
+    let size = widths.iter().map(|&(w, _)| w).min()?;
+    (size >= 4 && size >= data.get_arch().caller_extends_returns_from && !float && is_register(addr)).then_some(size)
 }
 
 /// Does an op between `call` and `ret`, on the path [`producing_call`] walks,

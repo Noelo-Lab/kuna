@@ -2402,7 +2402,9 @@ mod tests {
         // and kuna-itaniumrtti-gotslot / an ARM32 GOT slot holding a typeinfo address is no vtable
         // and kuna-slotdeindirect / an import called through a register loaded from its slot takes its declaration
         // and kuna-signmask / a float negated or masked by a read-only sign mask returns a float
-        assert_eq!(count, 1012, "corpus file count drifted");
+        // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
+        // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
+        assert_eq!(count, 1014, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
