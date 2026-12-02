@@ -10051,6 +10051,87 @@ a floating output entry that a narrow write fills, so the rule changes nothing
 elsewhere. The stage test
 `tests/stages/gh873-zerofillreturn-a64.xml` runs clang and gcc AArch64 code.
 
+### (kuna) A float returned in the low lane of `xmm0` (`kuna_floatlane.rs`)
+
+The System V and Windows x64 conventions return a `float` in `xmm0[0:4]` and a
+`double` in `xmm0[0:8]`, and both x86-64 compiler specs have one floating output
+entry, the 8-byte `XMM0_Qa`. Heritage sizes the return trial to the accesses it
+sees: a function that writes `xmm0` wider than a lane anywhere gets the 8-byte
+trial, and one that writes the lanes one by one gets a 4-byte trial for each.
+A scalar single-precision instruction (`cvtsd2ss`, `cvtsi2ss`, `addss`, `movss
+xmm0,xmm1`) writes only the low lane and leaves the bytes above it as they
+were, so the trial took a value the function never returned. clang's `float
+narrow(double *d) { return (float)*d; }` is `movsd xmm0,[rdi]; cvtsd2ss
+xmm0,xmm0`, which leaves the double's high half in `xmm0[4:8]`, and printed as
+`unsigned long narrow(double *a0) { return CONCAT44((int)(..*a0.. >>
+0x20),(float)*a0); }`. gcc's build clears the register first (`pxor
+xmm0,xmm0; cvtsd2ss xmm0,[rdi]`), and the 16-byte zero printed as a `char
+v1[16]` assembled with `SUB1612(0,4)` and returned as `SUB168(..,0)`. Either
+way callers read an integer in `rax` where the binary returns a float. The
+nonzero-bit trim narrows a return only when the high bytes are zero in a value
+at most 8 bytes wide, so neither shape reached it; the same holds for libm
+functions that compute in double and convert last, a `float` reloaded or
+selected on several paths, and a float argument returned untouched on one path.
+
+The rule (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_floatlane.rs
+(narrow_returns)`, always on for an `x86:LE:64` language and inert elsewhere)
+runs in `ActionReturnRecovery` once the trials are fully checked, before the
+output fill-in. It looks at the active 8-byte trial at the floating entry, or,
+when there is none, at an active 4-byte trial at the entry's base beside an
+active 4-byte trial on the lane above it. At every live RETURN it walks each
+path into the returned value (through COPYs, MULTIEQUALs and the SUBPIECE and
+PIECE heritage builds) to the point where the low lane and the 4 bytes above
+it are written apart. Where the two lanes are themselves separate values it
+follows them together: two lane COPYs from one register (a `movaps` copy),
+two MULTIEQUALs of one block input by input, and two slices of one value into
+that value; two lanes a call left are the call's result.
+The 4 bytes above are traced back without leaving their lane position (a
+register byte's position within its 16-byte vector register) to the value
+that holds them, and count as left over only when that value is zero, the
+function's unwritten register input, a call's clobber, a merge of such values,
+or an 8-byte `double` (written by a floating-point op, or read whole by one,
+directly or through a COPY), whose high half they are. A self-cancelling XOR
+(`pxor xmm0,xmm0`, a lane of `xorps xmm0,xmm0`) is a zero written at its
+instruction. Bytes moved from another lane (`unpcklps`, `shufps`, a COPY from
+another lane) and bytes of any other value are not left over: a load or a
+16-byte constant that a `movss` merges a new low lane into may hold the second
+member of a two-float aggregate (clang builds `x + 2.0f * I` as `movaps
+xmm0,[const]; movss xmm0,xmm1`), and an `xorps` may compute it (`conjf(z) +
+1.0f`). Bytes the instruction that wrote the low lane wrote with it (`xorps`,
+`addps`, `cvtpd2ps`) belong to one vector value. A path whose two halves come
+from one value is walked into that value, so a whole `double` (an 8-byte load,
+`addsd`) or a 16-byte value returned whole stops the rule, while a register
+input returned untouched or a call's result is neutral, and so is a low lane a
+call wrote: what a callee hands back says nothing of the type, and a callee
+recovered too narrow (a `double` result read as 4 bytes, under the caller's
+own upper half that the call is taken to preserve) would otherwise pass its
+error on to the caller. The one call result that is a lane is the float a
+callee the run recovered or states returning in exactly the low lane
+returns, read with the bytes above it left undefined by the same call
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_floatlane.rs
+(float_result)`, the guard chapter 03 gives such a tail call): gcc's `float
+pick(double *d, int i) { if (i) return narrow(d); return 0.0f; }` hands on
+what `narrow` returns beside a cleared register, and returns a `float`. The
+trial is narrowed
+when every path is a zero-extension, a zero, neutral, or a lane over left-over
+bytes, and at least one is the last: each RETURN then reads a 4-byte SUBPIECE
+of its value at the entry's base, marked as no write, and the trial shrinks to
+those 4 bytes; with two lane trials, the upper one is retired. The function
+returns a `float` in `xmm0`, and in a `decompile-all` its callers read one.
+A function whose every path only zero-extends a 4-byte lane is left to the
+trim, which already narrows it, and a two-float aggregate a function assembles
+(`unpcklps`, `cvtpd2ps`, `insertps`) keeps its 8 bytes.
+
+Some values are not told apart. A `struct { float x, y; }` or `_Complex float`
+whose second member is the caller's own, untouched (`p.x = x; return p;` is
+`movss xmm0,xmm1`), returns its first member, as the 4-byte trial heritage
+gives such a function already did; so does an `__m128` intrinsic result that
+replaces only the low lane (`_mm_move_ss`, `_mm_add_ss`), which no output
+entry describes whole. Sign and absolute-value masks are not covered: an
+`xorps`/`andps` with a 16-byte read-only mask writes every lane, and the mask
+is not folded, so `-*p` still returns 8 bytes. The stage test
+`tests/stages/kuna-floatlane.xml` runs clang and gcc code.
+
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 
 x86 `div` and `idiv` write the quotient to `eax`/`rax` and the remainder to

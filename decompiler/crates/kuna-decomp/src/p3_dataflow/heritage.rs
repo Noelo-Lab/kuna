@@ -2097,14 +2097,19 @@ impl Heritage {
                         // otherwise use the generic overlap guard (tryOutputOverlapGuard,
                         // heritage.cc:1249/1293), gated by `option calloverlap full`, or
                         // `auto` for a narrow scalar slot.
+                        let lane = (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                            || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
+                            .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
+                            .flatten();
                         if crate::p4_calls::kuna_registerslots::guard_output(
                             fd, fc, addr, &trans_addr, size, write,
-                        ) || ((overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
+                        ) || ((lane.is_some()
+                            || overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
                             || (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
                                 && (super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
                                     || super::kuna_calloverlap::auto_float_output(fd, fc, &trans_addr, size))))
                             && self
-                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, write))
+                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write))
                         {
                             // Range is handled, don't do additional guarding.
                             effecttype = effect_type::UNAFFECTED;
@@ -2599,7 +2604,10 @@ impl Heritage {
     ///
     /// Returns `true` when the INDIRECTs were created, in which case the caller
     /// downgrades the range's effect to `unaffected`.  Gated by
-    /// `option calloverlap full`, or `auto` for a narrow scalar slot.
+    /// `option calloverlap full`, or `auto` for a narrow scalar slot.  With
+    /// `lane`, the return storage is that many low bytes of the slot: the float
+    /// a callee returns in the low lane of `XMM0_Qa`
+    /// ([`super::kuna_calloverlap::float_lane_output`]).
     fn try_output_overlap_guard(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -2607,6 +2615,7 @@ impl Heritage {
         addr: &Address,
         trans_addr: &Address,
         size: int4,
+        lane: Option<int4>,
         write: &mut Vec<crate::context::VarnodeId>,
     ) -> bool {
         use kuna_num::pcoderaw::VarnodeData;
@@ -2616,6 +2625,9 @@ impl Heritage {
             .get_biggest_contained_output(trans_addr, size, &mut vdata)
         {
             return false;
+        }
+        if let Some(width) = lane {
+            vdata.size = vdata.size.min(width as u32);
         }
         let diff = vdata.offset.wrapping_sub(trans_addr.get_offset());
         let trunc_addr = addr + diff as i64;
