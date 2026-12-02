@@ -134,6 +134,22 @@ pub(crate) fn note_trimmed_return(data: &mut Funcdata, op: OpId, unsigned: bool)
     }
 }
 
+/// Could `vn`, typed `ct` by the fold, take [`signed_word_vote`] or
+/// [`unsigned_return_vote`]: a signed or unknown integer, not locked, that a
+/// RETURN hands back? Asked once per Varnode before either vote.
+pub(crate) fn returned_integer(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datatype>) -> bool {
+    if !matches!(ct.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UNKNOWN) {
+        return false;
+    }
+    let Some(v) = data.vbank().get(vn) else { return false };
+    if v.is_type_lock() || data.get_func_proto().is_output_locked() {
+        return false;
+    }
+    v.descend_iter().any(|op| {
+        data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN && o.get_in(1) == Some(vn))
+    })
+}
+
 /// The unsigned integer `vn` is, when every RETURN hands it back as an
 /// [`unsigned_trim`] and `ct`, the fold's type, is a signed or unknown integer.
 /// Also when the function keeps the whole register for callers that compute
