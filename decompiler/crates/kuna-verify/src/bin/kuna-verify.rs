@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
-//! kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S]
+//! kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 //! kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 //! kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N]
 //! common: [--runs N] [--seed S] [--budget OPS] [--json] [--sleighpath DIR]
@@ -20,7 +20,9 @@
 //! chunk goes to a fresh worker.
 //!
 //! Exit status: 1 when a function differs, 3 when a file could not be checked,
-//! 2 for a usage error, else 0.
+//! 2 for a usage error, else 0. With `--baseline`, 1 only for a regression
+//! against it: a function that now differs, or a file that now fails.
+//! Under GitHub Actions each change is also printed as an annotation.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -28,13 +30,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
-use kuna_verify::{check_binary_each, check_datatest, localize, session, Options, Report, Row, Verdict};
+use kuna_verify::{baseline, check_binary_each, check_datatest, localize, session, Options, Report, Row, Verdict};
 use serde_json::{json, Value};
 
 
 const USAGE: &str = "usage:
   kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
-  kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S]
+  kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
   kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
   kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
 options: --runs N (256)  --seed S  --budget OPS (200000)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
@@ -54,6 +56,8 @@ struct Args {
     /// a worker process, which is what a time limit can stop.
     timed: bool,
     per_function: usize,
+    baseline: Option<String>,
+    save_baseline: Option<String>,
     pass: Option<usize>,
     /// Flags a worker process gets again.
     forward: Vec<String>,
@@ -73,6 +77,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         file_seconds: 1200,
         timed: false,
         per_function: 6,
+        baseline: None,
+        save_baseline: None,
         pass: None,
         forward: Vec::new(),
     };
@@ -129,6 +135,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 let p = num(it.next(), "--pass")?;
                 a.pass = Some(usize::try_from(p).ok().filter(|&p| p > 0).ok_or("--pass counts from 1")?);
             }
+            "--baseline" => a.baseline = Some(it.next().ok_or("--baseline needs a file")?.clone()),
+            "--save-baseline" => a.save_baseline = Some(it.next().ok_or("--save-baseline needs a file")?.clone()),
             "--json" => a.json = true,
             "--all" => a.all = true,
             "--trace" => {
@@ -570,6 +578,10 @@ fn run_corpus(a: &Args) -> Result<ExitCode, String> {
     if a.positional.is_empty() {
         return Err(USAGE.to_string());
     }
+    let base = match &a.baseline {
+        Some(f) => Some(baseline::parse(&std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?).map_err(|e| format!("{f}: {e}"))?),
+        None => None,
+    };
     let mut files = Vec::new();
     for p in &a.positional {
         let path = Path::new(p);
@@ -644,7 +656,64 @@ fn run_corpus(a: &Args) -> Result<ExitCode, String> {
     if !errors.is_empty() && !a.json {
         println!("file errors {}", errors.len());
     }
+    let now: baseline::Baseline = files
+        .iter()
+        .zip(&results)
+        .map(|(f, res)| {
+            let key = f.to_string_lossy().trim_start_matches("./").to_string();
+            let mut rows: Vec<(String, String)> = res.rows.iter().map(|r| (r.function.clone(), baseline::class(r))).collect();
+            if res.error.is_some() {
+                rows.push((String::new(), baseline::ERROR.to_string()));
+            }
+            (key, rows)
+        })
+        .collect();
+    if let Some(f) = &a.save_baseline {
+        std::fs::write(f, baseline::render(&now)).map_err(|e| format!("{f}: {e}"))?;
+        eprintln!("kuna-verify: baseline saved to {f}");
+        if base.is_none() {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    if let (Some(base), Some(f)) = (base, &a.baseline) {
+        return Ok(report_baseline(&baseline::compare(&base, &now), f));
+    }
     Ok(exit_code(&rows, errors.len()))
+}
+
+/// Print how the run compares with the baseline; 1 on a regression.
+fn report_baseline(c: &baseline::Changes, file: &str) -> ExitCode {
+    let actions = std::env::var_os("GITHUB_ACTIONS").is_some();
+    let groups = [
+        ("new DIFFERS or file errors", "error", &c.regressions),
+        ("no longer agree or no longer checked", "warning", &c.lost),
+        ("other changes", "notice", &c.other),
+    ];
+    eprintln!();
+    for (title, level, lines) in groups {
+        if lines.is_empty() {
+            continue;
+        }
+        eprintln!("{title} ({}):", lines.len());
+        for l in lines.iter() {
+            eprintln!("  {l}");
+            if actions {
+                println!("::{level} title=diffverify::{l}");
+            }
+        }
+    }
+    eprintln!(
+        "AGREES {} -> {} of {} -> {} functions",
+        c.agreed.0, c.agreed.1, c.functions.0, c.functions.1
+    );
+    if c.regressions.is_empty() {
+        let note = if c.is_empty() { "" } else { "; re-record it if the changes are intended" };
+        eprintln!("BASELINE OK against {file}{note}");
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("BASELINE REGRESSION against {file}: {} new", c.regressions.len());
+        ExitCode::from(1)
+    }
 }
 
 /// Name the first rule application after which a decompile differs.
