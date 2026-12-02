@@ -2946,6 +2946,34 @@ vmrs APSR_nzcv, fpscr`, and `a32_cs_zero` on `cs` after `vcmpe.f32 s0, #0`; each
 returns 5 when the branch is taken and 3 otherwise. Used by
 `tests/stages/kuna-vcmp-carry.xml`.
 
+### `framerecord_a64.so` — an AArch64 frame record in optimized and unoptimized code
+
+`framerecord_a64.so` (6168 bytes, SHA-256
+`7657181b50ff256b5cd767f0484798afc343d117a8b93606b969ff4b0c1f304b`) is
+`framerecord_a64_o2.c` and `framerecord_a64_gr.c` at -O2, `framerecord_a64_o0.c` at -O0,
+`framerecord_a64_clang.c` at Clang's -O2 and the authored `framerecord_a64_exit.s`, linked
+together; Ubuntu GCC 15.2.0, GNU as 2.46 and Ubuntu clang 21.1.8, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -c framerecord_a64_o2.c -o o2.o
+aarch64-linux-gnu-gcc -O0 -fPIC -c framerecord_a64_o0.c -o o0.o
+aarch64-linux-gnu-gcc -c framerecord_a64_exit.s -o frx.o
+aarch64-linux-gnu-gcc -O2 -mgeneral-regs-only -fno-stack-protector -fPIC -c framerecord_a64_gr.c -o gr.o
+clang-21 --target=aarch64-linux-gnu -O2 -fPIC -c framerecord_a64_clang.c -o clang.o
+aarch64-linux-gnu-gcc -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 \
+  -Wl,-z,norelro o2.o o0.o frx.o gr.o clang.o -o framerecord_a64.so
+```
+
+`sample` and `pass` (-O2) store a pointer to a frame slot before a call and reload it
+once after it, `escaped` (-O2) reloads a local whose address escaped after a store
+through another pointer, and `logwrap` (-O2) copies its `va_list` through the frame at
+another width, as `logcopy` (-O2 `-mgeneral-regs-only`) does at the same width through two
+general registers; `pick` (Clang -O2) addresses a local through x29; `local`, `kept` and `plain` (-O0) home a local, store a parameter they
+reload only after a call, and touch no frame slot. `early` restores the record on an
+early exit that has its own copy of the epilogue. All ten set up the frame record.
+`tests/stages/kuna-framerecord.xml` pins which of them the unoptimized-code detector
+calls unoptimized.
+
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
 `copiedconst_a64_le.so` (4880 bytes, SHA-256

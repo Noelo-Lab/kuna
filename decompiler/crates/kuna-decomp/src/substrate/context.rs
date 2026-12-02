@@ -782,6 +782,9 @@ pub struct ArchContext {
     pub callee_filled_arg: bool,
     /// (kuna) `option copiedconst`.
     pub copied_const: bool,
+    /// (kuna) Optimized code on this target keeps a frame record (AArch64); see
+    /// [`crate::p3_dataflow::kuna_unoptimized`].
+    pub frame_record_kept: bool,
     /// (kuna) `option bejoin`: when may a two-register value join with its
     /// high word in the first register where the ABI puts it?  Read by
     /// [`crate::p4_calls::kuna_bejoin::mode`].
@@ -810,6 +813,7 @@ pub struct ArchContext {
     /// [`crate::p2_lift::kuna_chkstkdarwin`].  Copied from the engine
     /// `Architecture` in `build_arch_handle`.
     pub chkstk_darwin: bool,
+    pub x86_dynamic_elf: bool,
     /// (kuna) `option typevote`; read by [`crate::p5_types::kuna_typevote`].
     pub type_vote: bool,
     /// (kuna) `option gobool` mode; read by [`crate::p4_calls::kuna_gobool`].
@@ -978,6 +982,7 @@ pub struct ArchContext {
     pub analysis_valuewitness: bool,
     /// Android ELF with the NDK JNI type declarations installed.
     pub android_jni: bool,
+    pub android_calls: Rc<crate::kuna_androidcalls::AndroidCalls>,
     /// (kuna `elemptr`) Declare a pointer used only as an array of one element
     /// type as that pointer; option `elemptr on|off`.  Copied from
     /// [`Architecture::elem_ptr`](crate::architecture::Architecture).  The rule
@@ -1704,6 +1709,7 @@ impl ArchContext {
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
             copied_const: true,
+            frame_record_kept: false,
             // (kuna) `option bejoin`; the real value is copied from the engine
             // Architecture in `build_arch_handle`.
             be_join: crate::kuna_bejoin::BeJoinMode::Off,
@@ -1720,6 +1726,7 @@ impl ArchContext {
             // copied from the engine Architecture in `build_arch_handle`.
             go_morestack: 1,
             rust_probestack: crate::kuna_rustprobestack::RustProbestackMode::Off,
+            x86_dynamic_elf: false,
             chkstk_darwin: false,
             type_vote: false,
             // (kuna) `option gobool` default auto; copied the same way.
@@ -1783,6 +1790,7 @@ impl ArchContext {
             ptr_from_use: crate::p5_types::kuna_ptrfromuse::PtrFromUseMode::Void, // (kuna) option ptrfromuse (default void)
             char_ptr: false, // (kuna) option charptr (default off)
             android_jni: false,
+            android_calls: Rc::default(),
             analysis_valuewitness: true, // (kuna) option valuewitness
             elem_ptr: false, // (kuna) option elemptr, copied from Architecture
             elem_ptr_ranges: std::rc::Rc::new(Vec::new()), // (kuna) elemptr

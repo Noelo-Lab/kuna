@@ -2454,6 +2454,10 @@ funcsym stream:
   produces nothing rather than guessing at a number that means something else
   there.
 
+  A `GLOB_DAT`/`JUMP_SLOT` bound to an `STT_GNU_IFUNC` the image defines is not
+  written: the symbol's value is the resolver, and the loader stores the
+  implementation the resolver picks, which no static read can know.
+
   Applying the relocation is only half of it. `.got` is `SHF_WRITE`, so nothing
   downstream would trust a value read out of it, and the constant fold of
   read-only storage is gated program-wide by `option readonly`
@@ -2655,8 +2659,32 @@ funcsym stream:
   renders the read as the import (`importdata`, chapter [09](09-emission.md)):
   `return imported_counter;`, `return environ;`, `stdout`. Painting the slot also
   lets `ActionDeindirect` bind a call through it (`(*dat_e9f30)()` becomes
-  `__cxa_finalize()`), the binding `peimportcall` gives a PE or Mach-O slot. A slot
-  whose symbol the image defines is never taken. `dynrelocs` already fills it in and
+  `__cxa_finalize()`), the binding `peimportcall` gives a PE or Mach-O slot.
+  Because a call or tail jump through the slot resolves to the slot's
+  `FunctionSymbol`, the slot of an import that may be code (a function or
+  untyped symbol, not a data object or a TLS entity: `function_slots`) also
+  takes the import's address-keyed facts: the library prototypes of `libproto`,
+  `libcsigs`, `libctypes` and `libgccsigs` (through `protos::loaded_import_addrs`)
+  and a `noreturn_known` fact. The by-name prototype park cannot stand in for
+  them, because it lands on the first `FunctionSymbol` of that name. When the
+  link has a PLT or `.plt.got` stub for the import, that first symbol is the
+  stub. GNU ld emits a `.plt.got` stub whenever an import is reached both
+  through its slot and through the PLT: a `-fno-plt` object linked with ordinary
+  ones, or an import whose address is also taken. Calls through the slot then
+  printed `strlen()` for `strlen(a0)`. A no-return fact has no by-name route to
+  the slot, so `call *exit@GOTPCREL(%rip)` used to run on into the next function
+  or `halt_missing()` even with no stub. With `importdata` off no symbol is
+  registered at the slot, so its prototypes park nowhere. Its no-return fact
+  falls back to the import's name like any fact whose address names no function.
+  The commit also records each slot whose FunctionSymbol ends up no-return, and
+  the flow makes a call through one direct (chapter [02](02-lift-and-flow.md)),
+  so resolving it does not restart the function.
+  On x86 these address-keyed facts also require the whole slot to be in one
+  readable file-backed load segment, either read-only or sealed by RELRO
+  (`stable_slot`). A writable slot can be reassigned after relocation, so a
+  call through it keeps the import's name and by-name prototype, as before, but
+  no slot prototype and no no-return fact.
+  A slot whose symbol the image defines is never taken. `dynrelocs` already fills it in and
   folds it to the object (`exported_value`, `&exported_value`), and `externref` would
   stop that fold. The same holds for a local GOT entry (`RELATIVE` to an in-image
   object) inside RELRO, which the fold above already renders as the object. A
@@ -3112,7 +3140,16 @@ slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
 (`decompiler/crates/kuna-console/src/engine.rs (object_import_slot_stash)`), so
 they commit with that pass's facts and the call in `if (f) f(x);` binds to `f`.
-Other images are unaffected.
+For a MIPS relocatable object, a weak OBJECT or untyped address reference
+without call evidence gets a sized data symbol on the nullable pointer word.
+For example, reading the address of `optional_word` yields
+`ptr_optional_word`, while reading the word it points to yields
+`*ptr_optional_word`. The label also applies to a word allocated for a
+read-only pointer relocation. ELF class supplies the slot width. If any
+symbol of the object, defined or undefined, already has the proposed name,
+the synthetic word stays anonymous.
+Linked ELF images retain their usual `importdata` behavior.
+
 Undefined weak MIPS and x86-64 code-address operands in relocatable ELF objects
 also retain their nullable identity before SSA. The relocation walker
 `decompiler/crates/kuna-analysis/src/loader/kuna_nullable_reloc.rs (references)`
@@ -3379,8 +3416,11 @@ JNI_OnLoad, a bounded instruction walk follows the environment through
 GetEnv or AttachCurrentThread and the class through FindClass. At a proven
 RegisterNatives call it resolves the constant table and count, checks the
 relocated name and descriptor and the executable implementation address, and
-binds each unambiguous Java method at that address. The walk stays inside
-JNI_OnLoad, so a registration made by a helper it calls is not recovered. A
+binds each unambiguous Java method at that address. Registration sites are
+collected in JNI_OnLoad. The walk can inspect a straight-line local helper
+to determine which caller values survive its return; a helper
+that stores through an address the walk cannot evaluate is treated as an
+unmodelled call. A
 table, or a class, name or descriptor string, that the walk stores into or
 whose address it passes to code it does not model is not read from the image,
 because its contents may differ at run time. The entries are available
@@ -3393,6 +3433,52 @@ generic object reference until the static/instance distinction is known.
 A JNI long export with a reference argument supplies input types while its
 return is recovered from code. A short export name alone supplies neither the
 Java descriptor nor the static/instance flag.
+
+On these Android targets, `jnicalls` recovers calls in the other direction.
+It is off by default, an exception to the rule that a target-gated pass ships
+on: across 13 real APK libraries (C++ JNI code, Flutter, Xamarin) it resolved
+one Java call, and its load-time walk added 8.4% instructions on the ARM Xamarin
+runtime `libmonodroid.so`, over the 5% speed budget. No mode preset enables it;
+`--option jnicalls on` runs it, which pays off on a library whose C code calls
+Java through `JNIEnv` directly. Without it a native JNI call prints with no
+Java target, and `java_calls` and Java `xrefs` rows are absent.
+It starts at the VM initialization hook and native functions with an established
+JNI environment. A short JNI export or a primitive-only long export can also
+yield a candidate when the same native function looks up a constant class,
+looks up a method with a valid descriptor on that class, and uses the ID in
+a matching JNI invocation. This candidate retains the unresolved ABI and is
+local to that function. A p-code walk of at most 8,192 instructions from the
+native entries follows loads from the NDK interface
+through the target calling convention. It tracks class references, method
+lookups and their raw JVM descriptors through register copies, spills, helper
+arguments and returns, and fixed cache fields. Initialization and cache writes
+are analyzed for the image before a function is selected. Writes that can
+conflict, an address passed to an unknown writer, and control-flow alternatives
+limit the result to candidates or an unknown lookup. A cached value is always
+a candidate set that includes an unknown lookup, and a call inside a helper is
+always incomplete, because code the walk does not reach can store another ID
+or call the helper with one. A call is complete only when the JNI entry, or
+JNI_OnLoad, looks up its ID itself on every path. A class name identifies the
+class used for lookup; class loaders, inheritance and virtual dispatch can change
+the runtime implementation. A native address identifies each invocation and its
+lookup evidence. Exact keys can be queried in either direction in `xrefs`.
+Ordinary, A and V forms share the symbolic target even when the argument values
+are unavailable. The JVM method is reported independently of the native call ABI.
+An inlined C++ JNI call or a call through a locally bound wrapper can retain its
+lookup. Calls through a preemptible external wrapper can resolve to another
+library at runtime and leave that edge unresolved.
+
+`ndkbinder` recognizes the Android NDK Binder class definition import and
+recovers the interface descriptor and the create, destroy and transact
+callbacks passed to it. Proven callbacks receive NDK prototypes and stripped
+implementations can acquire a service-specific name. The transaction number
+is a native input to the dispatch callback. Native comparisons and recovered
+switch destinations associate it with a branch or case. For a matching
+transaction-name registration, array index zero corresponds to transaction one.
+The analysis associates names with the same class object and uses the ELF's
+relocations and string data. Numeric cases remain visible without a supported
+name, including when evidence for the name is ambiguous. Options are applied
+at symbol import before publishing the image facts.
 
 The always-on core, in pass order (`passes.rs (passes_for)`):
 
@@ -3652,7 +3738,9 @@ moves.
   emits the same signature at every concrete address the format resolver reports.
   This is required on PE, where the IAT slot and its `FF 25` veneer are separate
   `FunctionSymbol`s with the same name and a direct call reads the veneer's
-  prototype by entry address.
+  prototype by entry address. On ELF the address list also holds each code
+  import's `GLOB_DAT` slot, which `elfgotimports` registers as a second
+  `FunctionSymbol` of the import's name (see the ELF GOT data imports above).
   ELF relocatable objects also contribute the loader's proven external code targets,
   including undefined `STT_NOTYPE` symbols reached by call relocations. Their
   synthetic target addresses receive the same signature as ordinary imports;
@@ -8452,6 +8540,16 @@ than pushing them onto a worklist itself, so a driver that routes successors
 somewhere else still runs the identical decode-and-claim policy. Indirect targets are recorded
 with their computed/indirect predicates but contribute no static successor.
 
+Call and branch targets retain their own roles from p-code classification
+through the cached and stored Listing records. An instruction can call a
+callee and then branch to a local continuation, as SPARC calls with a delay
+slot do. The walk and raw function scan offer only the direct call target as
+a function entry; the continuation stays in the caller's instruction walk.
+A branch target cannot corroborate a callee or its no-return metadata.
+AIF gap validation follows that continuation only when a branch can bypass
+the call; when every branch exit comes after the call, the plain gap walk
+ends the body there (§1.6).
+
 (kuna) Assembly capture retains operand bodies as per-instruction `String`s,
 but mnemonic spellings repeat heavily across a Listing. The walker interns each
 captured mnemonic into an immutable `Mnemonic` handle backed by shared text,
@@ -9556,9 +9654,28 @@ acceptance and fingerprint stay the `save` candidate's, and only the plain gap w
 applies it. Over 117 Debian SPARC32 images it moves 12 entries in 11 images back
 eight bytes, each onto a true start, and changes no count; GCC 14 stripped
 `-m32` images scored against their unstripped twins move 29 entries, all onto the
-symbol address. Two prefixes are not recognised: a frame size whose low ten bits
-are zero, which GCC builds with a lone `sethi`, and SPARC64's `sethi; xor`, since
-the pass runs only where `%g1` is four bytes.
+symbol address. A frame size whose low ten bits are zero, which GCC
+builds with a lone `sethi`, is not recognised by this SPARC32 rule.
+
+(kuna) On SPARC64, the plain gap walk can instead accept an untrained
+`sethi; xor; save` entry
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_sparcprologue.rs (v9_entry)`,
+always on with `aif`, inert on every other target). The first two instructions must build a
+16-byte-aligned negative frame size outside the immediate range in one
+temporary; `save` must add it to `sp` and write `sp`. The three words must
+be unclaimed in the same executable gap, and the body must pass the usual
+subroutine walk with call or branch corroboration. The ordinary fingerprint
+and bracket rules still apply to other candidates. Over 157 Debian sid
+SPARC64 images scored against their debug symbols, the 11 new entries that
+open with this sequence are all true starts.
+
+(kuna) When an instruction models both a call and a return, the plain AIF gap
+walk (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_callresume.rs`)
+treats the return as a body boundary if the instruction has no
+fall-through and every branch exit is reached only after the call.
+Resumption through these branches stays available to the regular
+recursive walk; it does not justify claiming the next gap in a speculative
+body. A branch that can bypass the call continues to validate in AIF.
 
 (kuna, GH-299) No gap entry starts on a literal-pool word: `aifpoolslide`
 (default-on; `decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifpoolslide.rs`).
@@ -11865,9 +11982,10 @@ a `_gfortran_` prefix), widened by a Rust wildcard list (`core::panicking::panic
 `runtime.throw`, `runtime.goexit`, …) when source-language detection fires (§1.4),
 or replaced by the PE/Mach-O list (`__fastfail`, `_invoke_watson`, the same GNU
 Fortran block, plus the shared C names) off-ELF. The scan mirrors the exact symbol
-streams the loader installs and emits the *install* address — for a UND import, the
-PLT-stub address, since the `.dynsym` entry is address 0 and demangling means a
-raw-name lookup would miss. One name is matched only as an import and only as
+streams the loader installs and emits the *install* address. For a UND import that
+is the PLT-stub address, since the `.dynsym` entry is address 0 and demangling
+means a raw-name lookup would miss. It is also the import's `GLOB_DAT` slot, the
+`FunctionSymbol` that a `-fno-plt` call through the slot resolves to. One name is matched only as an import and only as
 spelled: `__stack_chk_fail_local`, which glibc `debug/stack_chk_fail_local.c`
 declares `noreturn`, at each import resolver address and each relocatable
 object's undefined code extern, so its call prints `// no-return` and nothing
@@ -11963,8 +12081,11 @@ from the Known-flagged functions, then sweep the call graph to a fixpoint with
 no-return only when its last *real* instruction — trailing NOP padding skipped,
 closing exactly the blind spot above — is a CALL or tail JMP to a terminal-set
 member, AND no RETURN exists in the body, AND no computed jump exists, AND every
-static branch target stays inside the reachable body or is itself terminal. Each
-conclusion joins the terminal set and re-enqueues callers, so a wrapper-of-a-wrapper
+static branch target stays inside the reachable body or is itself terminal. A
+conditional last instruction (a `jcc`, a predicated call), or one that both calls
+and branches (a SPARC call and its continuation), does not qualify: only direct
+call targets are callees, and the rule cannot tell whether a branch edge bypasses
+the call. Each conclusion joins the terminal set and re-enqueues callers, so a wrapper-of-a-wrapper
 converges (sweeps bounded by candidate count + 2). This catches the canonical miss:
 a cold wrapper like coreutils' `xalloc_die` — single-digit call sites, under the ≥3
 threshold; `call abort` followed by padding, invisible to the evidence predicate —
@@ -12042,8 +12163,11 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   terminal callee as ending its path, and concludes no-return iff no RETURN is
   reachable and at least one path ends at such a transfer. Every uncertainty — a
   reachable RETURN, an unresolved indirect jump, an escape to a possibly-returning
-  neighbour, a call with no modelled fall-through — answers "returns". (ida) The
-  one recorded over-conclusion and its fix: a GCC `-O2` hot/cold-split check
+  neighbour, a call with no modelled fall-through — answers "returns". Only a plain
+  call (no branch, no predicate) to terminal callees ends a path; a jump follows
+  each static target, any of which may end at a terminal entry, and an instruction
+  that also models a return, as a SPARC call does, counts as a reachable RETURN.
+  (ida) The one recorded over-conclusion and its fix: a GCC `-O2` hot/cold-split check
   (`jcc <.cold>` where the cold fragment is `call abort`) was short-circuited like
   an unconditional transfer, skipping the returning fall-through arm and marking
   the whole `quotearg_*` family no-return; a conditional jump now walks both arms,
@@ -12162,6 +12286,26 @@ the C++ inheritance chain modeled by composition:
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
+- (kuna) `decompiler/crates/kuna-sleigh/src/kuna_mappedimage.rs (MappedLoadImage)`
+  backs `Bootstrap::memory_map` over a checked `LoadMap`. Each `MappedRegion`
+  holds either its own `Arc<[u8]>` slice or zero fill and publishes one section
+  (`CODE` when executable, `NOLOAD` when zero-filled, `READONLY` when
+  byte-backed without write access) and one segment; `get_readonly` reports only
+  byte-backed regions without write access, so zero-filled regions read as zero
+  bytes without folding into constants.
+
+(kuna) **Image views for whole-image walks.**
+`decompiler/crates/kuna-analysis/src/kuna_imageview.rs (ImageView)` lets the
+whole-image walks read any mapped image without an `object::File`:
+`ObjectView` wraps an `object::File` and `MappedView` wraps a memory map's
+`MappedBytes`.
+`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (build_in)`,
+`build_with_focus_in`, `discovery_seeds_in`, `unread_tables_in`, and
+`decompiler/crates/kuna-analysis/src/analyzers/strings/kuna_stringinv.rs (inventory_in)`
+operate over `&dyn ImageView`, while the `object::File` entry points wrap them
+with identical results. Object-only refinements (symbols, GOT, PIC base, mapping
+markers) stay off when `ImageView::object` returns `None`, and the decode-mode
+context stays whatever the loader painted.
 
 The real-binary path of §1.2 is the fourth binding, console-side: `bootstrap_from_object`
 plays the leaf role itself — it resolves the language from the object header
@@ -12235,6 +12379,17 @@ The same symbol walk records integer formatting traits in
 LowerHex, UpperHex, Octal, Binary, LowerExp and UpperExp retain exact type and
 trait identity; the Display-only map is derived from these facts without another
 object parse. Unknown or conflicting aliases invalidate the shared address.
+
+The same walk can retain the complete seventeen-byte AMD64
+`core::fmt::Arguments::new` body in `Architecture::rust_fmt_constructors` through
+`decompiler/crates/kuna-analysis/src/analyzers/sourcelang/kuna_rustfmtconstructor.rs`.
+The full unambiguous symbol and exact symbol size, single executable immutable
+mapped extent, complete relocation coverage and absence of overlapping relocations
+are required. Conflicting aliases, an extra tail, changed instructions or mapping
+overlays reject the profile. The protected bytes are rechecked against the current
+loader by P9. This image fact describes the actual two-word return and two scratch
+stores; it does not authorize transport without P9's version, ABI, current frame,
+live descriptor, effect and whole-owner checks. No prototype is inferred or changed.
 
 ### MIPS lazy-binding imports
 
