@@ -2403,7 +2403,8 @@ mod tests {
         // and kuna-slotdeindirect / an import called through a register loaded from its slot takes its declaration
         // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
-        assert_eq!(count, 1013, "corpus file count drifted");
+        // and kuna-wordreturn / a constant word returned in the 64-bit return register is the returned int
+        assert_eq!(count, 1014, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

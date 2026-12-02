@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6215,
-    6215
+    6225,
+    6225
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3635,6 +3635,16 @@
     "data:WORD-INDEX #5: a branch-selected stack register value stays numeric",
     "data:WORD-INDEX #6: only the address-valued output names a cell address",
     "data:WORD-INDEX #7: a function entry selected through the stack register keeps its name",
+    "data:WORDRETURN #10: 0xffffffff stays only where the value is unsigned or 64 bits",
+    "data:WORDRETURN #1: status returns an int on both targets",
+    "data:WORDRETURN #2: failed returns an int on both targets",
+    "data:WORDRETURN #3: the x86-64 status returns -1",
+    "data:WORDRETURN #4: failed and the AArch64 status return -1",
+    "data:WORDRETURN #5: a logical shift keeps shifted unsigned",
+    "data:WORDRETURN #6: 0xdeadbeef narrows and keeps its bit pattern",
+    "data:WORDRETURN #7: a 64-bit load keeps whole's register",
+    "data:WORDRETURN #8: a 64-bit write of -1 keeps wide's register on both targets",
+    "data:WORDRETURN #9: a 32-bit write of an address keeps the pointer",
     "data:WRAPSPLIT #1: the wrapping read is its bytes from offset 0 over the 2 below it",
     "data:WRAPSPLIT #2: no overlapping inputs at the bottom of the stack space",
     "data:WRAPSPLIT #3: a ram qword at the top of the space",

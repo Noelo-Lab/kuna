@@ -606,6 +606,7 @@ fn build_localtypes(data: &mut Funcdata) {
         let ct = if from_seed {
             ct
         } else {
+            let ct = crate::kuna_zextreturn::signed_word_vote(data, vn, &ct).unwrap_or(ct);
             crate::kuna_zextreturn::unsigned_return_vote(data, vn, &ct).unwrap_or(ct)
         };
         let v = data.vbank_mut().get_mut(vn).expect("build_localtypes: stale vn");

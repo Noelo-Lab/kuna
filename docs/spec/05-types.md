@@ -3611,6 +3611,25 @@ printed `z32m(..) + 1` would add in 32 over an `unsigned int`, or in `int` over
 an `unsigned char` multiplied by `0x1000001`. So `int z32m(int a0) { return a0
 * 3; }` beside a caller that sign-extended it now reads `unsigned long
 z32m(int a0) { return (unsigned int)(a0 * 3); }`.
+A function that keeps the register only because every RETURN hands back a
+constant (`kuna_wordreturn`, chapter [04](04-calls-and-prototypes.md)) extends
+nothing, and keeps the fold's type: `long f() { .. return 4294967295; }`
+beside a 64-bit caller stays what the fold says
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_wordreturn.rs (constants_only)`).
+
+On x86-64 and AArch64 the sign of a returned word is the fold's, and where
+nothing types it the printer spells the unknown four bytes `unsigned int`,
+which reads `mov $0xffffffff,%eax` as `return 0xffffffff;`.
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_zextreturn.rs (signed_word_vote)`
+offers `int` instead, before the unsigned vote, for a RETURN input of four
+bytes at the low end of an 8-byte general output register whose fold is
+unknown, when a 4-byte constant from -65536 to -1 reaches it through COPYs,
+MULTIEQUALs and INDIRECTs: C's `return -1;` and the error numbers below it.
+`propagateAcrossReturns` hands the type to the other RETURNs, where a value an
+unsigned op computes (a logical shift, a zero extension) or a pointer still
+outranks it. A bit pattern such as `0xdeadbeef` names no sign and stays
+unsigned. MIPS64 and RISC-V take no vote: a zero-extended `0xffffffff` in their
+registers is no 32-bit value at all.
 
 ## 5.3 Ranges & consume bits
 
