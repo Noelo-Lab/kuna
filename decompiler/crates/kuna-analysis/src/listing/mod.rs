@@ -57,7 +57,7 @@ pub(crate) mod kuna_decodereuse;
 mod kuna_pcform;
 mod kuna_picbase;
 mod kuna_picpool;
-mod kuna_poolref;
+pub(crate) mod kuna_poolref;
 mod kuna_gotcall;
 mod kuna_regcarry;
 mod kuna_ppclocalentry;
@@ -141,6 +141,12 @@ impl ExecutableCoverage {
             .collect();
         ranges.sort_unstable();
         Self { ranges, section_backed: file.sections().next().is_some() }
+    }
+
+    fn from_view(view: &dyn crate::kuna_imageview::ImageView) -> Self {
+        let mut ranges = crate::kuna_imageview::executable_ranges(view);
+        ranges.sort_unstable();
+        Self { ranges, section_backed: view.object().is_some_and(|file| file.sections().next().is_some()) }
     }
 
     fn from_ranges(mut ranges: Vec<(u64, u64)>) -> Self {
@@ -499,7 +505,7 @@ impl Listing {
             arch.manage().get_default_data_space().cloned(),
             arch.max_jumptable_size as usize,
         );
-        let a32_pool = kuna_a32switch::applies(file, arch).then(|| kuna_poolref::PoolImage::new(file)).flatten();
+        let a32_pool = kuna_a32switch::applies(&crate::kuna_imageview::ObjectView::new(file), arch).then(|| kuna_poolref::PoolImage::new(file)).flatten();
         let a32_tables = a32_pool.as_ref().map(|pool| kuna_a32switch::A32Tables::new(arch, pool));
         let a64_pool = kuna_a64switch::applies(file).then(|| kuna_poolref::PoolImage::new(file)).flatten();
         let a64_tables = a64_pool.as_ref().map(|pool| kuna_a64switch::A64Tables::new(arch, pool, seeds));
@@ -987,6 +993,7 @@ mod tests {
         Insn {
             addr,
             len: 1,
+            call_count: 0,
             fall_through: addr.checked_add(1),
             flow: Default::default(),
             flows: Vec::new(),
@@ -1076,7 +1083,7 @@ mod tests {
                 assert!(resumed.function_at(0x100510).is_none());
                 let partition = |listing: &Listing| {
                     listing.instructions()
-                        .map(|(&at, insn)| (at, insn.len, insn.fall_through, insn.flow, insn.flows.clone()))
+                        .map(|(&at, insn)| (at, insn.len, insn.fall_through, insn.flow, insn.call_count, insn.flows.clone()))
                         .collect::<Vec<_>>()
                 };
                 assert_eq!(partition(&resumed), partition(&fresh));

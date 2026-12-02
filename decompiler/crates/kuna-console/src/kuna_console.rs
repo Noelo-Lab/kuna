@@ -197,6 +197,8 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         // C++ `arraynotation` reads `conf->print` (PrintC::getArrayNotation), now
         // exposed via `Architecture::print()` (the owned `PrintC`).
         "arraynotation" => on_off(conf.print().options.array_notation()),
+        "jnicalls" => on_off(conf.analysis_jnicalls),
+        "ndkbinder" => on_off(conf.analysis_ndkbinder),
         "jniregister" => on_off(conf.analysis_jniregister),
         "armfloatargs" => on_off(conf.arm_float_args),
         "callarrayextent" => on_off(conf.call_array_extent),
@@ -332,6 +334,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "addrtable" => on_off(conf.analysis_addrtable),
         "listing" => on_off(conf.analysis_listing),
         "fid" => if !conf.analysis_fid { "off" } else if conf.analysis_fid_strict { "strict" } else { "on" },
+        "itaniumrtti" => if !conf.analysis_itaniumrtti { "off" } else if conf.itaniumrtti_types { "on" } else { "names" },
         "armframes" => if !conf.analysis_armframes { "off" }
             else if conf.analysis_armframes_full { "on" } else { "inventory" },
         "x86listingswitch" => on_off(conf.analysis_x86listingswitch),
@@ -1661,6 +1664,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     );
     // (kuna) Nor this: an import a packer stripped from the import table.
     status.register_com(Box::new(crate::ifacedecomp::IfcMapImport), &["map", "import"]);
+    status.register_com(Box::new(crate::ifacedecomp::IfcMmioMask), &["map", "mmio-mask"]);
 }
 
 /// Join tokens with single spaces — C++ `joinTokens(tokens,0,tokens.size())`.

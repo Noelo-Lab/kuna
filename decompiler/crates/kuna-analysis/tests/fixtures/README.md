@@ -114,6 +114,7 @@ real ELF parser.
 | `itaniumctors_rebuild_O2_x86_64.so`, `itaniumctors_rebuild_clang_O2_x86_64.so` | x86-64 C++ **shared libraries** from `itaniumctors_rebuild_x86_64.cpp`, `-O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden`, built with g++ and with clang++, then `strip --strip-all` (g++ 11.4.0, clang 14.0.0, binutils 2.38, Ubuntu 22.04; SHA-256 `19907035f424ba1f57620e54650f6cb06c8f12787981628ecbe99a82d19b5ec3` and `1d4021912b2129324e6305b48aedfedb41e3ebdcf12371639a87393f930c25f1`) | `itaniumrtti` names no virtual method `C::~C` for storing its class's vptr before any call or branch (e2e `verify_itaniumctors`): `Again::reinit`, `Fresh::reinit`, `Fill::reinit` (placement-new rebuilds), `Redo::reset` and `Grow::reset` (destroy and rebuild), `Self::destroy` (`delete this` with a non-virtual destructor) and `Base::morph` (builds a `Derived` in place) keep their slot names; `Fill` and `Grow` go on to store a polymorphic member's vptr, `Base::morph` a `Derived` one. `Base`'s own destructors are named, and so is `Iface::~Iface`, whose deleting destructor clang emits as a trap because `Iface` is abstract |
 | `itaniumctors_byvalue_O2_x86_64.so`, `itaniumctors_byvalue_O2_i386.so` | C++ **shared libraries** from `itaniumctors_byvalue.cpp`: `g++ -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden` (x86-64), and `clang++ -target i386-linux-gnu -O2 -fno-pic -fno-exceptions -fno-asynchronous-unwind-tables -nostdinc++ -fvisibility=hidden -fvisibility-inlines-hidden -c` linked with `ld -m elf_i386 -shared -z notext` (i386), then `strip --strip-all` (g++ 11.4.0, clang 14.0.0, binutils 2.38, Ubuntu 22.04; SHA-256 `5d4a48d55ed08b41915d24564dce861a40d339d70690db8a65c6638136ad31f6` and `f83f4e1eb9e53bf278e54a6dd138619c79dd3dcd8081467be067cf4f4be6636f`) | `itaniumrtti` names nothing from a by-value return slot (e2e `verify_itaniumctors`). Virtual methods returning their own class by value (`Vec::scaled`/`shifted`, `Num::twice`/`half`, `Color::darker`/`brighter`, `Copy::copy` beside a trapping method) store the class's vptr through the slot passed first and read `this` from the second parameter, and keep their slot names on both; `Zero::zero`/`unit` read no `*this` and keep theirs on x86-64, where they return the slot. `Pair`'s destructors are named beside two such methods. `Pager::collect` stores a `List`'s vptr through its return slot spilled across calls it was not passed to and stays `sub_` |
 | `itaniumrtti_x86_64.so` | x86-64 C++ **shared library**, `-O0 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden`, then `strip --strip-all` (source `itaniumrtti_x86_64.cpp`) | Itanium (GCC/Clang) RTTI + vtable recovery (`s1_rtti::kuna_itaniumrtti`, `--option itaniumrtti on`, default-off; e2e `verify_itaniumrtti`). Hidden visibility is load-bearing: without it every implicit class method is emitted WEAK and *exported*, so `.dynsym` alone would name them and the recovery would have nothing to prove. Hidden **and** stripped, the only defined dynamic symbols are `probe_shapes` / `probe_widget` / `probe_generic`, so every class name, vtable and virtual method has to come from the `.rela.dyn` `__cxxabiv1` anchor or from nowhere. Covers all three typeinfo flavours — `shapes::Shape` (`__class_type_info`, no bases), `shapes::Circle` (`__si_class_type_info`), `shapes::Widget` (`__vmi_class_type_info`, `Loggable` at +0 and `Drawable` at +16, so the vtable object carries a SECOND sub-vtable of `this`-adjusting thunks with `offset-to-top = -16`) — plus the two naming hazards that silently cost recovery: `shapes::Vec<int>` / `shapes::Vec<double>` (distinct classes whose NAME-ONLY demangling collides) and `(anonymous namespace)::Hidden` (a TU-local type, whose ABI type-name string carries the leading `*` marker). `shapes::Shape::perimeter` is inherited unchanged by `Circle`, so it also pins the defining-base slot attribution |
+| `itaniumrtti_gotslot_arm.so` | ARM32 (armhf) C++ **shared library** from `itaniumrtti_gotslot.cpp`: `clang++-21 --target=armv7a-linux-gnueabihf -mfloat-abi=hard -fPIC -O2 -nostdinc++ -c`, linked with `ld.lld-21 -shared` and the version script in the source header, then `llvm-strip-21 --strip-all` (clang/lld 21.1.8; SHA-256 `28d02d8ed9400c9cefb9f17716dd61820dd2c76213b5a065914b14951de3afe3`) | `itaniumrtti` takes no GOT slot for a vtable (stage `kuna-itaniumrtti-gotslot.xml`). `typeid(Tag)` loads Tag's typeinfo through an `R_ARM_RELATIVE` GOT slot; the slot before it is `ext_a`'s `GLOB_DAT` import slot (reads 0, like an offset-to-top) and the slots after it hold `local_fn`, `ext_b`'s import slot and `other_fn`, so before the fix Tag got a three-slot "vtable" in `.got`. `Real`'s vtable in `.data.rel.ro` is still recovered |
 | `dwarf_stripped_x86_64` | non-PIE x86-64, **`.symtab`/`.dynsym` FUNC names removed but `.debug_*` kept** | DWARF recovery (`s1_dwarf`): names + typed signatures of `add_values`/`compute`/`main` come **only** from `.debug_info` (the funcsym stream has none) |
 | `switchtab_x86_64` | non-PIE x86-64, dense `switch(x){0..7}` | address/jump tables (`addrtable`): an absolute 8-byte jump table in `.rodata` at vma `0x402008` (`jmp *0x402008(,%rdi,8)`) |
 | `rust_hello_x86_64` | tiny `#![no_std]` rustc PIE (x86-64), **not stripped** | source-language detection (`s1_sourcelang`): `.comment` carries `rustc version 1.90.0 …` (the faithful `ElfRustSourceLanguage` comment path) AND `.symtab` carries a Rust-mangled symbol `_ZN5nostd1m12rusty_helper17h…E` (the legacy `_ZN…17h<hex>E` heuristic) — both detection paths fire |
@@ -2946,6 +2947,34 @@ does not. Used by `tests/stages/kuna-repframecopy.xml` (#14-#21).
 vmrs APSR_nzcv, fpscr`, and `a32_cs_zero` on `cs` after `vcmpe.f32 s0, #0`; each
 returns 5 when the branch is taken and 3 otherwise. Used by
 `tests/stages/kuna-vcmp-carry.xml`.
+
+### `framerecord_a64.so` — an AArch64 frame record in optimized and unoptimized code
+
+`framerecord_a64.so` (6168 bytes, SHA-256
+`7657181b50ff256b5cd767f0484798afc343d117a8b93606b969ff4b0c1f304b`) is
+`framerecord_a64_o2.c` and `framerecord_a64_gr.c` at -O2, `framerecord_a64_o0.c` at -O0,
+`framerecord_a64_clang.c` at Clang's -O2 and the authored `framerecord_a64_exit.s`, linked
+together; Ubuntu GCC 15.2.0, GNU as 2.46 and Ubuntu clang 21.1.8, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -c framerecord_a64_o2.c -o o2.o
+aarch64-linux-gnu-gcc -O0 -fPIC -c framerecord_a64_o0.c -o o0.o
+aarch64-linux-gnu-gcc -c framerecord_a64_exit.s -o frx.o
+aarch64-linux-gnu-gcc -O2 -mgeneral-regs-only -fno-stack-protector -fPIC -c framerecord_a64_gr.c -o gr.o
+clang-21 --target=aarch64-linux-gnu -O2 -fPIC -c framerecord_a64_clang.c -o clang.o
+aarch64-linux-gnu-gcc -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 \
+  -Wl,-z,norelro o2.o o0.o frx.o gr.o clang.o -o framerecord_a64.so
+```
+
+`sample` and `pass` (-O2) store a pointer to a frame slot before a call and reload it
+once after it, `escaped` (-O2) reloads a local whose address escaped after a store
+through another pointer, and `logwrap` (-O2) copies its `va_list` through the frame at
+another width, as `logcopy` (-O2 `-mgeneral-regs-only`) does at the same width through two
+general registers; `pick` (Clang -O2) addresses a local through x29; `local`, `kept` and `plain` (-O0) home a local, store a parameter they
+reload only after a call, and touch no frame slot. `early` restores the record on an
+early exit that has its own copy of the epilogue. All ten set up the frame record.
+`tests/stages/kuna-framerecord.xml` pins which of them the unoptimized-code detector
+calls unoptimized.
 
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 

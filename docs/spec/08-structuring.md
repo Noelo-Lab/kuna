@@ -2320,7 +2320,9 @@ with the same return, the source had a `||` guard in 241 of 626 and separate
 guards in 160. In functions the detector of chapter 03 does not call
 unoptimized and that do not address their frame through a frame pointer (the
 detector's own evidence, cached at the first heritage pass: small `-O0`
-functions it misses keep one, optimizing compilers rarely do), `auto` re-spells
+functions it misses keep one, optimizing compilers rarely do; on AArch64, where
+optimized code keeps the frame record and Clang addresses locals through it,
+the test is not made), `auto` re-spells
 both
 (`decompiler/crates/kuna-decomp/src/p8_structure/kuna_retshape.rs`).
 

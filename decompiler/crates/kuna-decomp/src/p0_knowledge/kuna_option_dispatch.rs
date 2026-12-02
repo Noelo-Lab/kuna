@@ -1006,9 +1006,20 @@ kuna_options! { self, p1;
     },
     "flirt" => on_off!(analysis_flirt, "FLIRT signature matcher Listing consumer"),
     "rtti" => on_off!(analysis_rtti, "MSVC RTTI / vftable class-name recovery pass"),
+    "jnicalls" => on_off!(analysis_jnicalls, "Android native-to-Java call recovery"),
+    "ndkbinder" => on_off!(analysis_ndkbinder, "Android NDK Binder service recovery"),
     "jniregister" => on_off!(analysis_jniregister, "Android JNI native registration recovery"),
     "itaniumrtti" => {
-        on_off!(analysis_itaniumrtti, "Itanium (GCC/Clang) RTTI / vtable recovery pass")
+        let (pass, types) = match p1 {
+            "off" => (false, false),
+            "" | "on" => (true, true),
+            "names" => (true, false),
+            _ => return Err(KunaError::parse("itaniumrtti expects on, names, or off")),
+        };
+        self.analysis_itaniumrtti = pass;
+        self.itaniumrtti_types = types;
+        let state = if types { "on" } else if pass { "on, names only" } else { "off" };
+        Ok(format!("Itanium (GCC/Clang) RTTI / vtable recovery pass turned {state}"))
     },
     "aif" => {
         let (mode, msg) = crate::kuna_aif::parse_aif_mode(p1)?;
