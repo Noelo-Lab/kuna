@@ -1725,6 +1725,23 @@ fn dwarf_source_line_comments_stay_opt_in_under_every_mode() {
 }
 
 #[test]
+fn sparc_call_continuation_is_not_a_raw_function_entry() {
+    let path = common::scratch_file("sparc call and continuation", "bin");
+    let words = [0x40000008_u32, 0x01000000, 0x81c3e008, 0x01000000,
+                 0x01000000, 0x01000000, 0x01000000, 0x01000000, 0x81c3e008, 0x01000000];
+    std::fs::write(&path, words.into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>()).unwrap();
+    let (stdout, stderr, ok) = run_kuna(&[
+        "functions", path.to_str().unwrap(), "--json", "--raw-image", "--target",
+        "sparc:BE:32:default:default", "--base", "0", "--entry", "0", "--sleighpath", &specs(),
+    ]);
+    std::fs::remove_file(path).unwrap();
+    assert!(ok, "raw functions failed: {stderr}");
+    assert!(stdout.contains("\"count\": 2"), "{stdout}");
+    assert!(stdout.contains("\"address_hex\": \"0x0\""), "{stdout}");
+    assert!(stdout.contains("\"address_hex\": \"0x20\""), "{stdout}");
+}
+
+#[test]
 fn raw_image_supported_surfaces_share_seed_and_base_semantics() {
     let path = common::scratch_file("raw thumb image", "bin");
     std::fs::write(&path, [0x07, 0x20, 0x70, 0x47]).unwrap();
@@ -4306,7 +4323,7 @@ fn jobs_auto_fits_the_cgroup_memory_cap() {
 /// A sharded run names every synthesized structure as the serial run does, on
 /// both surfaces and at every job count. `structsynthchain_x86_64` takes the
 /// convergence sweep (`fb` is decided again onto `fc`'s structure while `fa`
-/// keeps the superseded one), `itaniumrtti_x86_64.so` mints five structures,
+/// keeps the superseded one), `itaniumrtti_x86_64.so` mints two structures,
 /// the i386 PE is a second architecture and loader, and in
 /// `structsynth_teb_pe_x86_64.exe` the `TEB` type comes from a function that
 /// synthesizes nothing. Every path lands on the same document: the renamed
@@ -4321,7 +4338,7 @@ fn jobs_names_synthesized_structs_as_the_serial_run_does() {
     let sp = specs();
     for (fixture, pinned) in [
         ("structsynthchain_x86_64", "long fb(struct_1 *a0)"),
-        ("itaniumrtti_x86_64.so", "struct_4 *"),
+        ("itaniumrtti_x86_64.so", "struct_1 *"),
         ("explicit_branch_assertion_pe_i386.exe", "struct_0 *"),
         ("structsynth_teb_pe_x86_64.exe", "TEB *teb;"),
     ] {
@@ -4374,8 +4391,8 @@ fn jobs_names_synthesized_structs_as_the_serial_run_does() {
 /// the frame it writes as each function starts is all the parent sees of it. A
 /// function that stalls there is the one blamed, not the chunk's first
 /// function, and the window is the warm one: the run does not wait out a
-/// program load on top of it. `shapes::Circle::Circle` (`0x14ea`) stalls the second time it starts,
-/// which is in the ordered chunk.
+/// program load on top of it. `shapes::Widget::~Widget` (`0x174c`), the second of the two
+/// functions that synthesize, stalls the second time it starts, which is in the ordered chunk.
 #[test]
 fn jobs_a_stall_in_the_ordered_structsynth_worker_blames_the_function_that_stalled() {
     let sp = specs();
@@ -4389,13 +4406,13 @@ fn jobs_a_stall_in_the_ordered_structsynth_worker_blames_the_function_that_stall
     let started = Instant::now();
     let (got, stderr, ok) = run_kuna_env_with_timeout(
         &args,
-        &[("KUNA_JOBS_FAULT", "synth:serial,stall-again:0x14ea")],
+        &[("KUNA_JOBS_FAULT", "synth:serial,stall-again:0x174c")],
         Duration::from_secs(240),
     )
     .expect("the stalled ordered chunk wedged the pool");
     assert!(ok, "{stderr}");
     assert!(stderr.contains("in one ordered chunk, 1 worker process"), "{stderr}");
-    assert_eq!(stderr.matches("KUNA_JOBS_FAULT: injected stall at 0x14ea").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("KUNA_JOBS_FAULT: injected stall at 0x174c").count(), 1, "{stderr}");
     assert!(started.elapsed() < Duration::from_secs(45), "the stall waited out a cold window:\n{stderr}");
     let records = json_records(&got);
     let failed: Vec<String> = records
@@ -4403,8 +4420,8 @@ fn jobs_a_stall_in_the_ordered_structsynth_worker_blames_the_function_that_stall
         .filter(|r| r.contains("\"error\": \""))
         .map(|r| record_name(r))
         .collect();
-    assert_eq!(failed, ["shapes::Circle::Circle"], "only the function that stalled is lost:\n{stderr}");
-    let lost = records.iter().find(|r| record_name(r) == "shapes::Circle::Circle").unwrap();
+    assert_eq!(failed, ["shapes::Widget::~Widget"], "only the function that stalled is lost:\n{stderr}");
+    let lost = records.iter().find(|r| record_name(r) == "shapes::Widget::~Widget").unwrap();
     assert!(lost.contains("\"error\": \"worker stalled past the per-function watchdog (1s)"), "{lost}");
     assert!(recovered_count(&stderr).is_some_and(|n| n >= 1), "{stderr}");
 }
@@ -4429,7 +4446,7 @@ fn jobs_falls_back_when_a_worker_cannot_install_the_replayed_structures() {
     if !ok {
         panic!("kuna decompile-all failed: {stderr}");
     }
-    assert!(want.contains("struct_4 *"), "the fixture stopped synthesizing");
+    assert!(want.contains("struct_1 *"), "the fixture stopped synthesizing");
     let (got, stderr, ok) = run_kuna_env(
         &[&base[..], &["--jobs", "2", "--jobs-chunk", "1"]].concat(),
         &[("KUNA_JOBS_FAULT", "synth:force,synth:noinstall")],

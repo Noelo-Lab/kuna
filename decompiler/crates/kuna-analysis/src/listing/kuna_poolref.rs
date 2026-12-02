@@ -86,10 +86,23 @@ impl<'a> PoolImage<'a> {
         Self::from_ranges(ro, if file.is_64() { 8 } else { 4 }, file.is_little_endian())
     }
 
+    /// [`Self::new`] over any image: an object file's read-only sections, or
+    /// another view's read-only regions with bytes.
+    pub(super) fn new_in(view: &'a dyn crate::kuna_imageview::ImageView, ptr: u32) -> Option<Self> {
+        match view.object() {
+            Some(file) => Self::new(file),
+            None => Self::from_ranges(
+                crate::kuna_imageview::read_only(view),
+                ptr,
+                view.is_little_endian(),
+            ),
+        }
+    }
+
     /// [`Self::new`] over an already-collected range list, which is what makes
     /// the dereference testable without an image on disk.
     pub(super) fn from_ranges(mut ro: Vec<(u64, u64, &'a [u8])>, ptr: u32, little_endian: bool) -> Option<Self> {
-        if ro.is_empty() {
+        if ro.is_empty() || !matches!(ptr, 4 | 8) {
             return None;
         }
         ro.sort_unstable_by_key(|&(lo, _, _)| lo);
@@ -132,20 +145,44 @@ impl<'a> PoolImage<'a> {
     /// spells: what an instruction names as a displacement or a pool word,
     /// whether or not anything decoded it.
     pub(super) fn code_named(&self, file: &object::File) -> std::collections::HashSet<u64> {
-        let ptr = u64::from(self.ptr);
-        let (lo, hi) = (self.ro[0].0, self.ro[self.ro.len() - 1].1);
         let mut out = std::collections::HashSet::new();
         for sec in file.sections().filter(|s| s.kind() == SectionKind::Text) {
             let Ok(data) = sec.data() else { continue };
-            for b in data.windows(4) {
-                let b: [u8; 4] = b.try_into().unwrap();
-                let v = u64::from(if self.little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) });
-                if v % ptr == 0 && v >= lo && v < hi && self.contains_bytes(v, ptr) {
-                    out.insert(v);
-                }
+            self.scan_code_named(data, &mut out);
+        }
+        out
+    }
+
+    /// [`Self::code_named`] over any image: an object file's `.text` sections,
+    /// or another view's code regions that hold bytes.
+    pub(super) fn code_named_in(
+        &self,
+        view: &dyn crate::kuna_imageview::ImageView,
+    ) -> std::collections::HashSet<u64> {
+        if let Some(file) = view.object() {
+            return self.code_named(file);
+        }
+        let mut out = std::collections::HashSet::new();
+        for region in view.regions().into_iter().filter(|r| r.code) {
+            let data = region.byte_slice();
+            if !data.is_empty() {
+                self.scan_code_named(data, &mut out);
             }
         }
         out
+    }
+
+    fn scan_code_named(&self, data: &[u8], out: &mut std::collections::HashSet<u64>) {
+        let ptr = u64::from(self.ptr);
+        let lo = self.ro[0].0;
+        let hi = self.ro.iter().map(|&(_, hi, _)| hi).max().unwrap_or(0);
+        for b in data.windows(4) {
+            let b: [u8; 4] = b.try_into().unwrap();
+            let v = u64::from(if self.little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) });
+            if v % ptr == 0 && v >= lo && v < hi && self.contains_bytes(v, ptr) {
+                out.insert(v);
+            }
+        }
     }
 
     /// The target's pointer width in bytes, which is also the stride of any
@@ -243,7 +280,7 @@ impl<'a> PoolImage<'a> {
 
 /// Is `sec` mapped at run time and never written? Per-format, falling back to the
 /// neutral [`SectionKind`] when the container carries no flags we understand.
-fn is_read_only(sec: &object::Section) -> bool {
+pub(crate) fn is_read_only(sec: &object::Section) -> bool {
     match sec.flags() {
         object::SectionFlags::Elf { sh_flags } => {
             sh_flags & SHF_ALLOC != 0 && sh_flags & SHF_WRITE == 0
@@ -339,5 +376,60 @@ mod tests {
     #[test]
     fn an_image_with_no_read_only_section_declines_to_exist() {
         assert!(PoolImage::from_ranges(Vec::new(), 4, true).is_none());
+    }
+
+    #[test]
+    fn declines_pointer_widths_other_than_four_and_eight() {
+        for ptr in [0, 1, 2, 3, 16] {
+            assert!(PoolImage::from_ranges(vec![(0x1000, 0x100c, &POOL[..])], ptr, true).is_none());
+        }
+    }
+
+    #[test]
+    fn code_named_in_scans_code_regions_of_a_mapped_view() {
+        use kuna_sleigh::kuna_mappedimage::{MappedBytes, MappedRegion};
+
+        let table_addr: u32 = 0x2000;
+        let mut code = vec![0u8; 8];
+        code[2..6].copy_from_slice(&table_addr.to_le_bytes());
+        let bytes = MappedBytes::new(vec![
+            MappedRegion::bytes(0x1000, code).executable(true),
+            MappedRegion::bytes(0x2000, [0x11u8; 8]),
+        ])
+        .unwrap();
+        let view = crate::kuna_imageview::MappedView::new(&bytes, object::Architecture::Arm, true);
+        let pool = PoolImage::new_in(&view, 4).expect("read-only regions exist");
+        let named = pool.code_named_in(&view);
+        assert!(named.contains(&0x2000));
+        assert!(!named.contains(&0x2004));
+    }
+
+    #[test]
+    fn new_in_clamps_oversized_region_bytes_to_declared_size() {
+        use crate::kuna_imageview::{ImageRegion, ImageView};
+
+        struct ClippedView<'a>(Vec<ImageRegion<'a>>);
+        impl ImageView for ClippedView<'_> {
+            fn architecture(&self) -> object::Architecture {
+                object::Architecture::Arm
+            }
+            fn is_little_endian(&self) -> bool {
+                true
+            }
+            fn regions(&self) -> Vec<ImageRegion<'_>> {
+                self.0.clone()
+            }
+        }
+
+        let view = ClippedView(vec![
+            ImageRegion::new(0x1000, 0).bytes(&[0x00, 0x30, 0x00, 0x00]).write(false),
+            ImageRegion::new(0x2000, 4)
+                .bytes(&[0x00, 0x30, 0x00, 0x00, 0x04, 0x30, 0x00, 0x00])
+                .write(false),
+        ]);
+        let pool = PoolImage::new_in(&view, 4).expect("clipped read-only region exists");
+        assert_eq!(pool.word_at(0x1000), None);
+        assert_eq!(pool.word_at(0x2000), Some(0x3000));
+        assert_eq!(pool.word_at(0x2004), None);
     }
 }
