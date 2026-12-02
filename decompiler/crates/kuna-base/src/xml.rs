@@ -2396,7 +2396,7 @@ mod tests {
         // and kuna-sparc-call-continuation / a delayed call has one function target
         // and kuna-sparc64-large-frame / an untrained, corroborated SPARC64 gap entry
         // and kuna-sparc32-call-gap / a speculative caller does not absorb the following entry
-        assert_eq!(count, 1004, "corpus file count drifted");
+        assert_eq!(count, 1006, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
