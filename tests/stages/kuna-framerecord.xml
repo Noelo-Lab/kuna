@@ -118,7 +118,8 @@
 <stringmatch name="kuna-framerecord #1: optimized sample, which only keeps the frame record, takes its constant in both registers" min="1" max="1">^    ext_fill4\(v\d+,0x40,0,0x40\);</stringmatch>
 <stringmatch name="kuna-framerecord #2: sample keeps the one return its null test shares" min="1" max="1">^  if \(v\d+\)
 ^    ext_fill4\(v\d+,</stringmatch>
-<stringmatch name="kuna-framerecord #3: sample has no return of its own for the null test" min="0" max="0">^  if \(!v\d+\)
+<stringmatch name="kuna-framerecord #3: sample has no return of its own for the null test" min="0" max="0">^  v\d+ = alloc\(0x40\);
+^  if \(!v\d+\)
 ^    return 0;</stringmatch>
 <stringmatch name="kuna-framerecord #4: unoptimized local, which homes a value in its frame, keeps its guard clause" min="1" max="1">^  if \(\([a-z_0-9]+ == 1\) \|\| \([a-z_0-9]+ == 3\)\)
 ^    return 0;

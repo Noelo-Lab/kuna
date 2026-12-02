@@ -2398,7 +2398,7 @@ mod tests {
         // and kuna-sparc32-call-gap / a speculative caller does not absorb the following entry
         // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
-        assert_eq!(count, 1004, "corpus file count drifted");
+        assert_eq!(count, 1006, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
