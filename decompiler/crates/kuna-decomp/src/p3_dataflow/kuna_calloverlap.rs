@@ -221,16 +221,15 @@ pub(crate) fn callee_float_return(
     }
 }
 
-/// The width of the float the callee of the tail call `fc` returns at the low
-/// end of the model's first float return slot, when that slot is the only
-/// output slot inside this wider register range, at its low end, and the
-/// callee returns a float narrower than the slot there
-/// ([`callee_float_return`]): an x86-64 `float` in the low lane of `XMM0_Qa`.
-/// The output guard takes that width, so a caller that clears or moves `xmm0`
-/// whole elsewhere returns the float its tail call returns. A call with code
-/// after it takes the whole slot ([`auto_float_output`]): a later heritage pass
-/// over the 8-byte slot would rewrite a 4-byte result into the slot's value
-/// from before the call.
+/// The width of the float the callee of `fc` returns at the low end of the
+/// model's first float return slot, when that slot is the only output slot
+/// inside this wider register range, at its low end, and the callee returns a
+/// float narrower than the slot there ([`callee_float_return`]): an x86-64
+/// `float` in the low lane of `XMM0_Qa`. The output guard takes that width at a
+/// tail call, so a caller that clears or moves `xmm0` whole elsewhere returns
+/// the float its tail call returns, and at a call with code after it where the
+/// guard takes the slot ([`auto_float_output`]), so a caller that keeps `xmm0`
+/// whole reads the float, not an 8-byte value the callee never wrote.
 pub(crate) fn float_lane_output(
     fd: &crate::funcdata::Funcdata,
     fc: &crate::fspec::FuncCallSpecs,
@@ -238,14 +237,15 @@ pub(crate) fn float_lane_output(
     size: int4,
 ) -> Option<int4> {
     let (slot, slot_size) = float_output_slot(fc.proto(), addr, size)?;
-    let call = fd.obank().get(fc.get_op())?;
-    if !fd.obank().iter_at(call.get_addr()).any(|(_, id)| {
-        fd.obank().get(id).is_some_and(|op| op.code() == kuna_num::opcodes::OpCode::CPUI_RETURN && !op.is_dead())
-    }) {
+    let (at, width) = callee_float_return(fd, fc)?;
+    if at != slot || width >= slot_size {
         return None;
     }
-    let (at, width) = callee_float_return(fd, fc)?;
-    (at == slot && width < slot_size).then_some(width)
+    let call = fd.obank().get(fc.get_op())?;
+    let tail = fd.obank().iter_at(call.get_addr()).any(|(_, id)| {
+        fd.obank().get(id).is_some_and(|op| op.code() == kuna_num::opcodes::OpCode::CPUI_RETURN && !op.is_dead())
+    });
+    (tail || auto_float_output(fd, fc, addr, size)).then_some(width)
 }
 
 /// The model's first float return slot of `proto`, when the output is not

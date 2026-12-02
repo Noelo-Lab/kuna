@@ -1047,21 +1047,25 @@ default callee-first `decompile-all` an ELF import's PLT entry gained its
 `double` return (`double difftime(void)`) only for its callers to lose the read.
 They now read the result (`v14 = sub_14006d0b0(a1);`), and a caller that keeps
 the float as integer bits (`movq %xmm0,(%rsp)`) reads those bits.
-A tail call to a callee the run recovered or states returning a float
-narrower than the slot, at the slot's base, takes the guard at that width
+A call to a callee the run recovered or states returning a float narrower
+than the slot, at the slot's base, takes the guard at that width
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
 (float_lane_output)`): an x86-64 `float` is the low lane of `XMM0_Qa`
 (chapter 04 *A float returned in the low lane of `xmm0`*), so the call's
-result is those four bytes and the twelve above them are undefined, and a
-caller that clears or moves `xmm0` whole elsewhere returns the float its tail
-call returns: libm's `exp10f` prints `return sub_70b30(0);` for its tail call
-to the `__math_oflowf` helper, not `sub_70b30(0); return v3;` with `v3` never
-assigned. A call with code after it takes the whole slot, as above. A 4-byte
-guard there would not hold: a later heritage pass over the 8-byte slot alone
-(a read the analysis adds, such as another call's argument) revisits the
-4-byte result as an older marker and, the slot's guards counted as placed,
-rewrites it into the slot's value from before the call, so the caller would
-print its own argument as the callee's result.
+result is those four bytes and the twelve above them are undefined. A tail
+call always takes it, and a caller that clears or moves `xmm0` whole
+elsewhere returns the float its tail call returns: libm's `exp10f` prints
+`return sub_70b30(0);` for its tail call to the `__math_oflowf` helper, not
+`sub_70b30(0); return v3;` with `v3` never assigned. A call with code after it
+takes it wherever the rule above gives the call the slot. There a caller that
+keeps `xmm0` whole after the call (a 16-byte spill, a `movq` of the low half)
+read eight bytes the callee never wrote, and that read was evidence for an
+8-byte return: glibc's `logf` and `cosf` ifunc trampolines (`jmp *slot`) were
+recovered returning `double` or nothing, and their callers converted the
+`double` to `float` (`v25 = (float)ifunc_4d250();`). A later heritage pass
+over the 8-byte slot alone revisits the 4-byte result as an older marker; the
+revisit guard above rebuilds the call's creation, so the result is not
+rewritten into the slot's value from before the call.
 `off` disables the partial-range guards; `in` and `full` retain their broader
 opt-in behavior.
 

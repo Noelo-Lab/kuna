@@ -10062,7 +10062,7 @@ error on to the caller. The one call result that is a lane is the float a
 callee the run recovered or states returning in exactly the low lane
 returns, read with the bytes above it left undefined by the same call
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_floatlane.rs
-(float_result)`, the guard chapter 03 gives such a tail call): gcc's `float
+(float_result)`, the guard chapter 03 gives such a call): gcc's `float
 pick(double *d, int i) { if (i) return narrow(d); return 0.0f; }` hands on
 what `narrow` returns beside a cleared register, and returns a `float`. The
 trial is narrowed
