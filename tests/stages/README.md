@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
+objects, including a read-only pointer with a relocation addend, a guarded
+load, a store, a callable import and a colliding data symbol.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot
@@ -24,12 +28,36 @@ keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
 
+`kuna-gotoreduce-auto.xml` checks option `gotoreduce` (default `auto`) on gcc
+-O0 x86-64: a `goto out;` from inside a loop that skips `r = 0;` stays a goto
+into its `out:` label, a `break` out of a `for (;;)` whose last statement is
+`if (c) { S; break; }` returns through a copy of the tail as under `on`, the
+inner loop's `break` stays a `break`, and a function with early `return`s
+prints them as written. Under `option gotoreduce on` the goto out of the loop
+becomes a second release and return.
+
 `kuna-iteregion-auto.xml` checks option `iteregion` (default `auto`) on gcc
 -O0 x86-64: a conditional value that each arm loads into a register before one
 store after the join prints as `?:`, also when one arm is computed, and an
 if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
 conditional and the computed arm keeps its `if`.
+
+`kuna-iteregion-chain.xml` checks option `iteregion` (default `auto`) on gcc
+-O0 x86-64: a conditional value whose test is a `&&` or `||` chain prints as
+one `?:` over the whole test, as an assignment and as a call argument, and the
+two conditional values of `use2(c ? 10 : 20, c ? 1 : 2)` print as two `?:`;
+the same functions written with if/else keep their branches. Under `option
+iteregion on` the chains print as branches and the two selects on one test
+merge into one if/else.
+
+`kuna-iteregion-truthselect.xml` checks option `iteregion` (default `auto`) on
+gcc -O2 x86-64: a flag choosing between two strings, and a test that reads
+neither of two strings it chooses between, print as `?:`; a choice between two
+numbers whose test compares against one of them, a clamp `if (x > max) x =
+max;` and a lone conditional update keep their `if`. Under `option iteregion
+on` the two selects print as the copy of one value and the `if` that replaces
+it.
 
 `kuna-loopcontinue-auto.xml` checks option `loopcontinue` (default `auto`) on
 gcc -O0 x86-64, and `kuna-loopcontinue-auto-thumb.xml` on gcc -O0 Thumb: in a
@@ -50,6 +78,17 @@ switch stays for the session, so the second pass reads a second copy of the
 bytes. A three-case switch over a struct field that gcc loads into a register
 once re-rolls too: the install reads the switch value from that load through
 the register copy and its zero extension.
+
+`kuna-loweredswitch-bits.xml` checks option `loweredswitch` (default `auto`)
+on gcc x86-64: in two -O0 functions a switch gcc lowered to a range check and
+a test of one bit of a constant mask per body re-rolls, `ecdsa`'s labels the
+four bits of 0xc44 and `vowel`'s the bits of 0x104111 and 0xe counted from
+`'a'`, as two arms, and nothing else; `skipws`, compiled at -O2, keeps its
+`bt` test. `still_open`, openssh's `channel_still_open` shape, tests each
+pointer for null and continues through the block its switch's `continue` arms
+reach; it prints `if (!a0[v1]) continue;` in front of its re-rolled switch.
+Under `option loweredswitch on` the -O0 functions print their bit tests, on a
+second copy of the bytes.
 
 `kuna-restartproto.xml` checks that a function prints the same whether or not
 its analysis restarted, on gcc -O0 x86-64. `pick`'s three-case `switch`, whose
@@ -85,6 +124,22 @@ default prints the source's flat guard `if (c == -1 || ...) return -1;`, and
 -O2 `backup` is not called unoptimized, so the default keeps its out-index arm
 order, and only `option guardarm on` lets its layout put the else arm first.
 
+`kuna-o0detect.xml` checks the unoptimized-function detector
+(`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on four x86-64
+functions. A gcc -O0 `-fzero-call-used-regs=used` `unget`, whose epilogue
+zeroes its parameter registers with an exclusive or of each with itself, and a
+gcc -O0 `onsig`, which stores its parameter without reading it and only sets up
+a frame pointer, are unoptimized: by default they print their source's guard
+clauses, and under `option returndup on` with `option guardarm off` (how an
+optimized function prints) unget nests its body and onsig wraps its call. A
+gcc -O2 `mode`, whose parameters live in frame slots across a `sigsetjmp` but
+which loads the call's zero argument with `xor esi, esi`, stays optimized: it
+keeps the optimizer's arm order, which only `option guardarm on` changes. A
+clang -O0 `pick` switches on a parameter its compare tree reloads from the
+frame; the switch `loweredswitch` re-rolls reads the incoming register
+instead, and the pass over it keeps the verdict of the pass that read the tree,
+so its arms assign the result and break rather than each return.
+
 `kuna-boolbranch.xml` checks option `boolbranch` on gcc -O0 x86-64: a `jle`
 over `mov $1`/`mov $0` returns through a kept `if` (fold: `return 0 < x;`), an
 if/else assignment of 1 and 0 keeps its branch, and a flag whose arm also
@@ -100,6 +155,14 @@ negation, where `keep` prints a guard and two returns; a simple condition, two
 guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
 return per path.
+
+`kuna-selectarith.xml` checks option `selectarith` (default `auto`) on gcc -O2
+x86-64: a `cmp; sbb; and` that computes -10 or 0 returns them as two returns,
+an `sbb` from a constant that stores 1 or 2 to a global prints as `?:`, a
+64-bit `sbb; and; add` returns 16 or 24 as two returns, an unsigned borrow
+with its low byte cleared returns 0xffffff00 or 0, and the sum of two
+comparisons, which takes three values, keeps its arithmetic. Under `option
+selectarith keep` the first three print their arithmetic.
 
 `kuna-ptrchain.xml` checks option `truthycond` (default `ptrchain`) on gcc
 -O0 x86-64: a pointer parameter tested as an operand of `&&` or `||` prints
@@ -136,6 +199,30 @@ the second clause of an `||` keeps its own parentheses, since that clause
 prints none. `kuna-rangetest-thumb.xml` checks clang -O2
 Thumb: the bound check that clang emits before a `tbb` switch table prints
 before the recovered `switch` and keeps its one comparison under every value.
+
+`kuna-chainassoc.xml` checks option `chainassoc` (default `flat`) on gcc -O0
+x86-64, with two functions compiled optimized. A chain of five `&&` tests
+whose last two kuna recovers as a condition of their own, the same chain of
+`||` tests, and a loop's `if` of six `&&` tests whose last three nest a pair
+of their own each print as one flat chain, as does the right operand of an
+optimized `&&` expression, a split range test; under `option chainassoc tree`
+each keeps the right-nested operand's parentheses. A `||` whose right
+operand is an `&&`, and a chain whose nested clause starts with an assignment
+and so prints as a comma expression, keep their parentheses under both
+values. In an optimized `if (... || ((c == ':' || c == ' ') && k != 3))` the
+`||` of the two characters heads the `&&` that is the second clause of the
+outer chain, where it prints with no parentheses of its own, and it takes
+them under both values (they were missing, so C read it as
+`c == ':' || (c == ' ' && k != 3)`).
+
+`kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
+-O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
+printed before the inner test, prints as `if (a && b) S` when the second test
+is a call or a load inlined into its comparison, and a nest under a chain
+`if (a1 && a2) { if (b) S }` extends the chain in the optimized image but stays
+in the unoptimized one. An `else` on either `if`, a second statement in the
+outer body and an inner test that assigns its call's value first keep their
+`if`s. Under `option condfold noreturn` every nest prints as before.
 
 `kuna-sdivpow2.xml` checks signed divisions by a power of two whose
 correction of a negative dividend gcc x86-64 emits as a conditional move
@@ -191,6 +278,20 @@ the stub `exit` keeps today's `exit();`. The same glibc image keeps
 `strlen(a0) + 1`, and `sincos`, which no table declares on MIPS, keeps today's
 recovery.
 
+`kuna-gotslotimports.xml` loads GCC x86-64 shared objects whose `-fno-plt`
+code calls and tail-jumps through each import's `GLOB_DAT` slot. Where a PLT
+caller in the same link gives the import a `.plt.got` stub,
+- `first`'s `strlen(a0)` keeps its argument, as do `release`'s `free(a0)`,
+  `length`'s `strlen(a0)` and `same`'s `memcmp(a0,a1,a2)`;
+- `check`'s `exit(2)` is no-return, and so it is where no stub exists.
+
+Main printed `strlen()`, `free()` and `memcmp()`, and ran past `exit` into the
+next function or unmapped memory. The PLT callers and the no-stub image's
+calls stay unchanged. So do the slot calls of a last load with `option
+importdata off`: there no symbol sits at a slot, so its facts park nowhere. A
+strict fix with one pass. The fixtures and their recipe are in
+`tests/fixtures/got-slot-imports/`.
+
 `kuna-ppc64-plt-stubs.xml` checks PowerPC64 ELFv2 shared objects whose
 wrappers call `free` and `strlen` through each linker stub form: GNU ld's
 TOC stub with and without the `r2` save, its pc-relative stub for Power10
@@ -214,6 +315,19 @@ for files under 500 KiB, the same call prints as the import `extra`.
 `option regionedgeorder on` cuts the edge from that test into the function's
 exit and prints `if (x) return; x = 1;`, as the preset did while it carried
 the option.
+
+`kuna-mips-float-arguments.xml` loads GCC 7.3 PIC images for N32 (both byte
+orders), MIPS32r6 O32 and O64. It uses `map prototype` to check declared
+arguments against GCC's registers and stack slots. On N32,
+`intdbl(2,3.125,91)` passes `3.125` in `f13` and `91` in `a2`. On O64,
+a double after an integer occupies `a1`. N32's ninth `float` sits at its stack
+slot's low address. R6 O32 passes a float after an integer in a GPR word, and O64 puts a
+variadic call's named double in `a0`. Structure and union result pointers consume
+`a0` on both old ABIs. O64 wrappers also forward one or two FP registers to
+undeclared sinks. The declared callees read the same positions. Main
+read `a0`, `a1` or an unset slot for each of these. An N64 build of the N32
+source and two controls already right on main stay unchanged. A strict fix with
+one pass. The fixtures and their recipe are in `tests/fixtures/mips-float-arguments/`.
 
 `kuna-mips-octeon-elf32-o64.xml` loads big-endian Octeon ELF32 images without a
 target: one declaring O64, one declaring no ABI with GCC's `.mdebug.abiO64`
@@ -256,6 +370,22 @@ entries, section boundaries, overlapping decodes and terminal padding before
 zero fill. The four-byte MIPS grid checks both direct and padding-adjusted
 entry candidates with delay slots. The fixture languages reuse the stock
 decoders and calling conventions through the stage corpus's `specs/` directory.
+
+`kuna-sparc-call-continuation.xml` checks that raw-image discovery follows
+the continuation of a SPARC delayed call inside its caller, without adding
+it as a third function beside the caller and callee.
+
+`kuna-sparc64-large-frame.xml` checks that AIF can find a large frame
+without a matching trained fingerprint. Mismatched temporaries and an
+uncorroborated frame-shaped byte sequence are not entries.
+
+`kuna-sparc32-call-gap.xml` checks that a terminating call in a speculative
+gap body does not consume the following independent entry.
+
+`ghangr-rustfmtconstructor.xml` checks one exact Rust Arguments constructor
+return to stderr, preserves its once-only producer and constructor, and retains
+stdout, option-off, body/version refusals and ordinary optimized formatting.
+The fixtures are independently authored, non-executable static input.
 
 `ghangr-go-paniccheck-return.xml` checks that a returning Go panic helper
 falls through to the terminal `runtime.gopanic` call. It also checks the
@@ -415,6 +545,61 @@ The region structurer folded the switch before that inner loop and printed
 `if` on its own line followed by the whole switch a second time. The inner
 loop now prints inside its case and the switch prints once.
 
+`kuna-dropjump.xml` checks that a loop's null test in front of a switch is
+printed. In gcc -O0 x86-64 `fd` (sparse cases, a compare tree that
+`loweredswitch` re-rolls) and `fg` (dense cases, a jump table), the null test
+jumps to the loop increment that the `continue` arms run, and no arm leaves the
+switch otherwise. The region structurer folded the increment into the switch as
+a case entered only from it, which moved the null test's jump onto the switch,
+and both functions printed the switch with no null test. Each function now
+tests the entry before reading it, and since the `loweredswitch` keep pass
+counts a switch's own arms once, as arms, `fd` keeps its re-rolled switch: both
+print `if (!a0[v1]) continue;` in front of a switch with a `default:` arm.
+
+`kuna-callkeep.xml` checks values gcc -O2 keeps in EAX across a call to a
+local function it knows never writes EAX (`-fipa-ra`). The callee writes only
+memory and the flags (`w_mem`), calls such a function (`w_outer`) or calls
+itself (`w_rec`); the read after the call printed as the void callee's
+result and lost the caller's sum. Each caller now doubles the sum it kept.
+The controls write EAX on every path (`w_quot`), through the function they
+call (`c_wrap`) or on one path (the hand-written `a_maybe`), and their
+callers keep reading what they read before. `k_keep` returns the value it
+kept across `call w_mem; ret`; at a tail call no value is kept.
+
+`kuna-floatlane.xml` checks clang and gcc -O2 x86-64 functions that return a
+`float` the last instruction writes to the low lane of `xmm0` above bytes left
+over from before: a `double` converted in place (`cvtsd2ss xmm0,xmm0`), on one
+path or both, beside a path that returns the float argument untouched, and
+gcc's `pxor xmm0,xmm0` before `cvtsd2ss`/`cvtsi2ss`. Each returns `float4`; a
+`double` and a two-float aggregate one `cvtpd2ps` writes keep their 8 bytes.
+A function that tail-calls such a function returns its float only in a
+`decompile-all`, which knows what each callee returns; the console decompiles
+one function at a time, so the kuna-cli test
+`a_tail_call_returns_a_float_callee_result_in_the_low_lane_of_xmm0`
+(`floatlane_calls_x86_64.s`) checks it.
+
+`kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
+`float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a
+member of a record's float array among them: each indexes a `float *` (a
+`double *` for a `double`) and returns the float its load reads, with no union
+reinterpretation of an `unsigned int` element, while an
+element returned in `eax` (an `unsigned` array, the integer member of a
+union, a function that leaves a float dead in `xmm0`) keeps its element
+pointer. `kuna-indexedfloat-a64.xml` checks the same on AArch64
+(`ldr s0,[x0,w1,uxtw #2]`).
+
+`kuna-argkeep.xml` checks argument registers gcc -O2 loads once and keeps
+across a call to a local function it knows never writes them (`-fipa-ra`).
+The later call lost the register and every argument after it, and the earlier
+call printed it as its own (`tally(v2,7,9); take3(v2)`). The earlier callee
+is a leaf that writes memory directly, stores, or computes only, or calls
+another function; the reader's walk may be abandoned after it reads the
+register. Each later call now gets its arguments and the earlier call loses
+the ones it only carried; a value gcc keeps across the later call for itself
+is not that call's argument. The controls are a callee that writes the
+register through the function it calls, and a variadic reader, which only
+stores the registers past its count and keeps today's output for them.
+
 `kuna-jumptableslots.xml` checks the slot bound on a guard-bounded table past
 `jumptablemax`. gcc -O2 guards `x <= 0x28ff` and indexes a 41-entry table with
 `x >> 8`, so the guard admits 0x2900 values over 41 slots. The table stays a
@@ -458,6 +643,35 @@ and callers across signed, unsigned, Boolean and full-width results.
 and narrowed callback results. Its CLI companion compiles complete C and Rust
 output under the same asserted prototypes and checks every byte value and call
 counts. The original fixture is only decompiled.
+
+`kuna-arm-stored-double.xml` checks ARM hard-float double parameters that a
+gcc -O2 function only stores to a global, in ARM and Thumb. `vstr d0,[r3]` to
+the global's address becomes a copy of `d0` into it, the only read of the
+register; that copy reads the whole double, so `put_g`, `put_gv` and `put_two`
+take their doubles instead of reading an uninitialized `d0`, and the float
+control `put_gf` is unchanged. `put_ref` stores its double to a stack slot whose
+address it passes on, `sel` and `zero_if` store a double that a select or an if
+merges first, and an authored `put_mmio` writes `d0` to a range the script marks
+volatile; each keeps its double. An authored `scaled`, glibc's `printf_size`
+shape, writes `d5` only in a loop and stores it only on the paths where the loop
+ran, so it takes no double parameter.
+
+`kuna-arm-opaque-double.xml` checks option `armfloatargs` at gcc -O2 calls whose
+callee nothing describes: undefined symbols in ARM and Thumb objects, imports
+behind PLT stubs in a linked shared object, and a function pointer. A double the
+caller computes, loads, converts or moves into a `d` register for the call is
+passed, which `armfloatargs off` drops with the computation, and the AAPCS-VFP
+back-fill slot below such a double is not filled. An earlier call's result, an
+entry `d0` the caller only forwards and a stored double are not passed, as for
+`s0` and `r0`, and a callee whose body never reads `d0` receives nothing. Authored
+glibc shapes keep their prototypes: a float computed into `s0` beside the
+caller's `s1` is no double, and a double the function returns is no argument of
+the no-return call it makes on another path. gcc -O0 objects compute their
+arguments in scratch registers that still hold values at the call, and those
+leave `s1` the back-fill slot, so no call takes it and no caller gains a float
+for it. Authored glibc strtod shapes share one `__stack_chk_fail` call between a
+path that leaves the entry `d0` and one that leaves the result; a call that does
+not return takes no double.
 
 `kuna-calleefloatreads.xml` checks calls to callees with no prototype that
 read a float argument register: an x86-64 `xmm0` written after a `pxor`, an
@@ -611,6 +825,7 @@ writeup, not here.
 | `kuna-extent-fallthrough.xml` | [Kuna #850](https://github.com/Noelo-Lab/kuna/issues/850) | S2 flow classification (caller-declared extent vs discovered interior entry) | `option funcboundflow on\|off` |
 | `kuna-extent-direct-branch.xml` | [Kuna #850](https://github.com/Noelo-Lab/kuna/issues/850) | S2 flow classification (in-extent direct and recovered indirect branches vs tail-call inference; out-of-extent veneer control) | `option tailcalljump on\|off` |
 | `kuna-conditional-tail.xml` | Authored bounded conditional forwarding | P2 flow classification (a known out-of-extent entry is called only on the taken path) | `option tailcalljump on\|direct\|off` |
+| `kuna-conditional-tail-stub.xml` | Authored conditional jumps into import stubs | P2 flow classification (an unbounded function's conditional jump to a stub, one jump through a fixed slot, is called on the taken path, and a value left in rax is not kept across the call; one to code keeps its flow) | `option tailcalljump on\|off` |
 | `kuna-swiftdemangle.xml` | Swift name demangling | P1 environment-binding (the loader's symbol-name demangle seam + the ObjC pass's class-name rendering) | always on |
 | `kuna-itaniumvfunc.xml` | Authored Itanium slot naming | P1 external-refinement (a virtual slot is named `<C>::vfunc_<i>`, or `<C>::vfunc_for_<Base>_<i>` in a secondary sub-vtable, never after its vtable) | `option itaniumrtti off\|on` |
 | `kuna-swiftmetadata.xml` | Authored Swift runtime-metadata recovery | P1 external-refinement (the `swift5_*` reflection-section walk names accessors, vtable slots, witnesses and descriptors) | `option swiftmetadata on\|off` |
@@ -647,6 +862,11 @@ writeup, not here.
 | `kuna-inflatecover.xml` | kuna (unprotected Tigress samples at gcc -O0 printed a halfword swap of a `state[]` element reading a halfword a wider write had already replaced) | P6 `ActionMarkImplied`, `Merge::inflateTest` (stale member Covers of the operand's variable and its overlapping pieces are rebuilt before the test) | default correctness fix (no option) |
 | `kuna-switchunrolledsense.xml` | [Kuna #1028](https://github.com/Noelo-Lab/kuna/issues/1028) | P2 switch model (copies of the bound check on each predecessor of the dispatch, with opposite branch senses, bound the merged index) | `option switchmultipred on\|off` |
 | `kuna-switchcond.xml` | kuna-owned (bash `man2html` `scan_format`, invalid C) | P8 region structurer (a folded switch keeps one successor; no statement in a condition slot) | default correctness fix (no option) |
+| `kuna-dropjump.xml` | kuna-owned (a null test before a switch whose `continue` arms run the loop increment printed nowhere; channel_still_open's shape) | P8 region structurer (a continue case is entered only from the switch; a fold that moves a jump off a component other than its first is not kept, `kuna_foldentry.rs`) | default correctness fix (no option), single pass |
+| `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
+| `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
+| `kuna-floatlane.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 4 (a float returned in the low lane of `xmm0` above a converted double's high half or gcc's cleared register printed as an 8-byte integer: `unsigned long narrow(double *a0) { return CONCAT44(..,(float)*a0); }`) | P4 return recovery, the float output entry's low lane (`kuna_floatlane.rs`) | default correctness fix (no option), single pass |
+| `kuna-indexedfloat.xml`, `kuna-indexedfloat-a64.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 3 (a float loaded by index through a parameter and returned in `xmm0`/`s0` printed as an `unsigned int` element, and a whole-binary run returned it in `eax`/`w0`) | P5 type recovery, the element pointer rule (an element returned as a float is a float use, `kuna_elemptr.rs`) | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 
@@ -1017,3 +1237,25 @@ still returns the flags, a pop beside an `xmm0` that is only stored still
 returns the popped argument, an eight-byte `struct { float f; int i; }`
 built in the frame and popped into `rax` keeps its `rax` return, and clang
 `-Oz`'s `push 5; pop rax` beside a discarded float read still returns 5.
+
+`kuna-passthrough-filegap-arm.xml` and `kuna-passthrough-filegap.xml` check a
+tail-call wrapper that forwards a double and a pointer untouched, on ARM
+hard-float and SysV x86-64. The callee's stated prototype names the double's
+VFP or XMM register first, as an integer `passthrough` does not forward,
+or as a register its body only stores. The wrapper still takes the pointer in
+`r0` or `rdi` and passes it on, because those conventions fill float and core
+argument registers apart. Before, it printed `bits_tail(void)` and
+`sst_tail(void)` and passed nothing, with one pass.
+
+`kuna-casp-pairs.xml` and `kuna-casp-pairs-be.xml` check the comparison,
+replacement and observed values of AArch64 doubleword pairs in both byte
+orders, including XZR in either pair.
+
+`kuna-sve-scalar-counts.xml` checks all four SVE scalar count widths.
+It covers a scratch destination, a live argument used beside a count, and
+the incoming values consumed by the neighboring increment and decrement.
+
+`kuna-sve-xor-three.xml` checks the destructive SVE2 `EOR3` operand order,
+the three-input XOR reaching a predicated store, and the scalar return after
+it. Repeating a source preserves the old destination. The neighboring
+unallocated encoding still stops its function.

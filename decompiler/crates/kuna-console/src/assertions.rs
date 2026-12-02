@@ -123,6 +123,8 @@ pub enum Body {
     /// `import <slot> <name>` — the pointer word at `slot` holds the address of
     /// the external function `name`, as an import table entry would say.
     Import { addr: u64, name: String },
+    /// A symbolic mask tied to an exact volatile register address and width.
+    MmioMask { addr: u64, size: int4, mask: u64, name: String },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -192,6 +194,7 @@ impl Body {
             Body::Prototype { .. } => ("prototype", "P4", "prototype-source"),
             Body::Data { .. } => ("data", "P5", "const-pointer"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
+            Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
             Body::Comment { .. } => ("comment", "P9", "external-refinement"),
@@ -279,7 +282,7 @@ impl Directive {
         }
     }
 
-    fn rejected(&self, detail: impl Into<String>) -> Outcome {
+    pub(crate) fn rejected(&self, detail: impl Into<String>) -> Outcome {
         let (kind, phase, subphase) = self.body.coords();
         Outcome {
             directive: self.raw.clone(),
@@ -474,7 +477,7 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
             prog.set_assertion_outcome(i, outcome);
             continue;
         }
-        let outcome = match apply_one_program_scoped(prog, &directive.body) {
+        let outcome = match apply_one_program_scoped(prog, i, &directive.body) {
             Ok(()) => directive.applied(),
             Err(detail) => directive.rejected(detail),
         };
@@ -482,7 +485,7 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
     }
 }
 
-fn apply_one_program_scoped(prog: &mut ConsoleProgram, body: &Body) -> Result<(), String> {
+pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
     match body {
         Body::Function { start, end, name } => {
             let addr = code_addr(prog, *start)?;
@@ -514,12 +517,17 @@ fn apply_one_program_scoped(prog: &mut ConsoleProgram, body: &Body) -> Result<()
             crate::grammar::parse_c(&text, prog.arch().types(), org, &models, |_, _| Ok(()))
                 .map_err(|e| e.explain().to_string())
         }
-        Body::Prototype { func, decl } => apply_prototype(prog, func, decl),
+        Body::Prototype { func, decl } => apply_prototype(prog, func, decl, slot),
         Body::JumpTable { addr, targets } => crate::jump_targets::install(prog, *addr, targets),
         Body::Data { addr, space, decl } => apply_data(prog, space.as_deref(), *addr, decl),
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name).map(|_| ()).map_err(|e| e.explain().to_string())
+        }
+        Body::MmioMask { addr, size, mask, name } => {
+            let offset = data_addr(prog, *addr)?.get_offset();
+            prog.arch_mut().mmio_field_masks.insert((offset, *size, *mask), name.clone());
+            Ok(())
         }
         Body::Readonly { addr, size } => {
             let first = data_addr(prog, *addr)?;
@@ -649,6 +657,13 @@ pub(crate) enum ProtoTarget {
 }
 
 impl ProtoTarget {
+    pub(crate) fn address(&self) -> Option<&Address> {
+        match self {
+            Self::At(entry, _) => Some(entry),
+            Self::Named(_) => None,
+        }
+    }
+
     /// The name this prototype describes — the operand itself for the name
     /// form, the resolved function's display name for the address form.
     pub(crate) fn name(&self) -> &str {
@@ -760,7 +775,7 @@ pub(crate) fn park_prototype(
 /// it says *which* function this signature describes, so `prototype sub_1400
 /// int handler(char *)` binds to `sub_1400`.  It may be a name or an entry
 /// address ([`resolve_proto_target`]).
-fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str) -> Result<(), String> {
+fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usize) -> Result<(), String> {
     use std::cell::RefCell;
     let org = data_org(prog);
     let text = format!("extern {}", with_semicolon(decl));
@@ -779,7 +794,8 @@ fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str) -> Result<
     park_prototype(prog, &target, &mut pieces, model.as_ref());
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model,
         kuna_decomp::kuna_callwide::DeclarationSource::Assertion);
-    prog.set_pending_prototype(target.name(), pieces);
+    prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Directive(slot));
+    prog.remember_prototype(&target, pieces);
     Ok(())
 }
 
@@ -803,18 +819,16 @@ pub(crate) fn declared_model(prog: &ConsoleProgram, model: &str) -> Option<Rc<Pr
 /// Record the calling convention a `prototype` directive named, so the
 /// function's own decompile is seeded under it rather than under the
 /// architecture default.
-///
-/// Keyed by the target's NAME, which is the key the arch handle joins against
-/// the parked pieces — those carry `pieces.name == target.name()`
-/// ([`park_proto_pieces`]).
 pub(crate) fn park_proto_model(
     prog: &mut ConsoleProgram,
     target: &ProtoTarget,
     model: Option<&Rc<ProtoModel>>,
 ) {
-    let Some(m) = model else { return };
-    let name = target.name().to_string();
-    prog.arch_mut().set_function_prototype_model(&name, Rc::clone(m));
+    if let Some(entry) = target.address() {
+        prog.arch_mut().set_explicit_prototype_model_at(entry, model.cloned());
+    } else if let Some(model) = model {
+        prog.arch_mut().set_function_prototype_model(target.name(), model.clone());
+    }
 }
 
 /// Lock the parsed prototype onto the target's `FunctionSymbol` by retyping it
@@ -880,7 +894,7 @@ fn apply_cross_function(
     use kuna_decomp::fspec::parameter_pieces_flags;
     let org = data_org(prog);
     let target = resolve_proto_target(prog, func)?;
-    let mut pieces = prog.pending_prototype(target.name()).cloned().unwrap_or(PrototypePieces {
+    let mut pieces = prog.pending_prototype_at(target.address(), target.name()).cloned().unwrap_or(PrototypePieces {
         name: target.name().to_string(),
         first_var_arg_slot: -1,
         ..Default::default()
@@ -936,11 +950,11 @@ fn apply_cross_function(
     // return type; `param` alone never declares one, and the storage assignment
     // behind `getTypeCode` dereferences `outtype` unconditionally.
     if pieces.outtype.is_some() {
-        let model = prog.arch().function_prototype_model(target.name()).cloned();
+        let model = prog.arch().function_prototype_model_for(target.address(), target.name()).cloned();
         lock_prototype_on_symbol(prog, &target, &pieces, model.as_ref());
     }
     prog.callwide_unavailable("partial storage assertions are not complete declaration provenance");
-    prog.set_pending_prototype(target.name(), pieces);
+    prog.remember_prototype(&target, pieces);
     Ok(())
 }
 
@@ -1037,7 +1051,7 @@ pub fn function_seed(
 ) -> FunctionSeed {
     let directives = prog.local_directives();
     let mut seed = FunctionSeed {
-        pending_proto: prog.pending_prototype(name).cloned(),
+        pending_proto: prog.pending_prototype_at(Some(entry), name).cloned(),
         ..Default::default()
     };
     for (i, directive) in directives.iter() {

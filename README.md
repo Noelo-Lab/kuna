@@ -82,6 +82,7 @@ To use Kuna as the decompiler backend there, swap the native decompiler binary d
 3. Verify the swap: decompile a function and check for the `/* Kuna v<version> */` marker in the output.
 
 No specs download is needed: `kuna_ghidra` gets the processor specs and p-code from Ghidra itself.
+If `./decompile --version` fails instead of printing a version (``version `GLIBC_2.34' not found``, or `No such file or directory` on Alpine and NixOS), copy `kuna_ghidra_static` from the same directory instead: it is the same backend linked statically, and runs on any Linux.
 On other platforms, use the matching `os/<platform>/` directory (`linux_arm_64`, `mac_x86_64`, `mac_arm_64`, or `win_x86_64`, where both files end in `.exe`).
 To revert to the stock Ghidra decompiler, restore the backup with `cp decompile.ghidra.orig decompile`.
 The [extension README](integrations/ghidra/KunaDecompiler/README.md#use-with-pyghidra-headless--scripting) also covers an in-script PyGhidra toggle and a drop-in that leaves the stock binary untouched.

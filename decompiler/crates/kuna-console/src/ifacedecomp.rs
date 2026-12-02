@@ -954,6 +954,7 @@ pub(crate) fn bind_prototype(
     let model = crate::assertions::declared_model(prog, &model);
     crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref());
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model, kuna_decomp::kuna_callwide::DeclarationSource::Parsed);
+    prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Command(format!("map prototype {func} {decl}")));
     crate::kuna_qualifiedstorage::remember(&mut dcp.pending_prototypes, &mut dcp.pending_prototype_entries, &target, pieces);
     Ok(())
 }
@@ -2638,7 +2639,7 @@ decomp_command!(
             if let Some(err) = spent {
                 return Err(IfaceError::execution(err.explain()));
             }
-            let refusals: Vec<String> = match (dcp.printed_checks.take(), dcp.conf.as_ref(), dcp.fd.as_ref()) {
+            let mut refusals: Vec<String> = match (dcp.printed_checks.take(), dcp.conf.as_ref(), dcp.fd.as_ref()) {
                 (Some((lines, expected)), Some(prog), Some(fd)) => {
                     crate::assertions::check_printed(prog.arch(), fd, &text, &expected)
                         .into_iter()
@@ -2650,6 +2651,13 @@ decomp_command!(
                 }
                 _ => Vec::new(),
             };
+            if let (Some(prog), Some(fd)) = (&dcp.conf, &dcp.fd) {
+                if let Some((crate::kuna_prototype_inputs::Source::Command(line), reason)) =
+                    prog.prototype_checks.check(prog.arch(), fd)
+                {
+                    refusals.push(format!("Prototype input warning for {line}\t{reason}\n"));
+                }
+            }
             (text, refusals)
         };
         status.file_out(&c);
@@ -4141,6 +4149,19 @@ decomp_command!(
         prog.declare_import(slot, &name).map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         status.out(&format!("Successfully mapped import {name}\n"));
         Ok(())
+    }
+);
+
+decomp_command!(
+    /// Import a symbolic mask for one memory-mapped register.
+    IfcMmioMask,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        let directive = crate::assertsyntax::parse_directive(&format!("mmio-mask {}", s.rest()))
+            .map_err(IfaceError::parse)?;
+        let prog = dcp_mut(status)?.conf.as_mut()
+            .ok_or_else(|| IfaceError::execution("No load image present"))?;
+        crate::assertions::apply_one_program_scoped(prog, 0, &directive.body)
+            .map_err(IfaceError::execution)
     }
 );
 

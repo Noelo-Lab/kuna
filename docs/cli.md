@@ -667,6 +667,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `function <start>[-<end>][=<name>]` | the `--define-function` spelling, on this plane |
 | `readonly <addr>+<size>` | the bytes in this range never change at run time |
 | `volatile <addr>+<size>` | device memory: every access is a real access |
+| `mmio-mask <addr> <bytes> <hex-mask> <name_Msk>` | name an exact mask of a volatile register read in C; the width is decimal (1, 2, 4, or 8 bytes) |
 | `bytes <addr> <hex\|@FILE>` | the bytes mapped here are these, whatever the file holds |
 
 Storage is a register name (`RDI`), the console's `%RDI`, or its address grammar
@@ -790,6 +791,22 @@ per-function `stack_objects` array when objects were recovered. Each row has
 `name`/`type` directive. Native addresses follow the CLI's address units; treat
 selectors as opaque identifiers. `--no-vars` suppresses these records.
 
+For Android ELF, `decompile --json`, `decompile-all --json` and project
+`index.jsonl` rows carry `java_calls` and `binder_services` when the respective
+analysis recovers evidence for that function (`java_calls` only with
+`--option jnicalls on`, which is off by default). A Java call records its native
+`owner` and `site`, dispatch and argument form, and a list of targets with
+class, name, JVM descriptor and native `lookup` instruction. A known class
+also supplies a JVM `key` such as `Ltest/Bridge;->count(I)I`. A null class
+leaves the key null. `incomplete` means some paths have an unresolved target;
+an ID read from a cache, or a call inside a helper, is always incomplete.
+A Binder service records its interface `descriptor`, the `define_site`
+instruction and the `create`, `destroy` and `transact` callbacks. Each
+transaction carries its numeric `code`, a nullable method `name` and a
+nullable callback comparison `site`. These native addresses are hexadecimal
+strings. The service appears on its callbacks and on the function containing
+the definition instruction.
+
 For an existing mapped frame layout, a logical name can appear as a typed
 `<name>_view` pointer into that physical object. Repeated uses of the same family
 share one pointer; different families can name the same address independently.
@@ -909,6 +926,16 @@ The console spelling is `map prototype <func> <C declaration>`, which is why
 `<func>` survives into a hand-driven `decomp_dbg` session too; `parse line
 extern <decl>` binds by the declared name and can only confirm a signature for
 a function that is already called that.
+
+When decompiling the body of a function with an explicit fixed-arity x86-64
+System V prototype, Kuna checks whether the body uses an incoming integer
+argument register outside the declared storage. The assertion report names the
+function and register, and its JSON row is `rejected` although the C is still
+rendered under the asserted prototype. Normal mode emits the C with a
+diagnostic. With `--assert-strict` the same contradiction gives exit status 1.
+A register is not reported when its entry value reaches a use only where
+control flow merges it with a value the body computed, or when the body only
+passes it to a callee with no declared prototype.
 
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for
@@ -1372,7 +1399,12 @@ warning: --types bad.h:4: CURL_EXTERN CURL *curl_easy_init(void): rejected: Bad 
 
 What a header may say is what the `typedef` and `prototype` directives accept,
 with a few spellings rewritten first: `__attribute__((..))`, `__asm__(..)`,
-`__extension__`, `__restrict` and `_Noreturn` are dropped; a function body is
+`__extension__`, `__restrict` and `_Noreturn` are dropped, except an
+attribute's `aligned` and `packed` entries, `_Alignas` and
+`__declspec(align(N))`, which lay a record and its members out as the compiler
+does (one the layout cannot represent, such as a packed or aligned record with
+bitfields, a packed enum or `aligned` without a value, is reported as
+rejected); a function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C
@@ -1380,11 +1412,47 @@ gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
 declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
-`__builtin_va_list` is `void *`. Variable declarations are skipped. Not read,
+`__builtin_va_list` is `void *`. Variable declarations are skipped, but a
+`struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
+is stated without the variable, and a forward declaration (`struct s;`) gets
+its own row: an incomplete record until a definition completes it, and for an
+`enum` (C has no incomplete enum) a rejection unless the enum is already
+defined. Not read,
 and reported as rejected: `sizeof` in a constant expression, a flexible array
 member, an anonymous struct or union member, and an empty parameter list
 (`int f()`). Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
+
+**`--svd <device.svd>`** names and types memory-mapped peripheral registers in
+`decompile`, `decompile-all`, `decompile-project`, and `decompile-graph`. Use
+the SVD for the exact device. For example, for a Thumb image linked at
+`0x08000000` with an entry at `0x08000100`:
+
+```bash
+kuna decompile firmware.bin 0x08000100 --svd device.svd \
+  --raw-image --target ARM:LE:32:v8:default --base 0x08000000 --isa thumb
+```
+
+Kuna expands `derivedFrom` and peripheral, cluster, register, and field arrays. It
+imports byte-addressed 8-, 16-, 32-, and 64-bit registers as unsigned volatile
+globals, named from their peripheral, clusters, and register (for example,
+`RCC_CR`). Read-only hardware registers are still volatile: their values can
+change between reads. For aliases at the same address, Kuna prefers the first
+non-alternate definition. An explicit `--assert 'data …'` at the same address
+can override the imported name and type.
+
+In C output, an exact `&` mask on a proven full-width register read can use
+the field name, for example `RCC_CR & RCC_CR_HSERDY_Msk`. Kuna defines the
+macro with the original literal in the function's output and undefines it
+at the end. A mask stays numeric if register views at that address disagree,
+if more than one field matches, or if the value came from another source. Kuna
+does not emit C bitfield lvalues, infer field writes, or interpret enumerated
+field values, interrupts, reset values, or device-specific side effects.
+The SVD does not set the firmware's image base or identify literal pools.
+Kuna names accesses when it can resolve their addresses. If a known flash
+literal stays unresolved in a raw image, use a `readonly` assertion for the
+literal's bytes, not for the device register. Use one SVD per run, with
+`--jobs 1` and without `--stream`.
 
 **Paths containing spaces work (DIV-100).** This is the one surface that reaches the engine
 through a console *script* rather than an in-process call, and the console reads a
@@ -1725,6 +1793,60 @@ The whole-binary surface (the benchmark + LLM path). Runs **in-process**
 (`kuna_console::engine::bootstrap_from_object` → `commit_pending_analysis` → loop
 `decompile_func` + `print_c`), loading + analyzing the binary **once** instead of
 `kuna decompile`'s subprocess-per-function (≈10×+ faster on a many-function binary).
+
+### `--functions` / `--addr` — a selection, inline or from a file
+
+`--functions a,b,…` selects functions by name or alias, and `--addr` by address,
+`.section+0xOFF` or `INDEX:0xOFF`. Both are repeatable and add up, and a function
+that both select is decompiled once. Either one reads its list from a file when the
+value starts with `@`, so a selection of any size fits on a command line. The same
+holds on `decompile-project` and `decompile-graph`, for a raw image's `--entry`, and
+for `kuna fid query --addr`:
+
+```bash
+kuna functions ./big.exe --json --sort size --limit 500 | jq -r '.functions[].address_hex' > big.txt
+kuna decompile-project ./big.exe -o proj --addr @big.txt
+kuna decompile-all ./a.out --functions @names.txt --json
+grep -v TODO worklist.txt | kuna decompile-all ./a.out --addr @- --json
+```
+
+The file holds one entry per line. Blank lines are skipped, `#` starts a comment
+that runs to the end of its line, and the spaces around an entry are trimmed. A line
+is one whole entry: a `--functions` file is not split on commas, so it can name
+`operator new` or a demangled name that contains a comma, which the inline list
+cannot. In a `--functions` file a `#` starts a comment only at the start of a line
+or after a space or tab, because a name kuna prints can hold one: the Swift thunk
+`M.T.vtable#2.method`, the Rust closure `f::{closure#0}`. A line of an `--addr`
+file is anything `--addr` takes, or a `--define-function` line
+(`start[-end][=name]`), which selects its start. The boundaries file kept for
+`--define-function @FILE` therefore also selects the functions it declares:
+
+```bash
+kuna decompile-project ./packed.exe -o proj --define-function @bounds.txt --addr @bounds.txt
+```
+
+`@-` reads the list from standard input, once per command line. A second `@-` is
+refused, and so is a terminal. A value that starts with `@@` is that value with one
+`@` removed. That is how to select a name that itself starts with `@`, such as the
+MSVC `__fastcall` name `@check@8`: `--functions @@check@8`. Inside an inline comma
+list (`--functions main,@check@8`) and inside a file, `@` is an ordinary character.
+`kuna decompile` takes one function, not a list, so its positional target is
+never read as a file.
+
+A file that cannot be read, a file that lists nothing, and a bad entry are usage
+errors (exit 2). The message names the flag, and for a bad entry the file and line:
+
+```console
+$ kuna decompile-all ./a.out --addr @picked.txt
+error: --addr @picked.txt:3: invalid address "mian"
+```
+
+An empty list is refused rather than read as no selection, which would decompile
+the whole binary. A name the image does not carry is the usual `warning: no
+function named …` for that name, and the run goes on with the rest. Each address
+is one binary search of the inventory, so a long list costs little on its own: on
+`libLLVM-15.so.1` (98,598 functions), selecting all 98,598 addresses from a file
+adds less than a second to a load of about 10 s.
 
 ### Triage — narrowing the run
 
@@ -2909,6 +3031,8 @@ kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
+kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
+kuna xrefs libplayer.so --from 0x5084 --kind java-call --option jnicalls on --json
 ```
 
 The navigation query: `--to` returns everything that references the target — call
@@ -3038,8 +3162,24 @@ stub whose forwarding jump the walk could not decode), the answer is still for t
 selected address, and stderr says so with
 `warning: "NAME" also names 0x...; this answer is for 0x... only, query that address for the rest`.
 
-Flags: `--json`, `--kind call,jump,data,read,write,pointer` (repeatable-by-comma
+Flags: `--json`, `--kind call,jump,data,read,write,pointer,java-call` (repeatable-by-comma
 filter), plus the shared `--mode`, `--option N V`, `--slice`, `--target`, `--sleighpath`.
+
+On an Android ELF with `--option jnicalls on` (Java call recovery is off by
+default), a JVM lookup key in `--to` accepts the complete class,
+method name and descriptor, including the return type. Quote the key so the
+shell preserves it. A key such as `Ldemo/Player;->seek(I)V` can be copied
+directly from a JNI call comment in the decompiled code. Each matching row
+names the native function, its call instruction, the dispatch and argument
+form, and the lookup instructions
+behind the candidate targets. The `incomplete` field records additional
+unknown possibilities. A Java target has no native implementation address.
+`--from <native function or instruction> --kind java-call` returns those same
+rows. For a Java query, `coverage.enabled` records whether the analysis ran
+on this target, and `coverage.limited` reports a decoding or analysis limit
+even if the query returned zero rows. A mixed native query (including `--kind call`) adds `java_refs` and
+`java_refs_count` when managed calls are present. Its ordinary `xrefs` and
+`count` keep their native address semantics.
 
 **A pointer stored in data is a `pointer` row, not an instruction xref.** The
 `xrefs` rows are references an instruction makes. A word in `.data` that holds a
@@ -3096,6 +3236,9 @@ with the reason, so the text answer never reads as complete when it is not:
  "coverage": {"decoded": true, "section": "__TEXT,__text",
               "code_section": true, "executable": true,
               "unwalked": [{"name","address","address_hex","section"}],
+              "unread_tables_count": N,
+              "unread_tables": [{"address","address_hex",
+                                 "function": {"name","address","address_hex"}}],
               "notes": ["..."]},
  "xrefs": [{"address","address_hex","kind",
             "from_address","from_address_hex","to_address","to_address_hex",
@@ -3213,7 +3356,9 @@ no such gap.
 | `code_section` | That section is marked as code, so every walk decodes it. |
 | `executable` | The image maps that memory executable. `null` when it is in no section, or for a relocatable object. |
 | `unwalked` | The targets of decoded direct calls and branches that lie in executable memory not marked as code, that a symbol names, and that the walk did not decode. The references they make are in no answer; `--from` one decodes it. |
-| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section; a `--to` answer gets one while `unwalked` is not empty, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
+| `unread_tables_count` | How many computed jumps through a jump table the walk could not read (see below) the answer may be missing code behind: for `--from` a function, the ones it dispatches from; for `--from` such a jump, that jump; for a `--to` that finds nothing, every one in the image. Code only they reach was not decoded. `0` otherwise. |
+| `unread_tables` | The first three of those jumps in address order, the ones the note names, with the function each is in (`null` when nothing owns it). |
+| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section, and one when the function (or the jump) asked about dispatches through a jump table the walk could not read (see below); a `--to` answer gets one while `unwalked` is not empty, when it finds nothing and the image has such a jump, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
 
 An incoming JSON answer may include `target.call_destination_candidate`. It names
 the lowest-address decoded direct call site to the exact selected address. The
@@ -3263,7 +3408,38 @@ the table is indexed by, or one it was copied from just above the comparison, wi
 no call in between that may overwrite it, and
 `jae` after `cmp $c` admits `c` cases where `ja` admits `c + 1`. A dispatch whose
 check compares another value, or that a branch enters between the check and the
-jump, is still not followed.
+jump, is still not followed. A block several branches enter is followed back the
+same way when all of them sit in one straight run that nothing else enters and
+that does not change the base (MSVC's `if (a && b && c) { ...; continue; }` above
+a switch). MSVC's byte-index switch (`movzx eax, byte ptr [rdi+rbx+map]; mov
+ecx,[rdi+rax*4+table]`) is read when its check compares the byte table's index:
+the jump table then has one entry per value the checked byte entries take, which
+must be every value up to the largest. A byte or halfword table indexed at
+another scale than its entry width, or sign-extended (`movsx`), is not read.
+
+A table the walk does not read is not silent. A computed jump whose target is an
+entry read out of a table (a pointer at an index scaled by its width, or a
+narrower entry added back to a base), but whose base or range check the walk
+cannot prove, leaves its case bodies undecoded, and the references they make are
+in no answer: gcc `-fipa-ra` keeps the base in a caller-saved register across a
+call, a float-derived selector has no range check, MIPS PIC loads the base from
+the GOT. `--from` a function that dispatches through such a table says so in
+`coverage.notes`, as does `--from` the jump itself, and a `--to` that finds
+nothing names the first three in the image with their functions, since the
+reference asked about may be made in a case body (`coverage.unread_tables` lists
+the same three, `coverage.unread_tables_count` counts them all). A jump through
+a pointer (a structure field, an argument, a GOT or import slot, a vtable, a
+returned value, an array of function pointers passed in or called after the
+epilogue, a table whose entries are function entries), a PLT stub and a return
+index no table and add no note, and neither does a table the walk read.
+`kuna decompile` reads a switch through the function's own data flow and
+recovers many of these.
+
+```
+$ kuna xrefs unreadtable_x86_64 --to t_c_0
+note: 3 computed jumps dispatch through jump tables the walk could not read (their base or bound is not proven), at 0x10001b in caller_saved, 0x100052 in unguarded, 0x10007a in bit_index: code only those jumps reach was not decoded, so a reference made there is not in this answer
+# 0 references to t_c_0 @ 0x100128
+```
 
 A target nothing references is exit `0` with `count: 0` — an answer, not a
 failure. A name that resolves to nothing is exit `1` with the reason on stderr; a
@@ -4367,7 +4543,9 @@ The project-export face of the same in-process core
 web UI's Download-Binary-Source zip and `kuna_wasm project`). Identical
 load-once/decompile-many path and flags —
 `--functions`/`--addr`/`--max-fn-seconds`/`--max-fn-memory`/`--mode`/`--option`/
-`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`; no `--json`. Omitted mode is the same
+`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`; no `--json`.
+`--functions` and `--addr` take `@FILE` lists here too
+([above](#--functions----addr--a-selection-inline-or-from-a-file)). Omitted mode is the same
 size-based `auto` policy as the other file front-ends. In particular, a project input
 at least 2 MiB automatically suppresses the exhaustive Listing consumers, prologue
 scan, and AIF gap walk through the `fast` preset, while substituting rooted direct-call
@@ -5727,8 +5905,9 @@ remain readable, but need rebuilding to benefit from the new extents.
 
 ### `kuna fid query` — candidates for an address, without renaming
 
-`kuna fid query <binary> --db <file.fid> --addr <address> [--addr <address> ...] --json`
+`kuna fid query <binary> --db <file.fid> --addr <address|@FILE> [--addr <address|@FILE> ...] --json`
 reports full-hash candidates without renaming. Addresses are hex, `0x` optional.
+`--addr @FILE` reads them one per line, in the format `decompile-all --addr @FILE` reads.
 The kuna `.fid` database must apply to the binary (see above); Ghidra `.fidbf`
 is not supported.
 

@@ -69,6 +69,11 @@ kuna_options! { self, p1;
         self.print_mut().options.set_truthy_mode(mode);
         Ok(msg)
     },
+    "chainassoc" => {
+        let (mode, msg) = crate::kuna_chainassoc::OptionChainAssoc.apply(p1)?;
+        self.print_mut().options.chain_assoc = mode;
+        Ok(msg)
+    },
     "braceelide" => {
         let (val, msg) = crate::kuna_braceelide::OptionBraceElide.apply(p1)?;
         self.print_mut().options.set_brace_elide(val);
@@ -204,6 +209,7 @@ kuna_options! { self, p1;
     "switchselector" => on_off!(switch_selector_guard, "Lowered-switch in-function-selector restriction"),
     "stackaddrargtrial" => on_off!(stack_addr_arg_trial, "Stack-address input trials"),
     "calleefilledarg" => on_off!(callee_filled_arg, "Callee-filled argument slots"),
+    "copiedconst" => on_off!(copied_const, "Constants passed twice"),
     "callwide" => {
         let enabled = on_or_off(p1)?;
         self.kuna_callwide.clear();
@@ -438,8 +444,9 @@ kuna_options! { self, p1;
         Ok(format!("ARM floating return recovery turned {p1}"))
     },
     "passthrough" => {
-        let (val, msg) = crate::p4_calls::kuna_passthrough::OptionPassThrough.apply(p1)?;
+        let (val, imports, msg) = crate::p4_calls::kuna_passthrough::OptionPassThrough.apply(p1)?;
         self.pass_through = val;
+        self.pass_through_imports = imports;
         Ok(msg)
     },
     "mixedtailret" => {
@@ -759,6 +766,11 @@ kuna_options! { self, p1;
         self.bool_ret = ret;
         Ok(msg)
     },
+    "selectarith" => {
+        let (mode, msg) = crate::kuna_selectarith::SelectArith::parse(p1)?;
+        self.select_arith = mode;
+        Ok(msg)
+    },
     "acleintrinsics" => on_off!(acle_intrinsics, "AArch64 ACLE intrinsics"),
     "dedupvardecls" => {
         let (val, msg) = crate::kuna_dedupvardecls::OptionDedupVarDecls.apply(p1)?;
@@ -994,6 +1006,8 @@ kuna_options! { self, p1;
     },
     "flirt" => on_off!(analysis_flirt, "FLIRT signature matcher Listing consumer"),
     "rtti" => on_off!(analysis_rtti, "MSVC RTTI / vftable class-name recovery pass"),
+    "jnicalls" => on_off!(analysis_jnicalls, "Android native-to-Java call recovery"),
+    "ndkbinder" => on_off!(analysis_ndkbinder, "Android NDK Binder service recovery"),
     "jniregister" => on_off!(analysis_jniregister, "Android JNI native registration recovery"),
     "itaniumrtti" => {
         on_off!(analysis_itaniumrtti, "Itanium (GCC/Clang) RTTI / vtable recovery pass")

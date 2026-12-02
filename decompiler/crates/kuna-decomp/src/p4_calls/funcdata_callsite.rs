@@ -299,6 +299,13 @@ pub fn check_input_trial_use(
             trial.set_ancestor_realistic();
             trial.set_ancestor_solid();
             trial.mark_active();
+        } else if {
+            // (kuna `armfloatargs`) A double an opaque callee admits must be
+            // written whole for the call, not two floats or a pending result.
+            let t = data.get_call_specs(idx).active_input().get_trial(i);
+            crate::kuna_armfloatreturn::opaque_non_argument(data, idx, vn, t.get_address(), t.get_size())
+        } {
+            data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if crate::p4_calls::kuna_stackaddrargtrial::carries_stack_address(data, vn) {
             let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
             trial.set_ancestor_realistic();
@@ -346,6 +353,7 @@ pub fn check_input_trial_use(
                 ) {
                     data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_inactive();
                     crate::p4_calls::kuna_varargforward::narrow_undeclared_upper(data, idx, i);
+                    crate::p4_calls::kuna_copiedconst::note(data, idx, i, vn);
                 }
             } else if crate::p4_calls::kuna_varargformat::activate_trial(
                 data, idx, i, &format_arguments,
@@ -380,6 +388,9 @@ pub fn check_input_trial_use(
             crate::p4_calls::kuna_directalias::refresh(data, aliascheck, vn);
         }
     }
+    // (kuna) `argkeep`: an argument register this call's callee never takes,
+    // carried across it to a later call that reads it, is the later call's.
+    crate::p4_calls::kuna_argkeep::release_carried(data, idx);
 }
 
 /// C++ `FuncCallSpecs::finalInputCheck` (`fspec.cc:5571`).

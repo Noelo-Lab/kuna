@@ -4,7 +4,7 @@
 //!
 //! ```text
 //!   kuna decompile-graph <binary> [-o|--output FILE] [--label TEXT]
-//!                        [--functions a,b,..] [--addr 0xVMA].. [--max-fn-seconds N]
+//!                        [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. [--max-fn-seconds N]
 //!                        [--mode auto|reliable|aggressive|fast]
 //!                        [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load]
 //!                        [--define-function S[-E][=N]|@FILE].. [--option N V]..
@@ -194,6 +194,14 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
         };
         decompile_targets_with(&mut prog, targets, &opts)
     };
+    let outcomes = prog.assertion_outcomes();
+    let rejected = crate::decompile_all::report_rejected_assertions(&outcomes);
+    if crate::decompile_all::any_refused_assertion(&outcomes) {
+        return Err("the pipeline refused an assertion".into());
+    }
+    if args.assert_strict && rejected {
+        return Err("one or more assertions were rejected (--assert-strict)".into());
+    }
     for result in &results {
         if let Some(error) = &result.error {
             eprintln!(
@@ -476,11 +484,12 @@ fn analysis_image_base(file: &object::File) -> Option<u64> {
 fn usage() {
     eprintln!(
         "usage: kuna decompile-graph <binary> [-o|--output FILE] [--label TEXT] \\\n\
-         \x20                   [--functions a,b,..] [--addr 0xVMA].. [--max-fn-seconds N] \\\n\
+         \x20                   [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. [--max-fn-seconds N] \\\n\
          \x20                   [--max-fn-memory MiB] \\\n\
          \x20                   [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                   [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load] \\\n\
          \x20                   [--define-function S[-E][=N]|@FILE].. \\\n\
+         \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \n\
          The whole program as one JSON document (schema 4): every discovered\n\
@@ -490,6 +499,7 @@ fn usage() {
          key, not `name` -- a thunk and the import it forwards to share a name.\n\
          --label TEXT is copied verbatim into `binary.label`, for a consumer that\n\
          wants to stamp the document with its own version.\n\
+         --functions/--addr take @FILE, one entry per line (see decompile-all -h).\n\
          Every function is a node; --functions/--addr narrow which of them are\n\
          decompiled, not which appear.  Unfiltered fast runs default to 10 seconds\n\
          per function, other runs to 120; a function over budget becomes its own\n\

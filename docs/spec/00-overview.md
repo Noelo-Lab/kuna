@@ -2448,6 +2448,34 @@ declaration is applied after discovery has had its say, because it is an asserti
 that outranks it. Durability is caller-carried — the `@file` form is the artifact,
 and kuna does not write boundaries back into the image.
 
+(kuna, issue #1978) **Selection lists from a file.** The selection flags take the same
+`@file` form, so a selection is not bounded by what fits in an argument vector: a
+selection of 300,000 addresses is a file, not 600,000 arguments. `--functions`,
+`--addr` and a raw image's `--entry`, in the parser that `decompile-all`,
+`decompile-project`, `decompile-graph` and `functions` share
+(`decompiler/crates/kuna-cli/src/decompile_all.rs (parse_args_with_filters)`), and
+`fid query --addr` read a value that starts with `@` through one reader
+(`decompiler/crates/kuna-cli/src/listfile.rs (ListReader)`). The format is the
+`--define-function` file format: one entry per line, `#` comments, blank lines
+skipped. A line is one whole entry, so a name may hold the spaces and commas the
+inline comma list splits on. In a name list a `#` opens a comment only at the start
+of a line or after a blank, because a name kuna prints can hold one (a Swift
+`vtable#2` thunk, a Rust v0 `{closure#0}`). An address line may also be a
+`--define-function` declaration, which selects its start, so a single boundaries
+file declares and selects.
+Repeated flags add up. `--functions` used to keep only its last occurrence, which a
+second list would have dropped without a word. The escapes keep every earlier value
+spellable. `@@` stands for a literal leading `@`, which a decorated MSVC name needs.
+`@-` is standard input, read once per command line. `kuna decompile`'s single target
+is forwarded to the shared parser with its `@` doubled, so a name stays a name there.
+An empty list is an error rather than an empty selection, because an empty `--addr`
+selection means the whole binary. The selection resolves one entry at a time, which
+is why an address lookup is a binary search of the cached, address-ordered inventory
+(`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::find_entry_at)`)
+rather than a scan of a fresh copy of it. The copy cost every address the size of the
+whole inventory, about 40 ms per address on a 98,598-function library, so a list of
+that library's own entries took over an hour to resolve.
+
 (kuna, issue #1438) **A declaration the image does not map** is still honored:
 the entry enumerates, resolves by name and names its call sites, which is what a
 routine in a boot ROM or another module, called at a fixed address, needs. What
@@ -3100,17 +3128,24 @@ text into top-level declarations: it blanks comments, skips `#` lines (a
 `# <line> "<file>"` marker re-anchors the position it reports), ends a
 declaration at a `;` outside braces and parentheses, drops a function body, and
 looks through an `extern "C" {` wrapper. Each declaration becomes one
-directive. One that starts with `typedef`, or that defines a `struct`, `union`
-or `enum`, is a `typedef` directive. One whose first parenthesis outside braces
-follows an identifier is a `prototype` directive for that identifier, so it
-binds a function or an import of that name and parks for a name the image does
-not have. Anything else (a variable, a forward declaration) states nothing and
-is skipped. Identical declarations are stated once, which is what makes a
+directive. One that starts with `typedef` is a `typedef` directive. One whose
+first parenthesis outside braces follows an identifier is a `prototype`
+directive for that identifier, so it binds a function or an import of that
+name and parks for a name the image does not have. A `struct`, `union` or
+`enum` declaration states its tag as a `typedef` directive whatever variables
+it also declares: a definition (`struct s { int a; } v;` states `struct s {
+int a; }`) or a standalone forward declaration (`struct s;`). A forward
+declaration declares an incomplete record, as a prototype naming `struct s *`
+does, so its size stays unknown until a definition completes it, and a
+forward `enum` the grammar refuses unless the enum is already defined. Anything
+else (a variable, including one whose record has no tag) states nothing and is
+skipped. Identical declarations are stated once, which is what makes a
 header that several others include harmless.
 
 The C grammar behind `typedef` and `prototype` reads plain declarations only,
 so the front end rewrites the spellings real headers use that it has no
-reading for: compiler decorations are removed, an enumerator value or array
+reading for: compiler decorations are removed, except the ones that set a
+record's layout (below), an enumerator value or array
 bound that is an integer constant expression over literals and earlier
 enumerators is replaced by its value, an unsized array parameter is spelled as
 a pointer, and `__builtin_va_list` is spelled `void *`, the storage every
@@ -3136,6 +3171,39 @@ replaced, since the grammar has no reading for either. kuna runs no preprocessor
 names one; then each header is piped through `<cc> -E` and the output is what
 is cut.
 
+A decoration that sets a record's layout is kept for the grammar: the `aligned`
+and `packed` entries of an `__attribute__` (the others are removed),
+`_Alignas`, and `__declspec(align(N))` spelled as `aligned(N)`, moved after the
+keyword when it comes before `struct` or `union`, where MSVC reads it as the
+record's (`kuna_cheader.rs (undecorated)`). An alignment written as an integer
+constant expression is folded like an array bound. The grammar reads them after
+`struct` or `union`, after the tag and on a member; after the closing brace it
+reads an `__attribute__` as the record's, and leaves an `_Alignas` there to the
+member or object it aligns, as C does. A record that carries one is laid out as
+C does (`kuna_recordlayout.rs`): a member's alignment is its type's, 1 when the
+record or the member is packed, raised to any alignment the member states; a
+member starts at the next multiple of its alignment; the record's alignment is
+the largest of its members' and its own, and its size is rounded up to it.
+`struct Item { unsigned char tag; _Alignas(16) unsigned int value; }` puts
+`value` at 16 and is 32 bytes, as the compiler lays it out, and a getter reading
+offset 16 prints `p->value`. An alignment is a power of two or the alignment of
+a type, `_Alignof(type)`; GCC's `__alignof__` is a type's preferred alignment,
+which on i386 differs from the one a record uses for `long long` and `double`
+(and arrays of them), and is refused where they differ. A decoration the layout
+has no reading for refuses the declaration rather than giving it the natural
+layout: on a record with bitfields, on an enum, `aligned` without a value (the
+target's largest alignment), on a record larger than 2 GiB, and on a typedef
+whose alignment it would change (a tagged record the typedef defines stays
+defined; an anonymous one is dropped, and a declaration that names the refused
+typedef is refused with it). A decoration on a record named without its body
+before the record is defined (`struct __attribute__((packed)) s;`) is refused
+too: clang lays the later definition out by it and GCC ignores it, so the
+layout depends on the compiler; that definition itself is laid out as GCC lays
+it out. Once the record is defined, or on a parameter, a decoration sets no
+layout and is dropped, as both compilers ignore it. A record with no decoration
+keeps the grammar's own layout. `#pragma pack` is a `#` line, which the cut does not read: a record under
+it keeps its natural layout.
+
 The header's directives are placed ahead of the caller's own, whatever the
 order of the flags, and program-scoped directives are applied in order, so an
 `--assert prototype` for the same function is applied last and wins. A header
@@ -3150,6 +3218,23 @@ directive's report row carries `--types <file>:<line>:` and the declaration; a
 declaration the grammar refuses is a `rejected` row and a warning, the others
 still apply, and such a row never fails the run, under `--assert-strict` too:
 a header is loaded as far as it parses.
+
+(kuna) **CMSIS-SVD register layouts (`--svd`).** `kuna_svd` turns one caller-supplied
+device description into program-scoped `data` assertions. It resolves explicit
+`derivedFrom` inheritance, then applies the enclosing register-size defaults.
+Each address is the sum of the peripheral base, enclosing cluster offsets, the
+register offset, and each array index times its stride. The first non-alternate
+definition at an address takes precedence over an alternate definition. Each
+register is a volatile unsigned scalar of its declared size; neither
+read-only access metadata nor a reset value makes it constant. The assertions
+are applied before explicit `--assert` declarations. The loader mapping and
+instruction-level access widths are unchanged.
+Register fields also supply `mmio-mask` assertions keyed by the register's
+address and byte width. Field geometry comes from `bitOffset`/`bitWidth`,
+`lsb`/`msb`, or `[msb:lsb]` and uses bit strides for field arrays. A mask
+described by different field names in one register is not supplied. If
+several register views share an address, their widths and field masks must
+agree before a mask is supplied; the primary register name is still used.
 
 A `flow` directive is the sharpest of the function-scoped ones, and the only
 one that changes which bytes are in the function at all. P2 classifies the flow
@@ -3390,6 +3475,36 @@ releasing a scope out of order removes only its own options.
 Kuna enters and leaves its scopes inside each synchronous call; a caller that
 enters one itself must not hold it across an `.await` on a shared executor
 thread.
+
+(kuna) **Memory-map loading.** A headerless firmware image can be loaded from a
+caller-supplied memory map through
+`decompiler/crates/kuna-console/src/kuna_bootstrap.rs (Bootstrap)`
+(`Bootstrap::memory_map`) and
+`decompiler/crates/kuna-console/src/kuna_loadmap.rs (LoadMap)`.
+Each backed region carries its own `Arc<[u8]>` bytes so one map can combine
+slices of a file, separate firmware banks, or in-memory buffers without Kuna
+performing filesystem I/O.
+`decompiler/crates/kuna-console/src/kuna_memorymap.rs (plan)` validates the map
+against the target address space: at most 1024 non-empty regions that do not
+overlap in memory, none of them ending on the last byte of a 64-bit space
+(region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
+may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
+though an entry the caller places in one is still decoded, reading zeros);
+at least one executable region is present; and at least one entry seeds discovery. All regions attach
+to the default code space (unified-space targets; Harvard architectures with
+separate data spaces are not modeled). Addresses arrive in target address units
+and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
+executable ranges. Read-only and literal-pool folding apply only to byte-backed
+regions without write access, so zero-filled RAM or ROM regions never fold to
+zero, while volatile regions mark their address ranges with `volatil` so every
+peripheral access survives. Entries carry optional names that win over
+generated `sub_<hex>` names at `read symbols`.
+A memory-map program exposes its regions through
+`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
+the view-based reference and string queries, including
+`decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
+`string_uses_in`, and `data_uses_in`.
 
 ## 0.3 The IR substrate
 
@@ -3921,7 +4036,14 @@ uses stable encounter order for equal-size entries, preserves the effect of the
 exact-size early break, and applies the original use-point validity test.
 Property, naming, container, and callee lookups first isolate the requested
 space, so register, stack, and other non-global varnodes do not scan mappings
-from unrelated spaces.
+from unrelated spaces. Every new varnode also asks the snapshot's property map
+and owned ranges about its storage
+(`decompiler/crates/kuna-decomp/src/substrate/kuna_spaceprops.rs (SpaceProps)`).
+The property map is ordered by space first, so a space holding none of its split
+points reads one value everywhere, that of the last split point below the space,
+and a space holding no owned range is owned nowhere; those answers are taken
+once per space, the first time it is asked about, and dropped if the property
+map is changed.
 
 The copy happens in exactly one place:
 `decompiler/crates/kuna-decomp/src/infra/architecture.rs (build_arch_handle)`,

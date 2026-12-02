@@ -436,14 +436,14 @@ impl SymTarget for ArchTarget<'_> {
         let a = Address::new(Rc::clone(&self.ram), addr);
         let (sid, _) = self.arch.symboltab.find_function_across_scopes(&a)?;
         let sym = self.arch.symboltab.symbol(sid);
-        if let Some(m) = self.arch.function_prototype_model(&sym.name) {
+        if let Some(m) = self.arch.function_prototype_model_for(Some(&a), &sym.name) {
             let ep = m.get_extra_pop();
             if ep != EXTRAPOP_UNKNOWN {
                 return Some((ep as u32).saturating_sub(self.ram.get_addr_size()));
             }
         }
         let p = self.arch.symboltab.function_proto_pieces_of(sid)?;
-        if p.first_var_arg_slot >= 0 {
+        if p.has_open_input_tail() {
             return Some(0);
         }
         Some(p.intypes.iter().map(|t| (t.get_size().max(0) as u32 + 3) & !3).sum())
@@ -1082,6 +1082,7 @@ const POLICY: BodyPolicy = BodyPolicy {
     inputs_by_dataflow: true,
     restructure_after_deadcode: true,
     residue_rules: true,
+    loads_before_frame_writes: true,
 };
 
 impl DevirtProgram {

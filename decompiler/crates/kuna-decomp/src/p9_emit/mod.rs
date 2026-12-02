@@ -8,8 +8,10 @@ pub mod coreaction_casts;
 pub mod printlanguage;
 pub mod printc;
 pub(crate) mod kuna_fieldextract;
+mod kuna_mmiomask;
 pub(crate) mod kuna_voidtailswitch;
 pub mod kuna_partialconcat;
+pub mod kuna_piecesign;
 pub mod kuna_partialaccess;
 pub mod kuna_widelocal;
 pub mod kuna_postinc; // (kuna `postinc`) `*p++` for a pointer step after its dereference
@@ -49,6 +51,7 @@ pub mod kuna_callerstack;
 pub mod kuna_bitcast;
 pub(crate) mod kuna_floatstore;
 pub mod kuna_pointerstorecast;
+pub(crate) mod kuna_ptrcastext; // (kuna `ptrintcast`) machine value of a pointer-to-integer cast
 pub(crate) mod kuna_floatslice;
 pub mod kuna_aggregatecast;
 pub(crate) mod kuna_memberbase;
@@ -58,6 +61,7 @@ pub mod kuna_stackbytes;
 pub mod kuna_stacklayout;
 pub mod kuna_truthycond;
 pub mod kuna_rangetest; // (kuna) a merged unsigned range test printed as its two comparisons
+pub mod kuna_chainassoc; // (kuna) a same-operator right operand of && / || prints without its parentheses
 pub mod kuna_braceelide;
 pub mod kuna_labelstmt; // (kuna) every printed C label labels a statement
 pub mod kuna_warnstyle;
@@ -82,6 +86,7 @@ pub mod kuna_castimplied; // (kuna) casts C's own conversions already perform
 pub mod kuna_castnarrow; // (kuna) a narrowing C's own assignment, argument or return conversion performs keeps no cast
 pub mod kuna_declorder; // (kuna) the order local declarations print in
 pub mod kuna_castternary; // (kuna) a conditional arm keeps no cast the conditional performs
+pub mod kuna_selectarith; // (kuna) arithmetic over one comparison prints as the select it computes
 pub mod kuna_castwiden; // (kuna) a 64-bit widening C performs by itself keeps no cast
 pub mod kuna_castarith; // (kuna) pointer arithmetic stays in pointer terms
 pub mod kuna_structdefs;
@@ -104,6 +109,7 @@ pub mod kuna_rustfmtargs;
 pub mod kuna_rustfmtstr;
 pub mod kuna_rustfmtwrite;
 pub mod kuna_rustfmtio;
+pub mod kuna_rustfmtconstructor;
 pub mod kuna_rustfmtflags;
 pub(crate) mod kuna_rustfmtresult;
 pub(crate) mod kuna_rustfmtpanic;

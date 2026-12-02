@@ -104,6 +104,7 @@ use crate::kuna_loweredswitchlabels::{reconcile_range_signedness, LoweredSwitchS
 use crate::options::on_or_off;
 use crate::p2_lift::kuna_loweredswitchvalue::{verify_installed_switch_values, ValueCheck, ValueState};
 use crate::p2_lift::kuna_loweredswitchexact::{self, record_is_exact};
+use crate::p2_lift::kuna_bitswitch;
 use crate::p2_lift::kuna_loweredswitchpath;
 use crate::p2_lift::kuna_o0switch::{self, Form};
 use crate::p2_lift::kuna_loweredswitchheads::{case_body_entered_elsewhere, cascade_heads};
@@ -167,6 +168,20 @@ pub struct KunaLoweredSwitchRecord {
     /// (kuna) Recorded on the retry after a withdrawal: the compare-only
     /// cascade the previous recogniser chose.
     pub retry: bool,
+    /// (kuna) A switch an unoptimized function lowered to a bit test
+    /// ([`kuna_bitswitch`](crate::p2_lift::kuna_bitswitch)), which no other
+    /// cascade stands in for when it is withdrawn or declined.
+    pub bits: bool,
+    /// (kuna) For a bit-test switch, the number of arguments each call of the
+    /// function passed on the detection graph, by call address: the install's
+    /// raw value check counts a value as one a call takes only when it is in one
+    /// of that many parameter registers.
+    pub calls: Vec<(Address, int4)>,
+    /// (kuna) The [`kuna_unoptimized`](crate::p3_dataflow::kuna_unoptimized)
+    /// verdict of the pass that read the compare tree, which the passes over
+    /// the installed switch keep. It lasts as long as the record, so a later
+    /// decompile of the function in the same session keeps it too.
+    pub compiled: Option<(bool, bool)>,
 }
 
 /// Side-table key: identifies a function without holding clearable handles
@@ -244,6 +259,11 @@ impl KunaLoweredSwitchStore {
     /// The `idx`-th record of `fd`.
     pub fn record_mut(&mut self, fd: &Funcdata, idx: usize) -> Option<&mut KunaLoweredSwitchRecord> {
         self.table.get_mut(&key_for_func(fd)).and_then(|v| v.get_mut(idx))
+    }
+
+    /// Replace the records of `fd`.
+    pub fn set_records(&mut self, fd: &Funcdata, recs: Vec<KunaLoweredSwitchRecord>) {
+        self.table.insert(key_for_func(fd), recs);
     }
 }
 
@@ -1172,7 +1192,16 @@ fn recover_cascade(
         shape_without: None,
         base_shape,
         retry: false,
+        bits: false,
+        calls: Vec::new(),
+        compiled: crate::p3_dataflow::kuna_unoptimized::verdict(data),
     })
+}
+
+/// Whether a constant-mask bit test of this function is a lowered `switch`: in
+/// a function the unoptimized detector flags, the only source of one.
+fn bit_tests_are_switches(data: &Funcdata) -> bool {
+    crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
 }
 
 /// (kuna `switchselector`) Is the switch value computed inside this function?
@@ -1323,8 +1352,13 @@ impl ActionLowerSwitchDetect {
             verify_installed_switch_values(data, &self.store);
             let store = self.store.borrow();
             let recs = store.records(data);
-            if !recs.iter().all(|r| r.value.state == ValueState::Withdrawn && !r.base_shape && !r.retry) {
-                return 0;
+            if !recs.iter().all(|r| r.value.state == ValueState::Withdrawn && !r.base_shape && !r.retry && !r.bits) {
+                let installed = |r: &KunaLoweredSwitchRecord| {
+                    (0..data.num_jump_tables()).map(|j| data.get_jump_table(j)).any(|jt| jt.kuna_lowered_var().is_some() && *jt.get_op_address() == r.branch_addr)
+                };
+                let more = !recs.iter().any(|r| r.bits) && recs.iter().all(|r| r.value.state == ValueState::Withdrawn || installed(r));
+                drop(store);
+                return if more && !data.has_restart_pending() { self.record_bits(data) } else { 0 };
             }
             skip = recs.iter().map(|r| r.branch_addr.clone()).collect();
         }
@@ -1382,7 +1416,31 @@ impl ActionLowerSwitchDetect {
                 }
             }
         }
-        0
+        if retry {
+            return 0;
+        }
+        self.record_bits(data)
+    }
+
+    /// Record the bit-test switch of an unoptimized function
+    /// ([`kuna_bitswitch`]), when there is one, and request a restart.
+    fn record_bits(&mut self, data: &mut Funcdata) -> int4 {
+        if !data.get_arch().lowered_switch_compiled || !bit_tests_are_switches(data) {
+            return 0;
+        }
+        match kuna_bitswitch::recover(data) {
+            Some((_, rec)) => {
+                let sole = !data.has_restart_pending();
+                self.store.borrow_mut().push(data, rec);
+                data.set_restart_pending(true);
+                if sole {
+                    let recs = self.store.borrow().records(data).to_vec();
+                    crate::p2_lift::kuna_installprobe::offer(data, &recs);
+                }
+                1
+            }
+            None => 0,
+        }
     }
 
     /// Record the first cascade on `swvar` that recovers, and request a restart.
@@ -1621,70 +1679,74 @@ impl ActionLowerSwitchInstall {
             return 0;
         }
 
-        // for each recorded record: jt = data.kunaInstallLoweredSwitch(...).  A
-        // non-null table means the surgery committed; count it so the mainloop
-        // re-iterates and ActionHeritage rebuilds SSA over the corrected CFG.
-        let recs: Vec<KunaLoweredSwitchRecord> = store.records(data).to_vec();
+        let mut recs: Vec<KunaLoweredSwitchRecord> = store.records(data).to_vec();
         drop(store);
-        let mut changed = 0;
-        for (i, r) in recs.iter().enumerate() {
-            let read_home = {
-                let mut store = self.store.borrow_mut();
-                let rec = match store.record_mut(data, i) {
-                    Some(rec) => rec,
-                    None => continue,
-                };
-                rec.value.read_head_operand = false;
-                // A switch a prior restart proved dispatches on the wrong value is
-                // withdrawn; every other switch installs, reading the head operand
-                // unless a verification already fell back to the home storage.
-                if !rec.value.allows_install() {
-                    continue;
+        let changed = install_records(data, &mut recs);
+        self.store.borrow_mut().set_records(data, recs);
+        changed
+    }
+}
+
+/// Install `recs` in order on the raw p-code of `data`, updating each record
+/// as the install leaves it; the number installed.
+///
+/// A non-null table means the surgery committed; counting it makes the
+/// mainloop re-iterate so `ActionHeritage` rebuilds SSA over the corrected CFG.
+pub(crate) fn install_records(data: &mut Funcdata, recs: &mut [KunaLoweredSwitchRecord]) -> int4 {
+    let mut changed = 0;
+    for i in 0..recs.len() {
+        let read_home = {
+            let rec = &mut recs[i];
+            rec.value.read_head_operand = false;
+            // A switch a prior restart proved dispatches on the wrong value is
+            // withdrawn; every other switch installs, reading the head operand
+            // unless a verification already fell back to the home storage.
+            if !rec.value.allows_install() {
+                continue;
+            }
+            // Without a restart-stable name nothing can verify a head-operand
+            // read, so an unnamed switch reads the home storage.
+            rec.value.reads_home() && rec.load_at.is_none()
+        };
+        let r = &recs[i];
+        let compiled = r.compiled;
+        match data.kuna_install_lowered_switch(
+            &r.branch_addr,
+            &r.var_addr,
+            r.var_size,
+            &r.case_vals,
+            &r.case_targets,
+            &r.default_target,
+            r.signed_labels,
+            !read_home,
+            r.load_at.as_ref(),
+            &r.spine,
+            &r.returns,
+            r.linear,
+            r.bits.then_some(&r.calls[..]),
+        ) {
+            Ok(Some((_idx, read_head_operand, strict))) => {
+                crate::p3_dataflow::kuna_unoptimized::keep(data, compiled);
+                let rec = &mut recs[i];
+                rec.value.read_head_operand = read_head_operand;
+                rec.base_shape &= strict;
+                if rec.value.state == ValueState::Verified && rec.value.verified_read != Some(read_head_operand) {
+                    rec.value.state = ValueState::Unchecked;
                 }
-                // Without a restart-stable name nothing can verify a head-operand
-                // read, so an unnamed switch reads the home storage.
-                rec.value.reads_home() && rec.load_at.is_none()
-            };
-            match data.kuna_install_lowered_switch(
-                &r.branch_addr,
-                &r.var_addr,
-                r.var_size,
-                &r.case_vals,
-                &r.case_targets,
-                &r.default_target,
-                r.signed_labels,
-                !read_home,
-                r.load_at.as_ref(),
-                &r.spine,
-                &r.returns,
-                r.linear,
-            ) {
-                Ok(Some((_idx, read_head_operand, strict))) => {
-                    if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {
-                        rec.value.read_head_operand = read_head_operand;
-                        rec.base_shape &= strict;
-                        if rec.value.state == crate::p2_lift::kuna_loweredswitchvalue::ValueState::Verified
-                            && rec.value.verified_read != Some(read_head_operand)
-                        {
-                            rec.value.state = crate::p2_lift::kuna_loweredswitchvalue::ValueState::Unchecked;
-                        }
-                    }
-                    changed += 1
-                }
-                // The CFG no longer matches the record, or the surgery failed: the
-                // CFG is left as-is, and a cascade the previous recogniser would not
-                // have chosen gives way to the one it would.
-                Ok(None) | Err(_) => {
-                    if let Some(rec) = self.store.borrow_mut().record_mut(data, i) {
-                        if !rec.base_shape && !rec.retry {
-                            rec.value.state = ValueState::Withdrawn;
-                        }
-                    }
+                changed += 1
+            }
+            // The CFG no longer matches the record, or the surgery failed: the
+            // CFG is left as-is, and a cascade the previous recogniser would not
+            // have chosen gives way to the one it would.
+            Ok(None) | Err(_) => {
+                let rec = &mut recs[i];
+                if !rec.base_shape && !rec.retry && !rec.bits {
+                    rec.value.state = ValueState::Withdrawn;
                 }
             }
         }
-        changed
     }
+    changed
 }
 
 impl Action for ActionLowerSwitchInstall {

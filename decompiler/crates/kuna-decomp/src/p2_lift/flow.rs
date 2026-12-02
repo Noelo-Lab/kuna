@@ -400,6 +400,14 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// (kuna `elfgotimports`) The import slot the CALLIND `op` calls through, when
+    /// the FunctionSymbol there is no-return, so the call is direct from the flow
+    /// on. See [`kuna_msvcimportcall`](crate::kuna_msvcimportcall). The default
+    /// shell reports `None`.
+    fn noreturn_import_slot(&self, _fd: &Funcdata, _op: OpId) -> Option<Address> {
+        None
+    }
+
     /// Complete set of taken targets supplied for this machine instruction.
     fn stated_jump_targets(&self, _site: &Address) -> Option<&crate::jumptable::StatedJump> {
         None
@@ -451,10 +459,20 @@ pub trait FlowEnvironment {
         None
     }
 
-    /// (kuna) Is the direct BRANCH or bounded CBRANCH `op`, whose target is
-    /// `dest`, an `-O2` tail call to another known function's entry (and so should
-    /// be recovered as a `CALL` + `RETURN` rather than flow-followed into the
-    /// callee)?  See [`kuna_tailcalljump`](crate::kuna_tailcalljump).
+    /// (kuna) Is `dest` an import stub: a known function entry whose first
+    /// instruction, after an optional `endbr`, jumps through a slot at a fixed
+    /// address?  Flow recovers a conditional jump to one as a tail call even in
+    /// a function with no declared extent. See
+    /// [`kuna_is_import_stub`](crate::kuna_tailcalljump::kuna_is_import_stub).
+    fn is_import_stub(&self, _dest: &Address) -> bool {
+        false
+    }
+
+    /// (kuna) Is the direct BRANCH or bounded CBRANCH `op`, or an unbounded
+    /// CBRANCH to an import stub, whose target is `dest`, an `-O2` tail call to
+    /// another known function's entry (and so should be recovered as a `CALL` +
+    /// `RETURN` rather than flow-followed into the callee)?  See
+    /// [`kuna_tailcalljump`](crate::kuna_tailcalljump).
     ///
     /// // STUB(W4): ArchOption tailcalljump — gated on `option tailcalljump
     /// on|off`, default \b false (default-pipeline byte-identical).
@@ -1557,7 +1575,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                             *isfallthru = true; // relative branch is to end of instruction
                         }
                     } else if cursor.is_none()
-                        && self.data.get_size() > 0
+                        && (self.data.get_size() > 0 || self.env.is_import_stub(&destaddr))
                         && self.tail_call_kind(curop, previous, &destaddr) == Some("tailcalljump")
                     {
                         self.recover_conditional_tail_call(curop, &destaddr)?;
@@ -3332,6 +3350,9 @@ truncating the fall-through here"
         if direct.is_none() {
             direct = self.env.msvc_import_slot(&self.data, op);
         }
+        if direct.is_none() {
+            direct = self.env.noreturn_import_slot(&self.data, op);
+        }
 
         // C++ flow.cc:730-731: `if (fc != 0 && fc->getEntryAddress() ==
         // res->getEntryAddress()) res->setAddress(Address());` — while weaving a
@@ -4618,6 +4639,16 @@ impl<E: FlowEnvironment> PcodeEmit for FlowEmit<'_, '_, E> {
             i += 1;
         }
         crate::kuna_localstackviews::record_native(self.fd, op);
+        if self.fd.get_arch().copied_const
+            && outvar.is_some()
+            && matches!(opc, OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT)
+            && vars.len() == 1
+            && vars[0].space.as_ref().is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
+        {
+            if let Some(o) = self.fd.obank_mut().get_mut(op) {
+                o.set_additional_flag(crate::op::pcodeop_addlflags::kuna_liftconst);
+            }
+        }
         self.emitted.push(op);
     }
 }

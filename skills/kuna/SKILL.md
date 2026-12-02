@@ -38,7 +38,8 @@ For a few dozen short functions, `kuna decompile-all ./challenge` is manageable 
 read directly; use a project when assembly or repeated navigation is needed.
 
 Select known targets before decompiling: project export accepts `--functions name1,name2`
-or repeatable `--addr 0x401000`. `--filter REGEX` and `--reachable-from main` are only
+or repeatable `--addr 0x401000`, and either takes `@FILE` (one entry per line, `#` comments)
+for a long list. `--filter REGEX` and `--reachable-from main` are only
 for `functions` and `decompile-all`. Static reachability can miss runtime dispatch.
 
 Use `decompile` for a function needed immediately, a failed function, or an option comparison:
@@ -162,8 +163,8 @@ the recovery assumed, such as bytecode in writable memory being what the file ho
 - `devirtualize: incomplete: ...` in the header means the recovery was cut short or still
   holds protector state. Treat that body as a lead, not as the program.
 - A recovered body is not the function's instructions: `kuna disassemble` shows the stub
-  or interpreter and cannot confirm it. A body can also be wrong with no warning (lost
-  stack-array accesses are the known case), so confirm answer-critical logic by execution.
+  or interpreter and cannot confirm it. A body can also be wrong with no warning, so
+  confirm answer-critical logic by execution.
 - `--deobfuscate off` prints the protected code as it is, for studying the VM itself.
 - A recovery can take minutes and several GiB for one function, and `--max-fn-seconds`
   does not count it (`--max-fn-memory` stops it). In a `--jobs` run a slow one can end as

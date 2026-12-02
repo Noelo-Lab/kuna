@@ -21,9 +21,11 @@
 //!
 //!  1. zero fill (x86 `add [eax],al`, A32 `andeq r0,r0,r0`, Thumb `movs r0,r0`),
 //!     which no function opens with, is never probed;
-//!  2. padding (`nop` of any width, `int3`, a self-`lea`, or a register self-move
-//!     on a 32-bit target) is not probed when the run ends exactly at a known
-//!     function entry: it is the filler in front of that function;
+//!  2. padding (`nop` of any width, PowerPC's `ori rN,rN,0`, `int3`, a self-`lea`,
+//!     or a register self-move on a 32-bit target) is not probed when the run ends
+//!     exactly at a known function entry, or at a decoded instruction that the entry
+//!     of the function in front of the run reaches along its own branches: it is the
+//!     filler in front of that function, or in front of one of its blocks;
 //!  3. padding that ends at undecoded code is probed as before, but an accept is
 //!     planted on the first instruction after it, where the function the walk
 //!     validated begins.
@@ -39,9 +41,9 @@
 //! A refusal is a plain reject, not a body claim: the cursor moves on through the
 //! filler and probes what follows it as before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::listing::Listing;
+use crate::listing::{Listing, RefKind};
 
 use super::{GapDecoder, ProbedInsn};
 
@@ -73,11 +75,13 @@ enum RunEnd {
 pub(super) struct PaddingRuns {
     wide: bool,
     ends: HashMap<u64, RunEnd>,
+    /// The instructions each function entry reaches, read once per walk.
+    bodies: HashMap<u64, HashSet<u64>>,
 }
 
 impl PaddingRuns {
     pub(super) fn new(decoder: &GapDecoder) -> Self {
-        PaddingRuns { wide: decoder.code_space.get_addr_size() > 4, ends: HashMap::new() }
+        PaddingRuns { wide: decoder.code_space.get_addr_size() > 4, ends: HashMap::new(), bodies: HashMap::new() }
     }
 
     /// Classify the gap candidate at `entry` with bounded lookahead.
@@ -95,7 +99,7 @@ impl PaddingRuns {
             if let Some(&end) = self.ends.get(&at) {
                 break end;
             }
-            if listing.function_at(at).is_some() {
+            if listing.function_at(at).is_some() || self.joins_own_function(listing, entry, at) {
                 break RunEnd::Entry;
             }
             // With a declared grid we need the actual destination. Once two
@@ -147,6 +151,33 @@ impl PaddingRuns {
             RunEnd::Other { blocked: false } => Filler::No,
         }
     }
+
+    /// Whether `at` is a decoded instruction in the body of the function in front of
+    /// `entry`: the run is the fill in front of one of its blocks, such as an aligned loop
+    /// head. Code that only another function reaches proves nothing, since it may be a
+    /// function entered behind its own leading `nop`s.
+    fn joins_own_function(&mut self, listing: &Listing, entry: u64, at: u64) -> bool {
+        let Some(owner) = listing.function_containing(entry).map(|f| f.entry) else { return false };
+        if !listing.is_instruction_start(at) || !listing.refs_to(at).iter().any(|r| r.kind == RefKind::Code) {
+            return false;
+        }
+        self.bodies.entry(owner).or_insert_with(|| body(listing, owner)).contains(&at)
+    }
+}
+
+/// The instructions `entry` reaches along its own branches and fall-throughs, without
+/// entering another function.
+fn body(listing: &Listing, entry: u64) -> HashSet<u64> {
+    let mut seen = HashSet::from([entry]);
+    let mut stack = vec![entry];
+    while let Some(vma) = stack.pop() {
+        for r in listing.refs_from(vma) {
+            if r.kind == RefKind::Code && listing.function_at(r.to).is_none() && seen.insert(r.to) {
+                stack.push(r.to);
+            }
+        }
+    }
+    seen
 }
 
 /// Whether `insn` is an all-zero encoding.
@@ -168,13 +199,37 @@ pub(crate) fn is_zero_fill_text(mnemonic: &str, operands: &str) -> bool {
     }
 }
 
-/// Whether `insn` is alignment padding: `nop` of any width, `int3`, a `lea` of a
-/// register into itself, or a register self-move a function cannot open with.
+/// Whether `insn` is alignment padding: a form [`is_padding_text`] names, or an `ori` of
+/// an `rN` register into itself with zero. The SLEIGH spec spells PowerPC's `nop`
+/// `ori r0,r0,0`, and the assembler ends a POWER6 or later fill with the group-ending
+/// `ori r1,r1,0` or `ori r2,r2,0`; on any other target that spells it, it changes
+/// nothing either.
 pub(super) fn is_padding(insn: &ProbedInsn, wide: bool) -> bool {
-    is_padding_text(&insn.mnemonic, &insn.operands, wide)
+    is_padding_text(&insn.mnemonic, &insn.operands, wide) || is_ori_fill(&insn.mnemonic, &insn.operands)
 }
 
-/// [`is_padding`] over an instruction's disassembly text.
+/// Whether `mnemonic operands` is an `ori` of an `rN` register into itself with zero.
+fn is_ori_fill(mnemonic: &str, operands: &str) -> bool {
+    if !mnemonic.eq_ignore_ascii_case("ori") {
+        return false;
+    }
+    let operands: String = operands.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut fields = operands.split(',');
+    match (fields.next(), fields.next(), fields.next(), fields.next()) {
+        (Some(dst), Some(src), Some(imm), None) => {
+            dst.eq_ignore_ascii_case(src)
+                && dst.strip_prefix(['r', 'R']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                && (imm == "0" || imm.eq_ignore_ascii_case("0x0"))
+        }
+        _ => false,
+    }
+}
+
+/// Padding over an instruction's disassembly text: `nop` of any width, `int3`, a `lea` of
+/// a register into itself, or a register self-move a function cannot open with. These are
+/// also the forms [`crate::listing::kuna_falseentry`] reads as filler; PowerPC's `ori`
+/// forms are not, since a `nop` follows each call there and the compiler ends a dispatch
+/// group inside a block with `ori r1,r1,0` or `ori r2,r2,0`.
 pub(crate) fn is_padding_text(mnemonic: &str, operands: &str, wide: bool) -> bool {
     if ["nop", "nop.w", "int3"].iter().any(|m| mnemonic.eq_ignore_ascii_case(m)) {
         return true;
@@ -211,7 +266,9 @@ mod tests {
     fn insn(mnemonic: &str, operands: &str) -> ProbedInsn {
         ProbedInsn {
             len: 1, encoded_len: 1, kind: FlowKind::Fallthrough, is_call: false, is_terminal: false, fall_through: None,
+            post_call_branches: false,
             flows: Vec::new(), mnemonic: Rc::from(mnemonic), operands: operands.to_string(), reusable: None,
+            call_count: 0,
         }
     }
 
@@ -241,6 +298,12 @@ mod tests {
             assert!(!is_padding(&insn("MOV", "EDI,EDI"), wide));
             assert!(!is_padding(&insn("PUSH", "EBP"), wide));
             assert!(!is_padding(&insn("movs", "r0,r0"), wide));
+            for fill in ["r0,r0,0x0", "r1,r1,0x0", "r2, r2, 0x0"] {
+                assert!(is_padding(&insn("ori", fill), wide), "ori {fill}");
+            }
+            for code in ["r3,r2,0x0", "r0,r0,0x1", "r2,r2", "r2,r2,0x0,0x0", "cr0,cr0,0x0"] {
+                assert!(!is_padding(&insn("ori", code), wide), "ori {code}");
+            }
         }
         assert!(is_padding(&insn("MOV", "ESI,ESI"), false));
         assert!(is_padding(&insn("XCHG", "AX,AX"), false));

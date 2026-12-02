@@ -7,10 +7,11 @@ use std::rc::Rc;
 
 use kuna_base::error::KunaResult;
 use kuna_base::xml::Element;
+use crate::kuna_loadmap::LoadMap;
 use kuna_decomp::kuna_loadoptions::{self, LoadOptions, LoadScope};
 
 use crate::engine::{
-    arm_isa_from_env, bootstrap_image, bootstrap_mz_bytes, bootstrap_object,
+    arm_isa_from_env, bootstrap_image, bootstrap_memory_map, bootstrap_mz_bytes, bootstrap_object,
     bootstrap_raw_image, bootstrap_te, bootstrap_te_bytes, bootstrap_xml_image, classify_file,
     xml_root_image, ArmIsa, ConsoleProgram, FileInput, Languages,
 };
@@ -40,8 +41,8 @@ impl<L: Languages + ?Sized> LanguageSource for L {}
 ///
 /// Each setting has a default:
 ///
-/// - **target**: empty, so the input chooses its language. A raw image has no
-///   header to choose from and needs one.
+/// - **target**: empty, so the input chooses its language. A raw image or a
+///   memory map has no header to choose from and needs one.
 /// - **options**: none, so the load reads the process environment. Every
 ///   input puts the environment in force on the calling thread for the load,
 ///   even when another program's options are in force there, and the program
@@ -111,13 +112,24 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// Load an object-format binary: ELF, PE, Mach-O or COFF, as
     /// [`bootstrap_from_object`](crate::engine::bootstrap_from_object) does.
     pub fn object(&self, path: &str) -> KunaResult<ConsoleProgram> {
+        self.load_object(path, None)
+    }
+
+    /// Load an object-format binary from `bytes`, the contents of the file
+    /// `path` names, without reading `path`.
+    pub fn object_bytes(&self, path: &str, bytes: &[u8]) -> KunaResult<ConsoleProgram> {
+        self.load_object(path, Some(bytes.to_vec()))
+    }
+
+    fn load_object(&self, path: &str, read: Option<Vec<u8>>) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         match self.options {
             Some(options) => {
-                bootstrap_object(path, self.target, self.languages, isa, options, false)
+                bootstrap_object(path, read, self.target, self.languages, isa, options, false)
             }
             None => bootstrap_object(
                 path,
+                read,
                 self.target,
                 self.languages,
                 isa,
@@ -178,6 +190,20 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
         let isa = self.resolved_isa()?;
         let _load = self.enter();
         bootstrap_raw_image(path, self.target, base, None, isa, self.languages, None)
+    }
+
+    /// Load a headerless image laid out by `map` into the target's default
+    /// code space: each byte-backed region loads its bytes at its address,
+    /// each zero-filled region reads as unknown memory, and the map's entries
+    /// seed function discovery under their names. `label` is a display name
+    /// for the loaded image and is never opened on disk. Needs a target, and
+    /// an ISA for a 32-bit ARM target. All regions share the default code
+    /// space (unified-space targets); addresses in `map` are in target address
+    /// units and scale to byte offsets on load.
+    pub fn memory_map(&self, label: &str, map: &LoadMap) -> KunaResult<ConsoleProgram> {
+        let isa = self.resolved_isa()?;
+        let _load = self.enter();
+        bootstrap_memory_map(label, self.target, map, self.languages, isa)
     }
 
     /// Load a UEFI TE image, as [`bootstrap_from_te`](crate::engine::bootstrap_from_te) does.

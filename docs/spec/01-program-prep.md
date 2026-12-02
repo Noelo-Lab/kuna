@@ -2202,16 +2202,20 @@ funcsym stream:
   is named at both entries.
   GNU ld writes the TOC form without `addis` whenever the slot is within 32 KiB
   of the TOC, which is every stub of most libraries; lld writes the `addis` form.
-  An image without a `.got` has only pc-relative stubs. A stub is named only
+  Without a `.got`, the loader can resolve only pc-relative stubs. A stub is named only
   when its slot carries an `R_PPC64_JMP_SLOT` relocation, since a GOT entry
   holding a function's address loads with the same instructions, and never at
   or inside a defined function of either symbol table (lld's local `__plt_*`
   stub symbols aside): GCC writes the `pld` sequence itself for a Power10
   `-fno-plt` sibling call, and naming that function after its callee would
-  replace its own name. Every stub is named, so an import that several stub
-  groups call carries its name at each. The TOC forms assume one TOC; a later
-  TOC group of a multi-TOC image computes its slots from the first and
-  normally names nothing. ELFv1 function descriptors resolve separately.
+  replace its own name. Multiple stubs can carry the same import name.
+  For an r2-relative stub, the loader requires a readable, terminated
+  `PT_DYNAMIC` table with `PPC64_OPT_MULTI_TOC` clear in `DT_PPC64_OPT`
+  (or the tag absent). When the linker sets this bit, the caller's TOC
+  can differ from the first group's. Using the first TOC may reach another
+  import's valid jump slot, so the loader leaves r2-relative stubs unnamed.
+  PC-relative and Power10 `pld` stubs still identify their slots directly.
+  ELFv1 function descriptors resolve separately.
   Two ABIs need special handling: PowerPC (ELFv2 `.plt` is a NOBITS data table, not
   decodable code; PPC32 uses its own secure-PLT stub shape), and **MIPS**, which
   has no PLT and no jump-slot relocations at all — its resolver walks the
@@ -2450,6 +2454,10 @@ funcsym stream:
   produces nothing rather than guessing at a number that means something else
   there.
 
+  A `GLOB_DAT`/`JUMP_SLOT` bound to an `STT_GNU_IFUNC` the image defines is not
+  written: the symbol's value is the resolver, and the loader stores the
+  implementation the resolver picks, which no static read can know.
+
   Applying the relocation is only half of it. `.got` is `SHF_WRITE`, so nothing
   downstream would trust a value read out of it, and the constant fold of
   read-only storage is gated program-wide by `option readonly`
@@ -2651,8 +2659,32 @@ funcsym stream:
   renders the read as the import (`importdata`, chapter [09](09-emission.md)):
   `return imported_counter;`, `return environ;`, `stdout`. Painting the slot also
   lets `ActionDeindirect` bind a call through it (`(*dat_e9f30)()` becomes
-  `__cxa_finalize()`), the binding `peimportcall` gives a PE or Mach-O slot. A slot
-  whose symbol the image defines is never taken. `dynrelocs` already fills it in and
+  `__cxa_finalize()`), the binding `peimportcall` gives a PE or Mach-O slot.
+  Because a call or tail jump through the slot resolves to the slot's
+  `FunctionSymbol`, the slot of an import that may be code (a function or
+  untyped symbol, not a data object or a TLS entity: `function_slots`) also
+  takes the import's address-keyed facts: the library prototypes of `libproto`,
+  `libcsigs`, `libctypes` and `libgccsigs` (through `protos::loaded_import_addrs`)
+  and a `noreturn_known` fact. The by-name prototype park cannot stand in for
+  them, because it lands on the first `FunctionSymbol` of that name. When the
+  link has a PLT or `.plt.got` stub for the import, that first symbol is the
+  stub. GNU ld emits a `.plt.got` stub whenever an import is reached both
+  through its slot and through the PLT: a `-fno-plt` object linked with ordinary
+  ones, or an import whose address is also taken. Calls through the slot then
+  printed `strlen()` for `strlen(a0)`. A no-return fact has no by-name route to
+  the slot, so `call *exit@GOTPCREL(%rip)` used to run on into the next function
+  or `halt_missing()` even with no stub. With `importdata` off no symbol is
+  registered at the slot, so its prototypes park nowhere. Its no-return fact
+  falls back to the import's name like any fact whose address names no function.
+  The commit also records each slot whose FunctionSymbol ends up no-return, and
+  the flow makes a call through one direct (chapter [02](02-lift-and-flow.md)),
+  so resolving it does not restart the function.
+  On x86 these address-keyed facts also require the whole slot to be in one
+  readable file-backed load segment, either read-only or sealed by RELRO
+  (`stable_slot`). A writable slot can be reassigned after relocation, so a
+  call through it keeps the import's name and by-name prototype, as before, but
+  no slot prototype and no no-return fact.
+  A slot whose symbol the image defines is never taken. `dynrelocs` already fills it in and
   folds it to the object (`exported_value`, `&exported_value`), and `externref` would
   stop that fold. The same holds for a local GOT entry (`RELATIVE` to an in-image
   object) inside RELRO, which the fold above already renders as the object. A
@@ -3108,7 +3140,16 @@ slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
 (`decompiler/crates/kuna-console/src/engine.rs (object_import_slot_stash)`), so
 they commit with that pass's facts and the call in `if (f) f(x);` binds to `f`.
-Other images are unaffected.
+For a MIPS relocatable object, a weak OBJECT or untyped address reference
+without call evidence gets a sized data symbol on the nullable pointer word.
+For example, reading the address of `optional_word` yields
+`ptr_optional_word`, while reading the word it points to yields
+`*ptr_optional_word`. The label also applies to a word allocated for a
+read-only pointer relocation. ELF class supplies the slot width. If any
+symbol of the object, defined or undefined, already has the proposed name,
+the synthetic word stays anonymous.
+Linked ELF images retain their usual `importdata` behavior.
+
 Undefined weak MIPS and x86-64 code-address operands in relocatable ELF objects
 also retain their nullable identity before SSA. The relocation walker
 `decompiler/crates/kuna-analysis/src/loader/kuna_nullable_reloc.rs (references)`
@@ -3268,9 +3309,14 @@ and the image entry both point at a 24-byte `.opd` record — code address, TOC 
 environment — so selecting a function by name used to decode the record as
 instructions. For a linked (`ET_EXEC`/`ET_DYN`) PowerPC64 ELF whose `e_flags` ABI
 field is 0 or 1 and whose `.opd` is file-backed, the image entry, every
-8-aligned function symbol defined in `.opd` and every `.dynamic` function pointer
-(`DT_INIT`, `DT_FINI` and the `DT_INIT_ARRAY`/`DT_FINI_ARRAY` elements) are read as
-descriptors. A descriptor
+8-aligned function symbol defined in `.opd`, every `.dynamic` function pointer
+(`DT_INIT`, `DT_FINI` and the `DT_INIT_ARRAY`/`DT_FINI_ARRAY` elements) and every
+other 8-aligned `.opd` word are read as descriptors, so a local function that only a
+data pointer names in a stripped image still gets its TOC. A named address is
+validated as before; a word only the scan reads also makes a descriptor of a final
+record shorter than 24 bytes, but not of a zero code word, nor of the TOC word right
+behind a descriptor already read, since two descriptors lie at least 16 bytes apart.
+A descriptor
 is used only when its code word is 4-aligned and lands on file-backed bytes of an
 `SHF_ALLOC|SHF_EXECINSTR` section; the loader's symbol stream and image entry then
 carry that code address, and every name at it is kept as an alias, so `answer`,
@@ -3370,8 +3416,11 @@ JNI_OnLoad, a bounded instruction walk follows the environment through
 GetEnv or AttachCurrentThread and the class through FindClass. At a proven
 RegisterNatives call it resolves the constant table and count, checks the
 relocated name and descriptor and the executable implementation address, and
-binds each unambiguous Java method at that address. The walk stays inside
-JNI_OnLoad, so a registration made by a helper it calls is not recovered. A
+binds each unambiguous Java method at that address. Registration sites are
+collected in JNI_OnLoad. The walk can inspect a straight-line local helper
+to determine which caller values survive its return; a helper
+that stores through an address the walk cannot evaluate is treated as an
+unmodelled call. A
 table, or a class, name or descriptor string, that the walk stores into or
 whose address it passes to code it does not model is not read from the image,
 because its contents may differ at run time. The entries are available
@@ -3384,6 +3433,52 @@ generic object reference until the static/instance distinction is known.
 A JNI long export with a reference argument supplies input types while its
 return is recovered from code. A short export name alone supplies neither the
 Java descriptor nor the static/instance flag.
+
+On these Android targets, `jnicalls` recovers calls in the other direction.
+It is off by default, an exception to the rule that a target-gated pass ships
+on: across 13 real APK libraries (C++ JNI code, Flutter, Xamarin) it resolved
+one Java call, and its load-time walk added 8.4% instructions on the ARM Xamarin
+runtime `libmonodroid.so`, over the 5% speed budget. No mode preset enables it;
+`--option jnicalls on` runs it, which pays off on a library whose C code calls
+Java through `JNIEnv` directly. Without it a native JNI call prints with no
+Java target, and `java_calls` and Java `xrefs` rows are absent.
+It starts at the VM initialization hook and native functions with an established
+JNI environment. A short JNI export or a primitive-only long export can also
+yield a candidate when the same native function looks up a constant class,
+looks up a method with a valid descriptor on that class, and uses the ID in
+a matching JNI invocation. This candidate retains the unresolved ABI and is
+local to that function. A p-code walk of at most 8,192 instructions from the
+native entries follows loads from the NDK interface
+through the target calling convention. It tracks class references, method
+lookups and their raw JVM descriptors through register copies, spills, helper
+arguments and returns, and fixed cache fields. Initialization and cache writes
+are analyzed for the image before a function is selected. Writes that can
+conflict, an address passed to an unknown writer, and control-flow alternatives
+limit the result to candidates or an unknown lookup. A cached value is always
+a candidate set that includes an unknown lookup, and a call inside a helper is
+always incomplete, because code the walk does not reach can store another ID
+or call the helper with one. A call is complete only when the JNI entry, or
+JNI_OnLoad, looks up its ID itself on every path. A class name identifies the
+class used for lookup; class loaders, inheritance and virtual dispatch can change
+the runtime implementation. A native address identifies each invocation and its
+lookup evidence. Exact keys can be queried in either direction in `xrefs`.
+Ordinary, A and V forms share the symbolic target even when the argument values
+are unavailable. The JVM method is reported independently of the native call ABI.
+An inlined C++ JNI call or a call through a locally bound wrapper can retain its
+lookup. Calls through a preemptible external wrapper can resolve to another
+library at runtime and leave that edge unresolved.
+
+`ndkbinder` recognizes the Android NDK Binder class definition import and
+recovers the interface descriptor and the create, destroy and transact
+callbacks passed to it. Proven callbacks receive NDK prototypes and stripped
+implementations can acquire a service-specific name. The transaction number
+is a native input to the dispatch callback. Native comparisons and recovered
+switch destinations associate it with a branch or case. For a matching
+transaction-name registration, array index zero corresponds to transaction one.
+The analysis associates names with the same class object and uses the ELF's
+relocations and string data. Numeric cases remain visible without a supported
+name, including when evidence for the name is ambiguous. Options are applied
+at symbol import before publishing the image facts.
 
 The always-on core, in pass order (`passes.rs (passes_for)`):
 
@@ -3643,7 +3738,9 @@ moves.
   emits the same signature at every concrete address the format resolver reports.
   This is required on PE, where the IAT slot and its `FF 25` veneer are separate
   `FunctionSymbol`s with the same name and a direct call reads the veneer's
-  prototype by entry address.
+  prototype by entry address. On ELF the address list also holds each code
+  import's `GLOB_DAT` slot, which `elfgotimports` registers as a second
+  `FunctionSymbol` of the import's name (see the ELF GOT data imports above).
   ELF relocatable objects also contribute the loader's proven external code targets,
   including undefined `STT_NOTYPE` symbols reached by call relocations. Their
   synthetic target addresses receive the same signature as ordinary imports;
@@ -7428,7 +7525,12 @@ a named function is re-emitted as a "new" start and picks up a generated
 function start in its own right, which would yield a phantom entry that decodes
 mid-instruction to an empty body. The mask is gated to `Architecture::Arm`: on a
 byte-aligned ISA an odd entry address is genuine (x86-64 fixtures have real
-functions at `0x40071d` and `0x1357`), and AArch64 has no Thumb state. A
+functions at `0x40071d` and `0x1357`), and AArch64 has no Thumb state. On
+PowerPC64 ELFv1 a function symbol's value is its descriptor's address in `.opd`, not
+code, so the funcsym set holds the code word of that descriptor
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (symbol_code)`), and the
+names the Listing walk gives its seeds use the same mapping, the descriptor's name
+standing for a `.name` code symbol at the same code. A
 discovered ARM `main` whose GOT pointer had the Thumb LSB set
 also emits its own `TMode=1` paint (a stripped binary has no `$t` symbol to paint
 from). On a confirmed Cortex-M image the ELF `e_entry` seed is additionally
@@ -7732,11 +7834,10 @@ code word states its own size, as the `.name` symbols of the dot-symbol ABI (GCC
 bytes and is left out. A function whose code is itself 24 bytes is filtered like any
 other; so is a dot-symbol function whose `.name` symbol a stripped image did not keep,
 which under-protects a longer one and lets the descriptor's 24 bytes cover what follows a
-shorter one. The Listing walk is not seeded with the code behind ELFv1 symbols, so a call
-an exported body makes, or a descriptor with no symbol, may be seen by nothing but the
-guesses the rule drops: a start that the code word of a descriptor at any aligned
-`.opd` word names, or that a `bl` in executable code targets, is kept
-(`entry/mod.rs (elfv1_named_starts)`). The rule trusts the size: a symbol-less routine
+shorter one. A start that the code word of a descriptor at any aligned `.opd` word
+names, or that a `bl` in executable code targets, is kept
+(`entry/mod.rs (elfv1_named_starts)`): the Listing walk starts at those code words
+(§1.6), and the rule keeps them for the passes that run without it. The rule trusts the size: a symbol-less routine
 that hand-written assembly places inside another function's `.size`, and that only a
 data pointer reaches, loses its pattern start, as does one behind an ELFv1 descriptor
 symbol that states more than its code, such as 24 or 16 bytes for 8, with no `.name`
@@ -8366,7 +8467,12 @@ is attached only after the load-time passes run
 
 The build: seed with the union of real funcsym entries and the §1.5 oracle
 discoveries, exec-filtered and deduped (`passes.rs (listing_seeds)`), plus the full
-prologue-pattern starts when `funcstart_patterns` is on. The walk
+prologue-pattern starts when `funcstart_patterns` is on. On PowerPC64 ELFv1 a function
+symbol names a descriptor in `.opd`, which the executable-section filter drops, so the
+funcsym entries are the descriptors' code words, and the code word of every other
+validated `.opd` descriptor seeds the walk too: a stripped image keeps the descriptors of
+local functions whose address is taken, so a routine that only an export calls is found
+and the export is not sized across it. The walk
 (`decompiler/crates/kuna-analysis/src/listing/walk.rs (walk)`) is a two-level
 worklist mirroring the S2 flow-follower's design without its weight: an outer
 function worklist (every direct CALL target becomes a new function entry — the
@@ -8378,6 +8484,16 @@ through sinks, and offers the successors it found to a `Successors` sink rather
 than pushing them onto a worklist itself, so a driver that routes successors
 somewhere else still runs the identical decode-and-claim policy. Indirect targets are recorded
 with their computed/indirect predicates but contribute no static successor.
+
+Call and branch targets retain their own roles from p-code classification
+through the cached and stored Listing records. An instruction can call a
+callee and then branch to a local continuation, as SPARC calls with a delay
+slot do. The walk and raw function scan offer only the direct call target as
+a function entry; the continuation stays in the caller's instruction walk.
+A branch target cannot corroborate a callee or its no-return metadata.
+AIF gap validation follows that continuation only when a branch can bypass
+the call; when every branch exit comes after the call, the plain gap walk
+ends the body there (§1.6).
 
 (kuna) Assembly capture retains operand bodies as per-instruction `String`s,
 but mnemonic spellings repeat heavily across a Listing. The walker interns each
@@ -9404,7 +9520,10 @@ it, or an aligned pointer-sized word in an allocated section holds its address; 
 lies within the first word of a hole that a return, a direct unconditional jump or a
 no-return call opens (the word admits the function behind a one-word A32 literal
 pool); or the instruction ending exactly at it is alignment padding (`nop`, `int3`,
-a self-move or self-`lea`), a return or an unconditional jump. A hole a computed jump
+a self-move or self-`lea`, or PowerPC's group-ending `ori r1,r1,0` or `ori r2,r2,0`,
+which the assembler writes as the last word of a fill; PowerPC's `nop`, which decodes
+as `ori r0,r0,0`, follows each call and is no boundary), a return or an unconditional
+jump. A hole a computed jump
 opens has no such boundary, which is exactly the unresolved-switch case. Like an
 uncorroborated refusal under `aif precise`, a refused fragment still consumes its
 body so the cursor
@@ -9429,9 +9548,20 @@ in front of one kuna already has; zero halfwords around ARM literal pools are
 accepted the same way, and an accepted zero run swallows the function behind it. A
 candidate whose first instruction is filler is therefore classified by the run of
 filler it opens. Zero fill (x86 `add [eax],al`, A32 `andeq r0,r0,r0`, Thumb
-`movs r0,r0`) is never probed. Padding — `nop` of any width, `int3`, a self-`lea`,
-or a register self-move on a 32-bit target — is not probed when the run ends
-exactly at a known function entry; when it ends at undecoded code the candidate is
+`movs r0,r0`) is never probed. Padding — `nop` of any width, a PowerPC `ori` of a
+register into itself with zero (the `nop` the SLEIGH spec spells `ori r0,r0,0`, and the
+group-ending `ori r1,r1,0` or `ori r2,r2,0` the assembler ends a POWER6-or-later fill
+with), `int3`, a self-`lea`, or a register self-move on a 32-bit target — is
+not probed when the run ends exactly at a known function entry, or at a decoded
+instruction in the body of the function in front of the run, the code its entry
+reaches along its own branches and fall-throughs without entering another entry: the
+run is then the filler in front of that function, or the alignment in front of one of
+its own blocks (GCC aligns loop heads and labels with the same `nop`s). Code that only
+another function reaches may be a function that opens with `nop`s, entered past them,
+so fill in front of it is probed as before, even when that code loops back to itself.
+Only the gap walk reads PowerPC's `ori` forms as padding: the `falseentry` run-in test
+does not, since a `nop` follows each call there and the compiler ends a dispatch group
+inside a block with `ori r1,r1,0` or `ori r2,r2,0`. When the run ends at undecoded code the candidate is
 probed as before, but an accept is planted on the first instruction after the
 padding, since that is where the function the walk just validated begins. Padding
 is never refused outright in front of undecoded code because it is also a
@@ -9469,9 +9599,28 @@ acceptance and fingerprint stay the `save` candidate's, and only the plain gap w
 applies it. Over 117 Debian SPARC32 images it moves 12 entries in 11 images back
 eight bytes, each onto a true start, and changes no count; GCC 14 stripped
 `-m32` images scored against their unstripped twins move 29 entries, all onto the
-symbol address. Two prefixes are not recognised: a frame size whose low ten bits
-are zero, which GCC builds with a lone `sethi`, and SPARC64's `sethi; xor`, since
-the pass runs only where `%g1` is four bytes.
+symbol address. A frame size whose low ten bits are zero, which GCC
+builds with a lone `sethi`, is not recognised by this SPARC32 rule.
+
+(kuna) On SPARC64, the plain gap walk can instead accept an untrained
+`sethi; xor; save` entry
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_sparcprologue.rs (v9_entry)`,
+always on with `aif`, inert on every other target). The first two instructions must build a
+16-byte-aligned negative frame size outside the immediate range in one
+temporary; `save` must add it to `sp` and write `sp`. The three words must
+be unclaimed in the same executable gap, and the body must pass the usual
+subroutine walk with call or branch corroboration. The ordinary fingerprint
+and bracket rules still apply to other candidates. Over 157 Debian sid
+SPARC64 images scored against their debug symbols, the 11 new entries that
+open with this sequence are all true starts.
+
+(kuna) When an instruction models both a call and a return, the plain AIF gap
+walk (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_callresume.rs`)
+treats the return as a body boundary if the instruction has no
+fall-through and every branch exit is reached only after the call.
+Resumption through these branches stays available to the regular
+recursive walk; it does not justify claiming the next gap in a speculative
+body. A branch that can bypass the call continues to validate in AIF.
 
 (kuna, GH-299) No gap entry starts on a literal-pool word: `aifpoolslide`
 (default-on; `decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifpoolslide.rs`).
@@ -11286,6 +11435,44 @@ straight run just above the comparison, with neither register written in
 between, counts as the selector. A check inside the near window is read as
 before, the nearest one counted with the comparison's constant in range.
 
+Two more MSVC shapes are crossed the same way. A head that several decoded
+branches enter is crossed when all of them sit in one straight run: every
+instruction from the first branch to the last is decoded and falls into the
+next, none after the first is entered by a branch, none writes a register the
+slice still wants (nor calls where the calling convention does not preserve
+one), and the run holds as many branches to the head as the walk filed. Every
+path into the head then leaves the run's first branch with the values the slice
+wants, so the slice goes on from it. That is MSVC's `if (a && b && c) { ...;
+continue; }` above a switch, each failed test a jump to the dispatch block and
+the guarded arm ending in `jmp`. Branches from two runs, a run another branch
+enters, or a run that loads another base between its branches stop the slice as
+before. The branches are the ones decoded when the walk reaches the jump, and
+the breadth-first walk may not have decoded the end of the run yet, so the
+straight code the last decoded branch falls into is decoded here up to where it
+stops falling through: once it writes such a register, calls where the calling
+convention does not preserve one, or is entered by a branch, it must not branch
+or fall into the head. As with a head one branch
+enters, a branch from elsewhere that the walk decodes only later is not seen,
+and the base read is the one the decoded paths into the head carry. The
+other shape is MSVC's byte-index (two-level) switch: `movzx eax,
+byte ptr [rdi+rbx+map]; mov ecx,[rdi+rax*4+table]`, whose `cmp ebx,0x23; ja`
+bounds the byte table's index and not the jump table's. When the selector,
+followed up from the table-address sum, reaches a byte or halfword load, that
+instruction is folded after the slice instructions that run before it; if its
+address is a constant-based map at an unknown index, the selector goes on to the
+map's index, and a check of that register counts map entries. The jump table
+then has one entry per value the first that many map entries take, read out of
+the read-only image, and they must be every value from zero to the largest: a
+map that skips a value is not read. Those are the entries the code reads only
+when the map's index reaches its address scaled by exactly the entry width
+(`[rdi+rbx+map]` for a byte, `[rdi+rbx*2+map]` for a halfword, counting any
+`shl` or `lea` scaling between the check and the load) and the entry is
+zero-extended: a byte map indexed `*2`, or a halfword map indexed `*1`, reads
+other bytes than the first that many entries, and a sign-extended (`movsx`)
+entry with its top bit set indexes below the table, so neither is read. A check
+inside the near window keeps its reading, so only a read that crossed, or a far
+check, counts through a map.
+
 Over 831 binaries (decbench x86-64, ARM and i386 PE at three optimization
 levels, MSVC and MinGW x64 PEs, Rust, AArch64 and system libraries up to
 libavcodec) the reference walk reads 154 more switches in 33 binaries and no
@@ -11328,6 +11515,60 @@ from `char *(char *,int *)` to `unsigned long(unsigned long,unsigned long)`,
 `execute_command`'s `struct_69 *` to `unsigned long`), as do dash's
 `subevalvar` and `evaltreenr` and coreutils `numfmt`'s `main`. With `protoorder
 off` those functions come out the same with the option on and off.
+
+*What is left unread* (`decompiler/crates/kuna-analysis/src/listing/kuna_unreadtable.rs`,
+always on in the reference walk, read-only). A table the reader cannot bound
+leaves its case bodies undecoded, and an answer that is missing what they
+reference used to look like any other answer. Each computed jump on a register
+that no read turned into a switch or a call table by the time the walk ends is
+kept with its p-code, and classified only when a query asks
+(`XrefIndex::unread_tables`), in the mode the walk decoded it in. The straight
+run above the jump is stepped back over as the table reader's slice is, but
+every operation the target is computed from is followed (a mask, a rotate's
+halves, any scaling: MIPS's `jr` and ARM's `bx` clear the ISA bit of their
+target, Thumb's `orr r2, r2, #1` sets it, and PowerPC's `slwi` is a rotate under
+a mask), only those operations are kept, and what they compute from constants
+is written as a constant. An instruction whose p-code branches within itself
+(x86's `bsf` loop, a `cmov` skip) is no straight-line function of what it
+reads, so what it writes counts as read from above: `bsf` starts its count at
+zero, and taken straight, every index it produced would fold to the first case.
+The step back stops 64 instructions up, at the function's entry, or after 32
+instructions that compute nothing it wants (3 once it holds a load: MIPS
+schedules a table's load well above its `jr`, while a pointer fetch is settled
+at once), and as soon as it holds a load once the frame is popped (a positive
+constant added to the stack pointer): a pointer table read after the epilogue
+is a tail call's, and an entry added back to its base needs nothing further up.
+A slice that neither scales a value, reads a narrow entry, nor adds a loaded
+value to another reads no table and is settled there. The kept operations are
+then folded with the table reader's own lattice, with no cap on the values
+carried, once per choice of the value left unknown as the index: everything
+read from above the run, one register read from above, or what one read of
+memory yields. Every other register read from above, and every other read of a
+fixed address, is a stand-in base no image maps, so a base hoisted out of
+reach, loaded from the GOT (MIPS and PowerPC PIC) or spilled to the stack
+counts as a base. Addresses wrap at the pointer width, so Thumb's `tbb [pc, ip]`
+after `add.w ip, r1, #-1` reads its table at `pc`. The jump indexes a table
+when a fold reaches a case address: a delta or compact-table entry added back
+to its base, or an entry added to its own address (glibc's AArch64 `memcpy`); a
+table at a constant address must be read at an index scaled by the entry's
+width (a byte entry unscaled), which MIPS PIC's local tail call `lw t9,
+%got(page)(gp); addiu t9, t9, %lo(f); jr t9` is not. A pointer read at an index
+scaled by the pointer width counts only where it cannot be a structure's array
+of function pointers called in tail position: before the frame is popped, and
+either at a constant address whose first two entries, read out of any section
+with file content (a computed goto's labels in `.data.rel.ro`), land in the
+jump's executable section and are not all function entries the walk knows (the
+walk's own call-table rule; perl's `PL_check[type](op)`, glibc's
+`svcauthsw[flavor]`), or indexed off a register read from above a run that
+stops short of the function's entry (gcc `-fipa-ra`'s base in MIPS `t0`; at the
+entry that register is an argument, `o->fn[i](x)`). A jump through a pointer
+reads at an unscaled offset from an unknown and is no table: a structure field,
+a vtable slot, a PLT stub's `ldr x17, [x16, #off]`, MIPS PIC's `lw t9,
+%call16(f)(gp)`, i386's `jmp *0xc(%ebx)`. A returned function pointer reads
+nothing, a forwarding veneer branches on memory, and a return is no computed
+jump. `kuna xrefs` reports these jumps in `coverage.unread_tables` and
+`coverage.notes`: for `--from` the function that dispatches from one or the
+jump itself, and for a `--to` that finds nothing.
 
 (kuna) Both reads stop at the engine's own jump-table ceiling,
 `Architecture::max_jumptable_size` — 1024 unless `option jumptablemax <n>` raises
@@ -11686,9 +11927,10 @@ a `_gfortran_` prefix), widened by a Rust wildcard list (`core::panicking::panic
 `runtime.throw`, `runtime.goexit`, …) when source-language detection fires (§1.4),
 or replaced by the PE/Mach-O list (`__fastfail`, `_invoke_watson`, the same GNU
 Fortran block, plus the shared C names) off-ELF. The scan mirrors the exact symbol
-streams the loader installs and emits the *install* address — for a UND import, the
-PLT-stub address, since the `.dynsym` entry is address 0 and demangling means a
-raw-name lookup would miss. One name is matched only as an import and only as
+streams the loader installs and emits the *install* address. For a UND import that
+is the PLT-stub address, since the `.dynsym` entry is address 0 and demangling
+means a raw-name lookup would miss. It is also the import's `GLOB_DAT` slot, the
+`FunctionSymbol` that a `-fno-plt` call through the slot resolves to. One name is matched only as an import and only as
 spelled: `__stack_chk_fail_local`, which glibc `debug/stack_chk_fail_local.c`
 declares `noreturn`, at each import resolver address and each relocatable
 object's undefined code extern, so its call prints `// no-return` and nothing
@@ -11784,8 +12026,11 @@ from the Known-flagged functions, then sweep the call graph to a fixpoint with
 no-return only when its last *real* instruction — trailing NOP padding skipped,
 closing exactly the blind spot above — is a CALL or tail JMP to a terminal-set
 member, AND no RETURN exists in the body, AND no computed jump exists, AND every
-static branch target stays inside the reachable body or is itself terminal. Each
-conclusion joins the terminal set and re-enqueues callers, so a wrapper-of-a-wrapper
+static branch target stays inside the reachable body or is itself terminal. A
+conditional last instruction (a `jcc`, a predicated call), or one that both calls
+and branches (a SPARC call and its continuation), does not qualify: only direct
+call targets are callees, and the rule cannot tell whether a branch edge bypasses
+the call. Each conclusion joins the terminal set and re-enqueues callers, so a wrapper-of-a-wrapper
 converges (sweeps bounded by candidate count + 2). This catches the canonical miss:
 a cold wrapper like coreutils' `xalloc_die` — single-digit call sites, under the ≥3
 threshold; `call abort` followed by padding, invisible to the evidence predicate —
@@ -11863,8 +12108,11 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   terminal callee as ending its path, and concludes no-return iff no RETURN is
   reachable and at least one path ends at such a transfer. Every uncertainty — a
   reachable RETURN, an unresolved indirect jump, an escape to a possibly-returning
-  neighbour, a call with no modelled fall-through — answers "returns". (ida) The
-  one recorded over-conclusion and its fix: a GCC `-O2` hot/cold-split check
+  neighbour, a call with no modelled fall-through — answers "returns". Only a plain
+  call (no branch, no predicate) to terminal callees ends a path; a jump follows
+  each static target, any of which may end at a terminal entry, and an instruction
+  that also models a return, as a SPARC call does, counts as a reachable RETURN.
+  (ida) The one recorded over-conclusion and its fix: a GCC `-O2` hot/cold-split check
   (`jcc <.cold>` where the cold fragment is `call abort`) was short-circuited like
   an unconditional transfer, skipping the returning fall-through arm and marking
   the whole `quotearg_*` family no-return; a conditional jump now walks both arms,
@@ -11983,6 +12231,26 @@ the C++ inheritance chain modeled by composition:
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
+- (kuna) `decompiler/crates/kuna-sleigh/src/kuna_mappedimage.rs (MappedLoadImage)`
+  backs `Bootstrap::memory_map` over a checked `LoadMap`. Each `MappedRegion`
+  holds either its own `Arc<[u8]>` slice or zero fill and publishes one section
+  (`CODE` when executable, `NOLOAD` when zero-filled, `READONLY` when
+  byte-backed without write access) and one segment; `get_readonly` reports only
+  byte-backed regions without write access, so zero-filled regions read as zero
+  bytes without folding into constants.
+
+(kuna) **Image views for whole-image walks.**
+`decompiler/crates/kuna-analysis/src/kuna_imageview.rs (ImageView)` lets the
+whole-image walks read any mapped image without an `object::File`:
+`ObjectView` wraps an `object::File` and `MappedView` wraps a memory map's
+`MappedBytes`.
+`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (build_in)`,
+`build_with_focus_in`, `discovery_seeds_in`, `unread_tables_in`, and
+`decompiler/crates/kuna-analysis/src/analyzers/strings/kuna_stringinv.rs (inventory_in)`
+operate over `&dyn ImageView`, while the `object::File` entry points wrap them
+with identical results. Object-only refinements (symbols, GOT, PIC base, mapping
+markers) stay off when `ImageView::object` returns `None`, and the decode-mode
+context stays whatever the loader painted.
 
 The real-binary path of §1.2 is the fourth binding, console-side: `bootstrap_from_object`
 plays the leaf role itself — it resolves the language from the object header
@@ -12056,6 +12324,17 @@ The same symbol walk records integer formatting traits in
 LowerHex, UpperHex, Octal, Binary, LowerExp and UpperExp retain exact type and
 trait identity; the Display-only map is derived from these facts without another
 object parse. Unknown or conflicting aliases invalidate the shared address.
+
+The same walk can retain the complete seventeen-byte AMD64
+`core::fmt::Arguments::new` body in `Architecture::rust_fmt_constructors` through
+`decompiler/crates/kuna-analysis/src/analyzers/sourcelang/kuna_rustfmtconstructor.rs`.
+The full unambiguous symbol and exact symbol size, single executable immutable
+mapped extent, complete relocation coverage and absence of overlapping relocations
+are required. Conflicting aliases, an extra tail, changed instructions or mapping
+overlays reject the profile. The protected bytes are rechecked against the current
+loader by P9. This image fact describes the actual two-word return and two scratch
+stores; it does not authorize transport without P9's version, ABI, current frame,
+live descriptor, effect and whole-owner checks. No prototype is inferred or changed.
 
 ### MIPS lazy-binding imports
 

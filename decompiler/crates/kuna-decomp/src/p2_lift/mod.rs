@@ -29,9 +29,11 @@ pub mod kuna_loweredswitchlabels;
 pub mod kuna_loweredswitchvalue; // (kuna) prove a re-rolled lowered switch reads the value its cascade compared
 pub mod kuna_loweredswitchexact; // (kuna) keep a re-rolled lowered switch only when it is its compare tree
 pub mod kuna_loweredswitchkeep; // (kuna) withdraw a re-rolled switch the function prints worse with
+pub mod kuna_installprobe; // (kuna) decide a bit-test switch's install before restarting for it
 pub mod kuna_loweredswitchpath; // (kuna) install a lowered switch along the raw paths of its compare tree
 pub mod kuna_loweredswitchheads; // (kuna) try a lowered-switch cascade behind every head on its variable
 pub mod kuna_o0switch; // (kuna) how an unoptimized function's compare chain was compiled: a switch or an if-chain
+pub mod kuna_bitswitch; // (kuna) re-roll a switch an unoptimized function lowered to a constant-mask bit test
 pub mod kuna_noreturn_externmatch; // (kuna) angr incorrect-duplication-chcon: name-matched extern no-return
 pub mod kuna_noreturnextern; // (kuna) angr tail-tail-bytes-ret-dup: undefined-extern name-based no-return
 pub mod kuna_tailcalljump;
@@ -56,6 +58,7 @@ pub mod kuna_x64syscall; // (kuna) give the x86-64 SYSCALL user-op the Linux ABI
 pub mod kuna_syscallregs; // (kuna) give the ARM/AArch64/RISC-V/MIPS/PowerPC system-call user-op its register effects
 pub mod kuna_msvcstrappend; // (kuna) collapse an inlined MSVC std::string push_back/append diamond into one call
 pub mod kuna_fastfailnoreturn; // (kuna) a Windows `int 0x29` (__fastfail) ends the flow instead of unbalancing the stack
+pub mod kuna_x86gotslot;
 pub mod kuna_msvcimportcall; // (kuna `msvcsig`) a call through an import slot with a locked MSVC prototype is direct from the flow on
 pub mod kuna_mipsunaligned; // (kuna) lift a MIPS lwl/lwr-style unaligned pair as one whole access
 pub mod kuna_memtag; // (kuna) lift the AArch64 memory-tagging instructions with their tag effect
