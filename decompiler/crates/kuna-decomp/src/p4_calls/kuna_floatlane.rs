@@ -45,12 +45,14 @@
 //! mask (`xorps`, `andps`, `orps` with a constant the sign or magnitude bits
 //! fill, which `kuna_signmask` folds), so a logical operation is read lane
 //! by lane ([`Walk::logical`]): a sign or magnitude mask writes the low lane
-//! and leaves the bytes above it what they were, or the sign bit alone where
-//! they were zero. clang's `float neg(float *p) { return -*p; }` (`movss`,
-//! then `xorps` with the sign bit in every lane) returns its low lane. Bytes
-//! a call leaves above the float or the nothing its callee returns are
-//! undefined ([`clobbered`]), and so is anything a logical operation combines
-//! with them, while a zero extension leaves zero.
+//! and, in an operation SLEIGH splits into float lanes, leaves the bytes above
+//! it what they were, or the sign bit alone where they were zero (a whole
+//! 16-byte `pand` or `pxor` works on integer lanes). clang's `float
+//! neg(float *p) { return -*p; }` (`movss`, then `xorps` with the sign bit in
+//! every lane) returns its low lane. Bytes a call leaves above the float or
+//! the nothing its callee returns are undefined ([`clobbered`]), and so is
+//! anything a logical operation combines with them, while a zero extension
+//! leaves zero.
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype;
@@ -469,7 +471,7 @@ impl Walk {
             }
             OpCode::CPUI_INT_AND | OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR => {
                 let (Some(a), Some(b)) = (op.get_in(0), op.get_in(1)) else { return Bytes::Other };
-                self.logical(data, op.code(), a, b, off, pos, computed)
+                self.logical(data, op.code(), (a, b), v.get_size() > HALF, off, pos, computed)
             }
             OpCode::CPUI_INT_ZEXT if upper => {
                 match op.get_in(0).and_then(|i| data.vbank().get(i).map(|n| (i, n.get_size()))) {
@@ -484,22 +486,26 @@ impl Walk {
     }
 
     /// The four bytes `[off, off+4)` the logical operation `code` writes from
-    /// `a` and `b` at byte `pos` of the lanes, lane by lane. A constant lane
-    /// of zero or all ones clears the bytes or leaves the other operand's; a
-    /// sign or magnitude mask flips, clears or sets their sign bit, which
-    /// leaves bytes above the low lane what they were (the sign bit alone
-    /// where they were zero) and marks the low lane `signed`. Where both
-    /// operands are values the operation writes the bytes itself: a low lane
-    /// is `computed`, and a high lane is left over only where one operand's
-    /// is undefined or both are the function's inputs a mask signed
-    /// (`copysignf`'s two `andps` and `orps`), and is data otherwise.
+    /// its operands `a` and `b` at byte `pos` of the lanes, lane by lane. A
+    /// constant lane of zero or all ones clears the bytes or leaves the other
+    /// operand's; a sign or magnitude mask flips, clears or sets their sign
+    /// bit and marks a low lane `signed`. Above the low lane it leaves the
+    /// bytes what they were (the sign bit alone where they were zero), but
+    /// only where the operation works in float lanes: SLEIGH splits `xorps`,
+    /// `andps` and the `pd` forms into lanes, while a `whole` 16-byte
+    /// operation is `pand`, `pxor` or `por` on integer lanes (or `orps`), and
+    /// there the high lane is data. Where both operands are values the
+    /// operation writes the bytes itself: a low lane is `computed`, and a
+    /// high lane is left over only where one operand's is undefined or both
+    /// are the function's inputs a mask signed (`copysignf`'s two `andps` and
+    /// `orps`), and is data otherwise.
     #[allow(clippy::too_many_arguments)]
     fn logical(
         &mut self,
         data: &Funcdata,
         code: OpCode,
-        a: VarnodeId,
-        b: VarnodeId,
+        (a, b): (VarnodeId, VarnodeId),
+        whole: bool,
         off: i32,
         pos: i32,
         computed: Bytes,
@@ -512,7 +518,7 @@ impl Walk {
             (Some(p), Some(q)) if upper => {
                 return match apply(code, p, q) {
                     0 => Bytes::Zero,
-                    SIGN => Bytes::Signbit,
+                    SIGN if !whole => Bytes::Signbit,
                     _ => Bytes::Other,
                 };
             }
@@ -526,6 +532,7 @@ impl Walk {
                 0 => self.bytes(data, x, off, pos),
                 SIGN | MAGNITUDE if and || m == SIGN => match self.bytes(data, x, off, pos) {
                     Bytes::Zero if and => Bytes::Zero,
+                    _ if upper && whole => Bytes::Other,
                     Bytes::Zero if upper => Bytes::Signbit,
                     Bytes::Zero => signed(computed),
                     Bytes::Callee { .. } => Bytes::Callee { signed: true },

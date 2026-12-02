@@ -10084,10 +10084,14 @@ memory (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_signmask.rs
 operand's bytes. A sign or magnitude lane (`^ 0x80000000`, `& 0x7fffffff`,
 `| 0x80000000`, `& 0x80000000`) is a float sign operation: x86 negates a
 float, takes its magnitude and copies its sign only with such masks
-(chapter 03). It leaves the bytes above the low lane what they were (a sign
-flip of left-over bytes is left over), turns a zero there into the sign bit
-alone, which counts as left over beside a low lane it signed and as data
-otherwise, and counts the low lane as written apart. So clang's
+(chapter 03). It counts the low lane as written apart. Above the low lane it
+leaves the bytes what they were (a sign flip of left-over bytes is left over)
+and turns a zero into the sign bit alone, which counts as left over beside a
+low lane it signed and as data otherwise, but only in an operation SLEIGH
+splits into lanes (`xorps`, `andps`, `andnps` and the `pd` forms, 4- or
+8-byte ops); a whole 16-byte operation is an integer `pand`, `pxor` or `por`
+(or `orps`), and there the bytes above are data, so a `__m128i` masked with
+`pand` keeps its 8 bytes. So clang's
 `float neg(float *p) { return -*p; }` (`movss`; `xorps` with the sign bit in
 every lane) returns the low lane, and gcc's (the sign bit in the low lane only)
 zero-extends it; a `double`'s mask leaves the low lane alone and stops at the
@@ -10115,8 +10119,9 @@ replaces only the low lane (`_mm_move_ss`, `_mm_add_ss`), which no output
 entry describes whole. clang negates, takes the magnitude of and copies the
 sign of a two-float aggregate or `_Complex float` with the same mask in every
 lane as a `float`, so `-z` of a `_Complex float` argument returns `float` like
-`-x` of a `float` one; gcc's builds of those (one lane at a time through the
-frame) keep their 8 bytes. The stage tests `tests/stages/kuna-floatlane.xml`
+`-x` of a `float` one (and clang's `andps` on an `__m128i` like `fabsf`); gcc's
+builds of those (one lane at a time through the frame, or `pand`) keep their 8
+bytes. The stage tests `tests/stages/kuna-floatlane.xml`
 and `tests/stages/kuna-signmask.xml` run clang and gcc code.
 
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
