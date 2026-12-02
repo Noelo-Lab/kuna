@@ -312,6 +312,8 @@ pub struct RelocLayout {
     /// fills and which therefore does not fold. Disjoint from the extern slots
     /// and from [`Self::common_range`].
     pub import_slots: Vec<(u64, u64)>,
+    /// MIPS weak import words whose symbol has no evidence of being a callee.
+    pub data_slots: Vec<(SymbolIndex, u64)>,
     pub nullable_relocations: Vec<kuna_decomp::kuna_nullable_reloc::NullableRelocation>,
     /// Additional addresses of the same logical import, `(alias, canonical)`:
     /// its import slot, beside the synthetic extern address it is entered at.
@@ -765,22 +767,19 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
     let weak_storage_start = extern_cursor;
     let mut nullable_slots: HashMap<_, _> = gp.as_ref()
         .map(|g| g.imports().collect()).unwrap_or_default();
-    let mut function_slots: Vec<(SymbolIndex, u64)> = Vec::new();
-    if let Some(g) = &gp {
-        for (idx, slot) in g.imports() {
-            import_slots.push((slot, slot + g.entry()));
-            function_slots.push((idx, slot));
-        }
-    }
+    let mut data_slots = Vec::new();
     let (nullable_relocations, allocated) = super::kuna_nullable_reloc::references(
         file, &vma_of, &extern_of, &mut nullable_slots, &mut extern_cursor, weak_limit);
-    for (idx, slot) in allocated {
-        import_slots.push((slot, slot + if file.is_64() { 8 } else { 4 }));
-        function_slots.push((idx, slot));
-    }
-    for (idx, slot) in function_slots {
+    let pointer_size = if file.is_64() { 8 } else { 4 };
+    for (idx, slot) in gp.iter().flat_map(|g| g.imports()).chain(allocated) {
+        import_slots.push((slot, slot + pointer_size));
         let Ok(sym) = file.symbol_by_index(idx) else { continue };
         if !code_externs.contains(&idx) && sym.kind() != SymbolKind::Text {
+            // SymbolKind::Unknown also covers processor-specific ELF types.
+            if mips && matches!(sym.flags(), object::SymbolFlags::Elf { st_info, .. }
+                if matches!(st_info & 0xf, object::elf::STT_OBJECT | object::elf::STT_NOTYPE)) {
+                data_slots.push((idx, slot));
+            }
             continue;
         }
         let Ok(name) = sym.name_bytes() else { continue };
@@ -879,6 +878,7 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         got_range,
         gp: gp.as_ref().map(kuna_mipsreloc::Gp::gp),
         import_slots,
+        data_slots,
         nullable_relocations,
         function_address_aliases,
         opd: {
