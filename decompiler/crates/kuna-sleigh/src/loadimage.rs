@@ -92,6 +92,15 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
 /// Symbols, sections and other metadata populate the decompiler's database
 /// during initialization; byte reads continue during analysis.
 pub trait LoadImage {
+    /// Whether this code entry is exported by the linked ELF dynamic symbol table.
+    fn is_elf_exported_function(&self, _entry: &Address) -> bool { false }
+
+    /// Whether a direct call at this address targets a loader-identified ELF import stub.
+    fn is_elf_import_entry(&self, _entry: &Address) -> bool { false }
+
+    /// Whether the linked ELF binds this literal slot to an undefined function symbol.
+    fn is_elf_import_slot(&self, _entry: &Address) -> bool { false }
+
     /// The container explicitly selects the ARM VFP procedure-call standard.
     fn arm_vfp_args(&self) -> bool { false }
 
@@ -109,6 +118,10 @@ pub trait LoadImage {
     /// `Some(true)` on Apple arm64, `Some(false)` on another stated arm64
     /// platform, `None` when the container says nothing.
     fn callee_extends_returns(&self) -> Option<bool> { None }
+
+    /// (kuna) Whether the container says clang built the image, whose
+    /// unoptimized code keeps a value that crosses a branch in a stack slot.
+    fn built_by_clang(&self) -> bool { false }
 
     /// Get the name of the LoadImage.
     ///
@@ -230,6 +243,14 @@ pub trait LoadImage {
     /// segment that contains an address when no section does. Empty by default:
     /// a loader that does not model segments keeps reporting nothing.
     fn get_segments(&self) -> Vec<(u64, u64, u32)> {
+        Vec::new()
+    }
+
+    /// (kuna) `(vma, size, name)` of each named section, for a reader that
+    /// tells a toolchain's sections (`.plt`, `.text.unlikely`, `__stubs`) from
+    /// ones a protector added. Not a C++ method; empty by default, for a
+    /// loader whose format names no sections.
+    fn kuna_section_names(&self) -> Vec<(u64, u64, String)> {
         Vec::new()
     }
 

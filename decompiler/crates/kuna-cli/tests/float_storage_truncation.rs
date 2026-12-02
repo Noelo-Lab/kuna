@@ -1,6 +1,7 @@
 //! A floating argument's integer storage bits survive a low-word extraction.
 use crate::common;
 use std::process::Command;
+use crate::common::process::Capped;
 
 fn decoded(hex: &str) -> Vec<u8> {
     (0..hex.len())
@@ -85,7 +86,7 @@ int main(void) {
     let c_path = common::scratch_file("float-storage-truncation", "c");
     std::fs::write(&c_path, source).unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for optimization in ["-O0", "-O2"] {
@@ -95,7 +96,7 @@ int main(void) {
                 .arg(&c_path)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 build.status.success(),
@@ -104,7 +105,7 @@ int main(void) {
                 optimization,
                 String::from_utf8_lossy(&build.stderr)
             );
-            let run = Command::new(&executable).output().unwrap();
+            let run = Command::new(&executable).capped_output().unwrap();
             assert!(run.status.success(), "{compiler} {optimization}: {run:?}");
             std::fs::remove_file(executable).unwrap();
         }
@@ -235,7 +236,7 @@ int main(void) {
     let c_path = common::scratch_file("logical-integer-views", "c");
     std::fs::write(&c_path, source).unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for optimization in ["-O0", "-O2"] {
@@ -245,14 +246,14 @@ int main(void) {
                 .arg(&c_path)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 build.status.success(),
                 "{compiler} {optimization}: {}",
                 String::from_utf8_lossy(&build.stderr)
             );
-            let run = Command::new(&executable).output().unwrap();
+            let run = Command::new(&executable).capped_output().unwrap();
             assert!(run.status.success(), "{compiler} {optimization}: {run:?}");
             std::fs::remove_file(executable).unwrap();
         }
@@ -354,7 +355,7 @@ int main(void) {
     let c_path = common::scratch_file("mixed-phi-storage", "c");
     std::fs::write(&c_path, source).unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for optimization in ["-O0", "-O2"] {
@@ -364,14 +365,14 @@ int main(void) {
                 .arg(&c_path)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 build.status.success(),
                 "{compiler} {optimization}: {}",
                 String::from_utf8_lossy(&build.stderr)
             );
-            let run = Command::new(&executable).output().unwrap();
+            let run = Command::new(&executable).capped_output().unwrap();
             assert!(run.status.success(), "{compiler} {optimization}: {run:?}");
             std::fs::remove_file(executable).unwrap();
         }
@@ -440,7 +441,7 @@ int main(void) { return check(scale); }
     let c_path = common::scratch_file("integer-register-argument", "c");
     std::fs::write(&c_path, source).unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for optimization in ["-O0", "-O2"] {
@@ -450,14 +451,14 @@ int main(void) { return check(scale); }
                 .arg(&c_path)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 build.status.success(),
                 "{compiler} {optimization}: {}",
                 String::from_utf8_lossy(&build.stderr)
             );
-            let run = Command::new(&executable).output().unwrap();
+            let run = Command::new(&executable).capped_output().unwrap();
             assert!(run.status.success(), "{compiler} {optimization}: {run:?}");
             std::fs::remove_file(executable).unwrap();
         }

@@ -36,7 +36,7 @@ pub struct MemsetSequence {
 impl MemsetSequence {
     /// Minimum contiguous fill footprint in bytes (one SIMD store) before a run
     /// is accepted as a memset (C++ `formFillRun`'s `if (totalBytes < 16)`).
-    const MINIMUM_FILL_BYTES: int4 = 16;
+    pub(crate) const MINIMUM_FILL_BYTES: int4 = 16;
 
     /// Construct over the element data-type, mirroring the C++ ctor which clears
     /// any base state, runs `collectFillRun`, and (if anything was collected)

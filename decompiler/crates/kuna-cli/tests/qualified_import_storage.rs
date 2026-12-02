@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn imported_register_storage_reaches_the_executable_thunk() {
@@ -57,7 +58,7 @@ _sample_indirect:
         .arg(&provider)
         .arg("-o")
         .arg(&library)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         result.status.success(),
@@ -76,7 +77,7 @@ _sample_indirect:
         .arg(&import_library)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         result.status.success(),
@@ -161,14 +162,14 @@ _sample_indirect:
                             .arg(&recovered)
                             .arg("-o")
                             .arg(&executable)
-                            .output()
+                            .capped_output()
                             .unwrap();
                         assert!(
                             result.status.success(),
                             "{}",
                             String::from_utf8_lossy(&result.stderr)
                         );
-                        assert!(Command::new(&executable).status().unwrap().success());
+                        assert!(Command::new(&executable).capped_status().unwrap().success());
                     }
                 }
             }

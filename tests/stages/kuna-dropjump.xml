@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna-owned correctness fix (no option), P8 region structurer, switch
+    schema (p8_structure/region_structurer.rs (try_switch_cases)) and the
+    fold-entry check (p8_structure/kuna_foldentry.rs).
+
+    gcc 11.4 -O0 of decompiler/crates/kuna-analysis/tests/fixtures/dropjump.c:
+        for (int i = 0; i < n; i++) {
+            struct item *p = arr[i];
+            if (p == NULL)
+                continue;
+            switch (p->type) {
+            case 10: case 3000: continue;
+            case 200: case 40000: return 1;
+            default: abort();
+            }
+        }
+        return 0;
+    `fd` has those sparse cases (a compare tree that loweredswitch re-rolls),
+    `fg` dense ones 0..7 with the same arm kinds (a jump table, read from the
+    second chunk).  The null test jumps to the loop increment, the block the
+    `continue` arms run.  The region structurer took that block for a case
+    entered only from the switch and folded it into the switch, which moved
+    the null test's jump onto the switch head: both functions printed
+    `while (v1 < a1) { switch(*a0[v1]) { ... } }` with no null test at all,
+    reading through the null entry the source skips.
+
+    Single pass (default): each function tests the entry before the switch or
+    compare tree reads it (#1), fd still returns 1 on 200 and 40000 (#2, #3),
+    and fg keeps its eight case labels and its arms (#4, #5, #6).  On main
+    before the fix #1 matched no line.  fd's re-rolled switch is kept as well
+    (the keep pass counts a switch's own arms once, as arms), so both print
+    the source's `if (!a0[v1]) continue;` in front of their switch (#6, #7).
+-->
+<bytechunk space="ram" offset="0x1149" readonly="true">f30f1efa554889e54883ec2048897de88975e4c745f400000000eb648b45f44898488d14c500000000488b45e84801d0488b00488945f848837df800743a488b45f88b003d409c000074213d409c00007f213db80b000074223db80b00007f1383f80a74163dc80000007507b801000000eb1ae88ffeffff90eb01908345f4018b45f43b45e47c94b800000000c9c3f30f1efa554889e54883ec2048897de88975e4c745f400000000eb728b45f44898488d14c500000000488b45e84801d0488b00488945f848837df8007448488b45f88b0083f807773889c0488d148500000000488d05d20d00008b04024898488d15c60d00004801d03effe0b801000000eb28b802000000eb21b803000000eb1ae8f2fdffff90eb01908345f4018b45f43b45e47c86b800000000c9c3</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">010002005df2ffff40f2ffff5df2ffff47f2ffff40f2ffff5df2ffff4ef2ffff47f2ffff</bytechunk>
+<symbol space="ram" offset="0x1050" name="abort"/>
+<symbol space="ram" offset="0x1149" name="fd"/>
+<symbol space="ram" offset="0x11d8" name="fg"/>
+</binaryimage>
+<script>
+  <com>option noreturn abort</com>
+  <com>lo fu fd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="DROPJUMP #1: each function tests the entry for null" min="2" max="2">^ +if \(!?a0\[v[0-9]\]\)</stringmatch>
+<stringmatch name="DROPJUMP #2: fd returns 1 on 200" min="1" max="1">(== 200\)|case 200:)</stringmatch>
+<stringmatch name="DROPJUMP #3: fd returns 1 on 40000" min="1" max="1">(== 40000\)|case 40000:)</stringmatch>
+<stringmatch name="DROPJUMP #4: fg keeps its eight case labels" min="8" max="8">^ +case [0-7]:$</stringmatch>
+<stringmatch name="DROPJUMP #5: fg returns 2 and 3 from their arms" min="2" max="2">^ +return [23];$</stringmatch>
+<stringmatch name="DROPJUMP #6: fd and fg keep their default arms" min="2" max="2">^ +default:$</stringmatch>
+<stringmatch name="DROPJUMP #7: each function's null test continues in front of its switch" min="2" max="2">^ +if \(!a0\[v[0-9]\]\) continue;$
+^ +switch\(\*a0\[v[0-9]\]\) \{$</stringmatch>
+</decompilertest>

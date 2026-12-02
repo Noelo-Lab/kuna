@@ -17,7 +17,7 @@ is not needed for day-to-day work.
 
 | Path | What |
 |---|---|
-| `decompiler/` | The engine — a cargo workspace. `kuna-decomp` is the decompiler (`src/` is phase-foldered: `p0_knowledge/`…`p9_emit/`, plus `substrate/` and `infra/`); `kuna-analysis` the loader/analyzer tier (ELF markup, strings, DWARF, function discovery); `kuna-sleigh`/`kuna-slacomp` the SLEIGH runtime/compiler (binary `slacomp`); `kuna-console` the `decomp_dbg`/`decomp_test_dbg` binaries; `kuna-cli` the user-facing `kuna` binary; `kuna-ghidra` and `kuna-wasm` the Ghidra and browser front-ends; `kuna-base`/`kuna-num`/`kuna-harness`/`kuna-lift-diff` support. |
+| `decompiler/` | The engine — a cargo workspace. `kuna-decomp` is the decompiler (`src/` is phase-foldered: `p0_knowledge/`…`p9_emit/`, plus `substrate/`, `infra/` and the deobfuscation plane `deobf/`); `kuna-analysis` the loader/analyzer tier (ELF markup, strings, DWARF, function discovery); `kuna-sleigh`/`kuna-slacomp` the SLEIGH runtime/compiler (binary `slacomp`); `kuna-console` the `decomp_dbg`/`decomp_test_dbg` binaries; `kuna-cli` the user-facing `kuna` binary; `kuna-ghidra` and `kuna-wasm` the Ghidra and browser front-ends; `kuna-base`/`kuna-num`/`kuna-harness`/`kuna-lift-diff` support. |
 | `tests/datatests/` | Vendored XML regression corpus (83 files / 675 assertions) — what `make test` runs. |
 | `tests/stages/` | kuna-owned issue testcases — `make test-stages`. Conventions: `tests/stages/README.md`. |
 | `tests/golden/` | Differential golden vectors for the workspace suite (`make rust-test`). |
@@ -55,6 +55,17 @@ unusable specs are failures, not skips; use the worktree symlink procedure below
 when reusing another checkout's build. Tests for optional external toolchains may
 skip when the tool is absent, but a failed build with an installed tool is an error.
 
+The C round trips check printed C by building and running it with a Linux toolchain,
+because the fixtures are Linux binaries (an 8-byte `long`, the System V ABI, glibc). On
+Windows kuna still runs natively, but the test helpers (`tests/common/linux_host.rs`) run
+`cc`/`gcc`/`clang`/`gfortran`, the Linux and MinGW cross tools, and every ELF a round trip
+built inside WSL. Install the toolchain there once, e.g.
+`sudo apt-get install build-essential clang lld gfortran gcc-mingw-w64`; without WSL
+those tests skip. `KUNA_TEST_WSL_DISTRO` picks a distribution other than the default.
+A Linux program a test links and only runs is named `*.exe`; on Windows it is kept in
+WSL's own filesystem, where antivirus does not take it for malware. One kuna reads is
+not named `*.exe`.
+
 Python tooling unit tests run with `make test-tools` and are also required by CI.
 They use temporary state directories, not the live pipeline inventory.
 
@@ -63,7 +74,10 @@ base and numeric libraries, not the whole workspace or their test targets.
 
 The Rust test profile uses optimization level 1 for real-image tests, with debug
 assertions and integer-overflow checks enabled. Ordinary development builds retain
-Cargo's unoptimized default.
+Cargo's unoptimized default. Release builds use thin link-time optimization.
+Compare speed only between builds of the same profile, or inside one build with a
+temporary switch: two builds of nearly the same source can differ by a few tenths of
+a percent in executed instructions from code placement alone.
 
 Most crates build their integration tests into one `integration` binary. Register a
 new `tests/x.rs` in that crate's `tests/integration.rs` (`#[path = "x.rs"] mod x;`,
@@ -204,6 +218,7 @@ phases are **settable assertions/options** (`--option NAME VALUE`, discovered vi
 | `docs/missing-ghidra-analyses.md` | The `kuna-analysis` tier: the analyzer gap vs Ghidra, pass contract, commit gating. |
 | `docs/ghidra-integration.md` | kuna as Ghidra's decompiler core (architecture + wire protocol). |
 | `docs/web-integration.md` | The WASM/browser front-end and the project site. |
+| `docs/sleigh-specs.md` | Adding a processor module Ghidra lacks, or changing a vendored SLEIGH spec: the files, the compiler oracle, the counts and tests to update. |
 | `docs/devcontainer.md` | The reproducible build container + cross-arch fixture builds. |
 | `docs/nightly.md` | The nightly CI: full gates plus a decbench sample (score and speed changes night to night). |
 | `docs/release.md` | The MAJOR.MINOR version scheme (`VERSION` file + release count, `make version`) and the binary release CI. |

@@ -177,11 +177,15 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         let choice = kuna_decomp::kuna_kernelcacheboot::KernelcacheBoot::in_force();
         return Some(Cow::Owned(choice.as_str().into_owned()));
     }
+    if option == kuna_decomp::kuna_deobf::Selection::NAME {
+        return Some(Cow::Owned(conf.deobfuscate.value()));
+    }
     Some(Cow::Borrowed(match option {
         "bytearrayc" => on_off(conf.print().options.bytearray_c),
         "partialaccess" => on_off(conf.print().options.partial_access),
         "infloopstyle" => if conf.print().options.inf_loop_top { "while" } else { "do" },
-        "loopcontinue" => on_off(conf.loop_continue),
+        "chainassoc" => conf.print().options.chain_assoc.as_str(),
+        "loopcontinue" => if conf.loop_continue_record { "auto" } else { on_off(conf.loop_continue) },
         "postinc" => on_off(conf.post_increment),
         "compareform" => {
             if conf.present_lessequal {
@@ -193,11 +197,14 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         // C++ `arraynotation` reads `conf->print` (PrintC::getArrayNotation), now
         // exposed via `Architecture::print()` (the owned `PrintC`).
         "arraynotation" => on_off(conf.print().options.array_notation()),
+        "jniregister" => on_off(conf.analysis_jniregister),
         "armfloatargs" => on_off(conf.arm_float_args),
         "callarrayextent" => on_off(conf.call_array_extent),
         "stackstruct" => on_off(conf.stack_struct),
         "globalarrayanchor" => on_off(conf.global_array_anchor),
         "opaquepredicate" => on_off(conf.opaque_predicate),
+        "boolbranch" => if conf.bool_ret { "return" } else if conf.bool_branch_keep { "keep" } else { "fold" },
+        "passthrough" => if !conf.pass_through { "off" } else if conf.pass_through_imports { "on" } else { "bodies" },
         "memsetrecover" => on_off(conf.memset_recover),
         "rodatastring" => on_off(conf.rodata_string),
         "returnpair" => {
@@ -270,6 +277,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "v850indirectbranch" => on_off(conf.v850_indirect_branch),
         "switchmodbound" => on_off(conf.switch_modulo_bound),
         "constselectjump" => conf.const_select_jump.as_str(),
+        "looptest" => conf.loop_test.as_str(),
         "switchsharedcase" => on_off(conf.switch_shared_case),
         "realtypes" => on_off(conf.realtypes),
         // (kuna `calloverlap`) Report the selected overlap policy.
@@ -303,7 +311,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "unwindstarts" => on_off(conf.analysis_unwindstarts),
         "ppc32picimports" => conf.analysis_ppc32picimports.as_str(),
         "ifuncfpret" => on_off(conf.analysis_ifuncfpret),
-        "ppcapu" => on_off(conf.analysis_ppcapu),
+        "ppcapu" => conf.analysis_ppcapu.as_str(),
         // (kuna `goabi`) Two-valued but spelled auto|off, so it reports its token.
         "goabi" => {
             if conf.analysis_goabi {
@@ -345,6 +353,8 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "aif" => conf.analysis_aif.as_str(),
         "aifpoolslide" => on_off(conf.analysis_aifpoolslide),
         "armconstshift" => conf.arm_constant_shift.as_str(),
+        "armshiftguard" => conf.arm_shift_guard.as_str(),
+        "rangetest" => conf.range_test.as_str(),
         // (PR-8) Mach-O arm64e spec selection: reflects the recorded requested
         // state (the live spec-selection gate is the load-time env var, but the
         // catalog `current` mirrors the `option macho-arm64e on|off` request).
@@ -1649,6 +1659,9 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
         Box::new(crate::ifacedecomp::IfcOverrideIndirect),
         &["override", "indirect"],
     );
+    // (kuna) Nor this: an import a packer stripped from the import table.
+    status.register_com(Box::new(crate::ifacedecomp::IfcMapImport), &["map", "import"]);
+    status.register_com(Box::new(crate::ifacedecomp::IfcMmioMask), &["map", "mmio-mask"]);
 }
 
 /// Join tokens with single spaces — C++ `joinTokens(tokens,0,tokens.size())`.

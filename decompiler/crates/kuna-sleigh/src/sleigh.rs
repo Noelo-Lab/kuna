@@ -43,6 +43,9 @@ use crate::translate::{
     TranslateBase, UniqueLayout,
 };
 
+#[path = "kuna_sparctail.rs"]
+mod kuna_sparctail;
+
 #[cfg(test)]
 #[path = "sleigh/operand_tests.rs"]
 mod operand_tests;
@@ -1535,6 +1538,35 @@ pub struct Sleigh {
     /// The context commits of the most recent `one_instruction`.
     last_commits: RefCell<Vec<ContextCommitRecord>>,
     context_queries: std::cell::Cell<u64>,
+    /// (kuna) Synthetic instructions served instead of decoding bytes.
+    kuna_overlay: RefCell<Option<Rc<crate::kuna_pcodeoverlay::PcodeOverlay>>>,
+}
+
+/// C++ `Sleigh::initialize`'s decode of the `.sla` bytes into `base`.
+fn decode_sla(
+    base: &mut SleighBase,
+    sla_bytes: &[u8],
+    register_context: impl FnMut(&[u8], i32, i32) -> KunaResult<()>,
+) -> KunaResult<()> {
+    // The C++ `FormatDecode decoder(this)` aliases the
+    // `AddrSpaceManager` that `SleighBase::decode` simultaneously
+    // mutates via `insertSpace` (it IS the manager, by inheritance):
+    // a raw-pointer back-reference (LOSS-020).  The reads
+    // (`read_space`) only ever happen AFTER the relevant inserts, and
+    // never while the decoder holds a borrow across an insert, so the
+    // aliasing is sound; Rust cannot prove the temporal disjointness,
+    // so we mirror the C++ raw pointer with a contained `unsafe`
+    // re-borrow.
+    //
+    // SAFETY: `base.manager` outlives `decoder` (both live for
+    // this call); `SleighBase::decode` mutates the manager only via
+    // `insert_space`/`set_default_code_space` in `decode_sla_spaces`,
+    // strictly before any `read_space` the symbol-table decode issues,
+    // so no manager read and mutation overlap in time.
+    let manager_ptr: *const AddrSpaceManager = &*base.manager;
+    let mut decoder = crate::slaformat::FormatDecode::new(unsafe { &*manager_ptr });
+    decoder.ingest_stream(sla_bytes)?;
+    base.decode(&mut decoder, register_context)
 }
 
 /// A constructor decision reads only instruction bits (relative to the operand
@@ -1612,6 +1644,7 @@ impl Sleigh {
             primitive_operands: OnceCell::new(),
             last_commits: RefCell::new(Vec::new()),
             context_queries: std::cell::Cell::new(0),
+            kuna_overlay: RefCell::new(None),
         }
     }
 
@@ -1746,30 +1779,22 @@ impl Sleigh {
         self.constructor_matches.get_mut().clear();
         self.primitive_operands.take();
         if !self.base.is_initialized() {
-            // The C++ `FormatDecode decoder(this)` aliases the
-            // `AddrSpaceManager` that `SleighBase::decode` simultaneously
-            // mutates via `insertSpace` (it IS the manager, by inheritance):
-            // a raw-pointer back-reference (LOSS-020).  The reads
-            // (`read_space`) only ever happen AFTER the relevant inserts, and
-            // never while the decoder holds a borrow across an insert, so the
-            // aliasing is sound; Rust cannot prove the temporal disjointness,
-            // so we mirror the C++ raw pointer with a contained `unsafe`
-            // re-borrow.
-            //
-            // SAFETY: `self.base.manager` outlives `decoder` (both live for
-            // this call); `SleighBase::decode` mutates the manager only via
-            // `insert_space`/`set_default_code_space` in `decode_sla_spaces`,
-            // strictly before any `read_space` the symbol-table decode issues,
-            // so no manager read and mutation overlap in time.
-            let manager_ptr: *const AddrSpaceManager = &*self.base.manager;
-            let mut decoder = crate::slaformat::FormatDecode::new(unsafe { &*manager_ptr });
-            decoder.ingest_stream(sla_bytes)?;
             let db_cell = &self.context_db;
             let register_context = |nm: &[u8], sb: i32, eb: i32| -> KunaResult<()> {
                 db_cell.borrow_mut().register_variable(nm, sb, eb)
             };
-            self.base.decode(&mut decoder, register_context)?;
-            return Ok(());
+            if self.base.manager.num_spaces() == 0 {
+                let template = crate::kuna_slacache::template(sla_bytes, || {
+                    let mut core = SleighBase::new();
+                    decode_sla(&mut core, sla_bytes, |_, _, _| Ok(()))?;
+                    Ok(core)
+                })?;
+                if let Some(core) = template {
+                    self.base = core.clone_decoded(register_context)?;
+                    return Ok(());
+                }
+            }
+            return decode_sla(&mut self.base, sla_bytes, register_context);
         }
         // Re-registration path (engine reused with a new program): re-register
         // the context variables with the (new) database.
@@ -2305,8 +2330,23 @@ impl SymbolWalkerChange for ParserWalkerChange<'_> {
 // ---------------------------------------------------------------------------
 
 impl Sleigh {
+    /// (kuna) Install (or clear) the synthetic p-code overlay.
+    pub fn set_pcode_overlay(&self, overlay: Option<Rc<crate::kuna_pcodeoverlay::PcodeOverlay>>) {
+        *self.kuna_overlay.borrow_mut() = overlay;
+    }
+
+    /// (kuna) The installed synthetic p-code overlay, if any.
+    pub fn pcode_overlay(&self) -> Option<Rc<crate::kuna_pcodeoverlay::PcodeOverlay>> {
+        self.kuna_overlay.borrow().clone()
+    }
+
     /// C++ `Translate::instructionLength`.
     pub fn instruction_length(&self, baseaddr: &Address) -> KunaResult<i32> {
+        if let Some(ov) = self.kuna_overlay.borrow().as_ref() {
+            if let Some(insn) = ov.get(baseaddr) {
+                return Ok(insn.length);
+            }
+        }
         let pos = self.obtain_context(baseaddr, ParseState::Disassembly)?;
         Ok(pos.get_length())
     }
@@ -2434,6 +2474,13 @@ impl Sleigh {
     ) -> KunaResult<i32> {
         mnemonic.clear();
         body.clear();
+        if let Some(ov) = self.kuna_overlay.borrow().as_ref() {
+            if let Some(insn) = ov.get(baseaddr) {
+                mnemonic.push_str(&insn.mnemonic);
+                body.push_str(&insn.body);
+                return Ok(insn.length);
+            }
+        }
         let result = (|| {
             let pos = self.obtain_context(baseaddr, ParseState::Disassembly)?;
             self.render_assembly(&pos, mnemonic, body)?;
@@ -2513,6 +2560,15 @@ impl Sleigh {
         mut reusable: Option<&mut Option<Vec<u32>>>,
     ) -> KunaResult<i32> {
         if let Some(key) = reusable.as_deref_mut() { *key = None; }
+        if let Some(ov) = self.kuna_overlay.borrow().as_ref() {
+            if let Some(insn) = ov.get(baseaddr) {
+                ov.emit(insn, emit, baseaddr);
+                if let Some(asm) = assembly {
+                    ov.emit_assembly(insn, asm, baseaddr);
+                }
+                return Ok(insn.length);
+            }
+        }
         let queries = self.context_queries.get();
         let alignment = self.base.base.get_alignment();
         // C++ `(baseaddr.getOffset() % alignment) != 0`; clippy prefers the
@@ -2613,6 +2669,9 @@ impl Sleigh {
                 return Err(KunaError::unimpl(s, fall_offset));
             }
             Err(e) => return Err(e),
+        }
+        if contexts.len() > 1 {
+            kuna_sparctail::finish(&mut cache, &self.base);
         }
         cache.resolve_relatives()?;
         cache.emit(baseaddr, emit);
@@ -2722,6 +2781,10 @@ impl Translate for Sleigh {
             res.push(String::from_utf8_lossy(nm).into_owned());
         }
     }
+    fn may_have_delay_slots(&self) -> bool {
+        self.base.max_delay_slot_bytes() != 0
+    }
+
     fn instruction_length(&self, baseaddr: &Address) -> KunaResult<i32> {
         Sleigh::instruction_length(self, baseaddr)
     }

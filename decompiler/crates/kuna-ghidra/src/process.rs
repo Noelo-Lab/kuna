@@ -1158,7 +1158,14 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
             CommandKind::DecompileAt => {}
         }
         if let Some(slot) = cmd.slot {
-            if let Some(session) = self.archlist[slot].as_ref() {
+            if let Some(session) = self.archlist[slot].as_mut() {
+                if cmd.kind == CommandKind::DecompileAt {
+                    if let Some(arch) = &session.architecture {
+                        for message in arch.types_impl().take_wire_warnings() {
+                            session.print_message(&message);
+                        }
+                    }
+                }
                 write_burst(self.client.borrow_mut().sout_mut(), BURST_MESSAGE_OPEN)?;
                 self.client
                     .borrow_mut()
@@ -1198,10 +1205,12 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
 /// (release.yml exports it job-wide), the workspace Cargo version on dev
 /// builds.
 pub fn kuna_banner_text() -> String {
-    format!(
-        "Kuna v{}",
-        option_env!("KUNA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-    )
+    format!("Kuna v{}", kuna_version())
+}
+
+/// The version `kuna_ghidra --version` and the banner report.
+pub fn kuna_version() -> &'static str {
+    option_env!("KUNA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// The DIV-77 ghidra-mode defaults layer (applied at registerProgram AND on
@@ -1211,12 +1220,14 @@ pub fn kuna_banner_text() -> String {
 /// `calltargettype` is held off: its function-pointer types are anonymous
 /// `<type metatype="code">` elements, which `PcodeDataTypeManager.decodeDataType`
 /// reads back as `undefined1`, so a retyped local would reach the program as
-/// `undefined1 *` where it is `code *` today.
+/// `undefined1 *` where it is `code *` today. `ppc32picimports` is skipped: it
+/// acts only while kuna's loader reads an image, which Ghidra does itself, and
+/// setting it would write the process environment the wire reset just cleared.
 fn apply_ghidra_mode_defaults(arch: &mut Architecture) {
     arch.name_style_ghidra = true;
     if let Some(overrides) = kuna_decomp::modes::mode_overrides("aggressive") {
         for (name, value) in overrides {
-            if kuna_decomp::options::KUNA_OPTION_NAMES.contains(name) {
+            if kuna_decomp::options::KUNA_OPTION_NAMES.contains(name) && *name != "ppc32picimports" {
                 // Engine-tier knob: apply.  Unknown/analysis-tier names have
                 // no engine seam in ghidra mode and are skipped.
                 let _ = arch.set_kuna_option(name, value);

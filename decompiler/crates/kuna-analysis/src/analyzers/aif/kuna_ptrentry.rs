@@ -134,7 +134,7 @@ pub(crate) enum Guard {
 /// into an executable range. Scanning *all* allocated sections — not just the
 /// non-executable ones — is what reaches the literal pools and vector tables that
 /// bare-metal firmware links inside `.text`.
-fn code_pointer_sites(
+pub(crate) fn code_pointer_sites(
     file: &object::File,
     exec_ranges: &[(u64, u64)],
 ) -> BTreeMap<u64, Vec<u64>> {
@@ -235,17 +235,19 @@ pub(super) fn check_terminating_routine(
             did_terminate = true;
             continue;
         }
-        for &target in &insn.flows {
+        for &target in insn.calls() {
             if !decoder.in_exec(target) {
                 return None;
             }
-            if insn.is_call {
-                if listing.is_instruction_start(target) {
-                    adds_info = true;
-                }
-            } else {
-                worklist.push(target);
+            if listing.is_instruction_start(target) {
+                adds_info = true;
             }
+        }
+        for &target in insn.branches() {
+            if !decoder.in_exec(target) {
+                return None;
+            }
+            worklist.push(target);
         }
         if let Some(fall) = insn.fall_through {
             worklist.push(fall);

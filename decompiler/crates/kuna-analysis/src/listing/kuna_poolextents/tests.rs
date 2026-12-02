@@ -43,6 +43,7 @@ fn plain(addr: u64, mnemonic: &str, operands: &str) -> Insn {
     Insn {
         addr,
         len: 4,
+        call_count: 0,
         fall_through: Some(addr + 4),
         flow: FlowType { kind: FlowKind::Fallthrough, has_fallthrough: true, ..Default::default() },
         flows: Vec::new(),
@@ -72,6 +73,7 @@ fn call(addr: u64, callee: u64) -> Insn {
     let mut i = plain(addr, "bl", &format!("0x{callee:x}"));
     i.flow = FlowType { kind: FlowKind::Call, is_call: true, has_fallthrough: true, ..Default::default() };
     i.flows = vec![callee];
+    i.call_count = 1;
     i
 }
 
@@ -168,6 +170,19 @@ fn a_plt_stub_and_an_indirect_call_never_prove_a_return() {
     assert!(!trusted.contains(&0x104), "the fall-through of an unproven call is provisional");
     assert!(!trusted.contains(&0x304));
     assert!(!trusted.contains(&0x404));
+}
+
+#[test]
+fn the_lenient_notion_takes_indirect_calls_and_register_tail_jumps_to_return() {
+    let mut img = Image::new();
+    img.func(0x100).put(call(0x100, 0x200)).put(nop(0x104)).put(ret(0x108));
+    img.func(0x200).put(plt(0x200));
+    img.func(0x300).put(call_indirect(0x300)).put(ret(0x304));
+    img.func(0x400).put(svc(0x400)).put(ret(0x404));
+    let returns = returning_entries_with(&img.listing(), true);
+    assert!(returns.contains(&0x200) && returns.contains(&0x100), "a register tail jump ends a returning function");
+    assert!(returns.contains(&0x300), "an indirect call is taken to return");
+    assert!(!returns.contains(&0x400), "a user operation still ends the flow");
 }
 
 #[test]

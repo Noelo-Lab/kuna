@@ -8,6 +8,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 /// The 64-bit images' source, built with `clang -O2` (LoongArch hand-encoded
 /// from the same C).
@@ -244,12 +245,12 @@ fn compile_and_run(stem: &str, program: &str, compilers: &[&str]) -> Result<(), 
             let out = Command::new(cc)
                 .args(["-std=gnu11", "-w", "-fwrapv", level, "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                 .args(common::CC_GCC15_DEMOTE)
-                .output()
+                .capped_output()
                 .expect("spawn the C compiler");
             if !out.status.success() {
                 return Err(format!("{cc} {level} rejects the printed C:\n{}", String::from_utf8_lossy(&out.stderr)));
             }
-            let run = Command::new(&exe).output().expect("run the round trip");
+            let run = Command::new(&exe).capped_output().expect("run the round trip");
             if !run.status.success() {
                 return Err(format!("{cc} {level}:\n{}", String::from_utf8_lossy(&run.stdout)));
             }

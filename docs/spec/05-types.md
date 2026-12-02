@@ -553,18 +553,62 @@ treats each differently.
 * A constant that is **address-like but names nothing** settles nothing, so it is
   neutral, exactly like a variable addend: it neither carries the walk nor
   refuses it. This is the grade a stripped image's `.bss` table falls into (no
-  symbol at all), and also the grade a genuinely large struct falls into — bzip2's
-  `bzFile` is 0x13f0 bytes and its fields are read at `+0x1394` and `+0x13e8`. A
-  parameter with no other use is declined either way; one the function *also*
-  dereferences at an ordinary field offset keeps its candidate from that use.
+  symbol at all). A parameter with no other use is declined; one the function
+  *also* dereferences at an ordinary field offset keeps its candidate from that
+  use.
 * Anything below the bound is an ordinary field offset and the walk carries on.
+  So is a constant inside the bounds when the image has a section table
+  (`ArchContext::section_table`) and the constant lies in none of the sections
+  its data objects live in (the loader's `globalref` ranges,
+  `ArchContext::elem_ptr_ranges`: initialized, read-only and zero-filled data,
+  without code, the GOT, `.dynamic`, unwind data or import slots; possibly
+  none) and outside the image's executable read-only regions
+  (`ArchContext::litpool_const`): it lands on an ELF header, `.hash`,
+  `.gnu.hash`, `.dynsym`, `.dynstr`, a relocation table or nothing at all, and
+  no data object lives there. Two limits keep an absolute address out of this
+  reading. The constant must be below 1 MiB (`FIELD_OFFSET_LIMIT`): past it,
+  a constant outside every section is a microcontroller's peripheral or RAM
+  word (`*(uint32_t *)(0x40020000 + off)`), a data object in a section whose
+  type the loader cannot read as data, the slot a relocatable object gives an
+  extern table, or text decoded as code, while the largest field offset seen
+  in the measured images, Go's `mheap`, is 0x18ec0. And it must not lie
+  within 0x100 bytes below the start of a data section (`TABLE_BIAS_LIMIT`),
+  where `table[c - 'a']` puts the base `&table - 0x61` of a byte table at the
+  start of its section. Code keeps the first two grades, because a table
+  can be linked into it (firmware that places `.rodata` in `.text`, armcc's
+  execute region), with one exception: a function's entry is not the address of
+  a data object, so a constant whose covering symbol is a function is a field
+  offset too. That is the grade a genuinely large struct falls into, bzip2's
+  0x13f0-byte `bzFile` read at `+0x1394` and `+0x13e8`, and a record read only
+  that far in. A shared object loaded at 0 holds its ELF header and dynamic
+  tables in its first pages and often its code from 0x1000, so a field offset
+  there used to land on a mapped address or on a function, the parameter stayed
+  an integer, and a read at offset 0x1000 printed as `*(int *)&near_leaf[a0]`
+  when a function started at 0x1000. A constant that lands inside a data
+  section keeps the first two grades, and an image without a section table (a
+  raw image, the XML corpus, an ELF with no section headers) keeps them for
+  every constant in the bounds.
 
 So the residual exposure is precise: a parameter used *only* to subscript an
 unnamed byte-element table would be declined (nothing tells the walk it is a
-base, but nothing gives it a base either), and a parameter used both as such a
-subscript and as a real memory base is typed on the strength of the second use.
-`tests/stages/kuna-ptrfromuse.xml` pins both grades, as `globalindex` and
-`blindindex`.
+base, but nothing gives it a base either), a parameter used both as such a
+subscript and as a real memory base is typed on the strength of the second use,
+and a field offset that happens to fall inside one of the image's own data
+sections or just below one, or inside its code away from a function's entry,
+or that reaches 1 MiB, is still neutral. A parameter whose field address is
+subtracted from another pointer (`b->next - b->data`) is refused at any
+offset; reaching far fields brings that refusal to Go 386's
+`runtime.wbBufFlush1`, whose parameter was a pointer only because the walk
+stopped at its field at 0x1858.
+`tests/stages/kuna-ptrfromuse.xml` pins the first two grades, as `globalindex`
+and `blindindex`, and `tests/stages/kuna-ptrfromuse-faroffset.xml` the third on
+x86-64 and AArch64 ELF images, with `.data`, `.bss` and `.text` tables, named
+and stripped, as the control, and a peripheral address, a character-biased
+byte table and a relocatable object's extern table as the controls for the
+two limits.
+`charptr`, `castarith` and `floatreg` ask the same question of a literal addend
+(`constant_is_global_base`, `constant_may_be_global_base`) and get the same
+answer.
 
 The candidate is **folded** into `get_local_type`'s result by
 `Datatype::type_order`, not installed as a replacement seed. That is the whole
@@ -955,6 +999,35 @@ register, at the width, it returns that element in
 `get_next_tab_column` indexes `tab_list` in the `rax` it returns `tab_list[i]` in,
 and typed, its return became `unsigned long *`. A constant is a candidate only
 when every reader indexes through it.
+
+An element the function returns as a float is a float
+(`kuna_elemptr.rs (returned_as_a_float)`). The walk from a loaded element to the
+`RETURN`s it reaches through copies and joins asks, of the value each `RETURN`
+hands back, whether the float-register vote (`kuna_floatreg.rs
+(float_register_vote)`, below) makes it a float of its register, or whether it is
+already locked to a float (a declared return, or the value `armfloatreturn` locks
+to the float of its `s0` or `d0` on hard-float ARM). `float at(float *p, unsigned
+i) { return p[i]; }` loads the element into `xmm0` with `movss xmm0,
+[rdi+rax*4]`, and the index alone typed the base `unsigned int *`: the function
+printed the float in `xmm0` as a reinterpretation of an `unsigned int` element,
+which `voidret` then read as a function converting its return
+(`converts_its_return`), withdrew the float, and the whole-binary run printed
+`unsigned int at(unsigned int *a0,unsigned int a1)`, returning in `eax` where the
+binary returns in `xmm0`. When every access through a parameter or a call's
+return is a load the function does nothing with but return as a float, and no
+other use, store or pointer says what the element is (`kuna_elemptr.rs
+(returned_floats_only)`), the element is that float of the access width, decided
+by evidence: `float at(float *a0,unsigned int a1) { return a0[a1]; }`, and
+`double atd(double *a0,unsigned int a1)` for an eight-byte element, which
+otherwise needs a pointer or number use. Any other use of such an element refuses
+the candidate, as a float op on it does: the base keeps the integer the fold gives
+it and each load its own type (`return *(float *)(a0 + a1 * 4UL);`). So does a
+global or a table: the batch below decides its element over every function that
+indexes it, and a function it blocks from a global goes on printing byte
+arithmetic on the global's name, which another function's float element would
+rescale. The vote's answer does not depend
+on the types an earlier pass gave, so every type pass of a decompile answers it the
+same way.
 
 A pass does not undo what an earlier pass typed: the earlier pass's `T *` has
 already turned the candidate's add into a `PTRADD` with the candidate as its
@@ -1712,9 +1785,9 @@ inference: RISC-V lists the 2-byte `csreg` space, so
 It also keeps the bits of a `double` slot from printing as `(double)table`, and
 an MSP430 enum return of 296 from printing as `(State)&FCTL1` instead of `BUSY`.
 
-An explicit global data declaration is authoritative at an exact address.
-Both `--assert 'data …'` surfaces — the in-process assertion plane and its
-`map address` console lowering — route through
+An explicit global data declaration is authoritative at an exact address in
+its address space. Both `--assert 'data …'` surfaces — the in-process assertion
+plane and its console lowering — route through
 `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs
 (upsert_data_mapped)`. If analysis already planted non-function data there,
 the declaration retypes, resizes, and renames that mapping in place before
@@ -3040,6 +3113,40 @@ printer spells every NaN `NAN` or `-NAN`, which compile back to the canonical
 quiet NaN, so a NaN with any other payload, a signalling NaN included, refuses,
 which is what keeps a literal-pool `vldr s0` of 0x7fc00123 its bits.
 
+One of `protoorder`'s refusals gives way here: the one for a value loaded
+through a frame address, which refuses every callee vote because the type
+would reach the frame through the load's pointer. A function that returns such
+a value in a float register returns a float whatever its frame holds. GH-1969's
+`float get3(void *s, unsigned i) { double d = *(double *)((char *)s + 0x108);
+return ((float *)&d)[i]; }` spills the double and picks one half of it with
+`movss -0x8(%rsp,%rax,4),%xmm0`, and it printed `unsigned int get3(..)`, which
+returns in `eax`. So the refusal is lifted
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_framereload.rs (reloaded_float)`)
+where the frame load is all that refuses: every member of the value's family is
+a copy, a join or a load through the frame, none in the frame itself, and each
+is read only by copies, joins, float ops and a RETURN in a float-class
+register. The frame memory the load reads must also hold floats
+(`kuna_framereload.rs (frame_holds_floats)`). That memory is the frame Symbol
+the load's base offset falls in (the restructure lays one out before every type
+pass) together with the load's own bytes. Every Varnode over it, and every
+other value a frame pointer loads from or stores into it, must be made and used
+as a float is (`kuna_floatreg.rs (only_moved_as_a_float)`) and be no narrower
+than the load. An integer computed into one element (`unsigned v[2] = {x + 1,
+y * 3}` reloaded as a float, or a second index reading an element as an `int`)
+would print as a union pun, and the array would split into scalars the index
+reads past. A `double` array copied in four-byte pieces would split the same
+way. A frame pointer is any value computed from the stack pointer, whatever
+the arithmetic: AArch64's `bfi` ORs the scaled index into the frame base, and
+an integer stored through such an address counts like any other. And no call
+may be handed a pointer into the memory, since it holds whatever the callee
+writes: `int fd[2]; pipe(fd);` read back as a float would retype the array a
+declared `int *` fills. Where it holds, the float reaches the frame through
+the load's pointer: `float f3(float *p, unsigned i) { float v[2] = {p[0],
+p[1]}; g(); return v[i & 1]; }` prints `float f3(float *a0,..)` over a
+`float v1[2]`, and the spilled double of `get3` keeps its own type and is read
+through a `float *` cast. Nothing in the rule is x86's: AArch64's `ldr s0` from a frame array takes
+it the same way.
+
 The function returns one type in the register, so the candidate for one
 RETURN's value answers for every value a live RETURN hands back in that slot
 (`kuna_floatreg.rs (returned_beside)`): each is checked as above, and a constant
@@ -3892,6 +3999,30 @@ literal spans exactly the literal. Chapter [01](01-program-prep.md) carries
 the pass's place in the string family; the guards are the engine rule's own
 (read-only backing, `1..=4096`, UTF-8 text, and for the no-relocation direct
 arm the NUL scan's minimum of four bytes).
+
+**Ghidra structure members.** A wire bitfield starting at bit `first` with
+width `size` occupies `(first + size + 7) / 8` bytes at its declared offset.
+Positions count from the least significant bit in the target's byte order.
+Kuna retains the declared member type and bit width even when the field fills
+whole bytes. A neighboring update can share its machine-word load and store,
+and signed fields still require their declared signedness. Structures with
+direct or nested bitfields participate in bitfield recovery.
+
+The decoder checks bit positions in memory order across ordinary members and
+bitfields. Disjoint members may share a byte. A member with invalid geometry,
+an overlap, or a position before the previous accepted member is omitted.
+The next decompile response identifies the first omitted member of each
+structure. Subsequent valid members keep their declared locations. A recovered
+field token carries its enclosing type and component ordinal so Ghidra can
+resolve the member. An older stream without an ordinal keeps the field name
+as plain text. The transform locates nested fields relative to the root
+object and visits intersecting fields from least to most significant in the
+accessed word, including fields whose minimal containers have different sizes.
+Recovery folds a pointer's definition away only when it is the storage
+displacement the recovery removed, or when every reader of the pointer is a
+load absorbed into a recovered field write, so no printed expression names
+it. A named pointer shared by two reads keeps its definition, and a saved
+call result keeps its original evaluation.
 
 **Bitfields** (`decompiler/crates/kuna-decomp/src/p5_types/bitfield.rs`).
 Pattern: a struct with sub-byte fields is accessed through shift/mask soup on

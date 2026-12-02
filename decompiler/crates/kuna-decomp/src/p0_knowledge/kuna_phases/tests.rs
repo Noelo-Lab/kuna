@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_238() {
-    assert_eq!(kuna_num_settables(), 238);
-    assert_eq!(SETTABLE_TABLE.len(), 238);
+fn settable_count_is_250() {
+    assert_eq!(kuna_num_settables(), 250);
+    assert_eq!(SETTABLE_TABLE.len(), 250);
 }
 
 #[test]
-fn tier_counts_are_50_core_125_transform_63_analysis() {
+fn tier_counts_are_51_core_135_transform_64_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_50_core_125_transform_63_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (50, 125, 63));
+    assert_eq!((core, transform, analysis), (51, 135, 64));
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn option_values_set_validates_against_values() {
 }
 
 #[test]
-fn option_values_live_value_present_for_76() {
+fn option_values_live_value_present_for_78() {
     let ov = OptionValues::default();
     // 28 options have a codegen live reader (realtypes + dedupvardecls join the
     // field-backed group; switchguardbound is field-backed via switch_guard_bound;
@@ -469,6 +469,7 @@ fn option_values_live_value_present_for_76() {
         // read at the analysis COMMIT boundary (console-side via kuna_live_value),
         // like the analysis-pass gates above. Default-on, ELF-only.
         "itaniumrtti",
+        "jniregister",
         // (kuna `lazyfuncs`) The deferred entry commit -- read console-side at
         // `read symbols` (the commit either creates a Function per entry or parks
         // the starts), so it has no codegen live reader. Default-off.
@@ -555,6 +556,9 @@ fn option_values_live_value_present_for_76() {
                             // (kuna) `retsplitlimit` takes `off|<n>`, an op count;
                             // its live value is `Architecture::ret_split_limit`.
                             | "retsplitlimit"
+                            // (kuna) `tailform` takes `off|on|<n>|<void>,<value>`;
+                            // its live value is `Architecture::tail_form`.
+                            | "tailform"
                             // (kuna) `narrowargs` takes `off|on|callers`; its
                             // live value is the pair `Architecture::narrow_args`
                             // and `Architecture::narrow_args_callers`.
@@ -601,11 +605,27 @@ fn option_values_live_value_present_for_76() {
                             // reason.  Its live value is
                             // `Architecture::arm_constant_shift`.
                             | "armconstshift"
+                            // (kuna) `armshiftguard` takes a MODE
+                            // (`always|needed|wide|never`) over an enum field; its
+                            // live value is `Architecture::arm_shift_guard`.
+                            | "armshiftguard"
+                            // (kuna) `rangetest` takes a MODE
+                            // (`merged|split|auto`) over an enum field; its
+                            // live value is `Architecture::range_test`.
+                            | "rangetest"
+                            // (kuna) `chainassoc` takes a MODE (`tree|flat`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::chain_assoc`.
+                            | "chainassoc"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
                             // `Architecture::const_select_jump`.
                             | "constselectjump"
+                            // (kuna) `looptest` takes a MODE
+                            // (`binary|proven|assume`) over an enum field; its
+                            // live value is `Architecture::loop_test`.
+                            | "looptest"
                             // (kuna) `declorder` takes a MODE (`natural|name`)
                             // over an enum field, for the same reason.  Its live
                             // value is `Architecture::decl_order`.
@@ -681,6 +701,10 @@ fn option_values_live_value_present_for_76() {
                             // (kuna) `gowritebarrier`: the same MODE shape;
                             // its live value is `Architecture::go_write_barrier`.
                             | "gowritebarrier"
+                            // (kuna) `deobfuscate` takes `auto`, `off` or a
+                            // LIST of technique names; its live value is
+                            // `Architecture::deobfuscate`.
+                            | "deobfuscate"
                             // (kuna) `impliedrefs`/`termdup` take an INTEGER
                             // (`2|3|4|<n>`), which the codegen live reader (a
                             // bool `live_true`/`live_false` pair) cannot
@@ -701,6 +725,18 @@ fn option_values_live_value_present_for_76() {
                             // `warnstyle` and `int3pad` are here.  Its live
                             // value is `Architecture::signedness`.
                             | "signedness"
+                            // (kuna) `boolbranch` takes `fold|keep|return`
+                            // over two fields; its live value is read from
+                            // `Architecture::bool_ret` and `bool_branch_keep`.
+                            | "boolbranch"
+                            // (kuna) `selectarith` takes `keep|ternary|auto`
+                            // over an enum field; its live value is
+                            // `Architecture::select_arith`.
+                            | "selectarith"
+                            // (kuna) `passthrough` takes `on|off|bodies` over
+                            // two fields; its live value is read from
+                            // `Architecture::pass_through` and `pass_through_imports`.
+                            | "passthrough"
                     ) || PASS_GATES.contains(&st.option),
                     "unexpected option with no live reader: {}",
                     st.option
@@ -880,7 +916,13 @@ fn option_values_live_value_present_for_76() {
     // +1 for `switchextent` (live_field = switch_extent).
     // +1 for `switchmerge` (live_field = switchmerge).
     // +1 for `cachereturn` (live_field = cache_return).
-    assert_eq!(with_live, 87);
+    // +1 for `bytestorewidth` (live_field = byte_store_width).
+    // +1 for `varargsave` (live_field = vararg_save).
+    // +1 for `boolbranch` (live_field = bool_branch_keep).
+    // -1: `boolbranch` became three-valued (fold|keep|return) with no `live_field`.
+    // -1: `passthrough` became three-valued (on|off|bodies) with no `live_field`.
+    // +1 for `copiedconst` (live_field = copied_const).
+    assert_eq!(with_live, 89);
 }
 
 #[test]
@@ -1144,8 +1186,13 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `cachereturn`; its P4 row sits after `mixedtailret`.
     // +1 for `swiftobjcthunk`; its P1 row sits after `swiftcall`.
     // +1 each for `swifthelpers` and `valuewitness`.
-    assert_eq!(json.matches("},\n").count(), 237);
+    // +1 for `bytestorewidth`; its P3 row sits after `globalarrayanchor`.
+    // +1 for `boolbranch`; its P3 row sits after `bytestorewidth`.
+    // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
+    // +1 for `selectarith`; its P9 row sits after `boolbranch`.
+    assert_eq!(json.matches("},\n").count(), 249);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
+    // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
 
 #[test]

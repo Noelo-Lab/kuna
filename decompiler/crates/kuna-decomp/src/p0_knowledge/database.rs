@@ -2189,21 +2189,23 @@ impl Database {
         self.kuna_gen += 1;
         if ct.get_size() > 0 {
             if let Some(space) = addr.get_space() {
-                let first = u128::from(addr.get_offset());
-                let end = first + ct.get_size() as u128;
-                let inferred: Vec<SymbolId> = self.scopes[scope]
+                let first = addr.get_offset();
+                let end = first.saturating_add(ct.get_size() as u64 - 1);
+                let inferred: std::collections::BTreeSet<SymbolId> = self.scopes[scope]
                     .maptable
                     .get(space.get_index() as usize)
                     .and_then(|map| map.as_ref())
                     .into_iter()
-                    .flat_map(|map| map.records())
-                    .filter_map(|(_, record)| {
-                        let entry = &record.entry;
-                        let at = u128::from(entry.get_addr().get_offset());
+                    .flat_map(|map| {
+                        map.iter_between(&map.find_begin(first), &map.find_end(end))
+                            .map(move |idx| &map.record(idx).entry)
+                    })
+                    .filter_map(|entry| {
+                        let at = entry.get_addr().get_offset();
                         let symbol = &self.symbols[entry.symbol];
                         (at != first
-                            && at < end
-                            && at + entry.get_size().max(0) as u128 > first
+                            && at <= end
+                            && u128::from(at) + entry.get_size().max(0) as u128 > u128::from(first)
                             && symbol.is_type_locked()
                             && !symbol.is_name_locked()
                             && symbol.mapentry.len() == 1
@@ -2297,6 +2299,16 @@ impl Database {
             | varnode_flags::hiddenretparm;
         self.symbols[sym].flags |= attr & mask;
         self.symbols[sym].check_size_type_lock();
+    }
+
+    /// (kuna) OR a range property into a symbol mapped before the range was
+    /// painted, as `add_map` folds it into one mapped after. Unlike
+    /// [`Self::set_attribute`] this keeps `externref`, which upstream sets only
+    /// through an `ExternRefSymbol`; the port's stand-in is the property range.
+    pub fn kuna_add_range_property(&mut self, sym: SymbolId, prop: uint4) {
+        self.kuna_gen += 1;
+        let mask = varnode_flags::readonly | varnode_flags::volatil | varnode_flags::externref;
+        self.symbols[sym].flags |= prop & mask;
     }
 
     /// C++ `Scope::addCodeLabel` (`database.cc:1669-1684`): create a LabSymbol.

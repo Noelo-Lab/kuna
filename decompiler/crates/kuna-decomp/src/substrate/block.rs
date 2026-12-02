@@ -651,6 +651,14 @@ impl FlowBlock {
     pub fn get_in_rev_index(&self, i: int4) -> int4 {
         self.intothis[i as usize].reverse_index
     }
+    /// (kuna) The label of the i-th \e in edge.
+    pub fn get_in_label(&self, i: int4) -> uint4 {
+        self.intothis[i as usize].label
+    }
+    /// (kuna) The label of the i-th \e out edge.
+    pub fn get_out_label(&self, i: int4) -> uint4 {
+        self.outofthis[i as usize].label
+    }
     /// Get the \b false output FlowBlock (C++ `getFalseOut`).
     pub fn get_false_out(&self) -> BlockId {
         self.get_out(0)
@@ -999,12 +1007,15 @@ pub struct BlockGraph {
     pub arena: BlockArena,
     /// The root BlockGraph node id (C++ `this` of the top BlockGraph), if built
     pub root: Option<BlockId>,
+    /// (kuna `foldentry`) Edges a fold moved from a component other than its
+    /// entry onto the folded node ([`crate::p8_structure::kuna_foldentry`]).
+    pub side_entries: u32,
 }
 
 impl BlockGraph {
     /// Construct an empty graph.
     pub fn new() -> BlockGraph {
-        BlockGraph { arena: BlockArena::with_key(), root: None }
+        BlockGraph { arena: BlockArena::with_key(), root: None, side_entries: 0 }
     }
 
     /// Borrow a block (panics on stale handle, per ADR 0001).
@@ -1840,12 +1851,15 @@ impl BlockGraph {
     }
 
     /// Inherit our edges from the edges of our components
-    /// (C++ `BlockGraph::selfIdentify`, `block.cc:895`).
+    /// (C++ `BlockGraph::selfIdentify`, `block.cc:895`).  An outside edge into a
+    /// component other than the first is moved too, and counted in
+    /// [`BlockGraph::side_entries`].
     fn self_identify(&mut self, graph_id: BlockId) {
         if self.arena[graph_id].list.is_empty() {
             return;
         }
         let comps: Vec<BlockId> = self.arena[graph_id].list.clone();
+        let entry = comps[0];
         for mybl in comps {
             // walk intothis
             let mut i = 0;
@@ -1854,6 +1868,9 @@ impl BlockGraph {
                 if self.arena[otherbl].parent == Some(graph_id) {
                     i += 1;
                 } else {
+                    if mybl != entry {
+                        self.side_entries += 1;
+                    }
                     for j in 0..self.arena[otherbl].outofthis.len() as int4 {
                         if self.arena[otherbl].outofthis[j as usize].point == Some(mybl) {
                             self.replace_out_edge(otherbl, j, graph_id);
@@ -2616,7 +2633,7 @@ impl BlockGraph {
     /// edge) at `new`, so no `goto` is left naming a freed node.  A clause and the
     /// sole component it is unwrapped to share their front leaf, so the goto keeps
     /// its label and its landing statement.
-    fn kuna_free_replaced(&mut self, old: BlockId, new: BlockId) {
+    pub(crate) fn kuna_free_replaced(&mut self, old: BlockId, new: BlockId) {
         for blk in self.arena.values_mut() {
             match &mut blk.kind {
                 BlockKind::Goto { gototarget, .. } | BlockKind::If { gototarget, .. } => {
@@ -2741,6 +2758,35 @@ impl BlockGraph {
             }
             ret
         }
+    }
+
+    /// (kuna `tailform`) Replace the components of the print-tree node `id` with
+    /// `list`, re-parenting each to `id`.  A print-tree edit only: edges and
+    /// p-code are untouched.
+    pub fn kuna_set_components(&mut self, id: BlockId, list: Vec<BlockId>) {
+        for &c in &list {
+            self.arena[c].parent = Some(id);
+        }
+        self.arena[id].list = list;
+    }
+
+    /// (kuna `condfold auto`) `if (a) { if (b) S }` -> `if (a && b) S`: the
+    /// `if` `outer` takes a new `&&` condition over its own test and the test
+    /// of `inner` (its clause, possibly inside the one-element lists
+    /// `wrappers`), and `inner`'s body.  `inner` and `wrappers` are freed.  A
+    /// print-tree edit only: edges and p-code are untouched.
+    pub fn kuna_join_nested_if(&mut self, outer: BlockId, inner: BlockId, wrappers: &[BlockId]) -> BlockId {
+        let a = self.arena[outer].list[0];
+        let b = self.arena[inner].list[0];
+        let body = self.arena[inner].list[1];
+        let cond = self.arena.insert(FlowBlock::new_kind(BlockKind::Condition { opc: OpCode::CPUI_BOOL_AND }));
+        self.kuna_set_components(cond, vec![a, b]);
+        self.kuna_set_components(outer, vec![cond, body]);
+        self.arena.remove(inner);
+        for &w in wrappers {
+            self.arena.remove(w);
+        }
+        cond
     }
 
     /// Build a new BlockList collapsing the given components

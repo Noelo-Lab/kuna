@@ -2,6 +2,7 @@
 
 use crate::common;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn zero_extended_right_shifts_keep_the_original_count_range() {
@@ -29,7 +30,7 @@ __attribute__((noinline)) uint64_t promoted_shift8(const uint8_t *p, unsigned k)
     )
     .unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for input_level in ["-O0", "-O2"] {
@@ -39,7 +40,7 @@ __attribute__((noinline)) uint64_t promoted_shift8(const uint8_t *p, unsigned k)
                 .arg(&source)
                 .arg("-o")
                 .arg(&binary)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compiled.status.success(),
@@ -61,7 +62,7 @@ __attribute__((noinline)) uint64_t promoted_shift8(const uint8_t *p, unsigned k)
                 .arg(&source)
                 .arg("-o")
                 .arg(&reference)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compiled.status.success(),
@@ -138,14 +139,14 @@ int main(void) {{
                     .arg(&reference)
                     .arg("-o")
                     .arg(&executable)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert!(
                     compiled.status.success(),
                     "{compiler} {input_level} -> {output_level}: {}\n{bodies}",
                     String::from_utf8_lossy(&compiled.stderr)
                 );
-                let ran = Command::new(&executable).output().unwrap();
+                let ran = Command::new(&executable).capped_output().unwrap();
                 assert!(
                     ran.status.success(),
                     "{compiler} {input_level} -> {output_level}: {}\n{bodies}",

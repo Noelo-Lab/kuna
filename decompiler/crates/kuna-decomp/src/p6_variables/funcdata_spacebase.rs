@@ -26,7 +26,7 @@ use kuna_base::types::{int4, int8, uint4, uintb};
 
 use kuna_num::opcodes::OpCode;
 
-use crate::dtype::TypeFactory;
+use crate::dtype::{TypeFactory, type_metatype};
 use crate::funcdata::Funcdata;
 use crate::op::pcodeop_flags;
 use crate::context::{OpId, TypeOp, VarnodeId};
@@ -45,8 +45,12 @@ impl Funcdata {
     /// it is the input it is typed as a pointer to the space.  A base register
     /// that is **already** marked and is defined by `INT_ADD` is split so a stale
     /// multi-descendant chain doesn't block promotion (`splitUses`).
+    ///
+    /// An explicitly typed integer input at the exact SP storage is not a
+    /// synthetic frame base.
     pub fn spacebase(&mut self) {
         let numspaces = self.get_arch().manage().num_spaces();
+        let stack_index = self.get_arch().manage().get_stack_space().map(|spc| spc.get_index());
         for j in 0..numspaces {
             let spc = match self.get_arch().manage().get_space(j) {
                 Some(s) => Rc::clone(s),
@@ -64,6 +68,27 @@ impl Funcdata {
                 };
                 let point_size = point.size as int4;
                 let point_addr = Address::new(point_space, point.offset);
+
+                if stack_index == Some(spc.get_index()) {
+                    let proto = self.get_func_proto();
+                    if proto.has_store()
+                        && (0..proto.num_params()).any(|slot| {
+                            proto.get_param(slot).is_some_and(|param| {
+                                param.is_type_locked()
+                                    && param.get_size() == point_size
+                                    && param.get_address() == point_addr
+                                    && param.get_type().is_some_and(|ty| {
+                                        matches!(
+                                            ty.get_metatype(),
+                                            type_metatype::TYPE_INT | type_metatype::TYPE_UINT
+                                        )
+                                    })
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                }
 
                 // Datatype *ct = glb->types->getTypeSpacebase(spc, getAddress());
                 // Datatype *ptr = glb->types->getTypePointer(point.size, ct, wordsize);
@@ -669,7 +694,12 @@ impl Funcdata {
         // net-negative).  Cloned out the alias list + alias_block_level so the
         // `&mut ScopeLocal` borrow does not alias the `&self` arch read.
         if aliasyes {
-            let alias: Vec<uintb> = state.get_alias().to_vec();
+            let mut alias: Vec<uintb> = state.get_alias().to_vec();
+            if !self.kuna_body().escapes.is_empty() {
+                alias.extend(self.kuna_body().escapes.iter().map(|&o| space.wrap_offset(o as uintb)));
+                alias.sort_unstable();
+                alias.dedup();
+            }
             let abl = self.get_arch().alias_block_level;
             if let Some(lm) = self.get_scope_local_mut() {
                 lm.mark_unaliased(&alias, abl);
@@ -1328,7 +1358,7 @@ impl Funcdata {
             });
 
             let mut ct: Option<Rc<crate::dtype::Datatype>> = None;
-            let fl: uint4;
+            let mut fl: uint4;
             // Whether the resolved SymbolEntry is a join-piece sub-entry (precislo/
             // precishi extra-flags, NOT `mapped`) — the extra maps `Scope::addMap`
             // registers per piece of a join-address Symbol (database.cc:1161-1180).
@@ -1376,12 +1406,16 @@ impl Funcdata {
                         ex_addr.get_space().map(|spc|
                             lm.is_unmapped_unaliased(spc, ex_addr.get_offset())))
                         .unwrap_or(false);
-                    fl = if unaliased { varnode_flags::nolocalalias } else { 0 };
+                    let escaped = crate::kuna_body::frame_escaped(self, &ex_addr, ex_size);
+                    fl = if unaliased && !escaped { varnode_flags::nolocalalias } else { 0 };
                 } else {
                     fl = 0;
                 }
             }
 
+            if crate::kuna_body::holds_escape(self, &ex_addr, ex_size) {
+                fl &= !varnode_flags::nolocalalias;
+            }
             if self.sync_varnodes_with_symbol(&group, fl, ct.as_ref(), entry_is_join_piece) {
                 update_occurred = true;
             }

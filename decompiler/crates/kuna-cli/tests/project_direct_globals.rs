@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 #[cfg(target_os = "linux")]
@@ -18,7 +19,7 @@ fn exported_scalar_global_compiles_and_matches_the_original_shared_library() {
         .arg(&source)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -84,7 +85,7 @@ int main(int argc, char **argv) {{
                 .arg("-ldl")
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 built.status.success(),
@@ -94,7 +95,7 @@ int main(int argc, char **argv) {{
             assert!(
                 Command::new(&executable)
                     .arg(&binary)
-                    .status()
+                    .capped_status()
                     .unwrap()
                     .success(),
                 "{cc} {opt}"

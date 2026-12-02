@@ -174,9 +174,11 @@ pub struct GlobalQuery {
     space_indexes: Vec<GlobalSpaceIndex>,
     /// The global scope's owned data ranges (C++ `Scope::rangetree`), for the
     /// `inScope` discovery branch of `queryProperties`.
-    pub owned: kuna_base::address::RangeList,
+    owned: kuna_base::address::RangeList,
     /// The boolean-property map (C++ `Database::flagbase`), for `getProperty`.
-    pub flagbase: kuna_base::partmap::PartMap<Address, uint4>,
+    flagbase: kuna_base::partmap::PartMap<Address, uint4>,
+    /// Both maps' answers for the spaces that hold no point of them.
+    space_props: crate::kuna_spaceprops::SpaceProps,
     /// Every entry's symbol name, built on first use by [`GlobalQuery::has_symbol_name`].
     symbol_name_set: std::cell::OnceCell<std::collections::BTreeSet<Box<str>>>,
     /// Whether any entry carries a parked `func_extra_pop`.
@@ -310,9 +312,26 @@ impl GlobalQuery {
             space_indexes,
             owned,
             flagbase,
+            space_props: Default::default(),
             symbol_name_set: std::cell::OnceCell::new(),
             has_extra_pop,
         }
+    }
+
+    /// The global scope's owned data ranges.
+    pub fn owned(&self) -> &kuna_base::address::RangeList {
+        &self.owned
+    }
+
+    /// The boolean-property map.
+    pub fn flagbase(&self) -> &kuna_base::partmap::PartMap<Address, uint4> {
+        &self.flagbase
+    }
+
+    /// The boolean-property map, to change it.
+    pub fn flagbase_mut(&mut self) -> &mut kuna_base::partmap::PartMap<Address, uint4> {
+        self.space_props.clear();
+        &mut self.flagbase
     }
 
     /// Clone out the flattened entry records (the remote-provider merge input:
@@ -405,7 +424,7 @@ impl GlobalQuery {
     /// C++ `Database::getProperty(addr)` (`database.hh:949`): the boolean
     /// properties (read-only/volatile) painted on a memory range.
     fn get_property(&self, addr: &Address) -> uint4 {
-        *self.flagbase.get_value(addr)
+        self.space_props.property(addr, &self.flagbase, &self.owned)
     }
 
     /// C++ `Scope::findContainer` (`database.cc:2278-2310`) restricted to the
@@ -646,7 +665,7 @@ impl GlobalQuery {
         if let Some(flags) = self.find_container_flags(addr, size, usepoint) {
             // res != 0: use the entry's flags.
             flags
-        } else if self.owned.in_range(addr, size) {
+        } else if self.space_props.in_owned(addr, size, &self.flagbase, &self.owned) {
             // finalscope != 0 (the global scope owns the range, no symbol).
             varnode_flags::mapped
                 | varnode_flags::addrtied
@@ -761,6 +780,11 @@ pub struct ArchContext {
     pub stack_addr_arg_trial: bool,
     /// (kuna) `option calleefilledarg`.
     pub callee_filled_arg: bool,
+    /// (kuna) `option copiedconst`.
+    pub copied_const: bool,
+    /// (kuna) Optimized code on this target keeps a frame record (AArch64); see
+    /// [`crate::p3_dataflow::kuna_unoptimized`].
+    pub frame_record_kept: bool,
     /// (kuna) `option bejoin`: when may a two-register value join with its
     /// high word in the first register where the ABI puts it?  Read by
     /// [`crate::p4_calls::kuna_bejoin::mode`].
@@ -834,6 +858,12 @@ pub struct ArchContext {
     pub global_array_anchor: bool,
     /// Fold comparisons proven constant for every input (`opaquepredicate`).
     pub opaque_predicate: bool,
+    /// (kuna `bytestorewidth`) Mirror of `Architecture::byte_store_width`.
+    pub byte_store_width: bool,
+    /// (kuna `boolbranch`) Mirror of `Architecture::bool_branch_keep`.
+    pub bool_branch_keep: bool,
+    /// (kuna `boolbranch return`) Mirror of `Architecture::bool_ret`, in C output only.
+    pub bool_ret: bool,
     /// (kuna) refuse to split a shared RETURN block that stores to GLOBALS
     /// (`retsplitglobal`).  Read by
     /// [`Funcdata::return_split_is_splittable`](crate::funcdata::Funcdata),
@@ -858,6 +888,10 @@ pub struct ArchContext {
     /// ([`USEROP_NAMES`](crate::kuna_roundingops::USEROP_NAMES)), typed float in
     /// and out by [`kuna_roundingops`](crate::kuna_roundingops).
     pub float_rounding_userops: Vec<kuna_base::types::uint4>,
+    /// The native AArch64 vector byte-count query, resolved from the loaded language.
+    pub sve_cntb_userop: Option<kuna_base::types::uint4>,
+    /// The native AArch64 scalar word broadcast, resolved from the loaded language.
+    pub sve_dup_s_userop: Option<kuna_base::types::uint4>,
     /// (kuna) `returnbranch`, default-on: a RETURN whose target the entry
     /// prefix proves constant flows as an indirect branch
     /// ([`crate::kuna_returnbranch`]). Off keeps the spec's RETURN.
@@ -945,14 +979,21 @@ pub struct ArchContext {
     /// type metadata. Copied from
     /// [`Architecture::analysis_valuewitness`](crate::architecture::Architecture).
     pub analysis_valuewitness: bool,
+    /// Android ELF with the NDK JNI type declarations installed.
+    pub android_jni: bool,
     /// (kuna `elemptr`) Declare a pointer used only as an array of one element
     /// type as that pointer; option `elemptr on|off`.  Copied from
     /// [`Architecture::elem_ptr`](crate::architecture::Architecture).  The rule
     /// lives in [`kuna_elemptr`](crate::p5_types::kuna_elemptr).
     pub elem_ptr: bool,
-    /// (kuna `elemptr`) The sections a program's data objects live in, sorted and
-    /// inclusive; the `globalref` ranges, copied from the Architecture.
+    /// (kuna `elemptr`, `ptrfromuse`) The sections a program's data objects live
+    /// in, sorted and inclusive; the `globalref` ranges, copied from the
+    /// Architecture.
     pub elem_ptr_ranges: std::rc::Rc<Vec<(u64, u64)>>,
+    /// (kuna `ptrfromuse`) The image has a section table, so an empty
+    /// [`Self::elem_ptr_ranges`] means it holds no data objects.  Copied from
+    /// [`Architecture::section_table`](crate::architecture::Architecture).
+    pub section_table: bool,
     /// (kuna `libctypes`) The named libc aggregate tables are on.  Copied from
     /// [`Architecture::analysis_libctypes`](crate::architecture::Architecture);
     /// read by [`kuna_libcfit`](crate::p5_types::kuna_libcfit), which holds a
@@ -991,6 +1032,9 @@ pub struct ArchContext {
     /// [`crate::p4_calls::kuna_passthrough`]; it needs a prototype `protoorder`
     /// parked, which no fixture has, so the seam carries the shipped default.
     pub pass_through: bool,
+    /// (kuna) Option `passthrough` `on` (not `bodies`): a declared import
+    /// result an exported wrapper hands back is its return value.
+    pub pass_through_imports: bool,
     /// (kuna) `mixedtailret`: a value returned beside a claimed tail-call
     /// result is returned too.  Read by [`crate::p4_calls::kuna_mixedtailret`].
     pub mixed_tail_ret: bool,
@@ -1130,18 +1174,21 @@ pub struct ArchContext {
     /// Read by [`ActionBlockStructure`](crate::blockaction::ActionBlockStructure).
     pub region_structure: bool,
     /// (kuna) source-layout tie-break for `ruleBlockIfNoExit`'s clause arm
-    /// (`guard_arm`, option `guardarm`, opt-in default-off).  When set and BOTH
-    /// out-arms are eligible clauses, the earlier-addressed arm becomes the `if`
-    /// clause instead of out-index 0.  Read by
+    /// (`guard_arm`, option `guardarm`).  Where it applies and BOTH out-arms
+    /// are eligible clauses, the earlier-addressed arm becomes the `if` clause
+    /// instead of out-index 0.  Read by
     /// [`ActionBlockStructure`](crate::blockaction::ActionBlockStructure).
-    pub guard_arm: bool,
-    /// (kuna) defer a live loop head in the deferred `ruleBlockIfNoExit` scan
-    /// (`loop_cond_hoist`, option `loopcondhoist`, opt-in default-off) so
-    /// `ruleBlockWhileDo` keeps the loop's head test.  Read by
-    /// [`ActionBlockStructure`](crate::blockaction::ActionBlockStructure).
-    pub loop_cond_hoist: bool,
+    pub guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode,
+    /// (kuna) which exit of a loop the structurers keep (`loop_cond_hoist`,
+    /// option `loopcondhoist`).  Read by
+    /// [`ActionBlockStructure`](crate::blockaction::ActionBlockStructure) and
+    /// [`ActionReturnSplit`](crate::blockaction::ActionReturnSplit).
+    pub loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist,
     /// Preserve secondary natural-loop latches as continues (`loopcontinue`).
     pub loop_continue: bool,
+    /// (kuna) `loopcontinue auto` — the recorded jump statements keep their
+    /// tests apart in an unoptimized function ([`crate::p8_structure::kuna_o0jumps`]).
+    pub loop_continue_record: bool,
     /// (kuna `loopcontinue`) The output language's do-while runs its test on
     /// `continue;`: C `do..while` and Go's `for` post statement do, Rust's
     /// `loop { ..; if !(c) { break; } }` restarts the body instead.
@@ -1188,6 +1235,12 @@ pub struct ArchContext {
     /// pre-SSA op graph.  Read by
     /// [`ActionRemoveCleanupCode`](crate::p2_lift::kuna_cleanupcode::ActionRemoveCleanupCode).
     pub remove_cleanup_code: bool,
+    /// (kuna) `option varargsave`: fold the x86-64 System V variadic
+    /// register-save prologue (`p4_calls/kuna_varargsave.rs`).
+    pub vararg_save: bool,
+    /// (kuna) The language is x86-64 under a Windows compiler spec, whose
+    /// argument registers have home slots (`p4_calls/kuna_homespill.rs`).
+    pub win64_home_slots: bool,
     /// (kuna) `option linuxsyscall`: rewrite a 32-bit Linux `int 0x80` from an
     /// indirect call through the `swi` userop into a named call on the syscall
     /// the number in `EAX` selects.  Read by
@@ -1203,6 +1256,9 @@ pub struct ArchContext {
     pub x64_syscall: crate::p2_lift::kuna_x64syscall::X64SyscallMode,
     /// Exact GCC AMD64 target supporting the ordinary SysV stack model.
     pub x64_syscall_memory_target: bool,
+    /// (kuna) The language is x86-64, whose float return is the low lane of
+    /// `xmm0` (`p4_calls/kuna_floatlane.rs`).
+    pub x64_float_lane: bool,
     /// (kuna) The user-op indices the `SYSCALL` constructor emits, resolved once
     /// per program because the boundary `ArchContext` carries no userop table.
     /// A user-op a compiler spec specialized with its own `<callotherfixup>` is
@@ -1259,7 +1315,12 @@ pub struct ArchContext {
     pub lowered_switch_linear: bool,
     /// (kuna) `loweredswitch tree|all` — compare trees re-roll from 2 to 64 cases.
     pub lowered_switch_tree: bool,
+    /// (kuna) `loweredswitch auto` — unoptimized functions decide by the compiled tests.
+    pub lowered_switch_compiled: bool,
     pub cond_fold: int4,
+    /// (kuna `condfold noreturn|auto`) Which chains of tests into one shared
+    /// block fold.  See [`crate::p8_structure::kuna_fatalchain`].
+    pub cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold,
     /// (kuna) `condstmts`: most statements a folded condition operand may print
     /// before its test; negative = off.  See [`crate::p8_structure::kuna_condstmts`].
     pub cond_stmts: int4,
@@ -1281,12 +1342,17 @@ pub struct ArchContext {
     /// opt-in default-off).  Read by
     /// [`crate::p8_structure::kuna_dedupitetail`]'s `ActionDedupIteTail`.
     pub dedup_ite_tail: bool,
+    /// (kuna) join duplicated loop latches (`dedupitetail latch`).
+    pub latch_join: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`) to a `?:` ternary (`v = c ? A : B;`)
     /// (`iteregion`, opt-in default-off — a **runtime choice**: matches source only
     /// when the source used a ternary).  Read by
     /// [`crate::p8_structure::kuna_iteregion`]'s `ActionIteRegion`.
     pub iteregion: bool,
+    /// (kuna) `iteregion auto` -- the recorded conditional values decide an
+    /// unoptimized function ([`crate::p8_structure::kuna_o0select`]).
+    pub iteregion_record: bool,
     /// (kuna) `iteexpr`: extend iteregion to computed-expression diamond arms (see
     /// `Architecture::iteexpr`).  Per-function snapshot copy.
     pub iteexpr: bool,
@@ -1298,6 +1364,11 @@ pub struct ArchContext {
     /// one-block `if` -- see `Architecture::returndup_triangle`.  Read by
     /// `Funcdata::returndup_apply`.
     pub returndup_triangle: bool,
+    /// (kuna) `tailform`: the function-tail form policy, `None` when off -- see
+    /// `Architecture::tail_form`.
+    pub tail_form: Option<crate::p8_structure::kuna_tailform::TailFormPolicy>,
+    /// (kuna) `returndup auto` in optimized functions -- see `Architecture::ret_shape`.
+    pub ret_shape: crate::p8_structure::kuna_retshape::RetShapePolicy,
     /// (kuna) `paramcopyhoist`: anchor an unmodified incoming parameter's trim COPY
     /// in the entry block rather than at the MULTIEQUAL slot's predecessor tail —
     /// see `Architecture::param_copy_hoist`.  Read by
@@ -1312,6 +1383,9 @@ pub struct ArchContext {
     /// (kuna) `returndup calls` — also split a cross-jumped call tail per
     /// predecessor ([`crate::p8_structure::kuna_returndupcalls`]).
     pub duplicate_call_returns: bool,
+    /// (kuna) `returndup auto` — the recorded return statements decide the
+    /// splits in an unoptimized function ([`crate::p8_structure::kuna_o0returns`]).
+    pub returndup_record: bool,
     /// (kuna) hoist a leading const-guard into an early return by peeling only the
     /// CONSTANT arm of a mixed return phi (`early_return`, opt-in default-off).  Read by
     /// [`crate::p8_structure::kuna_earlyreturn`]'s `ActionEarlyReturn`.
@@ -1481,10 +1555,10 @@ pub struct ArchContext {
     /// every hand-built fixture and every XML `<binaryimage>` load, which is why
     /// the datatest parity oracle cannot see this field.
     pub dynreloc_const: Rc<Vec<(u64, u64)>>,
-    /// (kuna `litpoolconst`) `[start, stop]` (inclusive) offsets of the image's
-    /// executable, non-writable, file-backed regions — the instruction stream, and
-    /// so the literal pools embedded in it. A read entirely inside one is foldable
-    /// with [`Self::readonlypropagate`] off.
+    /// (kuna `litpoolconst`, `ptrfromuse`) `[start, stop]` (inclusive) offsets of
+    /// the image's executable, non-writable, file-backed regions — the
+    /// instruction stream, and so the literal pools embedded in it. A read
+    /// entirely inside one is foldable with [`Self::readonlypropagate`] off.
     /// Sorted ascending, disjoint, and EMPTY for every hand-built fixture and every
     /// XML `<binaryimage>` load, which is why the datatest parity oracle cannot see
     /// this field.
@@ -1545,6 +1619,11 @@ pub struct ArchContext {
     pub loader_transfer_sites: Rc<std::collections::BTreeSet<Address>>,
     /// MIPS GOT import entries identified by the loader, never ordinary definitions.
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
+    /// The entries of an ELF image's imports (`Architecture::loader_call_imports`).
+    pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
+    /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
+    /// with the versioned symbol's name.
+    pub loader_glibc_imports: Rc<std::collections::BTreeMap<Address, String>>,
     pub nullable_relocations: Rc<std::collections::BTreeMap<u64, Vec<crate::kuna_nullable_reloc::NullableRelocation>>>,
     pub nullable_literal_values: Rc<std::collections::BTreeSet<u64>>,
     /// The calling convention each declared callee was declared under, keyed the
@@ -1627,6 +1706,8 @@ impl ArchContext {
             retsysreg_cop_userops: Vec::new(),
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
+            copied_const: true,
+            frame_record_kept: false,
             // (kuna) `option bejoin`; the real value is copied from the engine
             // Architecture in `build_arch_handle`.
             be_join: crate::kuna_bejoin::BeJoinMode::Off,
@@ -1670,12 +1751,17 @@ impl ArchContext {
             // unit tests.
             global_array_anchor: false,
             opaque_predicate: false,
+            byte_store_width: false,
+            bool_branch_keep: false,
+            bool_ret: false,
             ret_split_global: false,     // retsplitglobal (the ArchSeam carries the real default)
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
             simd_shuffle_userops: Vec::new(),
             x87_float_to_int_userops: Vec::new(),
             x87_integer_userops: Vec::new(),
             float_rounding_userops: Vec::new(),
+            sve_cntb_userop: None,
+            sve_dup_s_userop: None,
             return_branch: false,        // returnbranch
             recover_array_stride: false, // GH-8724 arraystride
             memset_recover: false,       // GH-9230/1537 memsetrecover
@@ -1700,9 +1786,11 @@ impl ArchContext {
             cast_index: false, // (kuna) option castindex
             ptr_from_use: crate::p5_types::kuna_ptrfromuse::PtrFromUseMode::Void, // (kuna) option ptrfromuse (default void)
             char_ptr: false, // (kuna) option charptr (default off)
+            android_jni: false,
             analysis_valuewitness: true, // (kuna) option valuewitness
             elem_ptr: false, // (kuna) option elemptr, copied from Architecture
             elem_ptr_ranges: std::rc::Rc::new(Vec::new()), // (kuna) elemptr
+            section_table: false, // (kuna) ptrfromuse
             libctypes: false, // (kuna) option libctypes, copied from Architecture
             recover_lowered_switch: false, // loweredswitch
             nul_terminator: false,
@@ -1732,6 +1820,7 @@ impl ArchContext {
             vararg_floats: Default::default(),
             narrow_ext: crate::kuna_narrowext::Rules::default(),
             pass_through: true, // (kuna) option passthrough (default on)
+            pass_through_imports: false, // (kuna) option passthrough `bodies` (default), not `on`
             mixed_tail_ret: false, // (kuna) option mixedtailret (default off)
             cache_return: true, // (kuna) option cachereturn (default on)
             readonly_calls: Some(crate::p3_dataflow::heritage::READONLY_CROSS_PRODUCT),
@@ -1757,20 +1846,24 @@ impl ArchContext {
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             region_structure: false,     // regionstructure (opt-in default-off)
-            guard_arm: false,            // guardarm (opt-in default-off)
+            guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
+            loop_continue_record: false, // loopcontinue auto
             do_while_continue: true,
             goto_next: false,
             post_increment: false,
-            loop_cond_hoist: false,      // loopcondhoist (opt-in default-off)
+            loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist::Off, // loopcondhoist
             region_loop_refine: false,   // regionlooprefine (opt-in default-off)
             region_edge_order: false,    // regionedgeorder (opt-in default-off)
             outline_spec: String::new(), // outline (opt-in default-off; empty = off)
             remove_cleanup_code: true,   // cleanupcode (DIV-81 default-on; inert on a non-Rust binary)
+            vararg_save: true, // varargsave (default-on; x86-64 System V only)
+            win64_home_slots: false,
             linux_syscall: false,        // linuxsyscall (the mode resolves against the Linux-ELF fact in build_arch_handle)
             msvc_str_append: false,      // msvcstrappend (opt-in default-off)
             x64_syscall: crate::p2_lift::kuna_x64syscall::X64SyscallMode::Off, // x64syscall (Architecture::reset_defaults sets the shipped default: on)
             x64_syscall_memory_target: false,
+            x64_float_lane: false,
             x64_syscall_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
             octeon_memory_userops: Vec::new(),
@@ -1782,19 +1875,26 @@ impl ArchContext {
             switch_selector_guard: false, // switchselector (opt-in default-off)
             lowered_switch_linear: false, // loweredswitch linear|all
             lowered_switch_tree: false, // loweredswitch tree|all
+            lowered_switch_compiled: false, // loweredswitch auto
             cond_fold: 0,                // condfold (opt-in default-off; 0 = off)
+            cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off, // condfold noreturn|auto
             cond_stmts: -1,              // condstmts (-1 = off)
             goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Off, // gotoreduce
             flatten_ifelse: false,  // ifelseflatten (opt-in default-off)
             revert_cross_jumps: false,   // crossjumprevert (opt-in default-off)
             dedup_ite_tail: false,        // dedupitetail (opt-in default-off)
+            latch_join: false,            // dedupitetail latch
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
+            iteregion_record: false,      // iteregion auto
             iteexpr: false,               // iteexpr (computed-arm ?: extension, default-off)
             iteboolean: false,            // iteboolean (0/1 select -> boolean assignment)
             param_copy_hoist: false,      // paramcopyhoist (parameter copy-shadow -> entry block)
             returndup_triangle: false,    // rettriangle (one-block-if join, copied from the Architecture)
+            tail_form: None,              // tailform (copied from the Architecture)
+            ret_shape: crate::p8_structure::kuna_retshape::RetShapePolicy::off(), // returndup auto (copied from the Architecture)
             duplicate_shared_returns: false, // returndup (opt-in default-off)
             duplicate_call_returns: false, // returndup calls
+            returndup_record: false, // returndup auto
             early_return: false, // earlyreturn (opt-in default-off)
             switch_return: false, // switchreturn (opt-in default-off)
             recover_loop_break: false,   // loopbreak_recovery (opt-in default-off)
@@ -1860,6 +1960,8 @@ impl ArchContext {
             callee_protos: Rc::new(Vec::new()),
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
+            loader_call_imports: Rc::default(),
+            loader_glibc_imports: Rc::default(),
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),
             // No tracked registers until build_arch_handle snapshots the context DB.
@@ -2381,6 +2483,16 @@ impl ArchContext {
             let after = parked.partition_point(|&start| start <= offset);
             named.max(after.checked_sub(1).map(|at| parked[at]))
         })
+    }
+
+    /// (kuna `loweredswitch`) True when a global symbol or a known function
+    /// starts at `addr`: a constant equal to it prints as the symbol's name.
+    pub fn symbol_starts_at(&self, addr: &Address) -> bool {
+        let Some(space) = addr.get_space() else { return false };
+        let offset = addr.get_offset();
+        self.effective_global_query(addr)
+            .is_some_and(|q| q.entries_starting_at(space.get_index(), offset).next().is_some())
+            || self.lazy_entry_starts.binary_search(&offset).is_ok()
     }
 
     /// (kuna `switchextent`) The first known function entry above `addr`'s

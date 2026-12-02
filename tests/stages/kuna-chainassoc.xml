@@ -1,0 +1,104 @@
+<decompilertest>
+<!-- P9 emission, option chainassoc (default flat). gcc 11 -O0 -fno-inline,
+     x86-64; the functions of decompiler/crates/kuna-analysis/tests/fixtures/chainassoc.c
+     (range and sep carry optimize("O2")):
+
+       int kex(int a, int b, int c, int d, int e)
+       { return t(0, a) >= 1 && t(1, b) <= 49 && t(2, c) != 5 && t(3, d) != 6 && t(4, e) != 7; }
+       int odd(...)    the same chain of || over == tests, as an if
+       int keep(int a, int b, int c) { if (t(0, a) == 3 || (t(1, b) != 5 && t(2, c) != 6)) return 1; return 0; }
+       int comma(...)  kex with (x = t(3, d)) != 6 && x + e != 7 as its last two tests
+       int scan(const char *s, int f)  an if of six && tests in a for loop
+       int range(int a) { int v = t(0, a); return v >= 1 && v <= 49 && v != 5 && v != 6 && v != 7; }
+       int sep(const char *s, int k)
+       { ... if (*p == '\t' || *p == '\n' || *p == '\r' || ((*p == ':' || *p == ' ') && k != 3)) return -1; ... }
+
+     kuna recovers kex's last two tests, odd's and scan's last three, as a
+     condition of their own that is the second clause of the chain, and range's
+     second split as the right operand of its &&. By default each prints as
+     one flat chain; under chainassoc tree each keeps its parentheses. keep's
+     || of an && and comma's clause that assigns x keep theirs under both
+     values. In sep the || of ':' and ' ' heads the && that is the second
+     clause of the outer ||, where it prints with no parentheses of its own,
+     so it takes them under both values. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1130" readonly="true">f30f1efa554889e5897dfc8975f88b051c2f00008d50018915132f00004898488d0c8500000000488d15e22e00008b45fc8904118b45f85dc30f1f8000000000f30f1efa554889e54883ec18897dfc8975f88955f4894df0448945ec8b45fc89c6bf00000000e895ffffff85c07e578b45f889c6bf01000000e882ffffff83f8317f438b45f489c6bf02000000e86effffff83f805742f8b45f089c6bf03000000e85affffff83f806741b8b45ec89c6bf04000000e846ffffff83f8077407b801000000eb05b800000000c9c30f1f00f30f1efa554889e54883ec18897dfc8975f88955f4894df0448945ec8b45fc89c6bf00000000e805ffffff85c07e508b45f889c6bf01000000e8f2feffff83f8317f3c8b45f489c6bf02000000e8defeffff83f80574288b45f089c6bf03000000e8cafeffff83f80674148b45ec89c6bf04000000e8b6feffff83f8077507b801000000eb05b800000000c9c30f1f00f30f1efa554889e54883ec10897dfc8975f88955f48b45fc89c6bf00000000e87cfeffff83f80374288b45f889c6bf01000000e868feffff83f805741b8b45f489c6bf02000000e854feffff83f8067407b801000000eb05b800000000c9c390f30f1efa554889e54883ec28897dec8975e88955e4894de0448945dc8b45ec89c6bf00000000e815feffff85c07e548b45e889c6bf01000000e802feffff83f8317f408b45e489c6bf02000000e8eefdffff83f805742c8b45e089c6bf03000000e8dafdffff8945fc837dfc0674148b55fc8b45dc01d083f8077407b801000000eb05b800000000c9c3660f1f440000f30f1efa554889e548897de88975e4c745fc00000000c745f800000000eb768b45f84863d0488b45e84801d00fb6003c2e745e8b45f84863d0488b45e84801d00fb6003c3a744a8b45f84863d0488b45e84801d00fb6003c2f74368b45f84863d0488b45e84801d00fb6003c2d74228b45f84863d0488b45e84801d00fb6003c5f740e8b45e483e00185c074048345fc018345f8018b45f84863d0488b45e84801d00fb60084c00f8572ffffff8b45fc5dc366662e0f1f8400000000000f1f00f30f1efa89fe31ffe8e3fcffff8d50ff83fa300f96c283e80583f8020f97c00fb6c021d0c366662e0f1f840000000000f30f1efaeb2d662e0f1f8400000000008d50f780fa0176283c0d74243c3a0f94c23c200f94c008c2740583fe0375114883c7010fb60784c075d631c0c30f1f00b8ffffffffc3662e0f1f840000000000</bytechunk>
+<bytechunk space="ram" offset="0x4040">00000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1130" name="t"/>
+<symbol space="ram" offset="0x1170" name="kex"/>
+<symbol space="ram" offset="0x1200" name="odd"/>
+<symbol space="ram" offset="0x1290" name="keep"/>
+<symbol space="ram" offset="0x12f0" name="comma"/>
+<symbol space="ram" offset="0x1380" name="scan"/>
+<symbol space="ram" offset="0x1440" name="range"/>
+<symbol space="ram" offset="0x1470" name="sep"/>
+<symbol space="ram" offset="0x4040" name="order"/>
+<symbol space="ram" offset="0x4060" name="norder"/>
+<symbol space="ram" offset="0x4064" name="knob"/>
+</binaryimage>
+<script>
+<com>parse line extern int t(int i, int v);</com>
+<com>parse line extern int kex(int a, int b, int c, int d, int e);</com>
+<com>parse line extern int odd(int a, int b, int c, int d, int e);</com>
+<com>parse line extern int keep(int a, int b, int c);</com>
+<com>parse line extern int comma(int a, int b, int c, int d, int e);</com>
+<com>parse line extern int scan(char *s, int f);</com>
+<com>parse line extern int range(int a);</com>
+<com>parse line extern int sep(char *s, int k);</com>
+<com>lo fu kex</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu odd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu keep</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu comma</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu scan</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu range</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sep</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option chainassoc tree</com>
+<com>lo fu kex</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu odd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu keep</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu comma</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu scan</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu range</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sep</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="CHAINASSOC #1: a right-nested &amp;&amp; operand prints flat by default" min="1" max="1">^  return \(\(\(\(1 &lt;= t\(0,a\)\) &amp;&amp; \(t\(1,b\) &lt;= 0x31\)\) &amp;&amp; \(t\(2,c\) != 5\)\) &amp;&amp; t\(3,d\) != 6 &amp;&amp; \(t\(4,e\) != 7\)\);$</stringmatch>
+<stringmatch name="CHAINASSOC #2: tree keeps the right-nested &amp;&amp; operand" min="1" max="1">^  return \(\(\(\(1 &lt;= t\(0,a\)\) &amp;&amp; \(t\(1,b\) &lt;= 0x31\)\) &amp;&amp; \(t\(2,c\) != 5\)\) &amp;&amp; \(\(t\(3,d\) != 6 &amp;&amp; \(t\(4,e\) != 7\)\)\)\);$</stringmatch>
+<stringmatch name="CHAINASSOC #3: a right-nested || operand prints flat by default" min="1" max="1">^  return \(\(\(\(t\(0,a\) &lt;= 0\) \|\| \(0x32 &lt;= t\(1,b\)\)\) \|\| \(t\(2,c\) == 5\)\) \|\| t\(3,d\) == 6 \|\| \(t\(4,e\) == 7\)\);$</stringmatch>
+<stringmatch name="CHAINASSOC #4: tree keeps the right-nested || operand" min="1" max="1">^  return \(\(\(\(t\(0,a\) &lt;= 0\) \|\| \(0x32 &lt;= t\(1,b\)\)\) \|\| \(t\(2,c\) == 5\)\) \|\| \(\(t\(3,d\) == 6 \|\| \(t\(4,e\) == 7\)\)\)\);$</stringmatch>
+<stringmatch name="CHAINASSOC #5: a right operand of the other operator keeps its parentheses under both values" min="2" max="2">^  return \(\(t\(0,a\) == 3\) \|\| \(\(t\(1,b\) != 5 &amp;&amp; \(t\(2,c\) != 6\)\)\)\);$</stringmatch>
+<stringmatch name="CHAINASSOC #6: a right operand that prints a comma expression keeps its parentheses under both values" min="2" max="2">^  if \(\(\(\(1 &lt;= t\(0,a\)\) &amp;&amp; \(t\(1,b\) &lt;= 0x31\)\) &amp;&amp; \(t\(2,c\) != 5\)\) &amp;&amp; \(\(v1 = t\(3,d\), v1 != 6 &amp;&amp; \(e \+ v1 != 7\)\)\)\)$</stringmatch>
+<stringmatch name="CHAINASSOC #7: a left-nested pair inside a right-nested operand flattens with it" min="1" max="1">^    if \(\(\(\(s\[v1\] != '\.'\) &amp;&amp; \(s\[v1\] != ':'\)\) &amp;&amp; \(s\[v1\] != '/'\)\) &amp;&amp; s\[v1\] != '-' &amp;&amp; \(s\[v1\] != '_'\) &amp;&amp; \(f &amp; 1U\)\)$</stringmatch>
+<stringmatch name="CHAINASSOC #8: tree keeps both nestings in the loop's if" min="1" max="1">^    if \(\(\(\(s\[v1\] != '\.'\) &amp;&amp; \(s\[v1\] != ':'\)\) &amp;&amp; \(s\[v1\] != '/'\)\) &amp;&amp; \(\(\(s\[v1\] != '-' &amp;&amp; \(s\[v1\] != '_'\)\) &amp;&amp; \(f &amp; 1U\)\)\)\)$</stringmatch>
+<stringmatch name="CHAINASSOC #9: a same-operator right operand of an &amp;&amp; expression prints flat by default" min="1" max="1">^  return \(uint4\)\(\(v1 &lt; 5 \|\| 7 &lt; v1\) &amp;&amp; 1 &lt;= v1 &amp;&amp; v1 &lt;= 0x31\);$</stringmatch>
+<stringmatch name="CHAINASSOC #10: tree keeps the expression's right-nested operand" min="1" max="1">^  return \(uint4\)\(\(v1 &lt; 5 \|\| 7 &lt; v1\) &amp;&amp; \(1 &lt;= v1 &amp;&amp; v1 &lt;= 0x31\)\);$</stringmatch>
+<stringmatch name="CHAINASSOC #11: an || heading the nested clause of a chain takes its own parentheses under both values" min="2" max="2">^    if \(\(\(9 &lt;= v1 &amp;&amp; v1 &lt;= 10\) \|\| \(v1 == '\\r'\)\) \|\| \(\(\(v1 == ':' \|\| v1 == ' '\) &amp;&amp; \(k != 3\)\)\)\)$</stringmatch>
+</decompilertest>

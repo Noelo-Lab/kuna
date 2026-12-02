@@ -2,9 +2,10 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use crate::common;
 use std::process::{Command, Output};
+use crate::common::process::Capped;
 
 fn checked(command: &mut Command) -> Output {
-    let output = command.output().expect("start fixture command");
+    let output = command.capped_output().expect("start fixture command");
     assert!(
         output.status.success(),
         "{command:?}: {:?}\n{}\n{}",
@@ -19,7 +20,7 @@ fn checked(command: &mut Command) -> Output {
 fn declared_pointer_writes_survive_a_restored_frame_base() {
     if !Command::new("clang")
         .arg("--version")
-        .output()
+        .capped_output()
         .is_ok_and(|output| output.status.success())
     {
         eprintln!("Clang unavailable; skipping i386 fixture");
@@ -95,7 +96,7 @@ fn declared_pointer_writes_survive_a_restored_frame_base() {
     for compiler in ["gcc", "clang"] {
         if !Command::new(compiler)
             .arg("--version")
-            .output()
+            .capped_output()
             .is_ok_and(|output| output.status.success())
         {
             continue;
@@ -124,7 +125,7 @@ fn declared_pointer_writes_survive_a_restored_frame_base() {
                     command.arg("sample.s");
                 }
                 checked(command.arg("-o").arg(&executable));
-                match Command::new(&executable).output() {
+                match Command::new(&executable).capped_output() {
                     Ok(output) => assert!(
                         output.status.success(),
                         "{compiler} {optimization} regenerated={regenerated}: {:?}",
@@ -156,7 +157,7 @@ fn a_normalized_declared_pointer_refutes_a_stale_unaliased_mark() {
     use kuna_decomp::varnode::varnode_flags;
     use std::rc::Rc;
 
-    if !Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    if !Command::new("clang").arg("--version").capped_output().is_ok_and(|o| o.status.success()) {
         eprintln!("Clang unavailable; skipping i386 fixture");
         return;
     }

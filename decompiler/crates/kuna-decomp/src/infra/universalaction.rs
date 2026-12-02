@@ -484,6 +484,11 @@ pub fn universal_sched(
         rrow!("doublein", "doubleprecis", crate::double::RuleDoubleIn::new("doubleprecis")),
         rrow!("doubleout", "doubleprecis", crate::double::RuleDoubleOut::new("doubleprecis")),
         rrow!("stackprobeloop", "analysis", crate::kuna_stackprobeloop::RuleStackProbeLoop::new("analysis")),
+        // (kuna deobf) residue rules, inert unless the body's policy asks for them.
+        rrow!("residuelogic", "analysis", crate::kuna_residuerules::RuleResidueLogic::new("analysis")),
+        rrow!("residuearith", "analysis", crate::kuna_residuerules::RuleResidueArith::new("analysis")),
+        rrow!("residuepiece", "analysis", crate::kuna_residuerules::RuleResiduePiece::new("analysis")),
+        rrow!("residuecarry", "analysis", crate::kuna_residuerules::RuleResidueCarry::new("analysis")),
     ];
     oppool1_rules.extend(extra_pool_rules);
 
@@ -534,6 +539,7 @@ pub fn universal_sched(
     // they reference the same inner table.
     let lowered_store = crate::kuna_loweredswitch::new_shared_store();
     let lowered_store_install = lowered_store.clone();
+    let lowered_store_keep = lowered_store.clone();
     let lowered_store_detect = lowered_store;
 
     // --- stackstall (inside mainloop) -------------------------------------
@@ -634,6 +640,7 @@ pub fn universal_sched(
             act!(ActionDeterminedBranch::boxed("unreachable")),
             act!(ActionUnreachable::boxed("unreachable")),
             act!(ActionNodeJoin::boxed("nodejoin")),
+            act!(crate::p8_structure::kuna_latchjoin::ActionLatchJoin::boxed("nodejoin")),
             act!(Box::new(crate::condexe::ActionConditionalExe::new("conditionalexe"))),
             act!(ActionConditionalConst::boxed("analysis")),
         ],
@@ -869,6 +876,14 @@ pub fn universal_sched(
             // tail (shared prefix/suffix of statement-equivalent leaves across both
             // arms) by hoisting the shared blocks out of the `if`, emitting one copy.
             act!(crate::p8_structure::kuna_dedupitetail::ActionDedupIteTail::boxed("blockrecovery")),
+            // (kuna) tailform: choose the wrapped or guard form of each function-tail
+            // `if` by the size of its conditional tail (print-tree edit only).
+            // (kuna `condfold noreturn`) `if (chain) { R } f();` with `f` not
+            // returning prints as `if (!chain) f(); R`, at any depth.
+            act!(crate::p8_structure::kuna_fatalchain::ActionFatalChain::boxed("blockrecovery")),
+            act!(crate::p8_structure::kuna_retshape::ActionRetShape::boxed("blockrecovery")),
+            act!(crate::p8_structure::kuna_tailform::ActionTailForm::boxed("blockrecovery")),
+            act!(crate::p8_structure::kuna_boolret::ActionBoolRet::boxed("blockrecovery")),
             // (kuna) angr ITERegionConverter (option `iteregion`, default-OFF — a
             // runtime choice).  After the tree is final + goto targets labelled,
             // mark a narrow two-arm assignment diamond (`if (c) v=A; else v=B;`,
@@ -882,6 +897,8 @@ pub fn universal_sched(
             // of the constant if/else P3 RuleConditionalMove cannot fold.
             // Print-only mark; no p-code is touched, so OFF is byte-identical.
             act!(crate::p8_structure::kuna_iteboolean::ActionIteBoolean::boxed("blockrecovery")),
+            // (kuna `condfold auto`) `if (a) { if (b) S }` prints `if (a && b) S`.
+            act!(crate::p8_structure::kuna_nestand::ActionNestAnd::boxed("blockrecovery")),
             // (kuna) paramcopyhoist (option `paramcopyhoist`, default-OFF - a runtime
             // choice).  Re-anchors an unmodified incoming parameter's trim COPY in the
             // entry block so its copy-shadow prints with the other parameter spills.
@@ -890,6 +907,14 @@ pub fn universal_sched(
             // and no merge or structuring decision can be perturbed by the move --
             // only which basic block's statement list holds the COPY changes.
             act!(crate::p6_variables::kuna_paramcopyhoist::ActionParamCopyHoist::boxed("merge")),
+            // (kuna) loweredswitch: once the structure and prototypes are final,
+            // withdraw a re-rolled switch the function prints worse with.
+            SchedNode::Action(Box::new(move || {
+                Box::new(crate::p2_lift::kuna_loweredswitchkeep::ActionLowerSwitchKeep::with_store(
+                    "blockrecovery",
+                    lowered_store_keep.clone(),
+                ))
+            })),
             act!(ActionPrototypeWarnings::boxed("protorecovery")),
             act!(ActionStop::boxed("base")),
         ],

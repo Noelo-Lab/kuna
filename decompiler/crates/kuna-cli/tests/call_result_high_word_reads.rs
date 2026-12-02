@@ -7,6 +7,7 @@ use common::process;
 use object::write::{Object, Symbol, SymbolSection};
 use object::{Architecture, BinaryFormat, Endianness, FileFlags, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
 use std::process::Command;
+use crate::common::process::Capped;
 
 /// The source every image implements, checked against the printed C under the
 /// `s_` names.
@@ -208,14 +209,14 @@ fn a_callee_result_read_only_through_its_high_word_round_trips_through_the_print
                 let out = Command::new(cc)
                     .args(["-std=gnu11", "-w", "-fwrapv", level, "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                     .args(common::CC_GCC15_DEMOTE)
-                    .output()
+                    .capped_output()
                     .expect("spawn the C compiler");
                 assert!(
                     out.status.success(),
                     "{cc} {level} rejected the printed C ({arch}):\n{}\n{text}",
                     String::from_utf8_lossy(&out.stderr)
                 );
-                let run = Command::new(&exe).output().expect("run the round trip");
+                let run = Command::new(&exe).capped_output().expect("run the round trip");
                 assert!(
                     run.status.success(),
                     "{arch} printed and built by {cc} {level} computes a different value:\n{}\n{text}",

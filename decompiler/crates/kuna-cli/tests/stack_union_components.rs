@@ -3,9 +3,10 @@
 use crate::common;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use crate::common::process::Capped;
 
 fn checked(command: &mut Command) {
-    let output = command.output().expect("run compiler or native comparison");
+    let output = command.capped_output().expect("run compiler or native comparison");
     assert!(
         output.status.success(),
         "{command:?}\n{}\n{}",
@@ -21,7 +22,7 @@ fn union_array_interior_keeps_later_stack_references_declared() {
         .filter(|cc| {
             Command::new(cc)
                 .arg("--version")
-                .output()
+                .capped_output()
                 .is_ok_and(|o| o.status.success())
         })
         .collect();

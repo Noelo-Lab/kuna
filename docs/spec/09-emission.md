@@ -29,9 +29,11 @@ An interior slice shifts the field first; its shift follows the input storage's
 byte order, so offset zero within a big-endian field denotes its high bytes.
 The field expression is evaluated once. Complete integer fields of the same
 type retain their existing spelling. Enum, float, pointer, boolean, volatile,
-incomplete and bitfield cases retain their existing paths, as do accesses
-through an explicit symbol. This corrects field extraction; it does not supply
-missing Rust signedness conversions in surrounding expressions.
+incomplete and bitfield cases retain their existing paths. An ordinary integer
+member still narrows when another member of the record contains bitfields.
+Accesses through an explicit symbol use their existing path. This corrects
+field extraction; it does not supply missing Rust signedness conversions in
+surrounding expressions.
 
 Standalone C output qualifies whole function-address expressions through
 `decompiler/crates/kuna-decomp/src/p9_emit/kuna_funcptrnames.rs`. A named
@@ -291,7 +293,13 @@ emits `f32::from_bits`/`f64::from_bits`, converting the operand with `as
 u32`/`as u64` unless its declared type already is that word, or `to_bits()`;
 a literal operand is narrowed to the transfer's width first. A
 floating constant read as an integer prints its stored bits, preserving NaN
-payloads. An untyped call result does not establish an integer return contract
+payloads. A truncation of a float variable's storage to an integer word reads
+its bits the same way (`kuna_bitcast.rs (truncated_float_storage)`), and one
+above the low end shifts them down first (`kuna_bitcast.rs
+(shifted_float_storage)`), so a double handed on as two words prints
+`(int)((union { double from; unsigned long long to; }){ .from = d }).to` and
+`(int)(((union { double from; unsigned long long to; }){ .from = d }).to >> 0x20)`
+rather than `SUB84(d,4)`. An untyped call result does not establish an integer return contract
 and keeps its existing conversion, unless the callee declares what it returns
 (`kuna_bitcast.rs (states_a_return)`): a locked output, the return its own
 decompile stated to `callrettype`, or a value other than a float its last
@@ -450,6 +458,251 @@ context bit, so stacked boolean comparisons collapse fully. `option
 truthycond off` restores upstream Ghidra's explicit comparisons, exercised
 by `tests/stages/kuna-cnorm-truthycond.xml`.
 
+The default value, `ptrchain`, makes one exception to the truthy form. When the
+comparison is itself an operand of a printed `&&` or `||` and the value it
+tests prints as a plain pointer variable, the comparison stays: `p && n`
+prints as `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source
+code spells a pointer test that way inside an `if`, ternary or returned chain
+more often than not. Integers, flags, stand-alone conditions such as `if (p)`
+and the chain that is a loop's condition keep the truthy form, because there
+the bare `while (p && ...)` is the common spelling. A second mod bit,
+`CHAIN_OPERAND`, marks the operand of the chain. It is set on each clause of a
+condition block (`printc.rs (PrintC::emit_block_condition)`, through
+`kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the `if`,
+ternary and returned forms that print a chain) and on the operands of a
+`&&`/`||` operator inside one expression. The `for`, `while` and `do` emitters
+set a third bit, `LOOP_CONDITION`, while they print the loop's condition, and
+under it no operand is marked. `op_push_ir` keeps the bit only through the comparison
+itself, the branch that carries it and a `!` that is absorbed into the
+comparison. A printed `!`, any other operator and a clause that prints
+statements first (the comma form `(v = f(), !v)`) clear it, so only the direct
+operand of `&&`/`||` qualifies. `kuna_truthycond.rs
+(PrintC::bare_pointer_variable)` accepts a value that prints as a variable
+name and nothing else: not an expression, a constant, a partial or field
+access, an address-of form or a global. Its declared type must be a pointer.
+`option truthycond on` restores the truthy form everywhere. This value is
+exercised by `tests/stages/kuna-ptrchain.xml`.
+
+**Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
+compiler folds the two comparisons `A <= x && x <= C` into one unsigned
+comparison of `x - A` against `C - A` (gcc's range-test folding, a
+`sub`/`lea` before `cmp`/`ja`), and `x < A || C < x` into its negation; a
+compiler also lowers a run of consecutive `case` labels sharing one body
+that way. The IR keeps the merged test, an `INT_LESS` or `INT_LESSEQUAL` of
+a constant and the subtraction (`INT_SUB` of the constant after
+`RuleAddUnsigned`, or `INT_ADD` of its negation), and upstream prints it as
+`(unsigned int)(x - A) <= B`. `RuleRangeMeld` never produces this form, since
+its `translate2Op` yields only one-sided comparisons, so every merged test
+in the output is the compiler's. Under `option rangetest`, whose default is
+`auto`, `printc.rs (PrintC::op_binary_ir)` prints the test as the two
+comparisons it stands for, `A <= x && x <= A + B`, or `x < A || A + B < x`
+for the negation, after the negate-token flip has settled which comparison
+prints. `kuna_rangetest.rs (orient)` reads the printed comparison as
+`t <= H` or `H < t` whichever side holds the constant.
+
+`kuna_rangetest.rs (PrintC::range_split)` splits only where the two
+comparisons give the merged test's truth value for every input, in the types
+the C prints. The test selects the `n`-bit values of `x` in `[A, A + H]`,
+which is one interval only when `A` is not zero and `A + H < 2^n`
+(`kuna_rangetest.rs (interval)`); a range that wraps, such as gcc's
+`(unsigned int)(x + 0x10) < 0x20` for `-16 <= x && x < 16`, keeps its
+merged form. Two C comparisons read `x`'s printed value. When the printed
+type is unsigned and `n` bits wide that value is the `n`-bit value itself.
+Otherwise, when `A + H < 2^(n-1)`, every value in the interval reads the
+same in either signedness and every other value falls outside it, negative
+or at least `2^(n-1)`, so the split is exact whatever C's promotions do
+(`kuna_rangetest.rs (exact)`). `kuna_rangetest.rs (PrintC::range_operand)`
+looks through the casts around the subtraction and, under it, through
+same-size casts, a zero extension when `A + H` fits the narrower value and a
+sign extension when it fits that value's non-negative half, and takes the
+deepest value whose printed type passes. It never takes a cast's own
+output, because `castimplied` can print a cast as its input, whose type is
+then the one C reads. An enum, pointer, float or boolean type keeps the
+merged form, as does a printed type of another width. The value prints
+twice, so it must print the same each time: a non-volatile variable, or an
+expression printed in place from copies, loads, extensions, pieces, pointer
+arithmetic and integer arithmetic within eight operations. The bound check
+of a switch stays merged: a test whose branch enters a block that ends in a
+computed jump, directly or through one block with a single exit
+(`kuna_rangetest.rs (branches_to_switch)`), or whose subtraction or value
+reaches a `BRANCHIND` within ten data-flow steps
+(`kuna_rangetest.rs (feeds_switch)`). ARM `tbb`/`tbh` dispatch prints such
+a check before its `switch`.
+
+The split prints its own `&&` or `||` where the comparison printed, so the
+operator stack parenthesizes it against an enclosing operator. One place has
+no enclosing operator to do that: the first clause of a printed `&&`/`||`
+chain, `printc.rs (PrintC::emit_block_condition)`, prints its branch with an
+empty stack, and its condition gets no parenthesis of its own when the chain
+is itself the second clause of another chain, where `COMMA_SEPARATE` is set.
+`emit_block_condition` names the chain's operator in `range_chain_head` while
+its first clause prints, and `kuna_rangetest.rs (PrintC::emit_range_split)`
+wraps a split in parentheses there when that operator binds tighter than the
+split's own, so `(x < A || C < x) && (y != 5)` keeps its grouping. The same
+clause gets the same parentheses for any test that binds more loosely than
+the chain's operator, as the next paragraphs describe; a split that wraps
+itself clears that request so it is not wrapped twice.
+
+**Selects computed without a branch (P9/`condition-form`, `option
+selectarith`).** An optimizing compiler turns a small `if` or `?:` whose arms
+are constants into arithmetic on a comparison's 0/1 result (`setcc` with `neg`,
+`and` or `lea`, or `cmp; sbb`), which upstream prints as the arithmetic:
+`return -(unsigned int)(a0 == 0) & 0xfffffff6;`. Such an expression is a
+function of one boolean and takes exactly two values, and the printer prints
+it as the choice. `kuna_selectarith.rs (select)` walks the expression from its
+root through the varnodes the printer inlines, accepting negation, the bitwise
+and additive operators, multiplication, shifts, extensions, truncation, casts
+and copies, down to constants and to the boolean: the 1-byte output of a
+comparison or boolean operator, which is 0 or 1 by p-code semantics wherever it
+is read. Every read must be the same boolean, one varnode or the same operator
+over the same input varnodes (`((unsigned int)(v == 10) - 1) + (unsigned
+int)(v == 10)` reads it twice); a variable or any other operator ends the walk
+without a select. `kuna_selectarith.rs (values)` then evaluates the walked term
+with the boolean 1 and 0, each operator at its own output width through the
+engine's `OpBehavior` table, so sign extension, truncation and wrap-around are
+the p-code's own; the two results are the proof, and there is no list of
+recognized shapes. A pair 0 and 1 is the boolean itself and a single value a
+constant, and both print as before. Under the default `auto`, in a function
+`p3_dataflow/kuna_unoptimized.rs` does not call unoptimized, a select that is a
+whole statement value prints as the choice. `printc.rs (PrintC::emit_expression_ir)`
+prints an assignment as `v = ( C ) ? A : B` when the variable is declared with
+an integer type of the select's width and no pointer store cast applies, and
+`printc.rs (PrintC::emit_statement)` prints a returned one as two statements,
+`if ( C ) return A;` and `return B;`, in the brace style of a one-statement
+`if`, when the function's return type is an integer of that width. Because
+that is two statements, `printc.rs (PrintC::if_body_elides)` counts such a
+return twice, so an `if` whose whole body it is keeps its braces and the
+second return stays inside it. A call
+argument of at most four bytes prints as `( C ) ? A : B` inside the call
+(`printc.rs (PrintC::push_select_argument)`, through the `?:` token and a
+grouping token for the condition's parentheses): the conditional is an `int`
+or `unsigned int`, whose low bytes are the argument whether or not the callee
+is declared. One assignment keeps its arithmetic: the mask 0 or all ones
+assigned to a variable that another addition, subtraction, multiplication,
+bitwise or shift operation, carry test or concatenation reads
+(`kuna_selectarith.rs (mask_in_arithmetic)`), the high word of a sign-extended
+or borrowing wide value rather than a choice. `C` is the boolean pushed in
+condition context, so it reads as an `if` condition does (`!a0`), and is
+evaluated once before either value, as in the arithmetic. Each value prints as
+an integer literal of the destination's width (`kuna_selectarith.rs
+(arm_signs)`): signed when the destination type is signed, or when the value is
+negative with a magnitude below 0x100 (`-10` rather than `0xfffffff6`), unsigned
+otherwise, and as a character literal for a `char` destination below 0x80. The
+same function types both literals the way C does (decimal or hexadecimal, `int`,
+`unsigned int` or the 8-byte types by magnitude) and applies the usual
+arithmetic conversions of `?:`; when the conditional would not convert back to
+both values at the destination's width (`c ? -1 : 0x80000000` is an `unsigned
+int`, so -1 would come back as 0xffffffff in an 8-byte destination), both
+values print unsigned, which always converts back. `ternary` prints every site
+as `?:` in every function, a return as `return ( C ) ? A : B;`; `keep` prints
+the arithmetic, and C output only takes either form. A returned select
+narrower than an `int` keeps its arithmetic under every value
+(`printc.rs (PrintC::select_site)`): the narrow return type is the engine's
+reading of a value the machine code computes in the whole register, a caller
+declared with the wider type reads that whole register, and a C compiler
+returning a narrow constant may write its low bytes alone (clang at `-O0` on
+x86-64 does, leaving `-255` where the value is 1), while the arithmetic is
+evaluated at `int` width. On the decbench corpus
+the two returns make 78 more gcc -O2 functions structurally exact and lose one
+whose source returns a `?:`; the assignments and arguments are neutral there,
+except that a negative value is a computed `?:` operand to its extractor, which
+is why the wide-arithmetic mask stays. gcc -O0 rarely computes such a select,
+and forcing `auto` into unoptimized functions changes four functions of the
+corpus and no verdict. Exercised by `tests/stages/kuna-selectarith.xml` and
+by the compiled round trip `kuna-cli/tests/selectarith_round_trip.rs`.
+
+**Chain grouping (P9/`condition-form`, `option chainassoc`).** The
+structurer recovers a short-circuit condition as a tree of two-clause
+conditions, and an expression `&&`/`||` is a tree of `BOOL_AND`/`BOOL_OR`
+operations. Upstream prints a right operand of the same operator in
+parentheses of its own, `a && (b && c)`: `printlanguage.rs (parentheses)`
+treats `&&` and `||` as non-associative, and
+`printc.rs (PrintC::emit_block_condition)` wraps a condition's second clause
+in parentheses and a condition in its own. C groups `a && b && c` as
+`(a && b) && c`, so the source's chains read left-nested, and a graph built
+from the C text differs between the two spellings because the right-nested
+operand's exit is a merge point of its own. The spellings are the same
+program: `&&` evaluates its right operand only when its left one is true, so
+both evaluate `a`, then `b` when `a` holds, then `c` when `b` holds, and both
+yield 1 exactly when all three are non-zero; `||` is the same with false for
+true. Under `option chainassoc`, whose default is `flat`, the C printer
+prints such a right operand without those parentheses; `tree` keeps them.
+Other output languages keep the tree.
+
+For an expression, `printc.rs (PrintC::parentheses_top)` leaves a token bare
+when `kuna_chainassoc.rs (same_chain_right)` finds it opening the right
+operand (the second stage) of the same `&&` or `||` token; a left operand
+keeps its parentheses, which C's grouping makes redundant but harmless. For
+a structured condition, `emit_block_condition` prints its clauses through
+`kuna_chainassoc.rs (PrintC::emit_chain_clauses)`. A second clause prints
+inline, with no parentheses, in two cases. It is a condition of the same
+operator whose first clause is a condition (which prints in parentheses of
+its own) or a leaf printing nothing but its test
+(`kuna_chainassoc.rs (PrintC::inline_condition)`): its clauses then print in
+place, and since its first clause now sits to the right of the operator it
+is flattened the same way when it is itself such a condition. Or it is a
+leaf whose test is printed in place from a `BOOL_AND`/`BOOL_OR` or an
+unsigned comparison (`kuna_chainassoc.rs (PrintC::clause_leaf)`), which
+`rangetest` may print as a `&&`/`||` pair; whether that test needs its
+parentheses is known only at its first printed token, so the leaf hands the
+operator stack a `kuna_chainassoc.rs (ChainSlot)` with `clause` set and
+`printc.rs (PrintC::push_op)` opens them unless that token is the chain's own
+operator (`kuna_chainassoc.rs (ChainSlot::paren)`); a test that is a single
+leaf keeps them in `push_atom`. `printc.rs (PrintC::chain_leaf_branch)`
+decides that a leaf prints only its test by skipping exactly the ops
+`emit_basic_block_ops` skips. A clause that prints statements before its
+test is a comma expression and keeps its parentheses, as does a clause of
+the other operator, so `a || (b && c)` and `a && (v = f(), v)` print as
+before.
+
+A first clause printed under `COMMA_SEPARATE` has no parentheses of its own,
+and that is also where a flattened clause's first clause lands. It gets the
+same kind of `ChainSlot` without `clause`, armed in `PrintC.chain_clause`
+and moved onto the operator stack only at its branch, so the statements
+before the test do not take it: its test is parenthesized when its first
+token binds more loosely than the chain's operator. This holds under both
+values, in C output. Without it the second clause of a chain nested in a comma-separated
+clause printed `s, a || (b || c) && (t, d)`, which C reads as
+`s, (a || ((b || c) && (t, d)))` rather than the
+`(s, a || b || c) && (t, d)` the blocks compute (u-boot's
+`net_process_received_packet` skipped its fragment test when the address
+test's first operand held).
+
+On the decbench corpus `flat` makes 142 more unoptimized functions and 22
+more optimized ones (O2, no inlining) match the source's control flow
+exactly against `tree` (145 and 24 gained, 3 and 2 lost, positive on both
+halves of the projects); the functions lost are sources whose macros nest a
+chain, such as libedit's `GoodStr(x)`, `(x && *x)`. The values are exercised
+by `tests/stages/kuna-chainassoc.xml`, and
+`kuna-cli/tests/chainassoc_round_trip.rs` compiles the printed C of both
+values under gcc and clang and compares the order of the operands' calls and
+the result with the source for every combination of operand values.
+
+`auto` splits everywhere except in two places, which the decbench corpus
+measured as the merged form's own (`kuna_rangetest.rs (PrintC::range_split_site)`).
+One is a loop's condition, where the printer has set `LOOP_CONDITION`. The
+other is a stand-alone condition, an `if` test that is not an operand of
+`&&`/`||`, whose range holds at most 16 values: a short run of values is more
+often a `switch` whose consecutive case labels share one body, or an
+`ISDIGIT`-style macro, than two comparisons the source wrote. `op_push_ir`
+records the print modifiers an unsigned comparison is reached with in
+`range_entry`, before its dispatch scopes them off; a comparison with
+`CONDITION_CONTEXT` and without `CHAIN_OPERAND` is a stand-alone condition. A
+returned or assigned test and an operand of `&&`/`||` split whatever their
+size. There is no separate rule for unoptimized code: gcc folds two
+comparisons at -O0 as well, and the case lists that print merged there are
+short. The 17-value threshold was chosen on one half of the decbench projects
+and checked on the other. Against `merged`, `auto` makes 50 more optimized
+functions (O2, no inlining) match the source's control flow exactly (54
+gained, 4 lost; +36 on the tuning half, +14 on the held-out half) and 12 more
+unoptimized ones (16 gained, 4 lost; +7 and +5), with no function lost or
+added. `split` splits every exact site and `merged` keeps the one
+comparison. The values are exercised by `tests/stages/kuna-rangetest.xml`
+and `tests/stages/kuna-rangetest-thumb.xml`, and
+`kuna-cli/tests/rangetest_round_trip.rs` compiles the printed C under gcc and
+clang at -O0 and -O2 and compares each function with its source at the
+boundary values.
+
 **Brace form (P9/`brace-form`, `option braceelide`).** A single-statement if
 body renders braceless with the statement indented on the next line (kuna
 default, DIV-38): `printc.rs (PrintC::emit_block_if)` consults
@@ -509,6 +762,31 @@ is an `if` or a loop has NO node there at all, while kuna's printed `return;`
 re-materialises one — one extra node, one or two extra edges, and an
 `is_exitpoint` role flip that on its own defeats the GED isomorphism test.
 
+The same reasoning covers a switch a void function ends with. Once the shared
+epilogue has been duplicated into the arms, the values the source let fall out of
+the switch (it had no `default:`, or a `default: break;`) print as `default:
+return;`, an arm the source does not have and one more node in its graph.
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_voidtailswitch.rs (elidable_tail_default)`
+finds that arm and `printc.rs (PrintC::emit_block_switch_c)` leaves it out, when
+the function returns void, the switch is the last statement printed (descending
+only `Graph` and `Ls`, and looking past a final leaf that prints only the
+elided trailing `return;`), and the `default:` arm is a leaf that prints nothing
+but a bare `return;`, is not in a fall-through chain and carries no label.
+Leaving such a switch is returning, so the program is unchanged; with
+`option voidtailreturn off` the arm stays.
+
+**Return-split leaves (`option tailform`).** The P8 `tailform` pass (§8.3)
+flags a structured leaf `F_RET_SKIP` or `F_RET_ONLY`.
+`printc.rs (PrintC::emit_block_copy)` prints an `F_RET_ONLY` leaf as the single
+statement of its block's tail `RETURN`, without the block's comments, and
+prints an `F_RET_SKIP` leaf with that `RETURN` left out
+(`kuna_tailform.rs (skipped_return)`, skipped in
+`printc.rs (PrintC::emit_basic_block_ops)` beside the `voidtailreturn` op).
+`printc.rs (PrintC::if_body_elides)` leaves the skipped return out of its
+one-statement count, so `if (c) f();` drops its braces. Both marks are
+positional, on the leaf, so a block that another leaf also prints keeps its
+return there.
+
 **Warning style (P9/`warning-style`, `option warnstyle`).** Analysis warnings
 render as terse `// slug` end-of-line comments on the line they describe
 (kuna default `inline`, DIV-39): `printc.rs (PrintC::emit_comment_group)`
@@ -528,6 +806,13 @@ inline-rendered warnings still qualifies for `braceelide`. `option
 warnstyle banner` restores upstream Ghidra's full
 `/* WARNING: ... */` lines, exercised by
 `tests/stages/kuna-cnorm-warnstyle.xml`.
+
+The indirect-jump fallback warning belongs to the call operation that
+replaced the jump. `decompile_drive.rs (drain_pipeline_comments)` publishes
+it after simplification, ahead of the pipeline's own comments, for each
+bad-jump-table call that is still live. If analysis proves the path
+unreachable and removes that call, no warning is emitted for it, even when
+other operations from the same instruction survive.
 
 ## 9.1 Casts
 
@@ -714,6 +999,43 @@ of a compare, divide or remainder is unsigned at least as wide (C then
 converts this one itself). Expressions narrower than `int` are left to the
 upstream integer-promotion checks (`checkIntPromotionForCompare`,
 `checkIntPromotionForExtension`). This is a correctness fix with no option.
+
+**Word arithmetic in equality comparisons (kuna).** On a two-byte `int`
+target, `INT_EQUAL` and `INT_NOTEQUAL` compare the low word of an inline
+two-byte addition or subtraction. A host with wider `int` promotes the
+operands and retains high bits that the machine discarded. The C cast
+pass restores the comparison's word type unless the printed arithmetic
+already fits its range. For example, `(unsigned short)(x + y) == 0`
+stays true for `0xffff + 1` on either host. When the other side is a word
+of the other sign whose top bit may be set, the cast takes that side's
+type instead, so both sides widen the same way: beside a `short z`,
+`(short)(x + y) == z` holds for `x + y` = `0xffff` and `z` = -1, where
+`(unsigned short)(x + y) == z` would compare 65535 with -1.
+
+**Narrow unsigned products (kuna).** C promotes two unsigned operands
+narrower than `int` to signed `int`, so when their product can exceed
+`INT_MAX`, `a * b` is undefined even though the machine keeps only the low
+word: `unsigned short` 43946 * 52719 overflows a 32-bit `int`.
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_narrowmultiply.rs` takes an
+`INT_MULT` of one or two bytes whose operands both print as non-enum
+unsigned integers of its own width, neither with a `U` suffix, and bounds
+the product by the operands' nonzero-bit masks. The bound is checked
+against the narrowest `int` the C may be compiled with: the target's when
+it is 16 bits (0xff * 0xff overflows a 16-bit `int`), and otherwise a
+32-bit one, which also covers an `unsigned short` from a 16-bit model
+compiled on an ordinary host. No C host has a wider `int`: the eight-byte
+`int` of the Go compiler specs is Go's, so a four-byte product is left
+alone there. A product that fits is left alone. Otherwise the first
+operand is converted to an unsigned type at least as wide as either `int`,
+and the result is cast back to the product's own width so that a later
+reader does not see the discarded high bits. Where that reader is itself a
+printed cast to an integer of the same width, the reader's cast truncates
+and the product's own is left out:
+`(unsigned short)((unsigned int)a * b) >> 3`, not
+`(unsigned short)(unsigned short)((unsigned int)a * b) >> 3`. A compound
+assignment that needs the conversion prints as an ordinary assignment. The
+p-code and the other output languages are unchanged. This is a correctness
+fix with no option.
 
 **A switch on an expression narrower than `int` (kuna).** A `BRANCHIND`
 selector of one or two bytes is computed at its own width, so a byte
@@ -1290,6 +1612,35 @@ The printer then renders the `PTRADD` like any other (§9.2, §9.5):
 `&((T *)p)[k]` as a value, or `(T *)p + k` with `arraynotation off`, so the one
 spelling decision stays with that option.
 
+The index of a byte-stride `PTRADD` whose base is an absolute location (a
+constant address, or a `PTRSUB` off a constant such as the global spacebase;
+`printc.rs (absolute_location_base)`) is an unsigned byte offset of the
+pointer's width when it carries a constant that, read unsigned at that width
+and added to the base address without passing the pointer width, lands inside
+a known object (`printc.rs (index_offset_names_object)`). That lookup uses the
+space the base points into, not the default data space: the space of the
+spacebase's type for a `PTRSUB` off one, otherwise the base pointer's own
+address space, and the default data space only when the type carries none
+(`printc.rs (pointer_value_space)`), so a target whose default space is code
+still finds an object its data space names. A register base, the
+stack or frame pointer included, is a variable, so `((char *)v4)[-4]` keeps its
+sign; so does a wider element, whose index counts elements, not bytes. On a two-byte-int
+target `0x8040` names that address, while the same bits printed as `-0x7fc0`
+name a different one once the host widens them. `op_ptradd_ir` pushes such an
+index with the `ABSOLUTE_INDEX` modifier, which keeps its constants unsigned,
+and casts a non-constant index to the pointer-width unsigned integer. The
+modifier covers only the index's own sum (`INT_ADD`, `INT_SUB`, `INT_MULT`,
+`COPY`, `CAST`): `push_vn_ir_body` clears it for any other operation inside the
+index, so a nested load, call, comparison or division keeps its signed
+constants (`mem[(unsigned short)(gp[-1] + 0x8040)]`, not `gp[0xffff]`).
+`mem[a0 + 0x8040]` prints as `mem[(unsigned short)(a0 + 0x8040)]`, because the
+machine wraps the sum and C does not. A constant index cannot wrap and keeps
+its bare spelling. A constant that names no object stays a signed delta
+(`p[-1]`, `myarr[i + -1]`). The cast keeps the bits the operation keeps, so no
+computed value changes, and the rule has no option. Only the C printer applies
+it: the Rust and Go printers still render such an index signed
+(`i16::wrapping_add(a0,-0x7fc0) as usize`, `a0 + -32704`), as they did before.
+
 The computed value is unchanged: `k * sizeof(T)` is the original offset, the
 base is converted pointer to pointer with no integer in between (or, under a
 shared cast, from the integer the integer form converted too), the element
@@ -1339,6 +1690,26 @@ it) or inside a field (`((int *)&a0->field_0x10)[1]`, the upper half of an
 `tests/stages/kuna-castarith.xml` and by the compiled round trip
 `a_pointer_plus_whole_elements_round_trips_through_the_printed_c` in
 `decompiler/crates/kuna-cli/tests/decompile_all_cli.rs`.
+
+A pointer-to-integer conversion whose pointer is formed from a named object
+in a space other than the default data space, or in a word-addressed space,
+prints the machine value rather than converting the host pointer the object
+reference spells. The cast is `(T)(((char *)p - (char *)base) + base_addr)` in
+a byte-addressed space and `(T)((((char *)p - (char *)base) / ws) + base_addr)`
+in a space with word size `ws`, where `base` is the single object of that space
+the function takes the address of and `base_addr` is its start address in the
+space's own units. C's pointer difference is the host byte distance, so a
+word-addressed space divides it by the word size before adding the object's
+address; the result does not depend on where the host placed the object. The pointer must be formed from
+that object as a host pointer: every value it can hold reaches the object's
+`PTRSUB` through copies, phis, `PTRADD` and casts between pointer types
+(`kuna_ptrcastext.rs (derives_from)`), so an unrelated pointer such as an
+argument is never measured from it. A pointer rebuilt from an integer, such as
+`(void *)((short)Z + 2)`, already holds the machine value the integer step
+computed, so its own cast stays `(T)p`. A pointer that is not formed from such an
+object, or a space that is byte-addressed and the default data space, keeps the
+existing `(T)p`. The gate is `printc.rs (push_ptr_machine_int_cast)`, with the
+object recovered by `kuna_ptrcastext.rs (machine_base)`.
 
 The rewrite only removes ops: the integer form's two casts become one or none.
 That can move one structuring decision. The tail
@@ -1542,6 +1913,16 @@ addl-flag on the condition's `CBRANCH` and emit the condition through the same
 parenthesization, short-circuiting and any comma-expression side effects are
 identical to the `if` form they replace.
 
+An `if` or loop prints its condition block twice: its statements first, then,
+under `ONLY_BRANCH` (or `COMMA_SEPARATE` inside `while (...)` and `for (...)`),
+only the branch that ends it. A switch, an `if`, a loop or a goto has no such
+branch and prints its whole statement again, so `printc.rs (PrintC::emit_block)`
+refuses one in that position (the `renders_branch` test of §8.2): it prints
+`/* WARNING: structuring placed a statement where a condition belongs */` where
+the condition belongs and records the warning, instead of the statement. The
+structurers never hand the printer such a tree (§8.2); this keeps a future
+structuring error from printing the statement a second time without notice.
+
 The `infloopstyle while|do` option controls unconditional C loop spelling.
 By default an infinite-loop node emits `while (true) { ... }`; `do` restores
 `do { ... } while (true);`. A constant true condition has no side effects,
@@ -1571,10 +1952,10 @@ selector emits `-0xd =>` where it once printed `0xfff3 =>`, a pattern rustc
 rejects as out of range for `i16`, and a sign-extended `i16` selector no
 longer carries the widened `0xfffffff3`.
 
-**(kuna) Dynamic ARM LSL in C.** ARM register-controlled `LSL` uses the low
-eight bits of its count, so counts 32 through 255 must produce zero for a
-32-bit value. C makes a shift by 32 or more undefined. The selector and
-repeatability proof live in
+**(kuna) Dynamic ARM LSL in C — `option armshiftguard`.** ARM register-controlled
+`LSL` uses the low eight bits of its count, so counts 32 through 255 must
+produce zero for a 32-bit value. C makes a shift by 32 or more undefined. The
+selector and repeatability proof live in
 `p9_emit/kuna_armregistershift.rs (plan_arm_register_lsl)`; the C printer emits
 the plan as a guarded conditional. It preserves the lifted count expression,
 compares its unsigned same-width cast with the shifted value's bit width, and
@@ -1597,10 +1978,79 @@ non-repeatable ARM inputs keep their existing output. Under `regnarrow` (chapter
 an unsigned narrow value prints as that value, since the guard already casts it
 and the shift reads it the same (`(unsigned int)v4 < 32u ? (unsigned int)1 << v4 :
 0u` where a narrowed counter printed `(unsigned int)(unsigned int)v4`;
-`unsigned_extension_source`). The 12-byte reproduction
-and emitted-form checks are in `tests/stages/kuna-arm-register-shift.xml`; signed
+`unsigned_extension_source`).
+
+Which shifts carry the guard is option `armshiftguard`
+(`p9_emit/kuna_armshiftguard.rs (guard_needed)`). The guard is a `?:` that no
+source writes, so it costs a branch in the printed control flow of every
+firmware bit operation such as `1 << (pin & 0x1f)`. The planner first asks
+whether the count can reach 32 at all: its non-zero mask, the set of bits it
+may hold, is the engine's stored mask (chapter
+[03](03-ssa-and-simplification.md), `ActionNonzeroMask`) intersected with the
+mask re-derived over its definition at print time
+(`kuna_boolbyte::value_mask`), so a Varnode created after the last mask pass is
+still bounded by its definition. A mask below 32 (`count_below_width`) proves
+every value of the count lies in 0..31, and the shift then takes the ordinary
+binary-operator path, printing `x << n` like any other shift. This covers a
+count masked with `& 0x1f` or narrower, a field extracted by shift and mask
+(`(c & 0xfff) >> 8`), a remainder by 32 or less, a narrow zero-extended
+value, a left-shifted small field (`(c & 7) << 2`), a sum of disjoint or small
+masks, and a variable whose every reaching definition is one of these. Under
+`needed` that proof is the whole rule, and a count the mask cannot bound keeps
+its guard, including a loop counter whose bound is only a branch.
+
+Under the default `wide` an unbounded count also prints the plain shift
+`x << (n & 0xff)` unless it belongs to a lowered double-word shift
+(`p9_emit/kuna_armshiftwide.rs (double_word_count)`). Where the program wrote
+a 32-bit shift by a variable, the plain shift is undefined for exactly the
+counts the source's own shift was, so the guard adds a branch without adding
+a defined value. A 64-bit shift is different: 32-bit ARM has none, so gcc and
+clang inline one and libgcc's `__aeabi_llsl`, `__aeabi_llsr` and
+`__aeabi_lasr` implement one by shifting each word by the program's count `n`
+and by the complements `n - 32` and `32 - n` and ORing the pieces (gcc's left
+shift is `hi << n | lo << (n - 32) | lo >> (32 - n)` and `lo << n`). For half
+of all counts each complement is out of range, and `hi << n` and `lo << n`
+reach 32 whenever `n` does; the sequence computes the 64-bit result only
+because the machine yields 0 there. A register `ROR` lifts the same way, as
+`x >> s | x << (32 - s)`, with `32 - s` reaching 32 at a rotation by zero.
+`double_word_count` recognizes these counts by the complement itself. Each
+count's low byte is written as `coef * atom + add` modulo 256 (`affine_count`)
+by looking through copies, casts, zero and sign extensions, a low subpiece,
+an AND whose mask keeps the low byte, a constant sum or difference, negation,
+bitwise NOT, multiplication by a constant and a left shift by a constant
+below 8. The count is followed from its atom forward through the same steps,
+and through MULTIEQUALs in both directions, to every register shift (left or
+right) whose count is connected to it; a shift by a phi also counts as a
+shift by each phi input on that input's edge, so complements computed before
+a join (a label entered from two paths) or carried out of a loop whose first
+iteration was peeled into constants still meet. The count keeps its guard
+when some atom of that connected set is shifted by two counts with opposite
+coefficients whose constants sum to a multiple of 32: `n` and `32 - n`,
+`n - 32` and `32 - n`, `n - 0x21` and `0x21 - n` where a program's
+`1ULL << (n - 1)` folded its `- 1` into both complements, or `i * 4 - 0x20`
+and `i * -4 + 0x20` for a scaled count. Every left shift connected to such a
+pair keeps its guard, `n` itself included. A source shift by `n - 32` beside a
+shift by `n` (`flag << (shift - 32)` under `if (shift > 31)`) has no
+opposite-sign partner and prints unguarded. A walk that exceeds its budget
+keeps the guard. The recognition cannot see a 64-bit left shift whose high
+word is dead or whose low word is known zero, which leaves one word shift by
+`n` and nothing else, nor hand-written assembly that relies on the machine's
+0: both look like a 32-bit shift by a variable and print unguarded.
+
+`always` restores the guard on every qualifying shift; `never` drops it
+everywhere, the lowered 64-bit shift included, where the printed C no longer
+computes the binary's value. The register-count right shifts (`LSR`/`ASR` by
+register, `INT_RIGHT`/`INT_SRIGHT` of the same `n & 0xff`) are not guarded
+under any value, so the right shifts of a lowered 64-bit shift (`lo >> n`,
+`hi >> (n - 32)`, `lo >> (32 - n)`) already print as undefined C for the
+counts the machine maps to 0. The 12-byte reproduction and emitted-form
+checks are in `tests/stages/kuna-arm-register-shift.xml` (unbounded counts:
+the default prints them plain, a `needed` pass keeps them guarded); signed
 comparison and ASR consumers are in
-`tests/stages/kuna-arm-register-shift-signed.xml`.
+`tests/stages/kuna-arm-register-shift-signed.xml`; the four values on clang
+Thumb code (a masked count, a four-bit field, an unbounded count, and clang's
+inline 64-bit left and right shifts) are in
+`tests/stages/kuna-armshiftguard.xml`.
 
 **(kuna) Fixed ARM LSL with a signed operand in C.** A constant-count 32-bit
 `INT_LEFT` still computes the low 32 bits when its declared operand is signed.
@@ -1608,7 +2058,11 @@ C11 instead makes a negative signed shiftee or signed overflow undefined,
 including when the function converts the result to unsigned on return.
 `p9_emit/kuna_armconstantshift.rs (plan_arm_constant_lsl)` selects ARM shifts
 with a constant count below 32, equal four-byte input/output widths, and a
-signed integer or signed enum shiftee. The C printer casts that operand to
+signed integer or signed enum shiftee. A register count whose non-zero mask
+proves it below 32 (`kuna_armshiftguard::count_below_width`, the proof
+`armshiftguard needed` uses to drop the range guard) counts as an in-range
+fixed count, so a shift that loses its guard keeps the unsigned conversion when
+this option is on. The C printer casts that operand to
 `uint4` before the shift, preserving locked declarations. If the output type
 is signed, it casts the whole unsigned shift back to `int4` to preserve signed
 comparisons and arithmetic right shifts. That signed conversion and negative
@@ -1660,6 +2114,21 @@ scaled 64-bit index and sign-bit test. `tests/stages/kuna-wide-shifts.xml` pins 
 default spelling and the converted one on x86-64, AArch64, PowerPC64 and MIPS64
 objects from `tests/fixtures/wide-integer-emission/`; `kuna-cli/tests/wide_shift_emission.rs`
 executes the emitted C at O0/O2 under UBSan over signed boundary bit patterns.
+
+**(kuna) Variable shifts of small 64-bit constants in C.** Constant folding
+can leave a literal of at most 32 bits as the shiftee of a 64-bit logical
+shift by a variable count, and C shifts the literal at its own type: a signed
+`long` overflows at large left counts (`1L << 63` is undefined), and a literal
+without the 64-bit suffix, such as an enumerator, is shifted at 32 bits.
+`p9_emit/kuna_constantshift.rs (plan_wide_literal)` converts the literal to
+the unsigned 64-bit type before the shift and restores the declared result's
+signedness if needed. It leaves the shifts C already computes for every count
+as they are: a right shift of a suffixed literal, which is nonnegative, an
+unsigned suffixed literal, and a signed one that the count's known bits cannot
+carry past bit 62 (`1L << (n & 0x1f)`). An integer literal is converted by
+its suffix, `1UL << n` (`1ULL` where `long` is 4 bytes), as `castwiden
+literal` spells a widened literal; any other shiftee keeps the cast. Widening
+only the result cannot repair the shift.
 
 **(kuna) Wrapping widened additions — `option wrapadd`.** A four-byte addition
 whose result a wider sign extension observes, such as MIPS `addiu` or RISC-V
@@ -1901,6 +2370,18 @@ The authored CLI round trips in
 bodies at `-O0` and `-O2` with strict aliasing and UBSan, including unaligned
 transfers, overlapping stores, signed reads, const sources, both ARM endian
 variants and an unchanged named-struct control.
+
+**A member read keeps the value's signedness.** A variable that is one
+element or field of a larger symbol prints as the member, and in C the member
+has the type the symbol declares for it. The casts were set against the
+variable's own type, which differs when a temporary of the other signedness was
+merged into it: an unsigned byte kept in a `char` array printed
+`buf[5] >> 4` for a logical shift, which C evaluates as an arithmetic one.
+When the walk ends on a member whose declared type is an integer of the same
+size and the other signedness than the Varnode read
+(`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
+`(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
+of a member uses. A write is not cast: the assignment converts.
 
 **Partial accesses as C (kuna `partialaccess`, default `on`).** Everywhere
 else the walk ends on the artificial member, which is Ghidra's notation and not
@@ -3913,6 +4394,92 @@ header's alone: the body still spells a call to such a function and a cast to
 such a type with the one name they share, so the exported `.c` keeps the clash
 the header sheds.
 
+**(kuna) The header declares, on request, the helpers and user-defined
+operations the code calls.** The printer spells an op C has no
+operator for as a call to a helper named after the op and its operand sizes
+(`SCARRY4(a,b)`, `SUB168(x,8)`, `CONCAT44(hi,lo)`), a SLEIGH user-defined
+operation as a call to its name (`invalidInstructionException()`), and a RETURN
+planted where the bytes would not decode as a call naming the failure
+(`halt_baddata()`). Nothing declared them, so an export that printed one did
+not compile on its own. While a function prints, `printc.rs
+(PrintC::op_func_ir)`, `printc.rs (PrintC::op_callother_ir)` and the halt arm
+of the RETURN printer record each such name with the op's output in the
+printer's per-function set
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_unitcalls.rs`), which starts
+empty with each function, and the function's call declarations
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_callprototypes.rs`) take one
+`T name(KUNA_ANY_ARGS);` per name. `T` is `bool` for the carry and borrow
+tests, and otherwise the op's output, spelled as the float of its width where
+a user-defined operation's output is a float (`FLOAT_RINT`), or `void` when it
+has none. The header
+writes them in a block of their own, one `extern` per name at the widest type
+any function's calls have (at one width the `undefinedN` spelling, which takes
+the integer operators a float does not, so the choice does not depend on the
+order the functions land in), and only for code that defines
+`KUNA_DECLARE_HELPERS`. Each line is also under `#ifndef name`, and a name the
+header already declares, or a C keyword (MIPS's `break` user-defined
+operation), is left out. A wide call's declaration check (`callwide`) does not
+count these lines. The opt-in is there because code that
+compiles an export usually brings its own definitions (a `CONCAT44` macro,
+`static inline` x87 conversions, `<unistd.h>`'s `syscall`), which a declaration
+would contradict. Code that does define it and also includes a C library
+header declaring an operation's name (`syscall`, `sin`, `sleep`, `wait`) gets
+two declarations that disagree. There is no fixed parameter list, because the printed
+arguments are whatever the binary passed and a prototype would reject a
+faithful call. The prelude defines `KUNA_ANY_ARGS` as `...` where `()` means no
+parameters (C23, and the c2x modes of gcc 13 and clang 16 on) and as nothing
+before. An output with no `undefinedN` or float spelling gets no declaration,
+and neither do the float constants the printer spells `NAN`, `INFINITY` and
+`FLOAT_UNKNOWN`. The prelude's `undefined16` is an `unsigned __int128` aligned
+to one byte where the compiler has the type, so arithmetic on a 16-byte value
+(a rax:rdx pair) compiles and a record holding one keeps its layout. The byte
+struct remains the fallback, and clang on Windows takes it too: it lays a record
+out the Microsoft way, which ignores the one-byte alignment.
+
+**An import called with no prototype is declared in an export.** The ELF
+loader names an import's GOT slot after the import, and `ActionDeindirect`
+turns a `call *slot` into a call by that name, so `_start`'s hand-off to glibc
+prints as `__libc_start_main(main,…)`. No prototype table lists
+`__libc_start_main`, so the call's prototype is not locked, its declaration was
+skipped, and the export did not compile. Now
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_callprototypes.rs
+(declarations)` records a call to an import (`kuna_calleepop.rs
+(is_imported)`: `externref` at the callee's address) whose prototype is not
+complete with the call's output, as the printer records a helper, and the
+function's call declarations take one `extern T name(KUNA_ANY_ARGS);` per name:
+`T` is the output, spelled as the float of its width where the output is a
+float, or `void` when it has none. The header writes them in a block of their
+own ahead of the helpers', one per name at the widest type any function's calls
+have, and not under the `KUNA_DECLARE_HELPERS` opt-in: the body calls the import
+and nothing else declares it. A name the header already declares (a function of
+the export, a declared call target, a type, a global) is left out, and so is
+that name in the helpers' block, which also leaves out a name the imports'
+block declares. A wide call's declaration check
+(`callwide`) does not count these lines. Code that includes a C library header
+declaring such an import's name gets two declarations that disagree.
+
+**A jump stub takes any arguments in an export.** kuna decompiles an import's
+PLT stub as a function of the program, and its body only jumps through the
+import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
+import's arguments, so `main`'s `strfry(&v1)` against `unsigned long
+strfry(void)` did not compile. In a `decompile-project` export with C output,
+`decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` gives a jump
+stub that kuna recovered no parameters for the parameter list `(KUNA_ANY_ARGS)`
+in place of `(void)`, in its prototype and its definition line alike, or in
+neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
+(`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
+`endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
+one jump), or a PE or Mach-O import thunk. A stub kuna recovered parameters for
+keeps them, and so does one whose input list is locked, as a library
+declaration's `void abort(void)` is: its callers pass what it says. A direct
+`jmp` to a decompiled function is not a stub, and an AArch64 PLT or Mach-O stub
+(`adrp; ldr; br`) or an ARM PLT stub (`add; add; ldr pc`) is several
+instructions. gcc before 13 at `-std=c2x` has no spelling for such a
+definition: it rejects `f(...)` and reads the definition `f()` as taking
+nothing, so there a call with arguments that follows the stub's definition
+still fails. Function bodies, every other prototype and the output
+of `kuna decompile` and `decompile-all` are unchanged.
+
 **The prototype — one token stream, two documents.** The prototype segment of
 §9.2's document walk was extracted verbatim into `printc.rs
 (PrintC::emit_prototype_declaration)` — pure code motion, byte-identical
@@ -3936,8 +4503,10 @@ uint4;`, …; 8-byte integers always spell `long long` so the text is
 data-model independent; `bool` is covered by `#include <stdbool.h>`;
 `char`/`void` are real C and emit nothing), then the fixed Ghidra/kuna
 `undefined` family — `undefined`, `undefined1..8` (3/5/6/7 mapped to the next
-larger unsigned integer, each carrying a sizeof-divergence note) and
-`undefined16`/`undefined32` as byte-array structs. The non-printer half of
+larger unsigned integer, each carrying a sizeof-divergence note),
+`undefined16` as a one-byte-aligned `unsigned __int128` where the compiler has
+the type (and is not clang on Windows) and a byte-array struct where it does
+not, and `undefined32` as a byte-array struct. The non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the
 console engine, `decompiler/crates/kuna-console/src/engine.rs
@@ -3950,7 +4519,9 @@ adds three pieces of its own, none of which a non-stream export can see.
 The linear disassembly walk becomes **resumable**
 (`decompiler/crates/kuna-console/src/project_stream.rs (AsmSweep)`): the
 same section-by-section walk
-`decompiler/crates/kuna-console/src/project.rs (build_asm)` performs,
+`decompiler/crates/kuna-console/src/project.rs (build_asm)` performs (range by
+range for a selected export, `project.rs (build_selection_asm)`, chapter
+[00](00-overview.md)),
 cut into steps against a code-byte budget, carrying its scratch state —
 above all an in-progress `db` run — across the cut, so a chopped budget
 shifts which step a byte is written in and not which byte is written.
@@ -4206,7 +4777,38 @@ the Mach-O symbol-pointer and unwind sections. The merged ranges reach the
 engine as `infra/architecture.rs (Architecture::globalref_ranges)`, installed by
 the object bootstrap beside the `litpoolconst` ranges; every path without a
 section table leaves them empty, so the rule is inert for the XML datatest
-corpus.
+corpus. The ranges bound which constant addresses become `&dat_<addr>`; a
+`dat_<addr>` the body already reads or writes directly is declared wherever it
+lies, a GOT slot or an import address table entry included (*The declaration*
+below).
+
+In an address space whose unit is larger than a byte (CP1600 `ram`, the AVR
+and PIC code spaces), a constant can be a machine word index without being a C
+object address. An exact symbol match does not prove that an untyped or integer
+constant is a pointer there:
+`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs (is_pointer)`
+also requires address-use evidence in that space. Followed forward through at
+most three INT_ADD, COPY, INDIRECT or MULTIEQUAL steps
+(`coreaction_render.rs (search_for_space_attribute)`), the constant must become
+the address operand of a LOAD or STORE in that space, or reach a value whose
+pointer type names it. A CP1600 function declared to return `uint2` that
+returns 0x65a7 therefore prints `return 0x65a7;`, not `return (uint2)&cell;`.
+The pointer type inferred for the stack-base register (the cspec's stack
+pointer, CP1600 `R6`) is not an address use either. A constant COPYed into that
+register needs the same evidence when neither the constant nor the register is
+type-locked (`coreaction_render.rs (copies_to_inferred_stack_base)`). So a word
+index that a branch selects into `R6` and the function then returns as an
+integer keeps both numeric alternatives. Pointer-typed uses still resolve as
+addresses: the same function declared to return `uint2 *` prints
+`return &cell;`, and so does a constant passed to a declared pointer parameter,
+stored into a pointer-typed global, compared with a pointer, or held in `R6` and
+stored through. In both cases an exact function entry is still accepted, on the
+same two readings as the function-entry escape
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_inferfuncentry.rs
+(entry_escape_applies)`, applied by `coreaction_render.rs
+(lacks_word_address_use)`). A C function pointer on these targets is the
+entry's word address, so an AVR callback passed to an undeclared registration
+function keeps its name, and so does a function entry selected into `R6`.
 
 **What one function knows.** `kuna_globalref.rs (plan)` walks the function
 once when its document starts, and records three facts:
@@ -4248,7 +4850,12 @@ off the printer, after `print_c`, every address the function named and every
 piece of unnamed program data it read or wrote directly, each with the C
 declaration the structure-member declarator builds for it (`printc.rs
 (declaration_text)`), its size, and whether it stood for `void`, was a direct
-access, or is a record or union. They travel as `FuncResult::globals`, which
+access, or is a record or union. Unnamed means that no global Symbol covers it,
+wherever it lies: an import's GOT slot, which a PLT stub jumps through, counts
+too, though it lies outside the sections the loader classifies as program data,
+so the stub's `(*dat_<slot>)()` names a declared object. The code address a
+branch or call names is a reference, not storage the body reads, and is never
+declared. They travel as `FuncResult::globals`, which
 the `--jobs` wire carries like the type records, and
 `decompiler/crates/kuna-console/src/project.rs (global_declarations)` turns
 them into one `extern` line per named address in the `decompile-project`
@@ -4296,7 +4903,17 @@ must agree with the mapping; split or uncertain mappings are not guessed. The
 per-function collection resets at each print and excludes substituted literals,
 stack objects, and function symbols. Project extraction includes these facts even
 when synthetic address naming is disabled. Whole symbol types describe the
-object declaration, rather than the scalar type of a partial access.
+object declaration, rather than the scalar type of a partial access. A volatile
+read or write through an annotation also records the symbol at its storage
+base, so an imported MMIO register that the body names gets its declared
+volatile type in the project header.
+
+For SVD fields, `kuna_mmiomask` names a C `INT_AND` constant only when the
+other operand traces through copies or same-width casts to a volatile read
+of the matching address and width. The macro expands to the literal the C
+printer would otherwise emit. It is defined before the statements and
+undefined at the end of the function. The rule changes no load, store, mask,
+or comparison.
 
 An integer `INT_ADD` of a constant and a non-pointer offset can still compute a
 pointer: a declared pointer member stores it, or a CAST or COPY consumes it at a
@@ -4763,16 +5380,31 @@ operations, for cosmetic cast suppression, and for other output languages.
 conversion serves explicit casts, COPY assignments, returns and typed STORE
 values. It uses the printed source type and requires a one-byte integer value
 and a one-byte Boolean destination. Enum values, nonintegers and inconsistent
-storage widths retain their existing handling. An implied call must have a
-compatible byte result in its call prototype or the verified scalar call-result
-conversion described below. Wider results must retain their
-separate narrowing operation: a byte extracted from a callback result becomes
-`callback() as u8 != 0`, not a comparison of the complete result. The expression
+storage widths retain their existing handling. An implied call takes its
+result type from its call prototype or the verified scalar call-result
+conversion described below and, when neither states one (or the prototype's
+output is `void`), from the callee's recovered return type. A Boolean result
+keeps the cast, which is valid Rust; a one-byte integer result prints
+`call() != 0`; any other result, unknown or wider, prints `call() as u8 != 0`,
+which tests the low byte the caller reads whatever the callee's printed return
+type is, where a bare `call() as bool` would not compile. Wider results must
+retain their separate narrowing operation: a byte extracted from a callback
+result becomes `callback() as u8 != 0`, not a comparison of the complete result. The expression
 also replaces the outer Boolean cast when the `boolbyte` SUBPIECE path inserts
 an intermediate unsigned-byte cast. Rust retains the intermediate cast even
 when the upper bits are proven zero, so both truncation forms yield a valid
 Boolean expression. The source is evaluated once, and the normal
-operator stack preserves surrounding Boolean and arithmetic precedence.
+operator stack preserves surrounding Boolean and arithmetic precedence. The
+comparison uses C's `!=` token, which keeps the parentheses around a bitwise
+operand (`(value as u8 & 0x55) != 0`), except directly under another
+comparison, where it takes Rust's own token: Rust comparisons do not chain, so
+`(f() != 0) != g` is parenthesised rather than printed as `f() != 0 != g`. A
+constant of Boolean type prints as `false` or `true` where what consumes it is
+Boolean too (`kuna_rustboolcast.rs (rust_boolean_constant)`): the return value
+of a function that returns `bool`, a declared `bool` variable a copy assigns
+(followed through implied copies), or the other side of `==` or `!=`. Elsewhere
+it keeps its integer spelling, because a merged variable can be declared at an
+integer type while one of its pieces is typed Boolean.
 Cosmetic cast suppression disables the conversion.
 C and Go emission are unchanged.
 

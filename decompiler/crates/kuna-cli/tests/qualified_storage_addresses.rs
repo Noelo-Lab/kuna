@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn address_qualified_register_parameters_and_returns_reach_the_caller() {
@@ -41,7 +42,7 @@ _adjust_value:
         .arg(&source)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -135,14 +136,14 @@ int main(void) {{
                         .arg(&regenerated)
                         .arg("-o")
                         .arg(&executable)
-                        .output()
+                        .capped_output()
                         .unwrap();
                     assert!(
                         output.status.success(),
                         "{}",
                         String::from_utf8_lossy(&output.stderr)
                     );
-                    assert!(Command::new(&executable).status().unwrap().success());
+                    assert!(Command::new(&executable).capped_status().unwrap().success());
                     ran = true;
                 }
             }
@@ -197,7 +198,7 @@ adjust_value:
         .arg(&second)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),

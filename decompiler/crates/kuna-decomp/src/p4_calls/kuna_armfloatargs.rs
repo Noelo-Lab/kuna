@@ -940,7 +940,13 @@ pub(crate) fn incoming_storage(data: &Funcdata, vn: VarnodeId) -> Option<(Addres
 /// copies, merges and lane edits, it reaches only its own low word or vector
 /// operations. A lane load or a predicated load leaves such a read of the
 /// incoming register on a path the code never runs (libwebp's NEON transforms,
-/// `GetEntropyUnrefined_C`).
+/// `GetEntropyUnrefined_C`). A store of the incoming value into memory
+/// ([`crate::kuna_armfloatreturn::in_memory`]), through copies, forward merges
+/// and a call's effect on that memory, or a volatile write of it, stores the
+/// whole double. One reached through a lane edit, or through a merge around a
+/// loop that writes the register ([`crate::kuna_armfloatreturn::loop_merge`]),
+/// may store it only on such a path: glibc's `printf_size` stores a `d5` its loop
+/// wrote, on the paths where the loop ran.
 pub fn stray_vector_input(data: &Funcdata, vn: VarnodeId) -> bool {
     if !data.get_arch().arm_float_args {
         return false;
@@ -952,17 +958,29 @@ pub fn stray_vector_input(data: &Funcdata, vn: VarnodeId) -> bool {
     if !vfp || value.has_no_descend() {
         return false;
     }
-    let mut todo = vec![vn];
-    let mut seen = vec![vn];
-    while let Some(cur) = todo.pop() {
+    let mut todo = vec![(vn, true)];
+    let mut seen = vec![(vn, true)];
+    while let Some((cur, direct)) = todo.pop() {
         let Some(node) = data.vbank().get(cur) else { return false };
         for id in node.descend_iter() {
             let Some(op) = data.obank().get(id) else { return false };
             let out = op.get_out().and_then(|o| data.vbank().get(o).map(|v| (o, v.get_size())));
+            let copied = direct
+                && match op.code() {
+                    OpCode::CPUI_COPY | OpCode::CPUI_CAST => true,
+                    OpCode::CPUI_MULTIEQUAL => !crate::kuna_armfloatreturn::loop_merge(data, op),
+                    OpCode::CPUI_INDIRECT => out.is_some_and(|(o, _)| crate::kuna_armfloatreturn::in_memory(data, o)),
+                    _ => false,
+                };
             let follow = match op.code() {
                 OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => true,
                 OpCode::CPUI_INT_AND | OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR => out.is_some_and(|(_, size)| size == 8),
-                OpCode::CPUI_CALLOTHER => false,
+                OpCode::CPUI_CALLOTHER => {
+                    if direct && crate::kuna_armfloatreturn::volatile_write_of(data, op, cur) {
+                        return false;
+                    }
+                    false
+                }
                 OpCode::CPUI_SUBPIECE => {
                     let low = op
                         .get_in(1)
@@ -977,12 +995,24 @@ pub fn stray_vector_input(data: &Funcdata, vn: VarnodeId) -> bool {
             };
             if follow {
                 let Some((o, _)) = out else { return false };
-                if !seen.contains(&o) {
-                    if seen.len() >= 64 {
-                        return false;
+                if copied && crate::kuna_armfloatreturn::in_memory(data, o) {
+                    return false;
+                }
+                match seen.iter_mut().find(|(v, _)| *v == o) {
+                    Some((_, true)) => {}
+                    Some(entry) => {
+                        if copied {
+                            entry.1 = true;
+                            todo.push((o, true));
+                        }
                     }
-                    seen.push(o);
-                    todo.push(o);
+                    None => {
+                        if seen.len() >= 64 {
+                            return false;
+                        }
+                        seen.push((o, copied));
+                        todo.push((o, copied));
+                    }
                 }
             }
         }
@@ -1008,9 +1038,13 @@ pub fn is_forwarded_input(data: &Funcdata, vn: VarnodeId, addr: &Address, size: 
 }
 
 /// The VFP inputs floating operations, stated callee contracts or
-/// single-precision moves ([`single_move`]) take as floats.
+/// single-precision moves ([`single_move`]) take as floats, and a whole
+/// d-register input a printf-style call takes on the stack where its format
+/// prints a double ([`crate::kuna_vfpstackvararg`]), unless the function also
+/// reads part of that register as a float.
 fn typed_inputs(data: &Funcdata) -> Vec<(Address, i32)> {
     let mut out = Vec::new();
+    let mut stacked_out: Vec<(Address, i32)> = Vec::new();
     for op in data
         .obank()
         .iter_alive()
@@ -1050,11 +1084,25 @@ fn typed_inputs(data: &Funcdata) -> Vec<(Address, i32)> {
             }
         }
     }
+    let words: Vec<VarnodeId> = data
+        .vbank()
+        .iter_def_flag(varnode_flags::input)
+        .filter(|&vn| data.vbank().get(vn).is_some_and(|v| v.get_size() == 4))
+        .collect();
+    for lo in words {
+        let Some(addr) = data.vbank().get(lo).map(|v| v.get_addr().clone()) else { continue };
+        if let Some(hi) = data.find_varnode_input(4, &(&addr + 4)) {
+            if crate::p4_calls::kuna_vfpcorepair::forwarded_words(data, lo, hi) {
+                out.push((addr, 8));
+            }
+        }
+    }
     for i in 0..data.num_calls() {
         let call = data.get_call_specs(i);
         let Some(op) = data.obank().get(call.get_op()).filter(|o| !o.is_dead()) else {
             continue;
         };
+        let mut double_slots: Option<Vec<Address>> = None;
         for slot in 1..op.num_input() {
             if let Some(storage) = op
                 .get_in(slot)
@@ -1088,10 +1136,33 @@ fn typed_inputs(data: &Funcdata) -> Vec<(Address, i32)> {
                     });
                 if declared || recovered {
                     out.push(storage);
+                    continue;
+                }
+                let stacked = storage.1 == 8
+                    && data.find_varnode_input(8, &storage.0).is_some()
+                    && passed.as_ref().is_some_and(|(p, n)| {
+                        *n == 8
+                            && double_slots
+                                .get_or_insert_with(|| crate::kuna_vfpstackvararg::double_slots(data, call))
+                                .contains(p)
+                    });
+                if stacked {
+                    stacked_out.push(storage);
                 }
             }
         }
     }
+    let space = |a: &Address| a.get_space().map(|s| s.get_index());
+    let part_read = |(a, z): &(Address, i32)| {
+        out.iter().any(|(b, w)| {
+            w < z
+                && space(a) == space(b)
+                && b.get_offset() < a.get_offset() + *z as u64
+                && a.get_offset() < b.get_offset() + *w as u64
+        })
+    };
+    let whole: Vec<(Address, i32)> = stacked_out.into_iter().filter(|s| !part_read(s)).collect();
+    out.extend(whole);
     out
 }
 
