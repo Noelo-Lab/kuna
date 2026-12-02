@@ -813,6 +813,7 @@ pub struct ArchContext {
     /// [`crate::p2_lift::kuna_chkstkdarwin`].  Copied from the engine
     /// `Architecture` in `build_arch_handle`.
     pub chkstk_darwin: bool,
+    pub x86_dynamic_elf: bool,
     /// (kuna) `option typevote`; read by [`crate::p5_types::kuna_typevote`].
     pub type_vote: bool,
     /// (kuna) `option gobool` mode; read by [`crate::p4_calls::kuna_gobool`].
@@ -1725,6 +1726,7 @@ impl ArchContext {
             // copied from the engine Architecture in `build_arch_handle`.
             go_morestack: 1,
             rust_probestack: crate::kuna_rustprobestack::RustProbestackMode::Off,
+            x86_dynamic_elf: false,
             chkstk_darwin: false,
             type_vote: false,
             // (kuna) `option gobool` default auto; copied the same way.

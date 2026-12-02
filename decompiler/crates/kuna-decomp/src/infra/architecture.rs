@@ -581,6 +581,8 @@ pub struct Architecture {
     /// the target gate of `option chkstkdarwin`.  The XML `<binaryimage>`
     /// bootstrap never sets it.
     pub image_apple: bool,
+    /// The image uses x86 ELF load-relative addresses.
+    pub x86_dynamic_elf: bool,
     /// (kuna `chkstkdarwin`) Remove the calls to the Darwin stack probe
     /// `___chkstk_darwin` from a Darwin AArch64 image before SSA
     /// (`p2_lift/kuna_chkstkdarwin.rs`), so the argument registers it preserves
@@ -1773,6 +1775,11 @@ pub struct Architecture {
     /// through one of these import slots is made direct while the flow is
     /// followed ([`crate::kuna_msvcimportcall`]). Empty unless `msvcsig` applied.
     pub msvcsig_import_slots: std::collections::BTreeSet<(int4, uintb)>,
+    /// (kuna `elfgotimports`) The import slots, as `(space index, offset)`, whose
+    /// FunctionSymbol the analysis commit marked no-return. A call through one is
+    /// made direct while the flow is followed
+    /// ([`crate::kuna_msvcimportcall::noreturn_import_slot`]).
+    pub noreturn_import_slots: std::collections::BTreeSet<(int4, uintb)>,
     /// (kuna) Gate the address-table pass (`addrtable`); default **off** (matches
     /// Ghidra `AddressTableAnalyzer.setDefaultEnablement(false)`).
     pub analysis_addrtable: bool,
@@ -2560,6 +2567,7 @@ impl Architecture {
             syscall_regs: crate::kuna_syscallregs::SyscallRegsMode::Off, // (kuna) option syscallregs; reset_defaults sets the shipped default
             image_os_userland: false, // (kuna) a load-time fact; set by the console's `load file`
             image_linux_elf: false, // (kuna) a load-time fact; set by the console's `load file`
+            x86_dynamic_elf: false,
             image_apple: false, // (kuna) a load-time fact; set by the console's `load file`
             peb_names: crate::kuna_pebnames::PebNamesMode::Off, // (kuna) option pebnames; reset_defaults sets the shipped default
             struct_synth: crate::kuna_structsynth::StructSynthMode::Off, // (kuna) option structsynth; reset_defaults sets the shipped default
@@ -2815,6 +2823,7 @@ impl Architecture {
             analysis_godwarfsig: false,
             analysis_cppsig: crate::kuna_cppsig::CppSigMode::Off,
             msvcsig_import_slots: std::collections::BTreeSet::new(),
+            noreturn_import_slots: std::collections::BTreeSet::new(),
             analysis_addrtable: false,
             analysis_operand_refs: false,
             analysis_formatstring: crate::kuna_formatstring::FormatStringMode::Off,
@@ -3767,6 +3776,7 @@ impl Architecture {
         ctx.fat_str = self.fat_str;
         ctx.go_morestack = self.go_morestack;
         ctx.rust_probestack = self.rust_probestack;
+        ctx.x86_dynamic_elf = self.x86_dynamic_elf;
         ctx.chkstk_darwin = self.chkstk_darwin && self.image_apple && crate::kuna_chkstkdarwin::applies_to(&self.archid);
         ctx.type_vote = self.type_vote;
         ctx.go_bool = self.go_bool;
