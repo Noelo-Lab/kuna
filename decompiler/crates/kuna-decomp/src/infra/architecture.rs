@@ -2113,7 +2113,7 @@ pub struct Architecture {
     /// name-recovery half. On a Windows PE, read the CodeView fingerprint
     /// (`{guid, age, path}` from the debug directory), locate the external `.pdb`
     /// (tier-1: the `kuna_pdb_path` env var, the fid `kuna_fid_db` precedent),
-    /// **fingerprint-gate** it (the supplied `.pdb`'s `pdb_information().guid/age`
+    /// **fingerprint-gate** it (the supplied `.pdb`'s GUID and DBI-stream age
     /// must match the PE's CodeView record — a MISMATCH/ABSENT `.pdb` emits nothing,
     /// the FID full-hash-match discipline of never applying wrong external
     /// knowledge), and on a match walk the global symbols (`S_PUB32`/`S_GPROC32`) to
