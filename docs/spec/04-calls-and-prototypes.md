@@ -4533,13 +4533,17 @@ walk reads raw p-code, which heritage has rewritten by now, so
 pushed) and a declaration with a stack slot outside it is not merged: a call
 that pushes two of `VirtualProtect`'s four arguments keeps its two.
 
-The declared pop becomes the call's only where the stack solver would read it
-wrong or where it changes nothing. It is taken when the caller pushed the
-arguments, since the solver reads an unresolved call's pop off the push run in
-front of it and so credits a `__cdecl` callee with popping them (msvcrt's
-`free` called twice through ESI before one `add esp,8` read the second call's
-argument from the slot above), and when the declaration's model states its
-pop itself (`__cdecl`, every x86-64 and RISC model). A `__stdcall` pop computed
+The declared pop becomes the call's where the caller pushed the arguments,
+since the solver reads an unresolved call's pop off the push run in front of
+it and so credits a `__cdecl` callee with popping them (msvcrt's `free` called
+twice through ESI before one `add esp,8` read the second call's argument from
+the slot above), and where the declaration's model states its pop itself
+(`__cdecl`, every x86-64 and RISC model). In a gcc fixed frame that stated
+`__cdecl` pop still takes part in the solver's reading of the frame's other
+unresolved pops, so an undeclared call in the same function can read its
+arguments differently than before: gcc -O0's `isalnum` calls through EAX read
+theirs only with it, and in a few large gcc -O2 frames an undeclared call
+loses one. A `__stdcall` pop computed
 from the parameter list of a call whose caller writes its arguments into a
 fixed frame with `mov [esp+k]` is not taken: the solver already reads that pop
 off the `sub esp,n` re-reservation after the call (`calleepopframe`, §6), and a
