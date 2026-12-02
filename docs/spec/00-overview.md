@@ -3448,8 +3448,10 @@ slices of a file, separate firmware banks, or in-memory buffers without Kuna
 performing filesystem I/O.
 `decompiler/crates/kuna-console/src/kuna_memorymap.rs (plan)` validates the map
 against the target address space: at most 1024 non-empty regions that do not
-overlap in memory; byte-backed regions cannot be volatile; zero-filled regions
-may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps);
+overlap in memory, none of them ending on the last byte of a 64-bit space
+(region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
+may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
+though an entry the caller places in one is still decoded, reading zeros);
 at least one executable region is present; and at least one entry seeds discovery. All regions attach
 to the default code space (unified-space targets; Harvard architectures with
 separate data spaces are not modeled). Addresses arrive in target address units

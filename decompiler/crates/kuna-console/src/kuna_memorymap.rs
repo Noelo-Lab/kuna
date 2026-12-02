@@ -55,13 +55,19 @@ pub(crate) fn plan(
         let address = to_byte(region.address, "region address")?;
         let last = address
             .checked_add(size - 1)
-            .filter(|&last| last <= highest && address.checked_add(size).is_some())
+            .filter(|&last| last <= highest)
             .ok_or_else(|| {
                 format!(
                     "region at 0x{:x} lies outside the target address space",
                     region.address
                 )
             })?;
+        if last == u64::MAX {
+            return Err(format!(
+                "region at 0x{:x} ends on the last byte of the 64-bit address space, which a memory map cannot hold",
+                region.address
+            ));
+        }
         let mapped = match &region.bytes {
             RegionBytes::Bytes(data) => {
                 if region.volatile {
@@ -237,7 +243,16 @@ mod tests {
             &[(0x1000, None)],
         );
         let err = plan(&top, 1, u64::MAX, false).unwrap_err();
-        assert!(err.contains("address space"), "{err}");
+        assert!(err.contains("last byte of the 64-bit address space"), "{err}");
+        let past = map(
+            vec![
+                LoadRegion::bytes(0x1000, [0u8; 8]).executable(true),
+                LoadRegion::zero_filled(u64::MAX - 3, 8),
+            ],
+            &[(0x1000, None)],
+        );
+        let err = plan(&past, 1, u64::MAX, false).unwrap_err();
+        assert!(err.contains("outside the target address space"), "{err}");
 
         let blank = map(
             vec![LoadRegion::bytes(0x1000, [0u8; 8]).executable(true)],
