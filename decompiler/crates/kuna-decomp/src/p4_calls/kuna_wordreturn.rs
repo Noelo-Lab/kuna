@@ -31,9 +31,8 @@
 //! mark to the COPYs that take its constant. The flow is upstream's return
 //! pull, unchanged: it takes every RETURN to the word or none, it reads the
 //! dead-code consumption of the RETURNs, and `kuna_zextreturn::zero_extended_word`
-//! keeps the whole register where the convention or the callers say the upper
-//! half is part of the value (a RISC-V word whose sign bit is set, an x86-64
-//! caller computing with all of `rax`). A RETURN that computes its value is
+//! keeps the whole register where the callers say the upper half is part of
+//! the value (a caller computing with all of `rax`). A RETURN that computes its value is
 //! left to upstream's own trims. The rule runs on x86-64 and AArch64, where a
 //! write of the low 32 bits zeroes the rest of the register; MIPS64, RISC-V
 //! and the other 64-bit targets sign-extend a 32-bit result or write the whole
