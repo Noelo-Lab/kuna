@@ -409,6 +409,9 @@ mod mapped_flow_boundary;
 #[path = "mixed_tail_returns.rs"]
 mod mixed_tail_returns;
 
+#[path = "tail_return_widths.rs"]
+mod tail_return_widths;
+
 #[path = "mips_stub_noreturn.rs"]
 mod mips_stub_noreturn;
 

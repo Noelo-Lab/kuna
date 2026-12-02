@@ -7870,6 +7870,32 @@ that tail-calls a `uint8_t` callee on one path and a sign-extending `int16_t`
 one on the other is not declared to return either half-word, which its callers
 would then extend as the binary does not.
 
+When a narrower callee does not state that it zero-extends, the claim takes the
+**narrowest** stated width instead (`narrowest_tail_width`). A function that
+reaches a narrower callee by a plain tail jump cannot return more than that
+callee writes (widening would need code after the call, and then it is not a
+tail jump), so with direct tail jumps the narrowest stated width is the
+function's own. openssh `globexp1` tail-jumps to `glob0` and to `globexp2`
+(which calls it back), one stated `int` and the other `unsigned long`; it
+printed `void` (DWARF `int`) and now returns `int`, as do iproute2's
+`do_iprule` family, openssh
+`channel_setup_local_fwd_listener` and readline `rl_delete_or_show_completions`.
+Two conditions keep the claim conservative. The narrowest width must be at
+least four bytes, an integer (a `float` beside a `double` narrows only by a
+conversion, which is code after the call) and a single register. And the
+convention must leave the bytes above that width to the caller
+(`caller_extends_returns_from`, which at four bytes and more holds on x86 and
+AArch64, Apple's included). Where the callee extends a narrow
+return into its whole register (RISC-V, LoongArch, MIPS64 and PowerPC64
+sign-extend a 32-bit `int`), the narrow callee already hands back a valid wide
+value, a wide function may tail-jump to it, and the claim is refused as before.
+The narrowest width is no claim on bytes a callee does not write, since every
+callee states at least that much; it can be wider than the source's type when
+the callees compute a truth value in a whole 32-bit register (findutils
+`print_name` tail-jumps to two `bool` functions that write `eax` with `shr
+$31` and `mov $1`, and prints `unsigned int` where `voidret` had read its
+callers' `char`).
+
 A callee with **no parameters** states its return the same way: `protoorder`
 records the return value of a function whose list is empty, where it used to
 decline the whole statement as saying nothing, so `int f(void) { return getv();
