@@ -958,9 +958,6 @@ pub struct Heritage {
     /// it would have guarded, in guard order, those calls and the kept ones.
     #[allow(clippy::type_complexity)]
     persist_skips: Option<(usize, usize, Vec<BlockId>, Vec<crate::context::OpId>, crate::kuna_fasthash::FxHashSet<crate::context::OpId>)>,
-    /// The calls the next `guard_calls` guards again for their effect alone
-    /// ([`super::kuna_revisitcalls`]).
-    retired_calls: Option<Vec<crate::context::OpId>>,
     /// (kuna) This pass's user operations with memory effects
     /// ([`super::kuna_memoryguard::memory_ops`]), found at most once.
     memory_ops: Option<Vec<crate::context::OpId>>,
@@ -1044,7 +1041,6 @@ impl Heritage {
             persist_memory: Default::default(),
             persist_pruned: Vec::new(),
             persist_skips: None,
-            retired_calls: None,
             memory_ops: None,
             halt_loops: None,
             halt_loop_marks: BTreeMap::new(),
@@ -1726,7 +1722,7 @@ impl Heritage {
             });
             let sparse = (self.persist_sparse && !revisit && super::kuna_persistcalls::applies(fd, fl, addr))
                 .then_some((&*read, &full_write_ops[..], &partial_write_ops[..]));
-            self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse);
+            self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse, None);
             super::kuna_memoryguard::guard_memory(fd, &mut self.memory_ops, fl, addr, size, write);
             self.guard_returns(fd, fl, addr, size, write);
             if (fl & varnode_flags::persist) != 0 {
@@ -1855,6 +1851,9 @@ impl Heritage {
     /// and partial writes), a persistent global's unknown-effect guards are
     /// built after the loop, only at the calls
     /// [`kuna_persistcalls::keep`](super::kuna_persistcalls::keep) keeps.
+    /// With `retired`, only those calls are guarded, again and for their effect
+    /// alone ([`super::kuna_revisitcalls`]).
+    #[allow(clippy::too_many_arguments)]
     fn guard_calls(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -1864,6 +1863,7 @@ impl Heritage {
         write: &mut Vec<crate::context::VarnodeId>,
         live: Option<&super::kuna_prunedssa::LiveCalls>,
         sparse: Option<(&[crate::context::VarnodeId], &[crate::context::OpId], &[crate::context::OpId])>,
+        retired: Option<&[crate::context::OpId]>,
     ) {
         use crate::fspec::{effect_type, Containment, OFFSET_UNKNOWN};
         use kuna_base::space::spacetype;
@@ -1871,7 +1871,6 @@ impl Heritage {
         let holdind = (fl & varnode_flags::addrtied) != 0;
         let mut deferred: Vec<crate::context::OpId> = Vec::new();
         self.persist_skips = None;
-        let retired = self.retired_calls.take();
         let readonly = self.readonly_unguarded && (fl & varnode_flags::readonly) != 0 && write.is_empty();
         let mut pruned = false;
         // (kuna) `option calloverlap off|auto|in|full` — the two upstream partial-range
@@ -1896,7 +1895,7 @@ impl Heritage {
         };
         for fc in qlst.iter_mut() {
             let op = fc.get_op();
-            if retired.as_ref().is_some_and(|calls| !calls.contains(&op)) {
+            if retired.is_some_and(|calls| !calls.contains(&op)) {
                 continue;
             }
             let own_output = fd
@@ -2637,9 +2636,7 @@ impl Heritage {
         let usepoint = Address::new_invalid();
         let fl = fd.get_arch().query_global_properties(addr, size, &usepoint)
             | fd.query_local_properties(addr, size, &usepoint);
-        self.retired_calls = Some(calls);
-        self.guard_calls(fd, fl, addr, size, write, None, None);
-        self.retired_calls = None;
+        self.guard_calls(fd, fl, addr, size, write, None, None, Some(&calls));
     }
 
     /// (kuna) Rebuild the pieces of [`Self::guard_output_overlap`] for the
