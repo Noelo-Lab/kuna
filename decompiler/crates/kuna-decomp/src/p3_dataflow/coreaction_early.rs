@@ -613,10 +613,22 @@ impl Action for ActionVarnodeProps {
                         .is_some_and(|v| {
                             data.get_arch().litpool_const_contains(v.get_offset(), vn_size as u32)
                         });
+                // (kuna) A float sign or magnitude mask a logical operation
+                // reads is its constant whatever the policy; one too wide for
+                // a constant folds slice by slice (`kuna_signmask`).
+                let signmask = is_read_only && !is_external_ref && !is_written;
+                let signmask_fold =
+                    signmask && !cachereadonly && crate::p3_dataflow::kuna_signmask::folds(data, vn);
+                if signmask
+                    && vn_size > 8
+                    && crate::p3_dataflow::kuna_signmask::fold_slices(data, vn)
+                {
+                    self.base.count += 1;
+                }
                 // A loader-resolved external reference's symbolic identity
                 // outranks every policy for folding its on-disk bytes.
                 if !is_external_ref
-                    && (cachereadonly || dynreloc_fold || litpool_fold)
+                    && (cachereadonly || dynreloc_fold || litpool_fold || signmask_fold)
                     && is_read_only
                 {
                     if data.fillin_read_only(vn).unwrap_or(false) {
