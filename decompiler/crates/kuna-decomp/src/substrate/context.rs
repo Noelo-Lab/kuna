@@ -782,6 +782,9 @@ pub struct ArchContext {
     pub callee_filled_arg: bool,
     /// (kuna) `option copiedconst`.
     pub copied_const: bool,
+    /// (kuna) Optimized code on this target keeps a frame record (AArch64); see
+    /// [`crate::p3_dataflow::kuna_unoptimized`].
+    pub frame_record_kept: bool,
     /// (kuna) `option bejoin`: when may a two-register value join with its
     /// high word in the first register where the ABI puts it?  Read by
     /// [`crate::p4_calls::kuna_bejoin::mode`].
@@ -1704,6 +1707,7 @@ impl ArchContext {
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
             copied_const: true,
+            frame_record_kept: false,
             // (kuna) `option bejoin`; the real value is copied from the engine
             // Architecture in `build_arch_handle`.
             be_join: crate::kuna_bejoin::BeJoinMode::Off,
