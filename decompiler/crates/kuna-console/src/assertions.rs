@@ -123,6 +123,8 @@ pub enum Body {
     /// `import <slot> <name>` — the pointer word at `slot` holds the address of
     /// the external function `name`, as an import table entry would say.
     Import { addr: u64, name: String },
+    /// A symbolic mask tied to an exact volatile register address and width.
+    MmioMask { addr: u64, size: int4, mask: u64, name: String },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -192,6 +194,7 @@ impl Body {
             Body::Prototype { .. } => ("prototype", "P4", "prototype-source"),
             Body::Data { .. } => ("data", "P5", "const-pointer"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
+            Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
             Body::Comment { .. } => ("comment", "P9", "external-refinement"),
@@ -482,7 +485,7 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
     }
 }
 
-fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
+pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
     match body {
         Body::Function { start, end, name } => {
             let addr = code_addr(prog, *start)?;
@@ -520,6 +523,11 @@ fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body)
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name).map(|_| ()).map_err(|e| e.explain().to_string())
+        }
+        Body::MmioMask { addr, size, mask, name } => {
+            let offset = data_addr(prog, *addr)?.get_offset();
+            prog.arch_mut().mmio_field_masks.insert((offset, *size, *mask), name.clone());
+            Ok(())
         }
         Body::Readonly { addr, size } => {
             let first = data_addr(prog, *addr)?;
