@@ -12200,6 +12200,26 @@ the C++ inheritance chain modeled by composition:
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
+- (kuna) `decompiler/crates/kuna-sleigh/src/kuna_mappedimage.rs (MappedLoadImage)`
+  backs `Bootstrap::memory_map` over a checked `LoadMap`. Each `MappedRegion`
+  holds either its own `Arc<[u8]>` slice or zero fill and publishes one section
+  (`CODE` when executable, `NOLOAD` when zero-filled, `READONLY` when
+  byte-backed without write access) and one segment; `get_readonly` reports only
+  byte-backed regions without write access, so zero-filled regions read as zero
+  bytes without folding into constants.
+
+(kuna) **Image views for whole-image walks.**
+`decompiler/crates/kuna-analysis/src/kuna_imageview.rs (ImageView)` lets the
+whole-image walks read any mapped image without an `object::File`:
+`ObjectView` wraps an `object::File` and `MappedView` wraps a memory map's
+`MappedBytes`.
+`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (build_in)`,
+`build_with_focus_in`, `discovery_seeds_in`, `unread_tables_in`, and
+`decompiler/crates/kuna-analysis/src/analyzers/strings/kuna_stringinv.rs (inventory_in)`
+operate over `&dyn ImageView`, while the `object::File` entry points wrap them
+with identical results. Object-only refinements (symbols, GOT, PIC base, mapping
+markers) stay off when `ImageView::object` returns `None`, and the decode-mode
+context stays whatever the loader painted.
 
 The real-binary path of §1.2 is the fourth binding, console-side: `bootstrap_from_object`
 plays the leaf role itself — it resolves the language from the object header
