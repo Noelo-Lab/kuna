@@ -26,7 +26,7 @@ pub use compare::check;
 pub use graph::program;
 pub use report::baseline;
 pub use semantics::{storage, value, x87};
-pub use tools::{concolic, localize, mutate};
+pub use tools::{concolic, localize, mutate, step};
 
 use std::time::{Duration, Instant};
 
