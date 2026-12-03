@@ -5383,6 +5383,62 @@ applies to `decompile`, `decompile-all`, `decompile-project`,
 `decompile-graph`, `functions`, `disassemble`, `raw-pcode`, `read`, `xrefs`,
 `strings`, `crypto` and `blobs`; `kuna fid build` reads a whole archive itself.
 
+## `kuna bsim` — function similarity across a corpus
+
+FID asks whether a function matches a known library fingerprint. BSim uses
+weighted features from the decompiler's IR to find functions with similar shape.
+From a Kuna checkout, try this with the bundled fixture:
+
+```bash
+bin=tests/fixtures/fid/callees/prog
+kuna bsim build "$bin" -o app.kbsm
+kuna bsim query "$bin" --corpus app.kbsm --address 0x401000 --json
+kuna bsim info app.kbsm --json
+```
+
+`build` signs discovered function bodies and stores the signatures in a corpus
+with one weights profile. A new corpus defaults to the profile for the input
+language. Use `--profile nosize` when creating a corpus for mixed native
+architectures or address sizes. Appends and queries inherit the stored profile
+and reject incompatible inputs. Rebuild version-1 `.kbsm` files.
+
+Ingest deduplicates by the MD5 of the source bytes used to load the executable
+(the extracted Mach-O for a dyld shared cache). `build` does not accept Mach-O
+fileset collections: their entries can share a language and source digest.
+Supply a standalone image instead. `--max-functions N` caps the
+total signatures for that executable, including any already stored. Rerun a
+capped or incomplete ingest with a higher cap or no cap to fill missing entries
+without duplicating rows. `info` reports whether the ingest is complete. An
+executable with no signatures is not stored. To add a different build with the
+same filename, pass `--name`.
+
+`query` signs the function at `--address` or `--name` and reports the best matches
+first, with **similarity** (0 to 1) and **significance**. It applies
+`--min-similarity` (default 0.7) before the positive `--max-matches` limit
+(default 10). An empty result includes the floor and the number of functions
+considered. **A match measures shape, not identity.** Unrelated functions that
+compile alike can score highly, and structurally identical PLT stubs can score 1.0.
+
+Kuna bundles the default weights for each local profile. To override them,
+use `--weights <dir>`, set `KUNA_BSIM_WEIGHTS`, or put the selected profile's
+`lshweights_*.xml` beside the corpus, in that order. The weight table's signature
+settings must match the corpus. No Ghidra installation is needed.
+
+### Compare two local function bodies
+
+`compare` decompiles both entries and emits a unified C diff. No corpus is
+required; the reference binary and address are explicit.
+
+```bash
+kuna bsim compare "$bin" --address 0x401000 \
+    --reference "$bin" --reference-address 0x401020 --json
+```
+
+JSON includes both C bodies and a `diff`. If either entry has no local body or
+its decompilation fails or is truncated at 1,000 lines, `diff` is null. Textual
+agreement does not establish semantic equivalence. Direct local comparison
+does not verify reference identity.
+
 ## `kuna fid` — function identification by fingerprint
 
 `kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>` writes a kuna
