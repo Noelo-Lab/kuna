@@ -22,6 +22,12 @@ $K corpus tests/datatests tests/stages   # every function the test corpus decomp
 make verify-corpus                       # the same against docs/baseline-verify.json
 ```
 
+The optional [function oracle](function-oracle.md) runs the same explicit
+x86-64 case in Unicorn, raw p-code and the final IR. Its observations are
+available separately from the Tier C verdicts.
+The [translation validator](translation-validation.md) checks scoped integer
+equivalence with Z3 and produces concrete inputs for model differences.
+
 A difference looks like this (#794's fixture, with the option that brings the bug back):
 
 ```
@@ -411,6 +417,9 @@ run yet.
   byte kuna lost entirely (a store to a slot it never recovered) is not compared yet:
   telling it from the outgoing argument area and saved registers, which kuna does not
   keep in memory either, needs those found from the machine side first.
+- **Symbolic proof (Tier S).** The opt-in `prove` command checks scoped integer
+  and memory observations. It can compare loops over the inputs completing
+  within a declared bound. See [whole-function validation](symbolic-memory.md).
 - **A return kuna claims narrower than the machine's register.** The return is compared
   at the width kuna claims, and bytes of the return register outside it are not taken
   as a wider return just because they vary: a 32-bit result computed in a 64-bit
@@ -452,6 +461,12 @@ run yet.
 | `c5-results.md` | slice C5: concolic inputs |
 | `tier-l-results.md` | Tier L: SLEIGH p-code against Unicorn, the spec errors found |
 | `function-oracle.md` | Replayable three-way function observations with Unicorn |
+| `translation-validation.md` | SMT translation validation of integer blocks |
+| `symbolic-memory.md` | Memory, whole-function and loop validation |
+| `formal-rv64.md` | Independent RV64 ALU observations from Sail |
+| `proof-certificates.md` | Checking archived symbolic refutations with Ethos |
+| `verification-evidence.md` | Structured outcomes with scope and assurance |
+| `layered-validation-results.md` | Fixture evidence, timing and memory measurements |
 | `triage.md` | how to decide whether a difference is the spec's, the emulator's, the checker's or the harness's |
 | `mutation.md` | mutation testing: what share of planted faults the check catches |
 | `record.json` | the slices' measured numbers, for scripts |

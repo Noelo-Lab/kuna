@@ -467,3 +467,7 @@ fn bytes_hex(bytes: impl Iterator<Item = u8>) -> String {
     }
     result
 }
+
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    bytes_hex(Sha256::digest(bytes).iter().copied())
+}

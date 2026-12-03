@@ -212,6 +212,10 @@ pub(crate) struct Emitter {
 }
 
 impl Emitter {
+    pub(crate) fn definitions(&self) -> &str {
+        &self.defs
+    }
+
     pub(crate) fn name(&mut self, e: &Rc<Expr>) -> String {
         if let Expr::Var(v) = &**e {
             return v.to_string();
