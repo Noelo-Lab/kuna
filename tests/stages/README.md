@@ -337,7 +337,9 @@ arguments, the fifth from the stack slot at SP + 32; they used to load as
 generic MIPS32, which read `bbit0` as a COP2 load and stopped at `sd ra`. A
 generic MIPS image with the same encoding keeps its COP2 load. A strict fix
 with one pass. The fixtures and their recipe are in
-`tests/fixtures/octeon-elf32/`.
+`tests/fixtures/octeon-elf32/`. A little-endian N32 object from
+`tests/fixtures/mips-weak-imports/` exercises a refused load. Its diagnostic
+names both the ELF machine field and the generation in the ABI record.
 
 `kuna-narrowed-call-input.xml` checks a call through a typed field whose
 argument was narrowed to two bytes before the field's prototype was forced on

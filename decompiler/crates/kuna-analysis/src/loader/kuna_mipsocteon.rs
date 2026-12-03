@@ -29,26 +29,62 @@ fn extension_variant(extension: u32) -> Option<&'static str> {
     }
 }
 
-
 /// `None` leaves non-Octeon selection alone. Identified but unqualified or
 /// contradictory N32/N64 profiles require an explicit target; an ELF32 O64
 /// profile that does not qualify keeps generic selection, and [`notes`] says why.
 pub fn language_id(file: &object::File<'_>) -> Result<Option<String>, &'static str> {
+    probe(file).0
+}
+
+/// Keep the header evidence alongside an unsuccessful N32/N64 selection.
+/// Another selector can still succeed before the loader needs the diagnostic.
+pub(crate) fn probe(file: &object::File<'_>) -> (Result<Option<String>, &'static str>, Option<String>) {
     if file.format() != BinaryFormat::Elf {
-        return Ok(None);
+        return (Ok(None), None);
     }
     if file.architecture() == Architecture::Mips {
-        return Ok(o64_profile(file).and_then(Result::ok));
+        return (Ok(o64_profile(file).and_then(Result::ok)), None);
     }
     if !matches!(file.architecture(), Architecture::Mips64 | Architecture::Mips64_N32) {
-        return Ok(None);
+        return (Ok(None), None);
     }
-    let FileFlags::Elf { e_flags, .. } = file.flags() else {
-        return Ok(None);
+    let FileFlags::Elf { e_flags, .. } = file.flags() else { return (Ok(None), None) };
+    let record = abi_flags(file);
+    let id = select_n32_n64(file, e_flags, record);
+    let machine = e_flags & MACH_MASK;
+    if matches!(id, Ok(Some(_))) || machine == 0 {
+        return (id, None);
+    }
+    let cpu = machine_variant(machine).unwrap_or("unsupported by Kuna");
+    let abi = match record {
+        Ok(None) => "no MIPS ABI-flags record".to_owned(),
+        Ok(Some(record)) => {
+            let ext = record.extension(file.is_little_endian());
+            match extension_variant(ext) {
+                Some(name) => format!("ABI record declares {name} (ISA extension {ext})"),
+                None => format!("ABI record declares ISA extension {ext}"),
+            }
+        }
+        Err(reason) => reason.to_owned(),
     };
+    let mut detail = format!("MIPS ELF machine field {machine:#010x} ({cpu}), e_flags {e_flags:#010x}; {abi}");
+    if let Err(reason) = &id {
+        if machine_variant(machine).is_some() && record.is_ok() {
+            detail.push_str("; ");
+            detail.push_str(reason);
+        }
+    }
+    (id, Some(detail))
+}
+
+fn select_n32_n64(
+    file: &object::File<'_>,
+    e_flags: u32,
+    record: Result<Option<AbiFlags>, &'static str>,
+) -> Result<Option<String>, &'static str> {
     let machine = e_flags & MACH_MASK;
     let from_machine = machine_variant(machine);
-    let record = match abi_flags(file) {
+    let record = match record {
         Ok(record) => record,
         Err(error) if from_machine.is_some() => return Err(error),
         Err(_) => return Ok(None),
@@ -464,6 +500,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rejected_machine_reports_the_header_and_independent_abi_evidence() {
+        use crate::loadimage_object::ObjectLoadImage;
+
+        for n32 in [false, true] {
+            let e_flags = 0x808f0007 | if n32 { ABI2 } else { 0 };
+            let header = format!("MIPS ELF machine field 0x008f0000 (unsupported by Kuna), e_flags {e_flags:#010x}");
+            for (records, evidence) in [
+                (vec![], "no MIPS ABI-flags record"),
+                (vec![flags(0, false)], "ABI record declares ISA extension 0"),
+                (vec![flags(2, false)], "ABI record declares octeon2 (ISA extension 2)"),
+                (vec![flags(19, false)], "ABI record declares octeon3 (ISA extension 19)"),
+                (vec![vec![0; 8]], "malformed or unsupported MIPS ABI-flags record"),
+            ] {
+                let bytes = with_segments(elf(n32, e_flags, &[]), n32, &records, true);
+                let err = ObjectLoadImage::from_bytes("probe", &bytes).err().expect("automatic selection must fail").to_string();
+                assert!(err.contains(&header) && err.contains(evidence) && err.contains("--target"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn machine_diagnostic_reads_little_endian_extension_independently_of_machine() {
+        use crate::loadimage_object::ObjectLoadImage;
+
+        let mut record = flags(19, false);
+        record[8..12].copy_from_slice(&19u32.to_le_bytes());
+        let bytes = elf_endian(false, 0x80910007, &[(b".MIPS.abiflags", record)], Endianness::Little);
+        let err = ObjectLoadImage::from_bytes("probe", &bytes).err().unwrap().to_string();
+        assert!(err.contains("0x00910000 (unsupported by Kuna), e_flags 0x80910007"), "{err}");
+        assert!(err.contains("ABI record declares octeon3 (ISA extension 19)"), "{err}");
     }
 
     #[test]
