@@ -35,6 +35,7 @@ use std::time::Instant;
 use kuna_verify::{baseline, check_binary_each, check_datatest, localize, session, Options, Report, Row, Verdict};
 use serde_json::{json, Value};
 
+mod proof;
 
 const USAGE: &str = "usage:
   kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
@@ -42,6 +43,9 @@ const USAGE: &str = "usage:
   kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
   kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
   kuna-verify oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
+  kuna-verify prove <x86-64-elf> <function|0xaddr> (--stop-at ADDR | --whole-function) --return REG:BYTES
+    [--loop-bound N | --induct] [--input REG]... [--bind REG HEX]... [--range REG LOW HIGH]... [--memory ADDRESS:BYTES]... [--timeout-ms N] [--sleighpath DIR]
+  kuna-verify rv64-terms <rv64-elf> <function|0xaddr> [--sleighpath DIR]
   kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
 options: --runs N (256)  --seed S  --budget OPS (200000)  --concolic QUERIES (0)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
 
@@ -872,6 +876,16 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if matches!(cmd.as_str(), "prove" | "rv64-terms") {
+        let result = if cmd == "prove" { proof::run(rest) } else { proof::rv64_terms(rest) };
+        return match result {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("kuna-verify: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let result = parse(rest).and_then(|a| match cmd.as_str() {
         cmd if cmd != "oracle-case" && (!a.input_regs.is_empty() || !a.external_entries.is_empty() || a.opcode_mutant.is_some() || !a.initial_memory.is_empty()) =>
             Err("--input-reg, --external-entry, --opcode-mutant and --memory-byte are for oracle-case".into()),

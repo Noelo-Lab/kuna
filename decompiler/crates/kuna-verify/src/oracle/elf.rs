@@ -18,6 +18,14 @@ pub(crate) fn regions(image: &[u8]) -> Result<Vec<Region>, String> {
     )
 }
 
+pub(crate) fn riscv_regions(image: &[u8]) -> Result<Vec<Region>, String> {
+    regions_for(
+        image,
+        elf::EM_RISCV,
+        "rv64-terms requires a fixed-address RV64 ELF executable",
+    )
+}
+
 fn regions_for(image: &[u8], machine: u16, invalid_image: &str) -> Result<Vec<Region>, String> {
     let file = ElfFile64::<LittleEndian>::parse(image)
         .map_err(|e| format!("expected a little-endian ELF64: {e}"))?;
