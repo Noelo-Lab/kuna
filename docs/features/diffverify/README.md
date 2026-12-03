@@ -171,7 +171,8 @@ error, and 0 otherwise. With `--baseline`, it is 1 only for a regression (§6).
 kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
 kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
-kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+kuna-verify step <binary|test.xml> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+kuna-verify step <binary|test.xml> --decode [--limit N]
 kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
 kuna-verify abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
 common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES (0)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
@@ -200,7 +201,11 @@ common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES 
   changes which rules apply after it, so a culprit may be one side of an interaction
   rather than the direct cause.
 - **`step`** is Tier L's kuna side: one instruction's p-code from random register values,
-  as JSON. `scripts/diffverify/tier_l.py` runs it against Unicorn.
+  as JSON. `scripts/diffverify/tier_l.py` runs it against Unicorn, and
+  `tier_l_esil.py` against radare2's ESIL on targets Unicorn does not run. `--decode`
+  lists every instruction of the sweep, decoded and not run, for `tier_l_decode.py` to
+  compare with GNU objdump and `rasm2`. A datatest XML is accepted, so any SLEIGH
+  language with a stage test can be swept (`tier-l-results.md` §3).
 - **`mutate`** plants faults in kuna's side and reports how many the check catches
   (`mutation.md`). A file or function that fails to load, or a worker that fails
   to finish, gives exit status 3.
