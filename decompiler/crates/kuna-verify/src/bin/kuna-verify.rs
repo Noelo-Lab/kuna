@@ -5,6 +5,7 @@
 //! kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 //! kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 //! kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+//! kuna-verify oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
 //! kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N]
 //! common: [--runs N] [--seed S] [--budget OPS] [--concolic QUERIES] [--json] [--sleighpath DIR]
 //! ```
@@ -40,6 +41,7 @@ const USAGE: &str = "usage:
   kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
   kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
   kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+  kuna-verify oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
   kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
 options: --runs N (256)  --seed S  --budget OPS (200000)  --concolic QUERIES (0)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
 
@@ -61,6 +63,10 @@ struct Args {
     regs: Vec<String>,
     flags: Vec<String>,
     canonical: bool,
+    input_regs: Vec<(String, String)>,
+    external_entries: BTreeMap<u64, u8>,
+    opcode_mutant: Option<usize>,
+    initial_memory: BTreeMap<u64, u8>,
     states: u32,
     per_form: usize,
     limit: usize,
@@ -88,6 +94,10 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         regs: Vec::new(),
         flags: Vec::new(),
         canonical: false,
+        input_regs: Vec::new(),
+        external_entries: BTreeMap::new(),
+        opcode_mutant: None,
+        initial_memory: BTreeMap::new(),
         states: 4,
         per_form: 2,
         limit: 2000,
@@ -153,6 +163,32 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--regs" | "--flags" => {
                 let v: Vec<String> = it.next().ok_or(format!("{arg} needs names"))?.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
                 if arg == "--regs" { a.regs = v } else { a.flags = v }
+            }
+            "--input-reg" => {
+                let name = it.next().ok_or("--input-reg needs NAME HEX")?;
+                let value = it.next().ok_or("--input-reg needs NAME HEX")?;
+                a.input_regs.push((name.clone(), value.clone()));
+            }
+            "--external-entry" => {
+                let address = num(it.next(), "--external-entry ADDR")?;
+                let arity = num(it.next(), "--external-entry ARITY")?;
+                let arity = u8::try_from(arity).ok().filter(|&n| n <= 6)
+                    .ok_or("--external-entry arity must be between 0 and 6")?;
+                if a.external_entries.insert(address, arity).is_some() {
+                    return Err(format!("external entry {address:#x} specified twice"));
+                }
+            }
+            "--opcode-mutant" => {
+                let op = num(it.next(), "--opcode-mutant")?;
+                a.opcode_mutant = Some(usize::try_from(op).map_err(|_| "--opcode-mutant is too large")?);
+            }
+            "--memory-byte" => {
+                let addr = num(it.next(), "--memory-byte address")?;
+                let value = u8::try_from(num(it.next(), "--memory-byte value")?)
+                    .map_err(|_| "--memory-byte expects a value from 0 to 255")?;
+                if a.initial_memory.insert(addr, value).is_some() {
+                    return Err(format!("initial memory byte {addr:#x} specified twice"));
+                }
             }
             "--states" => a.states = num(it.next(), "--states")?.max(1) as u32,
             "--canonical" => a.canonical = true,
@@ -837,6 +873,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let result = parse(rest).and_then(|a| match cmd.as_str() {
+        cmd if cmd != "oracle-case" && (!a.input_regs.is_empty() || !a.external_entries.is_empty() || a.opcode_mutant.is_some() || !a.initial_memory.is_empty()) =>
+            Err("--input-reg, --external-entry, --opcode-mutant and --memory-byte are for oracle-case".into()),
         "check" => run_check(&a),
         "corpus" => run_corpus(&a),
         "shard" => run_shard(&a),
@@ -844,6 +882,7 @@ fn main() -> ExitCode {
         "step" => run_step(&a),
         "localize" => run_localize(&a),
         "mutate" => run_mutate(&a),
+        "oracle-case" => run_oracle_case(&a),
         _ => Err(USAGE.to_string()),
     });
     match result {
@@ -853,6 +892,22 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn run_oracle_case(a: &Args) -> Result<ExitCode, String> {
+    let [path, function] = a.positional.as_slice() else {
+        return Err("oracle-case needs an ELF and a function".into());
+    };
+    let roots = spec_roots(a.sleighpath.as_deref());
+    let config = kuna_verify::oracle::RunConfig {
+        seed: a.opts.seed, budget: a.opts.budget, input_regs: &a.input_regs,
+        external_entries: &a.external_entries,
+        opcode_mutant: a.opcode_mutant,
+        memory: &a.initial_memory,
+    };
+    let case = kuna_verify::oracle::capture(path, function, &a.options, &roots, config)?;
+    println!("{case}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn mutant_json(o: &kuna_verify::mutate::Outcome) -> Value {

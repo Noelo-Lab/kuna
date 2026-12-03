@@ -432,6 +432,7 @@ run yet.
 | `c4-decbench-results.md` | slice C4 on the decbench binaries: harness defects found, every `DIFFERS` sorted by cause, the issues filed |
 | `c5-results.md` | slice C5: concolic inputs |
 | `tier-l-results.md` | Tier L: SLEIGH p-code against Unicorn, the spec errors found |
+| `function-oracle.md` | Replayable three-way function observations with Unicorn |
 | `triage.md` | how to decide whether a difference is the spec's, the emulator's, the checker's or the harness's |
 | `mutation.md` | mutation testing: what share of planted faults the check catches |
 | `record.json` | the slices' measured numbers, for scripts |

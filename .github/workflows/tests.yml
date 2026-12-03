@@ -190,6 +190,15 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $status
 
+      # The oracle, replay and proof scripts need Unicorn, z3 and clang, ld.lld and
+      # llvm-nm, which nothing else in this job installs.
+      - name: diffverify oracle and solver scripts
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y z3 clang lld llvm
+          python3 -m venv "$RUNNER_TEMP/oracle"
+          "$RUNNER_TEMP/oracle/bin/pip" install unicorn==2.1.2
+          make test-diffverify-tools PYTHON="$RUNNER_TEMP/oracle/bin/python"
+
       - name: Upload the diffverify verdicts
         if: always() && steps.diffverify.outcome != 'skipped'
         uses: actions/upload-artifact@v4
