@@ -1867,6 +1867,27 @@ fn load_program_with_rust_profiles(
     finish_program_load(prog, args, defaults, request, &binary)
 }
 
+#[cfg(feature = "bsim-network")]
+pub(crate) fn load_bsim_reference(
+    bytes: Vec<u8>,
+    indexed: &kuna_bsim_server::StoredFunction,
+) -> Result<ConsoleProgram, String> {
+    let roots = spec_roots(None);
+    let slice = indexed.macho_slice.map(|slice| (slice.offset, slice.size));
+    let program = Bootstrap::new(&roots).indexed_image(bytes, slice)
+        .map_err(|error| format!("could not load the verified BSim reference: {}", error.explain()))?;
+    let arch = program.arch();
+    let language = kuna_decomp::kuna_langfamily::language_id(&arch.archid);
+    let compiler = arch.compiler_spec_id();
+    if language != indexed.architecture || compiler != Some(indexed.compiler.as_str()) {
+        return Err(format!(
+            "verified BSim reference loaded as {language} / {compiler:?}, indexed as {} / {:?}",
+            indexed.architecture, indexed.compiler,
+        ));
+    }
+    finish_program_load(program, &Args::serial(), DriverDefaults::Decompile, None, "BSim reference")
+}
+
 fn finish_program_load(
     mut prog: ConsoleProgram,
     args: &Args,

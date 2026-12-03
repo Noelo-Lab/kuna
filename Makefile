@@ -11,18 +11,19 @@ SPECS  := $(ROOT)/specs
 ENGINE := $(ROOT)/decompiler
 PROFILE ?= release
 BINDIR  := $(ENGINE)/target/$(PROFILE)
+BSIM_CLIENT_TARGET := $(ENGINE)/target/bsim-client
 SLACOMP := $(BINDIR)/slacomp
 PYTHON  ?= python3
 # Where `test-ghidra` tees its output for the two false-green canaries below
 # (inside target/, which is gitignored, so a failed run leaves no repo litter).
 GHIDRA_SIM_LOG := $(ENGINE)/target/ghidra-sim.log
 
-.PHONY: all binaries specs test test-stages test-cli test-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
+.PHONY: all binaries specs test test-stages test-cli test-tools test-ghidra test-bsim-native rust rust-test lint clean check-spec version observatory coverage
 
 all: binaries specs
 
 # Build the decompiler console binaries (decomp_dbg, decomp_test_dbg), the
-# SLEIGH compiler (slacomp), and the user-facing `kuna` CLI (kuna-cli).
+# SLEIGH compiler (slacomp), and the offline `kuna` CLI.
 # Cargo manages parallelism + incrementality. (decomp_test_dbg lives in
 # kuna-harness; kuna-cli pulls it in as a sibling at build time.)
 binaries:
@@ -87,6 +88,14 @@ check-spec:
 test-cli:
 	PYTHONPATH=$(ROOT) python3 -m scripts.repipe.clitests
 
+# Build the opt-in client separately so this does not replace the default CLI
+# or pull the server's ProgramDB reader into the client.
+test-bsim-native:
+	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-cli --features bsim-network --target-dir $(BSIM_CLIENT_TARGET)
+	cd $(ENGINE) && cargo test --$(PROFILE) -p kuna-cli --features bsim-network --target-dir $(BSIM_CLIENT_TARGET) --bin kuna bsim::
+	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-bsim-server
+	$(PYTHON) $(ROOT)/scripts/test_bsim_native.py --kuna $(BSIM_CLIENT_TARGET)/$(PROFILE)/kuna --server $(BINDIR)/kuna-bsim-server
+
 test-tools:
 	$(PYTHON) $(ROOT)/scripts/check_test_layout.py
 	PYTHONPATH=$(ROOT) $(PYTHON) -m unittest discover -s $(ROOT)/scripts/tests -p 'test_*.py'
@@ -120,6 +129,8 @@ rust-test:
 # is fresh to a later run, which then passes without linting it.
 lint:
 	cd $(ENGINE) && cargo clippy --release -p kuna-cli -p kuna-base -p kuna-num --no-deps -- -D warnings
+	cd $(ENGINE) && cargo clippy --release -p kuna-cli --features bsim-network --no-deps -- -D warnings
+	cd $(ENGINE) && cargo clippy --release -p kuna-bsim-server --no-deps -- -D warnings
 
 clean:
 	cd $(ENGINE) && cargo clean

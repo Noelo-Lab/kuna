@@ -5439,6 +5439,107 @@ its decompilation fails or is truncated at 1,000 lines, `diff` is null. Textual
 agreement does not establish semantic equivalence. Direct local comparison
 does not verify reference identity.
 
+### Query a reference server
+
+The default `kuna` binary has no BSim network client. To use HTTP or
+PostgreSQL, build the opt-in CLI and the companion:
+
+```sh
+cd decompiler
+cargo build --locked --release -p kuna-cli --features bsim-network
+cargo build --locked --release -p kuna-bsim-server
+```
+
+These builds use the compiled SLEIGH tree in the checkout. To embed it,
+run `make specs` first and add `embed-specs` to each build. The server runs
+without Java, Ghidra, or PostgreSQL.
+
+```sh
+kuna-bsim-server import-ghidra library.gpr --store ./library --json
+kuna-bsim-server import module.o app.exe --store ./library --json
+kuna-bsim-server --store ./library --bind 127.0.0.1:8787
+kuna bsim query new.exe --server http://127.0.0.1:8787 --address 0x401010 --json
+kuna bsim compare new.exe --address 0x401010 \
+    --server http://127.0.0.1:8787 --match-id "$MATCH_ID" --json
+```
+
+Set `MATCH_ID` to a result from `query`. The server keeps signatures and the
+original executable, not decompiled code. The client sends feature hashes
+for a query. For a comparison it downloads the reference from the same
+server, verifies its SHA-256, and decompiles both entries locally. The original
+file and indexed slice are preserved for universal Mach-O inputs. Import uses
+the default slice unless `KUNA_MACHO_SLICE` selects another one; each file and
+weights profile can have only one indexed slice.
+
+Import a closed or consistently copied Ghidra 12.1.2 project (`.gpr` with its
+`.rep`, or the `.rep` directly) or a packed Program archive (`.gzf`). The
+ProgramDB snapshot must be version 32. The importer requires the original backed
+ELF, PE, or Mach-O bytes and a compatible language. It uses saved names, not
+types or overrides, and skips default names such as `FUN_00401000`. PIE
+mapping must have a uniform offset. For ELF objects it maps entries by section
+and offset and accepts only stock relocations it can verify byte for byte.
+Raw images and patches to executable bytes are not supported.
+
+Re-importing updates saved names and signatures, but does not remove entries
+absent from the new snapshot or overwrite explicit publications. A valid
+snapshot with no eligible names is skipped. Partial imports keep the
+successful signatures and exit nonzero; `snapshot_complete` and
+`executable_complete` report saved-name coverage and native discovery
+coverage separately.
+
+Plain HTTP is limited to numeric loopback addresses. Non-loopback services
+need a PEM `--tls-cert` and `--tls-key` and a `KUNA_BSIM_SERVER_TOKEN`. Set the
+token on both ends through a credential manager. The client verifies TLS
+against system trust roots; `SSL_CERT_FILE` can select a private CA. Apply
+connection and TLS handshake rate limits before exposing the service to
+untrusted networks.
+
+### Publish a reviewed function
+
+Set `KUNA_BSIM_SERVER_WRITE_TOKEN` on the server and publishing client. The
+server is read-only over HTTP without this token. A read token cannot publish.
+
+```sh
+kuna bsim push app.exe --server http://127.0.0.1:8787 \
+    --address 0x401010 --rename parse_record --json
+```
+
+Use `--name` to identify the entry by its current symbol. `--rename` is
+optional. The server signs the selected entry from the uploaded original
+bytes, replaces only that entry in the profile, and returns a match ID. If
+the client reports an unknown outcome, check the entry or retry the same
+publication. The worker is resource-limited, not a privilege sandbox. Give
+write tokens only to trusted publishers, use an unprivileged service account,
+and reserve at least 2 GiB for the worker in addition to the server working set.
+Use a local store directory that only trusted operators can modify.
+
+Run `make specs test-bsim-native` to test the round trip with the checked-in
+fixtures. It needs no Ghidra runtime.
+
+### Query an existing PostgreSQL BSim database
+
+Set `KUNA_BSIM_POSTGRES` through a credential manager, using a role with read
+access to the BSim tables and execution rights on `lshvector`. The client
+requires verified TLS for TCP; Unix sockets also work. Connection startup has
+a 10-second deadline. PostgreSQL BSim layout 6 is supported; H2,
+Elasticsearch, and remote ingest are not supported.
+
+```sh
+kuna bsim query app.exe --postgres --address 0x401010 --json
+kuna bsim compare app.exe --address 0x401010 \
+    --reference old.exe --match-id "$MATCH_ID" --json
+```
+
+PostgreSQL uses the existing server-side weights and LSH index. Searches are
+approximate; similarity must exceed the requested threshold and significance
+must exceed zero. For comparison, supply the original executable separately:
+Kuna verifies its MD5 and uses the indexed address. It does not fetch files
+from `repository_url` or connect to Ghidra Server.
+
+The interoperability check `scripts/test_bsim_remote.py /path/to/ghidra-source`
+uses the opt-in CLI, PostgreSQL 16 server tools and headers, a compiler,
+`objcopy`, and OpenSSL. It starts a temporary instance with stock `lshvector`.
+
 ## `kuna fid` — function identification by fingerprint
 
 `kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>` writes a kuna

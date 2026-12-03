@@ -7172,6 +7172,21 @@ every other binary's pass list is byte-identical to before the pass existed):
   two local entries to C and produces a unified diff only when both outputs
   are complete. An unmapped external's declaration comment is not a body and
   cannot be diffed. A diff does not establish equivalence.
+  With the `bsim-network` CLI build feature, PostgreSQL queries sign using the
+  remote database's settings and search its existing LSH index in a read-only
+  transaction. The native `kuna-bsim-server` stores original images by SHA-256
+  and signatures by profile and entry address. It can reconstruct supported
+  Ghidra 12.1.2 ProgramDB exports (`decompiler/crates/kuna-analysis/src/ghidra_program.rs`)
+  and translate their saved named entries to linked addresses or ELF section
+  offsets. It verifies saved ELF relocations against the original file. It
+  does not apply Ghidra types or edits to the executable. The signature worker
+  analyzes the uploaded bytes without resolving disk companions. Native
+  comparison verifies the original digest, reopens the exact indexed slice if
+  applicable, and checks the language, compiler and entry before decompiling.
+  The default CLI has no BSim network clients and does not include ProgramDB.
+  Changes to the persisted server record format must include a tested migration
+  from previously released versions without losing published names or binary
+  identities. The server need not support opening newer stores with older releases.
 - **FLIRT** (`flirt`, default-off, Listing-gated, signatures via `KUNA_FLIRT_SIGS`;
   `decompiler/crates/kuna-analysis/src/analyzers/flirt/mod.rs (FlirtPass)`): names
   library functions from IDA FLIRT `.sig` files (versions 5 to 11; raw, deflate,
