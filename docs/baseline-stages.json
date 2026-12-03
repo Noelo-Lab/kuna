@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6218,
-    6218
+    6227,
+    6227
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2415,6 +2415,15 @@
     "data:NESTAND #7: outer_else keeps its else",
     "data:NESTAND #8: inner_else keeps its inner if and else",
     "data:NESTAND #9: second keeps the statement after its inner if at -O2 and -O0",
+    "data:NORMALIZEBRANCHES #1: the constant moves to the right of the bound",
+    "data:NORMALIZEBRANCHES #2: the canonical predicate is true on the dispatch edge",
+    "data:NORMALIZEBRANCHES #3: the switch recovers the original selector",
+    "data:NORMALIZEBRANCHES #4: case zero returns 10",
+    "data:NORMALIZEBRANCHES #5: case one returns 20",
+    "data:NORMALIZEBRANCHES #6: case two returns 30",
+    "data:NORMALIZEBRANCHES #7: case three returns 40",
+    "data:NORMALIZEBRANCHES #8: out-of-range selectors return zero",
+    "data:NORMALIZEBRANCHES #9: no out-of-range case or unresolved jump appears",
     "data:NULTERMINATOR #10: no array grows over the padding or the locals after its terminator",
     "data:NULTERMINATOR #11: gap_zero off declares [20]",
     "data:NULTERMINATOR #12: gap_zero on declares [21]",
