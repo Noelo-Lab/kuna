@@ -10,6 +10,7 @@ pub mod android_jni;
 pub(crate) mod nativeflow;
 pub mod aif;
 pub mod blobs;
+pub mod bsim;
 pub mod callfixup;
 pub mod demangle;
 pub mod dwarf;

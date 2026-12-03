@@ -13,7 +13,7 @@ use kuna_decomp::kuna_loadoptions::{self, LoadOptions, LoadScope};
 use crate::engine::{
     arm_isa_from_env, bootstrap_image, bootstrap_memory_map, bootstrap_mz_bytes, bootstrap_object,
     bootstrap_raw_image, bootstrap_te, bootstrap_te_bytes, bootstrap_xml_image, classify_file,
-    xml_root_image, ArmIsa, ConsoleProgram, FileInput, Languages,
+    xml_root_image, ArmIsa, ConsoleProgram, FileInput, Languages, ObjectInput,
 };
 
 /// Where a [`Bootstrap`] finds its languages: spec roots (a slice, array or
@@ -112,24 +112,23 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// Load an object-format binary: ELF, PE, Mach-O or COFF, as
     /// [`bootstrap_from_object`](crate::engine::bootstrap_from_object) does.
     pub fn object(&self, path: &str) -> KunaResult<ConsoleProgram> {
-        self.load_object(path, None)
+        self.load_object(ObjectInput::Disk(path, None))
     }
 
     /// Load an object-format binary from `bytes`, the contents of the file
     /// `path` names, without reading `path`.
     pub fn object_bytes(&self, path: &str, bytes: &[u8]) -> KunaResult<ConsoleProgram> {
-        self.load_object(path, Some(bytes.to_vec()))
+        self.load_object(ObjectInput::Bytes(path, bytes.to_vec()))
     }
 
-    fn load_object(&self, path: &str, read: Option<Vec<u8>>) -> KunaResult<ConsoleProgram> {
+    fn load_object(&self, input: ObjectInput<'_, '_>) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         match self.options {
             Some(options) => {
-                bootstrap_object(path, read, self.target, self.languages, isa, options, false)
+                bootstrap_object(input, self.target, self.languages, isa, options, false)
             }
             None => bootstrap_object(
-                path,
-                read,
+                input,
                 self.target,
                 self.languages,
                 isa,
@@ -143,10 +142,20 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// TE, a DOS `MZ`, or an object-format binary, as
     /// [`bootstrap_from_image`](crate::engine::bootstrap_from_image) does.
     pub fn image(&self, path: &str) -> KunaResult<ConsoleProgram> {
+        self.image_with_source(path, None)
+    }
+
+    /// As [`Self::image`], with an optional observer of the owned input bytes
+    /// before normalization. For dyld caches this is the extracted Mach-O.
+    pub fn image_with_source(
+        &self,
+        path: &str,
+        observe_source: Option<&mut dyn FnMut(&[u8])>,
+    ) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         match self.options {
             Some(options) => {
-                bootstrap_image(path, self.target, self.languages, isa, options, false)
+                bootstrap_image(path, self.target, self.languages, isa, options, false, observe_source)
             }
             None => bootstrap_image(
                 path,
@@ -155,6 +164,7 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
                 isa,
                 &LoadOptions::from_env(),
                 true,
+                observe_source,
             ),
         }
     }
@@ -210,7 +220,7 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     pub fn te(&self, path: &str) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         let _load = self.enter();
-        bootstrap_te(path, self.target, self.languages, isa)
+        bootstrap_te(path, self.target, self.languages, isa, None)
     }
 
     /// Load a UEFI TE image from bytes already read from `path`, as
