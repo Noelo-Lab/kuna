@@ -75,3 +75,46 @@ One difference found on the way is fixed in the check:
   mode off) return it, instead of the host's default NaN.
 
 `hlt`, whose spec branches to itself, is left out as a system instruction.
+
+## 3. Targets Unicorn does not run
+
+Unicorn covers only QEMU's targets. For the rest, two drivers compare kuna's SLEIGH with
+tools that do not use it:
+
+```sh
+python3 scripts/diffverify/tier_l_decode.py INPUT [--arch NAME] [--tool objdump|rasm2]...
+python3 scripts/diffverify/tier_l_esil.py avr8|msp430|6502 INPUT [--limit N] [--states N]
+```
+
+- **Decoding** (`tier_l_decode.py`): `kuna-verify step INPUT --decode` lists each
+  instruction of the sweep; the driver disassembles the same bytes at the same address
+  with an all-targets GNU objdump and radare2's `rasm2`, and reports a different length,
+  bytes only one side decodes, and (apart) a different mnemonic once aliases such as
+  AVR's `lsl` for `add` are applied. After a length difference the tool is run again
+  from kuna's next instruction.
+- **Running** (`tier_l_esil.py`): the same cases as `tier_l.py`, run one instruction at a
+  time by radare2's ESIL, an emulator written from each manual. ESIL is less complete
+  than Unicorn: an instruction it has no ESIL for (most of MSP430) is left out and
+  counted, and a byte it reads that kuna did not reads as zero. On AVR the general
+  registers live at data addresses 0-31; `step` sets and reads them there and does not
+  count them as memory read or written. radare2's `asm.cpu` is pinned to `ATmega8`, a
+  part with a 16-bit program counter, as kuna's `avr8` language has; its default pushes
+  three-byte return addresses.
+
+INPUT may be a datatest XML. Its loader pads each `<bytechunk>` with up to 512 zero
+bytes, as Ghidra's does, so both drivers compare only the bytes the chunks hold.
+
+On the stage tests' images (`kuna-bejoin-avr`, `gh1951-avr-rcallwrap`,
+`gh8844-avr-rjmpwrap`, `kuna-constptrdeclared-msp430`, `kuna-segmentize-z80`), every
+instruction decodes as objdump and `rasm2` decode it: 11 AVR, 2 MSP430 and 30 Z80
+instructions. ESIL agrees on every AVR form but one:
+
+| instruction | kuna | radare2 | the architecture (QEMU's `gen_push_ret`) |
+|---|---|---|---|
+| AVR `rcall`, `call`, `icall`, `eicall` on a 16-bit-PC part | pushes the word address of the next instruction little-endian: `[SP-1]` = low byte | pushes its byte address little-endian | pushes the word address big-endian: `[SP]` = low byte, `[SP-1]` = high byte |
+
+The spec's `pushPC` stores `val` with one `*[mem]:2` store in a little-endian language,
+and `popPC` loads it back the same way, so a call and its return agree with each other
+and decompiled control flow is unaffected. Code that reads a return address off the
+stack (a `longjmp`, an RTOS's context switch, a stack trace) sees its bytes swapped.
+radare2's ESIL is wrong in its own way, so the architecture was settled from QEMU.

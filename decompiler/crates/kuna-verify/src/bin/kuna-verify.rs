@@ -4,7 +4,8 @@
 //! kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
 //! kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 //! kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
-//! kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+//! kuna-verify step <binary|test.xml> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+//! kuna-verify step <binary|test.xml> --decode [--limit N]
 //! kuna-verify oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
 //! kuna-verify abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
 //! kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N]
@@ -42,7 +43,8 @@ const USAGE: &str = "usage:
   kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
   kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
   kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
-  kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+  kuna-verify step <binary|test.xml> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+  kuna-verify step <binary|test.xml> --decode [--limit N]
   kuna-verify oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
   kuna-verify prove <x86-64-elf> <function|0xaddr> (--stop-at ADDR | --whole-function) --return REG:BYTES
     [--loop-bound N | --induct] [--input REG]... [--bind REG HEX]... [--range REG LOW HIGH]... [--memory ADDRESS:BYTES]... [--timeout-ms N] [--sleighpath DIR]
@@ -70,6 +72,7 @@ struct Args {
     regs: Vec<String>,
     flags: Vec<String>,
     canonical: bool,
+    decode: bool,
     input_regs: Vec<(String, String)>,
     external_entries: BTreeMap<u64, u8>,
     opcode_mutant: Option<usize>,
@@ -102,6 +105,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         regs: Vec::new(),
         flags: Vec::new(),
         canonical: false,
+        decode: false,
         input_regs: Vec::new(),
         external_entries: BTreeMap::new(),
         opcode_mutant: None,
@@ -201,6 +205,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "--states" => a.states = num(it.next(), "--states")?.max(1) as u32,
             "--canonical" => a.canonical = true,
+            "--decode" => a.decode = true,
             "--per-form" => a.per_form = num(it.next(), "--per-form")?.max(1) as usize,
             "--limit" => a.limit = num(it.next(), "--limit")? as usize,
             "--pass" => {
@@ -818,12 +823,12 @@ fn run_step(a: &Args) -> Result<ExitCode, String> {
     let [binary] = a.positional.as_slice() else {
         return Err(USAGE.to_string());
     };
-    if a.regs.is_empty() {
-        return Err("step needs --regs".to_string());
+    if a.regs.is_empty() && !a.decode {
+        return Err("step needs --regs or --decode".to_string());
     }
     let roots = spec_roots(a.sleighpath.as_deref());
     let opts =
-        kuna_verify::step::Options { seed: a.opts.seed, states: a.states, per_form: a.per_form, limit: a.limit, sweep: 4096, canonical: a.canonical };
+        kuna_verify::step::Options { seed: a.opts.seed, states: a.states, per_form: a.per_form, limit: a.limit, sweep: 4096, canonical: a.canonical, decode: a.decode };
     session::with_program(binary, &a.options, &roots, |prog| {
         let regs = kuna_verify::step::registers(prog, &a.regs, &a.flags)?;
         let mut out = std::io::stdout().lock();

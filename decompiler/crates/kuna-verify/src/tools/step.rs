@@ -27,6 +27,9 @@ use crate::value::{eval, mask, Inputs};
 /// A register the driver sets and reads back: its name and storage.
 pub struct Reg {
     pub name: String,
+    /// The space it lives in: the register space, or memory on a target
+    /// that maps its registers there (classic AVR's `R0`-`R31`).
+    pub space: i32,
     pub offset: u64,
     pub size: u32,
     /// A one-byte flag, given 0 or 1.
@@ -42,6 +45,9 @@ pub struct Options {
     /// Keep 8-byte registers below 2^47, so a pointer among them is one the
     /// 48-bit virtual address space of x86-64 and AArch64 can hold.
     pub canonical: bool,
+    /// List every instruction of the sweep, decoded and not run: what a
+    /// disassembler that does not use SLEIGH is compared with.
+    pub decode: bool,
 }
 
 fn splitmix(mut z: u64) -> u64 {
@@ -56,7 +62,8 @@ pub fn registers(prog: &ConsoleProgram, names: &[String], flags: &[String]) -> R
     let mut out = Vec::new();
     for (n, flag) in names.iter().map(|n| (n, false)).chain(flags.iter().map(|n| (n, true))) {
         let vn = prog.arch().translate().get_register_data(n).map_err(|_| format!("no register {n}"))?;
-        out.push(Reg { name: n.clone(), offset: vn.offset, size: vn.size, flag });
+        let space = vn.space.as_ref().map_or(-1, |s| s.get_index());
+        out.push(Reg { name: n.clone(), space, offset: vn.offset, size: vn.size, flag });
     }
     Ok(out)
 }
@@ -69,6 +76,9 @@ struct Machine<'a> {
     mem: BTreeMap<u64, u8>,
     reads: BTreeMap<u64, u8>,
     writes: BTreeMap<u64, u8>,
+    /// Memory bytes that are a named register's: neither read nor written
+    /// memory in the report.
+    mapped: BTreeSet<u64>,
     unlisted: BTreeSet<String>,
     seed: u64,
 }
@@ -105,7 +115,9 @@ impl Machine<'_> {
             self.unique.insert(off, b);
         } else {
             self.mem.insert(off, b);
-            self.writes.insert(off, b);
+            if !self.mapped.contains(&off) {
+                self.writes.insert(off, b);
+            }
         }
     }
 
@@ -211,6 +223,10 @@ impl Machine<'_> {
     }
 }
 
+fn hexbytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn hex(v: u128) -> String {
     format!("{v:#x}")
 }
@@ -260,7 +276,27 @@ pub fn run(prog: &ConsoleProgram, regs: &[Reg], opts: &Options, mut emit: impl F
                 break;
             }
             let at = Address::new(Rc::clone(&env.code), addr);
-            let Ok(len) = sleigh.print_assembly_into(&at, &mut mnemonic, &mut body) else { break };
+            let Ok(len) = sleigh.print_assembly_into(&at, &mut mnemonic, &mut body) else {
+                if opts.decode {
+                    let bytes = prog.read_bytes_at(&at, 1).unwrap_or_default();
+                    emit(json!({"function": format!("{entry:#x}"), "addr": format!("{addr:#x}"), "bytes": hexbytes(&bytes), "error": "no SLEIGH constructor matches"}));
+                    picked += 1;
+                }
+                break;
+            };
+            if opts.decode {
+                let bytes = prog.read_bytes_at(&at, len.max(1) as usize).unwrap_or_default();
+                emit(json!({
+                    "function": format!("{entry:#x}"),
+                    "addr": format!("{addr:#x}"),
+                    "bytes": hexbytes(&bytes),
+                    "mnemonic": mnemonic,
+                    "asm": format!("{mnemonic} {body}").trim().to_string(),
+                }));
+                picked += 1;
+                addr = addr.wrapping_add(len.max(1) as u64);
+                continue;
+            }
             let key = form(&mnemonic, &body);
             let count = seen.entry(key.clone()).or_default();
             if *count < opts.per_form {
@@ -288,6 +324,7 @@ fn one(env: &Env, register: i32, regs: &[Reg], addr: u64, bytes: &[u8], mnemonic
         mem: BTreeMap::new(),
         reads: BTreeMap::new(),
         writes: BTreeMap::new(),
+        mapped: BTreeSet::new(),
         unlisted: BTreeSet::new(),
         seed,
     };
@@ -302,7 +339,13 @@ fn one(env: &Env, register: i32, regs: &[Reg], addr: u64, bytes: &[u8], mnemonic
             (u128::from(h) | (u128::from(splitmix(h)) << 64)) & mask(r.size)
         };
         for i in 0..u64::from(r.size) {
-            m.regs.insert(r.offset + i, (v >> (8 * i)) as u8);
+            let b = (v >> (8 * i)) as u8;
+            if r.space == register {
+                m.regs.insert(r.offset + i, b);
+            } else {
+                m.mem.insert(r.offset + i, b);
+                m.mapped.insert(r.offset + i);
+            }
         }
         input.insert(r.name.clone(), json!(hex(v)));
     }
@@ -311,14 +354,16 @@ fn one(env: &Env, register: i32, regs: &[Reg], addr: u64, bytes: &[u8], mnemonic
     for r in regs {
         let mut v = 0u128;
         for i in 0..u64::from(r.size) {
-            v |= u128::from(m.regs.get(&(r.offset + i)).copied().unwrap_or(0)) << (8 * i);
+            let off = r.offset + i;
+            let held = if r.space == register { m.regs.get(&off) } else { m.mem.get(&off) };
+            v |= u128::from(held.copied().unwrap_or(0)) << (8 * i);
         }
         output.insert(r.name.clone(), json!(hex(v)));
     }
     let bytes_of = |map: &BTreeMap<u64, u8>| map.iter().map(|(a, b)| (format!("{a:#x}"), json!(b))).collect::<serde_json::Map<_, _>>();
     json!({
         "addr": hex(u128::from(addr)),
-        "bytes": bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "bytes": hexbytes(bytes),
         "asm": format!("{mnemonic} {body}").trim().to_string(),
         "form": key,
         "in": input,
