@@ -3028,6 +3028,49 @@ pointer slot the zero exists for, and choosing a segment for it would hand a bod
 to exactly those. The analyzer tier already degrades this way for entry point
 discovery, which is where the shape comes from.
 
+(kuna) **On a 32-bit ARM raw image the extent ends where the function's flow
+and its literal pool do** (always on;
+`decompiler/crates/kuna-analysis/src/listing/kuna_rawextent.rs (measure)`). The
+one synthetic CODE range contains both code and data. Using instruction
+lengths and successors already retained by the raw `PARTITION_ONLY` Listing,
+the walk follows direct branches and fall-throughs, including paths that leave
+the clip and come back. A call contributes its continuation, not its callee.
+A completed walk ends at the last reached instruction inside the clip,
+including any gaps. An unresolved jump (even with a known conditional skip),
+a missing or truncated instruction, or a successor outside the mapped bytes
+keeps the clip, as do the per-entry limit of 16,384 visits and the shared limit
+of four times the Listing's decoded instruction count.
+
+A measured end then extends over PC-relative references made by the
+function's reached instructions before that end. A load or `adr` address at
+or past the end, within 8 KiB of its instruction, retains the literal and its
+preceding alignment padding, capped at the clip. A 16-bit Thumb `ldr` or
+`adr` is read directly from its encoding; a 32-bit candidate is lifted again
+and used only if its decoded length agrees with the Listing. The p-code
+reader handles direct memory operands and constant address arithmetic for
+loads such as `vldr`, `ldrd`, `ldrh`, `ldrsh` and `ldrsb`. Only a recognized
+PC-relative `adr` encoding can turn a constant assignment into a reference:
+the `adr` ahead of `ldrd` retains up to a doubleword, but a `mov` immediate
+does not count even if its value is mapped. A shared pool can include
+undiscovered code between the function and the pool; an exception landing
+pad with no decoded path to it is not itself evidence for a larger extent.
+Other raw architectures keep the clip except x86 real mode, and object-backed
+extents are unchanged.
+
+The pool-aware trim in [PR #1897](https://github.com/Noelo-Lab/kuna/pull/1897#issuecomment-7329325524)
+increased exact ELF symbol-size matches from 16,829 to 18,869 of 19,110
+functions across 16 raw ARM firmware images. In a separate comparison of this
+split against main `b71f54cba`, the entry sets were identical on Debian 12
+armhf `ldconfig` text and QEMU ARM U-Boot 2023.01 under either explicit ISA.
+The median of three warm single-CPU runs ranged from 3.3% faster to 3.5%
+slower in the Cargo test profile.
+
+After the ordinary ARM32 partition, a mapped entry-only `--define-function`
+or `--assert function` declaration can be walked privately to measure its
+natural extent. The declaration does not seed ordinary discovery, add other
+entries, or publish context changes. The ordinary declaration replay still
+installs its name in order, and a declared end overrides measurement.
+
 (kuna #1288) **On an x86 real-mode raw image the extent ends where the function's
 flow does** (always on;
 `decompiler/crates/kuna-analysis/src/listing/kuna_rawextent.rs (measure)`). An
@@ -3072,11 +3115,8 @@ bounded by it, so the C is unchanged. Over 72 DOS executables (MS-DOS 1.25 to
 4.0 tools, FreeDOS, DAZZLE) 3,112 of 7,956 functions shrink, none grows, and
 965,898 bytes are no longer attributed to a function whose flow reaches none of
 them; for every shrunk function, no address of the decompiler's own p-code for
-it lies between the new end and the clip. It is x86 real mode only: an image with a section table
-already says which bytes are code (over stripped x86-64 ELF the clip's overshoot
-is alignment padding, 694 of 1,093 functions; MSVC lays a switch table out after
-its function in `.text`, and ARM a literal pool, both bytes of the function), and
-another raw language would need its own table and literal-pool readers.
+it lies between the new end and the clip. The DOS exit and indirect-table rules
+are specific to x86 real mode.
 
 (kuna `coverage`) **A decompile reports the exact body beside the bound**
 (always on; `decompiler/crates/kuna-console/src/kuna_coverage.rs (output_ranges)`).
