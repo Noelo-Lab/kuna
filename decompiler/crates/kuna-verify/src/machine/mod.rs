@@ -51,6 +51,9 @@ impl PcodeEmit for Collect {
 }
 
 pub(crate) fn lift(env: &Env, addr: u64) -> Result<Rc<Insn>, Halt> {
+    if let Some(explicit) = &env.explicit {
+        explicit.check(addr, 1, b'x')?;
+    }
     if let Some(i) = env.insns.borrow().get(&addr) {
         return Ok(Rc::clone(i));
     }
@@ -62,6 +65,13 @@ pub(crate) fn lift(env: &Env, addr: u64) -> Result<Rc<Insn>, Halt> {
         .one_instruction(&mut emit, &Address::new(Rc::clone(&env.code), addr))
         .map_err(|e| Halt::Unsupported(format!("lift at {addr:#x}: {}", e.explain())))?;
     let insn = Rc::new(Insn { len: len.max(1) as u64, ops: emit.0 });
+    if let Some(explicit) = &env.explicit {
+        explicit.check(addr, insn.len, b'x')?;
+        let bytes = env.prog.read_bytes_at(&Address::new(Rc::clone(&env.code), addr), insn.len as usize);
+        if !bytes.is_some_and(|bytes| bytes.iter().copied().eq((addr..addr + insn.len).map(|at| explicit.byte(at)))) {
+            return Err(Halt::Unsupported(format!("loader bytes differ from the explicit case at {addr:#x}")));
+        }
+    }
     env.insns.borrow_mut().insert(addr, Rc::clone(&insn));
     Ok(insn)
 }
@@ -534,6 +544,9 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
     }
 
     fn tail_call(&mut self, at: u64, target: u64, indirect: bool) -> Result<Exit, Halt> {
+        if self.stop_at_external(at, target, indirect)? {
+            return Ok(Exit::NoReturn);
+        }
         let args = self.record(at, Some(target), indirect)?;
         if self.calls.site(at).noreturn {
             return Ok(match self.stops_at(at, target, &args)? {
@@ -552,6 +565,17 @@ impl<'e, 'p, 'c> Machine<'e, 'p, 'c> {
         self.guess_if_frame(in_image, &args);
         self.stub(at, &args)?;
         Ok(Exit::Return)
+    }
+
+    fn stop_at_external(&mut self, at: u64, target: u64, indirect: bool) -> Result<bool, Halt> {
+        if !self.env.explicit.as_ref().is_some_and(|case| case.external_entries.contains_key(&target)) {
+            return Ok(false);
+        }
+        self.record(at, Some(target), indirect)?;
+        self.events.push(crate::calls::UserEvent {
+            at, name: "external-call".to_owned(), ins: Vec::new(), file: Vec::new(),
+        });
+        Ok(true)
     }
 
     /// Record a call and give it the stub's effect. `true` when it does not
@@ -989,7 +1013,7 @@ fn exec_body(m: &mut Machine, entry: u64, mode: Mode, depth: u32, back: Option<C
                     return Ok(Exit::Return);
                 }
                 if top && !env.code_mapped(target) {
-                    if env.ret_addr.is_none_or(|r| r == target) {
+                    if env.explicit.is_none() && env.ret_addr.is_none_or(|r| r == target) {
                         return Ok(Exit::Return);
                     }
                     return Err(Halt::Unsupported(format!(
@@ -1071,6 +1095,9 @@ fn exec_body(m: &mut Machine, entry: u64, mode: Mode, depth: u32, back: Option<C
                     m.state.end_instruction();
                     continue;
                 }
+                if top && m.stop_at_external(addr, target, indirect)? {
+                    return Ok(Exit::NoReturn);
+                }
                 let in_image = env.code_mapped(target) && !(m.checking_noreturn && leads_out(env, target));
                 if own {
                     let args = m.record(addr, Some(target), indirect)?;
@@ -1130,7 +1157,7 @@ fn exec_body(m: &mut Machine, entry: u64, mode: Mode, depth: u32, back: Option<C
                     let k = m.events.len();
                     let file = if system { m.state.register_file_with(&crate::calls::SyscallAbi::of(env.prog).inputs) } else { m.state.register_file() };
                     m.events.push(crate::calls::UserEvent { at: addr, name, ins, file });
-                    if trap {
+                    if trap || env.explicit.is_some() {
                         return Ok(Exit::NoReturn);
                     }
                     let run = m.state.run;
