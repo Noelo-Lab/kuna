@@ -2404,7 +2404,9 @@ mod tests {
         // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
         // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
-        assert_eq!(count, 1014, "corpus file count drifted");
+        // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
+        // and kuna-normalize-branches / a complemented jump-table bound keeps its dispatch edge
+        assert_eq!(count, 1016, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    The four-entry relative jump table from kuna-jumptablemax.xml, with
+    `cmp $4,%edi; jae default` instead of `cmp $3,%edi; ja default`.
+    The default at 0x10002f returns 0; selectors 0 through 3 dispatch
+    through the block at 0x100005 and return 10, 20, 30, or 40.
+
+    In the reduced jumptable pipeline, the carry-test complement becomes
+    `3 < sel` before ActionNormalizeBranches. The action makes it `sel < 4`
+    and moves the dispatch to the true edge. Full decompilation then checks
+    that recovery still finds all four native case labels.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+83ff04732a89ff488d1532000000486304ba4801d0ffe0b80a000000c3b814000000c3b81e000000c3b828000000c331c0c366662e0f1f8400000000000f1f00d7ffffffddffffffe3ffffffe9ffffff
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="pick"/>
+</binaryimage>
+<script>
+  <com>option loweredswitch off</com>
+  <com>parse line extern int4 pick(uint4 sel);</com>
+  <com>lo fu pick</com>
+  <com>pipeline jumptable</com>
+  <com>print raw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="NORMALIZEBRANCHES #1: the constant moves to the right of the bound" min="1" max="1">^0x0*100000:[[:xdigit:]]+:[[:space:]]+[^=]+ = [^#]+ &lt; #0x0*4:4$</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #2: the canonical predicate is true on the dispatch edge" min="1" max="1">^0x0*100003:[[:xdigit:]]+:[[:space:]]+goto Block_[0-9]+:0x0*100005 if \(.* != 0\) else Block_[0-9]+:0x0*10002f$</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #3: the switch recovers the original selector" min="1" max="1">switch\(sel\)</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #4: case zero returns 10" min="1" max="1">case 0:
+return 10;</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #5: case one returns 20" min="1" max="1">case 1:
+return 0x14;</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #6: case two returns 30" min="1" max="1">case 2:
+return 0x1e;</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #7: case three returns 40" min="1" max="1">case 3:
+return 0x28;</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #8: out-of-range selectors return zero" min="1" max="1">default:
+return 0;</stringmatch>
+<stringmatch name="NORMALIZEBRANCHES #9: no out-of-range case or unresolved jump appears" min="0" max="0">case (-[0-9]+|[4-9]|[0-9]{2,}|0x[[:xdigit:]]+):|// jump-as-call</stringmatch>
+</decompilertest>

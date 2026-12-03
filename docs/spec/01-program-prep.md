@@ -1006,7 +1006,8 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   and preserve its delay-slot arguments. The relocation encoder handles generic
   absolute, relative, PLT-relative, and image-offset fields at 8/16/32/64 bits in
   the object's byte order, plus the instruction fields and ABI formulas for ARM
-  `CALL`/`JUMP24`/Thumb branches/`REL32`/`PREL31`, AArch64 branch/page/low-12
+  `CALL`/`JUMP24`, Thumb branches, PC-relative literal loads and address
+  materialization, `MOVW`/`MOVT`, `REL32`/`PREL31`, AArch64 branch/page/low-12
   forms, PowerPC `REL24`/`PLTREL24`/`LOCAL24PC`/`ADDR24` calls (32- and 64-bit;
   a `-fPIC` object's `PLTREL24` addend locates the caller's `.got2` for the
   linker's call stub and is not added to the target), the 14-bit conditional
@@ -1145,7 +1146,18 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   cross-state jump cannot make that transition in place, so it is left
   untouched and reported as requiring a linker veneer instead of being encoded
   as a branch in the wrong instruction set. Untyped and undefined targets do
-  not infer state from their synthetic slot address. AArch64 branch, page, and
+  not infer state from their synthetic slot address. Thumb `THM_PC8` and
+  `THM_PC12` relocate the address of a PC-relative load from the aligned PC
+  base. `THM_PC8` writes a forward word-scaled offset; `THM_PC12` can encode
+  either sign. `THM_ALU_PREL_11_0` relocates `ADR.W` from the same aligned base
+  and selects `ADDW` or `SUBW` from the result. `THM_MOVW_ABS_NC` and
+  `THM_MOVT_ABS` write the low and high halves of the resolved absolute value,
+  respectively. The low half and `ADR.W` carry the state bit of a typed Thumb
+  function; an ordinary data address keeps its own low bit. `THM_JUMP11` writes
+  a signed halfword-scaled displacement and cannot jump to an ARM-state
+  function without a veneer. Unrepresentable offsets and invalid encodings
+  leave the field untouched and are reported in the loader diagnostics. These
+  rules apply to Kuna's native relocatable ELF loader. AArch64 branch, page, and
   low-12 relocations preserve the instruction's opcode/register fields, while
   PowerPC64 `REL24` and TOC-family relocations preserve big-endian instruction
   layout and DS-form low bits. SPARC `WDISP30` and `WPLT30` rewrite the 30-bit
@@ -2989,11 +3001,9 @@ entry — the Listing is keyed by entry VMA and nothing in it records a body —
 the extent is reconstructed as the address-contiguous clip from the entry to
 whichever comes first: the next canonical entry, or the end of the CODE section
 containing the entry (`decompiler/crates/kuna-console/src/funcextent.rs`). This
-is the same reconstruction the FID extent generator
-(`decompiler/crates/kuna-analysis/src/analyzers/fid/extent.rs`) and the
-discovered-no-return pass already apply where they need a body from an
-entry-keyed model, and it reuses the entry list and the loader section table
-rather than decoding anything, so the metadata-only `functions` surface stays
+is an inventory approximation, not the reachable instruction body FunctionID
+fingerprints. It reuses the entry list and loader section table rather than
+decoding anything, so the metadata-only `functions` surface stays
 metadata-only.
 
 The number is an upper bound, not the exact body: the clip runs to the neighbour,
@@ -7018,12 +7028,12 @@ every other binary's pass list is byte-identical to before the pass existed):
   same reason. Anything other than a PE32 i386 image with a `.trace` section
   returns before a byte is read.
 - **FID** (`fid`, default-off, Listing-gated, DB via `kuna_fid_db`;
-  `decompiler/crates/kuna-analysis/src/analyzers/fid/mod.rs (FidPass)`): a
-  byte-exact port of Ghidra's FunctionID hashing — the operand-masked FNV-1a64
-  full hash over a function's instruction stream (mask via the SLEIGH
-  `instruction_mask`, x86 NOP padding skipped) — looked up in a kuna `.fid`
-  database built by `kuna fid build`. Only a bucket that collapses to exactly one
-  name renames (never guess on a tie). With `fid strict`, at least one record
+  `decompiler/crates/kuna-analysis/src/analyzers/fid/mod.rs (FidPass)`): the
+  operand-masked FNV-1a64 full hash of a function's instruction stream
+  (SLEIGH `instruction_mask`, x86 NOP padding skipped) looks up candidates in
+  a Kuna `.fid` v2 or a Ghidra `.fidbf` or `.fidb`. The v2 fingerprint is
+  incompatible with v1; v1 databases must be rebuilt. Only a bucket that
+  collapses to exactly one eligible name renames. With `fid strict`, at least one record
   for that unique name must also match both the specific hash and code-unit
   count; a mismatch declines the rename even when the name is correct. This
   gate does not prove identity and never resolves a multi-name bucket. `fid on`
@@ -7040,22 +7050,31 @@ every other binary's pass list is byte-identical to before the pass existed):
   removed both wrong names. Renames are only through the placeholder label
   gate: the stripped-static-library recovery (`sub_4017c0` → `kuna_crc32`) with no
   way to clobber a real name.
-  The database builder bounds linear decoding by both the next entry and a
-  nonzero symbol size when one exists; ARM32 odd symbols decode as Thumb at
-  their even address in a scoped context. Unsized symbols still use the next
-  entry. Rebuilding a pre-change database can change records when the old
-  extent included trailing padding; existing databases remain readable.
-  The next-entry clip folded the alignment padding GCC emits after a function
-  (`data16 cs nopw`, which the x86 skipper does not skip) into most glibc
-  records, and a Listing-based query never decodes that padding after a
-  return. Rebuilt from glibc 2.35's `libc.a`, the database gives the right
-  single candidate for 396 instead of 216 of the 1,060 sized functions of a
-  static test program, and no wrong single candidate instead of 5: code-identical
-  twins whose padding differed now share an ambiguous bucket. Built from the
-  Thumb-2 armhf `libc.a`, it went from 9 records to 3,078. A function that ends
-  in a call the Listing does not know never returns can lose its match,
-  because the Listing decodes the padding after that call and the bounded
-  record does not.
+  Build and lookup share a reachable instruction walk
+  (`decompiler/crates/kuna-analysis/src/analyzers/fid/extent.rs (decode_extent)`).
+  It follows fall-through and in-body direct branches up to the next function
+  entry, not the symbol size.
+  On an object image, all decoded instructions must fit in executable
+  ranges. A direct tail transfer past the function's bounds does not
+  extend its body; an in-body edge or fall-through into non-code bytes
+  makes the fingerprint unavailable. Each lookup rolls back speculative
+  decoder context changes, including when fingerprinting fails.
+  A proven x86-64 switch adds every table target:
+  the guard must bound the index used by the table load, all entries must be
+  readable, and no discovered edge may enter after the guard's comparison.
+  An unresolved indirect jump makes the fingerprint unavailable. Hashing in
+  address order excludes interleaved code and alignment padding without
+  losing reachable code after an earlier return. Against Ghidra's own
+  `FidService.hashFunction` on a 56-function MSVC program, 36 fingerprints
+  agreed bit for bit and 53 agreed on code-unit count; Kuna does not reproduce
+  every Ghidra body or digest.
+
+  The SLEIGH instruction mask uses the root constructor's operand print
+  order. It follows printed subtable operands to collect visible registers
+  and scalar values, and promotes a sole constant handle to the address
+  exported by the result template where Ghidra does. Fixed bits, attached
+  register names, and hidden operands do not become arbitrary scalar input
+  to the hash.
   `kuna fid query` exposes full-hash candidates as a read-only lookup. It
   reports whether the entry was discovered or supplied by the caller, the
   Listing's instruction-boundary classification, and that identity is unverified;
@@ -7068,6 +7087,11 @@ every other binary's pass list is byte-identical to before the pass existed):
   specific hash matches and whether each candidate's code-unit size matches.
   These are evidence, not identity proof. Specific hashes do not select a winner;
   a database that does not apply to the binary or has malformed bytes is an error.
+  On raw images, an explicit language, load base, entry seeds and ARM32 ISA
+  supply what the container normally supplies. The raw discovery partition
+  provides the entries and executable ranges for lookup and optional naming.
+  A partial decode that depends on zero padding past the mapped bytes cannot
+  be fingerprinted, and each FID decode restores the caller's context.
   (kuna) **Which database applies**
   (`decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_fidapply.rs (applies)`):
   a database is matched against an image only when its header language has the
@@ -7101,6 +7125,68 @@ every other binary's pass list is byte-identical to before the pass existed):
   the text `decompile` surface relays from its `decomp_dbg` session. A configured database that is not matched does not change the exit
   status: it only ever adds names, and a database set for a batch of
   mixed-architecture images is expected not to apply to some of them.
+
+  **Ghidra containers.** The read-only adapter
+  (`decompiler/crates/kuna-analysis/src/analyzers/fid/ghidrafid.rs (FidFile)`)
+  checks the version-6 function, library and string schemas and their
+  references before indexing compatible libraries. Both the older compiler-ID
+  column and the `Library Metadata` column supply report metadata, not a
+  compatibility filter. Query reports the original flags; naming excludes
+  `AUTO_FAIL`, requires the specific hash for `FORCE_SPECIFIC`, and declines
+  `FORCE_RELATION` without relationship evidence. `AUTO_PASS` does not bypass
+  those restrictions.
+
+  A `.fidbf` is a raw Ghidra buffer file: a master table lists schemas and
+  B-tree roots, and large records can continue through chained buffers.
+  `decompiler/crates/kuna-analysis/src/analyzers/fid/ghidradb.rs (Database)`
+  bounds record traversal by physical buffer ownership. A `.fidb` wraps the
+  same data in a Java serialization header and a streamed ZIP member. Kuna
+  reads the local header rather than depending on a central directory. It
+  rejects declarations above 128 MiB before inflate, grows the output only
+  as decompression makes progress, and accepts a deflate stream only at its
+  declared length. Stored members borrow the input. The cap limits inflated
+  payload bytes, not the compressed input or the lookup index.
+- **BSim** (`decompiler/crates/kuna-analysis/src/analyzers/bsim/`): function
+  similarity rather than identification. The CLI loads through the decompiling
+  driver and enumerates its canonical function inventory, excluding entries
+  without local mapped bodies, including undefined object externals and import
+  pointer slots. `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (normalize_function)`
+  lifts each selected function and runs the `normalize` action before
+  `kuna_decomp::signature` extracts the feature list. The standard profiles use
+  signature settings `0x49`; the size-independent profile uses `0x4d`. Kuna
+  bundles the default weight data; explicit overrides take precedence.
+  `lshweights.rs` validates the TF/IDF tables and stores the IDF values in
+  Ghidra's open-addressing probe table (the smallest power of two at least the
+  table size, doubled). `lsh.rs` builds the sparse weighted vectors and
+  calculates significance with flip and size-difference penalties.
+  `corpus.rs` writes `KBSM` version 2 with one weights profile and settings
+  word per corpus. Ingest records the MD5 of the bytes actually read by the
+  loader before normalization. It rejects Mach-O fileset selections because
+  entries in one collection can share a digest and language. It resumes incomplete
+  entries by address and replaces the corpus atomically under a stable sidecar lock.
+  On Unix it syncs the containing directory after replacement.
+  Local queries exclude undefined scores and clamp finite cosine scores to
+  `[0, 1]` before filtering and ranking; this removes round-off without changing
+  significance. The scores measure shape, not identity.
+  `decompiler/crates/kuna-cli/src/bsim/reference.rs` independently decompiles
+  two local entries to C and produces a unified diff only when both outputs
+  are complete. An unmapped external's declaration comment is not a body and
+  cannot be diffed. A diff does not establish equivalence.
+  With the `bsim-network` CLI build feature, PostgreSQL queries sign using the
+  remote database's settings and search its existing LSH index in a read-only
+  transaction. The native `kuna-bsim-server` stores original images by SHA-256
+  and signatures by profile and entry address. It can reconstruct supported
+  Ghidra 12.1.2 ProgramDB exports (`decompiler/crates/kuna-analysis/src/ghidra_program.rs`)
+  and translate their saved named entries to linked addresses or ELF section
+  offsets. It verifies saved ELF relocations against the original file. It
+  does not apply Ghidra types or edits to the executable. The signature worker
+  analyzes the uploaded bytes without resolving disk companions. Native
+  comparison verifies the original digest, reopens the exact indexed slice if
+  applicable, and checks the language, compiler and entry before decompiling.
+  The default CLI has no BSim network clients and does not include ProgramDB.
+  Changes to the persisted server record format must include a tested migration
+  from previously released versions without losing published names or binary
+  identities. The server need not support opening newer stores with older releases.
 - **FLIRT** (`flirt`, default-off, Listing-gated, signatures via `KUNA_FLIRT_SIGS`;
   `decompiler/crates/kuna-analysis/src/analyzers/flirt/mod.rs (FlirtPass)`): names
   library functions from IDA FLIRT `.sig` files (versions 5 to 11; raw, deflate,

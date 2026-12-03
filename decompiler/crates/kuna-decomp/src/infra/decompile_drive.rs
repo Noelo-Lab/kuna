@@ -1386,7 +1386,7 @@ fn run_jumptable_pipeline(
     }
 }
 
-/// Run the `decompile` universalAction root to completion against `fd` (C++
+/// Run the selected universalAction root to completion against `fd` (C++
 /// `IfcDecompile::execute`, ifacedecomp.cc:889 — `getCurrent()->reset(fd)` then
 /// `getCurrent()->perform(fd)`).  Returns the perform result (`>=0` change
 /// count, `<0` on a breakpoint).
@@ -1400,11 +1400,9 @@ fn run_jumptable_pipeline(
 /// `Funcdata::clear` keeps it (with its output cleared), so without the detach a
 /// restarted pass would see a store from its first action on where a fresh pass
 /// sees none.
-fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> {
+fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> KunaResult<int4> {
     let _load = arch.load_scope();
-    // C++ allacts.setCurrent("decompile") derives the filtered decompile root
-    // (idempotent if already current).
-    arch.allacts.set_current("decompile")?;
+    arch.allacts.set_current(action)?;
     // The action loop's in-loop restart cannot re-follow flow (no SLEIGH
     // translator inside `allacts`); it hands a pending restart up here via
     // `ctx.reflow_requested`.  This outer loop owns `&mut Architecture`, so it can
@@ -1663,6 +1661,26 @@ pub fn decompile_func_with_symbols(
     mapped_symbols: &[(String, std::rc::Rc<crate::dtype::Datatype>, Address, kuna_base::types::uint4)],
 ) -> KunaResult<Funcdata> {
     decompile_func_full(arch, name, funcaddr, size, mapped_symbols, None)
+}
+
+/// Build the normalized IR used by Ghidra's `generateSignatures` command.
+pub fn normalize_function(
+    arch: &mut Architecture,
+    name: &str,
+    entry: Address,
+    size: int4,
+) -> KunaResult<Funcdata> {
+    let _drive = arch.kuna_drive_scope();
+    let saved = arch.allacts.get_current_name().to_owned();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut fd = build_and_follow_flow(arch, name, entry, size)?;
+        if run_pipeline(arch, &mut fd, "normalize")? < 0 {
+            return Err(KunaError::lowlevel("normalize pipeline hit a breakpoint"));
+        }
+        Ok(fd)
+    }));
+    arch.allacts.set_current(&saved)?;
+    result.unwrap_or_else(|payload| Err(KunaError::lowlevel(panic_message(payload))))
 }
 
 /// How many direct callees a single-function drive may decompile just to state
@@ -2447,8 +2465,9 @@ fn decompile_func_full_with_objects_inner(
         crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, &mut fd);
         crate::kuna_calleememory::seed(arch, &mut fd);
         // Report a pass panic as a per-function failure at the driver boundary.
-        let res =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_pipeline(arch, &mut fd)));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_pipeline(arch, &mut fd, "decompile")
+        }));
         match res {
             Ok(r) => {
                 r?;
@@ -2568,6 +2587,9 @@ pub fn run_named_pipeline_variant(
     variant: &str,
 ) -> KunaResult<Funcdata> {
     let mut fd = build_and_follow_flow(arch, name, funcaddr, size)?;
+    if variant == "jumptable" && !fd.get_func_proto().has_model() {
+        fd.get_func_proto_mut().set_model(arch.default_fp().cloned());
+    }
     let saved = arch.allacts.get_current_name().to_string();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         arch.allacts.set_current(variant)?;
