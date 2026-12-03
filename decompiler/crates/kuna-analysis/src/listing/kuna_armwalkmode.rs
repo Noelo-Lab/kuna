@@ -42,19 +42,75 @@ use object::{Object, ObjectKind, ObjectSymbol, SymbolKind};
 
 use super::context::ContextPainter;
 use super::kuna_insnstore::InstructionStore;
+use super::model::FlowType;
 
 const TMODE: &[u8] = b"TMode";
 
-/// The most instructions one return search visits before it assumes a return.
-const RETURN_SEARCH_LIMIT: usize = 1 << 16;
+/// The instruction budget for deciding whether a callee can return.
+pub(super) const RETURN_SEARCH_LIMIT: usize = 1 << 16;
 
 /// The `TMode` field of the language and the A32 roots, for an image the pass
 /// applies to.
 pub(super) struct ArmWalkMode {
+    field: ModeField,
+    roots: BTreeSet<u64>,
+}
+
+/// The SLEIGH `TMode` field shared by the object and raw ARM walks.
+pub(super) struct ModeField {
     word: usize,
     shift: u32,
     mask: u32,
-    roots: BTreeSet<u64>,
+}
+
+impl ModeField {
+    pub(super) fn from_arch(arch: &Architecture) -> Option<Self> {
+        let range = arch.with_context_db(|db| db.get_variable(TMODE)).ok()?;
+        Some(Self {
+            word: usize::try_from(range.get_word()).ok()?,
+            shift: u32::try_from(range.get_shift()).ok()?,
+            mask: range.get_mask(),
+        })
+    }
+
+    fn bits(&self) -> u32 {
+        self.mask << self.shift
+    }
+
+    /// An edge keeps the decoded mode unless its target has a `TMode` commit.
+    pub(super) fn successor(&self, at: u64, mode: u32, commits: &[ContextCommitRecord]) -> u32 {
+        let bits = self.bits();
+        commits
+            .iter()
+            .rev()
+            .find(|c| {
+                c.addr.get_offset() == at
+                    && usize::try_from(c.word).ok() == Some(self.word)
+                    && c.mask & bits == bits
+            })
+            .map_or(mode, |c| (c.value >> self.shift) & self.mask)
+    }
+
+    pub(super) fn read_override<'t>(&self, translate: &'t dyn Translate) -> ModeOverride<'t> {
+        let saved = translate.set_context_read_override(self.word, 0, 0);
+        translate.set_context_read_override(self.word, saved.0, saved.1);
+        ModeOverride {
+            translate,
+            word: self.word,
+            bits: self.bits(),
+            shift: self.shift,
+            saved,
+            current: None,
+        }
+    }
+
+    pub(super) fn get(&self, arch: &Architecture, space: &Rc<AddrSpace>, at: u64) -> u32 {
+        arch.with_context_db(|db| self.unpack(db.get_context(&Address::new(Rc::clone(space), at))))
+    }
+
+    fn unpack(&self, words: &[u32]) -> u32 {
+        (words.get(self.word).copied().unwrap_or(0) >> self.shift) & self.mask
+    }
 }
 
 impl ArmWalkMode {
@@ -85,17 +141,7 @@ impl ArmWalkMode {
             .chain(std::iter::once(file.entry()))
             .filter(|&at| at != 0 && at & 1 == 0)
             .collect();
-        let range = arch.with_context_db_mut(|db| db.get_variable(TMODE)).ok()?;
-        Some(ArmWalkMode {
-            word: usize::try_from(range.get_word()).ok()?,
-            shift: u32::try_from(range.get_shift()).ok()?,
-            mask: range.get_mask(),
-            roots,
-        })
-    }
-
-    fn bits(&self) -> u32 {
-        self.mask << self.shift
+        Some(ArmWalkMode { field: ModeField::from_arch(arch)?, roots })
     }
 
     /// The per-walk state.
@@ -105,7 +151,7 @@ impl ArmWalkMode {
             calls: HashMap::new(),
             decoded: Vec::new(),
             held: Vec::new(),
-            returns: HashSet::new(),
+            returns: ReturnSearch::default(),
         }
     }
 }
@@ -124,7 +170,7 @@ pub(super) struct WalkModes<'a> {
     calls: HashMap<u64, u32>,
     decoded: Vec<(u64, u32, u32)>,
     held: Vec<Held>,
-    returns: HashSet<u64>,
+    returns: ReturnSearch<u64>,
 }
 
 impl WalkModes<'_> {
@@ -138,16 +184,7 @@ impl WalkModes<'_> {
 
     /// The mode `at`, a successor of an instruction decoded in `mode`, takes.
     pub fn successor(&self, at: u64, mode: u32, commits: &[ContextCommitRecord]) -> u32 {
-        let bits = self.mode.bits();
-        commits
-            .iter()
-            .rev()
-            .find(|c| {
-                c.addr.get_offset() == at
-                    && usize::try_from(c.word).ok() == Some(self.mode.word)
-                    && c.mask & bits == bits
-            })
-            .map_or(mode, |c| (c.value >> self.mode.shift) & self.mode.mask)
+        self.mode.field.successor(at, mode, commits)
     }
 
     /// Queue a direct call's mode for its target, the first call winning.
@@ -204,45 +241,22 @@ impl WalkModes<'_> {
     }
 
     fn database_mode(&self, arch: &Architecture, space: &Rc<AddrSpace>, at: u64) -> u32 {
-        let word = arch.with_context_db_mut(|db| {
-            db.get_context(&Address::new(Rc::clone(space), at))
-                .get(self.mode.word)
-                .copied()
-                .unwrap_or(0)
-        });
-        (word >> self.mode.shift) & self.mode.mask
+        self.mode.field.get(arch, space, at)
     }
 
-    /// Whether some return is reachable from `entry` through decoded code,
-    /// following branches and the instruction after each call; an indirect
-    /// branch may leave for code that returns, so it counts as one.
+    /// The object walk treats an indirect jump or exhausting the per-callee
+    /// search budget as a possible return.
     fn reaches_return(&mut self, entry: u64, insns: &InstructionStore) -> bool {
-        if self.returns.contains(&entry) {
-            return true;
-        }
-        let mut seen = HashSet::new();
-        let mut stack = vec![entry];
-        let mut returns = false;
-        while let Some(at) = stack.pop() {
-            if seen.len() > RETURN_SEARCH_LIMIT {
-                returns = true;
-                break;
+        let mut budget = RETURN_SEARCH_LIMIT + 1;
+        self.returns.find(entry, &mut budget, true, |at, next| {
+            let Some(insn) = insns.get(&at) else { return false };
+            if return_evidence(insn.flow, true) {
+                return true;
             }
-            if !seen.insert(at) {
-                continue;
-            }
-            let Some(insn) = insns.get(&at) else { continue };
-            if insn.flow.is_terminal || (insn.flow.is_computed && !insn.flow.is_call) {
-                returns = true;
-                break;
-            }
-            stack.extend(insn.branches().iter().copied());
-            stack.extend(insn.fall_through);
-        }
-        if returns {
-            self.returns.insert(entry);
-        }
-        returns
+            next.extend(insn.branches().iter().copied());
+            next.extend(insn.fall_through);
+            false
+        })
     }
 
     /// Whether every carried decode is in `mode` and one stretch of the
@@ -260,23 +274,13 @@ impl WalkModes<'_> {
             .unwrap_or(0);
         arch.with_context_db_mut(|db| {
             let (words, _, last) = db.get_context_bounds(&Address::new(Rc::clone(space), low));
-            let word = words.get(self.mode.word).copied().unwrap_or(0);
-            (word >> self.mode.shift) & self.mode.mask == mode && high.saturating_sub(1) <= last
+            self.mode.field.unpack(words) == mode && high.saturating_sub(1) <= last
         })
     }
 
     /// The read override that makes decodes read a carried mode, until it drops.
     pub fn read_override<'t>(&self, translate: &'t dyn Translate) -> ModeOverride<'t> {
-        let saved = translate.set_context_read_override(self.mode.word, 0, 0);
-        translate.set_context_read_override(self.mode.word, saved.0, saved.1);
-        ModeOverride {
-            translate,
-            word: self.mode.word,
-            bits: self.mode.bits(),
-            shift: self.mode.shift,
-            saved,
-            current: None,
-        }
+        self.mode.field.read_override(translate)
     }
 
     /// Paint every span decoded in a carried mode the database holds otherwise,
@@ -297,8 +301,7 @@ impl WalkModes<'_> {
                     _ => {
                         let (words, first, last) =
                             db.get_context_bounds(&Address::new(Rc::clone(space), at));
-                        let word = words.get(self.mode.word).copied().unwrap_or(0);
-                        let bounds = (first, last, (word >> self.mode.shift) & self.mode.mask);
+                        let bounds = (first, last, self.mode.field.unpack(words));
                         range = Some(bounds);
                         bounds
                     }
@@ -317,13 +320,68 @@ impl WalkModes<'_> {
             arch.with_context_db_mut(|db| {
                 let _ = db.set_variable_region(TMODE, &at(start), &at(end), mode);
                 let (words, _, last) = db.get_context_bounds(&at(end));
-                let word = words.get(self.mode.word).copied().unwrap_or(0);
-                let after = (word >> self.mode.shift) & self.mode.mask;
+                let after = self.mode.field.unpack(words);
                 if let Some(next) = last.checked_add(1) {
                     let _ = db.set_variable_region(TMODE, &at(end), &at(next), after);
                 }
             });
         }
+    }
+}
+
+/// An indirect branch may return through its target, but does not prove a return.
+pub(super) fn return_evidence(flow: FlowType, allow_indirect: bool) -> bool {
+    flow.is_terminal || (allow_indirect && flow.is_computed && !flow.is_call)
+}
+
+/// Bounded return reachability over a walk's decoded, followable successors.
+pub(super) struct ReturnSearch<K> {
+    returns: HashSet<K>,
+    seen: HashMap<K, usize>,
+    search: usize,
+    pending: Vec<K>,
+}
+
+impl<K> Default for ReturnSearch<K> {
+    fn default() -> Self {
+        Self { returns: HashSet::new(), seen: HashMap::new(), search: 0, pending: Vec::new() }
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash> ReturnSearch<K> {
+    pub(super) fn find(
+        &mut self,
+        entry: K,
+        budget: &mut usize,
+        assume_on_limit: bool,
+        mut successors: impl FnMut(K, &mut Vec<K>) -> bool,
+    ) -> bool {
+        if self.returns.contains(&entry) {
+            return true;
+        }
+        self.search = self.search.wrapping_add(1);
+        if self.search == 0 || self.seen.len() > RETURN_SEARCH_LIMIT {
+            self.seen.clear();
+        }
+        self.pending.clear();
+        self.pending.push(entry);
+        while let Some(at) = self.pending.pop() {
+            if *budget == 0 {
+                if assume_on_limit {
+                    self.returns.insert(entry);
+                }
+                return assume_on_limit;
+            }
+            if self.seen.insert(at, self.search) == Some(self.search) {
+                continue;
+            }
+            *budget -= 1;
+            if successors(at, &mut self.pending) {
+                self.returns.insert(entry);
+                return true;
+            }
+        }
+        false
     }
 }
 
