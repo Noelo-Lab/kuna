@@ -40,6 +40,9 @@ pub struct Options {
     pub budget_runs: u32,
     /// Add both sides' calls to a `DIFFERS` report.
     pub trace: bool,
+    /// C5: z3 queries per function for concolic inputs after the random
+    /// runs; 0 runs none.
+    pub concolic: u32,
     /// Calls per run whose callee read an argument kuna passes otherwise
     /// that get a machine rerun with kuna's value. A run with more is not
     /// counted as agreeing.
@@ -48,7 +51,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { runs: 256, seed: 0x6b75_6e61, budget: 200_000, budget_runs: 4, trace: false, call_reruns: 4 }
+        Options { runs: 256, seed: 0x6b75_6e61, budget: 200_000, budget_runs: 4, trace: false, concolic: 0, call_reruns: 4 }
     }
 }
 
@@ -111,6 +114,12 @@ impl UpperWatch {
     }
 }
 
+/// C5: the random runs whose paths are recorded for z3 to branch from.
+const RECORDED_RUNS: u32 = 16;
+
+/// C5: z3's time per query.
+const CONCOLIC_MILLIS: u32 = 300;
+
 /// Runs that may stop on an operation the model cannot run before the
 /// function is given up as `UNKNOWN(unsupported-op)`: such a function is
 /// `UNKNOWN` whatever its other runs show, unless one of them differs, and
@@ -160,7 +169,7 @@ impl<'e, 'p> Shared<'e, 'p> {
 }
 
 fn early(fd: &Funcdata, started: Instant, verdict: Verdict) -> Report {
-    Report { function: fd.get_name().to_string(), verdict, lines: Vec::new(), suspects: Vec::new(), elapsed: started.elapsed() }
+    Report { function: fd.get_name().to_string(), verdict, lines: Vec::new(), suspects: Vec::new(), elapsed: started.elapsed(), concolic: None }
 }
 
 /// Build `fd`'s machine-side setup; a report when the function cannot be
@@ -210,11 +219,12 @@ pub fn check_shared(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, shared
 }
 
 fn check_prepared(prog: &ConsoleProgram, fd: &Funcdata, contract: Option<&Contract>, opts: &Options, shared: &Shared, keep: bool) -> Report {
-    let mut report = check_runs(prog, fd, contract, opts, None, &mut None, shared, keep);
+    let mut work = crate::concolic::Worklist::default();
+    let mut report = check_runs(prog, fd, contract, opts, &mut work, None, &mut None, shared, keep);
     if shared.prepared.assumed && matches!(report.verdict, Verdict::Agrees(_)) {
-        let free = Options { runs: opts.runs.min(DOMAIN_RUNS), ..*opts };
+        let free = Options { runs: opts.runs.min(DOMAIN_RUNS), concolic: 0, ..*opts };
         let wide = match prepare(prog, fd, &free, true) {
-            Ok(p) => check_runs(prog, fd, contract, &free, None, &mut None, &Shared::new(&p), false),
+            Ok(p) => check_runs(prog, fd, contract, &free, &mut crate::concolic::Worklist::default(), None, &mut None, &Shared::new(&p), false),
             Err(r) => r,
         };
         if matches!(wide.verdict, Verdict::Differs { .. }) {
@@ -235,6 +245,16 @@ fn check_prepared(prog: &ConsoleProgram, fd: &Funcdata, contract: Option<&Contra
             };
         }
     }
+    if opts.concolic > 0 {
+        let s = work.summary();
+        let why = match s.solver {
+            crate::concolic::SolverState::Unavailable => "; z3 could not be started, so no concolic run was made",
+            crate::concolic::SolverState::Broken => "; z3 stopped answering as expected and was not asked again",
+            _ => "",
+        };
+        report.lines.push(format!("concolic {} z3 queries, {} inputs found{why}", s.queries, s.models));
+        report.concolic = Some(s);
+    }
     report
 }
 
@@ -247,9 +267,10 @@ pub fn check_mutant(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, m: cra
 
 /// `check_mutant` on a shared setup, reusing the machine's runs.
 pub fn check_mutant_shared(prog: &ConsoleProgram, fd: &Funcdata, opts: &Options, m: crate::mutate::Mutation, shared: &Shared) -> Option<(Report, String, bool)> {
+    let mut work = crate::concolic::Worklist::default();
     let mut got = None;
     let reached = std::rc::Rc::new(std::cell::Cell::new(false));
-    let report = check_runs(prog, fd, None, opts, Some((m, std::rc::Rc::clone(&reached))), &mut got, shared, true);
+    let report = check_runs(prog, fd, None, opts, &mut work, Some((m, std::rc::Rc::clone(&reached))), &mut got, shared, true);
     got.map(|what| (report, what, reached.get()))
 }
 
@@ -258,6 +279,7 @@ fn check_runs<'e, 'p>(
     fd: &Funcdata,
     contract: Option<&Contract>,
     opts: &Options,
+    work: &mut crate::concolic::Worklist,
     mutation: Option<(crate::mutate::Mutation, std::rc::Rc<std::cell::Cell<bool>>)>,
     mutated: &mut Option<String>,
     shared: &Shared<'e, 'p>,
@@ -265,7 +287,7 @@ fn check_runs<'e, 'p>(
 ) -> Report {
     let started = Instant::now();
     let finish = |verdict: Verdict, lines: Vec<String>, suspects: Vec<String>| {
-        Report { function: fd.get_name().to_string(), verdict, lines, suspects, elapsed: started.elapsed() }
+        Report { function: fd.get_name().to_string(), verdict, lines, suspects, elapsed: started.elapsed(), concolic: None }
     };
     let env: &'e Env<'p> = &shared.prepared.env;
     let claim = &shared.prepared.claim;
@@ -281,6 +303,7 @@ fn check_runs<'e, 'p>(
     let mut machine_calls = std::borrow::Cow::Borrowed(&shared.prepared.machine_calls);
     let mut calls = machine_calls.as_ref().clone();
     let mut program: Program = program::compile(prog, fd, &calls);
+    let keep = keep && opts.concolic == 0;
     let mut noreturn_site = None;
     if let Some((m, reached)) = mutation {
         program.reached = reached;
@@ -333,10 +356,25 @@ fn check_runs<'e, 'p>(
     let perturb = unassigned(prog, env, fd, claim, &program, &calls);
     let mut perturbed_runs = 0u32;
     let mut kernel_shows = false;
-    for run in 0..opts.runs {
+    let mut queue: std::collections::VecDeque<(u32, Option<crate::concolic::Inputs>, Option<u64>)> =
+        (0..opts.runs).map(|r| (r, None, None)).collect();
+    loop {
+        let (run, inputs, aim) = match queue.pop_front() {
+            Some(x) => x,
+            None => match (opts.concolic > 0).then(|| work.next(opts.concolic, CONCOLIC_MILLIS)).flatten() {
+                Some((r, inputs, at)) => (r, Some(inputs), Some(at)),
+                None => break,
+            },
+        };
+        *env.concolic_inputs.borrow_mut() = inputs.clone();
+        env.record_path.set(opts.concolic > 0 && (inputs.is_some() || run < RECORDED_RUNS));
         let short = both_budget_runs >= opts.budget_runs;
         let run_budget = if short { opts.budget / SHORT_BUDGET } else { opts.budget };
         let mut m = base_machine(run, run_budget);
+        env.record_path.set(false);
+        if let Some(path) = m.as_ref().ok().and_then(|mo| mo.path.clone()).filter(|p| !p.branches.is_empty()) {
+            work.add(run, inputs.clone(), path);
+        }
         let mut g = graph::run(env, &program, run, run_budget, &calls, m.as_ref().map(|mo| mo.calls.as_slice()).unwrap_or(&[]), None);
         if short && matches!(m, Err(Halt::Budget)) != matches!(g, Err(Halt::Budget)) {
             m = base_machine(run, opts.budget);
@@ -425,6 +463,9 @@ fn check_runs<'e, 'p>(
         let differs = |mut lines: Vec<String>| {
             let at = usize::from(lines.first().is_some_and(|l| l.starts_with("contract")));
             lines.insert(at, input_line(prog, env, run, claim));
+            if let Some(a) = aim {
+                lines.insert(at + 1, format!("concolic an input z3 gave to take the branch at {a:#x} the other way"));
+            }
             for (site, callee) in &mo.followed {
                 lines.push(format!("note     the machine ran {callee:#x} from {site:#x} itself: kuna has no call there"));
             }
@@ -681,6 +722,7 @@ fn check_runs<'e, 'p>(
         }
         agreed += 1;
     }
+    *env.concolic_inputs.borrow_mut() = None;
     let mut suspects = abi::unclaimed_inputs(prog, env, fd, claim);
     suspects.extend(call_suspects);
     if agreed >= opts.runs {

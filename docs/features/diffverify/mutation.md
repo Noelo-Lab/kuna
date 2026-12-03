@@ -7,7 +7,7 @@ many the check reports as `DIFFERS`.
 
 ```sh
 kuna-verify mutate tests/datatests tests/stages --jobs 10            # the test corpus
-kuna-verify mutate <binary> --all --jobs 10                          # a binary
+kuna-verify mutate <binary> --all --jobs 10 [--concolic 16]          # a binary
 kuna-verify mutate <binary> <function>... --per-function 6 --json    # some functions
 ```
 
@@ -75,8 +75,8 @@ With the machine side's call facts kept apart from kuna's:
 | `opcode` | 79.0% | 79.4% | 75.6% |
 | `swap` | 78.2% | 89.3% | 79.6% |
 
-Concolic inputs (slice C5, a separate change) at 16 z3 queries per function raised
-`constant` on `ls` (measured before `noreturn` was added) from 57.8% to 70.4%.
+`--concolic 16` raises `constant` on `ls` (measured before `noreturn` was added) from 57.8%
+to 70.4%.
 
 `noreturn` on `ls` and `find` is mostly a claim about an imported function. It has no
 name the lists know and no body in the image to run, so the run ends on kuna's word and
@@ -86,8 +86,8 @@ is not counted. That is 36 of 60 mutants on `ls` and 63 of 114 on `find`, report
 What is left, by kind:
 
 - **Values random runs rarely hit.** `x <= 9` against `x < 9`, a constant `0x3b9aca07`
-  against `0x3b9aca06`: the two differ on one input. Concolic inputs (slice C5) raise
-  `constant` on `ls` from 57.8% to 70.4%.
+  against `0x3b9aca06`: the two differ on one input. `--concolic` raises `constant` on `ls`
+  from 57.8% to 70.4%.
 - **Arguments a stub never reads.** A callee outside the image gets the stub, which does
   not depend on its integer arguments. An argument kuna drops along with a recovered
   parameter is seen only where the callee runs for real and reads it (`the callee reads

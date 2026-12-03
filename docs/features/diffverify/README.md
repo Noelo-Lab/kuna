@@ -151,11 +151,12 @@ error, and 0 otherwise. With `--baseline`, it is 1 only for a regression (§6).
 | `memory before call N` / `memory at exit` | the first byte that differs, and how many do |
 | `kuna's result depends on ... which its C never assigns` | rerunning kuna's side with another value there changes its result: the C reads something it never set |
 | `note` | not a difference: runs left out (trapped on both sides, or ended at a call only kuna says does not return), a call the machine ran itself |
+| `concolic` | with `--concolic`: z3 queries, the inputs found, and whether z3 ran |
 | `trace` | with `--trace`: every call of the failing run on each side |
 | `PROTOTYPE_SUSPECT(...)` | kuna's prototype for this function or a callee disagrees with what the run showed. This is not a verdict. |
 
 `--json` prints the same as one object per function (`function`, `verdict`, `label`,
-`run`, `lines`, `suspects`, `ms`). A summary line follows.
+`run`, `lines`, `suspects`, `ms`, and `z3` with `--concolic`). A summary line follows.
 
 ## 4. Commands
 
@@ -164,7 +165,7 @@ kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-second
 kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
 kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
-common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
+common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES (0)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
 ```
 
 - **`check`** loads a binary with the options `kuna decompile` turns on (the Listing, and
@@ -192,6 +193,9 @@ common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--call-reruns N (4)
 - **`mutate`** plants faults in kuna's side and reports how many the check catches
   (`mutation.md`). A file or function that fails to load, or a worker that fails
   to finish, gives exit status 3.
+- **`--concolic N`** adds up to `N` z3 queries per function, for inputs that take a branch
+  the random runs did not. z3 only picks inputs; the verdict still comes from running both
+  sides (`c5-results.md`).
 
 ## 5. How a check runs
 
@@ -250,7 +254,7 @@ The crate is grouped by folder; the old module paths (`crate::check`, `crate::ca
 | `graph/` | `mod.rs`, `program.rs` | kuna's side: compiling a `Funcdata` for repeated runs, and running it |
 | `abi/` | `mod.rs`, `calls.rs`, `contract.rs`, `divergence.rs` | calling conventions, per-call facts both sides share, C contracts, declared divergences |
 | `compare/` | `check.rs`, `observe.rs`, `setup.rs` | the runs and the verdict; comparing calls, memory and system calls; each run's starting state |
-| `tools/` | `localize.rs`, `mutate.rs` | rule localization, mutation testing |
+| `tools/` | `localize.rs`, `mutate.rs`, `concolic.rs` | rule localization, mutation testing, z3 inputs |
 | `report/` | `mod.rs`, `baseline.rs` | output; the corpus baseline |
 
 A later tier gets a folder of its own (`symbolic/` for Tier S, `printer/` for Tier P).
@@ -383,10 +387,9 @@ run yet.
   owns and kuna may fold into variables, and then the caller's frame; a write there is
   not compared yet. Telling the two apart needs the incoming argument area's size from
   the machine side, not from kuna's prototype.
-- **Replaying a counterexample.** A `DIFFERS` prints its inputs as text; there is no
-  `--replay` of a saved input.
-- **Inputs random runs rarely hit.** A branch taken on one value in 2^32 is seldom
-  run. Concolic inputs from z3 (slice C5, [proposal](https://github.com/Noelo-Lab/kuna/blob/eb91b37fb200ed666ce0cc71c45a6368ba4173bb/docs/features/diffverify/proposal.md)) are a separate change.
+- **Replaying a counterexample, and concolic paths of failed runs.** A `DIFFERS`
+  prints its inputs as text; there is no `--replay` of a saved input, and a run that
+  ran past the budget or trapped gives the concolic worklist no branches.
 - **Unmapped stack arguments.** The x86-32 `cdecl` replay starts from stack slots
   identified by call recovery and uses the callee's reads to check those slots. Finding
   outgoing arguments that call recovery missed entirely requires independent evidence
@@ -429,7 +432,7 @@ run yet.
   checked to be a call to that stub. Where the stub leads comes from relocations the
   machine side does not apply, so kuna's choice of target is not checked.
 - **Speed.** Comparing memory by page rather than by byte, a lifting cache shared by a
-  worker's functions. None is at the top of the
+  worker's functions, and overlapping z3 queries with runs. None is at the top of the
   current profile.
 - **The pull-request experiment** of §7 has not been run.
 
@@ -443,6 +446,7 @@ run yet.
 | `c3-results.md` | slice C3: rule localization |
 | `c4-results.md` | slice C4 on the test corpus: precision and recall against restored bugs |
 | `c4-decbench-results.md` | slice C4 on the decbench binaries: harness defects found, every `DIFFERS` sorted by cause, the issues filed |
+| `c5-results.md` | slice C5: concolic inputs |
 | `triage.md` | how to decide whether a difference is the spec's, the emulator's, the checker's or the harness's |
 | `mutation.md` | mutation testing: what share of planted faults the check catches |
 | `record.json` | the slices' measured numbers, for scripts |

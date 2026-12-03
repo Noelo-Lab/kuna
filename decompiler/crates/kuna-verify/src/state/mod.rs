@@ -150,6 +150,10 @@ pub struct Env<'p> {
     /// says it preserves, as it left them: the rerun that tells whether a
     /// violation decides a run.
     pub keep_clobbers: Cell<bool>,
+    /// C5: input bytes a z3 model sets for this run, over the random state.
+    pub concolic_inputs: RefCell<Option<crate::concolic::Inputs>>,
+    /// C5: the machine records its path on this run.
+    pub record_path: Cell<bool>,
     /// ARM and AArch64 divide by zero to 0 instead of trapping.
     pub divide_by_zero_is_zero: bool,
     /// Image pages by base address; `None` for a page not mapped whole.
@@ -295,6 +299,8 @@ impl<'p> Env<'p> {
             kernel: Cell::new(true),
             stub_recovered: Cell::new(false),
             keep_clobbers: Cell::new(false),
+            concolic_inputs: RefCell::new(None),
+            record_path: Cell::new(false),
             divide_by_zero_is_zero: ["ARM", "AARCH64"].iter().any(|a| prog.arch().archid.starts_with(a)),
             image: RefCell::new(HashMap::default()),
             mapped,
@@ -427,6 +433,9 @@ impl<'p> Env<'p> {
     }
 
     fn random_byte(&self, run: u32, space: &AddrSpace, off: u64) -> u8 {
+        if let Some(b) = self.concolic_inputs.borrow().as_ref().and_then(|m| m.get(&(space.get_index(), off))) {
+            return *b;
+        }
         let g = u64::from(self.granule);
         Self::byte_of(self.word(run, space.get_index(), off / g), off % g, g, space.is_big_endian())
     }
@@ -564,6 +573,46 @@ impl<'p> Env<'p> {
     /// The value a call leaves in a register byte it kills.
     pub fn killed_byte(&self, run: u32, call: u32, off: u64) -> u8 {
         self.clobbered_byte(run, call + 1, &self.register, off)
+    }
+
+    /// C5: where an input byte is, when the run's random state chooses the
+    /// byte at `off`: not a tracked register, the stack pointer, the extended
+    /// part of an argument, the image, the frame below the entry stack
+    /// pointer, or a temporary.
+    pub fn input_place(&self, space: &AddrSpace, off: u64) -> Option<crate::concolic::Place> {
+        let idx = space.get_index();
+        let place = |boolean| Some(crate::concolic::Place { space: idx, off, boolean });
+        if self.tracked.iter().any(|&(sp, t, size, _)| sp == idx && off >= t && off < t + u64::from(size)) {
+            return None;
+        }
+        if let Some(&(_, b, size)) = self.booleans.iter().find(|&&(sp, b, size)| sp == idx && off >= b && off < b + u64::from(size)) {
+            let low = if space.is_big_endian() { b + u64::from(size) - 1 } else { b };
+            return if off == low { place(true) } else { None };
+        }
+        if self.unique.as_ref().is_some_and(|u| u.get_index() == idx) {
+            return None;
+        }
+        if idx == self.register.get_index() {
+            let (sp_off, sp_size) = self.sp;
+            if off >= sp_off && off < sp_off + u64::from(sp_size) {
+                return None;
+            }
+            let extended = self.extensions.iter().any(|x| {
+                let (c, cs) = x.container;
+                let (p, ps) = x.param;
+                x.space == idx && off >= c && off < c + u64::from(cs) && !(off >= p && off < p + u64::from(ps))
+            });
+            return if extended { None } else { place(false) };
+        }
+        if idx == self.ram.get_index() {
+            if self.in_stack(off, 1) {
+                return if off >= self.sp0 { place(false) } else { None };
+            }
+            if self.image_byte(off).is_some() {
+                return None;
+            }
+        }
+        place(false)
     }
 
     pub fn initial_byte(&self, run: u32, space: &AddrSpace, off: u64) -> u8 {

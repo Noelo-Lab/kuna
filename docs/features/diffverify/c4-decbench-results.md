@@ -201,8 +201,8 @@ of the 249 agrees after #1924 or #1927.
 | i386 stack offsets after `memset`/`memcpy` | 4 | #1920 |
 | a return widened in a tail-call cycle | 2 | #1921 |
 
-`transfer_entries` does not differ again: 64 concolic z3 queries (slice C5) over
-eight seeds give `AGREES` or `UNKNOWN(budget)`.
+`transfer_entries` (`c5-results.md` §2) does not differ again: `--concolic 64` over
+eight seeds gives `AGREES` or `UNKNOWN(budget)`.
 
 ### The budget rule
 

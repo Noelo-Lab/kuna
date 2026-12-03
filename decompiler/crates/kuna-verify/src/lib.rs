@@ -25,7 +25,7 @@ pub use compare::check;
 pub use graph::program;
 pub use report::baseline;
 pub use semantics::{storage, value, x87};
-pub use tools::{localize, mutate};
+pub use tools::{concolic, localize, mutate};
 
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,7 @@ pub fn check_binary_each(
                     lines: Vec::new(),
                     suspects: Vec::new(),
                     elapsed: Duration::ZERO,
+                    concolic: None,
                 };
                 emit(pos, report);
             }
