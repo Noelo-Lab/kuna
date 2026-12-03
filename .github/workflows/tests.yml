@@ -292,7 +292,14 @@ jobs:
             exit 1
           fi
 
+      # kuna-verify's solver tests return early without z3; KUNA_REQUIRE_Z3
+      # makes a missing solver fail them here instead.
+      - name: Install z3
+        run: sudo apt-get update -q && sudo apt-get install -y z3
+
       - name: make rust-test -- the full cargo workspace suite
+        env:
+          KUNA_REQUIRE_Z3: "1"
         run: |
           df -h .
           make rust-test

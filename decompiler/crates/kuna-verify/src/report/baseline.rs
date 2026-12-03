@@ -336,7 +336,7 @@ mod tests {
     fn a_difference_is_recorded_by_where_it_first_differs() {
         let row = |lines: &[&str]| Row {
             function: "f".into(), class: "DIFFERS".into(), label: "DIFFERS".into(), run: Some((0, 256)),
-            lines: lines.iter().map(|l| l.to_string()).collect(), suspects: Vec::new(), ms: 0.0,
+            lines: lines.iter().map(|l| l.to_string()).collect(), suspects: Vec::new(), ms: 0.0, concolic: None,
         };
         assert_eq!(class(&row(&["input    a0=0x1 (RDI)", "machine  RAX = 0x2", "kuna     int8 f(int8 a0) = 0x3"])), "DIFFERS(return)");
         assert_eq!(class(&row(&["contract int f(int)", "input    a0=0x1", "call 1 at 0x18000c005: the machine calls 0x18000c020, kuna calls 0x10000"])), "DIFFERS(call 1 at 0x18000c005)");

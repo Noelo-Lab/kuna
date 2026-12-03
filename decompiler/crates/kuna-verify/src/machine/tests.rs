@@ -14,24 +14,28 @@ fn failed_concrete_callee_restores_state_and_metadata() {
     let commands = vec!["load function caller".into(), "decompile".into()];
     crate::session::drive(commands, Some(prog), &specs, |prog, fd| {
         let env = Env::new(prog, 0).unwrap();
+        env.record_path.set(true);
         let mut calls = crate::calls::sites(fd, &env);
         calls.default.killed.clear();
         let run = || {
             let mut m = Machine::new(&env, &calls, 0, 1000, None, None);
             let key = (env.ram.get_index(), 0x3000);
             m.state.write(&env.ram, key.1, 1, 1).unwrap();
-            m
+            m.shadow.as_mut().unwrap().bytes.insert(key, (Rc::new(crate::concolic::Expr::Const(1, 8)), 0, 1));
+            (m, key)
         };
-        let mut probe = run();
+        let (mut probe, key) = run();
         assert!(exec(&mut probe, 0x1000, Mode::Opaque, 1, None).is_err());
         assert_eq!(probe.stubs, 1);
         assert!(probe.narrowed);
+        assert!(!probe.shadow.as_ref().unwrap().bytes.contains_key(&key));
 
-        let mut m = run();
+        let (mut m, key) = run();
         assert!(m.real(0x1100, 0x1000).unwrap().is_none());
         assert_eq!(m.stubs, 0);
         assert!(!m.narrowed);
         assert_eq!(m.state.epoch, 0);
+        assert!(m.shadow.as_ref().unwrap().bytes.contains_key(&key));
         assert!(m.callee_pool < 1000);
     }).unwrap();
 }
