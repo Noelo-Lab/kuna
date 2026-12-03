@@ -27,7 +27,7 @@ not the cause.
 
 Each suspect has produced a difference that, at first sight, looked like another one.
 
-**Spec errors (confirmed).** Three, all in Tier L:
+**Spec errors (confirmed).** Three, all in Tier L (`tier-l-results.md` §2):
 - AArch64 `ldrsh`/`ldrsb` into a `W` register sign-extend into all 64 bits of `X`. The
   Arm ARM's pseudocode sign-extends to the register size, 32 bits for a `W` register,
   and a write to a `W` register zeroes the top half of `X`. Confirmed by running the
@@ -41,7 +41,7 @@ Each suspect has produced a difference that, at first sight, looked like another
   pseudocode and Unicorn; no hardware. NationalSecurityAgency/ghidra#10274.
 
 **Under-specified p-code (not errors in the same sense).** VFP `vcvt` out of range, `vfma`
-and `vfnma`, and the default NaN of `vsqrt` (Tier L): the spec's p-code
+and `vfnma`, and the default NaN of `vsqrt` (`tier-l-results.md` §2): the spec's p-code
 cannot say what the architecture defines (`TRUNC` leaves out-of-range undefined; p-code
 has no fused multiply-add; NaN payloads are not modelled). These are reported as gaps,
 not as errors.

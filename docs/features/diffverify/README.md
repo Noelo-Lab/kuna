@@ -59,10 +59,10 @@ ins16  DIFFERS  (run 1 of 256)
   precedence, a type's spelling) is not in the IR, so `AGREES` cannot rule it out. That
   is Tier P, a separate axis ([proposal](https://github.com/Noelo-Lab/kuna/blob/eb91b37fb200ed666ce0cc71c45a6368ba4173bb/docs/features/diffverify/proposal.md)).
 - **Shared semantics.** Both sides use the same p-code op semantics (`value.rs`). A wrong
-  op semantic, or a wrong SLEIGH spec, is the same on both sides and invisible here. So are
-  the calling-convention models (`.cspec`): where arguments and return values live, what
-  a call preserves and what it pops. Checking those against an independent emulator and
-  against compiled code is a later tier's job (Tier L, [proposal](https://github.com/Noelo-Lab/kuna/blob/eb91b37fb200ed666ce0cc71c45a6368ba4173bb/docs/features/diffverify/proposal.md)).
+  op semantic, or a wrong SLEIGH spec, is the same on both sides and invisible here. Tier
+  L checks the spec and the op semantics against Unicorn, one instruction at a time
+  (`tier-l-results.md`). The calling-convention models (`.cspec`) are shared the same
+  way: where arguments and return values live, what a call preserves and what it pops.
 - **What the machine side takes from kuna.** It runs the machine code, but it still has to
   know where each call's arguments live and whether a call returns. It does not take
   kuna's word that a call does not return. It stops there only on evidence of its own:
@@ -164,6 +164,7 @@ error, and 0 otherwise. With `--baseline`, it is 1 only for a regression (§6).
 kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
 kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
 kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
+kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
 kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
 common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES (0)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
 ```
@@ -190,6 +191,8 @@ common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES 
   at, not a proof that it is the first or the only cause. Holding a rule back also
   changes which rules apply after it, so a culprit may be one side of an interaction
   rather than the direct cause.
+- **`step`** is Tier L's kuna side: one instruction's p-code from random register values,
+  as JSON. `scripts/diffverify/tier_l.py` runs it against Unicorn.
 - **`mutate`** plants faults in kuna's side and reports how many the check catches
   (`mutation.md`). A file or function that fails to load, or a worker that fails
   to finish, gives exit status 3.
@@ -254,7 +257,7 @@ The crate is grouped by folder; the old module paths (`crate::check`, `crate::ca
 | `graph/` | `mod.rs`, `program.rs` | kuna's side: compiling a `Funcdata` for repeated runs, and running it |
 | `abi/` | `mod.rs`, `calls.rs`, `contract.rs`, `divergence.rs` | calling conventions, per-call facts both sides share, C contracts, declared divergences |
 | `compare/` | `check.rs`, `observe.rs`, `setup.rs` | the runs and the verdict; comparing calls, memory and system calls; each run's starting state |
-| `tools/` | `localize.rs`, `mutate.rs`, `concolic.rs` | rule localization, mutation testing, z3 inputs |
+| `tools/` | `localize.rs`, `mutate.rs`, `concolic.rs`, `step.rs` | rule localization, mutation testing, z3 inputs, Tier L's kuna side |
 | `report/` | `mod.rs`, `baseline.rs` | output; the corpus baseline |
 
 A later tier gets a folder of its own (`symbolic/` for Tier S, `printer/` for Tier P).
@@ -291,7 +294,7 @@ model's judgement, so it holds every pull request to the same bar whichever agen
 it. It has done three things review did not:
 
 - **Found bugs in merged code.** The decbench run found seven kuna bugs (#1916–#1922)
-  and three errors in the vendored SLEIGH specs (Tier L), all in code that
+  and three errors in the vendored SLEIGH specs (`tier-l-results.md`), all in code that
   had passed its tests and review.
 - **Confirmed fixes on its own.** The stage tests #1924 and #1927 added give `DIFFERS`
   in their pass with the fix turned off and `AGREES` in the default pass, without anyone
@@ -447,6 +450,7 @@ run yet.
 | `c4-results.md` | slice C4 on the test corpus: precision and recall against restored bugs |
 | `c4-decbench-results.md` | slice C4 on the decbench binaries: harness defects found, every `DIFFERS` sorted by cause, the issues filed |
 | `c5-results.md` | slice C5: concolic inputs |
+| `tier-l-results.md` | Tier L: SLEIGH p-code against Unicorn, the spec errors found |
 | `triage.md` | how to decide whether a difference is the spec's, the emulator's, the checker's or the harness's |
 | `mutation.md` | mutation testing: what share of planted faults the check catches |
 | `record.json` | the slices' measured numbers, for scripts |
