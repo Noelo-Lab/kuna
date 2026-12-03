@@ -166,6 +166,16 @@
 //! (x86, AArch64): where the callee extends a narrow return into the whole
 //! register (RISC-V, LoongArch, MIPS64, PowerPC64), the narrow callee already
 //! returns a valid wide value and the claim is refused.
+//!
+//! A claimed result narrower than its register can lie in a register that also
+//! carries an argument: AArch64 `w0`, where an `unsigned int` callee returns and
+//! `x0` holds the first argument. The RETURN's read would then be the only thing
+//! that names the register, and the function's input would be as wide as its
+//! callee's result. When the result is the register's low half and no call can
+//! precede any of the calls that produce it, the register reaches each as the
+//! function's own input, and each gets a read of the whole register and its
+//! trial with the RETURN's read ([`whole_register`]), as it has when the callee
+//! returns eight bytes.
 
 use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
@@ -1133,7 +1143,7 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
         }
     }
     if let Some(ret) = returned_call_result {
-        claim_tail_return(data, &mut claims, ret);
+        claim_tail_return(data, &mut claims, &first, ret);
     }
     data.kuna_set_passthrough_claims(claims);
 }
@@ -1516,6 +1526,7 @@ fn register_pieces(data: &Funcdata, addr: &Address, size: int4) -> Option<Vec<(A
 fn claim_tail_return(
     data: &mut Funcdata,
     claims: &mut Vec<PassThroughClaim>,
+    first: &[OpId],
     ret: (Vec<(bool, Address, int4)>, Vec<OpId>, bool),
 ) {
     let (pieces, producers, beside_own) = ret;
@@ -1530,6 +1541,7 @@ fn claim_tail_return(
     }
     for (k, (body_touches, addr, size)) in pieces.into_iter().enumerate() {
         let slot = nins[0] + k as int4;
+        let whole = whole_register(data, claims, first, &producers, (body_touches, beside_own), &addr, size);
         for &r in &rets {
             let vn = data.new_varnode(size, &addr, None);
             if data.op_insert_input(r, vn, slot).is_err() {
@@ -1540,6 +1552,11 @@ fn claim_tail_return(
             active.register_trial(&addr, size);
             let t = active.get_num_trials() - 1;
             active.get_trial_mut(t).set_slot(slot);
+        }
+        if let Some((reg, reg_size)) = whole {
+            for &op in &producers {
+                read_whole_register(data, op, &reg, reg_size);
+            }
         }
         match claims.iter_mut().find(|c| c.addr == addr && c.size == size) {
             Some(c) => {
@@ -1556,6 +1573,24 @@ fn claim_tail_return(
             }),
         }
     }
+}
+
+/// Give the call `op` a read of the register `[reg, reg+size)` and its trial,
+/// unless its inputs are settled.
+fn read_whole_register(data: &mut Funcdata, op: OpId, reg: &Address, size: int4) {
+    let Some(idx) = (0..data.num_calls()).find(|&i| data.get_call_specs(i).get_op() == op) else { return };
+    if !data.get_call_specs(idx).is_input_active() {
+        return;
+    }
+    let nin = data.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
+    let vn = data.new_varnode(size, reg, None);
+    if data.op_insert_input(op, vn, nin).is_err() {
+        return;
+    }
+    let ai = data.get_call_specs_mut(idx).get_active_input();
+    ai.register_trial(reg, size);
+    let t = ai.get_num_trials() - 1;
+    ai.get_trial_mut(t).set_slot(nin);
 }
 
 /// Is `vn`, read by a RETURN in `[addr, addr+size)`, the result of a tail call
@@ -1755,6 +1790,56 @@ fn overlaps_claim(claims: &[PassThroughClaim], addr: &Address, size: int4) -> bo
         let coff = c.addr.get_offset();
         same_space && coff < end && off < coff.wrapping_add(c.size as u64)
     })
+}
+
+/// The single general-purpose register that `[addr, addr+size)` is the low
+/// half of. Heritage refines a register read whole and in part into the part
+/// and the rest, and only a half leaves a rest the call's result can sit beside.
+fn wider_register(entries: &[crate::fspec::ParamEntry], addr: &Address, size: int4) -> Option<(Address, int4)> {
+    entries
+        .iter()
+        .find(|e| {
+            e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL
+                && e.is_exclusion()
+                && e.get_space().get_type() == spacetype::IPTR_PROCESSOR
+                && e.get_size() == 2 * size
+                && e.justified_contain(addr, size) == 0
+        })
+        .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()))
+}
+
+/// The whole register to give each producing call a read of when `[addr,
+/// addr+size)` is claimed for their result alone ([`result_alone`]): the range
+/// is the low half of one of the function's own argument registers
+/// ([`wider_register`]) and no call can precede a producer ([`first_calls`]),
+/// so the register reaches each as the function's input.
+fn whole_register(
+    data: &Funcdata,
+    claims: &[PassThroughClaim],
+    first: &[OpId],
+    producers: &[OpId],
+    (body_touches, beside_own): (bool, bool),
+    addr: &Address,
+    size: int4,
+) -> Option<(Address, int4)> {
+    let proto = data.get_func_proto();
+    if !result_alone(claims, body_touches, beside_own, addr, size)
+        || !producers.iter().all(|p| first.contains(p))
+        || !proto.has_model()
+    {
+        return None;
+    }
+    wider_register(proto.model().input().get_entry(), addr, size)
+}
+
+/// Is `[addr, addr+size)` about to be claimed only for a tail call's result:
+/// no call owns an argument trial for any of it (narrow, or the whole register
+/// already), the body does not touch it, and no RETURN hands back the
+/// function's own value in it?
+fn result_alone(claims: &[PassThroughClaim], body_touches: bool, beside_own: bool, addr: &Address, size: int4) -> bool {
+    !body_touches
+        && !beside_own
+        && !claims.iter().any(|c| !c.arg_owners.is_empty() && overlaps_claim(std::slice::from_ref(c), addr, size))
 }
 
 /// Is the argument trial `[addr, addr+size)` on a range this pass claimed?

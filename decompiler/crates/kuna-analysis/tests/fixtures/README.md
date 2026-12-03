@@ -3012,6 +3012,53 @@ early exit that has its own copy of the epilogue. All ten set up the frame recor
 `tests/stages/kuna-framerecord.xml` pins which of them the unoptimized-code detector
 calls unoptimized.
 
+### `fwdwidth_a64.so`, `fwdwidth_arm.so` — an argument forwarded to a call whose result is returned
+
+`fwdwidth_a64.so` (6288 bytes, SHA-256
+`c7948092f3f1a1c11441462feffb4e1c2f88c5b73c8abdc29f6211ff3b7b0b27`) is `fwdwidth_a64.c`
+built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro fwdwidth_a64.c -o fwdwidth_a64.so
+```
+
+`enabled`, `keyed` and `mixed` are `mov w2,w1; mov w1,#1; b <callee>`: each leaves its
+first argument in `x0` for the callee and returns the callee's result. `flag_of` returns
+`unsigned int` and `key_of` `unsigned long`, and both hand `x0` on to the undefined `find`;
+`mix` adds its first parameter as `w0`. `called` is `enabled` with the tail call turned
+off, so it calls `flag_of` with `bl` and returns. `pick` tail-calls `mix` on one path and
+`count`, which reads none of its first parameter, on the other. `fthird` leaves a `double`
+in `d0` for `third`, which returns `float`. `relay` calls the static `lock`, which GCC
+knows leaves `x0` alone, and then tail-calls `flag_at` with `x0` still untouched
+(`bl lock; ldp x29,x30,[sp],#16; b flag_at`). `keep` hands its pointer to `setk` beside a
+`double` and then tail-calls `get`, which takes nothing (`fadd d0,d0,d0; bl setk; b get`).
+`both_ways` is `enabled` on one path and `keep` on the other (`cbnz w1` to `mov w2,w1;
+mov w1,#1; b flag_of`, else `fadd d0,d0,d0; bl setk; b get`). `guarded` is `enabled`
+behind a test whose other arm ends in the undefined `fail`, declared `noreturn`
+(`cbz w1` to `fadd d0,d0,d0; bl fail`).
+Two functions are assembly in the source, for an instruction order GCC does not emit:
+`handed` passes `get`'s result on (`bl get; mov w1,#1; mov w2,#7; b fwd_u`), and `last`
+calls the undefined `tick` before `twice` (`mov w1,#3; bl tick; b twice`).
+
+`fwdwidth_arm.so` (1876 bytes, SHA-256
+`dc20e5ffd052635180a527b4bb426ad31175aee7db5b0035d449c93486794e9f`) is `fwdwidth_arm.c`
+built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+arm-linux-gnueabi-gcc -O2 -marm -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro fwdwidth_arm.c -o fwdwidth_arm.so
+```
+
+`enabled_s` and `mixed_s` are `mov r2,r1; mov r1,#1; b <callee>` around callees that
+return `unsigned short` in `r0`: `flag_s` hands `r0` on to the undefined `find`, and
+`mix_s` adds its first parameter and cuts the sum to 16 bits.
+
+Used by `tests/stages/kuna-passthrough-narrowret.xml`,
+`tests/cli/forwarded-parameter-keeps-the-register-width.json`,
+`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
+`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
+
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
 `copiedconst_a64_le.so` (4880 bytes, SHA-256

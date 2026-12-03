@@ -2419,7 +2419,8 @@ mod tests {
         // and kuna-importslotvalues / an import's address read from its own ELF GOT slot is the import (option importdata)
         // and kuna-vcallthis, kuna-vcallthis-a64 / an indirect call through its object's table passes the object (option vcallthis)
         // and kuna-globalref-views / an address read at two types is named once and read through casts
-        assert_eq!(count, 1032, "corpus file count drifted");
+        // and kuna-passthrough-narrowret / a parameter forwarded to a call whose narrower result is returned keeps its register's width
+        assert_eq!(count, 1033, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
