@@ -88,29 +88,30 @@ gh workflow run release.yml --ref <branch> -f dry_run=true
    embeds it, and it also ships as an asset (for `KUNA_SPECS`, and the
    nightly's speed baseline).
 3. **build** (matrix, after **specs**) — lays the compiled tree over the
-   checkout's `specs/`, then `cargo build --release` of `kuna-cli` (with
-   `--features kuna-cli/embed-specs`) and `kuna-ghidra` for:
+   checkout's `specs/`, then `cargo build --release` of `kuna-cli`,
+   `kuna-bsim-server`, and `kuna-ghidra`. The offline CLI and the server embed
+   specs in separate Cargo invocations. Only the server includes the ProgramDB
+   reader. Targets:
    - Linux `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (native,
      on the `ubuntu-24.04-arm` runner)
    - Linux `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` —
-     fully static builds (no glibc dependency, they run on any Linux). kuna
-     pulls in no C via a `cc`-crate dependency, so the musl targets link
-     self-contained; `rustup target add` is the only extra setup. They
-     decompile about a fifth slower than the glibc builds, which is why both
-     kinds ship.
+     fully static builds without glibc. The server's TLS provider uses a musl C
+     compiler. The static CLI decompiles about a fifth slower than the glibc
+     version, so both kinds ship.
    - macOS `aarch64-apple-darwin` and `x86_64-apple-darwin` (the latter
      cross-compiled on the arm64 runner)
    - Windows `x86_64-pc-windows-msvc`
    Each archive (`kuna-v<ver>-<os-arch>.tar.gz`, `.zip` on Windows) contains
-   `kuna`, `LICENSE`, `NOTICE` — `kuna` is self-contained: the decompiler
-   console (`decomp_dbg`) and the SLEIGH compiler (`slacomp`) are built in
-   as hidden subcommands, and `embed-specs` carries the compiled SLEIGH tree.
-   Two smoke tests assert `kuna --version` and `kuna_ghidra --version` print
-   the release version and that `kuna`, copied alone into an empty directory
-   with no spec override, decompiles a fixture. (`decomp_test_dbg` is not shipped — the
+   `kuna`, `kuna-bsim-server`, `LICENSE`, and `NOTICE`. Both binaries include
+   SLEIGH specs and need no Java runtime. `kuna` includes the decompiler
+   console (`decomp_dbg`) and SLEIGH compiler (`slacomp`) as hidden subcommands.
+   Smoke tests check the version and standalone decompilation. A separate
+   `bsim-network` build checks the embedded client/server round trip and is not
+   part of the default archive. (`decomp_test_dbg` is not shipped — the
    datatest harness only makes sense inside the repo.) The `kuna_ghidra`
    binaries are not in the archives: each row uploads its binary as a
    `ghidra-bin-<platform>` workflow artifact for the **ghidra-ext** job.
+   The cross-built macOS x86_64 artifact skips runtime smoke tests.
 4. **ghidra-ext** — packages the ready-to-install KunaDecompiler Ghidra
    extension, `kuna-v<ver>-KunaDecompiler-ghidra_<ghidra-version>.zip`. It
    downloads the pinned Ghidra release (version *and* full asset URL are

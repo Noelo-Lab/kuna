@@ -96,9 +96,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             name: linux-x86_64
-          # Fully static (musl): no glibc dependency, runs on any Linux. kuna
-          # pulls no C via a `cc`-crate dep, so the musl target links
-          # self-contained -- `rustup target add` is the only setup needed.
+          # Fully static Linux build; ring's TLS code also needs a musl C compiler.
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             name: linux-x86_64-musl
@@ -131,6 +129,16 @@ jobs:
           rustup default stable
           rustup target add ${{ matrix.target }}
 
+      - name: Install the musl C compiler for the BSim companion
+        if: endsWith(matrix.target, '-linux-musl')
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC_${RUST_TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+
       # The one third-party action here (same as pages.yml) — the de-facto
       # standard cargo cache.
       - name: Cache cargo build
@@ -150,12 +158,13 @@ jobs:
         shell: bash
         run: tar xzf specs-dl/kuna-v${{ needs.version.outputs.version }}-specs.tar.gz
 
-      # `kuna` is the whole release: the console and the SLEIGH compiler are
-      # built in, and embed-specs carries the compiled SLEIGH tree.
+      # Keep the released CLI offline and the ProgramDB reader in the server.
       - name: Build release binaries
         working-directory: decompiler
         shell: bash
-        run: cargo build --release --target ${{ matrix.target }} -p kuna-cli -p kuna-ghidra --features kuna-cli/embed-specs
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p kuna-cli -p kuna-ghidra --features kuna-cli/embed-specs
+          cargo build --locked --release --target ${{ matrix.target }} -p kuna-bsim-server --features kuna-bsim-server/embed-specs
 
       # x86_64-apple-darwin is cross-compiled on the arm64 runner; skip running it.
       # kuna_ghidra --version is also how the extension tells that a backend
@@ -188,6 +197,11 @@ jobs:
           echo "$out"
           grep -q 'main(' <<<"$out"
 
+      - uses: actions/setup-python@v5
+        if: matrix.target != 'x86_64-apple-darwin'
+        with:
+          python-version: "3.12"
+
       - name: Package archive
         shell: bash
         run: |
@@ -197,7 +211,7 @@ jobs:
           ext=""
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
           mkdir -p "dist/$pkg"
-          cp "$bindir/kuna$ext" "dist/$pkg/"
+          cp "$bindir/kuna$ext" "$bindir/kuna-bsim-server$ext" "dist/$pkg/"
           cp LICENSE NOTICE "dist/$pkg/"
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -212,6 +226,18 @@ jobs:
           name: kuna-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
+      # Package the default binary before rebuilding the CLI with remote BSim.
+      - name: Smoke test (opt-in BSim client with bundled specs and weights)
+        if: matrix.target != 'x86_64-apple-darwin'
+        working-directory: decompiler
+        shell: bash
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p kuna-cli --features embed-specs,bsim-network
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          bindir="$GITHUB_WORKSPACE/decompiler/target/${{ matrix.target }}/release"
+          python "$GITHUB_WORKSPACE/scripts/test_bsim_native.py" --embedded \
+            --kuna "$bindir/kuna$ext" --server "$bindir/kuna-bsim-server$ext"
 
       # The kuna_ghidra backend for the Ghidra extension zip (ghidra-ext job).
       # Not named kuna-* on purpose: the release job downloads pattern kuna-*
