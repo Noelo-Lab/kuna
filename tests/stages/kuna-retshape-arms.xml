@@ -41,12 +41,12 @@
 <stringmatch name="retshape arms #1: default, the measured arm returns its call" min="1" max="1">^  if \(prepare\(a0,v1\) != -1\)$
 ^    return measure\(a1,v1,a3 &amp; 0xffffffff\);$</stringmatch>
 <stringmatch name="retshape arms #2: default, the error arm returns -1" min="1" max="1">^  __snprintf_chk\(a2,a3,1,0xffffffffffffffff,"cannot prepare %s",a1\);$
-^  return 0xffffffff;$</stringmatch>
+^  return -1;$</stringmatch>
 <stringmatch name="retshape arms #3: the one-armed update keeps one return" min="1" max="1">^  if \(v1 &lt; a1\)$
 ^    v1 \+= \(int8\)knob;$
 ^  return v1;$</stringmatch>
 <stringmatch name="retshape arms #4: record, the arms assign the merged variable" min="1" max="1">^    v1 = measure\(a1,v2,a3 &amp; 0xffffffff\);$</stringmatch>
-<stringmatch name="retshape arms #5: record, one return of the variable" min="1" max="1">^    v1 = 0xffffffff;$
+<stringmatch name="retshape arms #5: record, one return of the variable" min="1" max="1">^    v1 = -1;$
 ^  \}$
 ^  return v1;$</stringmatch>
 </decompilertest>
