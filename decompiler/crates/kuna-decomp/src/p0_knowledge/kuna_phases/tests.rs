@@ -924,7 +924,8 @@ fn option_values_live_value_present_for_78() {
     // -1: `boolbranch` became three-valued (fold|keep|return) with no `live_field`.
     // -1: `passthrough` became three-valued (on|off|bodies) with no `live_field`.
     // +1 for `copiedconst` (live_field = copied_const).
-    assert_eq!(with_live, 89);
+    // +1 for `ptrptr` (live_field = ptr_ptr).
+    assert_eq!(with_live, 90);
 }
 
 #[test]

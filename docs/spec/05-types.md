@@ -518,7 +518,7 @@ no solution. Over the decbench corpus (87,514
 functions) the option gives 2,488 ground-truth variables their source type and
 takes it from 113, moves 622 functions onto a perfect score and none off, and
 removes 15,645 casts (535,980 to 520,335); instruction counts move by at most
-+0.36%. The largest group of the 113 (39) is a record whose first field is a
++0.42%. The largest group of the 113 (39) is a record whose first field is a
 pointer, read only through that field in a callee (`obj->fs` in FatFs,
 `ssh->state`): one offset cannot tell it from `T **out`, and the prototype
 carries `T **` to callers that use the rest of the record.
