@@ -396,6 +396,11 @@ fn get_input_cast_op(
                 .cast_standard(&reqtype, &curtype, false, care_ptr_uint)
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
+                .or_else(|| {
+                    matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+                        .then(|| crate::kuna_structheadless::view_cast(data, op, slot, &curtype))
+                        .flatten()
+                })
         }
     }
 }
@@ -1538,7 +1543,12 @@ impl Funcdata {
     /// `ActionSetCasts::castInput` (coreaction.cc:2743-2810).
     fn cast_input(&mut self, op: OpId, slot: int4, strat: &CastStrategyC) -> int4 {
         let ct = match get_input_cast(self, strat, op, slot) {
-            Some(c) => c,
+            Some(c) => {
+                if let Some(before) = crate::kuna_structheadless::view_cast_before(self, op, slot, &c) {
+                    self.kuna_note_view_cast(op, slot, before);
+                }
+                c
+            }
             None => {
                 // markExplicitUnsigned / markExplicitLongSize.
                 let mut ctx = FuncdataCastContext::new(self);

@@ -160,6 +160,17 @@ pub struct DirectiveSymbol {
     pub unit_type: Option<crate::kuna_stablenames::UnitRetype>,
 }
 
+/// (kuna `structheadless`) Per-function state of the headless-record rule.
+#[derive(Default)]
+struct HeadlessState {
+    /// The pointer type each parameter a headless record was installed over
+    /// had just before: storage, size, type.
+    priors: Vec<(Address, int4, Rc<crate::dtype::Datatype>)>,
+    /// The call inputs a record view cast was put on: call, slot and the type
+    /// the value had before the cast.
+    view_casts: Vec<(OpId, int4, Rc<crate::dtype::Datatype>)>,
+}
+
 pub struct Funcdata {
     /// (kuna `switchextent`) The jump tables the function's extent dispatches
     /// through, and those a Swift enum's case indexes, once a flow with a
@@ -481,6 +492,9 @@ pub struct Funcdata {
     /// up to seven passes.  A pass that wants a decided pointer picture reads
     /// this instead.
     kuna_infertypes_settled: bool,
+    /// (kuna `structheadless`) What a function with a headless record keeps;
+    /// boxed, since most functions have none and a `Funcdata` is moved whole.
+    kuna_headless: Option<Box<HeadlessState>>,
     /// Scheduled constant-pointer pass count for the opt-in array-base guard.
     pub(crate) kuna_global_array_anchor_passes: Option<u8>,
     /// (kuna `regnarrow`) How many `fullloop` passes narrowed register-local webs.
@@ -978,6 +992,7 @@ impl Funcdata {
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
             kuna_infertypes_settled: false,
+            kuna_headless: None,
             kuna_call_target_types: std::collections::HashMap::new(),
             kuna_field_calls: Vec::new(),
             kuna_pipeline_failure: None,
@@ -3682,6 +3697,28 @@ impl Funcdata {
     pub fn kuna_infertypes_settled(&self) -> bool {
         self.kuna_infertypes_settled
     }
+    /// (kuna `structheadless`) Remember the pointer type `prior` a headless record
+    /// replaced on the parameter in `addr`/`size`.
+    pub fn kuna_note_headless_prior(&mut self, addr: Address, size: int4, prior: Rc<crate::dtype::Datatype>) {
+        let priors = &mut self.kuna_headless.get_or_insert_with(Default::default).priors;
+        priors.retain(|(a, s, _)| !(a == &addr && *s == size));
+        priors.push((addr, size, prior));
+    }
+    /// (kuna `structheadless`) See [`Funcdata::kuna_note_headless_prior`].
+    pub fn kuna_headless_priors(&self) -> &[(Address, int4, Rc<crate::dtype::Datatype>)] {
+        self.kuna_headless.as_ref().map_or(&[], |h| &h.priors)
+    }
+    /// (kuna `structheadless`) Remember that input `slot` of the call `op` got a
+    /// record view cast, and the type `before` the value had without it.
+    pub fn kuna_note_view_cast(&mut self, op: OpId, slot: int4, before: Rc<crate::dtype::Datatype>) {
+        let casts = &mut self.kuna_headless.get_or_insert_with(Default::default).view_casts;
+        casts.retain(|(o, s, _)| !(*o == op && *s == slot));
+        casts.push((op, slot, before));
+    }
+    /// (kuna `structheadless`) See [`Funcdata::kuna_note_view_cast`].
+    pub fn kuna_view_cast_before(&self, op: OpId, slot: int4) -> Option<&Rc<crate::dtype::Datatype>> {
+        self.kuna_headless.as_ref()?.view_casts.iter().find(|(o, s, _)| *o == op && *s == slot).map(|(_, _, t)| t)
+    }
     /// (kuna `calltargettype`) Forget every recorded call target type.
     pub fn kuna_clear_call_target_types(&mut self) {
         self.kuna_call_target_types.clear();
@@ -4857,6 +4894,7 @@ impl Funcdata {
         self.kuna_chainfold_granted = false;
         self.kuna_restart_now = false;
         self.kuna_infertypes_settled = false;
+        self.kuna_headless = None;
         self.kuna_latch_joins = 0;
         self.kuna_latch_blocks.clear();
         self.kuna_float_bits_return = false;
