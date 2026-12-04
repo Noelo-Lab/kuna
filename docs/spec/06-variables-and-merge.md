@@ -534,6 +534,70 @@ marking (below), three passes fuse variables to reduce clutter:
   globals and 35 address-tied, and the pass made 61.4 million pair tests in
   25 s for 6 merges.
 
+  The grouping knows only the type and the covers, so it cannot tell a source
+  variable reused for two live ranges (one `int i` counting two loops) from
+  separate variables that happen to share a type (two block-scoped loop
+  counters, a counter and a later sum, two call results): it joins both, and
+  the second kind prints as one `vN` holding unrelated values, often as
+  `v1 = f(a0, v1);` where the call's argument and its result were different
+  variables. Option `typemerge` decides which of the same-type joins run
+  (`merge.rs (Merge::merge_by_datatype_as)`). ON, the default, is upstream.
+  OFF skips them all: each value the required, copy and adjacency merges
+  left alone keeps its own `vN`, the partition Hex-Rays prints (it gives each
+  disjoint value web its own lvar); the prior-name groups of
+  `kuna_stablenames.rs (variable_groups)` still join. EVIDENT keeps, inside
+  each same-type group, only the joins the binary itself argues for
+  (`kuna_typemerge.rs (evident_groups)`), and hands each such set to
+  `merge_linear` as its own group:
+
+  - In a function `kuna_unoptimized.rs (is_unoptimized)` finds unoptimized,
+    values that occupy one stack frame slot of one size, counting the slot a
+    value was copied out of before simplification removed the copy
+    (`Funcdata::kuna_storage_sources`). At -O0 a source local is one frame
+    slot, so a slot split into several locals, as OFF prints it, is one source
+    variable shown as several. In optimized code a frame slot is a spill slot
+    the register allocator gives to any value, as it gives a register, and
+    joining by slot there joins values the source keeps apart: applied to
+    every function, the rule loses 160 matched source variables on the corpus
+    for 40 gained, so it stays with unoptimized functions.
+  - Anywhere, values each loaded through the same address expression,
+    compared as printed (constants, the variables read and the implied
+    operations between them, six levels deep, no calls), and values each
+    copied out of the same global. A reload of one field, one `argv[i]` or one
+    global is one value read again; OFF gives every reload its own local
+    (`stream = stdout; ... stream_2 = stdout;`).
+
+  What no rule decides is a value that lives only in registers: one register
+  holds several source variables and one variable moves between registers,
+  and the binary does not say which. A function that reuses one `int i` for
+  two loops, or one `r` for two call results, gets two locals under OFF and
+  EVIDENT, so neither is right everywhere and the default stays upstream.
+  Neither prints anything false: each only drops joins, and a join is only
+  ever refused, never forced past the cover test.
+
+  On the decbench corpus (87,514 functions, x86-64 and ARM, O0 and O2), each
+  against ON: OFF changes 22,952 bodies; 6,838 source variables gain a match
+  with the right type and 2,254 lose one, 1,926 left unmatched and 328 matched
+  to a local of another type while a right-typed piece of the split value
+  prints beside it; casts fall by 1,971, printed lines rise by 4.3% and
+  declarations by 128,023 (245 functions gain 50 or more), and same-typed
+  locals sharing one frame slot rise by 1,080 at O0. EVIDENT changes 21,152
+  bodies; 6,741 gain and 2,149 lose (1,838 unmatched, 311 wrong-typed);
+  casts fall by 1,800, lines rise by 3.5% and declarations by 102,447 (162
+  functions gain 50 or more, 9 of them at O0: large optimized parsers, state
+  machines and unrolled rounds whose temporaries live in registers), and
+  same-typed locals sharing a frame slot rise by 24 at O0.
+
+  Both values also move signatures. `decompile-all` hands each function's
+  recovered prototype to its callers (`callrettype`, `protoorder`), so one
+  function's merges reach its callers' text: OFF changes 34 signatures (13
+  return types), EVIDENT 19 (9). Most read better
+  (`make_array_variable_value` returns `char *`). Three ARM u-boot functions
+  (`ubifs_tnc_remove`, `ubifs_tnc_add`, `autoresize`) instead return a pointer
+  where the source returns `int`: their callees' returns are recovered as
+  pointers under every value, and only a later redo round under ON happens to
+  re-type the callers.
+
 **Explicit vs implied** — which values get a named token at all. Between the
 required and speculative groups, `coreaction_cleanup.rs (ActionMarkExplicit)`
 decides per Varnode via `coreaction_cleanup.rs (base_explicit)`: explicit
@@ -1625,7 +1689,11 @@ When several highs carry the same printed name, `decompile_drive.rs
 byte range is contained by the reported variable, and admits an address constant
 only when it names the variable's base. Name plus containment prevents a
 fragment from a neighbouring frame object from acquiring the array's lines while
-preserving aggregate and element uses.
+preserving aggregate and element uses. A frame local the C shows only by address
+on a line (`waitpid(a0,&stat_loc,0)`) adds that line and, when the reference
+sits on the instruction that computes the address, that instruction, as chapter
+09 describes for
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_localrefs.rs (LocalReferences)`.
 
 **Reporting the declarations outside the frame.** The
 sections above report the parameters and the stack frame. At -O0 that is every

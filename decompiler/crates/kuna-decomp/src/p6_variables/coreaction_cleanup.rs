@@ -1953,8 +1953,11 @@ impl Action for ActionMergeType {
         // Drive `Merge::merge_by_datatype` over the loc-ordered Varnode slice
         // (`beginLoc()..endLoc()`) via the persistent `covermerge`.
         let range: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
+        let policy = data.get_arch().type_merge;
+        let slots = policy == crate::kuna_typemerge::TypeMerge::Evident
+            && crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data);
         data.with_covermerge(|merge, data| {
-            let _ = merge.merge_by_datatype(data, &range);
+            let _ = merge.merge_by_datatype_as(data, &range, policy, slots);
         });
         0
     }
