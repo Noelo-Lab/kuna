@@ -2412,7 +2412,8 @@ mod tests {
         // and kuna-flexarray / a struct ending in a flexible array member is declared and its member read
         // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
         // and kuna-normalize-branches / a complemented jump-table bound keeps its dispatch edge
-        assert_eq!(count, 1023, "corpus file count drifted");
+        // and kuna-prefixed-unsized / a <prefix>__<runtime name> stub whose symbol states no size is no-return
+        assert_eq!(count, 1024, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

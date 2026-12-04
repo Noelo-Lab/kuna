@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6296,
-    6296
+    6305,
+    6305
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5027,6 +5027,15 @@
     "data:kuna-prefixed-noreturn #7: a stub named for a single-word entry returns",
     "data:kuna-prefixed-noreturn #8: a proxy-spelled name with a real body returns",
     "data:kuna-prefixed-noreturn #9: a proxy stub called mid-function returns",
+    "data:kuna-prefixed-unsized #1: off pass decodes AArch64 padding past the unsized stub's call",
+    "data:kuna-prefixed-unsized #2: off pass runs x86-64 flow past the symbol end",
+    "data:kuna-prefixed-unsized #3: on pass ends flow at the unsized proxy on both architectures",
+    "data:kuna-prefixed-unsized #4: an unsized proxy-spelled name whose entry jumps returns",
+    "data:kuna-prefixed-unsized #5: an unsized name containing the runtime name returns",
+    "data:kuna-prefixed-unsized #6: an unsized stub named for a single-word entry returns",
+    "data:kuna-prefixed-unsized #7: an unsized proxy stub called mid-function returns",
+    "data:kuna-prefixed-unsized #8: a Thumb caller ends at its call to an unsized Thumb proxy",
+    "data:kuna-prefixed-unsized #9: a sized Thumb stub longer than its return stays returning",
     "data:kuna-recordlayout #1: the getter reads the aligned member",
     "data:kuna-recordlayout #2: the getter reads the packed member",
     "data:kuna-returnhintcaller #1: a real zero stays the first argument",
