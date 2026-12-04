@@ -66,7 +66,9 @@ fn an_integer_starts_on_a_member_and_may_span_several() {
     let eight = base(&f, 8, type_metatype::TYPE_UINT);
     assert_eq!(fits(&st, 0, &four, 24), Some(true), "st_mode");
     assert_eq!(fits(&st, 0, &four, 0), Some(true), "the low half of st_dev");
-    assert_eq!(fits(&st, 0, &four, 4), Some(false), "dash: the second pipe fd, inside st_dev");
+    assert_eq!(fits(&st, 0, &four, 12), Some(true), "the high half of st_ino, `st.st_ino >> 32`");
+    assert_eq!(fits(&st, 0, &eight, 4), Some(false), "a word straddling st_dev and st_ino");
+    assert_eq!(fits(&st, 0, &charptr(&f), 12), Some(false), "a pointer inside st_ino");
     assert_eq!(fits(&st, 0, &eight, 24), Some(true), "a copy of st_mode and st_uid together");
     assert_eq!(fits(&st, 0, &eight, 28), Some(false), "past the record's end");
     let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);

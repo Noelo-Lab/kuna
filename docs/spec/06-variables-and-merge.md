@@ -2041,8 +2041,10 @@ first asks `decompiler/crates/kuna-decomp/src/p6_variables/kuna_libcslot.rs
 (fits)`. Beside a laid-out record, or an array of one, a hint must start where a
 member starts: a pointer on a pointer member of its own width, a float on a
 float, a record on a member of the same name. An integer or an unknown may start
-on any member, because a copy or a zeroing store spans several, and an
-untyped hint proves nothing. Two different libc records never share a slot. A
+on any member, because a copy or a zeroing store spans several, an integer may
+read part of an integer member (`st.st_ino >> 32` loads its high four bytes),
+and an untyped hint proves nothing. Two different libc records share a slot
+only where one is the other's member (`act.sa_mask`, a `sigset_t`). A
 hint that fails does not line up, so the merge concedes exactly as it would for
 the fieldless shell, and two fixed hints at one offset concede rather than let
 the record win on type order alone (`RangeHint::merge_with`). With the option

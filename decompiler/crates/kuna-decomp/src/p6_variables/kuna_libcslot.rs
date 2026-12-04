@@ -13,7 +13,8 @@
 //! start where a member starts. A pointer must land on a pointer member of its
 //! width, a float on a float, and a record or other struct on a member of the
 //! same name. An integer or an unknown may start on any member, because it is
-//! the shape of a copy or a zeroing store that spans several. Two different libc
+//! the shape of a copy or a zeroing store that spans several, and an integer may
+//! read part of an integer member (`st.st_ino >> 32`). Two different libc
 //! records share a slot only where one is the other's member (`act.sa_mask`, a
 //! `sigset_t`, handed to `sigemptyset`). A hint that fails does not reconcile, and the
 //! merge goes on as it would for the fieldless shell; two fixed hints at one
@@ -68,7 +69,7 @@ fn holds(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, other: &Rc<Data
     match lead.get_metatype() {
         type_metatype::TYPE_UNKNOWN => true,
         type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_BOOL => {
-            member_width_at(rec, at).is_some()
+            member_width_at(rec, at).is_some() || within_integer_member(rec, at, width)
         }
         type_metatype::TYPE_PTR | type_metatype::TYPE_FLOAT => {
             member_at(rec, at, lead.get_size() as i64).is_some_and(|m| m.get_metatype() == lead.get_metatype())
@@ -77,6 +78,22 @@ fn holds(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, other: &Rc<Data
             member_at(rec, at, lead.get_size() as i64).is_some_and(|m| m.get_name() == lead.get_name())
         }
         _ => false,
+    }
+}
+
+/// Do `width` bytes at `at` lie wholly inside one integer member of `record`, a
+/// partial read of it (`st.st_ino >> 32` loads the high four bytes)?
+fn within_integer_member(record: &Rc<Datatype>, mut at: i64, width: i64) -> bool {
+    let mut cur = Rc::clone(record);
+    loop {
+        let meta = cur.get_metatype();
+        if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
+            let integer = matches!(meta, type_metatype::TYPE_INT | type_metatype::TYPE_UINT);
+            return integer && at >= 0 && at + width <= cur.get_size() as i64;
+        }
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        cur = next;
+        at = rest;
     }
 }
 
