@@ -80,10 +80,10 @@ fn fixture_has_no_current_field() {
     // phases.toml settableTable (counts asserted in kuna_phases/tests.rs).
     // Every row carries the tier field appended after change_kind.
     // ... and the symptoms array appended after tier (C3).
-fn fixture_has_all_254_settables() {
-    assert_eq!(FIXTURE.matches("\"option\": ").count(), 254);
-    assert_eq!(FIXTURE.matches("\"tier\": ").count(), 254);
-    assert_eq!(FIXTURE.matches("\"symptoms\": ").count(), 254);
+fn fixture_has_all_255_settables() {
+    assert_eq!(FIXTURE.matches("\"option\": ").count(), 255);
+    assert_eq!(FIXTURE.matches("\"tier\": ").count(), 255);
+    assert_eq!(FIXTURE.matches("\"symptoms\": ").count(), 255);
 }
 
 #[test]

@@ -112,6 +112,10 @@ pub struct Typed {
     /// (`callerptr`) A statement that says the value is a pointer because every
     /// caller passes one ([`crate::kuna_callerptr::pointer_vote`]).
     pub by_class: bool,
+    /// (`ptrptr`) A pointer to a pointer the caller holds only because
+    /// `ptrptr` built it ([`crate::kuna_ptrptr::introduced`]), or, for a
+    /// statement, passed so by some caller.
+    pub made: bool,
 }
 
 /// One direct call: the caller, the call instruction, and what each argument
@@ -417,7 +421,8 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
                 let proven = prove
                     && ct.get_metatype() == type_metatype::TYPE_PTR
                     && crate::kuna_callerptr::provably_a_pointer(fd, vn);
-                Typed { addr, size, ct, frame, null, proven, by_class: false }
+                let made = crate::kuna_ptrptr::introduced(fd, vn, &ct);
+                Typed { addr, size, ct, frame, null, proven, by_class: false, made }
             }));
         }
         calls.push((callee, CallSite { caller: me.1, at, args }));
@@ -458,7 +463,16 @@ fn own_params(arch: &Architecture, entry: &Address, fd: &Funcdata) -> Option<Vec
         if addr.is_invalid() || p.get_size() <= 0 {
             return None;
         }
-        out.push(Typed { addr, size: p.get_size(), ct: Rc::clone(p.get_type()?), frame: false, null: false, proven: false, by_class: false });
+        out.push(Typed {
+            addr,
+            size: p.get_size(),
+            ct: Rc::clone(p.get_type()?),
+            frame: false,
+            null: false,
+            proven: false,
+            by_class: false,
+            made: false,
+        });
     }
     Some(out)
 }
@@ -551,6 +565,7 @@ pub fn decide_ledger_with(
             }
             let mut agreed: Option<Rc<Datatype>> = None;
             let mut frame = false;
+            let mut made = false;
             let mut mixed = false;
             let all = sites.iter().all(|s| {
                 let Some(Some(a)) = s.args.get(j) else { return false };
@@ -558,6 +573,7 @@ pub fn decide_ledger_with(
                     return false;
                 }
                 frame |= a.frame;
+                made |= a.made;
                 let take = match &agreed {
                     None => Some(true),
                     Some(t) if same_type(t, &a.ct) => Some(false),
@@ -595,7 +611,7 @@ pub fn decide_ledger_with(
             }
             if let (true, Some(ct)) = (all, agreed) {
                 if uncommitted(&p.ct, ptr_size) || crate::kuna_structheadless::gives_a_pointee(&ct) {
-                    inputs.push(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: false });
+                    inputs.push(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: false, made });
                 }
             } else if let Some(void_ptr) = pointers {
                 if let Some(t) = crate::kuna_callerptr::pointer_vote(&sites, j, p, void_ptr) {
@@ -705,11 +721,12 @@ pub fn input_vote(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datatype>) -> Option<R
     let open = uncommitted(ct, ptr_size)
         || (uncommitted_under(ct, ptr_size, data.get_arch().struct_headless.fires())
             && crate::kuna_structheadless::gives_a_pointee(&want.ct));
-    let refuses = if want.by_class {
+    let refuses = (if want.by_class {
         crate::kuna_callerptr::refuses(data, vn, &want.ct)
     } else {
         crate::kuna_protoorder::input_refuses(data, vn, &want.ct)
-    };
+    }) || (want.made
+        && crate::kuna_ptrptr::received_record(data, &crate::kuna_protoorder::value_family(data, vn), &want.ct));
     if !open || refuses || prints_a_table_as_a_literal(data, vn, &want.ct) {
         return None;
     }
