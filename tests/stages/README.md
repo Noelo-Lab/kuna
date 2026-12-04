@@ -1296,3 +1296,10 @@ the incoming values consumed by the neighboring increment and decrement.
 the three-input XOR reaching a predicated store, and the scalar return after
 it. Repeating a source preserves the old destination. The neighboring
 unallocated encoding still stops its function.
+
+`structheadless-any.xml` checks option `structheadless` (default `any`) on gcc
+-O2 x86-64: a parameter read at 0x8, 0x10, 0x14 and 0x19 and never at 0 is a
+`struct_N *` whose reads print as fields in a function no caller set vouches
+for, while a `qsort` comparator that reads the same two members of both
+parameters keeps `void *` for both. Under `off` every read is an element of a
+cast `void *`.

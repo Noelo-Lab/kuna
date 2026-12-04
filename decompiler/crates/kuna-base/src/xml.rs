@@ -2406,7 +2406,8 @@ mod tests {
         // and kuna-wordreturn / a constant word returned in the 64-bit return register is the returned int
         // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
         // and kuna-typemerge / typemerge off keeps two same-typed values apart, evident an -O0 frame slot whole
-        assert_eq!(count, 1017, "corpus file count drifted");
+        // and structheadless-any / a record read past its start in any function, a comparator's kept void *
+        assert_eq!(count, 1018, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
