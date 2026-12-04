@@ -2415,7 +2415,8 @@ mod tests {
         // and kuna-prefixed-unsized / a <prefix>__<runtime name> stub whose symbol states no size is no-return
         // and kuna-riscv64-int-float-struct, kuna-riscv32-int-float-struct / an integer + float struct in a0 + fa0
         // and kuna-riscv-narrow-float-struct / a soft- or single-float RISC-V image keeps the integer convention for them
-        assert_eq!(count, 1027, "corpus file count drifted");
+        // and kuna-udtrap / an x86 ud2 or ud1 compiler trap ends the flow
+        assert_eq!(count, 1028, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

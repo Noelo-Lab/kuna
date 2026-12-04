@@ -447,6 +447,13 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// (kuna) Is `op` the BRANCHIND half of an x86 undefined instruction
+    /// (`ud2`, `ud1`, `ud0`) that ends the flow?  Matched, it becomes a
+    /// no-return halt.  See [`kuna_udtrap`](crate::kuna_udtrap).
+    fn is_ud_trap(&self, _fd: &Funcdata, _op: OpId) -> bool {
+        false
+    }
+
     /// (kuna) Is `op` the BRANCHIND half of a trap a Linux kernel `__bug_table`
     /// entry names? Matched, the trap's CALLOTHER and the entry are returned and
     /// the site prints as `BUG()` or `__WARN(file,line)`. See
@@ -1658,6 +1665,15 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                         }
                         let addr =
                             self.data.obank().get(curop).expect("brktrap: stale op").get_addr().clone();
+                        let halt = self.artificial_halt(&addr, pcodeop_flags::noreturn)?;
+                        self.data.op_dead_insert_after(halt, curop);
+                        self.data.op_destroy_raw(curop)?;
+                        cursor = Some(halt);
+                        continue;
+                    }
+                    if self.env.is_ud_trap(&self.data, curop) {
+                        let addr =
+                            self.data.obank().get(curop).expect("udtrap: stale op").get_addr().clone();
                         let halt = self.artificial_halt(&addr, pcodeop_flags::noreturn)?;
                         self.data.op_dead_insert_after(halt, curop);
                         self.data.op_destroy_raw(curop)?;

@@ -1923,10 +1923,44 @@ both absent on a table built without
 BRANCHIND is destroyed. After a `__WARN` the instruction falls through, exactly
 as the trap handler resumes it; after a `BUG()` the flow plants the artificial
 no-return halt a call that never returns gets, as `brktrap` does. A trap the
-table does not name (an `__builtin_trap`, a KGDB or kprobes breakpoint) keeps
-its rendering, and an image with no `__bug_table` pays one empty-list test per
-BRANCHIND. The AArch64 `#0x800` the previous paragraph leaves alone is matched
-here only through a table entry. Exercised by `tests/stages/kuna-kernelbug.xml`.
+table does not name (an `__builtin_trap`, a KGDB or kprobes breakpoint) is left
+to `brktrap` on AArch64 and to `udtrap` (next paragraph) on x86, and an image
+with no `__bug_table` pays one empty-list test per BRANCHIND. The AArch64
+`#0x800` the previous paragraph leaves alone is matched here only through a
+table entry. Exercised by `tests/stages/kuna-kernelbug.xml`.
+
+**(kuna) A compiler's x86 `ud2` or `ud1` trap ends the flow — always on,
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_udtrap.rs
+(is_ud_trap_branchind)`.** x86 SLEIGH lowers each undefined instruction as
+AArch64 lowers `brk`: `target = invalidInstructionException(); goto [target];`
+(`ia.sinc`, `:UD0`, `:UD1`, `:UD2`). A trap the `__bug_table` does not name
+therefore took the jump-as-call path, and its function returned whatever the
+call leaves in `rax`: clang -O2's `add edi,esi; jo 1f; mov eax,edi; ret; 1: ud2`
+(an `__builtin_add_overflow` checked add ending in `__builtin_trap`) returned
+`(*v1)()` on its trap path, and `free(p); __builtin_trap();` read as a free
+followed by a call to somewhere unknown. That return is false: the processor
+raises `#UD` at the instruction, and the process dies with `SIGILL`. A compiler
+emits an undefined instruction only where control must not continue: `ud2` is
+`llvm.trap` (clang's `__builtin_trap`, Rust's `abort`) and GCC's
+`__builtin_trap`, and `ud1` is `llvm.ubsantrap` (`-fsanitize-trap`). So the fix
+carries no option. Decision rule, asked in `FlowInfo::xref_control_flow` after
+the `kernelbug` and `brktrap` matches: a BRANCHIND that jumps through exactly
+the storage an `invalidInstructionException` CALLOTHER with no operand wrote in
+the same instruction, with no other write of that storage in between
+(`kuna_brktrap.rs (trap_producer)`). The one exception is a `ud2` followed by
+the bytes `xen` or `kvm`
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_udtrap.rs
+(is_emulation_prefix)`): that is Xen's `XEN_EMULATE_PREFIX` or KVM's
+forced-emulation prefix, after which the hypervisor emulates the next
+instruction and resumes, so it keeps the jump-as-call. The matched BRANCHIND
+becomes the artificial no-return halt a call that never returns gets, as for
+`brktrap`; the CALLOTHER stays and prints as an `invalidInstructionException();`
+statement, and the trap path contributes no return value. A kernel can also
+resume past a `ud1` sanitizer trap (`CONFIG_UBSAN_TRAP`) or a kCFI `ud2` under
+`CONFIG_CFI_PERMISSIVE`, which no `__bug_table` names; those end the flow here
+too. Only the x86 specs define `invalidInstructionException`; elsewhere the
+lookup of its user-op index fails before any op is walked. Exercised by
+`tests/stages/kuna-udtrap.xml`.
 
 **(kuna) The x86-64 `SYSCALL` user-op's ABI effects — `option x64syscall`,
 default `on`, x86-64-gated (DIV-152),
