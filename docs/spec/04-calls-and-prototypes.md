@@ -10156,6 +10156,75 @@ a floating output entry that a narrow write fills, so the rule changes nothing
 elsewhere. The stage test
 `tests/stages/gh873-zerofillreturn-a64.xml` runs clang and gcc AArch64 code.
 
+### (kuna) A constant word returned in the 64-bit return register (`kuna_wordreturn.rs`)
+
+x86-64 and AArch64 write the low 32 bits of a general register by zeroing the
+rest: `mov $0xffffffff,%eax`, `xor %eax,%eax` and `mov w0,#-1` leave a word in
+`rax` or `x0`. A function that returns a 4-byte value through such writes
+recovers the 8-byte register as its output trial, and upstream narrows the
+RETURN to the word with the return pull of `SubvariableFlow` (chapter
+[03](03-ssa-and-simplification.md)), which starts at an op that makes the
+narrow value: the `INT_ZEXT` of `mov 0x10(%rdi),%eax`, a mask, a `SUBPIECE`.
+A constant leaves none. x86-64 lifts `mov $imm32,%eax` as one COPY of the
+8-byte constant, and the folding rules turn every other way of writing a
+constant word into the same COPY, so a function whose every RETURN hands back a
+constant kept the whole register and typed it by the unknown 8 bytes:
+`int status(..) { .. return -1; .. return 0; .. return 7; }` printed as
+`unsigned long status(..)` with `return 0xffffffff;`, while the same function
+with one computed path was narrowed to the word.
+
+`RuleWordReturn` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_wordreturn.rs`,
+in the `subvar` rule group, always on) starts the same pull at a RETURN of an
+8-byte general output register of the model, once return recovery is done and
+the output is not locked, when the register's upper half is known zero and
+unconsumed, every value every live RETURN hands back, through COPYs and
+MULTIEQUALs, is a COPY of a constant below 2^32, and one of those constants
+sets bit 31. That constant is what the instructions decide: a 64-bit `-1` is
+`mov $-1,%rax`, so a `0xffffffff` written through the low word is a 32-bit
+value, while `return 0;` and `return 7;` compile to the same `mov $7,%eax` for
+an `int` and a `long`. A function that returns only such small constants keeps
+the register, as before; e2fsprogs' `errcode_t` functions return `0` or a
+positive error number, and trimming them only to have every caller read all
+of `rax` back would decompile each caller twice. A compiler writes a constant
+through the low word, the shorter encoding, unless it is an address, so a
+constant that could be one keeps the register: one at or above 0x1000 that
+the image maps (a non-PIE `mov $global,%eax` is a 32-bit write of an
+address), and one below it only when it starts an embedded file (`blobs`).
+`lea` and `adrp` write the whole register, and below the first page a
+shared object's string can sit where a small integer would, so before heritage
+`seed` reads the instruction of each COPY of a constant from 1 to 0xfff into an
+8-byte return register and marks it (`pcodeop_addlflags::kuna_widecopy`) when
+the assembly names the whole register as its destination (`LEA RAX,[0x3a0]`,
+where `MOV EAX,0x3a0` names `EAX`); `RulePropagateCopy` carries the mark to a
+COPY that takes the marked COPY's constant, as the block duplication of a
+shared return does. It reads the instruction of a COPY or an OR of a constant
+that sets bit 31 the same way: gcc writes an AArch64 `unsigned long`'s
+`0xffffffff` as `mov x0,#0xffffffff` (an ORR from `xzr`) and its `0x80000000`
+as `mov x0,#0x80000000`, where an `int`'s `-1` is `mov w0,#-1`, so a constant
+an instruction writes through `x0` keeps the register. x86-64 and clang's
+AArch64 code write both through the low word. A value any RETURN computes, loads or receives from a call
+leaves the function to upstream's own trims. The pull itself is upstream's: it
+takes every RETURN to the word or none, it checks the dead-code consumption of
+each, and `kuna_zextreturn::zero_extended_word` (chapter
+[05](05-types.md)) keeps the whole register where the callers compute with
+it. In `decompile-all` the function's callers then settle what the binary
+cannot: `long f(..) { .. return 4294967295; }` compiles to the same
+`mov $0xffffffff,%eax`, and a caller adding the result in 64 bits makes
+`voidret` decompile it again with the register kept
+(`Funcdata::kuna_wide_return`). The rule runs only where a
+32-bit write zero-extends (`ArchContext::zext_word_writes`, x86-64 and
+AArch64): MIPS64 and RISC-V sign-extend a 32-bit result, so a zero-extended
+`0xffffffff` built there by `daddiu; dsll32; daddiu` is a 64-bit value. Go
+and Rust keep the register as well: their `int` and `usize` are eight bytes,
+and Rust returns a `None` reference or slice as a constant zero in `rax`.
+
+A callback slot that declares a wider return than the trimmed word
+(`pthread_create`'s `void *(*)(void *)` over a start routine that returns
+`NULL` through `xor %eax,%eax`) needs the bytes above the word zero at every
+RETURN (`callbacktype`); the trim's own record of a zero-extended word
+(`Funcdata::kuna_zext_word`, `OwnFacts::zero_above`) proves it where the walk
+over the instructions stops at an indirect jump.
+
 ### (kuna) A float returned in the low lane of `xmm0` (`kuna_floatlane.rs`)
 
 The System V and Windows x64 conventions return a `float` in `xmm0[0:4]` and a

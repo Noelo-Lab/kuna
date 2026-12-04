@@ -1261,6 +1261,10 @@ pub struct ArchContext {
     /// (kuna) The language is x86-64, whose float return is the low lane of
     /// `xmm0` (`p4_calls/kuna_floatlane.rs`).
     pub x64_float_lane: bool,
+    /// (kuna) The language is x86-64 or AArch64, where every write of a
+    /// general register's low 32 bits zeroes the rest
+    /// (`p4_calls/kuna_wordreturn.rs`).
+    pub zext_word_writes: bool,
     /// (kuna) The user-op indices the `SYSCALL` constructor emits, resolved once
     /// per program because the boundary `ArchContext` carries no userop table.
     /// A user-op a compiler spec specialized with its own `<callotherfixup>` is
@@ -1868,6 +1872,7 @@ impl ArchContext {
             x64_syscall: crate::p2_lift::kuna_x64syscall::X64SyscallMode::Off, // x64syscall (Architecture::reset_defaults sets the shipped default: on)
             x64_syscall_memory_target: false,
             x64_float_lane: false,
+            zext_word_writes: false,
             x64_syscall_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
             octeon_memory_userops: Vec::new(),
