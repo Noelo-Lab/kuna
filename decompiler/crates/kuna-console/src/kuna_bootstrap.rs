@@ -195,11 +195,12 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// Load a headerless image laid out by `map` into the target's default
     /// code space: each byte-backed region loads its bytes at its address,
     /// each zero-filled region reads as unknown memory, and the map's entries
-    /// seed function discovery under their names. `label` is a display name
-    /// for the loaded image and is never opened on disk. Needs a target, and
-    /// an ISA for a 32-bit ARM target. All regions share the default code
-    /// space (unified-space targets); addresses in `map` are in target address
-    /// units and scale to byte offsets on load.
+    /// and vector tables seed function discovery under their names. `label` is
+    /// a display name for the loaded image and is never opened on disk. Needs
+    /// a target, and an explicit ISA for a 32-bit ARM target unless `map`
+    /// declares Cortex-M vector tables (which imply Thumb mode). All regions
+    /// share the default code space (unified-space targets); addresses in
+    /// `map` are in target address units and scale to byte offsets on load.
     pub fn memory_map(&self, label: &str, map: &LoadMap) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         let _load = self.enter();
