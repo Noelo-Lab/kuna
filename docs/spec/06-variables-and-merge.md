@@ -2034,8 +2034,7 @@ the frame of a `struct stat` for an array of `char *` then has every pointer
 line up with `st_ino` or `st_nlink`, the record wins the slot on the preference
 order, and the pointers print as subscripts of integer members: man2html
 `scan_request` stored its words as `buf[0].st_ino = (unsigned long)(char *)&...`,
-sort's `main` declared `rlimit v56[18]`, and tail's `main` gave a `double` slot
-the type `pollfd`. With `libctypes` on (`MapState::libc_records`, set from
+and sort's `main` declared `rlimit v56[18]`. With `libctypes` on (`MapState::libc_records`, set from
 `ArchContext::libctypes` in `funcdata_spacebase.rs`), `RangeHint::reconcile_with`
 first asks `decompiler/crates/kuna-decomp/src/p6_variables/kuna_libcslot.rs
 (fits)`. Beside a laid-out record, or an array of one, a hint must start where a
@@ -2047,9 +2046,14 @@ and an untyped hint proves nothing. Two different libc records share a slot
 only where one is the other's member (`act.sa_mask`, a `sigset_t`). A
 hint that fails does not line up, so the merge concedes exactly as it would for
 the fieldless shell, and two fixed hints at one offset concede rather than let
-the record win on type order alone (`RangeHint::merge_with`). With the option
-off, or between hints neither of which is a laid-out libc record, nothing
-changes.
+the record win on type order alone (`RangeHint::merge_with`). The concession
+holds for the rest of the merged range (`restructure` passes `refuse_records`):
+a later record hint there, typically the open hint the record's own address
+leaves, concedes too, where the unknown type the first concession left would
+otherwise prove nothing and let it win. A `pollfd` and a `double` whose address
+goes to a parser share one word at `-O2`, and the record's open hint used to
+take the slot from the double. With the option off, or between hints neither of
+which is a laid-out libc record, nothing changes.
 
 **Mixed-width indexed integer storage.** A fixed integer read can name only
 part of an indexed element: a loop may write six eight-byte cells and then

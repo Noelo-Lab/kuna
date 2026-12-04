@@ -12,7 +12,13 @@
  *     (`getenv` and `strdup` results, typed by their prototypes). Every
  *     pointer lines up with an 8-byte integer member, and the laid-out record
  *     used to take the whole slot, so the pointers were stored into
- *     `buf.st_dev` and `buf.st_ino` and `show` was handed `&buf`.
+ *     `buf.st_dev` and `buf.st_ino` and `show` was handed `&buf`;
+ *   - `pace` is built with `optimize("O2")`, so gcc puts its `struct pollfd`
+ *     and its `double` in one frame word: the record is written as one 8-byte
+ *     constant and handed to `poll`, the double is filled by `parse_interval`
+ *     and read back whole (coreutils `tail`'s `check_output_alive` and
+ *     `sleep_interval`). Every value in the word used to take the type
+ *     `pollfd`, and the double was read as a union pun of the record.
  *
  * `noinline` keeps both out of `main`, so each one is a function the stage
  * script can load by name out of `.symtab`.
@@ -21,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -70,6 +77,30 @@ __attribute__((noinline)) int child(const char *cmd, int login)
     return show(argv);
 }
 
+__attribute__((noinline)) int parse_interval(const char *s, double *out)
+{
+    *out = strtod(s, NULL);
+    return *out > 0;
+}
+
+__attribute__((noinline, optimize("O2"))) long pace(int fd, const char *arg)
+{
+    long r = 0;
+    if (fd >= 0) {
+        struct pollfd pfd;
+        pfd.fd = STDOUT_FILENO;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        r = poll(&pfd, 1, fd) * 10 + (pfd.revents & POLLOUT);
+    } else {
+        double interval;
+        if (!parse_interval(arg, &interval) || interval < 0.5)
+            interval = 0.5;
+        r = (long)(interval * 4);
+    }
+    return r;
+}
+
 int main(int argc, char **argv)
 {
     int fds[2];
@@ -79,5 +110,6 @@ int main(int argc, char **argv)
         return 1;
     printf("%d %d\n", small_mask(fds[0], 5), small_mask(fds[1], 2));
     printf("%d %d\n", child(argc > 1 ? argv[1] : NULL, 1), child("ls", 0));
+    printf("%ld %ld\n", pace(fds[0], NULL), pace(-1, argc > 1 ? argv[1] : "0.25"));
     return 0;
 }

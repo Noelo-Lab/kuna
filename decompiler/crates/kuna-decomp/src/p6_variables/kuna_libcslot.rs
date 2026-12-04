@@ -19,6 +19,11 @@
 //! `sigset_t`, handed to `sigemptyset`). A hint that fails does not reconcile, and the
 //! merge goes on as it would for the fieldless shell; two fixed hints at one
 //! offset concede an unknown type rather than let the record win on type order.
+//! The concession holds for the rest of the merged range: a later record hint
+//! there, typically the open hint the record's own address leaves, concedes too
+//! rather than take an unknown that proves nothing. At `-O2` a `pollfd` and a
+//! `double` whose address goes to a parser share one word, and the record's
+//! open hint used to win the slot from the double.
 
 use std::rc::Rc;
 
@@ -35,6 +40,11 @@ pub(crate) fn fits(a: &Rc<Datatype>, a_start: i64, b: &Rc<Datatype>, b_start: i6
         (Some(r), None) => Some(holds(a, &r, b_start - a_start, b)),
         (_, Some(r)) => Some(holds(b, &r, a_start - b_start, a)),
     }
+}
+
+/// Is `t` a laid-out libc record, or an array of one?
+pub(crate) fn is_record(t: &Rc<Datatype>) -> bool {
+    record(t).is_some()
 }
 
 /// The laid-out libc record `t` is, or is an array of.

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6290,
-    6290
+    6292,
+    6292
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2064,6 +2064,8 @@
     "data:LIBCTYPES #53: and no argument anywhere in this file names an undeclared stack location",
     "data:LIBCTYPES #54: glibc, the getenv results are not stored into the integer members of the stat that shared their slot",
     "data:LIBCTYPES #55: glibc, the slot stays the words the program stores pointers into",
+    "data:LIBCTYPES #56: in both passes the word pace's pollfd and double share is the double",
+    "data:LIBCTYPES #57: and that word is neither declared pollfd nor read as a pun of one",
     "data:LIBCTYPES #5: the DWARF layout of `stat` reads the same in both passes -- the named table adopted it instead of shadowing it",
     "data:LIBCTYPES #6: and neither aggregate a DWARF definition already described fell back to an offset-named field",
     "data:LIBCTYPES #7: on a binary whose DWARF DOES define the stream type, that definition is what the table points at",

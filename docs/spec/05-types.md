@@ -843,7 +843,18 @@ its `struct sigaction` with an inlined word loop from `&act`; at 0x88 the loop
 meets `sa_flags`, four bytes wide, so the loop's pointer is not a `sigaction *`
 and no longer prints `v29 = (sigset_t *)&v29->sa_mask` (an incompatible
 assignment), and the parameter it was copied from keeps its own structure. The
-vote keeps the permissive rule, so the call still names the record. **A ctype
+vote keeps the permissive rule, so the call still names the record. **A record
+held by value goes only onto a value that is not a scalar** (`holds_a_scalar`,
+propagation and the spacebase reference both). Among the values a Varnode's
+copies, phis and indirect effects join, in either direction, arithmetic, a
+comparison, a float operation, a branch condition or an address computed from
+the value makes it a scalar: a record is copied whole and read member by member.
+At `-O2` coreutils `tail` passes one frame word to `poll` as an inlined
+`struct pollfd` and to `xstrtod` and `xstrtoumax` as `sleep_interval` and
+`n_units`. `propagate_ref` gave every value in that word the `pollfd` piece of
+the typed address, and the record rode the phis into fourteen locals, held in
+`xmm` registers among others, one of them tested as a condition. The double and
+the count now keep `double`, as with the option off. **A ctype
 table pointer goes only where it is read as one** (`reads_the_table_pointer`).
 `__ctype_b_loc()` returns an `unsigned short **` the program loads a pointer at
 offset 0 from and never writes through. At `-O2` tar's `from_header` keeps that

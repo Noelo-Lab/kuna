@@ -507,7 +507,7 @@ impl RangeHint {
         space: &Rc<AddrSpace>,
         type_factory: &dyn TypeFactory,
     ) -> KunaResult<bool> {
-        self.merge_with(b, space, type_factory, false)
+        self.merge_with(b, space, type_factory, false, false)
     }
 
     /// [`Self::merge`], reconciling with [`Self::reconcile_with`]; two fixed
@@ -518,13 +518,16 @@ impl RangeHint {
         _space: &Rc<AddrSpace>,
         type_factory: &dyn TypeFactory,
         libc_records: bool,
+        refuse_records: bool,
     ) -> KunaResult<bool> {
         let did_reconcile: bool;
         let res_type: i32; // 0=this, 1=b, 2=confuse
 
         if self.contain(b) {
             did_reconcile = self.reconcile_with(b, libc_records)?;
-            if !did_reconcile && self.start != b.start {
+            if refuse_records && !self.is_type_lock() && crate::p6_variables::kuna_libcslot::is_record(&b.type_) {
+                res_type = 2;
+            } else if !did_reconcile && self.start != b.start {
                 res_type = 2;
             } else if !did_reconcile
                 && libc_records
@@ -1867,6 +1870,7 @@ impl ScopeLocal {
         crate::p6_variables::kuna_arrayextent::settle(state, &self.space, types);
         let mut cur: RangeHint = state.next().clone();
         let mut cur_end = cur.sstart.wrapping_add(cur.size as int8);
+        let mut conceded = false;
         while state.get_next() {
             let next: RangeHint = state.next().clone();
             let next_end = next.sstart.wrapping_add(next.size as int8);
@@ -1874,9 +1878,11 @@ impl ScopeLocal {
             if next.sstart < cur.sstart.wrapping_add(cur.size as int8) {
                 // Do the ranges intersect — union them.
                 let was_open = cur.range_type == RangeType::Open;
-                if cur.merge_with(&next, &self.space, types, state.libc_records)? {
+                let misfit = state.libc_records && cur.libc_misfit(&next);
+                if cur.merge_with(&next, &self.space, types, state.libc_records, conceded)? {
                     overlap_problems = true;
                 }
+                conceded |= misfit;
                 cur_end = cur_end.max(next_end);
                 let aggregate = matches!(
                     cur.type_.get_metatype(),
@@ -1906,6 +1912,7 @@ impl ScopeLocal {
                     if self.adjust_fit(&mut fit) && fit.size == closed.size {
                         cur_end = cur_end.max(closed.sstart.wrapping_add(closed.size as int8));
                         cur = closed;
+                        conceded = false;
                         continue;
                     }
                 }
@@ -1927,6 +1934,7 @@ impl ScopeLocal {
                 }
                 cur = next;
                 cur_end = next_end;
+                conceded = false;
             }
         }
         // The last range is artificial so we don't build an entry for it.

@@ -55,6 +55,16 @@
 //! `v29 = (sigset_t *)&v29->sa_mask`. The vote keeps the permissive rule, so the
 //! record itself is still named.
 //!
+//! A laid-out record held by value goes only onto a value that is not a scalar
+//! ([`holds_a_scalar`]). Arithmetic, a comparison, a float operation or an
+//! address computed from the value, anywhere among the values its copies, phis
+//! and indirect effects join, makes it one: a record is copied whole and read
+//! member by member. At `-O2` coreutils `tail` passes the same frame word to
+//! `poll` as an inlined `struct pollfd` and to `xstrtod` and `xstrtoumax` as
+//! `sleep_interval` and `n_units`. The spacebase reference typed every value in
+//! that word `pollfd`, and the record rode the phis into fourteen locals, one of
+//! them tested as a condition.
+//!
 //! And a ctype table pointer goes only where it is read as one
 //! ([`reads_the_table_pointer`]). `__ctype_b_loc()` returns an
 //! `unsigned short **` that is loaded, a pointer at offset 0, and never written
@@ -100,14 +110,117 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     if is_pointer_pair(ct) {
         return shares_a_ctype_result(data, vn) && !reads_the_table_pointer(data, vn, ct.get_size());
     }
+    if record_value(ct) {
+        return holds_a_scalar(data, vn);
+    }
     let Some(size) = libc_pointee_size(ct) else { return false };
-    if outgrows_frame(data, vn, size) || reached_outside(data, vn, size) {
+    if outgrows_frame(data, vn, size) {
+        return true;
+    }
+    let Some((accesses, places, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return false };
+    if outside(&accesses, &places, size) {
         return true;
     }
     match ct.get_ptr_to() {
-        Some(record) if laid_out(&record) => !steps_through_members(data, vn, &record),
+        Some(record) if laid_out(&record) => !steps_through_members(&accesses, &record),
         _ => false,
     }
+}
+
+/// Is `ct` a laid-out libc record, or an array of them, held by value?
+fn record_value(ct: &Datatype) -> bool {
+    match ct.get_array_base() {
+        Some(base) => record_value(&base),
+        None => laid_out(ct),
+    }
+}
+
+/// Does `vn`'s value, followed through copies, phis and indirect effects in both
+/// directions, come from or go into arithmetic, a comparison, a float operation
+/// or an address? A record is copied whole and read member by member, so such a
+/// value is a scalar that shares the record's frame slot. A walk that runs out of
+/// budget proves nothing.
+fn holds_a_scalar(data: &Funcdata, vn: VarnodeId) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+    let mut work = vec![vn];
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        if seen.len() > 256 {
+            return false;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        if let Some(op) = node.get_def().and_then(|d| data.obank().get(d)) {
+            match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.extend(op.get_in(0)),
+                OpCode::CPUI_MULTIEQUAL => work.extend((0..op.num_input()).filter_map(|i| op.get_in(i))),
+                code if scalar(code) => return true,
+                _ => {}
+            }
+        }
+        for r in node.descend_iter() {
+            let Some(op) = data.obank().get(r) else { continue };
+            match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => work.extend(op.get_out()),
+                OpCode::CPUI_INDIRECT if op.get_in(0) == Some(v) => work.extend(op.get_out()),
+                OpCode::CPUI_LOAD | OpCode::CPUI_STORE if op.get_in(1) == Some(v) => return true,
+                code if scalar(code) => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// The operations no record value takes part in whole.
+fn scalar(code: kuna_num::opcodes::OpCode) -> bool {
+    use kuna_num::opcodes::OpCode::*;
+    matches!(
+        code,
+        CPUI_INT_EQUAL
+            | CPUI_INT_NOTEQUAL
+            | CPUI_INT_LESS
+            | CPUI_INT_LESSEQUAL
+            | CPUI_INT_SLESS
+            | CPUI_INT_SLESSEQUAL
+            | CPUI_INT_ADD
+            | CPUI_INT_SUB
+            | CPUI_INT_CARRY
+            | CPUI_INT_SCARRY
+            | CPUI_INT_SBORROW
+            | CPUI_INT_2COMP
+            | CPUI_INT_NEGATE
+            | CPUI_INT_MULT
+            | CPUI_INT_DIV
+            | CPUI_INT_SDIV
+            | CPUI_INT_REM
+            | CPUI_INT_SREM
+            | CPUI_BOOL_NEGATE
+            | CPUI_BOOL_AND
+            | CPUI_BOOL_OR
+            | CPUI_BOOL_XOR
+            | CPUI_CBRANCH
+            | CPUI_FLOAT_EQUAL
+            | CPUI_FLOAT_NOTEQUAL
+            | CPUI_FLOAT_LESS
+            | CPUI_FLOAT_LESSEQUAL
+            | CPUI_FLOAT_NAN
+            | CPUI_FLOAT_ADD
+            | CPUI_FLOAT_SUB
+            | CPUI_FLOAT_MULT
+            | CPUI_FLOAT_DIV
+            | CPUI_FLOAT_NEG
+            | CPUI_FLOAT_ABS
+            | CPUI_FLOAT_SQRT
+            | CPUI_FLOAT_INT2FLOAT
+            | CPUI_FLOAT_FLOAT2FLOAT
+            | CPUI_FLOAT_TRUNC
+            | CPUI_FLOAT_CEIL
+            | CPUI_FLOAT_FLOOR
+            | CPUI_FLOAT_ROUND
+    )
 }
 
 /// Is `vn` a constant frame address the `size`-byte aggregate would run past
@@ -137,8 +250,7 @@ fn outgrows_frame(data: &Funcdata, vn: VarnodeId, size: i64) -> bool {
 
 /// Does every access through `vn` that steps by less than `record` meet one
 /// member of its own width at each step from where it starts?
-fn steps_through_members(data: &Funcdata, vn: VarnodeId, record: &Rc<Datatype>) -> bool {
-    let Some((accesses, _, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return true };
+fn steps_through_members(accesses: &[crate::kuna_protoorder::Access], record: &Rc<Datatype>) -> bool {
     let size = record.get_size() as i64;
     accesses.iter().all(|a| {
         let step = a.stride.abs();
@@ -270,6 +382,10 @@ fn reached_outside(data: &Funcdata, vn: VarnodeId, size: i64) -> bool {
     let Some((accesses, places, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else {
         return false;
     };
+    outside(&accesses, &places, size)
+}
+
+fn outside(accesses: &[crate::kuna_protoorder::Access], places: &[(i64, i64)], size: i64) -> bool {
     places.iter().any(|&(at, stride)| !fits(at, stride, 1, size))
         || accesses.iter().any(|a| !fits(a.at, a.stride, a.size as i64, size))
 }

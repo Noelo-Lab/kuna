@@ -138,7 +138,12 @@
     pointer lines up with an integer member, and the record once won the slot,
     so the pointers were stored into `buf.st_dev` and `buf.st_ino`; a pointer
     now shares a record's slot only on a pointer member, so the slot stays the
-    words the program stores (#54, #55).
+    words the program stores (#54, #55). `pace` keeps a `struct pollfd` and a
+    `double` in one frame word. Every value in the word once took the type
+    `pollfd` from the record's typed address, and the double was read as a
+    union pun of the record; a record held by value now goes only onto a value
+    that is never compared, added or converted, so in both passes the word is
+    the double and the record's stores go through its address (#56, #57).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -385,6 +390,9 @@ c3
   <com>load function child</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function pace</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option libctypes glibc</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_slots_x86_64</com>
@@ -394,6 +402,9 @@ c3
   <com>decompile</com>
   <com>print C</com>
   <com>load function child</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pace</com>
   <com>decompile</com>
   <com>print C</com>
   <com>quit</com>
@@ -452,4 +463,6 @@ c3
 <stringmatch name="LIBCTYPES #53: and no argument anywhere in this file names an undeclared stack location" min="0" max="0">&amp;Stack[0-9a-f]+</stringmatch>
 <stringmatch name="LIBCTYPES #54: glibc, the getenv results are not stored into the integer members of the stat that shared their slot" min="0" max="0">buf\.st_(dev|ino) =</stringmatch>
 <stringmatch name="LIBCTYPES #55: glibc, the slot stays the words the program stores pointers into" min="1" max="1">\*\(char \*\*\)buf = getenv\("SHELL"\);</stringmatch>
+<stringmatch name="LIBCTYPES #56: in both passes the word pace's pollfd and double share is the double" min="2" max="2">float8 v[0-9]+; // ax \| stack - 0x18 \| xmm0_qa</stringmatch>
+<stringmatch name="LIBCTYPES #57: and that word is neither declared pollfd nor read as a pun of one" min="0" max="0">(pollfd v[0-9]+; // ax \| stack - 0x18|union \{ pollfd from; float8 to; \})</stringmatch>
 </decompilertest>
