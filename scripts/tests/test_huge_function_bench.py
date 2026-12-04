@@ -1,3 +1,4 @@
+import os
 import signal
 import sys
 import tempfile
@@ -8,6 +9,7 @@ from pathlib import Path
 from scripts.huge_function_bench import measure
 
 
+@unittest.skipUnless(os.name == "posix", "measure() reads rusage and kills a process group")
 class MeasurementTests(unittest.TestCase):
     def test_failed_child_keeps_diagnostics_and_status(self):
         with tempfile.TemporaryDirectory() as directory:

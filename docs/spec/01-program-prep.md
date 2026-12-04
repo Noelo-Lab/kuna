@@ -331,7 +331,21 @@ III hard-float profiles select the `hard` compiler model. Plus requires its
 distinct ISA-extension declaration: indistinguishable legacy flags retain the
 base Octeon target. Conflicting, incomplete or unsupported profiles require an
 explicit target, which always takes precedence. Legacy vendor FP header bits
-do not override standard attributes. The shared reader in
+do not override standard attributes. When automatic N32/N64 selection fails
+with a nonzero machine field, the error includes the full ELF `e_flags` and
+the masked machine value (`e_flags & 0x00ff0000`). It reports the ISA extension
+from the ABI-flags record separately, including a recognized Octeon name, or
+explains that the record is absent or invalid. An extension declaration does
+not make an unsupported nonzero machine field an alias for that CPU.
+The diagnostic also checks sections of type `SHT_MIPS_ABIFLAGS` under other
+names. It labels their evidence separately from named sections and segments.
+An extra section describing the same file offset and length as a named
+section or segment refers to the same record; it contributes no second source.
+For each group it reports any common ISA extension, malformed records and
+conflicts. If extensions within a group differ, it reports that the group
+has no unique ISA extension. A malformed record cannot hide a readable
+declaration from either group.
+The shared reader in
 `decompiler/crates/kuna-analysis/src/loader/kuna_mipsabi.rs` accepts matching
 section and `PT_MIPS_ABIFLAGS` records, rejects malformed or conflicting records,
 and treats FP ANY as unspecified. Call recovery uses the same evidence, including
@@ -1006,7 +1020,8 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   and preserve its delay-slot arguments. The relocation encoder handles generic
   absolute, relative, PLT-relative, and image-offset fields at 8/16/32/64 bits in
   the object's byte order, plus the instruction fields and ABI formulas for ARM
-  `CALL`/`JUMP24`/Thumb branches/`REL32`/`PREL31`, AArch64 branch/page/low-12
+  `CALL`/`JUMP24`, Thumb branches, PC-relative literal loads and address
+  materialization, `MOVW`/`MOVT`, `REL32`/`PREL31`, AArch64 branch/page/low-12
   forms, PowerPC `REL24`/`PLTREL24`/`LOCAL24PC`/`ADDR24` calls (32- and 64-bit;
   a `-fPIC` object's `PLTREL24` addend locates the caller's `.got2` for the
   linker's call stub and is not added to the target), the 14-bit conditional
@@ -1145,7 +1160,18 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   cross-state jump cannot make that transition in place, so it is left
   untouched and reported as requiring a linker veneer instead of being encoded
   as a branch in the wrong instruction set. Untyped and undefined targets do
-  not infer state from their synthetic slot address. AArch64 branch, page, and
+  not infer state from their synthetic slot address. Thumb `THM_PC8` and
+  `THM_PC12` relocate the address of a PC-relative load from the aligned PC
+  base. `THM_PC8` writes a forward word-scaled offset; `THM_PC12` can encode
+  either sign. `THM_ALU_PREL_11_0` relocates `ADR.W` from the same aligned base
+  and selects `ADDW` or `SUBW` from the result. `THM_MOVW_ABS_NC` and
+  `THM_MOVT_ABS` write the low and high halves of the resolved absolute value,
+  respectively. The low half and `ADR.W` carry the state bit of a typed Thumb
+  function; an ordinary data address keeps its own low bit. `THM_JUMP11` writes
+  a signed halfword-scaled displacement and cannot jump to an ARM-state
+  function without a veneer. Unrepresentable offsets and invalid encodings
+  leave the field untouched and are reported in the loader diagnostics. These
+  rules apply to Kuna's native relocatable ELF loader. AArch64 branch, page, and
   low-12 relocations preserve the instruction's opcode/register fields, while
   PowerPC64 `REL24` and TOC-family relocations preserve big-endian instruction
   layout and DS-form low bits. SPARC `WDISP30` and `WPLT30` rewrite the 30-bit
@@ -2679,6 +2705,16 @@ funcsym stream:
   The commit also records each slot whose FunctionSymbol ends up no-return, and
   the flow makes a call through one direct (chapter [02](02-lift-and-flow.md)),
   so resolving it does not restart the function.
+  The pass also says what each slot's import is, from its undefined symbol's
+  type: a data object (`STT_OBJECT`, `STT_TLS`) joins the Mach-O data slots in
+  `data_import_slots`, and a function (`STT_FUNC`) goes in
+  `function_import_slots`, so a read of the slot's own value prints `&<import>`
+  or `<import>` (chapter [09](09-emission.md)). An untyped symbol, which a link
+  against no library that defines it leaves (a weak import, or every import of
+  a `-nostdlib` object), is neither. On every architecture neither is a slot
+  outside a read-only or RELRO-sealed segment (`sealed_slot`, the same test
+  `stable_slot` below makes on x86), which the program can reassign after
+  relocation: a `-z norelro` link keeps every slot's name.
   On x86 these address-keyed facts also require the whole slot to be in one
   readable file-backed load segment, either read-only or sealed by RELRO
   (`stable_slot`). A writable slot can be reassigned after relocation, so a
@@ -7051,8 +7087,11 @@ every other binary's pass list is byte-identical to before the pass existed):
   cannot escape that directory.
 
   The gate is what makes the search safe to run by default, and it runs per
-  candidate: a `.pdb` is applied only when its own `pdb_information().guid/age`
-  equals the PE's record, so a stale sidecar left beside a rebuilt binary, or an
+  candidate: a `.pdb` is applied only when its own GUID (`pdb_information().guid`)
+  and age equal the PE's record — the age being the DBI stream header's
+  (`debug_information().age()`), which the linker wrote, not the information
+  stream's, which a tool rewriting the `.pdb` later raises (Microsoft's stripped
+  public PDBs carry 2 or 3 there for an image that asks for 1) — so a stale sidecar left beside a rebuilt binary, or an
   unrelated `.pdb` that happens to share the name, is skipped rather than applied —
   wrong names are worse than no names. A skipped-because-mismatched candidate gets
   one `[kuna pdb]` line on stderr naming it: once the search is automatic, silence
@@ -10965,10 +11004,11 @@ a function in. The composition itself is a one-instruction constant fold over
 **both** a pool word and a constant the instruction materialised from its own
 address contributed to it (`inst_start + 8` on A32, `+ 4` on Thumb). That second taint is the whole guard: `add r0,r0,#4`
 on the same word can land on a real literal, and only the missing PC separates it
-from a reference. A value that stays in a temporary is not reported, for the same
-reason PIC base folding does not report one — the GOT idiom `ldr r1,[pool]; ldr
-r1,[pc,r1]` composes its slot address into a temporary and dereferences it, and
-the slot is not what the instruction formed.
+from a reference. A value that stays in a temporary is not reported as an
+address taken, for the same reason PIC base folding does not report one — the GOT
+idiom `ldr r1,[pool]; ldr r1,[pc,r1]` composes its slot address into a temporary
+and dereferences it, and the slot is not what the instruction formed. It is what
+the instruction reads, and that is filed as a read (below).
 
 The `checkOperands` address floor is deliberately not applied to the composed
 value. That floor asks whether an *immediate* is an address or an integer; here
@@ -11010,6 +11050,19 @@ instruction or knows a function at the even address, or when the nearest ARM
 mapping symbol at or below it is `$t`; a `$d` or `$a` there leaves it at its own
 address. An image with no mapping symbols says nothing either way, and the
 Thumb pointer, by far the commoner of the two, is assumed.
+
+Clang reaches a slot with no base register at all. A32 adds the pool word to the
+PC inside the load (`ldr r0,[pool]; ldr r0,[pc,r0]`), and Thumb composes the
+slot's own address and loads through it (`ldr r0,[pool]; add r0,pc; ldr
+r0,[r0]`). Each load files a read of the slot, and the slot's file word is
+followed exactly as it is through a base. The A32 sum is held in no register, so
+the load is what vouches for it: it is a read of whatever mapped address the PC
+and the pool word name, in `.got` or outside it, and it consumes the word as a
+displacement, so the word is not also filed as a pointer. Thumb's load must be
+through the composed address itself; that address plus an immediate is, like a
+base plus one, arithmetic that names nothing. Before this, a slot reached either
+way was referenced by no load, and `kuna xrefs --to` it answered with nothing or
+with the address-taken row alone.
 
 (kuna) **Accesses through a held address** (ARM only, always on):
 the slot's word, a PC-composed address and a GOTOFF address are each the address
@@ -11075,10 +11128,13 @@ agree. A pool word does not cross a branch, so a slot load reached by a branch, 
 GCC merges the tails of switch cases into one shared `ldr r3,[r6,r3]`, files
 nothing, even when every path brings the same offset. Code that a function walked
 later reaches by jumping into a body already walked is not part of that body's
-meet. A pool word the PC meets only inside an address (`ldr r3,[pc,r3]`, the A32
-read of a TLS initial-exec slot) composes nothing a register holds, so the slot is
-not read, and a word that is itself a mapped address keeps its pointer edge from
-the load. A position-independent static image with no GOT and no `.dynamic`
+meet. The A32 read of a TLS initial-exec slot is the same PC-relative pair, and
+GCC and Clang schedule the `mrc` that fetches the thread pointer between the two
+loads of the first one (`ldr r3,[pool]; mrc ...; ldr r3,[pc,r3]`). That
+user-defined operation ends the word's run, so that slot is not read and a word
+that is itself a mapped address keeps its pointer edge from the load. A second
+TLS slot whose pool load comes after the `mrc` is an ordinary pair, and its load
+is filed as the read of the slot it is. A position-independent static image with no GOT and no `.dynamic`
 section (code that touches only its own strings and statics) is read as
 firmware. And in an image stripped of its mapping symbols, a datum at an odd
 address inside an executable section is filed one byte low.

@@ -5566,6 +5566,9 @@ pub(crate) fn bootstrap_object(
     drop(parsed);
     sleigh.base_mut().unwrap().mapped_flow_boundary_image =
         kuna_decomp::kuna_mappedflowboundary::eligible_elf(&bytes, &arch_id);
+    // (kuna) A RISC-V header stating the soft- or single-float ABI drops the
+    // hard-float models' direct-field structure rules.
+    kuna_decomp::kuna_riscvfloatabi::apply(sleigh.base_mut().unwrap(), &bytes);
     let input_context_paints = install_input_isa(
         sleigh.base_mut().unwrap(),
         &arch_id,
@@ -5664,6 +5667,7 @@ pub(crate) fn bootstrap_object(
         &kuna_sleigh::loadimage::LoadImage::get_segments(&loader),
     );
     let globalref_ranges: Vec<(u64, u64)> = loader.data_object_ranges().to_vec();
+    let globalref_flash: Vec<(u64, u64)> = loader.flash_object_ranges().to_vec();
     let section_table = !loader.section_metadata().is_empty();
     let cstring_ranges: Vec<(u64, u64)> =
         kuna_decomp::kuna_cstringconst::literal_sections(
@@ -5903,6 +5907,7 @@ pub(crate) fn bootstrap_object(
 
     // (kuna `globalref`) ... and the sections a program's data objects live in.
     prog.arch_mut().globalref_ranges = std::rc::Rc::new(globalref_ranges);
+    prog.arch_mut().globalref_flash = std::rc::Rc::new(globalref_flash);
     prog.arch_mut().section_table = section_table;
     // (kuna `cstringconst`) ... and the sections that hold only string literals.
     prog.arch_mut().cstring_ranges = std::rc::Rc::new(cstring_ranges);
@@ -6238,6 +6243,7 @@ fn commit_analysis_output(
     }
     let code_space_index = code_space.get_index();
     prog.arch_mut().data_import_slots.extend(out.data_import_slots.iter().map(|&slot| (code_space_index, slot)));
+    prog.arch_mut().function_import_slots.extend(out.function_import_slots.iter().map(|&slot| (code_space_index, slot)));
 
     // 1a. Named data globals with a known byte size (`out.data_objects`, the DWARF
     //     top-level variables). Mapped into the global scope with an

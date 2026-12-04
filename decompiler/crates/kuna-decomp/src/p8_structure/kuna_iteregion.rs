@@ -187,6 +187,24 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
     out
 }
 
+/// Is `op` the assignment in an arm of a diamond [`ActionIteRegion`] would print
+/// as a conditional expression?
+pub(crate) fn is_arm(data: &Funcdata, op: OpId) -> bool {
+    if !data.get_arch().iteregion || data.sblocks_get_size() == 0 {
+        return false;
+    }
+    let Some(bb) = data.obank().get(op).and_then(|o| o.get_parent()) else { return false };
+    let g = data.sblocks_ref();
+    let mut cur = data.bblocks_ref().block(bb).get_copy_map();
+    while let Some(n) = cur {
+        if g.block(n).get_type() == BlockType::If {
+            return match_ite_assignment(data, n).is_some_and(|m| m.true_op == op || m.else_op == Some(op));
+        }
+        cur = g.block(n).get_parent();
+    }
+    false
+}
+
 /// If the structured node `n` is a narrow two-arm assignment diamond — a
 /// 3-component [`BlockIf`](crate::block::BlockKind::If) with no own goto, a
 /// single-`CBRANCH` condition leaf, and both clauses a single `COPY` to the same

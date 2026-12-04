@@ -931,6 +931,11 @@ pub struct ArchContext {
     /// anything there. Read by
     /// [`retype_call_targets`](crate::kuna_calltargettype::retype_call_targets).
     pub call_target_c: bool,
+    /// (kuna `callrettype`) The output language is C, which converts a `void *`
+    /// to or from a pointer to an object on assignment, so a refused call result
+    /// assigned across that pair needs no cast. Read by
+    /// [`refused_token`](crate::kuna_callrettype::refused_token).
+    pub call_ret_void_c: bool,
     /// (kuna `floatglobals`) The globals the program only moves through float
     /// registers, once the scan has run; read by
     /// [`float_only`](crate::kuna_floatglobals::float_only).
@@ -1042,6 +1047,10 @@ pub struct ArchContext {
     /// (kuna) Option `passthrough` `on` (not `bodies`): a declared import
     /// result an exported wrapper hands back is its return value.
     pub pass_through_imports: bool,
+    /// (kuna) Option `vcallthis`: an indirect call through the table of the
+    /// object in the first argument register passes that object
+    /// ([`crate::p4_calls::kuna_vcallthis`]).
+    pub vcall_this: bool,
     /// (kuna) `mixedtailret`: a value returned beside a claimed tail-call
     /// result is returned too.  Read by [`crate::p4_calls::kuna_mixedtailret`].
     pub mixed_tail_ret: bool,
@@ -1788,6 +1797,7 @@ impl ArchContext {
             ptr_ptr: false,              // (kuna) option ptrptr
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
+            call_ret_void_c: false,      // (kuna) option callrettype, C output
             float_globals: None,         // (kuna) option floatglobals
             float_globals_pending: false,
             float_globals_wanted: std::cell::Cell::new(false),
@@ -1840,6 +1850,7 @@ impl ArchContext {
             vararg_floats: Default::default(),
             narrow_ext: crate::kuna_narrowext::Rules::default(),
             pass_through: true, // (kuna) option passthrough (default on)
+            vcall_this: true, // (kuna) option vcallthis (default on)
             pass_through_imports: false, // (kuna) option passthrough `bodies` (default), not `on`
             mixed_tail_ret: false, // (kuna) option mixedtailret (default off)
             cache_return: true, // (kuna) option cachereturn (default on)

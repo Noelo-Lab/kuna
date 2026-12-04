@@ -605,6 +605,11 @@ pub struct ObjectLoadImage {
     /// the program's own data objects live in; see
     /// [`crate::loader::kuna_globalref`].
     data_objects: Vec<(u64, u64)>,
+    /// (kuna `globalref views`) Sorted, merged `[start, stop]` ranges of the
+    /// executable sections of an image that runs only Thumb code, where the
+    /// linker places constant data among the code; see
+    /// [`crate::loader::kuna_globalref::flash_object_ranges`].
+    flash_objects: Vec<(u64, u64)>,
     /// (kuna) Extra `[start, stop]` (inclusive) byte ranges to treat as *constant*
     /// (read-only) beyond the section-flag scan — the MIPS GOT external slots,
     /// whose static contents (the `.MIPS.stubs` stub addresses) the engine folds
@@ -1286,6 +1291,10 @@ impl ObjectLoadImage {
         let dynreloc_const: Vec<(u64, u64)> =
             dynrelocs.const_ranges.into_iter().filter(|(lo, _)| applied.contains(lo)).collect();
 
+        let flash_objects = crate::loader::kuna_globalref::flash_object_ranges(
+            &file,
+            sections.iter().map(|s| (s.vma, s.size, s.flags)),
+        );
         Ok(ObjectLoadImage {
             runtime_code_relocation: runtime_code_relocation(&file),
             filename: filename.to_string(),
@@ -1316,6 +1325,7 @@ impl ObjectLoadImage {
                 .map(|(addr, name)| (addr, String::from_utf8_lossy(&name).into_owned()))
                 .collect(),
             data_objects: crate::loader::kuna_globalref::merged_ranges(data_object_rows),
+            flash_objects,
             const_ranges,
             dynreloc_const,
             import_slots,
@@ -1520,6 +1530,7 @@ impl ObjectLoadImage {
             datasyms,
             data_exports: Vec::new(),
             data_objects,
+            flash_objects: Vec::new(),
             const_ranges: Vec::new(),
             // (kuna) The foldable-range exception list. `dynrelocs` itself is
             // linked-image only (a relocatable object's relocations are already
@@ -1641,6 +1652,13 @@ impl ObjectLoadImage {
     /// a program's own data objects live in ([`crate::loader::kuna_globalref`]).
     pub fn data_object_ranges(&self) -> &[(u64, u64)] {
         &self.data_objects
+    }
+
+    /// (kuna `globalref views`) Sorted, merged `[start, stop]` ranges of the
+    /// executable sections of a Thumb-only image, which hold its constant data
+    /// too ([`crate::loader::kuna_globalref::flash_object_ranges`]).
+    pub fn flash_object_ranges(&self) -> &[(u64, u64)] {
+        &self.flash_objects
     }
 
     /// (kuna) The image's import pointer slots as half-open `[lo, hi)` VMA
@@ -2045,7 +2063,7 @@ impl LoadImage for ObjectLoadImage {
                 r.1 = r.1.wadd(badjust);
             }
         }
-        for r in &mut self.data_objects {
+        for r in self.data_objects.iter_mut().chain(self.flash_objects.iter_mut()) {
             r.0 = r.0.wadd(badjust);
             r.1 = r.1.wadd(badjust);
         }
@@ -2083,9 +2101,9 @@ fn language_id_for(
     if let Some(target) = target {
         return Ok(target.as_bytes().to_vec());
     }
-    if let Some(id) = crate::loader::kuna_mipsocteon::language_id(file)
-        .map_err(|error| KunaError::lowlevel(format!("File: {filename}: {error}; pass an explicit --target")))?
-    {
+    let (octeon, mips_detail) = crate::loader::kuna_mipsocteon::probe(file);
+    let target_error = |reason: &str| KunaError::lowlevel(format!("File: {filename}: {reason}; pass an explicit --target"));
+    if let Some(id) = octeon.map_err(|reason| target_error(mips_detail.as_deref().unwrap_or(reason)))? {
         return Ok(id.into_bytes());
     }
     if let Some(id) = crate::loader::kuna_ppcaputarget::language_id(file) {
@@ -2138,6 +2156,9 @@ fn language_id_for(
     let id: String = match compose_language_id(arch, endian, model) {
         Some(id) => id,
         None => {
+            if let Some(detail) = mips_detail {
+                return Err(target_error(&detail));
+            }
             return Err(KunaError::lowlevel(format!(
                 "File: {filename} : unsupported machine {arch:?} \
                  (no kuna SLEIGH language; pass an explicit --target language id)"

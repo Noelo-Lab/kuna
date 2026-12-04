@@ -3268,6 +3268,16 @@ member access from pointer types, and `ruleaction_6.rs (RulePtraddUndo,
 RulePtrsubUndo)` in the main pool reverts them when the types they were built
 from degrade — the visible ping that the 7-pass ceiling exists to bound.
 
+A variable-length record (a struct ending in a flexible array member, which
+chapter 00's C grammar declares, and the TEB/PEB layouts) has no multiples:
+`AddTreeState` sizes it 0, so an indexed read `p->data[i]` becomes a PTRSUB to
+`data` plus the scaled index, whatever the element's width. The PTRSUB test
+`decompiler/crates/kuna-decomp/src/substrate/dtype.rs
+(Datatype::is_ptrsub_matching)` therefore takes any multiplier for such a
+record. Refusing one at least as large as the record, as it does for a fixed
+record, let `RulePtrsubUndo` remove each PTRSUB that `RulePtrArith` rebuilt,
+without end: `struct { int n; int data[]; }` read at `data[i]` never finished.
+
 ### A rounding user op takes and returns a float (`kuna_roundingops.rs`)
 
 p-code rounds a float to an integral float only toward minus infinity

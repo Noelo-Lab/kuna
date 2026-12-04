@@ -2896,19 +2896,30 @@ leaves the local's assignment dead.
 
 The slot's own value, used without a dereference, is the import's address: Swift
 passes a witness table, type metadata or a conformance descriptor to the runtime
-this way (`swift_getWitnessTable(conformance, type, args)`), and Objective-C a class
-object as a message receiver. With the option on, `PrintC::push_vn_explicit`
+this way (`swift_getWitnessTable(conformance, type, args)`), Objective-C a class
+object as a message receiver, and C code stores an import's address in a global or a
+table (`g_read = read`, `ops.recv = recv`), which `-fPIC` code loads from the
+import's ELF `GLOB_DAT` slot. With the option on, `PrintC::push_vn_explicit`
 (`decompiler/crates/kuna-decomp/src/p9_emit/printc.rs (import_slot_address)`)
-renders a read of a Mach-O import slot whose import is a data object (the slots
-`machodataslots` classifies from the import's mangling, chapter
-[01](01-program-prep.md)) as `&<import>` instead of `dat_<slot>`, named by the same
-`query_function` lookup. A function import's slot keeps its name, so a test of a weak
-function's address still reads the slot. It does so only for the value the loader
-put there: a read whose varnode is a function input, or comes from one through call
-side effects (`INDIRECT`) and joins (`MULTIEQUAL`); a value the function stored into
-the slot keeps the slot name. So do a read narrower than the slot and a read by an
-operator C does not apply to a pointer (a mask, a shift, a multiply or a division:
-`dat_<slot> | 1`, never `&<import> | 1`); an addition stays `&<import> + 8`.
+renders a read of an import slot whose import is a data object as `&<import>`
+instead of `dat_<slot>`, and one whose import is a function as `<import>`, named by
+the same `query_function` lookup. A slot is a data import's when `machodataslots`
+classifies it from the import's mangling or its ELF symbol is typed data, and a
+function import's when its ELF symbol is typed a function; an ELF slot is either
+only when the program cannot reassign it after relocation (read-only or RELRO,
+chapter [01](01-program-prep.md)), on every architecture. Any other slot keeps its name: a Mach-O
+function import's, and an ELF slot whose symbol is untyped, so a test of the address
+of a weak function no library defines still reads the slot. Before ELF function
+slots were rendered, every function import's slot kept its name for that reason. A
+weak function a linked library defines is typed, so crtstuff's `if
+(__cxa_finalize)`, which printed `if (dat_3ff8)`, now reads as its source does; C
+has no spelling for weak, so the name carries no mark of it. It does so only for the
+value the loader put there: a read whose varnode is a function input, or comes from
+one through call side effects (`INDIRECT`) and joins (`MULTIEQUAL`); a value the
+function stored into the slot keeps the slot name. So do a read narrower than the
+slot and a read by an operator C does not apply to a pointer (a mask, a shift, a
+multiply or a division: `dat_<slot> | 1`, never `&<import> | 1`); an addition stays
+`&<import> + 8`. Exercised by `tests/stages/kuna-importslotvalues.xml` for ELF.
 
 (kuna `cstringconst`, default on) A pointer-wide constant inside a string-literal
 section prints as the literal there, whatever type it reaches the printer with
@@ -4811,8 +4822,9 @@ the campaign baseline became `sub_e4ca((struct_2 *)0x2b080)` (572 such casts on
 the functions kuna and IDA both emit before the campaign, 1,118 after it). IDA
 prints `sub_E4CA(qword_2B080)` and no cast.
 
-`option globalref` (P9 sub-decision `constant-address-global`, default **on**)
-prints such a constant as `&dat_<addr>` — the name the unnamed-location leaf
+`option globalref` (P9 sub-decision `constant-address-global`, values `off`,
+`on` and `views`, default **views**, which is `on` plus the readings under
+*Views* below) prints such a constant as `&dat_<addr>` — the name the unnamed-location leaf
 already uses, or `DAT_%08x` under `namestyle ghidra` — and records the global as
 an object of the pointed-to type. The expression then has exactly the constant's
 pointer type, so the cast is gone because the object is declared at that type,
@@ -4835,7 +4847,16 @@ the Mach-O symbol-pointer and unwind sections. The merged ranges reach the
 engine as `infra/architecture.rs (Architecture::globalref_ranges)`, installed by
 the object bootstrap beside the `litpoolconst` ranges; every path without a
 section table leaves them empty, so the rule is inert for the XML datatest
-corpus. The ranges bound which constant addresses become `&dat_<addr>`; a
+corpus. Under `views` a second set of ranges joins them on one target: an
+M-profile ARM image (Thumb only, `kuna_armfloatabi.rs (thumb_only)`) links its
+constant data into the flash `.text` output section, as every Cortex-M startup
+script does, so its tables and strings lie inside an executable section that is
+not data. `decompiler/crates/kuna-analysis/src/loader/kuna_globalref.rs
+(flash_object_ranges)` gives the allocated executable sections of such an image,
+which reach the engine as `infra/architecture.rs (Architecture::globalref_flash)`;
+an even address there can start an object, an odd one is a Thumb code pointer
+and keeps its spelling (`reg(0x10035)`), and every other image has none. The
+ranges bound which constant addresses become `&dat_<addr>`; a
 `dat_<addr>` the body already reads or writes directly is declared wherever it
 lies, a GOT slot or an import address table entry included (*The declaration*
 below).
@@ -4918,6 +4939,37 @@ so under every `structheadless` value, `off` included; the other uses are judged
 without the record readers only while `structheadless` is on, and under `off`
 keep the refusal, so the one spelling `off` changes is the record reader's
 `(struct_0 *)0x4020`, which becomes `(struct_0 *)&dat_4020`.
+
+**Views.** Under `views`, an address the two-type or direct-access refusal
+would keep is judged again (`kuna_globalref.rs (Plan::judge_view)`): the
+object is declared at the one type the direct accesses at its start agree on,
+or as the unknown byte when the function never reads it directly, and every
+reader of another type reads the name through a cast, `zero((char
+*)&dat_30004030,0xc); seti((unsigned int *)&dat_30004030,a0);` beside
+`return dat_30004038 + dat_30004030;`, where `on` keeps both casts on
+`0x30004030`. A view never changes the type a direct access is declared at:
+that type is what the access computes with (the width of a compare, the
+extension of an argument passed on to a wider parameter), so it is the
+declaration, and the reader of another type is the one that takes the cast,
+`bumpi((int *)&dat_30004070)` beside `take(dat_30004070)`, an `unsigned int`
+passed to a `long`. Every direct access stays in the function's list of
+objects (`Plan::direct_objects`), so the header's choice across functions
+sees it (*The declaration* below). A direct access that overlaps the object
+at another start or type still refuses, and so does an address the function
+indexes or adds to or subtracts from (`Plan.indexed`, a `PTRADD`, `PTRSUB` or
+integer add reading it), since a biased base such as `tab - 1` need not start
+an object at all: those keep `on`'s verdict, so a table base the function
+indexes as `short` and also reads directly as an `unsigned short` stays
+`((short *)0x30004092)[a2 & 1]`. Finally `views` refuses the bound of a pointer walk
+(`kuna_globalref.rs (is_bound)`): a constant an ordering compare reads, or an
+equality whose other operand is a pointer stepped by a constant through
+copies, casts and joins (the cursor `p = p + 4`, or one an -O0 frame slot
+reloads). `for (p = arr; p != arr + 4; p++)` compares against the address one
+past the array, which is the start of whatever object follows it; `on` named
+it as that object, `v2 != &dat_30004060`, an `int *` against the `long` the
+next function declares there, and `views` keeps `v2 != (int *)0x30004060`.
+A list walk's head compare (`p = p->next` until `p == &head`) steps by a load,
+not a constant, and is still named.
 
 **The declaration.** `decompile_drive.rs (extract_global_objects)` reads back
 off the printer, after `print_c`, every address the function named and every
@@ -5121,6 +5173,20 @@ casts; with the option off the output is byte-identical to the build without it.
 On the 4,815 functions kuna and IDA both emit, casts fall from 45,126 to 44,001
 and no function gains one. Variables and types are untouched, so `type_match`
 cannot move (1,609 perfect functions in both arms of the 444-slice sweep).
+`views` against `on` over the 87,514 functions of the decbench corpus (x86-64
+and ARM Cortex-M at O0, O2 and O2-noinline) changes 1,702 bodies and no variable
+or type: 893 constant-address casts become a bare `&dat_<addr>`, 2,740 more
+addresses are named and keep the cast their reader needs, and 460 walk bounds
+`on` printed as the object after the array keep their address. Casts fall from
+469,295 to 468,874; 520 functions have fewer and 308 more, every one of them a
+walk bound. In every DWARF twin with a symbol table, no newly named address is
+a function entry or lies inside a function, and the headers of the six
+crazyflie exports declare no directly read `dat_<addr>` at another width or
+signedness than `on` does. Two
+limits remain: a Thumb function's own bytes read as data (a checksum over its
+code) are named `&dat_<addr>`, since the flash sections hold code as well as
+constants, and a string in flash prints as `&dat_<addr>` rather than as its
+literal.
 
 
 Declared function-pointer types retain their embedded prototype in C declarators.
