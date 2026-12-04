@@ -450,6 +450,11 @@ const STRUCT_SWEEP_MIN_LINES: usize = 2_000;
 /// [`CALLEE_VOTE_BUDGET_PCT`], so it never takes a redo from a committed type.
 const CALLER_PTR_BUDGET_PCT: usize = 2;
 
+/// (kuna `structheadless`) The same for a statement new only in records read
+/// past their start, which `structheadless off` never makes: those redos never
+/// take one from a statement the binary would get without them.
+const HEADLESS_VOTE_BUDGET_PCT: usize = 2;
+
 /// (kuna `calleevote`) What redoing this function is charged: the lines its
 /// first decompile printed.
 pub(super) fn redo_charge(code: Option<&str>) -> usize {
@@ -617,6 +622,7 @@ fn callee_vote_rounds(
     let printed = slots.printed();
     let mut budget = printed * CALLEE_VOTE_BUDGET_PCT / 100;
     let mut pointer_budget = printed * CALLER_PTR_BUDGET_PCT / 100;
+    let mut headless_budget = printed * HEADLESS_VOTE_BUDGET_PCT / 100;
     let opening = budget;
     let mut spent = 0usize;
     let mut redone = 0usize;
@@ -649,8 +655,13 @@ fn callee_vote_rounds(
         let (pointers_only, queue): (Vec<_>, Vec<_>) = queue
             .into_iter()
             .partition(|(_, key)| caller_ptr && prog.arch().kuna_calleevote.pointers_only(*key));
+        let (new_headless, queue): (Vec<_>, Vec<_>) =
+            queue.into_iter().partition(|(_, key)| prog.arch().kuna_calleevote.new_headless(*key));
         let (mut admitted, mut declined) = admit_within_budget(queue, &mut budget, &mut spent);
         let (more, refused) = admit_within_budget(pointers_only, &mut pointer_budget, &mut spent);
+        admitted.extend(more);
+        declined.extend(refused);
+        let (more, refused) = admit_within_budget(new_headless, &mut headless_budget, &mut spent);
         admitted.extend(more);
         declined.extend(refused);
         for (charge, key) in declined {

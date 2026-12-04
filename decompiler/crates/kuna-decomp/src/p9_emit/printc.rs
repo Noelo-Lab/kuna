@@ -12138,8 +12138,11 @@ impl PrintC {
                         return;
                     }
                 }
-                if let Some(addr) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
+                if let Some((addr, cast)) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
+                    let cast = cast && !self.options.nocasts;
+                    if cast { self.push_cast_open(&ct, op); }
                     self.push_global_ref_ir(arch, addr, op, vn);
+                    if cast { self.push_cast_close(&ct); }
                     return;
                 }
                 if self.out_lang == crate::kuna_lang::OutLang::Go {

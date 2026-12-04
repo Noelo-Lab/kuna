@@ -27,6 +27,13 @@
 //! pointed-to type is `void`, any reader for which C's implicit conversion from
 //! the declared object's pointer is not exactly the conversion the cast
 //! performed.
+//!
+//! A reader that takes the address as a pointer to a record `structsynth`
+//! measured is a view of the object, not a claim on its declaration: where the
+//! function also uses the address at another pointed-to type, or reads or
+//! writes the storage directly at another width, the global is declared at the
+//! type the other uses agree on and the record reader keeps its cast around the
+//! name, `(struct_0 *)&dat_4020`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -139,6 +146,10 @@ pub struct Plan {
     direct: Vec<Direct>,
     /// The pointed-to types each in-range constant address is read at.
     pointees: BTreeMap<u64, Seen>,
+    /// The same, leaving out the readers that point at a synthesized record.
+    plain: BTreeMap<u64, Seen>,
+    /// The addresses some reader takes as a pointer to a synthesized record.
+    viewed: HashSet<u64>,
     /// (kuna `elemptr`) The addresses this function indexes with a computed
     /// value: a constant that is the base of a `PTRADD` whose index is not.
     indexed: HashSet<u64>,
@@ -156,6 +167,8 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
     let mut numeric = HashSet::new();
     let mut direct = Vec::new();
     let mut pointees: BTreeMap<u64, Seen> = BTreeMap::new();
+    let mut plain: BTreeMap<u64, Seen> = BTreeMap::new();
+    let mut viewed = HashSet::new();
     let mut indexed = HashSet::new();
     let elem_held = if arch.elem_ptr { fd.kuna_elemptr_verdicts() } else { BTreeMap::new() };
     for vn in fd.vbank().iter_loc() {
@@ -177,6 +190,12 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
                 let Some(to) = ct.get_ptr_to() else { continue };
                 if arch.elem_ptr && fd.kuna_elemptr_objects() && is_indexed_base(fd, op, vn) {
                     indexed.insert(off);
+                }
+                if crate::kuna_structsynth::points_at_synthesized_record(&ct) {
+                    viewed.insert(off);
+                } else {
+                    let seen = plain.remove(&off);
+                    plain.insert(off, Seen::merge(seen, Rc::clone(&to), arch.elem_ptr));
                 }
                 let seen = pointees.remove(&off);
                 pointees.insert(off, Seen::merge(seen, to, arch.elem_ptr));
@@ -206,7 +225,7 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
         }
     }
     let trace = std::env::var_os("KUNA_GLOBALREF_TRACE").is_some();
-    Plan { on: true, trace, numeric, direct, pointees, indexed, minted: BTreeMap::new() }
+    Plan { on: true, trace, numeric, direct, pointees, plain, viewed, indexed, minted: BTreeMap::new() }
 }
 
 /// (kuna `elemptr`) Is `vn` the base of the `PTRADD` `op`, indexed by a value
@@ -227,7 +246,8 @@ fn reads_as_number(opcode: OpCode) -> bool {
 impl Plan {
     /// Decide whether the pointer-typed constant `vn` (value `off`, read by
     /// `op` at type `ct`) names a global, and record it. Returns the address to
-    /// name, or `None` to keep the upstream cast.
+    /// name and whether the name keeps a cast to `ct`, or `None` to keep the
+    /// upstream cast of the integer.
     pub fn decide(
         &mut self,
         fd: &Funcdata,
@@ -236,25 +256,35 @@ impl Plan {
         op: OpId,
         off: uintb,
         ct: &Rc<Datatype>,
-    ) -> Option<u64> {
+    ) -> Option<(u64, bool)> {
         if !self.on {
             return None;
         }
-        let verdict = self.judge(fd, arch, vn, op, off, ct);
+        let mut cast = false;
+        let mut verdict = self.judge(fd, arch, vn, op, off, ct, false);
+        if matches!(verdict, Err(Refusal::TwoTypes | Refusal::DirectAccess)) && self.viewed.contains(&off) {
+            cast = crate::kuna_structsynth::points_at_synthesized_record(ct);
+            verdict = self.judge(fd, arch, vn, op, off, ct, true);
+        }
         if self.trace {
             eprintln!(
                 "[globalref] {} 0x{off:x} {} {}",
                 fd.get_name(),
                 ct.get_name(),
                 match &verdict {
+                    Ok(()) if cast => "named-cast",
                     Ok(()) => "named",
                     Err(why) => why.as_str(),
                 }
             );
         }
-        verdict.ok().map(|()| off)
+        verdict.ok().map(|()| (off, cast))
     }
 
+    /// `view`: the address's synthesized-record readers are views of the
+    /// object the other uses declare, read through a cast, and the declaration
+    /// is theirs.
+    #[allow(clippy::too_many_arguments)]
     fn judge(
         &mut self,
         fd: &Funcdata,
@@ -263,6 +293,7 @@ impl Plan {
         op: OpId,
         off: uintb,
         ct: &Rc<Datatype>,
+        view: bool,
     ) -> Result<(), Refusal> {
         if off == 0 || ct.get_metatype() != type_metatype::TYPE_PTR || ct.get_word_size().unwrap_or(1) != 1 {
             return Err(Refusal::NotAPointer);
@@ -280,11 +311,22 @@ impl Plan {
         if self.numeric.contains(&off) {
             return Err(Refusal::Numeric);
         }
-        let object = self.pointees.get(&off).ok_or(Refusal::NotAPointer)?.object().ok_or(Refusal::TwoTypes)?;
-        if matches!(object.get_metatype(), type_metatype::TYPE_CODE | type_metatype::TYPE_SPACEBASE) {
+        let seen = self.pointees.get(&off).ok_or(Refusal::NotAPointer)?;
+        let object = match seen.object() {
+            Some(object) if !view => Some(object),
+            None if !view => return Err(Refusal::TwoTypes),
+            _ => match self.plain.get(&off) {
+                None => None,
+                Some(plain) => Some(plain.object().ok_or(Refusal::TwoTypes)?),
+            },
+        };
+        if object
+            .as_ref()
+            .is_some_and(|o| matches!(o.get_metatype(), type_metatype::TYPE_CODE | type_metatype::TYPE_SPACEBASE))
+        {
             return Err(Refusal::Code);
         }
-        let unknown = object.get_metatype() == type_metatype::TYPE_VOID;
+        let unknown = object.as_ref().is_none_or(|o| o.get_metatype() == type_metatype::TYPE_VOID);
         if pointee.get_metatype() == type_metatype::TYPE_VOID && !void_reader_converts(fd, op, vn) {
             return Err(Refusal::VoidReader);
         }
@@ -294,7 +336,7 @@ impl Plan {
         if fd.get_arch().query_container_global(&addr, 1, &invalid).is_some() {
             return Err(Refusal::Symbol);
         }
-        let (decl_type, unknown) = if !unknown {
+        let (decl_type, unknown) = if let Some(object) = object.filter(|_| !unknown) {
             (object, false)
         } else if let Some(read) = self.direct_type_at(off) {
             (read, false)

@@ -185,6 +185,9 @@ use crate::funcdata::Funcdata;
 /// a freshly measured layout is, and which ones a later layout took over.
 pub mod ledger;
 
+/// (kuna `structsynth`) The ledger's structures filed by the fields they claim.
+mod index;
+
 /// (kuna `structsynth`) The ledger as data, for a whole-program run split across
 /// worker processes: record, replay, install, force.
 pub mod shard;
@@ -294,6 +297,8 @@ struct Kinds {
     float: bool,
     /// A readable type that is none of the above (a pointer, a bool).
     other: bool,
+    /// Two pointers to different things, neither of them `void` or undefined.
+    pointees_differ: bool,
 }
 
 impl Kinds {
@@ -324,7 +329,7 @@ impl Slot {
             ct.get_metatype(),
             type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
         );
-        if self.reinterpreted() || (integer && self.seen.signed && self.seen.unsigned) {
+        if self.reinterpreted() || (integer && self.seen.signed && self.seen.unsigned) || self.seen.pointees_differ {
             return None;
         }
         Some(ct)
@@ -384,6 +389,9 @@ impl Evidence {
         }
         if let Some(t) = ctype.as_deref() {
             slot.seen.note(t);
+            if slot.ctype.as_deref().is_some_and(|held| other_pointee(held, t)) {
+                slot.seen.pointees_differ = true;
+            }
         }
         if value.is_some() {
             slot.accesses.push((ctype, value));
@@ -413,6 +421,8 @@ impl Evidence {
             slot.seen.unsigned |= theirs.seen.unsigned;
             slot.seen.float |= theirs.seen.float;
             slot.seen.other |= theirs.seen.other;
+            slot.seen.pointees_differ |= theirs.seen.pointees_differ
+                || slot.ctype.as_deref().zip(theirs.ctype.as_deref()).is_some_and(|(a, b)| other_pointee(a, b));
             slot.accesses.extend(theirs.accesses.iter().cloned());
         }
         self.dynamic_offset |= other.dynamic_offset;
@@ -493,6 +503,23 @@ impl Evidence {
         let clamp = |v: intb| v.clamp(int4::MIN as intb, int4::MAX as intb) as int4;
         let raw = self.slots.iter().filter(|(_, s)| s.reinterpreted()).map(|(o, s)| (*o, s.width));
         self.unclaimed.iter().copied().chain(raw).map(|(o, w)| (clamp(o), w)).collect()
+    }
+}
+
+/// Are `a` and `b` pointers to two different things, neither of them `void` or
+/// undefined? A field read as both commits to neither: `bash`'s `SHELL_VAR`
+/// `value` is handed to `array_reference` as a `long *` and to
+/// `assoc_reference` as a hash table, and a `long *` field would also become
+/// the type of every function that returns it.
+fn other_pointee(a: &Datatype, b: &Datatype) -> bool {
+    let named = |t: &Datatype| {
+        t.get_ptr_to()
+            .filter(|_| t.get_metatype() == type_metatype::TYPE_PTR)
+            .filter(|p| !matches!(p.get_metatype(), type_metatype::TYPE_VOID | type_metatype::TYPE_UNKNOWN))
+    };
+    match (named(a), named(b)) {
+        (Some(x), Some(y)) => !Rc::ptr_eq(&x, &y) && x.type_order(&y).map_or(true, |o| o != 0),
+        _ => false,
     }
 }
 
@@ -990,6 +1017,39 @@ fn fields_for(
     Some((fields, size))
 }
 
+/// (kuna `structheadless`) Take in the fields `view`, a callee's synthesized
+/// record for the same object, claims, when every one of them is a field this
+/// layout already has at the same width or lies clear of everything this
+/// function accessed, so this function's record declares every member the
+/// callee reads too. A view that disagrees anywhere is left out whole.
+fn join_view(e: &mut Evidence, view: &Datatype) {
+    let claims: Vec<(intb, int4, Rc<Datatype>)> = (0..view.num_depend())
+        .filter_map(|i| view.get_field(i))
+        .filter(|f| f.field_type.get_metatype() != type_metatype::TYPE_ARRAY)
+        .map(|f| (f.offset as intb, f.field_type.get_size(), Rc::clone(&f.field_type)))
+        .collect();
+    let taken = e.slots.iter().map(|(o, s)| (*o, s.width)).chain(e.unclaimed.iter().copied());
+    let taken: Vec<(intb, int4)> = taken.collect();
+    let fits = |(off, width, ct): &(intb, int4, Rc<Datatype>)| {
+        FIELD_WIDTHS.contains(width)
+            && *off >= 0
+            && off.rem_euclid(*width as intb) == 0
+            && !points_at_synthesized_record(ct)
+            && taken.iter().all(|(o, w)| {
+                let same = o == off && w == width && e.slots.contains_key(o);
+                same || o + *w as intb <= *off || off + *width as intb <= *o
+            })
+    };
+    if claims.is_empty() || !claims.iter().all(fits) {
+        return;
+    }
+    for (off, width, ct) in claims {
+        if !e.slots.contains_key(&off) {
+            e.record_access(off, width, Some(ct), None);
+        }
+    }
+}
+
 /// The member list as `(offset, width, is_filler)` plus the structure size, from
 /// the pruned slots alone.
 ///
@@ -1038,6 +1098,11 @@ fn synthesize(data: &mut Funcdata) -> bool {
         if !accepts(data, *base, &e, &siblings) {
             continue;
         }
+        if data.get_arch().struct_headless.fires() {
+            for view in crate::kuna_structheadless::forwarded_views(data, *base) {
+                join_view(&mut e, &view);
+            }
+        }
         if field_type {
             let chosen = {
                 let fields: Vec<_> = e.slots.values().map(|s| (s.width, s.ctype.as_ref(), s.accesses.as_slice())).collect();
@@ -1085,8 +1150,17 @@ fn synthesize(data: &mut Funcdata) -> bool {
 
     let mut changed = false;
     for (vn, ct) in installs {
+        let prior = data
+            .vbank()
+            .get(vn)
+            .filter(|v| v.is_input() && points_at_headless_record(&ct))
+            .map(|v| (v.get_addr().clone(), v.get_size()))
+            .zip(vn_type(data, vn).filter(|t| crate::kuna_structheadless::gives_a_pointee(t)));
         if data.vn_update_type_locked(vn, ct, true, false) {
             changed = true;
+            if let Some(((addr, size), prior)) = prior {
+                data.kuna_note_headless_prior(addr, size, prior);
+            }
         }
     }
     changed
@@ -1294,10 +1368,13 @@ pub(crate) fn copies_alone(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -
 }
 
 /// Does a copy of the base form an address at or past `extent`, the end of
-/// every access?  `sortlines` takes `&node->lock` just past the fields it
-/// reads, and `mountlist` keeps `&me->me_next` as its list tail: the record is
-/// wider than this function's accesses show, and a record measured on them
-/// would type `&node[1]` -- the mutex, the tail -- as a record too.
+/// every access, or before the base itself?  `sortlines` takes `&node->lock`
+/// just past the fields it reads, and `mountlist` keeps `&me->me_next` as its
+/// list tail: the record is wider than this function's accesses show, and a
+/// record measured on them would type `&node[1]` -- the mutex, the tail -- as a
+/// record too. An address before the base (`(char *)n - 8`, a header the
+/// pointer is past) says the pointer is into the middle of something, and
+/// would print as an element of the record array before it, `&a0[-1]`.
 fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb) -> bool {
     copies.iter().filter_map(|&c| data.vbank().get(c).map(|v| (c, v))).any(|(c, v)| {
         v.descend_iter().filter_map(|u| data.obank().get(u)).any(|op| {
@@ -1312,7 +1389,7 @@ fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb) -> bool {
                 }),
                 _ => None,
             };
-            off.is_some_and(|k| k >= extent)
+            off.is_some_and(|k| k >= extent || k < 0)
         })
     })
 }

@@ -177,8 +177,9 @@ pub(crate) fn yields_to_a_declared_pointer(data: &Funcdata, vn: VarnodeId, vote:
     })
 }
 
-/// The `void *` a callee's headless record falls back to at a call site where
-/// the record itself is refused.
+/// What a callee's headless record falls back to at a call site where the
+/// record itself is refused: `prior`, the pointer the callee's parameter had
+/// before the record replaced it, or `void *` when it had none.
 ///
 /// A record a callee measured is its own partial view of what it was handed, and
 /// the caller's reads through the same value can disagree with it -- five of
@@ -187,10 +188,19 @@ pub(crate) fn yields_to_a_declared_pointer(data: &Funcdata, vn: VarnodeId, vote:
 /// its record lost even that it is a pointer: `v21 = a0->field_0x0` became a
 /// `long`. The fallback is what such a callee states when it declines the
 /// record. It stands in for a headless record only: any other refused record
-/// is one `off` refuses too, where the vote says nothing.
-pub(crate) fn bare_pointer_for(data: &Funcdata, vote: &Datatype) -> Option<std::rc::Rc<Datatype>> {
+/// is one `off` refuses too, where the vote says nothing. A callee that held
+/// its parameter as `unsigned char *` before the record states that, as it
+/// would under `off`, and its caller keeps the type it would have had.
+pub(crate) fn bare_pointer_for(
+    data: &Funcdata,
+    vote: &Datatype,
+    prior: Option<std::rc::Rc<Datatype>>,
+) -> Option<std::rc::Rc<Datatype>> {
     if !data.get_arch().struct_headless.fires() || !crate::kuna_structsynth::points_at_headless_record(vote) {
         return None;
+    }
+    if let Some(prior) = prior.filter(|p| p.get_size() == vote.get_size()) {
+        return Some(prior);
     }
     let types = data.get_arch().types()?;
     let void = types.get_type_void().ok()?;
@@ -244,6 +254,79 @@ fn minted_word(vote: &Datatype, member: &Datatype, ptr_size: kuna_base::types::i
     crate::kuna_structsynth::points_at_headless_record(vote)
         && matches!(member.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN)
         && member.get_size() == ptr_size
+}
+
+/// The synthesized records the callees `base` is handed to whole state for it:
+/// other views of the object `base` points at.
+pub(crate) fn forwarded_views(data: &Funcdata, base: VarnodeId) -> Vec<std::rc::Rc<Datatype>> {
+    use kuna_num::opcodes::OpCode;
+    let Some(v) = data.vbank().get(base) else { return Vec::new() };
+    let mut views: Vec<std::rc::Rc<Datatype>> = Vec::new();
+    for r in v.descend_iter() {
+        let Some(o) = data.obank().get(r) else { continue };
+        if !matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
+            continue;
+        }
+        for slot in (1..o.num_input()).filter(|&s| o.get_in(s) == Some(base)) {
+            let Some(ct) = crate::kuna_protoorder::stated_type_at(data, r, slot) else { continue };
+            if !crate::kuna_structsynth::points_at_synthesized_record(&ct) {
+                continue;
+            }
+            let Some(record) = ct.get_ptr_to() else { continue };
+            if !views.iter().any(|w| std::rc::Rc::ptr_eq(w, &record)) {
+                views.push(record);
+            }
+        }
+    }
+    views
+}
+
+/// The value behind `vn` when `vn` is the output of a cast [`view_cast`] put
+/// at a call: what the caller passes, not the callee's record it is cast to.
+pub(crate) fn behind_view_cast(data: &Funcdata, vn: VarnodeId) -> Option<VarnodeId> {
+    use kuna_num::opcodes::OpCode;
+    if !data.get_arch().struct_headless.fires() {
+        return None;
+    }
+    let def = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
+    if def.code() != OpCode::CPUI_CAST {
+        return None;
+    }
+    let out = data.vbank().get(vn)?.get_type();
+    let input = def.get_in(0)?;
+    let from = data.vbank().get(input)?.get_type();
+    (crate::kuna_structsynth::points_at_synthesized_record(out)
+        && from.get_metatype() == crate::dtype::type_metatype::TYPE_PTR
+        && !std::rc::Rc::ptr_eq(out, from))
+    .then_some(input)
+}
+
+/// The cast a call argument needs where the callee states a synthesized record
+/// the argument is not, one of the two a headless record: a pointer to another
+/// record, or to anything but `void`, does not convert to it implicitly in C.
+/// A caller's own record takes in the members of the callee's view
+/// ([`forwarded_views`]), but the callee keeps its narrower view, so the call
+/// still names the callee's record.
+pub(crate) fn view_cast(
+    data: &Funcdata,
+    op: crate::context::OpId,
+    slot: kuna_base::types::int4,
+    cur: &Datatype,
+) -> Option<std::rc::Rc<Datatype>> {
+    use crate::dtype::type_metatype;
+    if !data.get_arch().struct_headless.fires() || slot < 1 {
+        return None;
+    }
+    let stated = crate::kuna_protoorder::stated_type_at(data, op, slot)?;
+    if !crate::kuna_structsynth::points_at_synthesized_record(&stated) || cur.get_metatype() != type_metatype::TYPE_PTR {
+        return None;
+    }
+    if !crate::kuna_structsynth::points_at_headless_record(&stated) && !crate::kuna_structsynth::points_at_headless_record(cur) {
+        return None;
+    }
+    let (want, have) = (stated.get_ptr_to()?, cur.get_ptr_to()?);
+    let same = std::rc::Rc::ptr_eq(&want, &have) || want.type_order(&have).is_ok_and(|o| o == 0);
+    (!same && !matches!(have.get_metatype(), type_metatype::TYPE_VOID)).then_some(stated)
 }
 
 /// Do these offsets read as a record past its start: two or more, none of them

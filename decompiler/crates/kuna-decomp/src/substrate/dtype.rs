@@ -4341,6 +4341,25 @@ pub trait TypeFactory {
     /// pointer request of its size and word size returns for its pointee, so an
     /// inferred `struct __CFString *` is spelled `CFStringRef`.
     fn kuna_prefer_named_pointer(&self, _ptr: &Rc<Datatype>) {}
+
+    /// (kuna `structsynth`) A count that moves whenever a `struct_` name is
+    /// bound, released or re-bound, or a record's completion link moves: the
+    /// ledger's index of synthesized structures holds while it stands still.
+    /// `None` for a factory that keeps no such count.
+    fn kuna_struct_generation(&self) -> Option<u64> {
+        None
+    }
+
+    /// (kuna `structsynth`) Where the ledger keeps that index.
+    fn kuna_ledger_index(&self) -> Option<&RefCell<Option<Box<dyn std::any::Any>>>> {
+        None
+    }
+
+    /// (kuna `structsynth`) Every name held that begins with `prefix`, in name
+    /// order, or `None` for a factory that cannot list its names.
+    fn kuna_names_starting_with(&self, _prefix: &str) -> Option<Vec<String>> {
+        None
+    }
 }
 
 // =============================================================================
@@ -5137,6 +5156,10 @@ pub struct TypeFactoryImpl {
     /// NOT a safe basis for a per-site type lock. See
     /// [`TypeFactory::kuna_mark_ambiguous_go_type`].
     go_ambiguous_types: RefCell<BTreeSet<String>>,
+    /// (kuna `structsynth`) See [`TypeFactory::kuna_struct_generation`].
+    struct_generation: Cell<u64>,
+    /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
+    ledger_index: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Default for TypeFactoryImpl {
@@ -5178,7 +5201,22 @@ impl TypeFactoryImpl {
             lang_facets: RefCell::new(BTreeMap::new()),
             named_pointers: RefCell::new(BTreeMap::new()),
             go_ambiguous_types: RefCell::new(BTreeSet::new()),
+            struct_generation: Cell::new(0),
+            ledger_index: RefCell::new(None),
         }
+    }
+
+    /// (kuna `structsynth`) Move [`TypeFactory::kuna_struct_generation`] when
+    /// `name` is a `struct_` name.
+    fn note_struct_name(&self, name: &str) {
+        if name.starts_with("struct_") {
+            self.note_completion();
+        }
+    }
+
+    /// (kuna `structsynth`) Move [`TypeFactory::kuna_struct_generation`].
+    fn note_completion(&self) {
+        self.struct_generation.set(self.struct_generation.get().wrapping_add(1));
     }
 
     /// Share the architecture's default and named prototype models (C++
@@ -5464,6 +5502,7 @@ impl TypeFactoryImpl {
         }
         store.tree.insert(key);
         if newtype.id != 0 {
+            self.note_struct_name(&newtype.name);
             // Keep nametree ordered by (name,id) (C++ DatatypeNameCompare).
             let pos = store
                 .nametree
@@ -5543,6 +5582,7 @@ impl TypeFactoryImpl {
         let mut store = self.store.borrow_mut();
         store.tree.remove(&TreeKey(Rc::clone(ct)));
         if also_name && ct.id != 0 {
+            self.note_struct_name(&ct.name);
             // C++ DatatypeNameCompare keys on (name,id); erase the matching entry.
             store
                 .nametree
@@ -5568,6 +5608,7 @@ impl TypeFactoryImpl {
         if !newrc.is_incomplete() {
             if let Some(link) = &ct.record_completion {
                 *link.borrow_mut() = Rc::downgrade(&newrc);
+                self.note_completion();
             }
         }
         Ok(newrc)
@@ -5592,6 +5633,7 @@ impl TypeFactoryImpl {
         if !newrc.is_incomplete() {
             if let Some(link) = &ct.record_completion {
                 *link.borrow_mut() = Rc::downgrade(&newrc);
+                self.note_completion();
             }
         }
         Ok(newrc)
@@ -5707,6 +5749,7 @@ impl TypeFactoryImpl {
             return Err(err);
         }
         *link.borrow_mut() = Rc::downgrade(newrc);
+        self.note_completion();
         self.complete_record_typedefs(newrc)
     }
 
@@ -5793,6 +5836,7 @@ impl TypeFactoryImpl {
             }
             if let Some(link) = &alias.record_completion {
                 *link.borrow_mut() = Rc::downgrade(&ready);
+                self.note_completion();
             }
             self.complete_record_typedefs(&ready)?;
         }
@@ -5860,6 +5904,7 @@ impl TypeFactoryImpl {
         store.tree.remove(&TreeKey(Rc::clone(ct)));
         store.tree.insert(TreeKey(Rc::clone(&flagged)));
         if flagged.id != 0 {
+            self.note_struct_name(&flagged.name);
             for slot in store.nametree.iter_mut() {
                 if Rc::ptr_eq(slot, ct) {
                     *slot = Rc::clone(&flagged);
@@ -5879,6 +5924,7 @@ impl TypeFactoryImpl {
         let mut store = self.store.borrow_mut();
         store.tree.retain(|k| k.0.is_core_type());
         store.nametree.retain(|dt| dt.is_core_type());
+        self.note_completion();
     }
 
     /// Cache the most commonly accessed core data-types (C++
@@ -6762,6 +6808,7 @@ impl TypeFactoryImpl {
         store.tree.remove(&TreeKey(Rc::clone(old)));
         store.tree.insert(TreeKey(Rc::clone(&new_rc)));
         if new_rc.id != 0 {
+            self.note_struct_name(&new_rc.name);
             for slot in store.nametree.iter_mut() {
                 if Rc::ptr_eq(slot, old) {
                     *slot = Rc::clone(&new_rc);
@@ -7725,6 +7772,24 @@ impl TypeFactory for TypeFactoryImpl {
         if let Some(to) = ptr.get_ptr_to() {
             self.named_pointers.borrow_mut().insert(to.get_id(), Rc::clone(ptr));
         }
+    }
+    fn kuna_struct_generation(&self) -> Option<u64> {
+        Some(self.struct_generation.get())
+    }
+    fn kuna_ledger_index(&self) -> Option<&RefCell<Option<Box<dyn std::any::Any>>>> {
+        Some(&self.ledger_index)
+    }
+    fn kuna_names_starting_with(&self, prefix: &str) -> Option<Vec<String>> {
+        let store = self.store.borrow();
+        let names = &store.nametree;
+        let at = names.partition_point(|dt| dt.name.as_str() < prefix);
+        let mut out: Vec<String> = Vec::new();
+        for dt in names[at..].iter().take_while(|dt| dt.name.starts_with(prefix)) {
+            if out.last() != Some(&dt.name) {
+                out.push(dt.name.clone());
+            }
+        }
+        Some(out)
     }
 }
 

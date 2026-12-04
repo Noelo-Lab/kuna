@@ -109,8 +109,12 @@ pub(super) fn name_structs_serially(
         round += 1;
         forced += list.len();
         for (i, sweep, r, record) in run_forced(cfg, session, jobs, targets, &plan, &list)? {
-            if r.error.is_some() && !cut_short[i] {
-                return fallback(run, "a function failed when decompiled again with the serial names");
+            if let Some(error) = r.error.as_ref().filter(|_| !cut_short[i]) {
+                let why = format!(
+                    "a function failed when decompiled again with the serial names ({} at {:#x}: {error})",
+                    r.name, r.address
+                );
+                return fallback(run, &why);
             }
             let agrees = record.as_ref().is_some_and(|rec| asks_the_same(rec, &asked[i]));
             if agrees || cut_short[i] {
@@ -161,8 +165,12 @@ pub(super) fn name_structs_serially(
     if !leftover.is_empty() {
         forced += leftover.len();
         for (i, _, r, record) in run_forced(cfg, session, jobs, targets, &plan, &leftover)? {
-            if r.error.is_some() && !cut_short[i] {
-                return fallback(run, "a function failed when decompiled again with the serial names");
+            if let Some(error) = r.error.as_ref().filter(|_| !cut_short[i]) {
+                let why = format!(
+                    "a function failed when decompiled again with the serial names ({} at {:#x}: {error})",
+                    r.name, r.address
+                );
+                return fallback(run, &why);
             }
             let agrees = record.as_ref().is_some_and(|rec| asks_the_same(rec, &asked[i]));
             if !(agrees || cut_short[i]) {

@@ -175,6 +175,10 @@ pub struct RecoveredTypes {
     /// The part of [`Self::reads`] the body reads only by handing the register
     /// on, to a declared parameter or a callee that reads it.
     pub passes: Vec<(Address, int4)>,
+    /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
+    /// that is a headless record had before the record: what the callee states
+    /// to a caller that refuses the record.
+    pub priors: Vec<(Address, int4, Rc<Datatype>)>,
 }
 
 impl RecoveredTypes {
@@ -224,7 +228,11 @@ pub fn call_argument_vote(
     if vote_holds(data, op, fc, slot, arg_size, ct)? {
         return Some(Rc::clone(ct));
     }
-    let bare = crate::kuna_structheadless::bare_pointer_for(data, ct)?;
+    let (addr, size) = fc.final_input_storage().get((slot - 1) as usize)?;
+    let prior = data.kuna_protoorder_types(fc.get_entry_address()).and_then(|t| {
+        t.priors.iter().find(|(a, s, _)| a == addr && s == size).map(|(_, _, p)| Rc::clone(p))
+    });
+    let bare = crate::kuna_structheadless::bare_pointer_for(data, ct, prior)?;
     vote_holds(data, op, fc, slot, arg_size, &bare)?.then_some(bare)
 }
 
@@ -283,6 +291,12 @@ fn points_into_code(data: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
             })
         })
     })
+}
+
+/// The type the callee of the call `op` states for its argument `slot`.
+pub(crate) fn stated_type_at(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<Datatype>> {
+    let fc = data.get_call_specs(data.get_call_specs_index(op)?);
+    stated_argument_type(data, fc, slot).cloned()
 }
 
 fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) -> Option<&'a Rc<Datatype>> {
@@ -1847,7 +1861,8 @@ pub fn park_recovered(
             }
             _ => (Vec::new(), Vec::new()),
         };
-        let stated = Stated { arity_sound, output, result, vararg_tail, reads, passes };
+        let priors = data.kuna_headless_priors().to_vec();
+        let stated = Stated { priors, arity_sound, output, result, vararg_tail, reads, passes };
         return state_recovered_types(arch, entry, pieces, storage, stated);
     }
     let mut trimmed = 0usize;
@@ -1963,6 +1978,7 @@ fn arity_claim_sound(
 
 /// What [`park_recovered`] states beside the parameter types.
 struct Stated {
+    priors: Vec<(Address, int4, Rc<Datatype>)>,
     arity_sound: bool,
     output: Option<(Address, int4, Rc<Datatype>)>,
     result: Option<(Address, int4)>,
@@ -2035,7 +2051,7 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { arity_sound, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { priors, arity_sound, output, result, vararg_tail, reads, passes } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2049,7 +2065,7 @@ fn state_recovered_types(
         return Err(Decline::InvalidStorage);
     };
     arch.kuna_protoorder_types
-        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes }));
+        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, priors }));
     Ok(Recovered { pieces, trimmed: 0 })
 }
 

@@ -4863,6 +4863,18 @@ does not for a compare against a pointer of another type. An address the functio
 uses through `void *` is declared at the one type it reads the storage at
 directly (`Plan::direct_type_at`), or as the unknown byte.
 
+A reader that takes the address as a pointer to a record `structsynth`
+measured (chapter 05) is a view of the object rather than a claim on its
+declaration: a headless record is the members one callee reads, and another
+callee or a direct access of the same function reads the object at another
+type. Where the two-type or direct-access refusal would fire and such a reader
+is among the uses, the address is judged again without the record readers
+(`Plan::decide`, `Plan.plain`): the object is declared at the type the other
+uses agree on, or at the direct type, or as the unknown byte, and each record
+reader prints the name through a cast, `setup(&dat_4020,argc);
+tick((struct_0 *)&dat_4020);`. Without it the refusal keeps every use of the
+address a cast integer, `tick((struct_0 *)0x4020)`.
+
 **The declaration.** `decompile_drive.rs (extract_global_objects)` reads back
 off the printer, after `print_c`, every address the function named and every
 piece of unnamed program data it read or wrote directly, each with the C

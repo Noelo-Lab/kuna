@@ -396,6 +396,11 @@ fn get_input_cast_op(
                 .cast_standard(&reqtype, &curtype, false, care_ptr_uint)
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
+                .or_else(|| {
+                    matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+                        .then(|| crate::kuna_structheadless::view_cast(data, op, slot, &curtype))
+                        .flatten()
+                })
         }
     }
 }

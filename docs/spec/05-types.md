@@ -2001,11 +2001,13 @@ callers state for it: a `char **` read only at `argv[1]` and `argv[2]` is the
 vector its callers pass, not a record past its start. Everything else a parameter is held to still applies -- already a
 pointer, no named pointee, no index, integer use or phi, inside `0x8000`, not an
 array run -- and so does the condition `locals` adds for a view it knows is
-partial: no address may be formed at or past the end of every access
-(`points_past`). `cp`'s directory-entry code hands `(char *)a1 + 0x100`, the
-name member past everything it reads, to `strrchr` and `memmove`; typed on its
-accesses the record would print that address as `&a1[2].field_0x30`, an element
-of a record array. The bytes before the first access become the same
+partial: no address may be formed at or past the end of every access, nor
+before the pointer itself (`points_past`). `cp`'s directory-entry code hands
+`(char *)a1 + 0x100`, the name member past everything it reads, to `strrchr`
+and `memmove`; typed on its accesses the record would print that address as
+`&a1[2].field_0x30`, an element of a record array. A function that hands on
+`(char *)n - 8`, a header its pointer is past, would print `&a0[-1].field_0xc[4]`
+the same way. The bytes before the first access become the same
 `undefined1` filler a hole becomes, so the exported header still puts every
 field at its own offset. It is the common shape of a record a function reads only partly: `ls`
 `-O0`'s `sub_53e7` reads `struct fileinfo`'s `stat.st_mode`, `linkmode` and
@@ -2023,9 +2025,13 @@ callers are all known direct calls; `any` applies it to every function. Outside
 the closed set a function may be a callback, and a `qsort` or `bsearch`
 comparator reads the same members of both elements it is handed exactly as a
 record reader does while its contract declares both `const void *`. So a headless
-parameter of a function outside the closed set whose `(offset, width)` claims
-equal another parameter's keeps its pointee (`kuna_structheadless.rs
-(mirrors_a_sibling)`). Joined to DWARF, the headless parameters of x86-64
+parameter of a function outside the closed set keeps its pointee when the `(offset, width)` pairs it is read at,
+after pruning, are exactly the pairs another parameter of the same function is
+read at (`kuna_structheadless.rs (mirrors_a_sibling)`). Only a mirror-image
+comparator meets that: one that reads different members of its two elements
+(`a->x < b->y`), or a `bsearch` comparator that reads its key at offset 0 and
+its element past the start, gives the element parameter its record while the
+other keeps its pointee. Joined to DWARF, the headless parameters of x86-64
 functions outside the closed set are 508 struct pointers, 40 `void *` and 43
 pointers to pointers; on 32-bit ARM, which has no closed set, 1,384 struct
 pointers and 29 `void *`. The `void *` left are callback cookies (`gnutls`'s PIN
@@ -2058,8 +2064,38 @@ as filler (`kuna_structheadless.rs (reads_filler)`): betaflight's
 `SCSI_ProcessCmd` switches on the command byte at offset 0 of the buffer its
 handlers read from 1 on, and taking their record would print `switch(*a2)` as
 `switch(a2->field_0x0[0])`. A headless record the caller's own reads refuse
-falls back to the `void *` the callee states without it
+falls back to the type the callee's parameter had before the record replaced
+it, which the callee records when it installs the record
+(`funcdata.rs (kuna_note_headless_prior)`) and states beside it
+(`kuna_protoorder.rs (RecoveredTypes)`): `void *` for a pointer known only by
+its dereferences, but `unsigned char *` for the buffer FreeRTOS's
+`xStreamBufferGenericCreate` allocates and hands on, which used to become `void *`
 (`kuna_structheadless.rs (bare_pointer_for)`).
+
+Partial views meet at calls. A function that hands its own record parameter
+whole to a callee whose parameter is a synthesized record takes the members of
+that record into its own measured evidence before it asks the ledger
+(`kuna_structheadless.rs (forwarded_views)`, `kuna_structsynth.rs (join_view)`),
+where its own accesses do not already claim the bytes: its record then declares
+every member it and its callee read, at their offsets. The callee keeps its own
+narrower view, and where the two names differ and one of them is a headless
+record the call casts the argument (`kuna_structheadless.rs (view_cast)`, from
+the default arm of `coreaction_casts.rs`), since C converts neither record
+pointer to the other implicitly; before this, `f8(struct_1 *a0)` called
+`g8(a0)` with `g8` declared `long g8(struct_0 *a0)`, which `gcc
+-Werror=incompatible-pointer-types` rejects. A global handed to such a
+parameter is a view too (chapter [09](09-emission.md), §9.9). Two more rules
+keep a view from deciding types it has no say in: `elemptr`'s refusal for a
+base used as another pointer (`kuna_elemptr.rs (other_pointer_uses)`) does not
+count a use as a synthesized record, so a global array a callee reads as a
+record is still an array where it is indexed; and a member whose accesses point
+at two different non-`void` types gets no committed type of its own
+(`kuna_structsynth.rs (other_pointee)`), so bash's `SHELL_VAR` value, a
+`char *` in one reader and an array in another, does not make
+`get_variable_value` return a `long *` or retype the `char *` its callers
+hold. A redo the convergence of
+`calleevote` asks for because a caller states a headless record for a function
+is charged to a budget of its own (chapter [04](04-calls-and-prototypes.md)).
 
 At a conflicting offset the **widest** access wins. A field wider than an access
 renders as a cast of the field (`(uint4)w->b`); a field narrower than an access
@@ -2351,17 +2387,25 @@ Varnodes would otherwise swap two structures' numbers.
 Names are program-wide `struct_N`, minted and handed out by the **layout
 ledger** (`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/ledger.rs`),
 which is the set of `struct_N` the program's `TypeFactory` already holds: the
-ledger probes `find_by_name` from `struct_0` up to the first free name, reads
-each one's layout back, and declines any whose members are not all named
+ledger lists every held name starting `struct_` from the factory's name index,
+reads each one's layout back, and declines any whose members are not all named
 `field_0x<hex>` — that name is held by a type from somewhere else (DWARF, a
-parsed header) and is never handed out as the answer to an access pattern.
-A lookup therefore makes up to 1,024 name probes. Each probe is a binary search
-of the factory's name index, which is kept sorted by (name, id) as the C++
-`nametree` set is (`decompiler/crates/kuna-decomp/src/substrate/dtype.rs
-(find_by_id_local)`). The port used to scan the whole index on every probe. A
-lookup then cost the full ledger times every named type the program holds, and
-once a whole-image MSVC run filled the ledger, that cost grew to half of each
-later function's decompile.
+parsed header) and is never handed out as the answer to an access pattern. A
+mint takes the first free number; there is no bound on how many names a
+program holds. The layouts read back are filed by the fields they claim
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/index.rs
+(Index)`): a structure can answer a layout only if it claims every field the
+layout claims, so a lookup reads only the structures filed under the layout's
+rarest field, and the cost of a lookup does not grow with the number of
+records. The index is kept on the factory beside a generation count that every
+bind, release or completion of a `struct_` name advances, and is rebuilt only
+when the count has moved. Every name lookup is a binary search of the factory's
+name index, which is kept sorted by (name, id) as the C++ `nametree` set is
+(`decompiler/crates/kuna-decomp/src/substrate/dtype.rs (find_by_id_local)`).
+The port once probed the names one by one up to a fixed bound of 1,024 and
+compared a layout against every structure held: past the bound a function got
+no record at all (101 functions of `git` and 61 of `python3.10` lost every
+field access to it), and below it a lookup cost the whole ledger.
 Every mint declines on an error rather than propagating one: `find_add` rejects
 a second, different definition of a held name.
 

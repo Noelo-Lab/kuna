@@ -562,7 +562,9 @@ fn decide(
             }
             // The same address used as another pointer -- passed, stored, copied
             // into a typed local -- says what is there too, and the name
-            // `globalref` gives it can have only one type.
+            // `globalref` gives it can have only one type. A synthesized record
+            // is a view of the object one callee measured, which `globalref`
+            // prints through a cast, not a claim on that type.
             for p in other_pointer_uses(data, vn) {
                 ev.pointees.push(p);
             }
@@ -1060,7 +1062,11 @@ fn other_pointer_uses(data: &Funcdata, cvn: VarnodeId) -> Vec<Rc<Datatype>> {
         .filter(|(id, w)| w.get_size() == size && w.is_constant() && !only_indexed(data, *id))
         .filter_map(|(_, w)| {
             let t = w.get_type();
-            (t.get_metatype() == type_metatype::TYPE_PTR && !points_at_nothing(t)).then(|| t.get_ptr_to()).flatten()
+            (t.get_metatype() == type_metatype::TYPE_PTR
+                && !points_at_nothing(t)
+                && !crate::kuna_structsynth::points_at_synthesized_record(t))
+            .then(|| t.get_ptr_to())
+            .flatten()
         })
         .collect()
 }

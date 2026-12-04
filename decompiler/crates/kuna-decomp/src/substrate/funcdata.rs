@@ -478,6 +478,9 @@ pub struct Funcdata {
     /// up to seven passes.  A pass that wants a decided pointer picture reads
     /// this instead.
     kuna_infertypes_settled: bool,
+    /// (kuna `structheadless`) The pointer type each parameter a headless record
+    /// was installed over had just before: storage, size, type.
+    kuna_headless_priors: Vec<(Address, int4, Rc<crate::dtype::Datatype>)>,
     /// Scheduled constant-pointer pass count for the opt-in array-base guard.
     pub(crate) kuna_global_array_anchor_passes: Option<u8>,
     /// (kuna `regnarrow`) How many `fullloop` passes narrowed register-local webs.
@@ -974,6 +977,7 @@ impl Funcdata {
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
             kuna_infertypes_settled: false,
+            kuna_headless_priors: Vec::new(),
             kuna_call_target_types: std::collections::HashMap::new(),
             kuna_field_calls: Vec::new(),
             kuna_pipeline_failure: None,
@@ -3678,6 +3682,16 @@ impl Funcdata {
     pub fn kuna_infertypes_settled(&self) -> bool {
         self.kuna_infertypes_settled
     }
+    /// (kuna `structheadless`) Remember the pointer type `prior` a headless record
+    /// replaced on the parameter in `addr`/`size`.
+    pub fn kuna_note_headless_prior(&mut self, addr: Address, size: int4, prior: Rc<crate::dtype::Datatype>) {
+        self.kuna_headless_priors.retain(|(a, s, _)| !(a == &addr && *s == size));
+        self.kuna_headless_priors.push((addr, size, prior));
+    }
+    /// (kuna `structheadless`) See [`Funcdata::kuna_note_headless_prior`].
+    pub fn kuna_headless_priors(&self) -> &[(Address, int4, Rc<crate::dtype::Datatype>)] {
+        &self.kuna_headless_priors
+    }
     /// (kuna `calltargettype`) Forget every recorded call target type.
     pub fn kuna_clear_call_target_types(&mut self) {
         self.kuna_call_target_types.clear();
@@ -4852,6 +4866,7 @@ impl Funcdata {
         self.kuna_chainfold_granted = false;
         self.kuna_restart_now = false;
         self.kuna_infertypes_settled = false;
+        self.kuna_headless_priors.clear();
         self.kuna_latch_joins = 0;
         self.kuna_latch_blocks.clear();
         self.kuna_float_bits_return = false;
