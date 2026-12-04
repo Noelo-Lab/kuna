@@ -2987,7 +2987,26 @@ impl Rule for RuleSubvarCompZero {
             }
         }
 
+        if crate::kuna_flagwidth::tested_at_full_width(data, vn) {
+            return run_subflow_keeping_webs(data, vn, mask);
+        }
         run_subflow(data, vn, mask, false, false, false)
+    }
+}
+
+/// (kuna `flagwidth`) [`run_subflow`] for a one-bit flow, declined when the
+/// flow would rebuild a variable web of a whole register as that bit.
+fn run_subflow_keeping_webs(data: &mut Funcdata, root: VarnodeId, mask: uintb) -> int4 {
+    let Ok(mut subflow) = SubvariableFlow::new(data, root, mask, false, false, false) else { return 0 };
+    if !matches!(subflow.do_trace(data), Ok(true)) {
+        return 0;
+    }
+    if crate::kuna_flagwidth::joins_register_web(data, subflow.varmap.keys().copied()) {
+        return 0;
+    }
+    match subflow.do_replacement(data) {
+        Ok(()) => 1,
+        Err(_) => 0,
     }
 }
 
