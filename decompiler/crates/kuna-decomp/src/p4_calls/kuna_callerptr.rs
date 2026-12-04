@@ -222,7 +222,7 @@ fn same_value(data: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
 
 /// Is `v` computed from the stack pointer by copies and literal offsets alone
 /// -- the address of a frame object on every path?
-fn frame_address(data: &Funcdata, v: VarnodeId) -> bool {
+pub(crate) fn frame_address(data: &Funcdata, v: VarnodeId) -> bool {
     let constant = |x: Option<VarnodeId>| x.and_then(|x| data.vbank().get(x)).is_some_and(|c| c.is_constant());
     let mut at = Some(v);
     for _ in 0..16 {

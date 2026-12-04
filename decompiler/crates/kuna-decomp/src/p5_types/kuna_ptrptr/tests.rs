@@ -1,5 +1,6 @@
-//! Tests for the depth rule of kuna `ptrptr`: [`concrete_pointer`] decides
-//! which loaded or stored values may give their address one more pointer level.
+//! Tests for kuna `ptrptr`: [`concrete_pointer`] decides which loaded or
+//! stored values may give their address one more pointer level, and
+//! [`small_literal`] which stored literals are numbers.
 
 use super::*;
 
@@ -27,10 +28,15 @@ fn a_pointer_to_a_concrete_type_may_gain_a_level() {
     let f = factory();
     let char_ptr = ptr(&f, f.get_type_char(1).unwrap());
     let long_ptr = ptr(&f, f.get_base(8, type_metatype::TYPE_INT).unwrap());
-    let void_ptr = ptr(&f, f.get_type_void().unwrap());
     assert!(concrete_pointer(&char_ptr, 8));
     assert!(concrete_pointer(&long_ptr, 8));
-    assert!(concrete_pointer(&void_ptr, 8));
+}
+
+#[test]
+fn a_void_pointer_names_no_element_type() {
+    let f = factory();
+    let void_ptr = ptr(&f, f.get_type_void().unwrap());
+    assert!(!concrete_pointer(&void_ptr, 8));
 }
 
 #[test]
@@ -54,4 +60,14 @@ fn a_scalar_or_a_narrow_pointer_is_not_a_candidate() {
     assert!(!concrete_pointer(&long_t, 8));
     let char_ptr = ptr(&f, f.get_type_char(1).unwrap());
     assert!(!concrete_pointer(&char_ptr, 4));
+}
+
+#[test]
+fn a_literal_near_zero_of_either_sign_is_a_number() {
+    assert!(small_literal(5, 8));
+    assert!(small_literal(u64::MAX, 8));
+    assert!(small_literal(0xffff_ffff, 4));
+    assert!(!small_literal(0, 8));
+    assert!(!small_literal(0x40_0000, 8));
+    assert!(!small_literal(0xffff_ffff, 8));
 }

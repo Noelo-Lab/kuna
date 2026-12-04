@@ -470,6 +470,59 @@ already held, so the `0 > type_order` test rejects it and the lattice settles
 instead of running to the ceiling. Depth 1 and depth 2 over a concrete base are
 untouched, so a genuine `char **argv` keeps its spelling.
 
+**A pointer whose elements are pointers (`ptrptr`).** The LOAD/STORE transfer
+function that types an address from the value moved through it,
+`propagate_to_pointer` (upstream `TypeOp::propagateToPointer`, typeop.cc:187),
+stops at one level: when that value is itself a pointer it passes back
+`unknownN *`, never `T **`. The loaded `char *` keeps its type, the array it
+came from is declared `unsigned long *`, and every element read prints through a
+cast: `strcoll((char *)*a0,(char *)*a1)` for a `qsort` comparator over
+strings, `(char *)argv[1]` for an argument vector, `*out = (unsigned long)p` for
+an out-parameter. With `ptrptr` on (the default),
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_ptrptr.rs (pointer_to_pointer)`
+builds the one level upstream drops, under the depth rule of
+`TypeFactory::getTypePointerNoDepth` (type.cc:1509): the value must point at a
+concrete type that is neither a pointer nor `void`, so the lattice is never asked
+for a third level and a self-referential node (`p = *p`, whose value is
+`unknownN *`) keeps upstream's fixed point. A `void *` element names no pointee
+(it is what `free` and `memcpy` declare), and `void **` would shut out the
+`char **` that a caller's or callee's prototype later gives a word pointer. A
+stored zero gives no type either: one zero register stored to two
+out-parameters carries whichever type the other one gave it.
+
+A record is not an array, and typing a record `T **` makes its integer fields
+pointers in this function and, through the prototype and the synthesized
+record, in every other. So the address family must read as an array of `T *`.
+The family is the base the access address peels to, and every address computed
+from it by copies, constant offsets, indexes and joins (a loop cursor's
+MULTIEQUAL); when the base is itself a join, each input's base is audited too.
+Every LOAD and STORE through the family must be pointer-wide. No element may be
+read as a number: multiplied, divided, shifted, masked, compared signed or with
+a non-zero literal, ordered against a value typed as an integer, or passed to a
+declared integer parameter. No element may be written with a number: a small
+literal of either sign, the result of arithmetic, a comparison or an
+extension, a call declared to return an integer, a pointer difference, or any of
+these merged on another path. Nor may an element be written with the address of
+a frame object, whose type is the frame's (a Windows x86 handler links its own
+stack record through `fs:0`). And when the family is accessed at two or more
+constant offsets, every offset must hold a value already typed `T *`: an
+array's elements are one type, while a record keeps counts beside its pointers
+(a hash table's `n_entries`, a database's `mtime`) that are never visibly
+numbers in a function that only copies them, and pointers of different types
+side by side. An out-parameter (offset 0 alone) and an indexed walk need no
+such evidence, but a lone access at a non-zero constant offset is a record's
+field: an array is reached at its first element or through an index. Nor may
+a loaded element flow back into the family through copies and joins: a list
+walk `p = *p` makes the element and the array one variable, and `T = T *` has
+no solution. Over the decbench corpus (87,514
+functions) the option gives 2,488 ground-truth variables their source type and
+takes it from 113, moves 622 functions onto a perfect score and none off, and
+removes 15,645 casts (535,980 to 520,335); instruction counts move by at most
++0.36%. The largest group of the 113 (39) is a record whose first field is a
+pointer, read only through that field in a callee (`obj->fs` in FatFs,
+`ssh->state`): one offset cannot tell it from `T **out`, and the prototype
+carries `T **` to callers that use the rest of the record.
+
 **The `code` pointee.** The generic `code` type is built with
 size 1, so that `code *` arithmetic steps one byte at a time, and
 `propagate_from_pointer` decides what a dereference yields by testing only
