@@ -374,6 +374,8 @@ mod dropjump_round_trip;
 
 #[path = "callkeep_round_trip.rs"]
 mod callkeep_round_trip;
+#[path = "ptrptr_round_trip.rs"]
+mod ptrptr_round_trip;
 
 #[path = "argkeep_round_trip.rs"]
 mod argkeep_round_trip;
@@ -412,6 +414,9 @@ mod mapped_flow_boundary;
 
 #[path = "mixed_tail_returns.rs"]
 mod mixed_tail_returns;
+
+#[path = "tail_return_widths.rs"]
+mod tail_return_widths;
 
 #[path = "mips_stub_noreturn.rs"]
 mod mips_stub_noreturn;
@@ -545,6 +550,8 @@ mod stack_float_snapshot;
 
 #[path = "register_locals_json.rs"]
 mod register_locals_json;
+#[path = "local_reference_json.rs"]
+mod local_reference_json;
 
 #[path = "stack_object_discovery.rs"]
 mod stack_object_discovery;
@@ -993,6 +1000,10 @@ mod elf_unwind;
 
 #[path = "e500_arguments.rs"]
 mod e500_arguments;
+
+#[cfg(feature = "jvm")]
+#[path = "jvm_cli.rs"]
+mod jvm_cli;
 
 #[path = "cvf_trace.rs"]
 mod cvf_trace;

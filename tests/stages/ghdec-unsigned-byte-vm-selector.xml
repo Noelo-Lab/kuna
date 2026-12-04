@@ -28,8 +28,8 @@ c3
   <com>quit</com>
 </script>
   <!-- The raw stage console spells the CLI's `unsigned char` as `uint1`. -->
-  <stringmatch name="UNSIGNED-BYTE-VM-SELECTOR #1: the selector declaration remains" min="1" max="1">uint1\s+v15;</stringmatch>
-  <stringmatch name="UNSIGNED-BYTE-VM-SELECTOR #2: the recovered switch remains" min="1" max="1">switch\(v15\)</stringmatch>
+  <stringmatch name="UNSIGNED-BYTE-VM-SELECTOR #1: the selector declaration remains" min="1" max="1">uint1\s+v122;</stringmatch>
+  <stringmatch name="UNSIGNED-BYTE-VM-SELECTOR #2: the recovered switch remains" min="1" max="1">switch\(v122\)</stringmatch>
 <stringmatch name="UNSIGNED-BYTE-VM-SELECTOR #3: the low case remains" min="1" max="1">case 0x1e:</stringmatch>
 <stringmatch name="UNSIGNED-BYTE-VM-SELECTOR #4: the impossible negative label never appears" min="0" max="0">case -0x75:</stringmatch>
 <stringmatch name="UNSIGNED-BYTE-VM-SELECTOR #5: the unsigned label is preserved" min="1" max="1">case 0x8b:</stringmatch>
