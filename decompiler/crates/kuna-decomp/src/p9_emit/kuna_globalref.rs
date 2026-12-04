@@ -33,7 +33,9 @@
 //! function also uses the address at another pointed-to type, or reads or
 //! writes the storage directly at another width, the global is declared at the
 //! type the other uses agree on and the record reader keeps its cast around the
-//! name, `(struct_0 *)&dat_4020`.
+//! name, `(struct_0 *)&dat_4020`. The record reader is named so under every
+//! `structheadless` value; the other readers are named as if it were not there
+//! only when `structheadless` is on, and under `off` keep upstream's verdict.
 
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -167,7 +169,6 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
     let mut numeric = HashSet::new();
     let mut direct = Vec::new();
     let mut pointees: BTreeMap<u64, Seen> = BTreeMap::new();
-    let mut plain: BTreeMap<u64, Seen> = BTreeMap::new();
     let mut viewed = HashSet::new();
     let mut indexed = HashSet::new();
     let elem_held = if arch.elem_ptr { fd.kuna_elemptr_verdicts() } else { BTreeMap::new() };
@@ -193,9 +194,6 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
                 }
                 if crate::kuna_structsynth::points_at_synthesized_record(&ct) {
                     viewed.insert(off);
-                } else {
-                    let seen = plain.remove(&off);
-                    plain.insert(off, Seen::merge(seen, Rc::clone(&to), arch.elem_ptr));
                 }
                 let seen = pointees.remove(&off);
                 pointees.insert(off, Seen::merge(seen, to, arch.elem_ptr));
@@ -224,8 +222,34 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
             });
         }
     }
+    let plain = if viewed.is_empty() { BTreeMap::new() } else { plain_readers(fd, &viewed, arch.elem_ptr) };
     let trace = std::env::var_os("KUNA_GLOBALREF_TRACE").is_some();
     Plan { on: true, trace, numeric, direct, pointees, plain, viewed, indexed, minted: BTreeMap::new() }
+}
+
+/// [`Plan::pointees`] of the addresses in `viewed`, leaving out the readers
+/// that point at a synthesized record.
+fn plain_readers(fd: &Funcdata, viewed: &HashSet<u64>, elem_ptr: bool) -> BTreeMap<u64, Seen> {
+    let mut plain: BTreeMap<u64, Seen> = BTreeMap::new();
+    for vn in fd.vbank().iter_loc() {
+        let Some(v) = fd.vbank().get(vn).filter(|v| v.is_constant() && viewed.contains(&v.get_offset())) else {
+            continue;
+        };
+        let off = v.get_offset();
+        for op in v.descend_iter() {
+            if fd.obank().get(op).is_none() {
+                continue;
+            }
+            let ct = v.get_type_read_facing(op);
+            if ct.get_metatype() != type_metatype::TYPE_PTR || crate::kuna_structsynth::points_at_synthesized_record(&ct) {
+                continue;
+            }
+            let Some(to) = ct.get_ptr_to() else { continue };
+            let seen = plain.remove(&off);
+            plain.insert(off, Seen::merge(seen, to, elem_ptr));
+        }
+    }
+    plain
 }
 
 /// (kuna `elemptr`) Is `vn` the base of the `PTRADD` `op`, indexed by a value
@@ -262,8 +286,12 @@ impl Plan {
         }
         let mut cast = false;
         let mut verdict = self.judge(fd, arch, vn, op, off, ct, false);
-        if matches!(verdict, Err(Refusal::TwoTypes | Refusal::DirectAccess)) && self.viewed.contains(&off) {
-            cast = crate::kuna_structsynth::points_at_synthesized_record(ct);
+        let record = crate::kuna_structsynth::points_at_synthesized_record(ct);
+        if matches!(verdict, Err(Refusal::TwoTypes | Refusal::DirectAccess))
+            && self.viewed.contains(&off)
+            && (record || arch.struct_headless.fires())
+        {
+            cast = record;
             verdict = self.judge(fd, arch, vn, op, off, ct, true);
         }
         if self.trace {

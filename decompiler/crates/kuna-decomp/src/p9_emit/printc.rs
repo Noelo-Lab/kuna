@@ -2456,6 +2456,9 @@ impl PrintC {
         // problem has to be fixed rather than tolerated. Off for C, so the corpus
         // cannot move.
         let ident = |p: &PrintC, n: &String| -> Option<String> {
+            if !p.lang().sanitize_identifiers {
+                return None;
+            }
             let s = if p.out_lang == crate::kuna_lang::OutLang::Go {
                 if atom.highlight == crate::printlanguage::SyntaxHighlight::const_color { return None; }
                 let qualified = n.replace("::", ".");
@@ -2467,7 +2470,7 @@ impl PrintC {
             } else {
                 crate::kuna_rusttypes::sanitize_path(n)
             };
-            (p.lang().sanitize_identifiers && &s != n).then_some(s)
+            (&s != n).then_some(s)
         };
         match atom.tag {
             TagType::Syntax => self.emit.print(&atom.name, to_emit_hl(atom.highlight)),

@@ -297,8 +297,6 @@ struct Kinds {
     float: bool,
     /// A readable type that is none of the above (a pointer, a bool).
     other: bool,
-    /// Two pointers to different things, neither of them `void` or undefined.
-    pointees_differ: bool,
 }
 
 impl Kinds {
@@ -329,7 +327,7 @@ impl Slot {
             ct.get_metatype(),
             type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
         );
-        if self.reinterpreted() || (integer && self.seen.signed && self.seen.unsigned) || self.seen.pointees_differ {
+        if self.reinterpreted() || (integer && self.seen.signed && self.seen.unsigned) {
             return None;
         }
         Some(ct)
@@ -389,9 +387,6 @@ impl Evidence {
         }
         if let Some(t) = ctype.as_deref() {
             slot.seen.note(t);
-            if slot.ctype.as_deref().is_some_and(|held| other_pointee(held, t)) {
-                slot.seen.pointees_differ = true;
-            }
         }
         if value.is_some() {
             slot.accesses.push((ctype, value));
@@ -421,8 +416,6 @@ impl Evidence {
             slot.seen.unsigned |= theirs.seen.unsigned;
             slot.seen.float |= theirs.seen.float;
             slot.seen.other |= theirs.seen.other;
-            slot.seen.pointees_differ |= theirs.seen.pointees_differ
-                || slot.ctype.as_deref().zip(theirs.ctype.as_deref()).is_some_and(|(a, b)| other_pointee(a, b));
             slot.accesses.extend(theirs.accesses.iter().cloned());
         }
         self.dynamic_offset |= other.dynamic_offset;
@@ -503,27 +496,6 @@ impl Evidence {
         let clamp = |v: intb| v.clamp(int4::MIN as intb, int4::MAX as intb) as int4;
         let raw = self.slots.iter().filter(|(_, s)| s.reinterpreted()).map(|(o, s)| (*o, s.width));
         self.unclaimed.iter().copied().chain(raw).map(|(o, w)| (clamp(o), w)).collect()
-    }
-}
-
-/// Are `a` and `b` pointers to two different things, neither of them `void` or
-/// undefined, and not both synthesized records (two readers' views of one
-/// object)? A field read as both commits to neither: `bash`'s `SHELL_VAR`
-/// `value` is handed to `array_reference` as a `long *` and to
-/// `assoc_reference` as a hash table, and a `long *` field would also become
-/// the type of every function that returns it.
-fn other_pointee(a: &Datatype, b: &Datatype) -> bool {
-    if points_at_synthesized_record(a) && points_at_synthesized_record(b) {
-        return false;
-    }
-    let named = |t: &Datatype| {
-        t.get_ptr_to()
-            .filter(|_| t.get_metatype() == type_metatype::TYPE_PTR)
-            .filter(|p| !matches!(p.get_metatype(), type_metatype::TYPE_VOID | type_metatype::TYPE_UNKNOWN))
-    };
-    match (named(a), named(b)) {
-        (Some(x), Some(y)) => !Rc::ptr_eq(&x, &y) && x.type_order(&y).map_or(true, |o| o != 0),
-        _ => false,
     }
 }
 
@@ -1059,14 +1031,13 @@ fn layout_plan(slots: &BTreeMap<intb, Slot>) -> Option<(Vec<(int4, int4, bool)>,
 fn synthesize(data: &mut Funcdata) -> bool {
     let Some(types) = data.get_arch().types_rc() else { return false };
     let raw = collect(data);
-    let siblings = input_layouts(data, &raw);
     let nests = data.get_arch().struct_synth.nests();
     let ptrsize = types.get_size_of_pointer();
     let mut asks = Vec::new();
     let field_type = data.get_arch().field_type;
     for (base, e) in by_creation(data, &raw) {
         let mut e = e.pruned();
-        if !accepts(data, *base, &e, &siblings) {
+        if !accepts(data, *base, &e, &raw) {
             continue;
         }
         if field_type {
@@ -1161,11 +1132,10 @@ fn wants_settle_pass(data: &mut Funcdata) -> bool {
         return false;
     }
     let raw = collect(data);
-    let siblings = input_layouts(data, &raw);
     raw.iter().any(|(base, e)| {
         let e = e.pruned();
         ((closed && is_lone_field(&e)) || (mode.fires() && crate::kuna_structheadless::is_headless(e.slots.keys())))
-            && accepts(data, *base, &e, &siblings)
+            && accepts(data, *base, &e, &raw)
     })
 }
 
@@ -1217,9 +1187,9 @@ pub(crate) fn answer_frame(
     answer(data, types, fields, size, &[], &[]).filter(|ct| ct.get_size() == size)
 }
 
-/// Every decline condition for a base, in one place. `siblings` is every
-/// parameter base's layout ([`input_layouts`]).
-fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, siblings: &[(VarnodeId, Vec<(intb, int4)>)]) -> bool {
+/// Every decline condition for a base, in one place. `raw` is every base's
+/// evidence, which a headless candidate reads its siblings' layouts from.
+fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTreeMap<VarnodeId, Evidence>) -> bool {
     let Some(v) = data.vbank().get(base) else { return false };
 
     // A record is synthesized over a parameter, under `locals` over a pointer a
@@ -1252,8 +1222,8 @@ fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, siblings: &[(Varn
     let headless = own
         && crate::kuna_structheadless::admits(data, base, &ct)
         && !(crate::kuna_structheadless::is_headless(e.slots.keys())
-            && (points_past(data, &[base], e.extent())
-                || crate::kuna_structheadless::mirrors_a_sibling(data, base, &layout_of(e), siblings)));
+            && (points_past(data, &[base], e.extent(), true)
+                || crate::kuna_structheadless::mirrors_a_sibling(data, base, &layout_of(e), &input_layouts(data, raw))));
     accepts_record(data, &ct, e, lone, headless)
 }
 
@@ -1266,7 +1236,8 @@ fn is_local_base(data: &Funcdata, base: VarnodeId, e: &Evidence) -> bool {
     }
     let rets = returned_values(data);
     let Some(copies) = copies_alone(data, base, &rets) else { return false };
-    !returned_beside_others(data, &copies, &rets) && !points_past(data, &copies, e.extent())
+    let before = data.get_arch().struct_headless.fires();
+    !returned_beside_others(data, &copies, &rets) && !points_past(data, &copies, e.extent(), before)
 }
 
 /// Is `vn` the value a `CALL` or `CALLIND` returned, and did the callee's
@@ -1340,8 +1311,9 @@ pub(crate) fn copies_alone(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -
 /// record measured on them would type `&node[1]` -- the mutex, the tail -- as a
 /// record too. An address before the base (`(char *)n - 8`, a header the
 /// pointer is past) says the pointer is into the middle of something, and
-/// would print as an element of the record array before it, `&a0[-1]`.
-fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb) -> bool {
+/// would print as an element of the record array before it, `&a0[-1]`; that
+/// is asked only with `before`, under `structheadless`.
+fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb, before: bool) -> bool {
     copies.iter().filter_map(|&c| data.vbank().get(c).map(|v| (c, v))).any(|(c, v)| {
         v.descend_iter().filter_map(|u| data.obank().get(u)).any(|op| {
             let term = |slot: int4| op.get_in(slot).and_then(|t| data.vbank().get(t)).filter(|t| t.is_constant());
@@ -1355,7 +1327,7 @@ fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb) -> bool {
                 }),
                 _ => None,
             };
-            off.is_some_and(|k| k >= extent || k < 0)
+            off.is_some_and(|k| k >= extent || (before && k < 0))
         })
     })
 }

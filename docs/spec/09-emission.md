@@ -4873,7 +4873,11 @@ is among the uses, the address is judged again without the record readers
 uses agree on, or at the direct type, or as the unknown byte, and each record
 reader prints the name through a cast, `setup(&dat_4020,argc);
 tick((struct_0 *)&dat_4020);`. Without it the refusal keeps every use of the
-address a cast integer, `tick((struct_0 *)0x4020)`.
+address a cast integer, `tick((struct_0 *)0x4020)`. The record reader is named
+so under every `structheadless` value, `off` included; the other uses are judged
+without the record readers only while `structheadless` is on, and under `off`
+keep the refusal, so the one spelling `off` changes is the record reader's
+`(struct_0 *)0x4020`, which becomes `(struct_0 *)&dat_4020`.
 
 **The declaration.** `decompile_drive.rs (extract_global_objects)` reads back
 off the printer, after `print_c`, every address the function named and every

@@ -63,6 +63,7 @@
 //! lone field.
 
 use kuna_base::error::{KunaError, KunaResult};
+use kuna_num::opcodes::OpCode;
 
 use crate::context::VarnodeId;
 use crate::dtype::Datatype;
@@ -154,18 +155,27 @@ pub(crate) fn yields_to_a_declared_pointer(data: &Funcdata, vn: VarnodeId, vote:
     if !data.get_arch().struct_headless.fires() || !crate::kuna_structsynth::points_at_synthesized_record(vote) {
         return false;
     }
+    let call = |op: crate::context::OpId| {
+        data.obank()
+            .get(op)
+            .filter(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+    };
     let family = crate::kuna_protoorder::value_family(data, vn);
     family.iter().filter_map(|&v| data.vbank().get(v).map(|n| (v, n))).any(|(v, node)| {
         let written = node.get_def().and_then(|d| {
+            if call(d)?.get_out() != Some(v) {
+                return None;
+            }
             let fc = data.get_call_specs(data.get_call_specs_index(d)?);
             let proto = fc.proto();
-            (proto.is_output_locked() && data.obank().get(d)?.get_out() == Some(v))
-                .then(|| proto.get_output_type().cloned())
-                .flatten()
+            proto.is_output_locked().then(|| proto.get_output_type().cloned()).flatten()
         });
         written.is_some_and(|t| gives_a_pointee(&t))
             || node.descend_iter().any(|r| {
-                let Some(o) = data.obank().get(r) else { return false };
+                let Some(o) = call(r) else { return false };
+                if !(1..o.num_input()).any(|s| o.get_in(s) == Some(v)) {
+                    return false;
+                }
                 let Some(i) = data.get_call_specs_index(r) else { return false };
                 let fc = data.get_call_specs(i);
                 (1..o.num_input()).filter(|&s| o.get_in(s) == Some(v)).any(|s| {
@@ -266,7 +276,11 @@ pub(crate) fn view_cast_before(
     slot: kuna_base::types::int4,
     ct: &std::rc::Rc<Datatype>,
 ) -> Option<std::rc::Rc<Datatype>> {
-    let vn = data.obank().get(op)?.get_in(slot)?;
+    if !data.get_arch().struct_headless.fires() {
+        return None;
+    }
+    let o = data.obank().get(op).filter(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))?;
+    let vn = o.get_in(slot)?;
     let cur = data.vn_high_type_read_facing(vn, op);
     view_cast(data, op, slot, &cur).filter(|v| std::rc::Rc::ptr_eq(v, ct)).map(|_| cur)
 }

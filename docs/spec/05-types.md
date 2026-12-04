@@ -2007,7 +2007,8 @@ before the pointer itself (`points_past`). `cp`'s directory-entry code hands
 and `memmove`; typed on its accesses the record would print that address as
 `&a1[2].field_0x30`, an element of a record array. A function that hands on
 `(char *)n - 8`, a header its pointer is past, would print `&a0[-1].field_0xc[4]`
-the same way. The bytes before the first access become the same
+the same way; the address before the pointer declines a `locals` record too
+while `structheadless` is on, and not under `off`. The bytes before the first access become the same
 `undefined1` filler a hole becomes, so the exported header still puts every
 field at its own offset. It is the common shape of a record a function reads only partly: `ls`
 `-O0`'s `sub_53e7` reads `struct fileinfo`'s `stat.st_mode`, `linkmode` and
@@ -2088,17 +2089,15 @@ to a function that reads `argv[1]` and `argv[2]` states `char **`, and the
 callee keeps the vector; before this, `f8(struct_1 *a0)` called
 `g8(a0)` with `g8` declared `long g8(struct_0 *a0)`, which `gcc
 -Werror=incompatible-pointer-types` rejects. A global handed to such a
-parameter is a view too (chapter [09](09-emission.md), §9.9). Two more rules
-keep a view from deciding types it has no say in: `elemptr`'s refusal for a
-base used as another pointer (`kuna_elemptr.rs (other_pointer_uses)`) does not
-count a use as a synthesized record, so a global array a callee reads as a
-record is still an array where it is indexed; and a member whose accesses point
-at two different non-`void` types, other than two synthesized records (two
-views of one object), gets no committed type of its own
-(`kuna_structsynth.rs (other_pointee)`), so bash's `SHELL_VAR` value, a
-`char *` in one reader and an array in another, does not make
-`get_variable_value` return a `long *` or retype the `char *` its callers
-hold. A redo the convergence of
+parameter is a view too (chapter [09](09-emission.md), §9.9). While
+`structheadless` is on, `elemptr`'s refusal for a base used as another pointer
+(`kuna_elemptr.rs (other_pointer_uses)`) does not count a use as a synthesized
+record, so a global array a callee reads as a record is still an array where it
+is indexed. A member read through two different pointer types keeps the first,
+as it does without the option: declaring it `void *` instead was measured to
+save a few dozen casts over the decbench corpus, and cost the ChibiOS
+semaphore queue its record, `v3 = v1->field_0x0; v3[1] = (int)a0;` for
+`v3->field_0x4 = (unsigned int *)a0;`. A redo the convergence of
 `calleevote` asks for because a caller states a headless record for a function
 is charged to a budget of its own (chapter [04](04-calls-and-prototypes.md)).
 
