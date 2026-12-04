@@ -1,0 +1,106 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A stub named <prefix>__<runtime name> whose symbol states no size read as
+    returning, so flow ran past the call. P2 lift and flow, option noreturn_known
+    (default on); kuna-prefixed-noreturn.xml covers the stub whose symbol states
+    a one-instruction size. The script loads two linked ELFs, AArch64 then
+    x86-64, built from prefixed_unsized_aarch64.s and prefixed_unsized_x86_64.s.
+    Every callee is a FUNC symbol of size 0. probe, hops, counts and leaves end
+    at their call, which four zero bytes follow outside the symbol; keeps_mid
+    calls stub___stack_chk_fail and then returns 9.
+
+    Asserts #1-#2 are the off-pass bug in probe: flow runs past its symbol into
+    padding, which fails to decode on AArch64 and decodes then trips
+    funcboundflow on x86-64. Assert #3 is the on-pass fix on both
+    architectures: stub___stack_chk_fail is a bare ret. Assert #4 keeps
+    hop___assert_fail returning: its first instruction jumps, and with no size
+    the jump may lead into its own body, as it does here. Asserts #5-#6 keep a
+    name that only contains a runtime name and a stub named for a single-word
+    list entry returning. Assert #7 keeps the proxy stub returning where its
+    call has live code after it inside the caller.
+
+    prefixed_unsized_thumb (prefixed_unsized_thumb.s) is an ARM ELF whose
+    function symbols carry the Thumb bit. Assert #8: the Thumb probe (symbol
+    0x10001, size 14) ends at its call to the unsized Thumb stub
+    tstub___stack_chk_fail, a plain mov pc,lr; the caller's extent is read
+    without the bit. Assert #9: the ARM-mode wide ends at a blx to
+    wide___stack_chk_fail, a Thumb symbol of size 8 holding mov pc,lr and
+    three nops; its symbol states a size, so the sized rule judges it and its
+    longer body keeps it returning.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c0035fd6</bytechunk>
+<symbol space="ram" offset="0x1000" name="unused"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/prefixed_unsized_aarch64</com>
+  <com>option noreturn_known off</com>
+  <com>read symbols</com>
+  <com>load function probe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option noreturn_known on</com>
+  <com>load function probe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function hops</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function counts</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function leaves</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function keeps_mid</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/prefixed_unsized_x86_64</com>
+  <com>option noreturn_known off</com>
+  <com>read symbols</com>
+  <com>load function probe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option noreturn_known on</com>
+  <com>load function probe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function hops</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function counts</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function leaves</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function keeps_mid</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/prefixed_unsized_thumb</com>
+  <com>read symbols</com>
+  <com>load function probe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="kuna-prefixed-unsized #1: off pass decodes AArch64 padding past the unsized stub's call" min="1" max="1">UndefinedInstructionException\(0,0x1001c\)</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #2: off pass runs x86-64 flow past the symbol end" min="1" max="1">\)stub___stack_chk_fail\(\);</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #3: on pass ends flow at the unsized proxy on both architectures" min="2" max="2">^ *stub___stack_chk_fail\(\); // no-return</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #4: an unsized proxy-spelled name whose entry jumps returns" min="2" max="2">hop___assert_fail\(\);
+  [^\n]*(UndefinedInstructionException|v1 = \*v1)</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #5: an unsized name containing the runtime name returns" min="2" max="2">mystack_chk_fail_count\(\);
+  [^\n]*(UndefinedInstructionException|v1 = \*v1)</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #6: an unsized stub named for a single-word entry returns" min="2" max="2">machine__exit\(\);
+  [^\n]*(UndefinedInstructionException|v1 = \*v1)</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #7: an unsized proxy stub called mid-function returns" min="2" max="2">stub___stack_chk_fail\(\);
+  return 9;</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #8: a Thumb caller ends at its call to an unsized Thumb proxy" min="1" max="1">^ *tstub___stack_chk_fail\(\); // no-return</stringmatch>
+<stringmatch name="kuna-prefixed-unsized #9: a sized Thumb stub longer than its return stays returning" min="1" max="1">return wide___stack_chk_fail\(\);</stringmatch>
+</decompilertest>

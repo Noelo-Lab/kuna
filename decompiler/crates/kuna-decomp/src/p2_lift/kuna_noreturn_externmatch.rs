@@ -50,14 +50,15 @@
 //! hold together: the callee's name is `<prefix>__<entry>` for an exact list entry
 //! holding an `_` of its own ([`is_proxy_noreturn_name`]); its body in the image
 //! is a stub, the size its symbol states being exactly one mapped instruction, an
-//! unconditional return or jump ([`is_stub_body`]); and the call is the last
+//! unconditional return or jump, or, where the symbol states no size, its
+//! first instruction being an unconditional return ([`is_stub_body`]); and the call is the last
 //! instruction of the sized function symbol holding it ([`call_ends_function`]),
 //! so the compiler emitted nothing after it. This is a per-call-site decision
 //! (`FlowEnvironment::query_call_no_return_at`), not a fact about the callee. A
 //! one-instruction body is what a compiler emits for an empty function or a tail
 //! call to a returning one, so name and body alone cannot tell a stubbed-out
 //! runtime routine from a `report__assert_fail` that jumps to a logger; only the
-//! caller's own layout can. A callee whose symbol states no size, a body that runs
+//! caller's own layout can. An unsized callee whose entry jumps, a body that runs
 //! on past that instruction, or a call with live code after it inside its function
 //! keeps the exact match alone. Single-word entries never take the prefix, so
 //! `machine__exit` and `ui__abort` stay returning.
@@ -172,17 +173,19 @@ pub fn is_proxy_noreturn_name(name: &str) -> bool {
             .any(|line| strip_leading_underscores(line) == proxied)
 }
 
-/// `true` if the callee at `entry` is a whole stub body in the image: its symbol
-/// states a size, and those bytes, all mapped, decode as exactly one instruction
+/// `true` if the callee at `entry` is a whole stub body in the image. Where its
+/// symbol states a size, those bytes, all mapped, decode as exactly one instruction
 /// that is an unconditional return or jump with no control transfer before it.
+/// Where it states none, its first instruction, all mapped, is an unconditional
+/// return: nothing else runs from the entry, whatever follows it. A first
+/// instruction that jumps does not qualify there, since without a size the jump
+/// may lead into the function's own body.
 pub fn is_stub_body(arch: &Architecture, entry: &Address) -> bool {
     let code = arch.manage().get_default_code_space().map(|space| space.get_index());
     if entry.get_space().map(|space| space.get_index()) != code {
         return false;
     }
-    let Ok(at) = arch.func_sizes.binary_search_by_key(&entry.get_offset(), |&(addr, _)| addr) else {
-        return false;
-    };
+    let stated = stated_size(&arch.func_sizes, isa_mask(arch), entry.get_offset());
     let translate = arch.translate();
     let Some(image) = translate.loader_rc().try_borrow().ok().and_then(|loader| loader.shared_bytes()) else {
         return false;
@@ -192,8 +195,14 @@ pub fn is_stub_body(arch: &Architecture, entry: &Address) -> bool {
     let Some((&(last, relative), rest)) = ops.0.split_last() else {
         return false;
     };
-    len.is_ok_and(|len| u64::try_from(len) == Ok(arch.func_sizes[at].1))
-        && matches!(last, OpCode::CPUI_RETURN | OpCode::CPUI_BRANCH | OpCode::CPUI_BRANCHIND)
+    let whole = match stated {
+        Some(size) => {
+            len.is_ok_and(|len| u64::try_from(len) == Ok(size))
+                && matches!(last, OpCode::CPUI_RETURN | OpCode::CPUI_BRANCH | OpCode::CPUI_BRANCHIND)
+        }
+        None => len.is_ok() && last == OpCode::CPUI_RETURN,
+    };
+    whole
         && !relative
         && !rest.iter().any(|&(op, _)| is_transfer(op))
 }
@@ -205,11 +214,34 @@ pub fn call_ends_function(arch: &Architecture, call: &Address, fallthrough: &Add
     if call.get_space().map(|space| space.get_index()) != code {
         return false;
     }
-    let at = arch.func_sizes.partition_point(|&(addr, _)| addr <= call.get_offset());
+    ends_sized_function(&arch.func_sizes, isa_mask(arch), call.get_offset(), fallthrough.get_offset())
+}
+
+/// The mask that clears the ISA bit a function symbol's address carries on ARM
+/// (Thumb) and MIPS (MIPS16, microMIPS); instruction addresses never carry it.
+fn isa_mask(arch: &Architecture) -> u64 {
+    if arch.archid.starts_with("ARM:") || arch.archid.starts_with("MIPS:") {
+        !1
+    } else {
+        !0
+    }
+}
+
+/// The size the function symbol at instruction address `entry` states, if any.
+/// `sizes` is sorted by raw symbol address, ISA bit included.
+fn stated_size(sizes: &[(u64, u64)], mask: u64, entry: u64) -> Option<u64> {
+    let at = sizes.partition_point(|&(addr, _)| addr & mask < entry);
+    sizes[at..].iter().take_while(|&&(addr, _)| addr & mask == entry).map(|&(_, size)| size).max()
+}
+
+/// `true` if the instruction at `call`, falling through to `fallthrough`, is the
+/// last one of the sized function symbol holding it.
+fn ends_sized_function(sizes: &[(u64, u64)], mask: u64, call: u64, fallthrough: u64) -> bool {
+    let at = sizes.partition_point(|&(addr, _)| addr & mask <= call);
     at.checked_sub(1).is_some_and(|at| {
-        let (start, size) = arch.func_sizes[at];
-        let end = start.saturating_add(size);
-        call.get_offset() < end && fallthrough.get_offset() >= end
+        let (start, size) = sizes[at];
+        let end = (start & mask).saturating_add(size);
+        call < end && fallthrough >= end
     })
 }
 
@@ -391,6 +423,38 @@ mod tests {
     fn a_stub_body_is_mapped_in_full() {
         assert!(stub_body(&[0xc2, 0, 0], 3), "a mapped ret imm16 is a stub");
         assert!(!stub_body(&[0xc2], 3), "a ret imm16 past the mapping is not");
+    }
+
+    /// [`is_stub_body`] for an x86-64 entry at 0x1000 over `bytes` whose symbol
+    /// states no size; a sized function elsewhere keeps the table non-empty.
+    fn unsized_stub_body(bytes: &[u8]) -> bool {
+        let arch = x86_64(bytes, vec![(0x2000, 4)]);
+        is_stub_body(&arch, &ram(&arch, 0x1000))
+    }
+
+    #[test]
+    fn an_unsized_stub_body_is_a_first_instruction_that_returns() {
+        assert!(unsized_stub_body(&[0xc3, 0x90, 0x90]), "a ret, whatever follows it");
+        assert!(unsized_stub_body(&[0xc2, 0, 0]), "a mapped ret imm16");
+        assert!(!unsized_stub_body(&[0xc2]), "a ret imm16 past the mapping");
+        assert!(!unsized_stub_body(&[0xeb, 0x02, 0x90, 0x90, 0xc3]), "a jump may enter the function's own body");
+        assert!(!unsized_stub_body(&[0xff, 0xe0]), "so may an indirect jump");
+        assert!(!unsized_stub_body(&[0x90, 0xc3]), "a body that runs on past its first instruction");
+        assert!(stub_body(&[0xeb, 0x02], 2), "a sized one-instruction jump stays a stub");
+        assert!(!stub_body(&[0xc3, 0x90], 2), "a sized body longer than its ret stays out");
+    }
+
+    /// A Thumb function symbol's address carries the ISA bit; the instruction
+    /// addresses compared with it do not.
+    #[test]
+    fn a_thumb_symbol_is_found_by_its_instruction_address() {
+        let sizes = [(0x1000, 0x18), (0x101d, 8), (0x1031, 14)];
+        assert_eq!(stated_size(&sizes, !1, 0x101c), Some(8), "a sized Thumb symbol is not an unsized one");
+        assert_eq!(stated_size(&sizes, !1, 0x1040), None);
+        assert_eq!(stated_size(&sizes, !0, 0x101c), None, "an odd address is its own function elsewhere");
+        assert!(ends_sized_function(&sizes, !1, 0x103a, 0x103e), "a Thumb function ends at start + size, less the bit");
+        assert!(!ends_sized_function(&sizes, !1, 0x1036, 0x103a), "a call with code after it");
+        assert!(ends_sized_function(&sizes, !1, 0x1014, 0x1018), "an ARM-mode function is unchanged");
     }
 
     #[test]

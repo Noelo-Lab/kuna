@@ -4398,6 +4398,19 @@ impl ProtoModel {
     pub fn is_merged(&self) -> bool {
         self.merged.is_some()
     }
+    /// (kuna) A copy without the model rules `drop` selects, or `None` when
+    /// neither resource list holds one.
+    pub(crate) fn kuna_without_rules(&self, drop: impl Fn(&ModelRule) -> bool) -> Option<ProtoModel> {
+        let holds = |list: &Option<ParamListStandard>| list.as_ref().is_some_and(|l| l.model_rules.iter().any(&drop));
+        if !holds(&self.input) && !holds(&self.output) {
+            return None;
+        }
+        let mut copy = self.clone();
+        for list in [copy.input.as_mut(), copy.output.as_mut()].into_iter().flatten() {
+            list.model_rules.retain(|rule| !drop(rule));
+        }
+        Some(copy)
+    }
     /// Is this a placeholder for an unrecognized model name (C++ `isUnknown`).
     pub fn is_unknown(&self) -> bool {
         self.is_unknown

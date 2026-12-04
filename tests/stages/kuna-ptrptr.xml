@@ -140,6 +140,6 @@ c3
 <stringmatch name="ptrptr #16: control - a record of two strings and a stamp is not an array of pointers in both passes" min="2" max="2">void c_db\(unsigned long \*a0,char \*a1,unsigned long a2\)</stringmatch>
 <stringmatch name="ptrptr #17: control - the record's string fields keep their casts in both passes" min="2" max="2">a0\[1\] = \(unsigned long\)strrchr\(a1,0x6c\);</stringmatch>
 <stringmatch name="ptrptr #18: control - a stored pointer difference keeps a long out-parameter in both passes" min="2" max="2">void c_span\(int8 \*a0,char \*a1\)</stringmatch>
-<stringmatch name="ptrptr #19: regression guard - in C output the call through the callback field is cast to the call's type" min="1" max="1">v2 = \(\*\(int \(\*\)\(unsigned long,FILE \*\)\)dat_[0-9a-f]+\[1\]\)\(a0,fp\);</stringmatch>
+<stringmatch name="ptrptr #19: regression guard - in C output the call through the callback field is cast to the call's type" min="1" max="1">v3 = \(\*\(int \(\*\)\(unsigned long,FILE \*\)\)dat_[0-9a-f]+\[1\]\)\(a0,fp\);</stringmatch>
 <stringmatch name="ptrptr #20: regression guard - no call target is cast to the prototype-less code pointer, which C cannot call" min="0" max="0">\(\*\(void \*\)</stringmatch>
 </decompilertest>
