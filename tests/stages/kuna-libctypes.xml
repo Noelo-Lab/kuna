@@ -127,7 +127,7 @@
     cast (#40, #41, #42), and `__ctype_b_loc` returns the class table's
     address, so the read is an element (#50, #51).
 
-    Passes 17 (`off`) and 18 (`glibc`) load `libctypes_slots_x86_64`, two frame
+    Passes 17 (`off`) and 18 (`glibc`) load `libctypes_slots_x86_64`, three frame
     shapes a laid-out record must not take over; `off` is the control and prints
     the same objects. `small_mask` hands `select` a one-word mask cast to
     `fd_set *`. The 128-byte record cannot sit 0x18 bytes below the return
