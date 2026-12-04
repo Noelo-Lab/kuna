@@ -9943,6 +9943,28 @@ a1) = sub_805bb84(..)` beside `float sub_805bb84(..)`, which C converts by value
 corpus (27,954 functions, most of them ARM firmware) print
 `*(float *)`.
 
+A caller that refused the statement, or had it withdrawn, but holds the result
+at exactly the type the callee states takes its own type as the token, and so
+does one that assigns the result to a variable as a pointer to an object where
+the callee states `void *`, or as a `void *` where the callee states a pointer
+to an object (`kuna_callrettype.rs (converts_implicitly)`). C converts those
+without a cast, and the listing declares the callee's return whether or not
+this caller took it. dash -O2-noinline's `setpwd` ties its variable to a
+global, which refuses the vote, and printed `v2 = (char *)sub_deb0(a0)` beside
+`char * sub_deb0(char *a0)`; a caller that offsets an allocator's `void *`
+printed `v1 = (long *)xalloc(0x18)` beside `void * xalloc(unsigned long a0)`.
+Both now print without the cast. The `void *` case needs an assignment: a
+result read in place, `*(long *)xalloc(8)`, keeps the cast C needs to
+dereference it. The caller's variable keeps its type, so nothing it computes
+changes. A cast that spelled another type than the variable's (bash -O0's
+`v8 = (char *)get_variable_value(a0)` into a `long *v8`, beside `long *
+get_variable_value(..)`) is dropped too. Over the decbench corpus (87,514
+functions at -O0, -O2 and -O2-noinline) casts go from 469,296 to 465,342, in
+2,534 functions, none gaining one; the type score is unchanged. Where such a
+cast was one arm of a conditional assignment, the arm is now the call itself,
+which `iteregion` does not make a ternary arm, so 14 assignments in 10
+functions print as `if`/`else`.
+
 Measured on the 45-binary cast corpus (coreutils fmt/ls/sort/du/cp/tail/wc,
 grep, gzip, diffutils cmp/diff/diff3/sdiff, tar, find at -O0, -O2 and
 -O2-noinline), casts on the 4,815 functions kuna and IDA both emit go from

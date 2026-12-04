@@ -8238,6 +8238,141 @@ int main(void) {
     }
 }
 
+/// (kuna `callrettype`) A caller that refuses its callee's statement but holds
+/// the result at the type the callee returns, or assigns it as a pointer to an
+/// object where the callee returns `void *` (or as a `void *` where it returns
+/// a `char *`), prints no cast: `v1 = xalloc(0x18)` beside `void * xalloc(..)`.
+/// The controls keep theirs: a `void *` result read in place and a result kept
+/// as a pointer to another type. Each fixture is decompiled with the option off
+/// and on; the printed functions, compiled with gcc and clang at -O0 and -O2
+/// with every implicit pointer conversion C rejects an error, must print what
+/// the binary prints.
+#[test]
+fn a_call_result_held_at_its_callees_return_prints_no_cast() {
+    const FUNCS: &[&str] = &[
+        "dup_str", "set_dir", "xalloc", "push", "sum_nodes", "fill_squares", "fresh_word", "long_slot", "low_byte",
+    ];
+    const WANT: &str = "|tmp . 46\n40 30\n7 -3 12\n";
+    const MAIN: &str = r#"
+#define CALLL(f, ...) ((long (*)())(f))(__VA_ARGS__)
+#define CALLP(f, ...) ((void *(*)())(f))(__VA_ARGS__)
+#define CALLI(f, ...) ((int (*)())(f))(__VA_ARGS__)
+int main(void) {
+  void *h = NULL;
+  for (long k = 1; k <= 4; k++)
+    h = CALLP(push, h, k);
+  long arr[3] = {0x0102, 0x0304, 0x0506};
+  long w1 = CALLL(fresh_word, 7L);
+  long w2 = CALLL(fresh_word, -3L);
+  printf("%s ", (char *)CALLP(set_dir, "/tmp"));
+  printf("%s ", (char *)CALLP(set_dir, (void *)0));
+  printf("%d\n", cur_dir[0]);
+  printf("%ld %ld\n", CALLL(sum_nodes, h), CALLL(fill_squares, 5L));
+  printf("%ld %ld %d\n", w1, w2, CALLI(low_byte, arr, 2L));
+  return 0;
+}
+"#;
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+    let cases: [Case; 3] = [
+        (
+            "callretconv_gcc_O0_x86_64",
+            &[
+                (
+                    "v2 = (a0) ? (void *)dup_str(a0) : (void *)dup_str(\".\");",
+                    "v2 = (a0) ? dup_str(a0) : dup_str(\".\");",
+                ),
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (void *)xalloc(a0 << 3);", "ptr = xalloc(a0 << 3);"),
+            ],
+            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+        ),
+        (
+            "callretconv_gcc_O2_x86_64",
+            &[
+                ("v2 = (void *)dup_str(a0);", "v2 = dup_str(a0);"),
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (long *)xalloc(a0 * 8);", "ptr = xalloc(a0 * 8);"),
+            ],
+            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+        ),
+        (
+            "callretconv_clang_O0_x86_64",
+            &[
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (void *)xalloc(a0 << 3);", "ptr = xalloc(a0 << 3);"),
+            ],
+            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+        ),
+    ];
+    let sp = specs();
+    let compilers: Vec<&str> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
+        .collect();
+    assert!(!compilers.is_empty(), "callrettype round trip requires a C compiler");
+    for (fixture, lines, kept) in cases {
+        let bin = repo_root()
+            .join("decompiler/crates/kuna-analysis/tests/fixtures")
+            .join(fixture)
+            .to_str()
+            .unwrap()
+            .to_string();
+        for opt in ["off", "on"] {
+            let args = [
+                "decompile-all", bin.as_str(), "--sleighpath", sp.as_str(), "--option", "callrettype", opt,
+                "--option", "returndup", "on",
+            ];
+            let (stdout, stderr, ok) = run_kuna(&args);
+            assert!(ok, "kuna decompile-all failed: {stderr}");
+            for (off, on) in lines {
+                let want = if opt == "on" { on } else { off };
+                assert!(stdout.contains(want), "{fixture} option {opt} does not print `{want}`:\n{stdout}");
+            }
+            for k in kept {
+                assert!(stdout.contains(k), "{fixture} option {opt} lost `{k}`:\n{stdout}");
+            }
+            let printed = callrettype_functions(&stdout, FUNCS);
+            let records: std::collections::BTreeSet<&str> =
+                regex::Regex::new(r"struct_\d+").unwrap().find_iter(&printed).map(|m| m.as_str()).collect();
+            let records: String = records.iter().map(|r| format!("typedef struct {r} {r};\n")).collect();
+            for cc in &compilers {
+                for level in ["-O0", "-O2"] {
+                    let dir = std::env::temp_dir()
+                        .join(format!("kuna-callretconv-rt-{}-{fixture}-{opt}-{cc}{level}", std::process::id()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let src = dir.join("rt.c");
+                    let exe = dir.join("rt");
+                    std::fs::write(
+                        &src,
+                        format!(
+                            "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+                             char *cur_dir;\n{records}{printed}\n{MAIN}"
+                        ),
+                    )
+                    .unwrap();
+                    let out = Command::new(cc)
+                        .args(["-std=gnu11", level, "-Werror=int-conversion", "-Werror=incompatible-pointer-types"])
+                        .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
+                        .capped_output()
+                        .expect("spawn the C compiler");
+                    assert!(
+                        out.status.success(),
+                        "{cc} {level} rejected the printed C ({fixture}, option {opt}):\n{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let run = process::required_output(&mut Command::new(&exe));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    assert_eq!(
+                        String::from_utf8_lossy(&run.stdout),
+                        WANT,
+                        "{fixture} printed with option {opt} and built by {cc} {level} computes a different value:\n{printed}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// `elemptr`: a pointer the program uses only as an array of one element type
 /// is declared as that pointer, so a textbook base64 decoder reads
 /// `dat_30004060[v2]`, `a0[v7]` and `v6[v8]` instead of three integer sums behind
