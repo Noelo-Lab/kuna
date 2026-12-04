@@ -190,6 +190,15 @@ impl RangeHint {
     /// properly, in which case the union of the two ranges can exist without
     /// destroying data-type information.
     pub fn reconcile(&self, b: &RangeHint) -> KunaResult<bool> {
+        self.reconcile_with(b, false)
+    }
+
+    /// [`Self::reconcile`], with (kuna `libctypes`) a laid-out libc record
+    /// sharing bytes only with what sits on its members (`kuna_libcslot`).
+    pub fn reconcile_with(&self, b: &RangeHint, libc_records: bool) -> KunaResult<bool> {
+        if libc_records && self.libc_misfit(b) {
+            return Ok(false);
+        }
         // C++ swaps `a`/`b` so that `b` is the smaller-aligned of the two.
         let (a, b): (&RangeHint, &RangeHint) =
             if self.type_.get_align_size() < b.type_.get_align_size() { (b, self) } else { (self, b) };
@@ -237,6 +246,10 @@ impl RangeHint {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    fn libc_misfit(&self, b: &RangeHint) -> bool {
+        crate::p6_variables::kuna_libcslot::fits(&self.type_, self.sstart, &b.type_, b.sstart) == Some(false)
     }
 
     /// Return `true` if `this` or the given range contains the other (C++
@@ -491,15 +504,34 @@ impl RangeHint {
     pub fn merge(
         &mut self,
         b: &RangeHint,
+        space: &Rc<AddrSpace>,
+        type_factory: &dyn TypeFactory,
+    ) -> KunaResult<bool> {
+        self.merge_with(b, space, type_factory, false)
+    }
+
+    /// [`Self::merge`], reconciling with [`Self::reconcile_with`]; two fixed
+    /// hints a libc record does not fit concede an unknown type.
+    pub fn merge_with(
+        &mut self,
+        b: &RangeHint,
         _space: &Rc<AddrSpace>,
         type_factory: &dyn TypeFactory,
+        libc_records: bool,
     ) -> KunaResult<bool> {
         let did_reconcile: bool;
         let res_type: i32; // 0=this, 1=b, 2=confuse
 
         if self.contain(b) {
-            did_reconcile = self.reconcile(b)?;
+            did_reconcile = self.reconcile_with(b, libc_records)?;
             if !did_reconcile && self.start != b.start {
+                res_type = 2;
+            } else if !did_reconcile
+                && libc_records
+                && self.range_type == RangeType::Fixed
+                && b.range_type == RangeType::Fixed
+                && self.libc_misfit(b)
+            {
                 res_type = 2;
             } else {
                 res_type = if self.preferred(b, did_reconcile)? { 0 } else { 1 };
@@ -1842,7 +1874,7 @@ impl ScopeLocal {
             if next.sstart < cur.sstart.wrapping_add(cur.size as int8) {
                 // Do the ranges intersect — union them.
                 let was_open = cur.range_type == RangeType::Open;
-                if cur.merge(&next, &self.space, types)? {
+                if cur.merge_with(&next, &self.space, types, state.libc_records)? {
                     overlap_problems = true;
                 }
                 cur_end = cur_end.max(next_end);
@@ -2991,6 +3023,9 @@ pub struct MapState {
     unproven_indexes: Vec<intb>,
     /// (kuna `arraysize`) Where the accesses through each escaped address land.
     reaches: Vec<crate::p6_variables::kuna_arraysize::Reach>,
+    /// (kuna `libctypes`) Does a laid-out libc record share a slot only with
+    /// what sits on its members? See `kuna_libcslot`.
+    pub(crate) libc_records: bool,
 }
 
 impl MapState {
@@ -3021,6 +3056,7 @@ impl MapState {
             stated_sizes: std::collections::BTreeMap::new(),
             unproven_indexes: Vec::new(),
             reaches: Vec::new(),
+            libc_records: false,
         }
     }
 

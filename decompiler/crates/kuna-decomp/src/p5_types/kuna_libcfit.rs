@@ -35,11 +35,42 @@
 //! call it came from. Walking descendants rather than the whole COPY family is
 //! what keeps the answer per Varnode: at `-O0` a macro local holding a copy of
 //! the pointer and the pointer itself are different Varnodes.
-//! The rule applies to the names `libctypes` owns
-//! ([`crate::kuna_libctypes::AGGREGATE_NAMES`]) and only while that option is
-//! on, so `libctypes off` is untouched.
+//! Three more questions use the same walk.
+//!
+//! A frame address cannot point at an aggregate the frame cannot hold
+//! ([`outgrows_frame`]). `select(n, (fd_set *)&mask, ...)` with an
+//! `unsigned long mask[1]` 0x18 bytes below the return address hands a 128-byte
+//! `fd_set` the address of an 8-byte slot. Typed `fd_set *`, that address became
+//! an open range hint running 0x68 bytes past the frame's top; it merged with the
+//! slot and swallowed the terminating hint, so the restructure mapped no symbol
+//! there and the argument printed as an undeclared `&Stackffffffffffffffe8`.
+//! Where the aggregate would run past the function's local range the vote and the
+//! propagation both decline, and the slot prints as `&mask`.
+//!
+//! Under propagation, a pointer that walks a laid-out record in steps smaller
+//! than the record must meet one member of the access's width at every step
+//! ([`steps_through_members`]). An inlined zeroing loop stepping a word at a
+//! time from `&act` meets `sa_flags`, four bytes wide, at 0x88, so the loop's
+//! pointer is not a `sigaction *` and does not print as
+//! `v29 = (sigset_t *)&v29->sa_mask`. The vote keeps the permissive rule, so the
+//! record itself is still named.
+//!
+//! And a ctype table pointer goes only where it is read as one
+//! ([`reads_the_table_pointer`]). `__ctype_b_loc()` returns an
+//! `unsigned short **` that is loaded, a pointer at offset 0, and never written
+//! through. At `-O2` tar's `from_header` keeps that result in a register and a
+//! spill slot it also uses for the `char *` it scans and the `uintmax_t` bound
+//! it compares against, so phis join them, and the type would otherwise ride the
+//! phis onto both parameters and the return value. Propagation carries the type
+//! only onto a value with at least one such load and no other access.
+//!
+//! The rules apply to the names `libctypes` owns
+//! ([`crate::kuna_libctypes::AGGREGATE_NAMES`]) and the pointer pairs it
+//! declares, and only while that option is on, so `libctypes off` is untouched.
 
 use std::rc::Rc;
+
+use kuna_base::address::Address;
 
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
@@ -54,7 +85,7 @@ pub(crate) fn overruns(data: &Funcdata, op: OpId, slot: int4, ct: &Datatype) -> 
     }
     let Some(size) = libc_pointee_size(ct) else { return false };
     let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
-    reached_outside(data, vn, size)
+    outgrows_frame(data, vn, size) || reached_outside(data, vn, size)
 }
 
 /// Should type propagation refuse to carry `ct` onto `vn`? The same question
@@ -63,8 +94,105 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     if !data.get_arch().libctypes {
         return false;
     }
+    if is_pointer_pair(ct) {
+        return !reads_the_table_pointer(data, vn, ct.get_size());
+    }
     let Some(size) = libc_pointee_size(ct) else { return false };
-    reached_outside(data, vn, size)
+    if outgrows_frame(data, vn, size) || reached_outside(data, vn, size) {
+        return true;
+    }
+    match ct.get_ptr_to() {
+        Some(record) if laid_out(&record) => !steps_through_members(data, vn, &record),
+        _ => false,
+    }
+}
+
+/// Is `vn` a constant frame address the `size`-byte aggregate would run past
+/// the function's local range from? The range is the one the restructure maps
+/// locals in: the local scope's, less the parameters'. `RangeList::in_range`
+/// compares the last byte without carrying, so an extent that wraps past the
+/// top of the space is ruled out here first.
+fn outgrows_frame(data: &Funcdata, vn: VarnodeId, size: i64) -> bool {
+    let Some(frame) = crate::p6_variables::kuna_stackranges::frame_address(data, vn) else { return false };
+    if !frame.terms.is_empty() || frame.first != frame.last || size <= 0 {
+        return false;
+    }
+    let Some(local) = data.get_scope_local() else { return false };
+    let Ok(width) = int4::try_from(size) else { return true };
+    let space = local.get_space_id();
+    let mask = kuna_base::address::calc_mask(space.get_addr_size() as i32);
+    let start = frame.offset as u64 & mask;
+    if start.checked_add(size as u64 - 1).is_none_or(|last| last > mask) {
+        return true;
+    }
+    let mut range = local.range_tree_clone();
+    for r in crate::p6_variables::funcdata_spacebase::local_param_range(data, space).iter() {
+        range.remove_range(Rc::clone(r.get_space()), r.get_first(), r.get_last());
+    }
+    !range.in_range(&Address::new(Rc::clone(space), start), width)
+}
+
+/// Does every access through `vn` that steps by less than `record` meet one
+/// member of its own width at each step from where it starts?
+fn steps_through_members(data: &Funcdata, vn: VarnodeId, record: &Rc<Datatype>) -> bool {
+    let Some((accesses, _, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return true };
+    let size = record.get_size() as i64;
+    accesses.iter().all(|a| {
+        let step = a.stride.abs();
+        if step == 0 || step >= size {
+            return true;
+        }
+        let mut at = a.at.rem_euclid(size);
+        while (0..size).contains(&at) && at + a.size as i64 <= size {
+            if member_width_at(record, at) != Some(a.size as i64) {
+                return false;
+            }
+            at += a.stride;
+        }
+        true
+    })
+}
+
+/// The width of the innermost member that starts exactly at `at`, or `None`
+/// when `at` is inside a member or a hole.
+pub(crate) fn member_width_at(record: &Rc<Datatype>, mut at: i64) -> Option<i64> {
+    let mut cur = Rc::clone(record);
+    loop {
+        let meta = cur.get_metatype();
+        if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
+            return (at == 0).then_some(cur.get_size() as i64);
+        }
+        let (next, rest) = cur.get_sub_type(at).ok()?;
+        cur = next?;
+        at = rest;
+    }
+}
+
+/// Is `t` a libc record `libctypes` names and has given members?
+pub(crate) fn laid_out(t: &Datatype) -> bool {
+    t.get_metatype() == type_metatype::TYPE_STRUCT
+        && t.num_depend() > 0
+        && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
+}
+
+/// The ctype accessors' `unsigned short **` and `int **`.
+fn is_pointer_pair(ct: &Datatype) -> bool {
+    let Some(inner) = ct.get_ptr_to().filter(|p| p.get_metatype() == type_metatype::TYPE_PTR) else {
+        return false;
+    };
+    inner.get_ptr_to().is_some_and(|e| {
+        matches!(
+            (e.get_metatype(), e.get_size()),
+            (type_metatype::TYPE_UINT, 2) | (type_metatype::TYPE_INT, 4)
+        )
+    })
+}
+
+/// Is `vn` loaded through, a pointer's width at offset 0, and only that? A walk
+/// that runs out of budget proves nothing either way.
+fn reads_the_table_pointer(data: &Funcdata, vn: VarnodeId, width: int4) -> bool {
+    let Some((accesses, _, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return true };
+    !accesses.is_empty() && accesses.iter().all(|a| !a.store && a.size == width && a.at == 0 && a.stride == 0)
 }
 
 /// The `void *` the vote falls back to, as wide as the declared pointer.

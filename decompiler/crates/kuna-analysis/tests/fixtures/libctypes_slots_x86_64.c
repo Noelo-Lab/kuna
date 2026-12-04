@@ -1,0 +1,83 @@
+/* Fixture for the frame-slot rules of `libctypes glibc`
+ * (tests/stages/kuna-libctypes.xml, passes 17 and 18).
+ *
+ * Built: gcc -O0 -o libctypes_slots_x86_64 libctypes_slots_x86_64.c
+ *        (no `-g`, so every aggregate is MINTED by the table)
+ *
+ *   - `small_mask` hands `select` a one-word mask cast to `fd_set *`. The
+ *     128-byte record cannot sit 0x18 bytes below the return address, and
+ *     typing the slot's address `fd_set *` used to leave the slot without a
+ *     symbol, so the argument printed as an undeclared `&Stackffffffffffffffe8`;
+ *   - `child` reuses the frame of a `struct stat` for an array of `char *`
+ *     (`getenv` and `strdup` results, typed by their prototypes). Every
+ *     pointer lines up with an 8-byte integer member, and the laid-out record
+ *     used to take the whole slot, so the pointers were stored into
+ *     `buf.st_dev` and `buf.st_ino` and `show` was handed `&buf`.
+ *
+ * `noinline` keeps both out of `main`, so each one is a function the stage
+ * script can load by name out of `.symtab`.
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/select.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+__attribute__((noinline)) void sink(long v)
+{
+    __asm__ volatile("" : : "r"(v));
+}
+
+__attribute__((noinline)) int small_mask(int rfd, long k)
+{
+    unsigned long mask[1];
+    long after = k * 3;
+    long before = k + 1;
+    mask[0] = 1UL << rfd;
+    struct timeval tv = {0, 0};
+    sink(after);
+    sink(before);
+    int n = select(rfd + 1, (fd_set *)mask, NULL, NULL, &tv);
+    return n * 100 + (int)(mask[0] >> rfd & 1) + (int)(after - before);
+}
+
+__attribute__((noinline)) int show(char **v)
+{
+    int n = 0;
+    for (; *v; v++)
+        n += printf("[%s]", *v);
+    printf("\n");
+    return n;
+}
+
+__attribute__((noinline)) int child(const char *cmd, int login)
+{
+    if (login) {
+        struct stat st;
+        if (stat("/etc/passwd", &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG)
+            printf("reg %d\n", (int)(st.st_nlink > 0));
+    }
+    char *argv[6];
+    int i = 0;
+    argv[i++] = getenv("SHELL");
+    if (cmd) {
+        argv[i++] = getenv("FLAG");
+        argv[i++] = strdup(cmd);
+    }
+    argv[i] = NULL;
+    return show(argv);
+}
+
+int main(int argc, char **argv)
+{
+    int fds[2];
+    if (pipe(fds) != 0)
+        return 1;
+    if (write(fds[1], "x", 1) != 1)
+        return 1;
+    printf("%d %d\n", small_mask(fds[0], 5), small_mask(fds[1], 2));
+    printf("%d %d\n", child(argc > 1 ? argv[1] : NULL, 1), child("ls", 0));
+    return 0;
+}

@@ -254,14 +254,16 @@ const POLLFD_FIELDS: &[GlibcField] =
 const FD_SET_FIELDS: &[GlibcField] = &[f(0x00, "fds_bits", FTy::Arr(&FTy::Long, 16))];
 
 /// `struct utsname`, `sizeof` 390 — `sys/utsname.h`. The sixth member is
-/// `domainname` only under `__USE_GNU` and `__domainname` otherwise, so its
-/// 65 bytes at 0x145 stay a hole.
+/// `domainname` under `__USE_GNU` and `__domainname` otherwise; like
+/// `fds_bits`, it takes the spelling a program that reads it is built with, so
+/// an access prints the member the definition declares rather than a hole.
 const UTSNAME_FIELDS: &[GlibcField] = &[
     f(0x00, "sysname", FTy::Arr(&FTy::SChar, 65)),
     f(0x41, "nodename", FTy::Arr(&FTy::SChar, 65)),
     f(0x82, "release", FTy::Arr(&FTy::SChar, 65)),
     f(0xc3, "version", FTy::Arr(&FTy::SChar, 65)),
     f(0x104, "machine", FTy::Arr(&FTy::SChar, 65)),
+    f(0x145, "domainname", FTy::Arr(&FTy::SChar, 65)),
 ];
 
 /// `struct rlimit`, `sizeof` 16 — `bits/resource.h`.

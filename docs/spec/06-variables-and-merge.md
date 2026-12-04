@@ -2016,6 +2016,29 @@ failure mode is tolerance, not an abort — the layout keeps the conceded
 unknowns (upstream additionally emits a "Could not reconcile some variable
 overlaps" warning header; kuna stubs that diagnostic).
 
+**A laid-out libc record shares a slot only with its members (`libctypes`).**
+The line-up test asks about width and alignment, never kind. A fieldless shell
+has no components, so it never lines up with anything; a record `libctypes
+glibc` lays out has a component at almost every word. A compiler that reuses
+the frame of a `struct stat` for an array of `char *` then has every pointer
+line up with `st_ino` or `st_nlink`, the record wins the slot on the preference
+order, and the pointers print as subscripts of integer members: man2html
+`scan_request` stored its words as `buf[0].st_ino = (unsigned long)(char *)&...`,
+sort's `main` declared `rlimit v56[18]`, and tail's `main` gave a `double` slot
+the type `pollfd`. With `libctypes` on (`MapState::libc_records`, set from
+`ArchContext::libctypes` in `funcdata_spacebase.rs`), `RangeHint::reconcile_with`
+first asks `decompiler/crates/kuna-decomp/src/p6_variables/kuna_libcslot.rs
+(fits)`. Beside a laid-out record, or an array of one, a hint must start where a
+member starts: a pointer on a pointer member of its own width, a float on a
+float, a record on a member of the same name. An integer or an unknown may start
+on any member, because a copy or a zeroing store spans several, and an
+untyped hint proves nothing. Two different libc records never share a slot. A
+hint that fails does not line up, so the merge concedes exactly as it would for
+the fieldless shell, and two fixed hints at one offset concede rather than let
+the record win on type order alone (`RangeHint::merge_with`). With the option
+off, or between hints neither of which is a laid-out libc record, nothing
+changes.
+
 **Mixed-width indexed integer storage.** A fixed integer read can name only
 part of an indexed element: a loop may write six eight-byte cells and then
 read the two four-byte halves of the last cell. `RangeHint::can_join_piece`

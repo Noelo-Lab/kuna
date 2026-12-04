@@ -820,6 +820,40 @@ touches a type that arrives by another road: a call's OUTPUT (`getpwnam`'s
 variable, which is how bash's `glob_vector` still prints one `DIR *` local that
 also holds an unrelated `sh_malloc` result. `tests/stages/kuna-libctypes.xml`
 pass 13 pins the obstack and mutex shapes and a control that keeps its name.
+pass 13 pins the obstack and mutex shapes and a control that keeps its name.
+
+Three more questions ride the same walk. **A frame address cannot point at a
+record the frame cannot hold** (`kuna_libcfit::outgrows_frame`). `select(n,
+(fd_set *)mask, ...)` with an `unsigned long mask[1]` 0x18 bytes below the
+return address hands a 128-byte `fd_set` the address of an 8-byte slot. Typed
+`fd_set *`, that address became an open range hint (chapter 06) running 0x68
+bytes past the frame's top. `RangeList::in_range` compares the last byte without
+carrying, so the wrapped extent passed the filter; the hint merged with the slot
+and swallowed the terminating hint, no symbol was mapped there, and the argument
+printed as an undeclared `&Stackffffffffffffffe8`. Where a constant frame
+address plus the record's width wraps or leaves the range the restructure maps
+locals in (the local scope's, less the parameters'), the vote and the
+propagation both decline, and the slot prints as itself under the call's cast:
+`select(a0 + 1,(fd_set *)&readfds,...)`, and the same for a short `sigset_t`
+mask handed to `sigprocmask`. **A pointer that steps through a laid-out record
+meets a member at every step** (`steps_through_members`, propagation only). An
+access stepping by less than the record must land on a member exactly as wide
+as itself at each step from where it starts. cronie's `child_process` zeroes
+its `struct sigaction` with an inlined word loop from `&act`; at 0x88 the loop
+meets `sa_flags`, four bytes wide, so the loop's pointer is not a `sigaction *`
+and no longer prints `v29 = (sigset_t *)&v29->sa_mask` (an incompatible
+assignment), and the parameter it was copied from keeps its own structure. The
+vote keeps the permissive rule, so the call still names the record. **A ctype
+table pointer goes only where it is read as one** (`reads_the_table_pointer`).
+`__ctype_b_loc()` returns an `unsigned short **` the program loads a pointer at
+offset 0 from and never writes through. At `-O2` tar's `from_header` keeps that
+result in a spill slot it also uses for the `char *` it scans and the
+`uintmax_t` bound it compares against, and the type rode the phis onto both
+parameters and the return value. Propagation now carries the type only onto a
+value with at least one such load and no other access, so those three keep
+their own types. The variables the spill slot itself forms still take the
+table type: the slot's address is taken, so every value it ever holds is one
+variable, and a variable is typed by its most specific member.
 
 (kuna) **A variadic argument in a floating-point register.** The variadic part
 of a declared prototype has no parameter, so `get_input_local` has no type to

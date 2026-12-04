@@ -4103,7 +4103,12 @@ moves.
   Growth is also why a named vote is held to what the caller does with the
   pointer. A libc aggregate is often the first member of a larger object, whose
   address is then the one the call reads; the vote is declined for a call whose
-  argument the caller reads past the aggregate's end (chapter 05, `kuna_libcfit`).
+  argument the caller reads past the aggregate's end (chapter 05, `kuna_libcfit`),
+  and for a frame address the aggregate would run past the frame from. A laid-out
+  record is also held to its members where it shares bytes: a stack slot takes it
+  only when what else the slot holds sits on its members (chapter 06,
+  `kuna_libcslot`), and propagation carries a record pointer onto a loop pointer
+  only when each step meets a member of the access's width (chapter 05).
 
   *The shells stay incomplete, and the names are bare.* `type_incomplete` stays
   set on the sized shell so the project exporter declares it
@@ -4211,7 +4216,9 @@ moves.
   `pthread_mutex_t` stay opaque under `glibc` too: glibc publishes no layout for
   `DIR` at all, and the rest are reserved words no caller reads by name.
   `fd_set`'s member is spelled `fds_bits`, its name under `_GNU_SOURCE` (the
-  header calls it `__fds_bits` without a feature macro).
+  header calls it `__fds_bits` without a feature macro), and `utsname`'s sixth
+  member `domainname` for the same reason (`__domainname` otherwise), so a read
+  of it prints the member the definition declares rather than a hole.
 
   A field name is a claim about what is at an offset, so `glibc` makes it only
   where the claim is checkable. The pass installs a layout only when the image is

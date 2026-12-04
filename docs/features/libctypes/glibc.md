@@ -143,7 +143,7 @@ member spellings assume), builds it with the host `cc` and compares:
 
 ```
 $ python3 docs/features/libctypes/crosscheck.py | tail -1
-172 rows in 26 aggregates, 0 mismatches
+173 rows in 26 aggregates, 0 mismatches
 ```
 
 ## What is NOT laid out
@@ -153,7 +153,11 @@ opaque shell under `glibc` too: glibc publishes no layout for `DIR` at all, and
 the rest are unions of reserved words no caller reads by name. `fd_set`'s member
 is spelled `fds_bits`, its name under `_GNU_SOURCE`; without a feature macro the
 header calls it `__fds_bits`, so a printed `set.fds_bits[0]` compiles against
-the header a GNU program is built with.
+the header a GNU program is built with. `utsname`'s sixth member is the same
+case: `domainname` under `__USE_GNU`, `__domainname` otherwise. It was a hole at
+first, which printed `strcpy(a0,&name.field_0x145)` against a definition that
+called those bytes `_pad145`; the row makes the access and the definition one
+spelling, `name.domainname`.
 
 ## Three rules the tables obey
 
