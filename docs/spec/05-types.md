@@ -881,7 +881,12 @@ real headers nor kuna's own. An offset into such a record now leaves the
 addition alone, and the access prints as a word at a byte offset
 (`((unsigned short *)pai->ai_addr)[1]`, or `*(unsigned int *)(v4 + 0x18)` for
 the `sin6_scope_id` of a `sockaddr_in6`, past the 16 bytes of a `struct
-sockaddr`). This is a correctness fix with no option, and it applies only to the
+sockaddr`). For the same reason `SplitDatatype` does not split a load or store
+whose root pointer points at such a record: every piece would be a hole, and
+rsyslog's `wallmsg`, which copies a `getutent` record in words, printed
+`*(unsigned short *)&v10->field_0x2`; the word copy now stays one
+`*(unsigned long *)v16 = *(unsigned long *)v7`. This is a correctness fix with
+no option, and it applies only to the
 names `libctypes` can mint, so a laid-out record and a structure kuna
 synthesizes still name the field at an offset that falls in a gap.
 

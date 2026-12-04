@@ -109,6 +109,16 @@ fn a_member_is_found_only_where_it_starts() {
 }
 
 #[test]
+fn a_named_record_without_members_is_incomplete() {
+    let f = factory();
+    let sockaddr = sized_ptr(&f, "sockaddr", 16).get_ptr_to().unwrap();
+    assert!(incomplete(&sockaddr), "the table names sockaddr and gives it no members");
+    assert!(!incomplete(&sigaction_head(&f)), "a laid-out record");
+    let program = sized_ptr(&f, "struct_3", 16).get_ptr_to().unwrap();
+    assert!(!incomplete(&program), "a structure the program's own accesses built");
+}
+
+#[test]
 fn only_the_ctype_tables_are_pointer_pairs() {
     let f = factory();
     let pair = |size, meta| {
