@@ -298,19 +298,6 @@ pub fn committed(ct: &Datatype) -> bool {
     }
 }
 
-/// (kuna `structheadless`) Is `ct` a pointer to a libc aggregate `libctypes`
-/// declares as a sized shell, `passwd *`? Under `structheadless` a caller keeps
-/// the `passwd *` `getpwnam` returns where a callee's record replaced it before,
-/// so a callee with no record of its own is handed the declaration instead.
-fn libc_shell(ct: &Datatype) -> bool {
-    ct.get_metatype() == type_metatype::TYPE_PTR
-        && ct.get_ptr_to().is_some_and(|pt| {
-            pt.get_metatype() == type_metatype::TYPE_STRUCT
-                && pt.get_size() > 0
-                && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&pt.get_name())
-        })
-}
-
 /// Does `ct` say no more about a pointer-width value than that it is one: a
 /// pointer to nothing (`void *`, `undefined1 *`), a plain integer of that
 /// width, or a record synthesized from one field read, which the callers'
@@ -567,8 +554,7 @@ pub fn decide_ledger_with(
             let mut mixed = false;
             let all = sites.iter().all(|s| {
                 let Some(Some(a)) = s.args.get(j) else { return false };
-                let shell = headless && libc_shell(&a.ct) && uncommitted(&p.ct, ptr_size);
-                if a.addr != p.addr || a.size != p.size || !(committed(&a.ct) || shell) {
+                if a.addr != p.addr || a.size != p.size || !committed(&a.ct) {
                     return false;
                 }
                 frame |= a.frame;

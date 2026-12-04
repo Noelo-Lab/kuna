@@ -9415,14 +9415,7 @@ A name with no layout behind it is not a commitment: the `FILE` shell
 `libctypes` interns says no more about the object than `void *` does, and the
 refusals below that read the pointee's members have nothing to read, so a
 `FILE *` is voted only where the shell carries its fields
-(`--option libctypes glibc`). Under `structheadless` a caller keeps the
-`passwd *` `getpwuid` returns where a callee's synthesized record replaced it
-before (`yields_to_a_declared_pointer`), so a callee that read the record
-through it would be left with nothing; there a libc shell every caller passes
-is voted too (`libc_shell`), for a parameter the callee holds as no more than a
-pointer, and ssh-keysign's `permanently_set_uid` states `passwd *`, not
-`void *`. A callee's own record, headless or not, is kept over the shell: its
-members print as fields, the shell's as casts of raw bytes. Two types are the same when they are
+(`--option libctypes glibc`). Two types are the same when they are
 one factory entry or have the same name and shape down the pointer chain; a
 layout comparison alone would equate two records that merely have the same size.
 Under `structheadless` a record the callee synthesized from reads past
