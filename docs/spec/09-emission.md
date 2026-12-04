@@ -3406,8 +3406,8 @@ load, a register move, a store or an unrelated constant move. Those add the line
 only. The rest of the line belongs to the call's other operands and is not
 claimed. Taking the whole
 line was measured first over the type-match corpus (87,514 functions): it
-paired more ground-truth variables correctly (814 against 617) but took 147
-correct pairings away against 77, because the call line's addresses overlap the
+paired more ground-truth variables correctly (814 against 597) but took 147
+correct pairings away against 37, because the call line's addresses overlap the
 evidence of every other argument on it. With the one instruction, 21 functions
 move onto a perfect score and none off. The emitted C does not change.
 
