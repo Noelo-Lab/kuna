@@ -95,6 +95,7 @@ pub mod kuna_machomain;
 pub mod kuna_unwindinfo;
 pub mod kuna_pemain;
 pub mod kuna_cortexmvectors;
+pub mod kuna_mapvectors;
 pub mod kuna_coldentry;
 pub mod kuna_fdeinterior;
 pub mod kuna_pdatainterior;
@@ -1601,10 +1602,45 @@ fn harvest_vector_slots(
     in_exec: &dyn Fn(u64) -> bool,
     relocated: bool,
 ) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
+    harvest_vector_slot_targets(
+        sec_addr,
+        data,
+        le,
+        in_exec,
+        relocated,
+        CORTEXM_MAX_VECTORS,
+        false,
+        false,
+    )
+    .0
+    .into_iter()
+    .map(|(_, target)| target)
+    .collect()
+}
+
+/// (kuna) [`harvest_vector_slots`] returning `(handlers, consumed_slots)`:
+/// `(slot, target)` pairs in table order and how many 4-byte slots belong to
+/// the table (counting word 0), bounded to `max_slots`. With `fixed_slots`
+/// set, the loop walks all `max_slots` slots within `data`, skipping
+/// non-handler words and ignoring the start-of-code stop. With `exclude_self`
+/// set, targets inside `[sec_addr, sec_addr + max_slots * 4)` (when
+/// `fixed_slots`) or `[sec_addr, vma + 4)` (when scanning) are rejected.
+#[allow(clippy::too_many_arguments)]
+fn harvest_vector_slot_targets(
+    sec_addr: u64,
+    data: &[u8],
+    le: bool,
+    in_exec: &dyn Fn(u64) -> bool,
+    relocated: bool,
+    max_slots: usize,
+    fixed_slots: bool,
+    exclude_self: bool,
+) -> (Vec<(usize, u64)>, usize) {
+    let mut out: Vec<(usize, u64)> = Vec::new();
     let mut min_target: Option<u64> = None;
+    let fixed_table_end = sec_addr.saturating_add((max_slots as u64).saturating_mul(4));
     let mut i = 1usize;
-    while i < CORTEXM_MAX_VECTORS {
+    while i < max_slots {
         let Some(end) = i.checked_mul(4).and_then(|off| off.checked_add(4)) else {
             break;
         };
@@ -1613,24 +1649,35 @@ fn harvest_vector_slots(
         }
         let off = end - 4;
         let vma = sec_addr.saturating_add(off as u64);
-        if min_target.is_some_and(|min| vma >= min) {
+        if !fixed_slots && min_target.is_some_and(|min| vma >= min) {
             break;
         }
         let word = read_u32(&data[off..], le) as u64;
-        i += 1;
         if word == 0 {
+            i += 1;
             continue;
         }
         let target = word & !1;
-        if word & 1 == 0 || !in_exec(target) {
+        let in_self = exclude_self
+            && if fixed_slots {
+                (sec_addr..fixed_table_end).contains(&target)
+            } else {
+                (sec_addr..vma.saturating_add(4)).contains(&target)
+            };
+        if word & 1 == 0 || in_self || !in_exec(target) {
+            if fixed_slots {
+                i += 1;
+                continue;
+            }
             break;
         }
         if !relocated || target >= sec_addr {
             min_target = Some(min_target.map_or(target, |min| min.min(target)));
         }
-        out.push(target);
+        out.push((i, target));
+        i += 1;
     }
-    out
+    (out, i)
 }
 
 /// Decode-mode (`TMode`) region paints for a Cortex-M image: once a vector table
