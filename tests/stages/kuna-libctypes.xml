@@ -2,7 +2,7 @@
 <binaryimage arch="x86:LE:64:default:gcc">
 <!--
     Named libc/POSIX aggregate types in the prototype tables (`option libctypes
-    off|opaque`).
+    off|opaque|glibc`, default `glibc`).
 
     The built-in prototype tables' type vocabulary is width-stable, so every
     aggregate pointer in them is spelled `void *`: `fopen` returns one, `fclose`
@@ -39,16 +39,16 @@
     Passes 4 and 5 load `libctypes_glibc_x86_64`, which carries NO debug info, so
     every named aggregate in it is minted by the table rather than adopted  -  the
     only arm in which `option libctypes glibc` installs a field layout at all.
-    Pass 4 is `opaque` (the shipped default) and pass 5 is `glibc`, over the same
+    Pass 4 is `opaque` and pass 5 is `glibc` (the default), over the same
     two functions: the `getc_unlocked` refill body, whose two stream accesses go
     from `*(uint1 **)&amp;a0-&gt;field_0x8` to `a0-&gt;_IO_read_ptr` (#10, #11), and a
     `stat` buffer read, which goes from a cast at an offset to `a1-&gt;st_size`
     (#12, #13) and takes the field's SIGNED type with it, so the `-1` sentinel
     stops printing as `0xffffffffffffffff` (#14).
 
-    The script restores the default (`opaque`) in its last command: the gate is a
-    process environment variable, and the corpus runs in one process, so a stale
-    `off` would silently disable the table for every later test in the file.
+    The script ends on the default (`glibc`, pass 16): the gate is a process
+    environment variable, and the corpus runs in one process, so a stale `off`
+    would silently disable the table for every later test in the file.
 
     Assertions span the combined output of all ten passes. `FILE \*` is a
     substring of `_IO_FILE \*`, so every stream assertion pins the text from the
@@ -114,6 +114,18 @@
     timespec grown to 16 swallowed the two locals beside it, and an obstack
     grown to 88 swallowed an int[12]. No slot is named on i386 now, so both
     frames are the functions' own (#37, #38, #39).
+
+    Passes 15 (`off`) and 16 (`glibc`) are the third round of layouts, on
+    `libctypes_layouts_x86_64` (no debug info, so every aggregate is minted).
+    Without a declared pointee the frame splits each record at the first
+    member the function touches, and the program reads a different local than
+    the libc call filled: `strlen(s)` after `uname(name)` (#48), `return v3 & 1`
+    after `poll(&v1,1,0)` (#46), `sigemptyset(set)` on a buffer the handler's
+    record does not contain (#43). With the published layouts each is one
+    record and the access is its member (#44, #45, #47, #49), the
+    `getaddrinfo` list is walked through the `ai_next` self-pointer with no
+    cast (#40, #41, #42), and `__ctype_b_loc` returns the class table's
+    address, so the read is an element (#50, #51).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -309,6 +321,46 @@ c3
   <com>load function sub_804911e</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option libctypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_layouts_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function count_ai</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function install</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function readable</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function machine_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function alpha_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option libctypes glibc</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_layouts_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function count_ai</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function install</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function readable</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function machine_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function alpha_count</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="LIBCTYPES #1: off, the stream parameter is an opaque void *" min="1" max="1">int4 fclose\(void \*a0\)</stringmatch>
@@ -349,4 +401,16 @@ c3
 <stringmatch name="LIBCTYPES #37: on i386 the x86-64 widths are refused, so the timespec slot no longer swallows the local beside it" min="1" max="1">v4 = a0 \+ 2;</stringmatch>
 <stringmatch name="LIBCTYPES #38: and the int array beside the obstack stays an int array" min="1" max="1">v1\[v3\] = a0 \* v3;</stringmatch>
 <stringmatch name="LIBCTYPES #39: and no local anywhere in this file is a piece of a grown struct" min="0" max="0">v1\._[0-9]+_4_</stringmatch>
+<stringmatch name="LIBCTYPES #40: off, the getaddrinfo list is walked through an untyped word" min="1" max="1">v1 = \(\(void \*\*\)v1\)\[5\];</stringmatch>
+<stringmatch name="LIBCTYPES #41: glibc, ai_next is the published self-pointer, so the walk needs no cast" min="1" max="1">v1 = v1-&gt;ai_next;</stringmatch>
+<stringmatch name="LIBCTYPES #42: glibc, the hints record is one addrinfo whose members are stored by name" min="1" max="1">req\.ai_socktype = 1;</stringmatch>
+<stringmatch name="LIBCTYPES #43: off, sigemptyset clears a buffer the handler's record does not contain" min="1" max="1">sigemptyset\(set\);</stringmatch>
+<stringmatch name="LIBCTYPES #44: glibc, it clears the sa_mask member of the one sigaction record" min="1" max="1">sigemptyset\(&amp;act\.sa_mask\);</stringmatch>
+<stringmatch name="LIBCTYPES #45: glibc, and the flags are that record's member, not a stray local" min="1" max="1">act\.sa_flags = 0x10000000;</stringmatch>
+<stringmatch name="LIBCTYPES #46: off, the polled result is read from a local poll never sees" min="1" max="1">return v3 &amp; 1;</stringmatch>
+<stringmatch name="LIBCTYPES #47: glibc, it is the revents member of the polled record" min="1" max="1">return v1\.revents &amp; 1;</stringmatch>
+<stringmatch name="LIBCTYPES #48: off, strlen reads a buffer uname did not fill" min="1" max="1">return strlen\(s\);</stringmatch>
+<stringmatch name="LIBCTYPES #49: glibc, it reads the machine member uname filled" min="1" max="1">return strlen\(name\.machine\);</stringmatch>
+<stringmatch name="LIBCTYPES #50: off, the ctype class table is read through a cast at a scaled offset" min="1" max="1">\*\(uint2 \*\)\(\*v1 \+ v3 \* 2UL\)</stringmatch>
+<stringmatch name="LIBCTYPES #51: glibc, __ctype_b_loc returns the table's address, so the read is an element" min="1" max="1">\(\*v1\)\[v3\] &gt;&gt; 10 &amp; 1</stringmatch>
 </decompilertest>

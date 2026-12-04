@@ -78,6 +78,13 @@ enum Ty {
     IntPtr,
     /// `unsigned int *` (`LPDWORD`, `PDWORD`).
     UIntPtr,
+    /// (kuna `libctypes`) `unsigned short **` — `__ctype_b_loc`'s result.
+    UShortPtrPtr,
+    /// (kuna `libctypes`) `int **` — `__ctype_tolower_loc`'s result.
+    IntPtrPtr,
+    /// (kuna `libctypes`) `long *` — a `time_t *` on an ABI whose `time_t` is
+    /// pointer-width, which is the only place the libctypes tables seed it.
+    LongPtr,
     /// `wchar_t *` (`LPWSTR` / `LPCWSTR`), at the compiler spec's `wchar_size`.
     WCharPtr,
     /// `void *` (also used for `FILE *`, opaque handles).
@@ -112,6 +119,9 @@ enum Ty {
     /// returns at all and nothing wider than a register pair reaches a return
     /// slot.
     NamedPtr(&'static str),
+    /// (kuna `libctypes`) A pointer to a [`Ty::NamedPtr`] — `getaddrinfo`'s
+    /// `struct addrinfo **` result slot.
+    NamedPtrPtr(&'static str),
 }
 
 /// Shorthand for the one layout every `void *` table can be built under: these
@@ -250,6 +260,20 @@ fn build_ty(
             let u = types.get_base(4, type_metatype::TYPE_UINT)?;
             types.get_type_pointer(ptr, u, word_size)
         }
+        Ty::UShortPtrPtr => {
+            let u = types.get_base(2, type_metatype::TYPE_UINT)?;
+            let up = types.get_type_pointer(ptr, u, word_size)?;
+            types.get_type_pointer(ptr, up, word_size)
+        }
+        Ty::IntPtrPtr => {
+            let i = types.get_base(4, type_metatype::TYPE_INT)?;
+            let ip = types.get_type_pointer(ptr, i, word_size)?;
+            types.get_type_pointer(ptr, ip, word_size)
+        }
+        Ty::LongPtr => {
+            let l = types.get_base(ptr, type_metatype::TYPE_INT)?;
+            types.get_type_pointer(ptr, l, word_size)
+        }
         Ty::WCharPtr => {
             let w = types.get_type_char(types.get_size_of_wchar())?;
             types.get_type_pointer(ptr, w, word_size)
@@ -265,6 +289,11 @@ fn build_ty(
         Ty::NamedPtr(n) => {
             let s = kuna_libctypes::named_aggregate(n, types, word_size, layout)?;
             types.get_type_pointer(ptr, s, word_size)
+        }
+        Ty::NamedPtrPtr(n) => {
+            let s = kuna_libctypes::named_aggregate(n, types, word_size, layout)?;
+            let p = types.get_type_pointer(ptr, s, word_size)?;
+            types.get_type_pointer(ptr, p, word_size)
         }
     }
 }

@@ -4295,7 +4295,7 @@ symptoms = "dead code kept after calls to exit/abort/panic when off|call to a kn
 [[settable]]
 option = "libctypes"
 values = "off|opaque|glibc"
-default = "opaque"
+default = "glibc"
 destructive = false
 phase = "P1"
 subphase = "external-refinement"

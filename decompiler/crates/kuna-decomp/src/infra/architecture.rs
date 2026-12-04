@@ -3174,14 +3174,12 @@ impl Architecture {
         // image produces no facts, so the gate is structurally inert there.
         self.analysis_go_type_globals = true;
         // (kuna) Named libc/POSIX aggregate pointers in the prototype tables --
-        // default-ON (`opaque`). Real-ELF analysis tier only, so the XML corpora
-        // cannot observe it; the evidence is the corpus sweep in
-        // docs/features/libctypes/record.json. The pass itself reads the
-        // load-time env bridge, which defaults on to match this.
+        // default `glibc`: the published layouts on an x86-64 glibc ELF, the
+        // sized shells where only the widths hold. Real-ELF analysis tier only,
+        // so the XML corpora cannot observe it. The pass itself reads the
+        // load-time env bridge, which defaults to match this.
         self.analysis_libctypes = true;
-        // and the layout value defaults to `opaque`: the field layouts are the
-        // `glibc` value, which is opt-in.
-        self.analysis_libctypes_glibc = false;
+        self.analysis_libctypes_glibc = true;
         // (kuna) DIV-141 built-in Win32 API signature table -- default-ON.
         // (kuna) DIV-139 declared-name libc prototype lookup -- default-ON.
         self.analysis_strings = true;

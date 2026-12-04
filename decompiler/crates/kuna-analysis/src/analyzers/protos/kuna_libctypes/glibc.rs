@@ -77,6 +77,8 @@ pub(super) enum FTy {
     ULong,
     /// `unsigned short` — `_IO_FILE::_cur_column`, `dirent::d_reclen`.
     UShort,
+    /// `short` — `pollfd::events`.
+    Short,
     /// `unsigned char` — `dirent::d_type`.
     UChar,
     /// `signed char` — `_IO_FILE::_vtable_offset`.
@@ -93,6 +95,10 @@ pub(super) enum FTy {
     Arr(&'static FTy, int4),
     /// The named aggregate, BY VALUE (`stat::st_atim`).
     Named(&'static str),
+    /// A pointer to another named aggregate (`addrinfo::ai_addr`).
+    NamedPtr(&'static str),
+    /// A pointer to the aggregate being laid out (`addrinfo::ai_next`).
+    SelfPtr,
 }
 
 /// One field of a published layout: its byte offset inside the aggregate, its
@@ -226,18 +232,166 @@ const DIRENT_FIELDS: &[GlibcField] = &[
     f(0x13, "d_name", FTy::Arr(&FTy::SChar, 256)),
 ];
 
+/// `struct addrinfo`, `sizeof` 48 — `netdb.h`. 0x14..0x18 is alignment padding.
+const ADDRINFO_FIELDS: &[GlibcField] = &[
+    f(0x00, "ai_flags", FTy::Int),
+    f(0x04, "ai_family", FTy::Int),
+    f(0x08, "ai_socktype", FTy::Int),
+    f(0x0c, "ai_protocol", FTy::Int),
+    f(0x10, "ai_addrlen", FTy::UInt),
+    f(0x18, "ai_addr", FTy::NamedPtr("sockaddr")),
+    f(0x20, "ai_canonname", FTy::CharPtr),
+    f(0x28, "ai_next", FTy::SelfPtr),
+];
+
+/// `struct pollfd`, `sizeof` 8 — `sys/poll.h`.
+const POLLFD_FIELDS: &[GlibcField] =
+    &[f(0x00, "fd", FTy::Int), f(0x04, "events", FTy::Short), f(0x06, "revents", FTy::Short)];
+
+/// `fd_set`, `sizeof` 128 — `sys/select.h`. The member is `fds_bits` under
+/// `__USE_XOPEN` (any `_GNU_SOURCE` or `_XOPEN_SOURCE` build) and `__fds_bits`
+/// otherwise; the X/Open spelling is the one an application may name.
+const FD_SET_FIELDS: &[GlibcField] = &[f(0x00, "fds_bits", FTy::Arr(&FTy::Long, 16))];
+
+/// `struct utsname`, `sizeof` 390 — `sys/utsname.h`. The sixth member is
+/// `domainname` only under `__USE_GNU` and `__domainname` otherwise, so its
+/// 65 bytes at 0x145 stay a hole.
+const UTSNAME_FIELDS: &[GlibcField] = &[
+    f(0x00, "sysname", FTy::Arr(&FTy::SChar, 65)),
+    f(0x41, "nodename", FTy::Arr(&FTy::SChar, 65)),
+    f(0x82, "release", FTy::Arr(&FTy::SChar, 65)),
+    f(0xc3, "version", FTy::Arr(&FTy::SChar, 65)),
+    f(0x104, "machine", FTy::Arr(&FTy::SChar, 65)),
+];
+
+/// `struct rlimit`, `sizeof` 16 — `bits/resource.h`.
+const RLIMIT_FIELDS: &[GlibcField] =
+    &[f(0x00, "rlim_cur", FTy::ULong), f(0x08, "rlim_max", FTy::ULong)];
+
+/// `struct servent`, `sizeof` 32 — `netdb.h`. 0x14..0x18 is alignment padding.
+const SERVENT_FIELDS: &[GlibcField] = &[
+    f(0x00, "s_name", FTy::CharPtr),
+    f(0x08, "s_aliases", FTy::CharPtrPtr),
+    f(0x10, "s_port", FTy::Int),
+    f(0x18, "s_proto", FTy::CharPtr),
+];
+
+/// `struct hostent`, `sizeof` 32 — `netdb.h`.
+const HOSTENT_FIELDS: &[GlibcField] = &[
+    f(0x00, "h_name", FTy::CharPtr),
+    f(0x08, "h_aliases", FTy::CharPtrPtr),
+    f(0x10, "h_addrtype", FTy::Int),
+    f(0x14, "h_length", FTy::Int),
+    f(0x18, "h_addr_list", FTy::CharPtrPtr),
+];
+
+/// `struct statvfs` and `struct statvfs64`, `sizeof` 112 — `bits/statvfs.h`.
+/// 0x58..0x70 (`__f_spare`) is reserved and stays a hole.
+const STATVFS_FIELDS: &[GlibcField] = &[
+    f(0x00, "f_bsize", FTy::ULong),
+    f(0x08, "f_frsize", FTy::ULong),
+    f(0x10, "f_blocks", FTy::ULong),
+    f(0x18, "f_bfree", FTy::ULong),
+    f(0x20, "f_bavail", FTy::ULong),
+    f(0x28, "f_files", FTy::ULong),
+    f(0x30, "f_ffree", FTy::ULong),
+    f(0x38, "f_favail", FTy::ULong),
+    f(0x40, "f_fsid", FTy::ULong),
+    f(0x48, "f_flag", FTy::ULong),
+    f(0x50, "f_namemax", FTy::ULong),
+];
+
+/// `struct rusage`, `sizeof` 144 — `bits/types/struct_rusage.h`. Each `long`
+/// member shares an anonymous union with a reserved word of the same width;
+/// the public name is the one kept.
+const RUSAGE_FIELDS: &[GlibcField] = &[
+    f(0x00, "ru_utime", FTy::Named("timeval")),
+    f(0x10, "ru_stime", FTy::Named("timeval")),
+    f(0x20, "ru_maxrss", FTy::Long),
+    f(0x28, "ru_ixrss", FTy::Long),
+    f(0x30, "ru_idrss", FTy::Long),
+    f(0x38, "ru_isrss", FTy::Long),
+    f(0x40, "ru_minflt", FTy::Long),
+    f(0x48, "ru_majflt", FTy::Long),
+    f(0x50, "ru_nswap", FTy::Long),
+    f(0x58, "ru_inblock", FTy::Long),
+    f(0x60, "ru_oublock", FTy::Long),
+    f(0x68, "ru_msgsnd", FTy::Long),
+    f(0x70, "ru_msgrcv", FTy::Long),
+    f(0x78, "ru_nsignals", FTy::Long),
+    f(0x80, "ru_nvcsw", FTy::Long),
+    f(0x88, "ru_nivcsw", FTy::Long),
+];
+
+/// `struct itimerval`, `sizeof` 32 — `sys/time.h`.
+const ITIMERVAL_FIELDS: &[GlibcField] = &[
+    f(0x00, "it_interval", FTy::Named("timeval")),
+    f(0x10, "it_value", FTy::Named("timeval")),
+];
+
+/// `struct utimbuf`, `sizeof` 16 — `utime.h`.
+const UTIMBUF_FIELDS: &[GlibcField] =
+    &[f(0x00, "actime", FTy::Long), f(0x08, "modtime", FTy::Long)];
+
+/// `struct iovec`, `sizeof` 16 — `bits/types/struct_iovec.h`.
+const IOVEC_FIELDS: &[GlibcField] =
+    &[f(0x00, "iov_base", FTy::VoidPtr), f(0x08, "iov_len", FTy::ULong)];
+
+/// `struct msghdr`, `sizeof` 56 — `bits/socket.h`.
+const MSGHDR_FIELDS: &[GlibcField] = &[
+    f(0x00, "msg_name", FTy::VoidPtr),
+    f(0x08, "msg_namelen", FTy::UInt),
+    f(0x10, "msg_iov", FTy::NamedPtr("iovec")),
+    f(0x18, "msg_iovlen", FTy::ULong),
+    f(0x20, "msg_control", FTy::VoidPtr),
+    f(0x28, "msg_controllen", FTy::ULong),
+    f(0x30, "msg_flags", FTy::Int),
+];
+
+/// `struct sigaction`, `sizeof` 152 — `bits/sigaction.h`. `sa_handler` is the
+/// header's macro for the handler union's first arm, which is how every caller
+/// names it; the union's other arm (`sa_sigaction`) shares its offset.
+const SIGACTION_FIELDS: &[GlibcField] = &[
+    f(0x00, "sa_handler", FTy::VoidPtr),
+    f(0x08, "sa_mask", FTy::Named("sigset_t")),
+    f(0x88, "sa_flags", FTy::Int),
+    f(0x90, "sa_restorer", FTy::VoidPtr),
+];
+
+/// `sigset_t`, `sizeof` 128. Its one member (`__val`) is reserved, so it is
+/// complete with no member: `sigaction` holds it by value, and a by-value
+/// member must be a complete type.
+const SIGSET_FIELDS: &[GlibcField] = &[];
+
 /// Every published layout, keyed by the bare name `super::NAMED_AGGREGATES`
 /// interns the aggregate under.
 pub(super) const GLIBC_LAYOUTS: &[(&str, &[GlibcField])] = &[
     ("FILE", FILE_FIELDS),
+    ("addrinfo", ADDRINFO_FIELDS),
     ("dirent", DIRENT_FIELDS),
+    ("fd_set", FD_SET_FIELDS),
     ("group", GROUP_FIELDS),
+    ("hostent", HOSTENT_FIELDS),
+    ("iovec", IOVEC_FIELDS),
+    ("itimerval", ITIMERVAL_FIELDS),
+    ("msghdr", MSGHDR_FIELDS),
     ("option", OPTION_FIELDS),
     ("passwd", PASSWD_FIELDS),
+    ("pollfd", POLLFD_FIELDS),
+    ("rlimit", RLIMIT_FIELDS),
+    ("rusage", RUSAGE_FIELDS),
+    ("servent", SERVENT_FIELDS),
+    ("sigaction", SIGACTION_FIELDS),
+    ("sigset_t", SIGSET_FIELDS),
     ("stat", STAT_FIELDS),
+    ("stat64", STAT_FIELDS),
+    ("statvfs", STATVFS_FIELDS),
+    ("statvfs64", STATVFS_FIELDS),
     ("timespec", TIMESPEC_FIELDS),
     ("timeval", TIMEVAL_FIELDS),
     ("tm", TM_FIELDS),
+    ("utimbuf", UTIMBUF_FIELDS),
+    ("utsname", UTSNAME_FIELDS),
 ];
 
 /// The published layout of `name`, or `None` for an aggregate that stays an
@@ -246,8 +400,14 @@ pub(super) fn layout_for(name: &str) -> Option<&'static [GlibcField]> {
     GLIBC_LAYOUTS.iter().find(|(n, _)| *n == name).map(|(_, fields)| *fields)
 }
 
-/// Intern the type of one field.
-fn field_type(ty: &FTy, types: &dyn TypeFactory, word_size: uint4) -> KunaResult<Rc<Datatype>> {
+/// Intern the type of one field. `this` is the aggregate being laid out, for a
+/// [`FTy::SelfPtr`] row.
+fn field_type(
+    ty: &FTy,
+    types: &dyn TypeFactory,
+    word_size: uint4,
+    this: Option<&Rc<Datatype>>,
+) -> KunaResult<Rc<Datatype>> {
     let ptr = types.get_size_of_pointer();
     match ty {
         FTy::Int => types.get_base(4, type_metatype::TYPE_INT),
@@ -255,6 +415,7 @@ fn field_type(ty: &FTy, types: &dyn TypeFactory, word_size: uint4) -> KunaResult
         FTy::Long => types.get_base(ptr, type_metatype::TYPE_INT),
         FTy::ULong => types.get_base(ptr, type_metatype::TYPE_UINT),
         FTy::UShort => types.get_base(2, type_metatype::TYPE_UINT),
+        FTy::Short => types.get_base(2, type_metatype::TYPE_INT),
         FTy::UChar => types.get_base(1, type_metatype::TYPE_UINT),
         FTy::SChar => types.get_type_char(types.get_size_of_char()),
         FTy::CharPtr => {
@@ -275,26 +436,43 @@ fn field_type(ty: &FTy, types: &dyn TypeFactory, word_size: uint4) -> KunaResult
             types.get_type_pointer(ptr, v, word_size)
         }
         FTy::Arr(elem, count) => {
-            let e = field_type(elem, types, word_size)?;
+            let e = field_type(elem, types, word_size, this)?;
             types.get_type_array(*count, e)
         }
         // One level deep by construction (`stat` holds `timespec`s and nothing
         // else nests), so this recursion has no cycle to fall into; the unit
         // test `glibc_layouts_nest_at_most_one_level` is what keeps it that way.
         FTy::Named(n) => named_aggregate(n, types, word_size, Layout::Glibc),
+        FTy::NamedPtr(n) => {
+            let s = named_aggregate(n, types, word_size, Layout::Glibc)?;
+            types.get_type_pointer(ptr, s, word_size)
+        }
+        FTy::SelfPtr => {
+            let Some(this) = this else {
+                return Err(kuna_base::error::KunaError::lowlevel("libctypes: a self pointer outside its aggregate"));
+            };
+            types.get_type_pointer(ptr, Rc::clone(this), word_size)
+        }
     }
+}
+
+/// Does this layout point at the aggregate it lays out?
+pub(super) fn refers_to_itself(fields: &[GlibcField]) -> bool {
+    fields.iter().any(|f| matches!(f.ty, FTy::SelfPtr))
 }
 
 /// The published layout of `name` as interned [`TypeField`]s, in offset order.
 /// `ident` is the offset, which is the convention the DWARF importer uses.
+/// `this` is the declared record a [`FTy::SelfPtr`] row points at.
 pub(super) fn build_fields(
     fields: &'static [GlibcField],
     types: &dyn TypeFactory,
     word_size: uint4,
+    this: Option<&Rc<Datatype>>,
 ) -> KunaResult<Vec<TypeField>> {
     let mut out = Vec::with_capacity(fields.len());
     for field in fields {
-        let ty = field_type(&field.ty, types, word_size)?;
+        let ty = field_type(&field.ty, types, word_size, this)?;
         out.push(TypeField::new(field.off, field.off, field.name, ty));
     }
     Ok(out)
