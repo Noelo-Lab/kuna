@@ -7434,7 +7434,8 @@ fn check_globalref_round_trip(run_native: bool) {
                 "a0 == (long *)0x30004060",
             ],
             &[],
-        ),        (
+        ),
+        (
             "views",
             &[
                 "return put(&dat_30004070) + 1;",
