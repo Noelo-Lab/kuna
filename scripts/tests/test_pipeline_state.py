@@ -75,5 +75,50 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(), "not JSON")
 
 
+class LockTests(unittest.TestCase):
+    setUp = InventoryTests.setUp
+
+    def test_a_second_holder_waits_for_the_first(self):
+        import threading
+
+        order = []
+        entered = threading.Event()
+
+        def contender():
+            entered.set()
+            with state._locked():
+                order.append("second")
+
+        with state._locked():
+            thread = threading.Thread(target=contender)
+            thread.start()
+            entered.wait()
+            thread.join(0.2)
+            self.assertTrue(thread.is_alive(), "the lock admitted a second holder")
+            order.append("first")
+        thread.join(10)
+        self.assertEqual(order, ["first", "second"])
+
+
+@unittest.skipUnless(os.name == "nt", "the Windows liveness probe")
+class WindowsProcessAliveTests(unittest.TestCase):
+    def test_the_probe_reports_a_process_without_ending_it(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            self.assertIs(state.windows_process_alive(child.pid), True)
+            self.assertTrue(state._pid_alive(child.pid))
+            self.assertIsNone(child.poll(), "the probe ended the process it asked about")
+        finally:
+            child.kill()
+            child.wait()
+        # Popen still holds the handle, so the id cannot have been reused yet.
+        self.assertIs(state.windows_process_alive(child.pid), False)
+        self.assertFalse(state._pid_alive(child.pid))
+
+    def test_ids_no_process_can_have_are_dead(self):
+        for pid in [0, -1, 2 ** 32]:
+            self.assertIs(state.windows_process_alive(pid), False)
+
+
 if __name__ == "__main__":
     unittest.main()

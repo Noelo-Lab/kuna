@@ -29,6 +29,14 @@ class DashboardFileTests(unittest.TestCase):
         patches.enter_context(mock.patch.object(webui, "_cli_probe_index", return_value={}))
         patches.enter_context(mock.patch.object(webui, "verify_mod", None))
 
+    def link(self, link, target):
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("this Windows account may not create symbolic links")
+
     def write(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -64,7 +72,7 @@ class DashboardFileTests(unittest.TestCase):
         self.write(self.needs / "open-example.md", "---\nneed_id: open-example\nstatus: open\n---\n## Evidence\ntext\n")
         self.write(self.rejected / "rejected-example.md", "---\nneed_id: rejected-example\nstatus: open\n---\n")
         target = self.write(self.root / "linked-record.md", "---\nneed_id: linked-example\nstatus: open\n---\n")
-        (self.needs / "linked-example.md").symlink_to(target)
+        self.link(self.needs / "linked-example.md", target)
         self.assertEqual(webui.read_need("open-example")["sections"], {"Evidence": "text"})
         self.assertEqual(webui.read_need("rejected-example")["status"], "rejected")
         self.assertEqual(webui.read_need("linked-example")["need_id"], "linked-example")
@@ -112,8 +120,8 @@ class DashboardFileTests(unittest.TestCase):
     def test_asset_links_remain_confined_to_their_root(self):
         inside = self.write(self.ui / "assets" / "original.css", "body {}")
         outside = self.write(self.root / "unpublished.css", "body {}")
-        (inside.parent / "alias.css").symlink_to(inside)
-        (inside.parent / "unpublished.css").symlink_to(outside)
+        self.link(inside.parent / "alias.css", inside)
+        self.link(inside.parent / "unpublished.css", outside)
         handler = self.handler()
         self.assertEqual(handler.serve_asset(["alias.css"]), "served")
         handler._file.assert_called_once_with(inside.parent / "alias.css")

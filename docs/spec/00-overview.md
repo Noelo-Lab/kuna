@@ -144,6 +144,11 @@ Every driver therefore emits option lines strictly between `load file` and
 `read symbols` (`decompiler/crates/kuna-cli/src/decompile_all.rs (load_program)`,
 `decompiler/crates/kuna-cli/src/decompile/script.rs (build_script_for_input)`).
 
+Ghidra supplies an already loaded program. Its aggressive preset omits
+`macho-arm64e` (language selection) and `ppc32picimports abi` (file import
+discovery) at registration and on `setOptions`. In a file console session,
+an explicit `mode aggressive` still configures both for the next load.
+
 The commit is also not transactional. Its arms mutate the architecture in place
 and in order, so an arm that fails leaves the earlier ones applied and abandons
 every later one — library and DWARF prototypes, processor-context paints,
@@ -3201,7 +3206,17 @@ too: clang lays the later definition out by it and GCC ignores it, so the
 layout depends on the compiler; that definition itself is laid out as GCC lays
 it out. Once the record is defined, or on a parameter, a decoration sets no
 layout and is dropped, as both compilers ignore it. A record with no decoration
-keeps the grammar's own layout. `#pragma pack` is a `#` line, which the cut does not read: a record under
+keeps the grammar's own layout. A struct may end with a flexible array member
+(`T data[]`, including as its only member or with fixed inner dimensions such as
+`int rows[][4]`, after bitfield members, and combined with `packed`/`aligned`
+decorations): its offset is
+aligned after the fixed members, its alignment contributes to the struct's
+alignment, it contributes zero bytes to `sizeof`, and the completed struct is
+marked `variable_length` with a one-element trailing array field so offset
+lookups resolve the member name. A flexible array that is not the last member,
+sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
+`void` element type, or stands alone outside a struct is refused.
+`#pragma pack` is a `#` line, which the cut does not read: a record under
 it keeps its natural layout.
 
 The header's directives are placed ahead of the caller's own, whatever the

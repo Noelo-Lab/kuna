@@ -2409,9 +2409,13 @@ mod tests {
         // and kuna-typemerge / typemerge off keeps two same-typed values apart, evident an -O0 frame slot whole
         // and structheadless-any / a record read past its start in any function, a comparator's kept void *
         // and kuna-ptrptr / an array of pointers is a pointer to a pointer
+        // and kuna-flexarray / a struct ending in a flexible array member is declared and its member read
+        // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
+        // and kuna-normalize-branches / a complemented jump-table bound keeps its dispatch edge
+        // and kuna-prefixed-unsized / a <prefix>__<runtime name> stub whose symbol states no size is no-return
         // and kuna-riscv64-int-float-struct, kuna-riscv32-int-float-struct / an integer + float struct in a0 + fa0
         // and kuna-riscv-narrow-float-struct / a soft- or single-float RISC-V image keeps the integer convention for them
-        assert_eq!(count, 1023, "corpus file count drifted");
+        assert_eq!(count, 1027, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
