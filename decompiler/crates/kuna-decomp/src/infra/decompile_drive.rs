@@ -2582,6 +2582,9 @@ pub fn run_named_pipeline_variant(
     variant: &str,
 ) -> KunaResult<Funcdata> {
     let mut fd = build_and_follow_flow(arch, name, funcaddr, size)?;
+    if variant == "jumptable" && !fd.get_func_proto().has_model() {
+        fd.get_func_proto_mut().set_model(arch.default_fp().cloned());
+    }
     let saved = arch.allacts.get_current_name().to_string();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         arch.allacts.set_current(variant)?;

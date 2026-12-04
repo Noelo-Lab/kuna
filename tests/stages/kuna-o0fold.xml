@@ -48,8 +48,8 @@
 <stringmatch name="O0FOLD #1: noreturn prints show's chain as two nested ifs" min="1" max="1">^    if \(v1 != get_out\(a0\)\) \{$</stringmatch>
 <stringmatch name="O0FOLD #2: noreturn reaches show's shared arm through a goto" min="1" max="1">^      goto label_[0-9a-f]+;$</stringmatch>
 <stringmatch name="O0FOLD #3: auto prints show's chain as one condition" min="1" max="1">^  if \(\(get_in\(a0\)\) &amp;&amp; \(v1 = get_in\(a0\), v1 != get_out\(a0\)\)\) \{$</stringmatch>
-<stringmatch name="O0FOLD #4: both print show's two arms once each" min="2" max="2">^ +put\(v4,v2\);$</stringmatch>
-<stringmatch name="O0FOLD #5: both print show's other arm once each" min="2" max="2">^ +put2\(v4,v3,v2\);$</stringmatch>
+<stringmatch name="O0FOLD #4: both print show's two arms once each" min="2" max="2">^ +put\(v5,v2\);$</stringmatch>
+<stringmatch name="O0FOLD #5: both print show's other arm once each" min="2" max="2">^ +put2\(v6,v4,v3\);$</stringmatch>
 <stringmatch name="O0FOLD #6: add keeps the author's goto cleanup under both values" min="2" max="2">^      if \(!p\[1\]\) goto label_[0-9a-f]+;$</stringmatch>
 <stringmatch name="O0FOLD #7: add keeps its third goto cleanup under both values" min="2" max="2">^      if \(!p\[2\]\) goto label_[0-9a-f]+;$</stringmatch>
 <stringmatch name="O0FOLD #8: add's tests never fold into one condition" min="0" max="0">strdup\(a0\), !\*p</stringmatch>

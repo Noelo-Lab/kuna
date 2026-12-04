@@ -1241,7 +1241,7 @@ pub struct Architecture {
     /// a store into an escaped frame slot).
     pub mark_indirect_only: bool,
     /// (kuna) Which variables of one data-type `ActionMergeType` joins
-    /// (option `typemerge`, default on).
+    /// (option `typemerge`, default evident).
     pub type_merge: crate::kuna_typemerge::TypeMerge,
     /// (kuna) Strip the glibc -fstack-protector canary epilogue
     /// (C++ `strip_stack_guard`).
@@ -2124,7 +2124,7 @@ pub struct Architecture {
     /// name-recovery half. On a Windows PE, read the CodeView fingerprint
     /// (`{guid, age, path}` from the debug directory), locate the external `.pdb`
     /// (tier-1: the `kuna_pdb_path` env var, the fid `kuna_fid_db` precedent),
-    /// **fingerprint-gate** it (the supplied `.pdb`'s `pdb_information().guid/age`
+    /// **fingerprint-gate** it (the supplied `.pdb`'s GUID and DBI-stream age
     /// must match the PE's CodeView record — a MISMATCH/ABSENT `.pdb` emits nothing,
     /// the FID full-hash-match discipline of never applying wrong external
     /// knowledge), and on a match walk the global symbols (`S_PUB32`/`S_GPROC32`) to
@@ -2732,7 +2732,7 @@ impl Architecture {
             recover_loop_break: false,
             fold_call_returns: false,
             mark_indirect_only: false,
-            type_merge: crate::kuna_typemerge::TypeMerge::On,
+            type_merge: crate::kuna_typemerge::TypeMerge::Evident,
             strip_stack_guard: false,
             strip_msvc_stack_guard: true, // (kuna) option msvcstackguard; shape-gated on the MSVC /GS cookie
             go_bounds: true,
@@ -3115,7 +3115,7 @@ impl Architecture {
         self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default return: a 0/1 select under a branch instruction keeps its if; conditional execution still folds
         self.bool_ret = true; // (kuna) option boolbranch default return: a whole-body short-circuit guard returning 1/0 prints one return of the condition
-        self.type_merge = crate::kuna_typemerge::TypeMerge::On; // (kuna) option typemerge default on: upstream ActionMergeType
+        self.type_merge = crate::kuna_typemerge::TypeMerge::Evident; // (kuna) option typemerge default evident: same-typed values join only in one -O0 frame slot or one reloaded address
         self.select_arith = crate::p9_emit::kuna_selectarith::SelectArith::Auto; // (kuna) option selectarith default auto: arithmetic over one comparison prints as the select it computes in optimized functions
         self.acle_intrinsics = true; // (kuna) option acleintrinsics default-on; reads the AArch64 `ShowMemTag` context and AArch64 user-op names only, so inert on every other target
         self.float_globals = true; // (kuna) option floatglobals default-on
@@ -5454,6 +5454,31 @@ impl Architecture {
             self.kuna_callwide.clear();
         }
         self.defaultfp = Some(model);
+    }
+
+    /// (kuna) Replace each model `derive` rebuilds, wherever the registry, the
+    /// default or an evaluation nomination holds it.
+    pub(crate) fn kuna_replace_models(&mut self, derive: impl Fn(&ProtoModel) -> Option<ProtoModel>) {
+        let mut swaps: Vec<(Rc<ProtoModel>, Rc<ProtoModel>)> = Vec::new();
+        for old in self.proto_models.values().chain(&self.defaultfp) {
+            if !swaps.iter().any(|(seen, _)| Rc::ptr_eq(seen, old)) {
+                if let Some(new) = derive(old) {
+                    swaps.push((Rc::clone(old), Rc::new(new)));
+                }
+            }
+        }
+        if swaps.is_empty() {
+            return;
+        }
+        let swap = |model: &mut Rc<ProtoModel>| {
+            if let Some((_, new)) = swaps.iter().find(|(old, _)| Rc::ptr_eq(old, model)) {
+                *model = Rc::clone(new);
+            }
+        };
+        self.proto_models.values_mut().for_each(&swap);
+        self.defaultfp.iter_mut().chain(&mut self.evalfp_current).chain(&mut self.evalfp_current_spec).for_each(&swap);
+        self.kuna_callwide.clear();
+        self.share_proto_models();
     }
 
     /// Share `defaultfp` and the named models into the type factory, which the

@@ -1,0 +1,36 @@
+<decompilertest>
+<!-- RISC-V ilp32d: a structure of one integer and one floating-point field
+     with internal padding. clang 22 -O2 -march=rv32gc -mabi=ilp32d, linked at
+     0x100000:
+       struct ID { int a; double b; };
+       int take_id(struct ID s) { return s.a - (int)s.b; }
+       struct ID ret_id(int a, double b) { struct ID s = {a, b}; return s; }
+       int call_id(int a, double b) { struct ID s = {a, b}; return take_id(s) + 1; }
+     The psABI hardware floating-point convention passes and returns ID in a0
+     + fa0 although it is wider than two words; bytes 4..7 are padding.
+     Stage / sub-stage: P4 calls (riscv32-fp.cspec model rules, no option).
+     Before the fix riscv32-fp.cspec passed and returned ID through pointers,
+     so take_id subtracted the address of s, ret_id returned its hidden
+     pointer and call_id passed *(ID *)a. -->
+<binaryimage arch="RISCV:LE:32:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">d31505c20d8d82808280411106c6cd3f0505b24041018280</bytechunk>
+<symbol space="ram" offset="0x100000" name="take_id"/>
+<symbol space="ram" offset="0x100008" name="ret_id"/>
+<symbol space="ram" offset="0x10000a" name="call_id"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line struct ID { int a; double b; };</com>
+<com>parse line extern int take_id(struct ID s);</com>
+<com>parse line extern struct ID ret_id(int a, double b);</com>
+<com>parse line extern int call_id(int a, double b);</com>
+<com>lo fu take_id</com><com>decompile</com><com>print C</com>
+<com>lo fu ret_id</com><com>decompile</com><com>print C</com>
+<com>lo fu call_id</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="RISC-V 32 ID argument reads s.a from a0 and s.b from fa0" min="1" max="1">return s.a - \(int\)s.b;</stringmatch>
+<stringmatch name="RISC-V 32 ID result returns b in fa0" min="1" max="1">v1.b = b;</stringmatch>
+<stringmatch name="RISC-V 32 ID call passes b in fa0" min="1" max="1">s.b = b;</stringmatch>
+<stringmatch name="RISC-V 32 ID call passes the whole structure" min="1" max="1">return take_id\(s\) \+ 1;</stringmatch>
+</decompilertest>
