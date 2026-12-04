@@ -7012,7 +7012,10 @@ fn castsign_leaves_a_locked_declaration_alone() {
 /// indexes of 2^31 elements or more, which keep it too: C reads the literal
 /// `0x80000000` as an `unsigned int`, so `p[-0x80000000]` would point forward.
 /// `main` reads those through a 48 GiB `MAP_NORESERVE` map, and prints the same
-/// line in the binary and the round trip when the map is refused.
+/// line in the binary and the round trip when the map is refused. The two arms
+/// hold `structheadless` off, since a base read only past its start is a record
+/// under its default; a third arm takes that default with the option on and
+/// round-trips the records it declares.
 #[test]
 fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     let fx = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
@@ -7036,11 +7039,13 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     for build in ["gcc_O0", "clang_O0", "gcc_O2"] {
         let bin = fx.join(format!("castarith_{build}_x86_64"));
         let bin = bin.to_str().unwrap();
-        for arm in ["on", "off"] {
+        for (arm, headless) in [("on", "off"), ("off", "off"), ("on", "any")] {
             let args = [
                 "decompile-all", bin, "--sleighpath", sp.as_str(),
                 "--option", "structdefs", "on", "--option", "castarith", arm,
+                "--option", "structheadless", headless,
             ];
+            let arm = format!("{arm}, structheadless {headless}");
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
             let mut body = String::new();
@@ -7053,7 +7058,9 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
                 }
             }
             assert_eq!(seen, tested.len(), "{build} {arm}: missing a tested function\n{stdout}");
-            let want: &[&str] = if arm == "on" {
+            let want: &[&str] = if headless == "any" {
+                &["a0->field_0x11);", "a0->field_0x13 < a1", "((short *)a0)[-0xd]"]
+            } else if arm.starts_with("on") {
                 &[
                     "((short *)a0)[-0xd]",
                     "take(&((unsigned int *)a0)[4]);",
@@ -7093,7 +7100,7 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
             }
             let expected = process::required_output(&mut Command::new(bin));
             let dir = std::env::temp_dir()
-                .join(format!("kuna-castarith-rt-{}-{build}-{arm}", std::process::id()));
+                .join(format!("kuna-castarith-rt-{}-{build}-{}", std::process::id(), arm.replace([',', ' '], "")));
             std::fs::create_dir_all(&dir).unwrap();
             let c = dir.join("rt.c");
             let exe = dir.join("rt");

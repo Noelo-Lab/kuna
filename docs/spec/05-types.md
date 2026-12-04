@@ -2033,8 +2033,8 @@ callback `userdata`, newlib's `__sread` `cookie`, `rsyslog`'s `pvData`) and opaq
 handles (bzip2's `BZ2_bzReadClose` takes a `BZFILE *`, which is `void`, and
 casts it to its own `bzFile *` inside), which the function reads as a record:
 the record is the truer type there, and DWARF scores it a miss. Against
-`structheadless off` on the corpus, 149 of the 1,803 `void *` parameters kuna
-matched become records, casts fall 535,980 -> 485,374, and no comparator is
+`structheadless off` on the corpus, 143 of the 1,936 `void *` parameters kuna
+matched become records, casts fall 535,980 -> 485,613, and no comparator is
 lost. The closed set itself exists only on x86-64 in a whole-binary run; joined
 to DWARF its headless parameters are struct pointers but for 7 `void *` and 27
 pointers to pointers.
