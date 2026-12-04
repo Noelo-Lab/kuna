@@ -5793,6 +5793,9 @@ int main(void) {
 /// clang builds (at -O0 its double conversion prints as partial-variable
 /// assignments, at -O2 its double return is lost, in either arm), and
 /// `pctx_print` out of gcc -O2, whose jump table prints as a call in either arm.
+/// `libctypes` is pinned to `opaque`: the round trip compiles beside the real
+/// `<stdio.h>`, so the libc records `structdefs` prints must stay the one-line
+/// shells it drops.
 #[test]
 fn a_pointer_field_round_trips_through_the_printed_c() {
     const PRELUDE: &str = "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
@@ -5885,7 +5888,7 @@ int main(void) {
         for opt in ["off", "on"] {
             let args = [
                 "decompile-all", bin.as_str(), "--functions", funcs, "--sleighpath", sp.as_str(),
-                "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                "--option", "structdefs", "on", "--option", "fieldtype", opt, "--option", "libctypes", "opaque",
             ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -5893,6 +5896,7 @@ int main(void) {
                 let args = [
                     "decompile-all", bin.as_str(), "--functions", "buf_shift,ent_release,ops_run,range_walk",
                     "--sleighpath", sp.as_str(), "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                    "--option", "libctypes", "opaque",
                 ];
                 let (all, stderr, ok) = run_kuna(&args);
                 assert!(ok, "kuna decompile-all failed: {stderr}");
