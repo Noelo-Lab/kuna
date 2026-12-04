@@ -1585,14 +1585,15 @@ fn harvest_vector_words(
 /// bare-metal table aims most of its vectors at one shared handler, so distinct
 /// addresses undercount the run badly).
 ///
-/// `relocated` (set only on the `cortexmvectors` path) additionally requires the
-/// lowest handler to lie at or above the table's own base before the
-/// start-of-code stop can fire. The stop reads "the scan has walked far enough to
-/// reach real instructions", which is only true when the code follows the table
-/// in the same address region. betaflight links `.isr_vector` into RAM at
-/// `0x2000_0000` while its handlers live in flash at `0x0800_xxxx`, so the
-/// unconditional stop fires on the *second* slot and the table looks one word
-/// long. With `relocated` clear the stop is exactly as shipped.
+/// `relocated` restricts the start-of-code stop's lowest-handler tracker to
+/// handlers lying at or above the table's own base (`target >= sec_addr`). The
+/// stop reads "the scan has walked far enough to reach real instructions",
+/// which is only true when code follows the table. betaflight links
+/// `.isr_vector` into RAM at `0x2000_0000` while its handlers live in flash at
+/// `0x0800_xxxx`, so tracking handlers below `sec_addr` fired on the second
+/// slot; ignoring below-base handlers in the tracker avoids that while still
+/// stopping before code that follows a mixed table. With `relocated` clear the
+/// stop is exactly as shipped.
 fn harvest_vector_slots(
     sec_addr: u64,
     data: &[u8],
@@ -1601,35 +1602,31 @@ fn harvest_vector_slots(
     relocated: bool,
 ) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
-    let mut min_target = u64::MAX;
-    let mut i = 1usize; // skip word 0 (the initial SP)
+    let mut min_target: Option<u64> = None;
+    let mut i = 1usize;
     while i < CORTEXM_MAX_VECTORS {
-        let off = i * 4;
-        if off + 4 > data.len() {
+        let Some(end) = i.checked_mul(4).and_then(|off| off.checked_add(4)) else {
+            break;
+        };
+        if end > data.len() {
             break;
         }
-        let vma = sec_addr + off as u64;
-        // Once the scan reaches the lowest handler address, the table has ended and
-        // we would be reading real instructions — stop ("up to the start of code").
-        if vma >= min_target && (!relocated || min_target >= sec_addr) {
+        let off = end - 4;
+        let vma = sec_addr.saturating_add(off as u64);
+        if min_target.is_some_and(|min| vma >= min) {
             break;
         }
         let word = read_u32(&data[off..], le) as u64;
         i += 1;
         if word == 0 {
-            // Reserved/unused vector slot: keep scanning (Cortex-M tables embed
-            // zeros between defined handlers).
             continue;
         }
-        // A Cortex-M handler is a Thumb function → an odd pointer into executable
-        // memory. Any other nonzero word is not a table entry: the table ended, so
-        // stop (a contiguous {zero | Thumb-handler} run defines the table).
         let target = word & !1;
         if word & 1 == 0 || !in_exec(target) {
             break;
         }
-        if target < min_target {
-            min_target = target;
+        if !relocated || target >= sec_addr {
+            min_target = Some(min_target.map_or(target, |min| min.min(target)));
         }
         out.push(target);
     }
