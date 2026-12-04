@@ -1,13 +1,17 @@
 # `libctypes glibc` — the published field layouts
 
-`opaque`, the shipped default, gives each named libc aggregate its real width
-and no members. That is enough to keep the pointer-arithmetic seam honest, and
+`opaque` gives each named libc aggregate its real width and no members. That is enough to keep the pointer-arithmetic seam honest, and
 it says nothing about what is at an offset: the refill body of an inlined `getc`
 reads `f->field_0x8`, and the value it loads is `unsigned char *` only because
 the cast that used to be there said so.
 
-`glibc` installs the real x86-64 members of the nine aggregates whose layout the
-platform publishes in an installed header and an application is meant to read.
+`glibc`, the default on an x86-64 glibc ELF, installs the real x86-64 members of
+the aggregates whose layout the platform publishes in an installed header and an
+application is meant to read. It started with nine (`FILE`, `stat`, `timespec`,
+`timeval`, `tm`, `passwd`, `group`, `option`, `dirent`); the third round below
+adds `stat64`, `addrinfo`, `hostent`, `servent`, `pollfd`, `fd_set`, `msghdr`,
+`iovec`, `utsname`, `rlimit`, `rusage`, `itimerval`, `utimbuf`, `statvfs`,
+`statvfs64`, `sigaction` and `sigset_t`, and moves the default.
 
 ```
 $ kuna decompile-all O2/coreutils/stripped/fmt --addr 0x2f30 --option libctypes opaque
@@ -128,12 +132,28 @@ The four rows this output shows that the tables do NOT carry — `stat::__pad0`,
 purpose: the width they occupy has to be accounted for, and the reason they are
 left out is a judgement, not an omission. See the first of the three rules below.
 
+### Third round: the program reads the tables
+
+The first-round program above is a transcription source; the third round
+replaces it with one that cannot drift from the tables. `crosscheck.py`, beside
+this file, parses `GLIBC_LAYOUTS` out of `glibc.rs` and the widths out of
+`NAMED_AGGREGATES`, generates the `offsetof`/`sizeof`/`_Alignof` program for
+every row it finds (with `_GNU_SOURCE` and `_LARGEFILE64_SOURCE`, the macros the
+member spellings assume), builds it with the host `cc` and compares:
+
+```
+$ python3 docs/features/libctypes/crosscheck.py | tail -1
+172 rows in 26 aggregates, 0 mismatches
+```
+
 ## What is NOT laid out
 
-`DIR`, `sigaction`, `sigset_t`, `mbstate_t`, `termios`, `sockaddr` and
-`pthread_mutex_t` keep the sized opaque shell under `glibc` too: glibc publishes
-no layout for `DIR` at all, and the rest are unions of reserved words no caller
-reads by name.
+`DIR`, `mbstate_t`, `termios`, `sockaddr` and `pthread_mutex_t` keep the sized
+opaque shell under `glibc` too: glibc publishes no layout for `DIR` at all, and
+the rest are unions of reserved words no caller reads by name. `fd_set`'s member
+is spelled `fds_bits`, its name under `_GNU_SOURCE`; without a feature macro the
+header calls it `__fds_bits`, so a printed `set.fds_bits[0]` compiles against
+the header a GNU program is built with.
 
 ## Three rules the tables obey
 
@@ -149,15 +169,29 @@ read, `(long)v32.__glibc_reserved + v10 * 4 + -0x78` where the hole gives
 `(long)&v32.st_dev + v10 * 4`. A member no program may read has no truthful use
 that carries information, so naming it can only cost.
 
-**No self-reference.** `_IO_FILE::_chain` and `_IO_FILE::_freeres_list` are
+The rule has one member it does not cover: `sigset_t::__val`, the set's own
+sixteen words rather than padding beside a value. The only thing a body does
+with it is copy a mask a word at a time — `act.sa_mask = caught_signals` is
+sixteen word moves — and without the member each word prints through a cast
+(`*(unsigned long *)((long)&act.sa_mask + 0x18)`); with it,
+`act.sa_mask.__val[3]`. On the first corpus run of the third round, before the
+member existed, 537 of the 711 casts through a libc member were those copies.
+
+**One self-reference.** `_IO_FILE::_chain` and `_IO_FILE::_freeres_list` are
 `struct _IO_FILE *` in the header and `void *` here. Completing a struct re-keys
 it into a new `Rc` (`TypeFactory::set_fields_struct`), so a `FILE *` built
 against the shell WHILE the shell is being filled would be stranded on the
 incomplete one and the program would carry two stream types. Nothing reads
-`_chain`; the cost is a name, the alternative is a split type.
+`_chain`; the cost is a name, the alternative is a split type. `addrinfo::ai_next`
+is the exception, because every `getaddrinfo` caller walks it
+(`for (p = res; p; p = p->ai_next)`): `addrinfo` is declared first
+(`kuna_declare_record`), `ai_next` is built against the declaration, and the
+completion is filled into that same declaration, so there is one `addrinfo` and
+the walk reads it with no cast (`glibc_addrinfo_links_to_itself`).
 
 **At most one level of by-value nesting.** `stat` holds three `timespec`s by
-value and `timespec` holds no aggregate, so the recursive mint terminates by
+value, `rusage` and `itimerval` two `timeval`s and `sigaction` a `sigset_t`, and
+none of those holds an aggregate, so the recursive mint terminates by
 construction rather than by a depth counter, and `dependent_order`'s
 definition-before-use walk stays finite. Both properties are unit-tested
 (`glibc_layouts_nest_at_most_one_level`).
@@ -551,7 +585,85 @@ arms, so the row is not in `moved.csv` and a flat sweep is not evidence that
 nothing regressed. It is evidence that nothing regressed *that this metric
 scores*.
 
-## Type recovery — the sweep, and why the default does not move
+## The third round, and the default
+
+The first sweep below found the field names worth having and the metric flat,
+because nine aggregates reach few of the variables decbench scores. The third
+round lays out the aggregates the scored variables ARE: a `getaddrinfo` hints
+record and its result list, a `pollfd`, an `fd_set`, a `struct sigaction`, a
+`utsname`, a `rusage`. Most of those were wrong output before, not only
+unnamed, because a fieldless or unsized record does not hold the frame object
+together. With the opaque `sigaction` shell, the store to `sa_flags` lands in a
+local the call never sees:
+
+```
+$ gcc -O1 -o t decompiler/crates/kuna-analysis/tests/fixtures/libctypes_layouts_x86_64.c
+$ kuna decompile t install --option libctypes opaque     $ kuna decompile t install
+int install(int a0,unsigned long a1)                      int install(int a0,void *a1)
+{                                                         {
+  char act [136]; // rsi | stack - 0xb8                     sigaction act; // rsi | stack - 0xb8
+  undefined4 v2; // stack - 0x30
+                                                            act.sa_flags = 0x10000000;
+  v2 = 0x10000000;                                          act.sa_handler = a1;
+  *(unsigned long *)act = a1;                               sigemptyset(&act.sa_mask);
+  sigemptyset((sigset_t *)&act[8]);                         return sigaction(a0,&act,NULL);
+  return sigaction(a0,(sigaction *)act,NULL);             }
+}
+```
+
+`readable` in the same fixture returns a local `poll` never fills under
+`opaque`, and `revents` under `glibc`; `uname`'s caller passes `strlen` a buffer
+`uname` did not fill. The stage file pins all four (passes 15 and 16).
+
+Over the decbench corpus (87,514 functions at `-O0`, `-O2`, `-O2 -fno-inline`;
+5,947 bodies change), `glibc` against the previous default:
+
+| | `opaque` | `glibc` |
+|---|---:|---:|
+| `type_match` perfect | 12,729 | 12,877 (+150 / −2) |
+| better / worse | | 826 / 31 |
+| debug-info variables right | | +1,099 / −44 |
+| casts | 469,295 | 458,652 |
+| `field_0x` through a libc-named type | 3,439 | 603 |
+| casts on the lines calling `__ctype_b_loc` & co. | 2,288 | 5 |
+
+Of the 603 left, 543 are in aggregates this file does not lay out (`obstack`
+212, `utmp` 116, `termios` 75, `spwd` 60, `sockaddr` 35, `re_pattern_buffer`
+30, and 15 in `mbstate_t`, `lconv` and `statfs`). The other 60 are the holes the
+first rule leaves on purpose, moved by a whole-struct copy: `stat`'s
+`__glibc_reserved` words (48, bash `mailstat` copying a `stat` a word at a time)
+and `__pad0` (9), and the padding before `tm_gmtoff` (3).
+
+Twenty round-trip programs, each built with gcc and clang at `-O0` and `-O2`,
+decompiled, their printed functions recompiled against the real headers and
+run: 70 of 80 builds give the original's output under `glibc`, 31 under
+`opaque`, and each of the ten `glibc` failures fails under `opaque` too (the two
+-O2 splits below, the two-element `pollfd` array, undeclared `dat_` globals).
+
+What still goes wrong, all of it outside the tables:
+
+- **A slot the compiler reuses takes the record's type.** One stack slot or
+  register holding the libc record at one time and something else at another
+  becomes one variable typed after the record: coreutils `dd` reads its
+  `stat` through `sigaction` members, `tail` a `double` as a `pollfd`,
+  `e2fsck` a `mallinfo` as `rusage`. The same merge carries the
+  `unsigned short **` that `__ctype_b_loc()` returns into a spilled `char *`
+  in `tar`'s `from_header` and `decode_header` (+142 casts over twelve
+  functions, against −2,932 in the 977 functions that call a ctype accessor).
+- **`calleevote` carries a caller's merged slot into a callee.** Laid-out
+  records are commitments the vote accepts, so a callee now takes the libc
+  pointer every caller passes: 171 debug-info parameters right, 22 wrong, the
+  wrong ones fed by the merge above (coreutils `copy_attr`'s path parameters
+  become `stat *`).
+- **A byte test of `_flags` votes against `FILE *`.** `join`'s `get_line` and
+  `getseq` inline `ferror_unlocked`, a one-byte read inside the `int` at offset
+  0, and `protoorder` takes a read inside a member as evidence against the
+  record, so the stream stays `unsigned char *`.
+- **gcc -O2 vector zeroing still splits a record.** `struct msghdr m = {0}` and
+  a memset `addrinfo` hints record stored with 16-byte moves split at offset
+  0x10, and the `addrinfo` case prints a `._4_12_` piece on a `char[16]`.
+
+## Type recovery — the first sweep, and why the default did not move then
 
 This sweep was re-run on the build with the reserved rows dropped and the
 live-layout probe in. Every figure is identical — perfect 959 → 959, aggregate
@@ -620,7 +732,7 @@ change is how far that `stat *` vote travels before the fold sees it. The
 fieldless shell stopped it short of these parameters and the completed one does
 not.
 
-**So the default stays `opaque`.** The metric gives no reason to move it, and
+**So the default stayed `opaque` then.** The metric gave no reason to move it, and
 this is a small wrong answer the fieldless shell did not produce — which is
 exactly the judgement call the option model exists for. A later flip wants that
 propagation reach bounded, or this shape understood, and a sweep that is positive

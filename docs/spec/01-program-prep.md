@@ -4276,10 +4276,33 @@ moves.
   (`AnalysisOutput::libctypes_refused`): on an image it refused, a declared
   `fopen` gets the width-stable `void *` signature, as an imported one does.
 
-  The default is `opaque`. No datatest loads a file, so the 675 assertions
+  The default is `glibc`. No datatest loads a file, so the 675 assertions
   cannot see this tier either way; the stage corpus can, and
-  `tests/stages/kuna-libctypes.xml` pins the row in both arms. The evidence for
-  the default is therefore the corpus type-recovery sweep: over the decbench
+  `tests/stages/kuna-libctypes.xml` pins the row in every arm (passes 15 and 16
+  the third round, `off` against the default). The evidence for `glibc` over
+  `opaque` is the decbench corpus at `-O0`, `-O2` and `-O2 -fno-inline` (87,514
+  functions, 5,947 bodies changed): 150 functions move onto a perfect type score
+  and 2 off it, 826 improve and 31 get worse, and 1,099 debug-info variables
+  gain their true type against 44 that lose it. Casts fall from 469,295 to
+  458,652 (25.23 to 24.67 per hundred statements), `field_0x` accesses through a
+  libc-named type from 3,439 to 603, and cast tokens on the lines that call a
+  ctype accessor from 2,288 to 5. Twenty programs built four ways each and
+  decompiled, their printed functions recompiled against the installed headers
+  and run, give the original's output in 70 of the 80 builds against 31 on the
+  `opaque` tables, and each of the ten left fails under `opaque` too. What
+  the 44 losses and 304 functions with more casts are is the frame merge, not
+  the tables: a slot the compiler reuses for the libc record and for something
+  else becomes one variable typed after the record (coreutils `dd` reads its
+  `stat` as a `sigaction`; `tar`'s `from_header` spills the
+  `__ctype_b_loc()` table pointer into the slot of a `char *`, which then prints
+  as `unsigned short **`), and `calleevote` carries such a variable into a
+  callee (22 parameters, against 171 the same vote types right). One loss is a
+  vote: `join`'s `get_line` reads `FILE::_flags` one byte wide through an
+  inlined `ferror_unlocked`, and `protoorder` takes a read inside a member as
+  evidence against the record, so the stream parameter stays `unsigned char *`.
+
+  `opaque` was the default before the third round, and the sweep that put it
+  there is still the evidence for naming the pointees at all: over the decbench
   slices at `-O0`, `-O2` and `-O2 -fno-inline`, naming these pointees moves 70
   functions to a perfect type score and one to a worse one — a `hash_do_for_each`
   callback whose own declaration spells the payload `void *` while its body only
