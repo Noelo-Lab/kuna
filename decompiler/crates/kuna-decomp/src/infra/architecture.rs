@@ -488,6 +488,9 @@ pub struct Architecture {
     /// (kuna `callerptr`) Does a pointer-width integer parameter every caller
     /// passes some pointer or a null take a pointer?
     pub caller_ptr: bool,
+    /// (kuna `vcallthis`) Does an indirect call through the table of the object
+    /// in the first argument register pass that object?
+    pub vcall_this: bool,
     /// (kuna `calleereginputs`) Does an x86-32 call take `__thiscall` or
     /// `__fastcall` from the registers its callee reads?
     pub callee_reginputs: bool,
@@ -2557,6 +2560,7 @@ impl Architecture {
             callbacktype: crate::kuna_callbacktype::CallbackTypeMode::Off, // (kuna) option callbacktype
             calleevote: crate::kuna_calleevote::CalleeVoteMode::Off, // (kuna) option calleevote
             caller_ptr: false, // (kuna) option callerptr
+            vcall_this: false, // (kuna) option vcallthis; reset_defaults sets the shipped default
             callee_reginputs: true, // (kuna) option calleereginputs; default on, inert off x86-32 Windows
             callee_reginputs_custom: false, // (kuna) option calleereginputs `custom`; reset_defaults sets the shipped default
             return_branch: false, // (kuna) option returnbranch; reset_defaults sets the shipped default
@@ -3131,6 +3135,7 @@ impl Architecture {
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost
+        self.vcall_this = true; // (kuna) option vcallthis default-on: 0/675 datatest and 0 stage assertions move; on stripped -O2 x86-64 sqlite3 18 functions gain a receiver (17 through sqlite3_io_methods, one through an sqlite3_module), none contradicted
         self.calleevote = crate::kuna_calleevote::CalleeVoteMode::Fields; // (kuna) option calleevote default `fields`: on a whole-binary run a parameter every known caller passes the same committed pointer to takes it, and a closed function's lone field is a record field; inert without a callee-first pass
         self.protoorder = crate::kuna_protoorder::ProtoOrderMode::Cycles; // (kuna) option protoorder default `cycles`: the callee's recovered parameter types reach its call sites as a vote, with no lock and no arity change, and a function in a recursive component states its types too (`types` is the same without them); `lock` also states the arity and stays opt-in
         self.return_branch = true; // (kuna) option returnbranch default-on: 0/675 datatest assertions move; restore the spec's RETURN with `option returnbranch off`
@@ -3886,6 +3891,7 @@ impl Architecture {
         ctx.arg_clobber = self.arg_clobber; // argclobber
         ctx.pass_through = self.pass_through; // passthrough
         ctx.pass_through_imports = self.pass_through_imports; // passthrough on|bodies
+        ctx.vcall_this = self.vcall_this; // vcallthis
         ctx.mixed_tail_ret = self.mixed_tail_ret; // mixedtailret
         ctx.cache_return = self.cache_return; // cachereturn
         ctx.readonly_calls = self.readonly_calls;

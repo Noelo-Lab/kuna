@@ -1037,6 +1037,10 @@ pub struct ArchContext {
     /// (kuna) Option `passthrough` `on` (not `bodies`): a declared import
     /// result an exported wrapper hands back is its return value.
     pub pass_through_imports: bool,
+    /// (kuna) Option `vcallthis`: an indirect call through the table of the
+    /// object in the first argument register passes that object
+    /// ([`crate::p4_calls::kuna_vcallthis`]).
+    pub vcall_this: bool,
     /// (kuna) `mixedtailret`: a value returned beside a claimed tail-call
     /// result is returned too.  Read by [`crate::p4_calls::kuna_mixedtailret`].
     pub mixed_tail_ret: bool,
@@ -1828,6 +1832,7 @@ impl ArchContext {
             vararg_floats: Default::default(),
             narrow_ext: crate::kuna_narrowext::Rules::default(),
             pass_through: true, // (kuna) option passthrough (default on)
+            vcall_this: true, // (kuna) option vcallthis (default on)
             pass_through_imports: false, // (kuna) option passthrough `bodies` (default), not `on`
             mixed_tail_ret: false, // (kuna) option mixedtailret (default off)
             cache_return: true, // (kuna) option cachereturn (default on)

@@ -2788,6 +2788,28 @@ tier = "core"
 symptoms = "a wrapper renders void f(void) { g(); } although g takes an argument in the same output|a call renders with no arguments while the callee's declaration in the same file takes one|a tail-call thunk returns void while the function it jumps to returns a value|decompiling the caller shows a parameter-less function whose only instruction is a jmp to a function with parameters|DWARF gives a forwarding function a parameter kuna does not"
 
 [[settable]]
+option = "vcallthis"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P4"
+subphase = "active-input-trial-scoring"
+strength = "HARD"
+rewind = "P4"
+issue = "kuna-vcallthis"
+summary = "An indirect call through the table of the object in the call model's first general-purpose argument register passes that object. A virtual call loads its target from a slot of a table the object's own first word points to, and passes the object first: `mov rax,[rdi]; call [rax+0x10]` on x86-64, `ldr x8,[x0]; ldr x8,[x8,#16]; blr x8` on AArch64, the same as a tail `jmp [rax+0x10]`. The register is read by the load as well as by the call, so only_op_use (funcdata_varnode.cc onlyOpUse) rejects its trial, and with no active trial the call takes nothing: `obj->vfn(obj)` printed as `(**(code **)(*a0 + 0x10))()`. The rule: at a CALLIND whose target is loaded, through copies, additions and pointer arithmetic, from a slot of a table that is itself loaded from exactly where the first general-purpose argument register points at the call, that register's trial is active, as calleereginputs gives an MSVC x86-32 virtual call __thiscall and swiftcall gives a Swift method its self. It is its own option rather than a calleereginputs value because it works on the trial, under any convention that passes arguments in registers, where calleereginputs assigns a model on x86-32 Windows. The register is the first entry of the call model's general-purpose input list: rdi under SysV and x0 under AAPCS64 (the stage tests cover both), and by the same rule rcx under Win64 and r0 under AAPCS. The registers after it are scored as before. A one-level call through a member (`s->cb()`) is not matched, nor is a call whose first register holds something other than the object the table is loaded from (`o->vt->a(db)`, sqlite3's `pMod->pModule->xCreate(db,...)`). A convention with no register parameter is inert; an x86-32 call calleereginputs gave __thiscall takes ECX the same way it already does."
+use_when = "On by default: it moves 0/675 datatest and 0 stage assertions, and on a stripped -O2 x86-64 sqlite3 build it changes 18 of 1,585 functions: 17 calls through sqlite3_io_methods and one (callFinaliser) through an sqlite3_vtab's sqlite3_module, whose methods all take their object first, so no gained argument is contradicted. A later argument the caller sets is kept once the object is (xRead(fd,buf,n,off)); one the function only hands on is still dropped as before (xSync's flags). Off for upstream's reading, or for code whose two-level function tables hold callbacks that take no argument while the object happens to sit in the first argument register (`o->ops->reset()` with o in rdi): there the rule states an argument the callee does not read. On PPC64 ELFv1, where an indirect call loads its entry from a function descriptor, a one-level `s->cb()` whose pointer sits at offset 0 has the same two-load shape."
+example = "option vcallthis off"
+source_decompiler = "kuna"
+inspiration = "calleereginputs' MSVC x86-32 virtual_call and swiftcall's indirect_self (obj->isa[k](obj)); the Itanium C++ ABI and C ops tables (Linux file_operations, sqlite3_io_methods) pass the dispatching object first"
+change_kind = "new-analysis"
+tier = "transform"
+symptoms = "a virtual call renders with no arguments, e.g. (**(code **)(*a0 + 0x10))() where a0 is the object the table is loaded from|a tail jump through an object's table passes nothing|an ops-table call such as (**(code **)(*a0->fd + 0x28))() drops the file object and every argument after it"
+live_field = "vcall_this"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
 option = "mixedtailret"
 values = "on|off"
 default = "off"
