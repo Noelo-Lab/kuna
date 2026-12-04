@@ -133,8 +133,8 @@ SVE_st1w\(v1,SVE_ptrue\([^)]*\),a0,0\);</stringmatch>
 SVE_st1w\(v1,SVE_ptrue\([^)]*\),a0,0\);</stringmatch>
 <stringmatch name="LD1W: merging arithmetic keeps its scalar seed" min="1" max="1">merge_words\(unsigned long a0,unsigned long a1,unsigned int a2,unsigned int a3\)</stringmatch>
 <stringmatch name="LD1W: the merging add result reaches the store" min="1" max="1">v1 = SVE_dup_s\(a3\);
-v1 = SVE_add\(v1,SVE_whilelo\([^)]*\),v1,v1\);
-SVE_st1w\(v1,SVE_ptrue\([^)]*\),a0,0\);</stringmatch>
+v2 = SVE_add\(v1,SVE_whilelo\([^)]*\),v1,v1\);
+SVE_st1w\(v2,SVE_ptrue\([^)]*\),a0,0\);</stringmatch>
 <stringmatch name="LD1W: gather keeps the destination as its vector index" min="1" max="1">v2 = SVE_ldr\([^,]+,a2,0\);
 v4 = SVE_ptrue\([^,]+,0x1f\);
 SVE_st1w\(SVE_ld1w\(([^,]+,)?v4,a1,v2,0\),v4,a0,0\);</stringmatch>

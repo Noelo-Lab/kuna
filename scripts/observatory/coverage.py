@@ -48,7 +48,7 @@ def rollup(summary: dict, root: Path, runs_failed, meta: dict) -> dict:
     for entry in summary["data"][0]["files"]:
         path = entry["filename"]
         try:
-            rel = str(Path(path).relative_to(root))
+            rel = Path(path).relative_to(root).as_posix()
         except ValueError:
             continue
         lines = entry["summary"]["lines"]

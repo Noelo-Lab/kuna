@@ -47,9 +47,13 @@
     reached from every case; the default constant 0xffffffff is a plain assignment
     (`v1 = 0xffffffff`), NOT a return.
     Pass 2 (option switchreturn on): every constant case arm is peeled to its own
-    return (`case 0: return 0; ... default: return 0xffffffff;`), the switch head
+    return (`case 0: return 0; ... default: return -1;`), the switch head
     preserved and the merged `return v1` gone; the `// switch-return` line is
     logged exactly once.
+    Every case writes `eax` through `mov $K,%eax`, so the function returns the
+    32-bit word (kuna_wordreturn), and the peeled default, nothing else typing
+    it, reads as the `int` -1 the same instructions compile from; the source's
+    `unsigned long` 0xffffffff is indistinguishable from it in the binary.
 -->
 <bytechunk space="ram" offset="0x401106" readonly="true">
 554889e5897dfc837dfc100f879a0000008b45fc488d148500000000488d05
@@ -79,6 +83,6 @@ ffffa6f1ffff
 </script>
 <!-- (DIV-38 warnstyle: warnings render as terse // slugs at end of line; asserts re-worded.) -->
 <stringmatch name="switchreturn #1: the switch dispatch head survives in BOTH passes (only the case bodies change)" min="2" max="2">switch\(a0\) \{</stringmatch>
-<stringmatch name="switchreturn #2: ON hoists each const case into its own return, so the default 0xffffffff becomes a return exactly once (ON pass only)" min="1" max="1">return 0xffffffff;</stringmatch>
+<stringmatch name="switchreturn #2: ON hoists each const case into its own return, so the default 0xffffffff becomes a return exactly once (ON pass only)" min="1" max="1">return -1;</stringmatch>
 <stringmatch name="switchreturn #3: ON logs the const-case return hoist exactly once" min="1" max="1">// switch-return</stringmatch>
 </decompilertest>
