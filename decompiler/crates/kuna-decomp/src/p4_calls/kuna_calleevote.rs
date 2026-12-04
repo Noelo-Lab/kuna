@@ -134,6 +134,9 @@ pub struct CallerTypes {
     /// (`structheadless`) A committed type in the statement that is new is a
     /// pointer to a record read only past its start.
     pub new_headless: bool,
+    /// (`structheadless`) Every committed type in the statement that is new is
+    /// such a record: `structheadless off` would state nothing new.
+    pub headless_only: bool,
 }
 
 impl CallerTypes {
@@ -220,10 +223,10 @@ impl Ledger {
         self.stated.get(&key).is_some_and(|s| s.pointers_only)
     }
 
-    /// (`structheadless`) Is the statement about the function at `key` new in a
-    /// record read past its start?
-    pub fn new_headless(&self, key: (int4, uintb)) -> bool {
-        self.stated.get(&key).is_some_and(|s| s.new_headless)
+    /// (`structheadless`) Is the statement about the function at `key` new in
+    /// records read past their start and in nothing else?
+    pub fn headless_only(&self, key: (int4, uintb)) -> bool {
+        self.stated.get(&key).is_some_and(|s| s.headless_only)
     }
 
     /// [`forget_statements_naming`] over the ledger.
@@ -238,7 +241,8 @@ impl Ledger {
                 let pointers_only = stated.pointers_only && inputs.iter().any(|t| t.by_class);
                 let new_headless = stated.new_headless
                     && inputs.iter().any(|t| crate::kuna_structsynth::points_at_headless_record(&t.ct));
-                *stated = Rc::new(CallerTypes { inputs, pointers_only, new_headless });
+                let headless_only = stated.headless_only && new_headless;
+                *stated = Rc::new(CallerTypes { inputs, pointers_only, new_headless, headless_only });
             }
         }
         self.stated.retain(|_, stated| !stated.inputs.is_empty());
@@ -624,7 +628,8 @@ pub fn decide_ledger_with(
             let pointers_only = inputs.iter().any(|t| t.by_class) && inputs.iter().filter(|t| !t.by_class).all(repeats);
             let headless = |t: &Typed| !t.by_class && crate::kuna_structsynth::points_at_headless_record(&t.ct);
             let new_headless = !pointers_only && inputs.iter().any(|t| headless(t) && !repeats(t));
-            decided.push((*key, CallerTypes { inputs, pointers_only, new_headless }));
+            let headless_only = new_headless && inputs.iter().filter(|t| !t.by_class && !repeats(t)).all(headless);
+            decided.push((*key, CallerTypes { inputs, pointers_only, new_headless, headless_only }));
         }
     }
     decided
