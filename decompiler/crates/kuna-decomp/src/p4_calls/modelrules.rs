@@ -2418,6 +2418,12 @@ impl ModelRule {
         self.assign.can_affect_fillin_output()
     }
 
+    /// (kuna) Does this rule select a structure by its direct fields
+    /// (`float-field-struct`, `float-integer-struct`)?
+    pub(crate) fn kuna_selects_direct_fields(&self) -> bool {
+        matches!(self.filter, DatatypeFilter::FloatFields { .. } | DatatypeFilter::FloatIntegerFields { .. })
+    }
+
     /// Assign an address and other details for a parameter or return storage
     /// (C++ `ModelRule::assignAddress`, modelrules.cc:1651-1672).
     #[allow(clippy::too_many_arguments)]
