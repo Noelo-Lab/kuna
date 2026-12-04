@@ -11,9 +11,10 @@
 //!   `printf("%d %s\n",(uint8)a0,*a1)` — a widening `(uint8)` cast on the `%d`
 //!   arg, no `char *` cast on the `%s` arg;
 //! - **formatstring on** types them per the format string:
-//!   `printf("%d %s\n",a0,(char *)*a1)` — the `%d` arg is a plain `int` (no
+//!   `printf("%d %s\n",a0,*a1)` — the `%d` arg is a plain `int` (no
 //!   `(uint8)` widening; the function parameter itself is recovered as `int`),
-//!   and the `%s` arg is cast to `char *`.
+//!   and the `%s` arg is a `char *`, so `ptrptr` types the parameter it is read
+//!   from `char **a1`.
 //!
 //! The feature reads the `"%d %s\n"` format constant at `.rodata` vma 0x402004
 //! from the `printf` call's format-arg slot, parses it
@@ -85,7 +86,7 @@ fn formatstring_off_leaves_varargs_untyped() {
         "default-off should keep the %d arg widened/untyped, got:\n{out}"
     );
     assert!(
-        !out.contains("(char *)*a1"),
+        !out.contains("(char *)*a1") && !out.contains("char **a1"),
         "default-off must NOT type the %s arg as char* (feature is off), got:\n{out}"
     );
 }
@@ -94,11 +95,12 @@ fn formatstring_off_leaves_varargs_untyped() {
 fn formatstring_on_types_printf_varargs() {
     let out = decompile_main(true);
     assert!(out.contains("printf("), "expected a printf call, got:\n{out}");
-    // With the feature on: the %s arg is cast to `char *` (the override typed it),
-    // and the %d arg is no longer widened with a (uint8) cast (the format-derived
-    // `int` matches the recovered parameter, so no widening cast renders).
+    // With the feature on: the %s arg is a `char *` (the override typed it, and
+    // the vector it is read from is `char **`), and the %d arg is no longer
+    // widened with a (uint8) cast (the format-derived `int` matches the recovered
+    // parameter, so no widening cast renders).
     assert!(
-        out.contains("(char *)*a1"),
+        out.contains("printf(\"%d %s\\n\",a0,*a1)") && out.contains("char **a1"),
         "formatstring-on should type the %s arg as `char *`, got:\n{out}"
     );
     assert!(

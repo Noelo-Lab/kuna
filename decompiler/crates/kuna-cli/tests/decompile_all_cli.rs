@@ -8091,9 +8091,9 @@ int main(void) {
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
                 "(unsigned int)hash_of(a0) % 7",
                 "  mark(a0);\n",
-                "unsigned long cached(long *a0,unsigned long a1)",
+                "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup((long *)*a0,a1);",
+                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",
@@ -8173,6 +8173,9 @@ int main(void) {
                 assert!(stdout.contains(k), "{fixture} option {opt} lost `{k}`:\n{stdout}");
             }
             let printed = callrettype_functions(&stdout, funcs);
+            let records: std::collections::BTreeSet<&str> =
+                regex::Regex::new(r"struct_\d+").unwrap().find_iter(&printed).map(|m| m.as_str()).collect();
+            let records: String = records.iter().map(|r| format!("typedef struct {r} {r};\n")).collect();
             for cc in &compilers {
                 for level in ["-O0", "-O2"] {
                     let dir = std::env::temp_dir()
@@ -8189,7 +8192,7 @@ int main(void) {
                              char *g_fallback = \"fallback\";\nvolatile int g_ticks;\n\
                              long *table_of(long *c) {{ return c[1] ? &c[2] : NULL; }}\n\
                              unsigned long lookup(long *t, unsigned long k) {{ return (unsigned long)t[0] + k; }}\n\
-                             {printed}\n{main}"
+                             {records}{printed}\n{main}"
                         ),
                     )
                     .unwrap();
