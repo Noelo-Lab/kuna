@@ -2411,7 +2411,8 @@ mod tests {
         // and kuna-ptrptr / an array of pointers is a pointer to a pointer
         // and kuna-flexarray / a struct ending in a flexible array member is declared and its member read
         // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
-        assert_eq!(count, 1022, "corpus file count drifted");
+        // and kuna-normalize-branches / a complemented jump-table bound keeps its dispatch edge
+        assert_eq!(count, 1023, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
