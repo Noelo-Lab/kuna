@@ -9,7 +9,11 @@
  * `char **`, and the call must still be cast to a function pointer.  `r_flush`
  * reads only the first field of a record, a `FILE *`, and states `FILE **` to
  * its callers; `r_arith`, `r_inc` and `r_mix` pass the record on and compute
- * with its integer fields, so the statement must not reach them.
+ * with its integer fields, so the statement must not reach them.  `v_live`
+ * and `v_prev` take `main`'s own `char **argv`, a type the option did not
+ * make: `v_live` skips the `(char *)-1` sentinel, which is no number, and
+ * `v_prev` reads only `p[-1]`, which this audit alone would take for a record
+ * field, so the declared type must reach it either way.
  *
  * Build (non-PIE at 0x30000000, -x drops the local symbols):
  *   gcc -O2 -fno-inline -fno-builtin -fno-pie -no-pie -Wl,-Ttext-segment=0x30000000 -Wl,-x \
@@ -114,6 +118,17 @@ NI long r_arith(struct ctx *c, long k) { r_flush(c); c->n = c->n + k; c->m = c->
 NI void r_inc(struct ctx *c) { r_flush(c); c->n++; c->u += 9; c->m -= 2; }
 NI long r_mix(struct ctx *c, int i) { r_flush(c); long *p = &c->n; return p[i] + 1; }
 
+NI long v_live(char **t, int n) {
+    long s = 0;
+    for (int i = 0; i < n; i++) {
+        if (t[i] == (char *)-1) continue;
+        s += (long)strlen(t[i]);
+    }
+    return s;
+}
+
+NI char *v_prev(char **p) { return p[-1]; }
+
 #ifndef PTRPTR_NO_MAIN
 int main(int argc, char **argv) {
     char *av[] = { "x", "he=llo", "go", 0 };
@@ -134,6 +149,7 @@ int main(int argc, char **argv) {
     struct ctx x = { stdout, argc, (unsigned long)argc, av[0], argc };
     r_inc(&x);
     printf("%ld %ld\n", r_arith(&x, argc), r_mix(&x, 1));
+    printf("%ld %s\n", v_live(argv, argc), v_prev(argv + 1));
     return argc > 99 ? (int)(long)argv[0] : 0;
 }
 #endif

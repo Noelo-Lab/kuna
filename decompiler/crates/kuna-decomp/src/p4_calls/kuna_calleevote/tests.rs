@@ -115,7 +115,7 @@ fn long8() -> Rc<Datatype> {
 }
 
 fn typed(space: &Rc<AddrSpace>, off: uintb, ct: &Rc<Datatype>) -> Typed {
-    Typed { addr: at(space, off), size: 8, ct: Rc::clone(ct), frame: false, null: false, proven: false, by_class: false }
+    Typed { addr: at(space, off), size: 8, ct: Rc::clone(ct), frame: false, null: false, proven: false, by_class: false, made: false }
 }
 
 const CALLEE: (int4, uintb) = (1, 0x5c70);

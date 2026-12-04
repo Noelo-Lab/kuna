@@ -499,8 +499,11 @@ MULTIEQUAL); when the base is itself a join, each input's base is audited too,
 and a base loaded from memory brings every other load of the same place.
 Every LOAD and STORE through the family must be pointer-wide. No element may be
 read as a number: multiplied, divided, shifted, masked, zero- or sign-extended,
-compared signed or with a non-zero literal, ordered against a value typed as an
-integer, passed to a declared integer parameter, or stepped by a constant that
+compared signed or with a non-zero literal other than an all-ones sentinel
+(`t[i] == (char *)-1`, `MAP_FAILED`, which a pointer array compares its
+elements with and an equality test alone does not make a number), ordered
+against a value typed as an integer, passed to a declared integer parameter, or
+stepped by a constant that
 is neither a whole number of its pointees nor the start of one of the
 pointee's members (`a0[1] + 1` for a `FILE *` is a count, `p + 8` for a record
 pointer the address of a field); an element stepped by a constant is followed,
@@ -547,12 +550,27 @@ value; `kuna_ptrptr::received_record` audits the receiving function's own
 family of that value as above, with the statement standing for a typed element
 at offset 0, and refuses the statement when the family reads as a record. A
 constant address is refused as well when the function holds it as something
-else, as above (`dat_c040` holding a `char *` as one word of a record). A
-refused argument vote falls back to a pointer to a pointer-wide unknown, which
-is what the callee states without the option, so the caller keeps the word
-pointer and the record's integer fields stay integers: in the `ptrptr` fixture
-`r_flush(FILE **a0)` reads only the record's first field, and its callers
-`r_arith(unsigned long *a0,long a1)`, `r_inc` and `r_mix` still compute
+else, as above (`dat_c040` holding a `char *` as one word of a record). Only a
+statement this module introduced is audited, so the audit can never leave a
+function worse than it is with the option off. The stating function marks each
+`T **` it states (`kuna_ptrptr::introduced`) unless the value, or the base it
+is derived from, holds a pointer to a pointer for a reason of its own: a locked
+declaration or `main`'s runtime `argv`, the address of a typed local or global
+(`&v9` for a `char *v9`), an element pointer `elemptr` gave it (a vector whose
+elements reach `strcmp`), a caller's statement it took that was not
+introduced, or a call that declares, or states without the option, a pointer
+to a pointer for the value as argument or result. `main`'s `argv`
+therefore reaches a callee that reads only `p[-1]` or hashes its elements' bits
+as `char **`, as it does with the option off. Where the statement is refused,
+the receiver keeps what it holds without it: a refused argument vote falls back
+to a pointer to a pointer-wide unknown, which is what the callee states without
+the option, so the caller keeps the word pointer and the record's integer
+fields stay integers; a refused `calleevote` or `callerptr` statement leaves the
+callee's parameter, and a refused `callrettype` statement the call's result,
+with the type the function's own uses give it, which is also what it has when
+the caller holds the value only because of this module. In the `ptrptr`
+fixture `r_flush(FILE **a0)` reads only the record's first field, and its
+callers `r_arith(unsigned long *a0,long a1)`, `r_inc` and `r_mix` still compute
 `a0[1] + a1`. The statement is not withdrawn from the callee: decompiling every
 callee whose `T **` a caller refused again without it was measured on the
 corpus below and lost 72 ground-truth variables (66 correct `char **`

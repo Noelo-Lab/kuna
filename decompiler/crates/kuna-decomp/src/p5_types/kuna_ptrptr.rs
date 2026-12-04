@@ -23,7 +23,8 @@
 //! so the address family must also read as an array of `T *`: every access
 //! through it is one pointer wide; no element is used as an integer --
 //! multiplied, divided, shifted, masked, extended, compared signed, ordered
-//! against an integer, compared with a non-zero literal, handed to a declared
+//! against an integer, compared with a non-zero literal other than the
+//! all-ones sentinel (`t[i] == (char *)-1`), handed to a declared
 //! integer parameter, stepped off its pointee's members -- or written with one
 //! -- a small literal, a value arithmetic computes, a pointer difference in any
 //! spelling, a value some other use reads as a number -- or with the address
@@ -35,10 +36,13 @@
 //! read through one, as a linked node's is.
 //!
 //! The same audit runs on the receiving side ([`received_record`]): where a
-//! callee or caller states a `T **` for a parameter or a return value, a
-//! function whose own accesses read the object as a record refuses the
-//! statement and keeps a word pointer, and a constant address the function
-//! also holds at another type is not an array of `T *` either.
+//! callee or caller states a `T **` this module introduced ([`introduced`])
+//! for a parameter or a return value, a function whose own accesses read the
+//! object as a record refuses the statement and keeps the type it has without
+//! the option, and a constant address the function also holds at another type
+//! is not an array of `T *` either.  A `T **` held for a reason of its own
+//! (`main`'s `argv`, a declared prototype) is never audited, so the option
+//! cannot leave a receiver worse than it is without it.
 //!
 //! Gated by [`Architecture::ptr_ptr`](crate::architecture::Architecture)
 //! (option `ptrptr on|off`).
@@ -169,6 +173,101 @@ pub(crate) fn received_record(data: &Funcdata, family: &[VarnodeId], ct: &Dataty
     concrete_pointer(&value, width)
         && (family.first().is_some_and(|&c| held_otherwise(data, c, &value))
             || !family_is_array(data, family, &value, width, true))
+}
+
+/// Is the `T **` `ct` this function states for the value `vn` (a parameter, an
+/// argument or a returned value) one this module introduced?  It is not when
+/// the value, or the base it is derived from, holds a pointer to a pointer for
+/// a reason of its own: a declared type (a locked parameter, return or global,
+/// or `main`'s runtime `argv`), the address of a local or global (`&v9`), an
+/// element pointer `elemptr` gave it, a caller's statement the function took
+/// that is not itself introduced, or a call that declares, or states without
+/// this module, a pointer to a pointer for the value as its argument or
+/// result.  Only an introduced statement is audited where it arrives
+/// ([`received_record`]); refusing any other would leave the receiver worse
+/// than it is without the option.
+pub(crate) fn introduced(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
+    if !data.get_arch().ptr_ptr || !pointer_to_pointer_type(ct) {
+        return false;
+    }
+    let mut seen = crate::kuna_fasthash::FxHashSet::default();
+    let mut work = vec![(vn, 0u32)];
+    while let Some((at, hops)) = work.pop() {
+        for v in crate::kuna_protoorder::value_family(data, at) {
+            if !seen.insert(v) {
+                continue;
+            }
+            if seen.len() > MAX_FAMILY_USES as usize || held_for_its_own_reason(data, v) {
+                return false;
+            }
+            let Some(d) = data.vbank().get(v).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d)) else {
+                continue;
+            };
+            if hops + 1 < MAX_VALUE_HOPS
+                && matches!(d.code(), OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB | OpCode::CPUI_INT_ADD)
+            {
+                let bases = (0..d.num_input()).filter_map(|i| d.get_in(i));
+                work.extend(bases.filter(|&b| data.vbank().get(b).is_some_and(|n| !n.is_constant())).map(|b| (b, hops + 1)));
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn pointer_to_pointer_type(ct: &Datatype) -> bool {
+    ct.get_metatype() == type_metatype::TYPE_PTR
+        && ct.get_ptr_to().is_some_and(|p| p.get_metatype() == type_metatype::TYPE_PTR)
+}
+
+/// Does `v` hold a pointer to a pointer for a reason [`introduced`] names?
+fn held_for_its_own_reason(data: &Funcdata, v: VarnodeId) -> bool {
+    let Some(node) = data.vbank().get(v) else { return false };
+    if pointer_to_pointer_type(node.get_type()) && (node.is_type_lock() || data.kuna_elemptr_typed(v)) {
+        return true;
+    }
+    if node.is_input() {
+        if pointer_to_pointer_type(node.get_type()) && crate::kuna_elfmaindecl::took_runtime_type(data, v, node.get_type()) {
+            return true;
+        }
+        let took = data.kuna_calleevote_inputs().and_then(|s| s.at(node.get_addr(), node.get_size()));
+        if took.is_some_and(|t| !t.made && pointer_to_pointer_type(&t.ct)) {
+            return true;
+        }
+    }
+    let call_slot = |op: OpId, slot: Option<int4>| {
+        let Some(fc) = data.get_call_specs_index(op).map(|i| data.get_call_specs(i)) else { return false };
+        let proto = fc.proto();
+        match slot {
+            None => {
+                (proto.is_output_locked() && proto.get_output().get_type().is_some_and(|t| pointer_to_pointer_type(t)))
+                    || crate::kuna_callrettype::stated_without_ptrptr(data, fc)
+            }
+            Some(s) => {
+                (proto.is_input_locked()
+                    && proto.get_param(s - 1).and_then(|p| p.get_type()).is_some_and(|t| pointer_to_pointer_type(t)))
+                    || crate::kuna_protoorder::stated_without_ptrptr(data, fc, s)
+            }
+        }
+    };
+    let is_call = |o: &crate::op::PcodeOp| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND);
+    if node.get_def().is_some_and(|d| data.obank().get(d).is_some_and(is_call) && call_slot(d, None)) {
+        return true;
+    }
+    let symbol_address = |o: &crate::op::PcodeOp| {
+        o.code() == OpCode::CPUI_PTRSUB
+            && o.get_in(0).and_then(|b| data.vbank().get(b)).is_some_and(|b| {
+                b.is_spacebase()
+                    || b.get_type().get_ptr_to().is_some_and(|p| p.get_metatype() == type_metatype::TYPE_SPACEBASE)
+            })
+    };
+    if pointer_to_pointer_type(node.get_type()) && node.get_def().and_then(|d| data.obank().get(d)).is_some_and(symbol_address) {
+        return true;
+    }
+    node.descend_iter().any(|u| {
+        data.obank().get(u).is_some_and(|o| {
+            is_call(o) && (1..o.num_input()).any(|s| o.get_in(s) == Some(v) && call_slot(u, Some(s)))
+        })
+    })
 }
 
 /// Is `vn` a constant address (not null, not a small literal) this function
@@ -703,6 +802,7 @@ fn pointer_like(data: &Funcdata, vn: VarnodeId) -> bool {
 /// ordered comparison with a value typed as an integer is a number's, and so is
 /// a step that is neither a whole number of `value`'s pointees nor the start of
 /// one of its members (`a0[1] + 1` for a `FILE *`), and so is an extension.
+/// Equality with the all-ones sentinel (`(char *)-1`, `MAP_FAILED`) is not.
 /// An element stepped by a constant is followed (`a0[1] - 1 <= 1`).  A
 /// negation (`-p`, `p * -1`) is how the IR spells the subtrahend of a pointer
 /// difference, and says nothing.
@@ -743,7 +843,8 @@ fn read_as_integer(data: &Funcdata, vn: VarnodeId, skip: OpId, value: &Rc<Dataty
                     };
                     let ordered = matches!(o.code(), OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL);
                     if other.is_constant() {
-                        if other.get_offset() != 0 {
+                        let sentinel = other.get_offset() & size_mask(other.get_size()) == size_mask(other.get_size());
+                        if other.get_offset() != 0 && (ordered || !sentinel) {
                             return true;
                         }
                     } else if ordered && other.get_temp_type().is_some_and(|t| integer_type(t)) {

@@ -75,10 +75,10 @@ pub fn pointer_vote(sites: &[&CallSite], j: usize, p: &Typed, void_ptr: &Rc<Data
     }
     let first = passed.first()?;
     let agreed = committed(&first.ct) && passed.iter().all(|a| same_type(&a.ct, &first.ct));
-    let (ct, frame) = if agreed {
-        (Rc::clone(&first.ct), passed.iter().any(|a| a.frame))
+    let (ct, frame, made) = if agreed {
+        (Rc::clone(&first.ct), passed.iter().any(|a| a.frame), passed.iter().any(|a| a.made))
     } else {
-        (Rc::clone(void_ptr), false)
+        (Rc::clone(void_ptr), false, false)
     };
     if trace() {
         eprintln!(
@@ -89,7 +89,7 @@ pub fn pointer_vote(sites: &[&CallSite], j: usize, p: &Typed, void_ptr: &Rc<Data
             sites.len()
         );
     }
-    Some(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: true })
+    Some(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: true, made })
 }
 
 /// Does anything the callee does with its input `vn` outrank the callers'

@@ -175,6 +175,10 @@ pub struct RecoveredTypes {
     /// The part of [`Self::reads`] the body reads only by handing the register
     /// on, to a declared parameter or a callee that reads it.
     pub passes: Vec<(Address, int4)>,
+    /// (`ptrptr`) The positions in [`Self::inputs`] whose pointer to a pointer
+    /// the callee holds only because `ptrptr` built it
+    /// ([`crate::kuna_ptrptr::introduced`]).
+    pub made: Vec<bool>,
 }
 
 impl RecoveredTypes {
@@ -194,6 +198,20 @@ impl RecoveredTypes {
         }
         Some(ct)
     }
+
+    /// Did `ptrptr` alone give the callee's parameter `index` its type?
+    pub fn made_at(&self, index: usize) -> bool {
+        self.made.get(index).copied().unwrap_or(false)
+    }
+}
+
+/// Does the callee of `fc` state a pointer to a pointer for argument `slot`
+/// that it holds without `ptrptr`?
+pub(crate) fn stated_without_ptrptr(data: &Funcdata, fc: &FuncCallSpecs, slot: int4) -> bool {
+    stated_argument_type(data, fc, slot).is_some_and(|ct| {
+        crate::kuna_ptrptr::pointer_to_pointer_type(&ct)
+            && !data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+    })
 }
 
 /// The callee's recovered type for argument `slot` of the call `op`, offered to
@@ -252,6 +270,8 @@ fn vote_holds(
             || (class_of(ct) == Some(Class::Pointer) && points_into_code(data, op, vn))
             || (class_of(ct) == Some(Class::Float) && !prints_exactly_as_a_float(data, vn))
             || family_refuses(data, vn, Reading::Argument(op, slot), ct)
+            || (data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+                && crate::kuna_ptrptr::received_record(data, &value_family(data, vn), ct))
             || crate::kuna_structheadless::yields_to_a_declared_pointer(data, vn, ct)),
     )
 }
@@ -731,12 +751,7 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                 || (loaded_elsewhere && !float_seen)
                 || globals.iter().any(|(at, size)| !crate::kuna_floatglobals::float_only(data, at, *size))
         }
-        Some(Class::Pointer) => {
-            float_seen
-                || integer_seen
-                || pointee_refuses(data, &family, ct, 0)
-                || crate::kuna_ptrptr::received_record(data, &family, ct)
-        }
+        Some(Class::Pointer) => float_seen || integer_seen || pointee_refuses(data, &family, ct, 0),
         _ => float_seen,
     }
 }
@@ -1853,7 +1868,14 @@ pub fn park_recovered(
             }
             _ => (Vec::new(), Vec::new()),
         };
-        let stated = Stated { arity_sound, output, result, vararg_tail, reads, passes };
+        let made = storage
+            .iter()
+            .zip(pieces.intypes.iter())
+            .map(|((addr, size), ct)| {
+                data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
+            })
+            .collect();
+        let stated = Stated { made, arity_sound, output, result, vararg_tail, reads, passes };
         return state_recovered_types(arch, entry, pieces, storage, stated);
     }
     let mut trimmed = 0usize;
@@ -1969,6 +1991,7 @@ fn arity_claim_sound(
 
 /// What [`park_recovered`] states beside the parameter types.
 struct Stated {
+    made: Vec<bool>,
     arity_sound: bool,
     output: Option<(Address, int4, Rc<Datatype>)>,
     result: Option<(Address, int4)>,
@@ -2041,7 +2064,7 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { arity_sound, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { made, arity_sound, output, result, vararg_tail, reads, passes } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2055,7 +2078,7 @@ fn state_recovered_types(
         return Err(Decline::InvalidStorage);
     };
     arch.kuna_protoorder_types
-        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes }));
+        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, made }));
     Ok(Recovered { pieces, trimmed: 0 })
 }
 
