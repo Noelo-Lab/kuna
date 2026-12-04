@@ -1,0 +1,55 @@
+<decompilertest>
+<binaryimage arch="RISCV:LE:64:default">
+<!--
+    RISC-V structures of an integer and a floating-point field on images whose
+    ELF header states the soft-float (lp64) or single-float (lp64f) ABI.
+    P4 calls, riscv64-fp.cspec direct-field rules (no option). The fixtures are
+    linked from riscv_fpstruct.c with clang 21 for lp64, lp64f and lp64d:
+      struct LD { long a; double b; };  struct FI { float a; int b; };
+      void put_ld(struct LD s) { gl = s.a; gd = s.b; }
+      void put_fi(struct FI s) { gf = s.a; gi = s.b; }
+    The RISC-V language definitions name only the hard-float models, so all
+    three images are laid out under riscv64-fp.cspec. Its direct-field rules
+    pass LD in a0 + fa0 and FI in fa0 + a0, as lp64d does; lp64 passes both in
+    integer registers, and lp64f passes the double in a1. On the soft- and
+    single-float images the loader drops those rules, so they keep the
+    integer convention.
+    Assert #1: put_ld stores s.b on all three images. Assert #2: put_fi stores
+    s.a on lp64 and lp64d (lp64f passes FI's float in fa0, which the integer
+    convention does not model). Assert #3: no field is read from an unnamed
+    a1, as it was when the rules applied to lp64 and lp64f.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">82800000</bytechunk>
+<symbol space="ram" offset="0x1000" name="unused"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/riscv_fpstruct_lp64</com>
+  <com>read symbols</com>
+  <com>load function put_ld</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_fi</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/riscv_fpstruct_lp64f</com>
+  <com>read symbols</com>
+  <com>load function put_ld</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/riscv_fpstruct_lp64d</com>
+  <com>read symbols</com>
+  <com>load function put_ld</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_fi</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="kuna-riscv-narrow-float-struct #1: put_ld stores the double field on lp64, lp64f and lp64d" min="3" max="3">gd = s\.b;</stringmatch>
+<stringmatch name="kuna-riscv-narrow-float-struct #2: put_fi stores the float field on lp64 and lp64d" min="2" max="2">gf = s\.a;</stringmatch>
+<stringmatch name="kuna-riscv-narrow-float-struct #3: no field is read from an unnamed a1" min="0" max="0">// a1\n</stringmatch>
+</decompilertest>

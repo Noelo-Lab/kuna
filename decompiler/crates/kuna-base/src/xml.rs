@@ -2413,7 +2413,9 @@ mod tests {
         // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
         // and kuna-normalize-branches / a complemented jump-table bound keeps its dispatch edge
         // and kuna-prefixed-unsized / a <prefix>__<runtime name> stub whose symbol states no size is no-return
-        assert_eq!(count, 1024, "corpus file count drifted");
+        // and kuna-riscv64-int-float-struct, kuna-riscv32-int-float-struct / an integer + float struct in a0 + fa0
+        // and kuna-riscv-narrow-float-struct / a soft- or single-float RISC-V image keeps the integer convention for them
+        assert_eq!(count, 1027, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

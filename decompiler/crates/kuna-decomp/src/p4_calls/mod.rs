@@ -9,6 +9,7 @@ pub(crate) mod kuna_jnigetenv;
 pub(crate) mod kuna_joincalloutput;
 pub mod modelrules;
 mod kuna_aggregateabi;
+pub mod kuna_riscvfloatabi; // (kuna) a soft- or single-float RISC-V image drops the direct-field structure rules
 pub mod coreaction_protos;
 pub mod kuna_calleedeadarg;
 pub mod kuna_hiddenretarg; // (kuna) a value left in the hidden-return register is no argument a callee cannot take
