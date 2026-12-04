@@ -603,3 +603,6 @@ mod verify_immutable_got;
 
 #[path = "export_unit_calls.rs"]
 mod export_unit_calls;
+
+#[path = "verify_xref_rebuild.rs"]
+mod verify_xref_rebuild;
