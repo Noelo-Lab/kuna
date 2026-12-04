@@ -613,6 +613,15 @@ impl FlowEnvironment for ArchFlowEnv {
         Some(crate::kuna_brktrap::BrkTrap { callother, code })
     }
 
+    /// (kuna `udtrap`) Only the x86 specs define the `invalidInstructionException`
+    /// user-op, so every other language returns at the index lookup.
+    fn is_ud_trap(&self, fd: &Funcdata, op: crate::context::OpId) -> bool {
+        self.arch()
+            .userops
+            .get_op_by_name(crate::kuna_kernelbug::INVALID_INSTRUCTION_USEROP)
+            .is_some_and(|invalid| crate::kuna_udtrap::is_ud_trap_branchind(fd, op, invalid.get_index() as u32))
+    }
+
     /// (kuna `kernelbug`) Empty on every image without a `__bug_table`, so the
     /// address lookup is the only cost; the user-op indices are resolved by name
     /// (`invalidInstructionException` on x86, `SoftwareBreakpoint` on AArch64).

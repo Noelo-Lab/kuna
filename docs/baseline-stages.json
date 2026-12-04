@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6230,
-    6230
+    6237,
+    6237
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3578,6 +3578,13 @@
     "data:UCOMISS unordered #7: nanignore none keeps the guards",
     "data:UCOMISS unordered #8: no ordered spelling of an unordered flag",
     "data:UCOMISS unordered #9: an isnan test beside an exact jbe stays",
+    "data:UDTRAP #1: the two checked adds return int4",
+    "data:UDTRAP #2: the non-trapping path returns the sum",
+    "data:UDTRAP #3: each compiler trap (ud2, ud1) is a statement",
+    "data:UDTRAP #4: no trap path returns a value fabricated from a call through the trap",
+    "data:UDTRAP #5: the free before the trap keeps its argument",
+    "data:UDTRAP #6: the Xen and KVM emulation prefixes keep the jump-as-call",
+    "data:UDTRAP #7: only the two emulation prefixes are a jump-as-call",
     "data:UNSIGNED-BYTE-VM-SELECTOR #1: the selector declaration remains",
     "data:UNSIGNED-BYTE-VM-SELECTOR #2: the recovered switch remains",
     "data:UNSIGNED-BYTE-VM-SELECTOR #3: the low case remains",

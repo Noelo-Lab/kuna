@@ -2672,8 +2672,8 @@ on` (`swiftcall` is on by default) the class method decompiles as
 `callfix.Account.vtable#7.method(callfix.Account *self,long a1,long a2)` and
 passes `self` to the virtual calls it makes on itself, the struct witness
 writes `self->step`, the class witness takes `callfix.Account **self`, and
-`run` passes `a0` to both virtual calls and keeps `if (v5) {
-swift_release(v5); v3 = -1; }`; with symbols, `advance` takes `callfix.Counter
+`run` passes `a0` to both virtual calls and keeps `if (v4) {
+swift_release(v4); v2 = -1; }`; with symbols, `advance` takes `callfix.Counter
 *self` and `run` passes it `a1`, `peek` gains no `self`, and `settle` hands its
 own `self` to both `fee(for:)` calls. With `swiftcall off` the methods read
 `self` from an unnamed r13, the calls pass none, and `run` returns the throwing
