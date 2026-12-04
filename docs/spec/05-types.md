@@ -2073,15 +2073,19 @@ its dereferences, but `unsigned char *` for the buffer FreeRTOS's
 (`kuna_structheadless.rs (bare_pointer_for)`).
 
 Partial views meet at calls. A function that hands its own record parameter
-whole to a callee whose parameter is a synthesized record takes the members of
-that record into its own measured evidence before it asks the ledger
-(`kuna_structheadless.rs (forwarded_views)`, `kuna_structsynth.rs (join_view)`),
-where its own accesses do not already claim the bytes: its record then declares
-every member it and its callee read, at their offsets. The callee keeps its own
-narrower view, and where the two names differ and one of them is a headless
-record the call casts the argument (`kuna_structheadless.rs (view_cast)`, from
-the default arm of `coreaction_casts.rs`), since C converts neither record
-pointer to the other implicitly; before this, `f8(struct_1 *a0)` called
+whole to a callee whose parameter is another synthesized record, one of the two
+a headless record, casts the argument (`kuna_structheadless.rs (view_cast)`,
+from the default arm of `coreaction_casts.rs`), since C converts neither record
+pointer to the other implicitly. Joining the two into one record was measured
+and not kept: a caller that took its callees' members into its own record
+removed 8 of the 412 such casts in `tar` -O2 -fno-inline, and the records it
+grew superseded the callees' views, so the convergence sweep decompiled 85
+functions again instead of 15 (2,382 lines instead of 1,025), about 2% of the
+binary's instructions, without the callees taking the larger record. The cast notes the type the value had without
+it (`funcdata.rs (kuna_note_view_cast)`), and `calleevote` states that type for
+the callee, not the record the cast names: a `main` handing its `char **argv`
+to a function that reads `argv[1]` and `argv[2]` states `char **`, and the
+callee keeps the vector; before this, `f8(struct_1 *a0)` called
 `g8(a0)` with `g8` declared `long g8(struct_0 *a0)`, which `gcc
 -Werror=incompatible-pointer-types` rejects. A global handed to such a
 parameter is a view too (chapter [09](09-emission.md), §9.9). Two more rules
@@ -2089,7 +2093,8 @@ keep a view from deciding types it has no say in: `elemptr`'s refusal for a
 base used as another pointer (`kuna_elemptr.rs (other_pointer_uses)`) does not
 count a use as a synthesized record, so a global array a callee reads as a
 record is still an array where it is indexed; and a member whose accesses point
-at two different non-`void` types gets no committed type of its own
+at two different non-`void` types, other than two synthesized records (two
+views of one object), gets no committed type of its own
 (`kuna_structsynth.rs (other_pointee)`), so bash's `SHELL_VAR` value, a
 `char *` in one reader and an array in another, does not make
 `get_variable_value` return a `long *` or retype the `char *` its callers

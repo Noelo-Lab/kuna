@@ -398,8 +398,15 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
                 args.push(None);
                 continue;
             };
-            let vn = crate::kuna_structheadless::behind_view_cast(fd, vn).unwrap_or(vn);
-            let ct = fd.high_get_type(vn).or_else(|| fd.vbank().get(vn).map(|v| Rc::clone(v.get_type())));
+            let before = fd.kuna_view_cast_before(op, s as int4 + 1).cloned();
+            let vn = before
+                .as_ref()
+                .and_then(|_| fd.vbank().get(vn)?.get_def())
+                .and_then(|d| fd.obank().get(d).filter(|o| o.code() == OpCode::CPUI_CAST)?.get_in(0))
+                .unwrap_or(vn);
+            let ct = before
+                .or_else(|| fd.high_get_type(vn))
+                .or_else(|| fd.vbank().get(vn).map(|v| Rc::clone(v.get_type())));
             let null = fd.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() == 0);
             args.push(ct.map(|ct| {
                 let frame = points_at_a_pointer(&ct) && crate::kuna_protoorder::addresses_a_frame_object(fd, vn);

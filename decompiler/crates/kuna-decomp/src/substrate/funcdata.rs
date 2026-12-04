@@ -481,6 +481,9 @@ pub struct Funcdata {
     /// (kuna `structheadless`) The pointer type each parameter a headless record
     /// was installed over had just before: storage, size, type.
     kuna_headless_priors: Vec<(Address, int4, Rc<crate::dtype::Datatype>)>,
+    /// (kuna `structheadless`) The call inputs a record view cast was put on:
+    /// call, slot and the type the value had before the cast.
+    kuna_view_casts: Vec<(OpId, int4, Rc<crate::dtype::Datatype>)>,
     /// Scheduled constant-pointer pass count for the opt-in array-base guard.
     pub(crate) kuna_global_array_anchor_passes: Option<u8>,
     /// (kuna `regnarrow`) How many `fullloop` passes narrowed register-local webs.
@@ -978,6 +981,7 @@ impl Funcdata {
             pending_comments: Vec::new(),
             kuna_infertypes_settled: false,
             kuna_headless_priors: Vec::new(),
+            kuna_view_casts: Vec::new(),
             kuna_call_target_types: std::collections::HashMap::new(),
             kuna_field_calls: Vec::new(),
             kuna_pipeline_failure: None,
@@ -3692,6 +3696,16 @@ impl Funcdata {
     pub fn kuna_headless_priors(&self) -> &[(Address, int4, Rc<crate::dtype::Datatype>)] {
         &self.kuna_headless_priors
     }
+    /// (kuna `structheadless`) Remember that input `slot` of the call `op` got a
+    /// record view cast, and the type `before` the value had without it.
+    pub fn kuna_note_view_cast(&mut self, op: OpId, slot: int4, before: Rc<crate::dtype::Datatype>) {
+        self.kuna_view_casts.retain(|(o, s, _)| !(*o == op && *s == slot));
+        self.kuna_view_casts.push((op, slot, before));
+    }
+    /// (kuna `structheadless`) See [`Funcdata::kuna_note_view_cast`].
+    pub fn kuna_view_cast_before(&self, op: OpId, slot: int4) -> Option<&Rc<crate::dtype::Datatype>> {
+        self.kuna_view_casts.iter().find(|(o, s, _)| *o == op && *s == slot).map(|(_, _, t)| t)
+    }
     /// (kuna `calltargettype`) Forget every recorded call target type.
     pub fn kuna_clear_call_target_types(&mut self) {
         self.kuna_call_target_types.clear();
@@ -4867,6 +4881,7 @@ impl Funcdata {
         self.kuna_restart_now = false;
         self.kuna_infertypes_settled = false;
         self.kuna_headless_priors.clear();
+        self.kuna_view_casts.clear();
         self.kuna_latch_joins = 0;
         self.kuna_latch_blocks.clear();
         self.kuna_float_bits_return = false;

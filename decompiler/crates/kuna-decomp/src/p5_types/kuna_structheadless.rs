@@ -256,57 +256,26 @@ fn minted_word(vote: &Datatype, member: &Datatype, ptr_size: kuna_base::types::i
         && member.get_size() == ptr_size
 }
 
-/// The synthesized records the callees `base` is handed to whole state for it:
-/// other views of the object `base` points at.
-pub(crate) fn forwarded_views(data: &Funcdata, base: VarnodeId) -> Vec<std::rc::Rc<Datatype>> {
-    use kuna_num::opcodes::OpCode;
-    let Some(v) = data.vbank().get(base) else { return Vec::new() };
-    let mut views: Vec<std::rc::Rc<Datatype>> = Vec::new();
-    for r in v.descend_iter() {
-        let Some(o) = data.obank().get(r) else { continue };
-        if !matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
-            continue;
-        }
-        for slot in (1..o.num_input()).filter(|&s| o.get_in(s) == Some(base)) {
-            let Some(ct) = crate::kuna_protoorder::stated_type_at(data, r, slot) else { continue };
-            if !crate::kuna_structsynth::points_at_synthesized_record(&ct) {
-                continue;
-            }
-            let Some(record) = ct.get_ptr_to() else { continue };
-            if !views.iter().any(|w| std::rc::Rc::ptr_eq(w, &record)) {
-                views.push(record);
-            }
-        }
-    }
-    views
-}
-
-/// The value behind `vn` when `vn` is the output of a cast [`view_cast`] put
-/// at a call: what the caller passes, not the callee's record it is cast to.
-pub(crate) fn behind_view_cast(data: &Funcdata, vn: VarnodeId) -> Option<VarnodeId> {
-    use kuna_num::opcodes::OpCode;
-    if !data.get_arch().struct_headless.fires() {
-        return None;
-    }
-    let def = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
-    if def.code() != OpCode::CPUI_CAST {
-        return None;
-    }
-    let out = data.vbank().get(vn)?.get_type();
-    let input = def.get_in(0)?;
-    let from = data.vbank().get(input)?.get_type();
-    (crate::kuna_structsynth::points_at_synthesized_record(out)
-        && from.get_metatype() == crate::dtype::type_metatype::TYPE_PTR
-        && !std::rc::Rc::ptr_eq(out, from))
-    .then_some(input)
+/// The type input `slot` of the call `op` has without its cast, when `ct`, the
+/// cast about to be put on it, is the record view cast [`view_cast`] asks for:
+/// what the caller passes, which `calleevote` states rather than the callee's
+/// own record.
+pub(crate) fn view_cast_before(
+    data: &mut Funcdata,
+    op: crate::context::OpId,
+    slot: kuna_base::types::int4,
+    ct: &std::rc::Rc<Datatype>,
+) -> Option<std::rc::Rc<Datatype>> {
+    let vn = data.obank().get(op)?.get_in(slot)?;
+    let cur = data.vn_high_type_read_facing(vn, op);
+    view_cast(data, op, slot, &cur).filter(|v| std::rc::Rc::ptr_eq(v, ct)).map(|_| cur)
 }
 
 /// The cast a call argument needs where the callee states a synthesized record
 /// the argument is not, one of the two a headless record: a pointer to another
 /// record, or to anything but `void`, does not convert to it implicitly in C.
-/// A caller's own record takes in the members of the callee's view
-/// ([`forwarded_views`]), but the callee keeps its narrower view, so the call
-/// still names the callee's record.
+/// Two functions reading different members of one object hold two partial
+/// views of it, and the call names the callee's.
 pub(crate) fn view_cast(
     data: &Funcdata,
     op: crate::context::OpId,

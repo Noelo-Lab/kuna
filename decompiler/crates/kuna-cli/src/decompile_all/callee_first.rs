@@ -815,7 +815,16 @@ fn converge_callee_first(
         .filter_map(|&index| Some((slots.lines(index), vote_key(&targets[index])?)))
         .collect();
     let mut budget = (slots.printed() * STRUCT_SWEEP_BUDGET_PCT / 100).max(STRUCT_SWEEP_MIN_LINES);
-    let (admitted, _) = admit_within_budget(queue, &mut budget, &mut 0);
+    let mut spent = 0;
+    let (admitted, _) = admit_within_budget(queue, &mut budget, &mut spent);
+    if kuna_decomp::kuna_calleevote::trace() {
+        eprintln!(
+            "[structsweep] {} superseded, {} functions name one, {} redone, {spent} lines",
+            stale.len(),
+            naming.len(),
+            admitted.len()
+        );
+    }
     kuna_decomp::kuna_protoorder::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_calleevote::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_callrettype::forget_statements_naming(prog.arch_mut(), &stale);

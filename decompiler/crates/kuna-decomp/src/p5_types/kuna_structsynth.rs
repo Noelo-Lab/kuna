@@ -507,11 +507,15 @@ impl Evidence {
 }
 
 /// Are `a` and `b` pointers to two different things, neither of them `void` or
-/// undefined? A field read as both commits to neither: `bash`'s `SHELL_VAR`
+/// undefined, and not both synthesized records (two readers' views of one
+/// object)? A field read as both commits to neither: `bash`'s `SHELL_VAR`
 /// `value` is handed to `array_reference` as a `long *` and to
 /// `assoc_reference` as a hash table, and a `long *` field would also become
 /// the type of every function that returns it.
 fn other_pointee(a: &Datatype, b: &Datatype) -> bool {
+    if points_at_synthesized_record(a) && points_at_synthesized_record(b) {
+        return false;
+    }
     let named = |t: &Datatype| {
         t.get_ptr_to()
             .filter(|_| t.get_metatype() == type_metatype::TYPE_PTR)
@@ -1017,39 +1021,6 @@ fn fields_for(
     Some((fields, size))
 }
 
-/// (kuna `structheadless`) Take in the fields `view`, a callee's synthesized
-/// record for the same object, claims, when every one of them is a field this
-/// layout already has at the same width or lies clear of everything this
-/// function accessed, so this function's record declares every member the
-/// callee reads too. A view that disagrees anywhere is left out whole.
-fn join_view(e: &mut Evidence, view: &Datatype) {
-    let claims: Vec<(intb, int4, Rc<Datatype>)> = (0..view.num_depend())
-        .filter_map(|i| view.get_field(i))
-        .filter(|f| f.field_type.get_metatype() != type_metatype::TYPE_ARRAY)
-        .map(|f| (f.offset as intb, f.field_type.get_size(), Rc::clone(&f.field_type)))
-        .collect();
-    let taken = e.slots.iter().map(|(o, s)| (*o, s.width)).chain(e.unclaimed.iter().copied());
-    let taken: Vec<(intb, int4)> = taken.collect();
-    let fits = |(off, width, ct): &(intb, int4, Rc<Datatype>)| {
-        FIELD_WIDTHS.contains(width)
-            && *off >= 0
-            && off.rem_euclid(*width as intb) == 0
-            && !points_at_synthesized_record(ct)
-            && taken.iter().all(|(o, w)| {
-                let same = o == off && w == width && e.slots.contains_key(o);
-                same || o + *w as intb <= *off || off + *width as intb <= *o
-            })
-    };
-    if claims.is_empty() || !claims.iter().all(fits) {
-        return;
-    }
-    for (off, width, ct) in claims {
-        if !e.slots.contains_key(&off) {
-            e.record_access(off, width, Some(ct), None);
-        }
-    }
-}
-
 /// The member list as `(offset, width, is_filler)` plus the structure size, from
 /// the pruned slots alone.
 ///
@@ -1097,11 +1068,6 @@ fn synthesize(data: &mut Funcdata) -> bool {
         let mut e = e.pruned();
         if !accepts(data, *base, &e, &siblings) {
             continue;
-        }
-        if data.get_arch().struct_headless.fires() {
-            for view in crate::kuna_structheadless::forwarded_views(data, *base) {
-                join_view(&mut e, &view);
-            }
         }
         if field_type {
             let chosen = {
