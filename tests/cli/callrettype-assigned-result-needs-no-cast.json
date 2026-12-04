@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "p-0e40443fdb11",
+  "probe_id": "p-a652f0dccae9",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -34,15 +34,14 @@
       "void \\* xalloc\\(unsigned long a0\\)",
       "v1 = xalloc\\(0x18\\);",
       "ptr = xalloc\\(a0 << 3\\);",
-      "v2 = \\(a0\\) \\? dup_str\\(a0\\) : dup_str\\(\"\\.\"\\);",
+      "v2 = \\(a0\\) \\? \\(void \\*\\)dup_str\\(a0\\) : \\(void \\*\\)dup_str\\(\"\\.\"\\);",
       "v1 = \\*\\(long \\*\\)xalloc\\(8\\);",
       "v1 = \\(unsigned char \\*\\)long_slot\\(a0,a1\\);"
     ],
     "stdout_absent": [
       "\\(long \\*\\)xalloc\\(0x18\\)",
-      "\\(void \\*\\)xalloc\\(a0",
-      "\\(void \\*\\)dup_str\\("
+      "\\(void \\*\\)xalloc\\(a0"
     ]
   },
-  "notes": "ON: push and fill_squares refuse xalloc's void * statement (they offset the result) and set_dir refuses dup_str's (its variable is tied to a global), but each assigns the result where C converts it without a cast, so v1 = xalloc(0x18) prints bare. Controls keep theirs: *(long *)xalloc(8) and (unsigned char *)long_slot(a0,a1)."
+  "notes": "ON: push and fill_squares refuse xalloc's void * statement (they offset the result), but each assigns the result where C converts it without a cast, so v1 = xalloc(0x18) prints bare. Controls keep theirs: *(long *)xalloc(8), (unsigned char *)long_slot(a0,a1), and set_dir's ?: arms, which C must bring to one type."
 }

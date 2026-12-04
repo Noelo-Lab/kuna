@@ -8242,8 +8242,8 @@ int main(void) {
 /// the result at the type the callee returns, or assigns it as a pointer to an
 /// object where the callee returns `void *` (or as a `void *` where it returns
 /// a `char *`), prints no cast: `v1 = xalloc(0x18)` beside `void * xalloc(..)`.
-/// The controls keep theirs: a `void *` result read in place and a result kept
-/// as a pointer to another type. Each fixture is decompiled with the option off
+/// The controls keep theirs: a `void *` result read in place, a result kept as
+/// a pointer to another type, and the arms of a `?:`. Each fixture is decompiled with the option off
 /// and on; the printed functions, compiled with gcc and clang at -O0 and -O2
 /// with every implicit pointer conversion C rejects an error, must print what
 /// the binary prints.
@@ -8277,14 +8277,14 @@ int main(void) {
         (
             "callretconv_gcc_O0_x86_64",
             &[
-                (
-                    "v2 = (a0) ? (void *)dup_str(a0) : (void *)dup_str(\".\");",
-                    "v2 = (a0) ? dup_str(a0) : dup_str(\".\");",
-                ),
                 ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
                 ("ptr = (void *)xalloc(a0 << 3);", "ptr = xalloc(a0 << 3);"),
             ],
-            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+            &[
+                "v1 = *(long *)xalloc(8);",
+                "v1 = (unsigned char *)long_slot(a0,a1);",
+                "v2 = (a0) ? (void *)dup_str(a0) : (void *)dup_str(\".\");",
+            ],
         ),
         (
             "callretconv_gcc_O2_x86_64",

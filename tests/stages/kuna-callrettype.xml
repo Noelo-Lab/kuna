@@ -46,6 +46,9 @@
     `v1 = xalloc(0x18);`, tests/cli/callrettype-off-casts-an-assigned-result.json
     is its option-off arm, and
     `a_call_result_held_at_its_callees_return_prints_no_cast` compiles both.
+    Rust and Go do not convert a `void *` on assignment, so there the cast
+    stays: tests/cli/callrettype-rust-keeps-the-void-pointer-cast.json and
+    tests/cli/callrettype-go-keeps-the-void-pointer-cast.json.
 
     Stage / sub-stage: P4 "output-prototype".  Pass 1 pins `off`; pass 2 pins
     that `on` alone, with nothing stated, adds nothing.

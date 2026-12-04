@@ -491,9 +491,9 @@ pub fn stated_return_type(data: &Funcdata, op: OpId, fc: &FuncCallSpecs) -> Opti
 /// is not C, where `v1 = (long)sub_eecc(a0,v3)` is.  A float statement is the
 /// token of a result held as a float or as raw bytes, so the call reads as the
 /// `double` it is declared to return (`v5 = sub_70a0(a0,&v4)`, not the identity
-/// `(double)sub_70a0(..)`).  A result held at the declared type, or assigned
-/// to a variable as an object pointer where the callee returns `void *` (or
-/// the reverse), is its own token: C converts those without a cast, so
+/// `(double)sub_70a0(..)`).  A result held at the declared type, or in C
+/// assigned to a variable as an object pointer where the callee returns
+/// `void *` (or the reverse), is its own token: no conversion is spelled, so
 /// `v2 = sub_4010(a0)` beside `char *sub_4010(..)` prints no `(char *)`.
 pub fn refused_token(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>> {
     let (outvn, ct) = {
@@ -514,7 +514,7 @@ pub fn refused_token(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>> {
         (outvn, Rc::clone(&stated.ct))
     };
     let held = data.high_get_type(outvn)?;
-    if converts_implicitly(data, outvn, &held, &ct) {
+    if converts_implicitly(data, op, outvn, &held, &ct) {
         return Some(held);
     }
     let float = ct.get_metatype() == type_metatype::TYPE_FLOAT
@@ -523,15 +523,18 @@ pub fn refused_token(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>> {
     (other_class(&held, &ct) || float).then_some(ct)
 }
 
-/// Does C hand the declared return `ct` to the caller's `held` with no
-/// conversion spelled: the same type, or, assigned to a variable, a `void *`
-/// to or from a pointer to an object?
-fn converts_implicitly(data: &Funcdata, outvn: VarnodeId, held: &Datatype, ct: &Datatype) -> bool {
+/// Does the output language hand the declared return `ct` of the call `op` to
+/// the caller's `held` with no conversion spelled: the same type, or, in C, a
+/// `void *` to or from a pointer to an object assigned to a variable outside
+/// an arm of a conditional expression (whose arms C brings to one type first)?
+fn converts_implicitly(data: &Funcdata, op: OpId, outvn: VarnodeId, held: &Datatype, ct: &Datatype) -> bool {
     if crate::kuna_calleevote::same_type(held, ct) {
         return true;
     }
-    let assigned = data.vbank().get(outvn).is_some_and(|n| !n.is_implied());
-    assigned && (void_beside_object(held, ct) || void_beside_object(ct, held))
+    data.get_arch().call_ret_void_c
+        && data.vbank().get(outvn).is_some_and(|n| !n.is_implied())
+        && (void_beside_object(held, ct) || void_beside_object(ct, held))
+        && !crate::p8_structure::kuna_iteregion::is_arm(data, op)
 }
 
 /// Is `v` a `void *` and `o` a pointer of its width to an object (not code)?
