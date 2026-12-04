@@ -5162,6 +5162,14 @@ casts; with the option off the output is byte-identical to the build without it.
 On the 4,815 functions kuna and IDA both emit, casts fall from 45,126 to 44,001
 and no function gains one. Variables and types are untouched, so `type_match`
 cannot move (1,609 perfect functions in both arms of the 444-slice sweep).
+`views` against `on` over the 87,514 functions of the decbench corpus (x86-64
+and ARM Cortex-M at O0, O2 and O2-noinline) changes 1,783 bodies and no variable
+or type: 1,944 constant-address casts become a bare `&dat_<addr>`, 2,079 more
+addresses are named and keep the cast their reader needs, and 460 walk bounds
+`on` printed as the object after the array keep their address. Casts fall from
+469,296 to 467,824; 875 functions have fewer and 304 more, every one of them a
+walk bound. In every DWARF twin with a symbol table, no newly named address is
+a function entry or lies inside a function.
 
 
 Declared function-pointer types retain their embedded prototype in C declarators.
