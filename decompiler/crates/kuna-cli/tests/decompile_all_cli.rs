@@ -7390,7 +7390,9 @@ fn an_enum_element_keeps_the_integer_form_and_round_trips() {
 /// cover a record, two scalars, a table and its one-past-the-end, a `void *`
 /// libc argument, a pointer compare and a `char *` that is not a string; four
 /// controls keep the cast (storage also read directly at another width or
-/// type, twice, and a value also ordered or divided as a number, twice).
+/// type, twice, and a value also ordered or divided as a number, twice), and
+/// the one whose callee states a synthesized record names the global under it
+/// (`put((struct_0 *)&dat_30004060)`).
 #[test]
 fn a_constant_address_named_as_a_global_round_trips_through_the_printed_c() {
     check_globalref_round_trip(cfg!(all(target_os = "linux", target_arch = "x86_64")));
@@ -7419,7 +7421,7 @@ fn check_globalref_round_trip(run_native: bool) {
                 "memset(&dat_300040c0,0x78,8);",
                 "a0 == &dat_30004060",
                 "return strlen(&dat_30002034) + 1;",
-                "return put((struct_0 *)0x30004060) + v1;",
+                "return put((struct_0 *)&dat_30004060) + v1;",
                 "setbits((unsigned int *)0x30004090,&dat_30004098);",
                 "return dat_300040a0 + strlen((char *)0x300040a0);",
                 "memset((void *)0x300040c0,0,4);",
