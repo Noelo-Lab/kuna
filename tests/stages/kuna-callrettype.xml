@@ -37,6 +37,19 @@
     `a_call_result_typed_by_its_callee_round_trips_through_the_printed_c`
     compiles both arms and checks they compute what the binary computes.
 
+    A caller that refuses the statement but holds the result at the type the
+    callee returns, or assigns it where C converts a `void *` without a cast,
+    prints no cast either (`kuna_callrettype::refused_token`).  That needs the
+    whole-binary pass too, so its witness is
+    decompiler/crates/kuna-analysis/tests/fixtures/callretconv_gcc_O0_x86_64:
+    tests/cli/callrettype-assigned-result-needs-no-cast.json prints
+    `v1 = xalloc(0x18);`, tests/cli/callrettype-off-casts-an-assigned-result.json
+    is its option-off arm, and
+    `a_call_result_held_at_its_callees_return_prints_no_cast` compiles both.
+    Rust and Go do not convert a `void *` on assignment, so there the cast
+    stays: tests/cli/callrettype-rust-keeps-the-void-pointer-cast.json and
+    tests/cli/callrettype-go-keeps-the-void-pointer-cast.json.
+
     Stage / sub-stage: P4 "output-prototype".  Pass 1 pins `off`; pass 2 pins
     that `on` alone, with nothing stated, adds nothing.
 -->

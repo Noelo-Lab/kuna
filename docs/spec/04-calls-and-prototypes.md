@@ -10031,6 +10031,36 @@ a1) = sub_805bb84(..)` beside `float sub_805bb84(..)`, which C converts by value
 corpus (27,954 functions, most of them ARM firmware) print
 `*(float *)`.
 
+A caller that refused the statement, or had it withdrawn, but holds the result
+at exactly the type the callee states takes its own type as the token, in every
+output language (`kuna_callrettype.rs (converts_implicitly)`); the listing
+declares the callee's return whether or not this caller took it. In C output so
+does one that assigns the result to a variable as a pointer to an object where
+the callee states `void *`, or as a `void *` where the callee states a pointer
+to an object, because C converts those on assignment. dash -O2-noinline's
+`setpwd` ties its variable to a global, which refuses the vote, and printed
+`v2 = (char *)sub_deb0(a0)` beside `char * sub_deb0(char *a0)`; a caller that
+offsets an allocator's `void *` printed `v1 = (long *)xalloc(0x18)` beside
+`void * xalloc(unsigned long a0)`. Both now print without the cast. The `void *`
+case needs an assignment: a result read in place, `*(long *)xalloc(8)`, keeps
+the cast C needs to dereference it. It is C's alone: Rust and Go convert
+neither way on assignment, so `v1 = xalloc(0x18) as *mut i64` and
+`v1 = (*int64)(unsafe.Pointer(uintptr(xalloc(0x18))))` keep theirs. Nor does it
+reach an arm of a conditional expression `iteregion` prints
+(`kuna_iteregion.rs (is_arm)`): C brings the two arms to one type before the
+assignment, so `v2 = (a0 & 1) ? (void *)mk_str(a0) : (void *)mk_pt(a0)` keeps
+both casts where a `char *` arm beside a `struct_0 *` arm would not compile.
+The caller's variable keeps its type, so nothing it computes changes. A cast
+that spelled another type than the variable's (bash -O0's
+`v8 = (char *)get_variable_value(a0)` into a `long *v8`, beside `long *
+get_variable_value(..)`) is dropped too. Over the decbench corpus (87,514
+functions at -O0, -O2 and -O2-noinline) casts go from 469,295 to 465,343, in
+2,532 functions, none gaining one; the type score is unchanged. Where such a
+cast was the only reason `iteregion` took an arm, because it does not take a
+bare call outside an unoptimized function's recorded conditional value, the
+arm is now the call itself, so 14 assignments in 10 functions print as
+`if`/`else`.
+
 Measured on the 45-binary cast corpus (coreutils fmt/ls/sort/du/cp/tail/wc,
 grep, gzip, diffutils cmp/diff/diff3/sdiff, tar, find at -O0, -O2 and
 -O2-noinline), casts on the 4,815 functions kuna and IDA both emit go from
