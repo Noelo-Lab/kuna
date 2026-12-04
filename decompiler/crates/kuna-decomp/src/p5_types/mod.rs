@@ -21,6 +21,7 @@ pub mod kuna_memsetsequence;
 pub mod kuna_rodatastring;
 pub mod kuna_fatstr; // (kuna) length-carried (ptr,len) string literals (docs/multilang.md W3/W4)
 pub mod kuna_ptrdepth;
+pub mod kuna_ptrptr; // (kuna) a pointer whose elements are pointers is a pointer to a pointer
 pub mod kuna_codescalar;
 pub mod kuna_calltargettype; // (kuna) an indirect call's target takes the function-pointer type the call states
 pub mod kuna_boolbyte; // (kuna) type a byte that is only ever a truth value as bool

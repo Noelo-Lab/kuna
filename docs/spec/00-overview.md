@@ -144,6 +144,11 @@ Every driver therefore emits option lines strictly between `load file` and
 `read symbols` (`decompiler/crates/kuna-cli/src/decompile_all.rs (load_program)`,
 `decompiler/crates/kuna-cli/src/decompile/script.rs (build_script_for_input)`).
 
+Ghidra supplies an already loaded program. Its aggressive preset omits
+`macho-arm64e` (language selection) and `ppc32picimports abi` (file import
+discovery) at registration and on `setOptions`. In a file console session,
+an explicit `mode aggressive` still configures both for the next load.
+
 The commit is also not transactional. Its arms mutate the architecture in place
 and in order, so an arm that fails leaves the earlier ones applied and abandons
 every later one — library and DWARF prototypes, processor-context paints,
