@@ -226,11 +226,13 @@ pub(crate) struct FieldKey {
 /// `T **` the same field; the chain is followed instead, to the depth
 /// `structsynth` can produce.
 fn type_key(ct: &Datatype) -> String {
-    let mut key = format!("{:?}:{}:{}", ct.get_metatype(), ct.get_size(), ct.get_name());
+    use std::fmt::Write;
+    let mut key = String::with_capacity(48);
+    let _ = write!(key, "{:?}:{}:{}", ct.get_metatype(), ct.get_size(), ct.get_name());
     let mut next = ct.get_ptr_to();
     for _ in 0..MAX_POINTEE_DEPTH {
         let Some(p) = next else { break };
-        key.push_str(&format!(">{:?}:{}:{}", p.get_metatype(), p.get_size(), p.get_name()));
+        let _ = write!(key, ">{:?}:{}:{}", p.get_metatype(), p.get_size(), p.get_name());
         next = p.get_ptr_to();
     }
     key
@@ -394,6 +396,32 @@ pub(crate) fn layout_of(ct: &Datatype) -> Option<Layout> {
     Some(Layout { size: ct.get_size(), fields })
 }
 
+/// How many fields [`layout_of`] would claim for `ct`, and the offset of the
+/// first, without spelling their keys; `None` where it reads no layout.
+fn claims_of(ct: &Datatype) -> Option<(usize, Option<int4>)> {
+    if ct.get_metatype() != type_metatype::TYPE_STRUCT {
+        return None;
+    }
+    let (mut claimed, mut first) = (0, None);
+    for i in 0..ct.num_depend() {
+        let f = ct.get_field(i)?;
+        if !f.name.starts_with(FIELD_PREFIX) {
+            return None;
+        }
+        if f.field_type.get_metatype() != type_metatype::TYPE_ARRAY {
+            claimed += 1;
+            first = first.or(Some(f.offset));
+        }
+    }
+    Some((claimed, first))
+}
+
+/// [`claims_of`] for a structure named as this pass names what it mints.
+pub(crate) fn minted_claims(ct: &Datatype) -> Option<(usize, Option<int4>)> {
+    minted_name(ct)?;
+    claims_of(ct)
+}
+
 /// The same reading for a field list that has not been completed yet, the
 /// fields at `selfs` pointing at the structure they will belong to.
 pub(crate) fn layout_of_fields(fields: &[TypeField], size: int4, selfs: &[int4]) -> Layout {
@@ -479,11 +507,10 @@ fn entries(
 ) -> (Vec<Entry>, Option<String>) {
     let mut out: Vec<Entry> = Vec::new();
     let mut free = None;
-    for n in 0..MAX_LEDGER_SLOTS {
-        let name = format!("struct_{n}");
-        match types.find_by_name(&name) {
+    for name in slot_names() {
+        match types.find_by_name(name) {
             Ok(None) => {
-                free = Some(name);
+                free = Some(name.clone());
                 break;
             }
             Ok(Some(t)) => {
@@ -498,6 +525,12 @@ fn entries(
         }
     }
     (out, free)
+}
+
+/// `struct_0` .. the last name the ledger probes, spelled once.
+fn slot_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| (0..MAX_LEDGER_SLOTS).map(|n| format!("struct_{n}")).collect())
 }
 
 /// Does some other entry say strictly more than entry `i`?
@@ -636,8 +669,13 @@ pub fn is_minted(ct: &Datatype) -> bool {
 
 /// The number `N` of a structure this pass minted, or `None` for any other type.
 pub(super) fn minted_number(ct: &Datatype) -> Option<u32> {
+    minted_name(ct).filter(|_| claims_of(ct).is_some())
+}
+
+/// The `N` of a name spelled `struct_N`.
+fn minted_name(ct: &Datatype) -> Option<u32> {
     let n = ct.get_name().strip_prefix("struct_")?;
-    if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) || layout_of(ct).is_none() {
+    if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
     n.parse().ok()

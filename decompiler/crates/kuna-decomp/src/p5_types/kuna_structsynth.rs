@@ -1495,7 +1495,7 @@ fn pointee_is_given(data: &Funcdata, base: VarnodeId, ct: &Datatype, e: &Evidenc
 /// gives way to the one every caller of the function passes.
 pub fn points_at_lone_record(ct: &Datatype) -> bool {
     let Some(pt) = ct.get_ptr_to() else { return false };
-    ledger::minted_number(&pt).is_some() && ledger::layout_of(&pt).is_some_and(|l| l.fields.len() == 1)
+    ledger::minted_claims(&pt).is_some_and(|(n, _)| n == 1)
 }
 
 /// (kuna `structheadless`) Is `ct` a pointer to a record this pass minted?
@@ -1507,8 +1507,7 @@ pub fn points_at_synthesized_record(ct: &Datatype) -> bool {
 /// two or more claims and none at offset 0 -- what only a headless read mints?
 pub fn points_at_headless_record(ct: &Datatype) -> bool {
     let Some(pt) = ct.get_ptr_to() else { return false };
-    ledger::minted_number(&pt).is_some()
-        && ledger::layout_of(&pt).is_some_and(|l| l.fields.len() >= 2 && l.fields.first().is_some_and(|f| f.offset > 0))
+    ledger::minted_claims(&pt).is_some_and(|(n, first)| n >= 2 && first.is_some_and(|o| o > 0))
 }
 
 /// (kuna `structsynth nest`) The completed record a pointer to its own shell
