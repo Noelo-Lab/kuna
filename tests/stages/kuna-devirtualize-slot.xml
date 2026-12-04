@@ -1,0 +1,40 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Kuna devirtualize, a frame slot a computed read may still see: P6
+    variables, option deobfuscate (default auto).  The script loads the
+    x86-64 PIE decompiler/crates/kuna-analysis/tests/fixtures/devirt_slot_x86_64
+    (source devirt_slot_x86_64.c, gcc -O0).  tg_reuse is its own bytecode
+    interpreter in Tigress's style, running
+
+        st[0..3] = a, a * 3, a + 2, a + 3;
+        i = a & 1;
+        *(long *)((char *)&st[0] + i * 8) = a + 5;
+        st[3] = st[0] & st[1];
+        x = *(long *)((char *)&st[0] + i * 8);
+        return x + st[3] + *((char *)&st[3] + 1);
+
+    Nothing names st[1] after the AND, so the AND's result took st[1]'s
+    variable and printed as a write of it, `v2[1] &= v2[0];`, ahead of the
+    indexed read `v1 = v2[v3];`, which for an odd a reads st[1]: the C
+    returned 8 for a = 7 where the program returns 16.  A value now stays out
+    of a frame slot when a read through a computed frame address that may see
+    the slot is reached from the value's write before the slot's next one, so
+    the AND keeps a variable of its own (#2, #3) and the read sees the slot
+    as the program left it (#4).
+-->
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_slot_x86_64</com>
+  <com>read symbols</com>
+  <com>load function tg_reuse</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="DEVIRTUALIZE-SLOT #1: tg_reuse is devirtualized" min="1" max="1">devirtualize: VM-protected function recovered</stringmatch>
+<stringmatch name="DEVIRTUALIZE-SLOT #2: the AND of the two slots has its own variable" min="1" max="1">^\s*v[0-9]+ = v[0-9]+\[[01]\] &amp; v[0-9]+\[[01]\];</stringmatch>
+<stringmatch name="DEVIRTUALIZE-SLOT #3: neither slot is written with the AND" min="0" max="0">v[0-9]+\[[01]\] &amp;= </stringmatch>
+<stringmatch name="DEVIRTUALIZE-SLOT #4: the indexed read follows as its own statement" min="1" max="1">^\s*v[0-9]+ = v[0-9]+\[v[0-9]+\];</stringmatch>
+</decompilertest>

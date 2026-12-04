@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6230,
-    6230
+    6234,
+    6234
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -875,6 +875,10 @@
     "data:DEVIRTUALIZE-INTERP #7: auto, th_copied keeps its memcpy",
     "data:DEVIRTUALIZE-INTERP #8: auto, wv_woven follows its first program",
     "data:DEVIRTUALIZE-INTERP #9: auto, sw_patched is incomplete",
+    "data:DEVIRTUALIZE-SLOT #1: tg_reuse is devirtualized",
+    "data:DEVIRTUALIZE-SLOT #2: the AND of the two slots has its own variable",
+    "data:DEVIRTUALIZE-SLOT #3: neither slot is written with the AND",
+    "data:DEVIRTUALIZE-SLOT #4: the indexed read follows as its own statement",
     "data:DEVIRTUALIZE-SOUND #10: f_glob, the global is tested",
     "data:DEVIRTUALIZE-SOUND #11: f_gcall, the global is re-read after the call",
     "data:DEVIRTUALIZE-SOUND #12: f_ptr, the stored field is tested after the join",
