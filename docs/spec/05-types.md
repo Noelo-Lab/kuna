@@ -551,8 +551,8 @@ family of that value as above, with the statement standing for a typed element
 at offset 0, and refuses the statement when the family reads as a record. A
 constant address is refused as well when the function holds it as something
 else, as above (`dat_c040` holding a `char *` as one word of a record). Only a
-statement this module introduced is audited, so the audit can never leave a
-function worse than it is with the option off. The stating function marks each
+statement this module introduced is audited: a `T **` that exists without the
+option is offered as it is with the option off. The stating function marks each
 `T **` it states (`kuna_ptrptr::introduced`) unless the value, or the base it
 is derived from, holds a pointer to a pointer for a reason of its own: a locked
 declaration or `main`'s runtime `argv`, the address of a typed local or global
@@ -578,12 +578,15 @@ parameters of callees whose callers merely pass the pointer on) for three fewer
 records read at another width, and 465 more casts.
 
 Over the decbench corpus (87,514 functions) the option gives 2,543
-ground-truth variables their source type and takes it from 52, moves 642
-functions onto a perfect score and none off, and removes 15,764 casts
-(535,980 to 520,216); instruction counts rise by 0.4 to 0.5% (cachegrind,
-sshd, e2fsck and tar at -O0). Of the 29 parameters whose type moves from an
-integer to a pointer, 22 have a ground-truth variable: 16 are now right, 6
-point at a record whose pointee is still wrong, and none was an integer. The
+ground-truth variables their source type and takes it from 50, moves 643
+functions onto a perfect score and none off, and removes 15,667 casts
+(535,980 to 520,313); instruction counts rise by 0.39% on tar at -O0
+(cachegrind). Of the 28 parameters whose type moves from an
+integer to a pointer, 21 have a ground-truth variable: 16 are now right, 5
+point at a record whose pointee is still wrong, and none was an integer. Four
+parameters lose a pointer level: bash's `match_pattern` types its own
+`char **` parameters `unsigned char **` from its byte reads, a type
+`calleevote` does not pass on, so `match_wpattern` keeps `unsigned long *`. The
 largest remaining group of losses (12) is a string parameter that register
 allocation merges with a record pointer in one variable (bash's `value`
 beside its `SHELL_VAR *`). An array of records read only at its first field,
