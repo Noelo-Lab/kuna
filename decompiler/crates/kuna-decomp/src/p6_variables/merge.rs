@@ -435,6 +435,10 @@ pub trait MergeContext: HighContext {
     fn stack_copy_moves_write(&self, _storage: HighVariableId, _value: HighVariableId) -> bool {
         false
     }
+    /// (kuna) [`crate::p6_variables::kuna_slotloadorder::load_sees_write`].
+    fn slot_load_sees_write(&self, _slot: HighVariableId, _value: HighVariableId) -> bool {
+        false
+    }
 
     // --- Cover construction for a single read (eliminateIntersect) --------
     /// Build the [`Cover`] of the single read of `vn` by `op` (the C++
@@ -1531,6 +1535,7 @@ impl Merge {
                     if Self::merge_test_required(ctx, h1, h2)
                         && !crate::kuna_fputruncviews::keeps_highs_apart(ctx, h1, h2)
                         && !crate::p6_variables::kuna_globalvalue::keeps_apart(ctx, h1, h2)
+                        && !crate::p6_variables::kuna_slotloadorder::keeps_apart(ctx, h1, h2)
                     {
                         self.merge(ctx, h1, h2, false)?; // required merge
                     }
@@ -1639,6 +1644,7 @@ impl Merge {
                 if !Self::merge_test_adjacent(ctx, high_out, high_in)
                     || crate::kuna_fputruncviews::keeps_highs_apart(ctx, high_out, high_in)
                     || crate::p6_variables::kuna_globalvalue::keeps_apart(ctx, high_out, high_in)
+                    || crate::p6_variables::kuna_slotloadorder::keeps_apart(ctx, high_out, high_in)
                 {
                     continue;
                 }
