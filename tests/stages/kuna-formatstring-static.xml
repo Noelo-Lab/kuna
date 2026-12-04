@@ -497,8 +497,8 @@ c3
 </script>
 <stringmatch name="FMTSTATIC #1: off, and the default on AArch64, widen the %d argument to the register width" min="3" max="3">,\(uint8\)a0,\*a1\);</stringmatch>
 <stringmatch name="FMTSTATIC #2: off, and the default on AArch64, leave the parameter it came from unsigned" min="3" max="3">unsigned long main\(uint4 a0,unsigned long \*a1\)</stringmatch>
-<stringmatch name="FMTSTATIC #3: static on x86-64 and full on both targets type the varargs per the specifiers" min="3" max="3">,a0,\(char \*\)\*a1\);</stringmatch>
-<stringmatch name="FMTSTATIC #4: static on x86-64 and full on both targets recover the %d parameter as int" min="3" max="3">unsigned long main\(int4 a0,unsigned long \*a1\)</stringmatch>
+<stringmatch name="FMTSTATIC #3: static on x86-64 and full on both targets type the varargs per the specifiers" min="3" max="3">,a0,\*a1\);</stringmatch>
+<stringmatch name="FMTSTATIC #4: static on x86-64 and full on both targets recover the %d parameter as int" min="3" max="3">unsigned long main\(int4 a0,char \*\*a1\)</stringmatch>
 <stringmatch name="FMTSTATIC #5: a jump-table join keeps the parameter the %s argument came from" min="3" max="3">void report\(unsigned int a0,unsigned long a1,unsigned long a2\)</stringmatch>
 <stringmatch name="FMTSTATIC #6: a jump-table join keeps both varargs" min="3" max="3">__printf_chk\(1,v1,a1,a2\);</stringmatch>
 <stringmatch name="FMTSTATIC #7: an alloca frame gains no argument past the format's one" min="3" max="3">__printf_chk\(1,"got %s\\n",v[0-9]+\);</stringmatch>
@@ -527,8 +527,8 @@ __printf_chk\(2,"n=%d v=%lf\\n",a0\);</stringmatch>
 <stringmatch name="FMTSTATIC #28: the default types no ARM site, so f_is renders as off" min="2" max="2">void f_is\(unsigned int a0,unsigned int a1\)</stringmatch>
 <stringmatch name="FMTSTATIC #29: off leaves the version line's three phantom arguments while the four-byte string stays visible" min="2" max="2">__fprintf_chk\(a8,1,"%s \(%s\) %s\\n","demo","Demo Pkg",0x2004,0x20,v\d+,v\d+\);</stringmatch>
 <stringmatch name="FMTSTATIC #30: the default and full print the version line with its three strings" min="4" max="4">__fprintf_chk\(a8,1,"%s \(%s\) %s\\n","demo","Demo Pkg","1.0"\);</stringmatch>
-<stringmatch name="FMTSTATIC #31: the switch calls keep the arguments off gives them" min="9" max="9">,(v\d+|v\d+\[7\]),v2\);</stringmatch>
-<stringmatch name="FMTSTATIC #32: no switch call takes the va_list's slots" min="0" max="0">,v2,0x20,</stringmatch>
+<stringmatch name="FMTSTATIC #31: the switch calls keep the arguments off gives them" min="9" max="9">,(v\d+|v\d+\[7\]),v4\);</stringmatch>
+<stringmatch name="FMTSTATIC #32: no switch call takes the va_list's slots" min="0" max="0">,v4,0x20,</stringmatch>
 <stringmatch name="FMTSTATIC #33: a scanf destination in the outgoing argument slot is read back after the call" min="3" max="3">return v1 \+ 1;</stringmatch>
 <stringmatch name="FMTSTATIC #34: both %c destinations are read back after the call" min="3" max="3">return \(int4\)v2\._6_1_ \+ v2\._7_1_ \* 3;</stringmatch>
 <stringmatch name="FMTSTATIC #35: the default and full type the %c destinations char *" min="2" max="2">__isoc99_sscanf\(a0,"%c %c",&amp;\(\(char \*\)&amp;v2\)\[7\],&amp;\(\(char \*\)&amp;v2\)\[6\]\);</stringmatch>
