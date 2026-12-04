@@ -1861,7 +1861,9 @@ impl ScopeLocal {
             {
                 cur.absorb(&next);
                 cur_end = cur_end.max(next_end);
-            } else if cur.attempt_join(&next) {
+            } else if !crate::p6_variables::kuna_arraysize::keeps_escaped_slot(&cur, &next, state)
+                && cur.attempt_join(&next)
+            {
                 cur_end = cur_end.max(next_end);
             } else {
                 if let Some(closed) = crate::p6_variables::kuna_nulterminator::close_at_terminator(
@@ -2991,6 +2993,9 @@ pub struct MapState {
     unproven_indexes: Vec<intb>,
     /// (kuna `arraysize`) Where the accesses through each escaped address land.
     reaches: Vec<crate::p6_variables::kuna_arraysize::Reach>,
+    /// (kuna `arraysize`) The sorted `(lower, higher)` signed offsets one call
+    /// receives the exact addresses of together (`kuna_arraysize::keeps_escaped_slot`).
+    call_argument_pairs: Vec<(intb, intb)>,
 }
 
 impl MapState {
@@ -3021,6 +3026,7 @@ impl MapState {
             stated_sizes: std::collections::BTreeMap::new(),
             unproven_indexes: Vec::new(),
             reaches: Vec::new(),
+            call_argument_pairs: Vec::new(),
         }
     }
 
@@ -3226,6 +3232,19 @@ impl MapState {
             .rev()
             .take_while(|h| h.sstart > lo)
             .any(|h| h.range_type == RangeType::Open && h.highind < 0 && h.sstart < hi)
+    }
+
+    /// (kuna `arraysize`) Does one call receive the addresses of frame offsets
+    /// `a` and `b` themselves as two of its arguments?
+    pub(crate) fn passed_together(&self, a: intb, b: intb) -> bool {
+        self.call_argument_pairs.binary_search(&(a.min(b), a.max(b))).is_ok()
+    }
+
+    /// (kuna `arraysize`) Record the offset pairs [`Self::passed_together`] answers.
+    pub(crate) fn set_call_argument_pairs(&mut self, mut pairs: Vec<(intb, intb)>) {
+        pairs.sort_unstable();
+        pairs.dedup();
+        self.call_argument_pairs = pairs;
     }
 
     /// Sort the alias starting offsets (C++ `sortAlias`, `varmap.hh:196`).

@@ -3378,6 +3378,31 @@ storage-backed or name-backed evidence was found
 object survives, and the function-scope uniqueness invariant gives it a suffix
 instead of re-declaring the parameter's identifier.
 
+**(kuna) localrefs — an `&local` reference is a use of the local.** The same
+symbol identity answers the question for a plain local. A frame local whose
+address a call receives prints as `&v1` (`waitpid(a0,&stat_loc,0)`) or as a
+member address (`sigemptyset(&act.field_0x8)`), and that token is the offset
+constant of a `PTRSUB`, not a Varnode of the local's storage, so the `variables`
+row, whose evidence is collected from the storage, left the line out. A local
+filled by a call and read afterwards reported only the reads, and its
+`addresses` never held the instruction that takes its address: a consumer
+pairing frame objects by where they are used found nothing in common between
+the row and the call that fills the object, and decbench's `type_match`
+rejected the right stack-offset pairing for that reason. Every reference high
+bound to a `no_category` Symbol is collected once per function
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_localrefs.rs
+(LocalReferences::of)`), and a stack row whose offset and size are exactly that
+Symbol's storage (`kuna_localrefs.rs (LocalReferences::for_frame_row)`) gains,
+for each reference the markup printed, its line and the address of the
+instruction that computes the reference (the `PTRSUB`'s), always in addition to
+the storage evidence (`kuna_localrefs.rs (extend_evidence)`). The rest of that
+line belongs to the call's other operands and is not claimed. Taking the whole
+line was measured first over the type-match corpus (87,514 functions): it
+paired more ground-truth variables correctly (814 against 617) but took 147
+correct pairings away against 77, because the call line's addresses overlap the
+evidence of every other argument on it. With the one instruction, 21 functions
+move onto a perfect score and none off. The emitted C does not change.
+
 *(kuna perf)* Whether a high is a reference, piece or strict partial whose
 declaration belongs to a same-named sibling (the whole symbol, the storage local
 a `&symbol` reference points at, the group's owner) is answered from the
