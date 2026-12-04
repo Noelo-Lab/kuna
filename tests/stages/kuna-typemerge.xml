@@ -1,0 +1,88 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option typemerge` (default `evident`), P6 merge: ActionMergeType joins
+    variables of one data-type whose live ranges are disjoint.
+
+    count: gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none) of
+        extern int get(int);
+        extern void note(int);
+        int count(int n, int m)
+        {
+          int i, t = 0;
+          for (i = 0; i < n; i++)
+            note(i);
+          for (i = 0; i < m; i++)
+            t += get(i);
+          return t;
+        }
+    Both counters live in ebx, the sum in r12d.
+
+    run: gcc 11 -O0 (same flags) of
+        extern int f(int);
+        extern int g(int);
+        extern void fail(int) __attribute__((noreturn));
+        int run(int a)
+        {
+          int r;
+          r = f(a);
+          if (r)
+            fail(r);
+          r = g(a);
+          if (r)
+            fail(r);
+          return a;
+        }
+    r lives in the frame slot rbp-0x4. Linked at 0x100000 with -O0 stubs of
+    get, note, f, g and fail.
+
+    Pass 1 (typemerge on, upstream): the first loop's counter and the sum are both int
+    with disjoint lives, so they print as one variable that counts and then
+    sums (#1, #2). Pass 2 (typemerge off): the sum keeps its own variable
+    (#3, #4) and the first loop its own counter (#5). Pass 3 (off) on run: the
+    two values of r print as two locals in the one slot (#6, #7, #9). Pass 4
+    (typemerge evident, the default) on run: an unoptimized function's frame slot is one
+    variable, so r stays one local (#8, #9). Pass 5 (evident) on count: no
+    slot or reload ties the counter to the sum, so they stay apart as under
+    off (#3, #4, #5).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">41545589f55385ff7e154189fc31db9089df83c301e83b0000004139dc75f14531e485ed7e1b31db0f1f84000000000089df83c301e80f0000004101c439dd75ef4489e05b5d415cc3554889e5897dfc8b45fc5dc3554889e5897dfc905dc3554889e54883ec20897dec8b45ec89c7e8350000008945fc837dfc00740a8b45fc89c7e83a0000008b45ec89c7e8240000008945fc837dfc00740a8b45fc89c7e81d0000008b45ecc9c3554889e5897dfc8b45fc5dc3554889e5897dfc8b45fc5dc3554889e5897dfcebfe</bytechunk>
+<symbol space="ram" offset="0x100000" name="count"/>
+<symbol space="ram" offset="0x100049" name="get"/>
+<symbol space="ram" offset="0x100055" name="note"/>
+<symbol space="ram" offset="0x10005f" name="run"/>
+<symbol space="ram" offset="0x1000a9" name="f"/>
+<symbol space="ram" offset="0x1000b5" name="g"/>
+<symbol space="ram" offset="0x1000c1" name="fail"/>
+</binaryimage>
+<script>
+  <com>option typemerge on</com>
+  <com>lo fu count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option typemerge off</com>
+  <com>lo fu count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option typemerge evident</com>
+  <com>lo fu run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TYPEMERGE #1: the sum shares the first loop's counter (pass 1)" min="1" max="1">^    note\(v3\);$</stringmatch>
+<stringmatch name="TYPEMERGE #2: one variable spans the counter and the sum registers (pass 1)" min="1" max="1">^  int4 v3; // eax \| ebx \| r12d$</stringmatch>
+<stringmatch name="TYPEMERGE #3: with typemerge off or evident the sum is its own variable (passes 2 and 5)" min="2" max="2">^  int4 v5; // eax \| r12d$</stringmatch>
+<stringmatch name="TYPEMERGE #4: with typemerge off or evident the sum adds the second loop's calls (passes 2 and 5)" min="2" max="2">^    v5 \+= get\(v3\);$</stringmatch>
+<stringmatch name="TYPEMERGE #5: with typemerge off or evident the first loop has its own counter (passes 2 and 5)" min="2" max="2">^    note\(v1\);$</stringmatch>
+<stringmatch name="TYPEMERGE #6: with typemerge off the O0 frame slot of r splits into a second local (pass 3)" min="1" max="1">^  int4 v2; // eax \| stack - 0xc$</stringmatch>
+<stringmatch name="TYPEMERGE #7: with typemerge off the second call's result is the second local (pass 3)" min="1" max="1">^  v2 = g\(a0\);$</stringmatch>
+<stringmatch name="TYPEMERGE #8: with typemerge evident the O0 frame slot of r stays one local (pass 4)" min="1" max="1">^  v1 = g\(a0\);$</stringmatch>
+<stringmatch name="TYPEMERGE #9: the first call's result keeps the slot's local in passes 3 and 4" min="2" max="2">^  int4 v1; // eax \| stack - 0xc$</stringmatch>
+</decompilertest>

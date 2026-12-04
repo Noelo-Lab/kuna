@@ -331,7 +331,21 @@ III hard-float profiles select the `hard` compiler model. Plus requires its
 distinct ISA-extension declaration: indistinguishable legacy flags retain the
 base Octeon target. Conflicting, incomplete or unsupported profiles require an
 explicit target, which always takes precedence. Legacy vendor FP header bits
-do not override standard attributes. The shared reader in
+do not override standard attributes. When automatic N32/N64 selection fails
+with a nonzero machine field, the error includes the full ELF `e_flags` and
+the masked machine value (`e_flags & 0x00ff0000`). It reports the ISA extension
+from the ABI-flags record separately, including a recognized Octeon name, or
+explains that the record is absent or invalid. An extension declaration does
+not make an unsupported nonzero machine field an alias for that CPU.
+The diagnostic also checks sections of type `SHT_MIPS_ABIFLAGS` under other
+names. It labels their evidence separately from named sections and segments.
+An extra section describing the same file offset and length as a named
+section or segment refers to the same record; it contributes no second source.
+For each group it reports any common ISA extension, malformed records and
+conflicts. If extensions within a group differ, it reports that the group
+has no unique ISA extension. A malformed record cannot hide a readable
+declaration from either group.
+The shared reader in
 `decompiler/crates/kuna-analysis/src/loader/kuna_mipsabi.rs` accepts matching
 section and `PT_MIPS_ABIFLAGS` records, rejects malformed or conflicting records,
 and treats FP ANY as unspecified. Call recovery uses the same evidence, including
@@ -1006,7 +1020,8 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   and preserve its delay-slot arguments. The relocation encoder handles generic
   absolute, relative, PLT-relative, and image-offset fields at 8/16/32/64 bits in
   the object's byte order, plus the instruction fields and ABI formulas for ARM
-  `CALL`/`JUMP24`/Thumb branches/`REL32`/`PREL31`, AArch64 branch/page/low-12
+  `CALL`/`JUMP24`, Thumb branches, PC-relative literal loads and address
+  materialization, `MOVW`/`MOVT`, `REL32`/`PREL31`, AArch64 branch/page/low-12
   forms, PowerPC `REL24`/`PLTREL24`/`LOCAL24PC`/`ADDR24` calls (32- and 64-bit;
   a `-fPIC` object's `PLTREL24` addend locates the caller's `.got2` for the
   linker's call stub and is not added to the target), the 14-bit conditional
@@ -1145,7 +1160,18 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   cross-state jump cannot make that transition in place, so it is left
   untouched and reported as requiring a linker veneer instead of being encoded
   as a branch in the wrong instruction set. Untyped and undefined targets do
-  not infer state from their synthetic slot address. AArch64 branch, page, and
+  not infer state from their synthetic slot address. Thumb `THM_PC8` and
+  `THM_PC12` relocate the address of a PC-relative load from the aligned PC
+  base. `THM_PC8` writes a forward word-scaled offset; `THM_PC12` can encode
+  either sign. `THM_ALU_PREL_11_0` relocates `ADR.W` from the same aligned base
+  and selects `ADDW` or `SUBW` from the result. `THM_MOVW_ABS_NC` and
+  `THM_MOVT_ABS` write the low and high halves of the resolved absolute value,
+  respectively. The low half and `ADR.W` carry the state bit of a typed Thumb
+  function; an ordinary data address keeps its own low bit. `THM_JUMP11` writes
+  a signed halfword-scaled displacement and cannot jump to an ARM-state
+  function without a veneer. Unrepresentable offsets and invalid encodings
+  leave the field untouched and are reported in the loader diagnostics. These
+  rules apply to Kuna's native relocatable ELF loader. AArch64 branch, page, and
   low-12 relocations preserve the instruction's opcode/register fields, while
   PowerPC64 `REL24` and TOC-family relocations preserve big-endian instruction
   layout and DS-form low bits. SPARC `WDISP30` and `WPLT30` rewrite the 30-bit
@@ -6979,8 +7005,11 @@ every other binary's pass list is byte-identical to before the pass existed):
   cannot escape that directory.
 
   The gate is what makes the search safe to run by default, and it runs per
-  candidate: a `.pdb` is applied only when its own `pdb_information().guid/age`
-  equals the PE's record, so a stale sidecar left beside a rebuilt binary, or an
+  candidate: a `.pdb` is applied only when its own GUID (`pdb_information().guid`)
+  and age equal the PE's record — the age being the DBI stream header's
+  (`debug_information().age()`), which the linker wrote, not the information
+  stream's, which a tool rewriting the `.pdb` later raises (Microsoft's stripped
+  public PDBs carry 2 or 3 there for an image that asks for 1) — so a stale sidecar left beside a rebuilt binary, or an
   unrelated `.pdb` that happens to share the name, is skipped rather than applied —
   wrong names are worse than no names. A skipped-because-mismatched candidate gets
   one `[kuna pdb]` line on stderr naming it: once the search is automatic, silence

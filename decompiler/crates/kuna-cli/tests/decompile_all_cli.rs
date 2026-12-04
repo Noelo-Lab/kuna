@@ -3077,7 +3077,7 @@ fn a_nan_returned_in_s0_round_trips() {
     for want in [
         "float qnanf_(void)",
         "return NAN;",
-        "v1 = qnanf_();",
+        "v2 = qnanf_();",
         "float qp(void)",
         ".from = 0x7fc00123 }).to;",
         ".from = 0x7fa00000 }).to;",
@@ -3093,8 +3093,10 @@ fn a_nan_returned_in_s0_round_trips() {
     assert!(stdout.contains("*(float *)(a1 + a2 * 4) = core(a0);"), "put stores core's float:\n{stdout}");
     let printed = printed_functions(&stdout, &["qnanf_ ", "core ", "logish ", "use ", "qp ", "sn ", "nn ", "put2 "]);
     let src = format!(
-        "#include <stdio.h>\n#include <string.h>\n#include <math.h>\n{BITS}int dat_0;\n{printed}\n\
+        "#include <stdio.h>\n#include <string.h>\n#include <math.h>\n{BITS}int err;\n{printed}\n\
          int main(void) {{\n  float out[4] = {{0}};\n  put2(3.0f, out);\n  \
+         logish(0.0f);\n  if (err != 0x22) return 1;\n  \
+         logish(-3.0f);\n  if (err != 0x21) return 1;\n  \
          printf(\"%f %f %f %f %llx %llx %llx %llx\\n\", use(-3.0f), use(0.0f), use(4.0f), logish(-3.0f), \
          BITS(qp()), BITS(sn()), BITS(nn()), BITS(out[2]));\n  return 0;\n}}\n"
     );
@@ -7012,7 +7014,10 @@ fn castsign_leaves_a_locked_declaration_alone() {
 /// indexes of 2^31 elements or more, which keep it too: C reads the literal
 /// `0x80000000` as an `unsigned int`, so `p[-0x80000000]` would point forward.
 /// `main` reads those through a 48 GiB `MAP_NORESERVE` map, and prints the same
-/// line in the binary and the round trip when the map is refused.
+/// line in the binary and the round trip when the map is refused. The two arms
+/// hold `structheadless` off, since a base read only past its start is a record
+/// under its default; a third arm takes that default with the option on and
+/// round-trips the records it declares.
 #[test]
 fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     let fx = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
@@ -7036,11 +7041,13 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     for build in ["gcc_O0", "clang_O0", "gcc_O2"] {
         let bin = fx.join(format!("castarith_{build}_x86_64"));
         let bin = bin.to_str().unwrap();
-        for arm in ["on", "off"] {
+        for (arm, headless) in [("on", "off"), ("off", "off"), ("on", "any")] {
             let args = [
                 "decompile-all", bin, "--sleighpath", sp.as_str(),
                 "--option", "structdefs", "on", "--option", "castarith", arm,
+                "--option", "structheadless", headless,
             ];
+            let arm = format!("{arm}, structheadless {headless}");
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
             let mut body = String::new();
@@ -7053,7 +7060,9 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
                 }
             }
             assert_eq!(seen, tested.len(), "{build} {arm}: missing a tested function\n{stdout}");
-            let want: &[&str] = if arm == "on" {
+            let want: &[&str] = if headless == "any" {
+                &["a0->field_0x11);", "a0->field_0x13 < a1", "((short *)a0)[-0xd]"]
+            } else if arm.starts_with("on") {
                 &[
                     "((short *)a0)[-0xd]",
                     "take(&((unsigned int *)a0)[4]);",
@@ -7093,7 +7102,7 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
             }
             let expected = process::required_output(&mut Command::new(bin));
             let dir = std::env::temp_dir()
-                .join(format!("kuna-castarith-rt-{}-{build}-{arm}", std::process::id()));
+                .join(format!("kuna-castarith-rt-{}-{build}-{}", std::process::id(), arm.replace([',', ' '], "")));
             std::fs::create_dir_all(&dir).unwrap();
             let c = dir.join("rt.c");
             let exe = dir.join("rt");
@@ -7383,7 +7392,9 @@ fn an_enum_element_keeps_the_integer_form_and_round_trips() {
 /// cover a record, two scalars, a table and its one-past-the-end, a `void *`
 /// libc argument, a pointer compare and a `char *` that is not a string; four
 /// controls keep the cast (storage also read directly at another width or
-/// type, twice, and a value also ordered or divided as a number, twice).
+/// type, twice, and a value also ordered or divided as a number, twice), and
+/// the one whose callee states a synthesized record names the global under it
+/// (`put((struct_0 *)&dat_30004060)`).
 #[test]
 fn a_constant_address_named_as_a_global_round_trips_through_the_printed_c() {
     check_globalref_round_trip(cfg!(all(target_os = "linux", target_arch = "x86_64")));
@@ -7412,7 +7423,7 @@ fn check_globalref_round_trip(run_native: bool) {
                 "memset(&dat_300040c0,0x78,8);",
                 "a0 == &dat_30004060",
                 "return strlen(&dat_30002034) + 1;",
-                "return put((struct_0 *)0x30004060) + v1;",
+                "return put((struct_0 *)&dat_30004060) + v1;",
                 "setbits((unsigned int *)0x30004090,&dat_30004098);",
                 "return dat_300040a0 + strlen((char *)0x300040a0);",
                 "memset((void *)0x300040c0,0,4);",
@@ -8082,9 +8093,9 @@ int main(void) {
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
                 "(unsigned int)hash_of(a0) % 7",
                 "  mark(a0);\n",
-                "unsigned long cached(long *a0,unsigned long a1)",
+                "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup((long *)*a0,a1);",
+                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",
@@ -8120,8 +8131,8 @@ int main(void) {
             O2_MAIN,
             O2_WANT,
             &[
-                ("v1 = (char *)after_colon(a0);", "v1 = after_colon(a0);"),
-                ("v1 = (char *)fallback_name();", "v1 = fallback_name();"),
+                ("s = (char *)after_colon(a0);", "s = after_colon(a0);"),
+                ("s_2 = (char *)fallback_name();", "s_2 = fallback_name();"),
                 ("stream = (FILE *)pick_stream(a0);", "stream = pick_stream(a0);"),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
                 ("v1 = (char *)skip_blanks(a0);", "v1 = skip_blanks(a0);"),
@@ -8164,6 +8175,9 @@ int main(void) {
                 assert!(stdout.contains(k), "{fixture} option {opt} lost `{k}`:\n{stdout}");
             }
             let printed = callrettype_functions(&stdout, funcs);
+            let records: std::collections::BTreeSet<&str> =
+                regex::Regex::new(r"struct_\d+").unwrap().find_iter(&printed).map(|m| m.as_str()).collect();
+            let records: String = records.iter().map(|r| format!("typedef struct {r} {r};\n")).collect();
             for cc in &compilers {
                 for level in ["-O0", "-O2"] {
                     let dir = std::env::temp_dir()
@@ -8180,7 +8194,7 @@ int main(void) {
                              char *g_fallback = \"fallback\";\nvolatile int g_ticks;\n\
                              long *table_of(long *c) {{ return c[1] ? &c[2] : NULL; }}\n\
                              unsigned long lookup(long *t, unsigned long k) {{ return (unsigned long)t[0] + k; }}\n\
-                             {printed}\n{main}"
+                             {records}{printed}\n{main}"
                         ),
                     )
                     .unwrap();

@@ -1169,6 +1169,13 @@ fn propagate_load_store(
             return None;
         }
         let spc = space_from_const(data, op, 0)?;
+        // (kuna `ptrptr`) A pointer moved through an array of pointers types
+        // the array `T **`; see `kuna_ptrptr`.
+        if let Some(ptrptr) =
+            crate::kuna_ptrptr::pointer_to_pointer(data, op, &alttype, out_size, spc.get_word_size())
+        {
+            return Some(ptrptr);
+        }
         propagate_to_pointer(tlst, alttype, out_size, spc.get_word_size() as int4)
     } else {
         // (kuna) `code` is size 1 only so that `code *` arithmetic steps one
