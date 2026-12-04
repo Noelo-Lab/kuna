@@ -541,14 +541,14 @@ marking (below), three passes fuse variables to reduce clutter:
   the second kind prints as one `vN` holding unrelated values, often as
   `v1 = f(a0, v1);` where the call's argument and its result were different
   variables. Option `typemerge` decides which of the same-type joins run
-  (`merge.rs (Merge::merge_by_datatype_as)`). ON, the default, is upstream.
-  OFF skips them all: each value the required, copy and adjacency merges
-  left alone keeps its own `vN`, the partition Hex-Rays prints (it gives each
+  (`merge.rs (Merge::merge_by_datatype_as)`). ON is upstream. OFF skips them
+  all: each value the required, copy and adjacency merges left alone keeps
+  its own `vN`, the partition Hex-Rays prints (it gives each
   disjoint value web its own lvar); the prior-name groups of
-  `kuna_stablenames.rs (variable_groups)` still join. EVIDENT keeps, inside
-  each same-type group, only the joins the binary itself argues for
-  (`kuna_typemerge.rs (evident_groups)`), and hands each such set to
-  `merge_linear` as its own group:
+  `kuna_stablenames.rs (variable_groups)` still join. EVIDENT, the default,
+  splits each same-type group into the sets of values the binary itself
+  shows are one variable (`kuna_typemerge.rs (evident_groups)`), and hands
+  each such set to `merge_linear` as its own group:
 
   - In a function `kuna_unoptimized.rs (is_unoptimized)` finds unoptimized,
     values that occupy one stack frame slot of one size, counting the slot a
@@ -571,9 +571,19 @@ marking (below), three passes fuse variables to reduce clutter:
   holds several source variables and one variable moves between registers,
   and the binary does not say which. A function that reuses one `int i` for
   two loops, or one `r` for two call results, gets two locals under OFF and
-  EVIDENT, so neither is right everywhere and the default stays upstream.
-  Neither prints anything false: each only drops joins, and a join is only
-  ever refused, never forced past the cover test.
+  EVIDENT, so no value is right everywhere. The default is EVIDENT: its
+  mistakes print one variable as two locals, where ON's print one local
+  holding unrelated values, and on the corpus it gives three times as many
+  source variables a right-typed match as it takes one from (below).
+
+  EVIDENT is not ON with some joins removed. `merge_linear` is greedy, so the
+  joins it makes depend on the set it is given: over the smaller sets EVIDENT
+  hands it, it can join two values that ON keeps apart because ON had already
+  joined one of them to a third value. In cronie `crond` -O2 `0x5900` the two
+  loads of `ptr[1]` print as one `v4` under EVIDENT and as two locals under
+  ON; 186 of 13,541 functions in 27 sampled binaries have such a join. None of
+  the three values prints anything false: under every value a join still
+  needs live ranges that do not intersect.
 
   On the decbench corpus (87,514 functions, x86-64 and ARM, O0 and O2), each
   against ON: OFF changes 22,952 bodies; 6,838 source variables gain a match

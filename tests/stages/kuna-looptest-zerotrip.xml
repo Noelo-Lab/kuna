@@ -144,6 +144,6 @@ c04839ca75ea31c04585c00f95c0c39031c0c366662e0f1f84000000000066904885ff741b4889f8
 <stringmatch name="LOOPTEST-ZEROTRIP #8: visit tests b &lt; end at the top" min="1" max="1">^  while \(b &lt; end\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-ZEROTRIP #9: visit's else arm is printed only under binary" min="1" max="1">^  if \(end &lt;= b\) // branch-flip$</stringmatch>
 <stringmatch name="LOOPTEST-ZEROTRIP #10: popcount_or and lsum_or_minus keep their -1" min="4" max="4">^ *(v1 = -1|return -1);$</stringmatch>
-<stringmatch name="LOOPTEST-ZEROTRIP #11: free_opts tests both counters at the top" min="2" max="2">^  while \(v2 &lt; \(uint8\)o\[[13]\]\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-ZEROTRIP #11: free_opts tests both counters at the top" min="2" max="2">^  while \(v[34] &lt; \(uint8\)o\[[13]\]\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-ZEROTRIP #12: walk_keep keeps its guard and do-while" min="2" max="2">^    k = 0;$</stringmatch>
 </decompilertest>
