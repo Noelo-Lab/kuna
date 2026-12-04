@@ -849,9 +849,12 @@ table pointer goes only where it is read as one** (`reads_the_table_pointer`).
 offset 0 from and never writes through. At `-O2` tar's `from_header` keeps that
 result in a spill slot it also uses for the `char *` it scans and the
 `uintmax_t` bound it compares against, and the type rode the phis onto both
-parameters and the return value. Propagation now carries the type only onto a
+parameters and the return value. Among the values joined to an accessor's
+result through copies, casts, phis and indirect effects (the only edges a
+pointer type crosses unchanged), propagation now carries the type only onto a
 value with at least one such load and no other access, so those three keep
-their own types. The variables the spill slot itself forms still take the
+their own types. A program's own `int **`, which is never joined to an
+accessor, is not this rule's business. The variables the spill slot itself forms still take the
 table type: the slot's address is taken, so every value it ever holds is one
 variable, and a variable is typed by its most specific member.
 

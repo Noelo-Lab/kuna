@@ -62,7 +62,10 @@
 //! spill slot it also uses for the `char *` it scans and the `uintmax_t` bound
 //! it compares against, so phis join them, and the type would otherwise ride the
 //! phis onto both parameters and the return value. Propagation carries the type
-//! only onto a value with at least one such load and no other access.
+//! only onto a value with at least one such load and no other access, among the
+//! values joined to an accessor's result through copies and phis
+//! ([`shares_a_ctype_result`]); a program's own `int **` is not this rule's
+//! business.
 //!
 //! The rules apply to the names `libctypes` owns
 //! ([`crate::kuna_libctypes::AGGREGATE_NAMES`]) and the pointer pairs it
@@ -95,7 +98,7 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
         return false;
     }
     if is_pointer_pair(ct) {
-        return !reads_the_table_pointer(data, vn, ct.get_size());
+        return shares_a_ctype_result(data, vn) && !reads_the_table_pointer(data, vn, ct.get_size());
     }
     let Some(size) = libc_pointee_size(ct) else { return false };
     if outgrows_frame(data, vn, size) || reached_outside(data, vn, size) {
@@ -186,6 +189,53 @@ fn is_pointer_pair(ct: &Datatype) -> bool {
             (type_metatype::TYPE_UINT, 2) | (type_metatype::TYPE_INT, 4)
         )
     })
+}
+
+/// The accessors `libctypes` declares to return a ctype table pointer.
+const CTYPE_ACCESSORS: [&str; 3] = ["__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
+
+/// Is `vn` joined to a ctype accessor's result through copies, casts, phis and
+/// indirect effects, the only edges a pointer type crosses unchanged? A program's
+/// own `int **` never is.
+fn shares_a_ctype_result(data: &Funcdata, vn: VarnodeId) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+    let mut work = vec![vn];
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        if seen.len() > 256 {
+            return false;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        if let Some(def) = node.get_def().and_then(|d| data.obank().get(d).map(|o| (d, o))) {
+            let (id, op) = def;
+            match op.code() {
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
+                    let name = data.get_call_specs_index(id).map(|i| data.get_call_specs(i).get_name());
+                    if name.is_some_and(|n| CTYPE_ACCESSORS.contains(&n)) {
+                        return true;
+                    }
+                }
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.extend(op.get_in(0)),
+                OpCode::CPUI_MULTIEQUAL => work.extend((0..op.num_input()).filter_map(|i| op.get_in(i))),
+                _ => {}
+            }
+        }
+        for r in node.descend_iter() {
+            let Some(op) = data.obank().get(r) else { continue };
+            let joins = match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => true,
+                OpCode::CPUI_INDIRECT => op.get_in(0) == Some(v),
+                _ => false,
+            };
+            if joins {
+                work.extend(op.get_out());
+            }
+        }
+    }
+    false
 }
 
 /// Is `vn` loaded through, a pointer's width at offset 0, and only that? A walk
