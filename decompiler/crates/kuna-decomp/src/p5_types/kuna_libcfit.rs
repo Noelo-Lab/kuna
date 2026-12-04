@@ -35,11 +35,55 @@
 //! call it came from. Walking descendants rather than the whole COPY family is
 //! what keeps the answer per Varnode: at `-O0` a macro local holding a copy of
 //! the pointer and the pointer itself are different Varnodes.
-//! The rule applies to the names `libctypes` owns
-//! ([`crate::kuna_libctypes::AGGREGATE_NAMES`]) and only while that option is
-//! on, so `libctypes off` is untouched.
+//! Three more questions use the same walk.
+//!
+//! A frame address cannot point at an aggregate the frame cannot hold
+//! ([`outgrows_frame`]). `select(n, (fd_set *)&mask, ...)` with an
+//! `unsigned long mask[1]` 0x18 bytes below the return address hands a 128-byte
+//! `fd_set` the address of an 8-byte slot. Typed `fd_set *`, that address became
+//! an open range hint running 0x68 bytes past the frame's top; it merged with the
+//! slot and swallowed the terminating hint, so the restructure mapped no symbol
+//! there and the argument printed as an undeclared `&Stackffffffffffffffe8`.
+//! Where the aggregate would run past the function's local range the vote and the
+//! propagation both decline, and the slot prints as `&mask`.
+//!
+//! Under propagation, a pointer that walks a laid-out record in steps smaller
+//! than the record must meet one member of the access's width at every step
+//! ([`steps_through_members`]). An inlined zeroing loop stepping a word at a
+//! time from `&act` meets `sa_flags`, four bytes wide, at 0x88, so the loop's
+//! pointer is not a `sigaction *` and does not print as
+//! `v29 = (sigset_t *)&v29->sa_mask`. The vote keeps the permissive rule, so the
+//! record itself is still named.
+//!
+//! A laid-out record held by value goes only onto a value that is not a scalar
+//! ([`holds_a_scalar`]). Arithmetic, a comparison, a float operation or an
+//! address computed from the value, anywhere among the values its copies, phis
+//! and indirect effects join, makes it one: a record is copied whole and read
+//! member by member. At `-O2` coreutils `tail` passes the same frame word to
+//! `poll` as an inlined `struct pollfd` and to `xstrtod` and `xstrtoumax` as
+//! `sleep_interval` and `n_units`. The spacebase reference typed every value in
+//! that word `pollfd`, and the record rode the phis into fourteen locals, one of
+//! them tested as a condition.
+//!
+//! And a ctype table pointer goes only where it is read as one
+//! ([`reads_the_table_pointer`]). `__ctype_b_loc()` returns an
+//! `unsigned short **` that is loaded, a pointer at offset 0, and never written
+//! through. At `-O2` tar's `from_header` keeps that result in a register and a
+//! spill slot it also uses for the `char *` it scans and the `uintmax_t` bound
+//! it compares against, so phis join them, and the type would otherwise ride the
+//! phis onto both parameters and the return value. Propagation carries the type
+//! only onto a value with at least one such load and no other access, among the
+//! values joined to an accessor's result through copies and phis
+//! ([`shares_a_ctype_result`]); a program's own `int **` is not this rule's
+//! business.
+//!
+//! The rules apply to the names `libctypes` owns
+//! ([`crate::kuna_libctypes::AGGREGATE_NAMES`]) and the pointer pairs it
+//! declares, and only while that option is on, so `libctypes off` is untouched.
 
 use std::rc::Rc;
+
+use kuna_base::address::Address;
 
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
@@ -54,7 +98,7 @@ pub(crate) fn overruns(data: &Funcdata, op: OpId, slot: int4, ct: &Datatype) -> 
     }
     let Some(size) = libc_pointee_size(ct) else { return false };
     let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
-    reached_outside(data, vn, size)
+    outgrows_frame(data, vn, size) || reached_outside(data, vn, size)
 }
 
 /// Should type propagation refuse to carry `ct` onto `vn`? The same question
@@ -63,8 +107,261 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     if !data.get_arch().libctypes {
         return false;
     }
+    if is_pointer_pair(ct) {
+        return shares_a_ctype_result(data, vn) && !reads_the_table_pointer(data, vn, ct.get_size());
+    }
+    if record_value(ct) {
+        return holds_a_scalar(data, vn);
+    }
     let Some(size) = libc_pointee_size(ct) else { return false };
-    reached_outside(data, vn, size)
+    if outgrows_frame(data, vn, size) {
+        return true;
+    }
+    let Some((accesses, places, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return false };
+    if outside(&accesses, &places, size) {
+        return true;
+    }
+    match ct.get_ptr_to() {
+        Some(record) if laid_out(&record) => !steps_through_members(&accesses, &record),
+        _ => false,
+    }
+}
+
+/// Is `ct` a laid-out libc record, or an array of them, held by value?
+fn record_value(ct: &Datatype) -> bool {
+    match ct.get_array_base() {
+        Some(base) => record_value(&base),
+        None => laid_out(ct),
+    }
+}
+
+/// Does `vn`'s value, followed through copies, phis and indirect effects in both
+/// directions, come from or go into arithmetic, a comparison, a float operation
+/// or an address? A record is copied whole and read member by member, so such a
+/// value is a scalar that shares the record's frame slot. A walk that runs out of
+/// budget proves nothing.
+fn holds_a_scalar(data: &Funcdata, vn: VarnodeId) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+    let mut work = vec![vn];
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        if seen.len() > 256 {
+            return false;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        if let Some(op) = node.get_def().and_then(|d| data.obank().get(d)) {
+            match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.extend(op.get_in(0)),
+                OpCode::CPUI_MULTIEQUAL => work.extend((0..op.num_input()).filter_map(|i| op.get_in(i))),
+                code if scalar(code) => return true,
+                _ => {}
+            }
+        }
+        for r in node.descend_iter() {
+            let Some(op) = data.obank().get(r) else { continue };
+            match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => work.extend(op.get_out()),
+                OpCode::CPUI_INDIRECT if op.get_in(0) == Some(v) => work.extend(op.get_out()),
+                OpCode::CPUI_LOAD | OpCode::CPUI_STORE if op.get_in(1) == Some(v) => return true,
+                code if scalar(code) => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// The operations no record value takes part in whole.
+fn scalar(code: kuna_num::opcodes::OpCode) -> bool {
+    use kuna_num::opcodes::OpCode::*;
+    matches!(
+        code,
+        CPUI_INT_EQUAL
+            | CPUI_INT_NOTEQUAL
+            | CPUI_INT_LESS
+            | CPUI_INT_LESSEQUAL
+            | CPUI_INT_SLESS
+            | CPUI_INT_SLESSEQUAL
+            | CPUI_INT_ADD
+            | CPUI_INT_SUB
+            | CPUI_INT_CARRY
+            | CPUI_INT_SCARRY
+            | CPUI_INT_SBORROW
+            | CPUI_INT_2COMP
+            | CPUI_INT_NEGATE
+            | CPUI_INT_MULT
+            | CPUI_INT_DIV
+            | CPUI_INT_SDIV
+            | CPUI_INT_REM
+            | CPUI_INT_SREM
+            | CPUI_BOOL_NEGATE
+            | CPUI_BOOL_AND
+            | CPUI_BOOL_OR
+            | CPUI_BOOL_XOR
+            | CPUI_CBRANCH
+            | CPUI_FLOAT_EQUAL
+            | CPUI_FLOAT_NOTEQUAL
+            | CPUI_FLOAT_LESS
+            | CPUI_FLOAT_LESSEQUAL
+            | CPUI_FLOAT_NAN
+            | CPUI_FLOAT_ADD
+            | CPUI_FLOAT_SUB
+            | CPUI_FLOAT_MULT
+            | CPUI_FLOAT_DIV
+            | CPUI_FLOAT_NEG
+            | CPUI_FLOAT_ABS
+            | CPUI_FLOAT_SQRT
+            | CPUI_FLOAT_INT2FLOAT
+            | CPUI_FLOAT_FLOAT2FLOAT
+            | CPUI_FLOAT_TRUNC
+            | CPUI_FLOAT_CEIL
+            | CPUI_FLOAT_FLOOR
+            | CPUI_FLOAT_ROUND
+    )
+}
+
+/// Is `vn` a constant frame address the `size`-byte aggregate would run past
+/// the function's local range from? The range is the one the restructure maps
+/// locals in: the local scope's, less the parameters'. `RangeList::in_range`
+/// compares the last byte without carrying, so an extent that wraps past the
+/// top of the space is ruled out here first.
+fn outgrows_frame(data: &Funcdata, vn: VarnodeId, size: i64) -> bool {
+    let Some(frame) = crate::p6_variables::kuna_stackranges::frame_address(data, vn) else { return false };
+    if !frame.terms.is_empty() || frame.first != frame.last || size <= 0 {
+        return false;
+    }
+    let Some(local) = data.get_scope_local() else { return false };
+    let Ok(width) = int4::try_from(size) else { return true };
+    let space = local.get_space_id();
+    let mask = kuna_base::address::calc_mask(space.get_addr_size() as i32);
+    let start = frame.offset as u64 & mask;
+    if start.checked_add(size as u64 - 1).is_none_or(|last| last > mask) {
+        return true;
+    }
+    let mut range = local.range_tree_clone();
+    for r in crate::p6_variables::funcdata_spacebase::local_param_range(data, space).iter() {
+        range.remove_range(Rc::clone(r.get_space()), r.get_first(), r.get_last());
+    }
+    !range.in_range(&Address::new(Rc::clone(space), start), width)
+}
+
+/// Does every access through `vn` that steps by less than `record` meet one
+/// member of its own width at each step from where it starts?
+fn steps_through_members(accesses: &[crate::kuna_protoorder::Access], record: &Rc<Datatype>) -> bool {
+    let size = record.get_size() as i64;
+    accesses.iter().all(|a| {
+        let step = a.stride.abs();
+        if step == 0 || step >= size {
+            return true;
+        }
+        let mut at = a.at.rem_euclid(size);
+        while (0..size).contains(&at) && at + a.size as i64 <= size {
+            if member_width_at(record, at) != Some(a.size as i64) {
+                return false;
+            }
+            at += a.stride;
+        }
+        true
+    })
+}
+
+/// The width of the innermost member that starts exactly at `at`, or `None`
+/// when `at` is inside a member or a hole.
+pub(crate) fn member_width_at(record: &Rc<Datatype>, mut at: i64) -> Option<i64> {
+    let mut cur = Rc::clone(record);
+    loop {
+        let meta = cur.get_metatype();
+        if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
+            return (at == 0).then_some(cur.get_size() as i64);
+        }
+        let (next, rest) = cur.get_sub_type(at).ok()?;
+        cur = next?;
+        at = rest;
+    }
+}
+
+/// Is `t` a libc record `libctypes` names and has given members?
+pub(crate) fn laid_out(t: &Datatype) -> bool {
+    t.get_metatype() == type_metatype::TYPE_STRUCT
+        && t.num_depend() > 0
+        && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
+}
+
+/// Is `t` a libc record `libctypes` names but gives no members (an incomplete type)?
+pub(crate) fn incomplete(t: &Datatype) -> bool {
+    t.get_metatype() == type_metatype::TYPE_STRUCT
+        && t.num_depend() == 0
+        && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
+}
+
+/// The ctype accessors' `unsigned short **` and `int **`.
+fn is_pointer_pair(ct: &Datatype) -> bool {
+    let Some(inner) = ct.get_ptr_to().filter(|p| p.get_metatype() == type_metatype::TYPE_PTR) else {
+        return false;
+    };
+    inner.get_ptr_to().is_some_and(|e| {
+        matches!(
+            (e.get_metatype(), e.get_size()),
+            (type_metatype::TYPE_UINT, 2) | (type_metatype::TYPE_INT, 4)
+        )
+    })
+}
+
+/// The accessors `libctypes` declares to return a ctype table pointer.
+const CTYPE_ACCESSORS: [&str; 3] = ["__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
+
+/// Is `vn` joined to a ctype accessor's result through copies, casts, phis and
+/// indirect effects, the only edges a pointer type crosses unchanged? A program's
+/// own `int **` never is.
+fn shares_a_ctype_result(data: &Funcdata, vn: VarnodeId) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+    let mut work = vec![vn];
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        if seen.len() > 256 {
+            return false;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        if let Some(def) = node.get_def().and_then(|d| data.obank().get(d).map(|o| (d, o))) {
+            let (id, op) = def;
+            match op.code() {
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
+                    let name = data.get_call_specs_index(id).map(|i| data.get_call_specs(i).get_name());
+                    if name.is_some_and(|n| CTYPE_ACCESSORS.contains(&n)) {
+                        return true;
+                    }
+                }
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.extend(op.get_in(0)),
+                OpCode::CPUI_MULTIEQUAL => work.extend((0..op.num_input()).filter_map(|i| op.get_in(i))),
+                _ => {}
+            }
+        }
+        for r in node.descend_iter() {
+            let Some(op) = data.obank().get(r) else { continue };
+            let joins = match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => true,
+                OpCode::CPUI_INDIRECT => op.get_in(0) == Some(v),
+                _ => false,
+            };
+            if joins {
+                work.extend(op.get_out());
+            }
+        }
+    }
+    false
+}
+
+/// Is `vn` loaded through, a pointer's width at offset 0, and only that? A walk
+/// that runs out of budget proves nothing either way.
+fn reads_the_table_pointer(data: &Funcdata, vn: VarnodeId, width: int4) -> bool {
+    let Some((accesses, _, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return true };
+    !accesses.is_empty() && accesses.iter().all(|a| !a.store && a.size == width && a.at == 0 && a.stride == 0)
 }
 
 /// The `void *` the vote falls back to, as wide as the declared pointer.
@@ -92,6 +389,10 @@ fn reached_outside(data: &Funcdata, vn: VarnodeId, size: i64) -> bool {
     let Some((accesses, places, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else {
         return false;
     };
+    outside(&accesses, &places, size)
+}
+
+fn outside(accesses: &[crate::kuna_protoorder::Access], places: &[(i64, i64)], size: i64) -> bool {
     places.iter().any(|&(at, stride)| !fits(at, stride, 1, size))
         || accesses.iter().any(|a| !fits(a.at, a.stride, a.size as i64, size))
 }

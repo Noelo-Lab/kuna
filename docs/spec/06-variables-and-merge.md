@@ -2026,6 +2026,38 @@ failure mode is tolerance, not an abort — the layout keeps the conceded
 unknowns (upstream additionally emits a "Could not reconcile some variable
 overlaps" warning header; kuna stubs that diagnostic).
 
+**A laid-out libc record shares a slot only with its members (`libctypes`).**
+The line-up test asks about width and alignment, never kind. A fieldless shell
+has no components, so it never lines up with anything; a record `libctypes
+glibc` lays out has a component at almost every word. A compiler that reuses
+the frame of a `struct stat` for an array of `char *` then has every pointer
+line up with `st_ino` or `st_nlink`, the record wins the slot on the preference
+order, and the pointers print as subscripts of integer members: man2html
+`scan_request` stored its words as `buf[0].st_ino = (unsigned long)(char *)&...`,
+and sort's `main` declared `rlimit v56[18]`. With `libctypes` on (`MapState::libc_records`, set from
+`ArchContext::libctypes` in `funcdata_spacebase.rs`), `RangeHint::reconcile_with`
+first asks `decompiler/crates/kuna-decomp/src/p6_variables/kuna_libcslot.rs
+(fits)`. Beside a laid-out record, or an array of one, a hint must start where a
+member starts: a pointer on a pointer member of its own width, a float on a
+float, a record on a member of the same name. An integer or an unknown may start
+on any member, because a copy or a zeroing store spans several, an integer may
+read part of an integer member (`st.st_ino >> 32` loads its high four bytes),
+and an untyped hint proves nothing. Two different libc records share a slot
+only where one is the other's member (`act.sa_mask`, a `sigset_t`). A
+hint that fails does not line up, so the merge concedes exactly as it would for
+the fieldless shell, and two fixed hints at one offset concede rather than let
+the record win on type order alone (`RangeHint::merge_with`). When that
+concession leaves an unknown type, it holds for the rest of the merged range
+(`restructure` passes `refuse_records`): a later record hint inside the unknown's
+extent, typically the open hint the record's own address leaves, concedes too,
+where the unknown alone would prove nothing and let it win. A record reaching
+past the extent merges as before, so a call is never handed a slot smaller than
+what it fills (a `struct sigaction` and a `struct stat` sharing a frame at `-O0`
+keep the larger of the two). A `pollfd` and a `double` whose address
+goes to a parser share one word at `-O2`, and the record's open hint used to
+take the slot from the double. With the option off, or between hints neither of
+which is a laid-out libc record, nothing changes.
+
 **Mixed-width indexed integer storage.** A fixed integer read can name only
 part of an indexed element: a loop may write six eight-byte cells and then
 read the two four-byte halves of the last cell. `RangeHint::can_join_piece`

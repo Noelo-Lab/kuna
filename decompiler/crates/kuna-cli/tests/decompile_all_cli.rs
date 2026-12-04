@@ -5795,6 +5795,9 @@ int main(void) {
 /// clang builds (at -O0 its double conversion prints as partial-variable
 /// assignments, at -O2 its double return is lost, in either arm), and
 /// `pctx_print` out of gcc -O2, whose jump table prints as a call in either arm.
+/// `libctypes` is pinned to `opaque`: the round trip compiles beside the real
+/// `<stdio.h>`, so the libc records `structdefs` prints must stay the one-line
+/// shells it drops.
 #[test]
 fn a_pointer_field_round_trips_through_the_printed_c() {
     const PRELUDE: &str = "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
@@ -5887,7 +5890,7 @@ int main(void) {
         for opt in ["off", "on"] {
             let args = [
                 "decompile-all", bin.as_str(), "--functions", funcs, "--sleighpath", sp.as_str(),
-                "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                "--option", "structdefs", "on", "--option", "fieldtype", opt, "--option", "libctypes", "opaque",
             ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -5895,6 +5898,7 @@ int main(void) {
                 let args = [
                     "decompile-all", bin.as_str(), "--functions", "buf_shift,ent_release,ops_run,range_walk",
                     "--sleighpath", sp.as_str(), "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                    "--option", "libctypes", "opaque",
                 ];
                 let (all, stderr, ok) = run_kuna(&args);
                 assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -5958,6 +5962,115 @@ int main(void) {
                     String::from_utf8_lossy(&run.stdout),
                     want,
                     "{fixture} printed with option {opt} and built by {cc} computes a different value:\n{stdout}"
+                );
+            }
+        }
+    }
+}
+
+/// `printed` with each type definition kept only where it first appears.
+fn first_definitions(printed: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::new();
+    let mut lines = printed.lines();
+    while let Some(line) = lines.next() {
+        let mut item = format!("{line}\n");
+        if line.starts_with("struct ") && line.ends_with('{') {
+            for l in lines.by_ref() {
+                item.push_str(l);
+                item.push('\n');
+                if l == "};" {
+                    break;
+                }
+            }
+        }
+        if !(line.starts_with("typedef ") || line.starts_with("struct ")) || seen.insert(item.clone()) {
+            out.push_str(&item);
+        }
+    }
+    out
+}
+
+/// (kuna `libctypes`) The table names `struct sockaddr` but gives it no
+/// members, so a read through `ai_addr` is at its byte offset, never a member
+/// of the incomplete type. `port_of` and `scope_of` in `libctypes_layouts_x86_64`
+/// read a `sockaddr_in` and a `sockaddr_in6` through it, `scope_of` 24 bytes in,
+/// past the 16 of a `struct sockaddr`. Under the default the printed C compiles
+/// against the records kuna itself declares and libc's `getaddrinfo`; `opaque`
+/// declares no `addrinfo` either, so it compiles against `<netdb.h>`. Each build,
+/// with gcc and clang at -O0 and -O2, computes what the source does.
+#[test]
+fn a_read_through_a_libc_record_without_members_round_trips() {
+    const MAIN: &str = r#"
+int s_port_of(const char *, const char *);
+long s_scope_of(const char *);
+int printf(const char *, ...);
+int main(void) {
+  const char *h4[] = {"127.0.0.1", "10.1.2.3", "300.1.1.1"}, *p4[] = {"8080", "1", "65535"};
+  const char *h6[] = {"fe80::1%3", "::1", "fe80::ab:cd%7", "127.0.0.1"};
+  int bad = 0;
+  for (int i = 0; i < 3; i++)
+    if ((int)port_of((char *)h4[i], (char *)p4[i]) != s_port_of(h4[i], p4[i])) { printf("port %s\n", h4[i]); bad++; }
+  for (int i = 0; i < 4; i++)
+    if ((long)scope_of((char *)h6[i]) != s_scope_of(h6[i])) { printf("scope %s\n", h6[i]); bad++; }
+  return bad != 0;
+}
+"#;
+    let bin = common::fixture("libctypes_layouts_x86_64");
+    let source = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/libctypes_layouts_x86_64.c");
+    let sp = specs();
+    let compilers: Vec<&str> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
+        .collect();
+    assert!(!compilers.is_empty(), "the round trip requires a C compiler");
+    for arm in ["glibc", "opaque"] {
+        let args = [
+            "decompile-all", bin.as_str(), "--functions", "port_of,scope_of", "--sleighpath", sp.as_str(),
+            "--option", "structdefs", "on", "--option", "libctypes", arm,
+        ];
+        let (stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna decompile-all failed (libctypes {arm}): {stderr}");
+        assert!(!stdout.contains("field_0x"), "libctypes {arm}: a read names a member at an offset:\n{stdout}");
+        let (prelude, printed) = if arm == "glibc" {
+            assert!(
+                stdout.contains("typedef struct sockaddr sockaddr; /* opaque */")
+                    && stdout.contains("v1 = ((unsigned short *)pai->ai_addr)[1];"),
+                "libctypes glibc: the port is not read through the incomplete sockaddr:\n{stdout}"
+            );
+            ("#include <stddef.h>\ntypedef unsigned char undefined1;\n", first_definitions(&stdout))
+        } else {
+            let kept: String = stdout.lines().filter(|l| !l.ends_with("/* opaque */")).map(|l| format!("{l}\n")).collect();
+            ("#include <stddef.h>\n#include <netdb.h>\ntypedef struct addrinfo addrinfo;\n", kept)
+        };
+        for cc in &compilers {
+            for level in ["-O0", "-O2"] {
+                let printed_c = common::scratch_file(&format!("libctypes-sockaddr-{arm}-{cc}{level}"), "c");
+                let reference = printed_c.with_extension("o");
+                let exe = printed_c.with_extension("exe");
+                std::fs::write(&printed_c, format!("{prelude}{printed}\n{MAIN}")).unwrap();
+                let out = Command::new(cc)
+                    .args(["-std=gnu11", "-w", level, "-c", "-o", reference.to_str().unwrap(), source.to_str().unwrap()])
+                    .args(["-Dport_of=s_port_of", "-Dscope_of=s_scope_of", "-Dmain=fixture_main"])
+                    .capped_output()
+                    .expect("spawn the C compiler");
+                assert!(out.status.success(), "{cc} {level} rejected the fixture source:\n{}", String::from_utf8_lossy(&out.stderr));
+                let out = Command::new(cc)
+                    .args(["-std=gnu11", "-w", level, "-o", exe.to_str().unwrap(), printed_c.to_str().unwrap()])
+                    .arg(reference.to_str().unwrap())
+                    .args(common::CC_GCC15_DEMOTE)
+                    .capped_output()
+                    .expect("spawn the C compiler");
+                assert!(
+                    out.status.success(),
+                    "{cc} {level} rejected the printed C (libctypes {arm}):\n{}\n{printed}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let run = Command::new(&exe).capped_output().expect("run the round trip");
+                assert!(
+                    run.status.success(),
+                    "{cc} {level} (libctypes {arm}): the printed C computes a different value:\n{}\n{printed}",
+                    String::from_utf8_lossy(&run.stdout)
                 );
             }
         }

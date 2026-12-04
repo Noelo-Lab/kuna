@@ -3997,7 +3997,7 @@ moves.
   module-name calls return have none. The two tables are disjoint, so a name
   reaches only its own table's prototype.
 - **(kuna) Named libc aggregate types** (`libctypes`, values `off|opaque|glibc`,
-  default opaque,
+  default glibc; x86-64 ELF against glibc only, inert on every other target,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes.rs (LibcTypesPass)`,
   layouts in
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs`):
@@ -4032,6 +4032,33 @@ moves.
   tables, so `libctypes off` is still the shipped behaviour exactly — and,
   unlike a retarget, each also supplies an ARITY where there was none.
 
+  A third round names the records of the network, poll/select, resource and
+  system-information calls, measured the same way (which libc-typed variables
+  the debug twins hold that kuna missed and IDA did not): `getaddrinfo` and
+  `freeaddrinfo` (`addrinfo`, with the result slot spelled `struct addrinfo **`),
+  `gethostbyname`/`gethostbyaddr` (`hostent`), `getservbyname`/`getservbyport`
+  (`servent`), `poll`/`ppoll` (`pollfd`), `select`/`pselect` (`fd_set`),
+  `sendmsg`/`recvmsg` (`msghdr`, whose `msg_iov` is an `iovec *`), `uname`
+  (`utsname`), `getrlimit`/`setrlimit` (`rlimit`), `getrusage` (`rusage`),
+  `getitimer`/`setitimer` (`itimerval`), `utime` (`utimbuf`),
+  `statvfs`/`fstatvfs`/`statvfs64` and the `stat64` family, and `strptime`. Two
+  slots are scalar pointers rather than aggregates. `time_t *` is spelled
+  `long *` for `time`, `ctime`, `localtime`, `gmtime` and their `_r` forms, which
+  is what `time_t` is on this ABI. And the three `ctype.h` table accessors
+  return a pointer to the table pointer: `__ctype_b_loc` `unsigned short **`,
+  `__ctype_tolower_loc` and `__ctype_toupper_loc` `int **`, so the class-table
+  read of an inlined `isalpha` is `(*v1)[c] >> 10 & 1` rather than
+  `*(unsigned short *)(*v1 + c * 2UL)`.
+
+  The records matter most where nothing declares them, because a frame object
+  the program fills through a libc call and reads directly is split at the
+  first member the function touches. The libc call then fills one local and the
+  function reads another: `uname(name)` followed by `strlen(s)`,
+  `poll(&v1,1,0)` followed by `return v3 & 1`, `sigemptyset(set)` on a buffer
+  the record later handed to `sigaction()` does not contain. A declared pointee
+  makes each of those one object, and its layout makes each read a member of it
+  (`tests/stages/kuna-libctypes.xml` passes 15 and 16).
+
   Two kinds of slot are left out because naming them makes the caller's frame
   worse. `utimensat`, `futimens`, `utimes` and `futimesat` take a two-element
   array; the vocabulary can only name one element, and a one-element pointee
@@ -4042,9 +4069,11 @@ moves.
   `pthread_sigmask`, `sigwait` and `sigfillset` are handed `&sa.sa_mask` of a
   `struct sigaction` local as readily as a standalone set, and a `sigset_t` at
   offset 8 splits the 152-byte object at 136, so the `sa_flags` store lands
-  outside what `sigaction()` is handed. The shipped `sigemptyset`, `sigaddset`
-  and `sigprocmask` slots already do this; fixing it belongs to frame merging,
-  not to more slots.
+  outside what `sigaction()` is handed. Under `glibc` the shipped `sigemptyset`,
+  `sigaddset` and `sigprocmask` slots no longer do this, because `sigaction` is
+  laid out with a complete `sigset_t` as its member at offset 8, so the call
+  addresses `&act.sa_mask` of one record; the further slots were not re-measured
+  under that layout and stay out.
 
   Nine decisions shape the pass.
 
@@ -4110,7 +4139,12 @@ moves.
   Growth is also why a named vote is held to what the caller does with the
   pointer. A libc aggregate is often the first member of a larger object, whose
   address is then the one the call reads; the vote is declined for a call whose
-  argument the caller reads past the aggregate's end (chapter 05, `kuna_libcfit`).
+  argument the caller reads past the aggregate's end (chapter 05, `kuna_libcfit`),
+  and for a frame address the aggregate would run past the frame from. A laid-out
+  record is also held to its members where it shares bytes: a stack slot takes it
+  only when what else the slot holds sits on its members (chapter 06,
+  `kuna_libcslot`), and propagation carries a record pointer onto a loop pointer
+  only when each step meets a member of the access's width (chapter 05).
 
   *The shells stay incomplete, and the names are bare.* `type_incomplete` stays
   set on the sized shell so the project exporter declares it
@@ -4204,17 +4238,23 @@ moves.
   shell keeps the arithmetic seam honest and says nothing about what is at an
   offset: the refill body of an inlined `getc` reads `f->field_0x8`, and the
   value it loads is `unsigned char *` only because the cast that used to be
-  there said so. The third value installs the real x86-64 members of the nine
+  there said so. `glibc`, the default, installs the real x86-64 members of the
   aggregates whose layout glibc publishes in an installed header and an
-  application is meant to read — `FILE`, `stat`, `timespec`, `timeval`, `tm`,
-  `passwd`, `group`, `option`, `dirent` — so the same access is
+  application is meant to read — `FILE`, `stat`, `stat64`, `timespec`,
+  `timeval`, `tm`, `passwd`, `group`, `option`, `dirent`, `addrinfo`, `hostent`,
+  `servent`, `pollfd`, `fd_set`, `msghdr`, `iovec`, `utsname`, `rlimit`,
+  `rusage`, `itimerval`, `utimbuf`, `statvfs`, `statvfs64`, `sigaction` and
+  `sigset_t` — so the same access is
   `f->_IO_read_ptr`, a `stat` buffer reads `st->st_size`, and the loaded value
   takes the FIELD's type. That last part is what carries: `st_size` is a signed
   `long`, so a wrapper that returns `-1` on failure stops printing its sentinel
-  as `0xffffffffffffffff`. `DIR`, `sigaction`, `sigset_t`, `mbstate_t`,
-  `termios`, `sockaddr` and `pthread_mutex_t` stay opaque under `glibc` too:
-  glibc publishes no layout for `DIR` at all, and the rest are reserved words no
-  caller reads by name.
+  as `0xffffffffffffffff`. `DIR`, `mbstate_t`, `termios`, `sockaddr` and
+  `pthread_mutex_t` stay opaque under `glibc` too: glibc publishes no layout for
+  `DIR` at all, and the rest are reserved words no caller reads by name.
+  `fd_set`'s member is spelled `fds_bits`, its name under `_GNU_SOURCE` (the
+  header calls it `__fds_bits` without a feature macro), and `utsname`'s sixth
+  member `domainname` for the same reason (`__domainname` otherwise), so a read
+  of it prints the member the definition declares rather than a hole.
 
   A field name is a claim about what is at an offset, so `glibc` makes it only
   where the claim is checkable. The pass installs a layout only when the image is
@@ -4239,14 +4279,23 @@ moves.
   members the reserved names. Measured over sixteen binaries the rows fired 28
   times — nineteen padding copies, eight mis-names of diffutils'
   `file_data::desc` and `::name`, and one address computation the name made
-  harder to read — so the hole is the honest form in every case. No field is
-  spelled as a pointer to the aggregate being filled — `_IO_FILE::_chain` and `_IO_FILE::_freeres_list`
-  are `void *` here — because completing a struct re-keys it into a new object,
-  so a self-pointer taken while the shell is being filled would strand the
-  program on two stream types; nothing reads `_chain`, and the alternative is a
-  split type. And nesting is one level deep: `stat` holds three `timespec`s by
-  value and `timespec` holds no aggregate, which is what makes the recursive mint
-  terminate by construction rather than by a depth counter, and what keeps
+  harder to read — so the hole is the honest form in every case. `sigset_t`'s
+  one member, `__val`, is the exception to the spelling and not to the rule: it
+  is the set's own storage rather than padding, and the only thing a body does
+  with it is copy the mask a word at a time (`act.sa_mask = caught_signals` is
+  sixteen word moves), which prints `oact.sa_mask.__val[3]` with the member and
+  a cast to `unsigned long *` on every word without it. Only `addrinfo::ai_next`
+  is spelled as a pointer to the aggregate being filled. Completing a struct
+  re-keys it into a new object, so a self-pointer taken while an ordinary shell
+  is being filled would strand the program on two types; `addrinfo` is instead
+  DECLARED first (`kuna_declare_record`), its `ai_next` built against the
+  declaration, and the completion then filled into that declaration, so
+  `p = p->ai_next` reads the completed type with no cast.
+  `_IO_FILE::_chain` and `_IO_FILE::_freeres_list` stay `void *`: nothing reads
+  them. And nesting is one level deep: `stat` holds three `timespec`s by value,
+  `rusage` and `itimerval` two `timeval`s and `sigaction` a `sigset_t`, and none
+  of those holds an aggregate, which is what makes the recursive mint terminate
+  by construction rather than by a depth counter, and what keeps
   `dependent_order`'s definition-before-use walk finite. All three are
   unit-tested properties of the tables, not conventions.
 
@@ -4270,10 +4319,33 @@ moves.
   (`AnalysisOutput::libctypes_refused`): on an image it refused, a declared
   `fopen` gets the width-stable `void *` signature, as an imported one does.
 
-  The default is `opaque`. No datatest loads a file, so the 675 assertions
+  The default is `glibc`. No datatest loads a file, so the 675 assertions
   cannot see this tier either way; the stage corpus can, and
-  `tests/stages/kuna-libctypes.xml` pins the row in both arms. The evidence for
-  the default is therefore the corpus type-recovery sweep: over the decbench
+  `tests/stages/kuna-libctypes.xml` pins the row in every arm (passes 15 and 16
+  the third round, `off` against the default). The evidence for `glibc` over
+  `opaque` is the decbench corpus at `-O0`, `-O2` and `-O2 -fno-inline` (87,514
+  functions, 5,947 bodies changed): 150 functions move onto a perfect type score
+  and 2 off it, 826 improve and 31 get worse, and 1,099 debug-info variables
+  gain their true type against 44 that lose it. Casts fall from 469,295 to
+  458,652 (25.23 to 24.67 per hundred statements), `field_0x` accesses through a
+  libc-named type from 3,439 to 603, and cast tokens on the lines that call a
+  ctype accessor from 2,288 to 5. Twenty programs built four ways each and
+  decompiled, their printed functions recompiled against the installed headers
+  and run, give the original's output in 70 of the 80 builds against 31 on the
+  `opaque` tables, and each of the ten left fails under `opaque` too. What
+  the 44 losses and 304 functions with more casts are is the frame merge, not
+  the tables: a slot the compiler reuses for the libc record and for something
+  else becomes one variable typed after the record (coreutils `dd` reads its
+  `stat` as a `sigaction`; `tar`'s `from_header` spills the
+  `__ctype_b_loc()` table pointer into the slot of a `char *`, which then prints
+  as `unsigned short **`), and `calleevote` carries such a variable into a
+  callee (22 parameters, against 171 the same vote types right). One loss is a
+  vote: `join`'s `get_line` reads `FILE::_flags` one byte wide through an
+  inlined `ferror_unlocked`, and `protoorder` takes a read inside a member as
+  evidence against the record, so the stream parameter stays `unsigned char *`.
+
+  `opaque` was the default before the third round, and the sweep that put it
+  there is still the evidence for naming the pointees at all: over the decbench
   slices at `-O0`, `-O2` and `-O2 -fno-inline`, naming these pointees moves 70
   functions to a perfect type score and one to a worse one — a `hash_do_for_each`
   callback whose own declaration spells the payload `void *` while its body only

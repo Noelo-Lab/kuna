@@ -630,6 +630,7 @@ impl Funcdata {
         };
 
         let mut state = MapState::new(Rc::clone(&space), &local_range, &param_range, default_unknown);
+        state.libc_records = self.get_arch().libctypes;
 
         // gatherVarnodes(*fd): a data-type hint per live (stack, off) Varnode.
         self.gather_varnodes(&space, &mut state);
@@ -1537,7 +1538,7 @@ fn addr_eq(a: &Address, b: &Address) -> bool {
 /// function reads from the slot (an unrecovered prototype has no store yet,
 /// so the entry read is the only evidence there), or an ordinary stack entry
 /// sharing its storage.
-fn local_param_range(fd: &Funcdata, space: &Rc<kuna_base::space::AddrSpace>) -> kuna_base::address::RangeList {
+pub(crate) fn local_param_range(fd: &Funcdata, space: &Rc<kuna_base::space::AddrSpace>) -> kuna_base::address::RangeList {
     use crate::dtype::type_class::TYPECLASS_HIDDENRET;
     let proto = fd.get_func_proto();
     let mut range = proto.get_param_range().clone();

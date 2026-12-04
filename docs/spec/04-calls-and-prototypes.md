@@ -9503,7 +9503,12 @@ A name with no layout behind it is not a commitment: the `FILE` shell
 `libctypes` interns says no more about the object than `void *` does, and the
 refusals below that read the pointee's members have nothing to read, so a
 `FILE *` is voted only where the shell carries its fields
-(`--option libctypes glibc`). Two types are the same when they are
+(`libctypes glibc`, the default on an x86-64 glibc ELF; never under `opaque`).
+That is how a callee comes to take the libc pointer every caller passes: over the
+decbench corpus the `glibc` layouts give 171 debug-info parameters their true
+libc pointer type this way and 22 a wrong one, the wrong ones where the caller's
+own variable is a slot it reuses for the libc record and for something else
+(coreutils `copy_attr`'s two path parameters become `stat *`). Two types are the same when they are
 one factory entry or have the same name and shape down the pointer chain; a
 layout comparison alone would equate two records that merely have the same size.
 Under `structheadless` a record the callee synthesized from reads past
