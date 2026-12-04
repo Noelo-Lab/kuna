@@ -1964,6 +1964,10 @@ pub struct Architecture {
     /// (output-changing: it adds named data and function symbols);
     /// `--option itaniumrtti on` enables it.
     pub analysis_itaniumrtti: bool,
+    /// (kuna `itaniumrtti on`) Also type the recovered classes: `<C>_vtbl`, the
+    /// layout from the accesses through `this`, and the members' `this` hint.
+    /// `itaniumrtti names` keeps the pass and clears this. Default **on**.
+    pub itaniumrtti_types: bool,
     /// Recover methods registered by Android JNI libraries.
     pub analysis_jniregister: bool,
     pub analysis_jnicalls: bool,
@@ -2850,6 +2854,7 @@ impl Architecture {
             analysis_flirt: false,
             analysis_rtti: false,
             analysis_itaniumrtti: false,
+            itaniumrtti_types: false,
             analysis_jniregister: true,
             analysis_jnicalls: false,
             analysis_ndkbinder: true,
@@ -3243,6 +3248,7 @@ impl Architecture {
         self.analysis_rtti = true; // MSVC RTTI / vftable recovery (PE-only pass)
         self.analysis_panicloc = true; // (kuna) default-on, Rust images only: the pass is registered for a rustc-detected image and the XML datatest path never runs an analysis pass (0/675)
         self.analysis_itaniumrtti = true; // (kuna, NOVEL) Itanium RTTI / vtable recovery (ELF-only pass)
+        self.itaniumrtti_types = true;
         self.analysis_aif = crate::kuna_aif::AifMode::Off; // Aggressive Instruction Finder gap-walk default-off; `aggressive` sets `strict`
         // (kuna, GH-299) AIF bracketed-candidate reject -- default-ON; inert without `aif`.
         // (kuna, GH-299) AIF filler reject -- default-ON; inert without `aif`.
@@ -3930,6 +3936,7 @@ impl Architecture {
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
         ctx.x64_syscall_memory_target = self.archid == "x86:LE:64:default:gcc";
         ctx.x64_float_lane = self.archid.starts_with("x86:LE:64:");
+        ctx.zext_word_writes = self.archid.starts_with("x86:LE:64:") || self.archid.starts_with("AARCH64:");
         ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
         ctx.syscall_regs_userops =

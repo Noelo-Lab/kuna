@@ -334,6 +334,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "addrtable" => on_off(conf.analysis_addrtable),
         "listing" => on_off(conf.analysis_listing),
         "fid" => if !conf.analysis_fid { "off" } else if conf.analysis_fid_strict { "strict" } else { "on" },
+        "itaniumrtti" => if !conf.analysis_itaniumrtti { "off" } else if conf.itaniumrtti_types { "on" } else { "names" },
         "armframes" => if !conf.analysis_armframes { "off" }
             else if conf.analysis_armframes_full { "on" } else { "inventory" },
         "x86listingswitch" => on_off(conf.analysis_x86listingswitch),

@@ -678,6 +678,13 @@ read a float argument register: an x86-64 `xmm0` written after a `pxor`, an
 ARM hard-float double forwarded or computed in `d0`, and a variadic callee
 that must not receive a leftover `xmm0`.
 
+`kuna-guardrunjoin.xml` loads the committed gcc -O2 `guardrunjoin` object and
+decompiles `ach`, whose tail call reads the eight-byte `XMM0_Qa` after the
+function wrote its low lane apart from the rest. Heritage joins the two halves
+for that read in front of the call's guard INDIRECTs, not between them and the
+call, so the call keeps its output and the function returns it instead of a
+variable nothing assigns.
+
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of
@@ -826,10 +833,13 @@ writeup, not here.
 | `kuna-extent-direct-branch.xml` | [Kuna #850](https://github.com/Noelo-Lab/kuna/issues/850) | S2 flow classification (in-extent direct and recovered indirect branches vs tail-call inference; out-of-extent veneer control) | `option tailcalljump on\|off` |
 | `kuna-conditional-tail.xml` | Authored bounded conditional forwarding | P2 flow classification (a known out-of-extent entry is called only on the taken path) | `option tailcalljump on\|direct\|off` |
 | `kuna-conditional-tail-stub.xml` | Authored conditional jumps into import stubs | P2 flow classification (an unbounded function's conditional jump to a stub, one jump through a fixed slot, is called on the taken path, and a value left in rax is not kept across the call; one to code keeps its flow) | `option tailcalljump on\|off` |
+| `kuna-slotdeindirect.xml` | Authored calls through a register loaded from an import slot | P9 `ActionDeindirect` with P4 call prototypes (an x86-64 or i386 import called through a register its IAT slot was loaded into takes the import's declared parameters when the call resolves; a call that writes fewer argument slots than the declaration states keeps its own) | always on |
 | `kuna-swiftdemangle.xml` | Swift name demangling | P1 environment-binding (the loader's symbol-name demangle seam + the ObjC pass's class-name rendering) | always on |
 | `kuna-itaniumvfunc.xml` | Authored Itanium slot naming | P1 external-refinement (a virtual slot is named `<C>::vfunc_<i>`, or `<C>::vfunc_for_<Base>_<i>` in a secondary sub-vtable, never after its vtable) | `option itaniumrtti off\|on` |
 | `kuna-swiftmetadata.xml` | Authored Swift runtime-metadata recovery | P1 external-refinement (the `swift5_*` reflection-section walk names accessors, vtable slots, witnesses and descriptors) | `option swiftmetadata on\|off` |
 | `kuna-itaniumctors.xml` | Authored Itanium constructor/destructor naming | P1 external-refinement (a function storing a class's vptr through `this` is `C::C`, or `C::~C` in the class's own vtable; a class without a virtual destructor, an inlining factory and optimized helpers a constructor or destructor was inlined into are left alone) | `option itaniumrtti off\|on` with `option listing on` |
+| `kuna-itaniumclasses.xml` | Authored Itanium class types | P1 external-refinement (a single-inheritance class gets a `<C>_vtbl` and, sized by its deleting destructor's `operator delete(this, N)`, a layout from the accesses through `this`; its members take an unlocked `C *this`; multiple inheritance, an unsized class's type and a by-value return slot are left alone; `names` keeps the names and none of the types) | `option itaniumrtti off\|names\|on` with `option listing on` |
+| `kuna-itaniumrtti-gotslot.xml` | Authored ARM32 GOT slot beside a typeinfo | P1 external-refinement (a sub-vtable header word a dynamic relocation writes is no offset-to-top, so a GOT slot holding a typeinfo address names no slots; a real vtable in the same library is still recovered) | default `itaniumrtti on` with `option listing on`, one pass (a strict fix) |
 | `kuna-swifttypes.xml` | Authored Swift type layouts | P1 external-refinement (struct and class layouts from static type metadata; the `self` of getters pinned to the `swiftself` register) | `option swifttypes on\|off` |
 | `kuna-swifticf.xml` | Authored Swift names on folded code | P1 external-refinement (a function several metadata records claim is named after what they agree on, or not at all, and takes no type's `self`) | `option swiftmetadata on\|off` |
 | `kuna-swiftcall.xml` | Swift calling convention | P1 external-refinement (methods, initializers, accessors and witnesses bound to the `__swiftcall` model derived from the compiler spec's default with a typed `self` hint; P4 throwing calls hand back the `swifterror` register) | `option swiftcall on\|off` |
@@ -1194,6 +1204,15 @@ Different namespaces and a longer similarly named function retain their callers.
 `int` returns 4 bytes on x86-64, not the whole of rax: `next_byte` inlines
 `getc_unlocked` and refills through `int __uflow(FILE *)`, whose upper half of
 rax is undefined. `kuna-regpiece.xml` pins the same fix on `sh_openpipe`.
+
+`kuna-tailcycle-intreturn.xml` checks the same width when the declared `int`
+is returned beside another call's result: two functions that tail-call each
+other and a declared `int forward_byte`, the shape of readline's
+`rl_forward_char`. The partner's call output narrows with the RETURN, so both
+return `int4` and the declared call is not zero-extended. A second chunk
+covers an indirect tail call and a signed and an unsigned declared result side
+by side. `kuna-tailcycle-pairreturn.xml` pins the i386 case that does not
+narrow: a declared `long long` in `edx:eax` keeps the whole pair.
 
 `gh1922-declared-caller-readarg-thumb.xml` checks Thumb callers with declared
 fixed parameter lists that save `r3` as gcc's alignment pad (`push {r3, lr}`):

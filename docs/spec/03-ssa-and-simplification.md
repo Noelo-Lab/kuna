@@ -326,6 +326,24 @@ smaller size, the stale MULTIEQUAL/INDIRECT/return-COPY markers from the earlier
 pass are deleted and the old outputs re-derived as SUBPIECEs of the new full
 range (`heritage.rs (Heritage::remove_revisited_markers)`).
 
+**The join of a refined read stays in front of a guard run (kuna).** A read of
+a refined range becomes the PIECE of its pieces, inserted in front of the op
+that reads it (`heritage.rs (Heritage::concat_pieces)`). Upstream inserts it
+directly before that op. When the op is a CALL, the INDIRECTs that guard the
+call already stand there, so the PIECE landed between them and the CALL: it
+read the pieces after the call's own INDIRECTs, its creation of the return slot
+among them, and the walk that collects the call's output trials, which runs
+back from the CALL over INDIRECTs only (chapter 04, `ActionActiveReturn`),
+stopped at it, so the call kept no output and its creation was left as a
+variable nothing assigns. A pass that reads the 8-byte `XMM0_Qa` as a tail
+call's argument after the function wrote the low lane apart from the rest
+splits that range: gcc -O2's glibc-shaped `acoshf` (`addss %xmm1,%xmm0; jmp
+lg`) printed `lg(CONCAT44((int)(a0 >> 0x20),v2),..); return v2;` with `v2`
+never assigned. The PIECEs now go in front of the guard run, as
+`op_insert_before` places any other op, and the call returns its result
+(`tests/stages/kuna-guardrunjoin.xml`). Its argument is still the input there,
+not the sum the binary passes.
+
 **Refining a revisited range (kuna, #1034).** The two meet when a later pass's
 access joins ranges an earlier pass heritaged apart: an 8-byte read at
 `rsp+0x13`, seen only once a spilled pointer resolves, joins the slots at
@@ -2166,7 +2184,16 @@ records the low input's size as the bytes consumed of every unlocked RETURN it
 reaches (`FuncProto::set_return_bytes_consumed`), and of each argument slot of
 an unlocked call whose inputs are settled (`set_input_bytes_consumed`). Dead
 code then consumes only those bytes and sub-variable flow trims the RETURN to
-the call's value, so the function returns `int`-width on every path. Where
+the call's value, so the function returns `int`-width on every path. A path
+that returns another call's result is narrowed with it: the RETURN pull traces
+back into that call and narrows its output (`try_call_return_push`, below), so
+a function that tail-calls a declared `int` on one path and an unlocked call on
+another (readline's `rl_forward_char`, beside `int rl_forward_byte` and its
+partner `rl_backward_char`) returns `int`, not `unsigned long` with
+`return (unsigned int)rl_forward_byte(..)`. The partner narrows only if one of
+its own paths returns a declared `int`: `rl_backward_char` tail-calls
+`rl_backward_byte`, whose prototype nothing declares, so it keeps `unsigned
+long`. Where
 another path returns all of the register, which a function returning the
 call's `int` unextended does only when it returns nothing (gnulib's `void
 version_etc_arn` leaves an unrelated 8-byte value in rax on one path), the return
@@ -3117,7 +3144,24 @@ not refuse but *patch*: the trace records a pull/push patch at the boundary
 (`try_call_pull`/`try_return_pull`/`try_switch_pull`/`try_call_return_push`),
 and `do_trace` additionally refuses to commit when **zero pull points** were
 found — a rewrite whose small value never actually escapes the shadow graph
-would churn the IR for no output gain. (kuna) A call pull whose dropped bits
+would churn the IR for no output gain. A value traced back to the output of a
+CALL is a push (`try_call_return_push`, upstream `tryCallReturnPush`): when the
+logical value is the low part, at least a byte, and nothing outside it is
+consumed, the call's output becomes the narrow value and a ZEXT of it stands in
+for the old output until dead code removes it. A call whose prototype locks its
+output, or whose output trials are still being scored, refuses. Any trace may
+end at a call this way, not only a RETURN pull: a caller that keeps only the
+low bytes of a call's result reads the call at that width, so `u_int len =
+sshbuf_len(b)` declares an `unsigned int`, a `uint32_t` caller of an unstated
+callee does not mask it (`v1 & 0xffffffff`), an ARM caller tests a `bool`
+callee's result as a byte, and a function returning a declared `int` on one
+path and an unlocked call's result on another returns `int` instead of
+printing the declared call zero-extended. An indirect call narrows the same way
+as a direct one, and the declared `int` and `unsigned` results of two calls
+beside an unlocked one give a single 4-byte return. A declared result that
+fills a register pair (i386 `long long` in `edx:eax`) marks no byte unconsumed,
+so the RETURN keeps the pair and the unlocked call beside it keeps both halves.
+(kuna) A call pull whose dropped bits
 are known zero, because the wide input's non-zero mask lies inside the logical
 mask, is recorded on the call's spec when the rewrite commits
 (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_truncarg.rs (note_trimmed_arg)`),

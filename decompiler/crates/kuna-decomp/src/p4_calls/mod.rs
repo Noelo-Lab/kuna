@@ -26,6 +26,7 @@ pub mod kuna_calleestackargs; // (kuna `calleeargs`) the stack-argument bytes an
 pub mod kuna_calleepurge; // (kuna) an x86-32 callee's stack purge read off its RET
 pub mod kuna_stackcookie; // (kuna) the frame cookie MSVC stores on the stack is no argument
 pub mod kuna_slotargs; // (kuna) a call through an import slot takes the declared parameters its caller's writes back
+pub mod kuna_slotdeindirect; // (kuna) a call through a register loaded from an import slot takes the import's declaration on de-indirection
 pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer is the solver's equation, not an early INT_ADD
 pub mod kuna_calleeprotostack; // (kuna) a declared callee's prototype states its stack contract
 pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argument sized at the call site
@@ -92,6 +93,7 @@ pub mod kuna_armfloatreturn; // (kuna) an ARM hard-float function returns and ta
 pub mod kuna_x87return;
 pub mod kuna_narrowext; // (kuna) a narrow integer argument or return value is extended as the ABI states
 pub mod kuna_narrowret; // (kuna) a call reads the narrow value its callee returns zero-extended
+pub mod kuna_wordreturn; // (kuna) a constant a 32-bit write leaves in the 64-bit return register is the returned word
 pub mod kuna_narrowargs; // (kuna) a parameter whose body reads only its low bytes is declared that narrow
 pub mod kuna_entryreads; // (kuna) the incoming registers a function's own body reads
 pub mod kuna_callerargs; // (kuna) a 32-bit ARM parameter every caller passes narrow is declared that narrow

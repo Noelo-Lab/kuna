@@ -491,7 +491,6 @@ impl Action for ActionDefaultParams {
         // borrow the architecture's declared-callee map / type factory / space
         // manager while `data`'s call specs are mutated.
         let arch = data.get_arch().clone();
-        let default_fp = arch.default_fp().cloned();
         let witness_tables = crate::kuna_valuewitness::tables(&arch);
         let mut ordered: Option<Vec<crate::context::OpId>> = None;
         let size = data.num_calls();
@@ -580,47 +579,14 @@ impl Action for ActionDefaultParams {
                 } else if custom_output_only.is_some() {
                     None
                 } else {
-                    match (callee_pieces, default_fp.clone(), arch.types()) {
-                        (Some(pieces), Some(dfp), Some(types)) => {
-                            let mut fp = crate::fspec::FuncProto::new();
-                            // The host-declared model wins over defaultfp when
-                            // present (Phase 3); a declaration that names none
-                            // follows the image's float convention.
-                            let seed_model = callee_model
-                                .or_else(|| {
-                                    crate::kuna_armfloatreturn::declared_helper_model(&arch, &pieces.name).or_else(|| {
-                                        crate::kuna_armfloatreturn::declared_helper_model(&arch, data.get_call_specs(i).get_name())
-                                    })
-                                })
-                                .or_else(|| crate::kuna_typedcallabi::undeclared_model(&arch, &pieces))
-                                .or_else(|| crate::kuna_armfloatreturn::helper_model(&arch, &pieces.name))
-                                .unwrap_or(dfp);
-                            match fp.seed_locked_from_pieces(
-                                &pieces,
-                                seed_model,
-                                void_ty.clone(),
-                                types,
-                                arch.manage(),
-                            ) {
-                                // (kuna) `calleeprotostack`: a locked parameter
-                                // list under a model that leaves its extrapop
-                                // unknown states how much the callee pops.  See
-                                // [`crate::p4_calls::kuna_calleeprotostack`].
-                                Ok(()) => {
-                                    crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(
-                                        &mut fp,
-                                    );
-                                    let op = data.get_call_specs(i).get_op();
-                                    (!own_slot || crate::p4_calls::kuna_slotargs::backed(data, op, &fp))
-                                        .then(|| Rc::new(fp))
-                                }
-                                // The callee storage assignment hit an un-ported boundary: fall
-                                // back to the default-model recovery for this call site.
-                                Err(_) => None,
-                            }
-                        }
-                        _ => None,
-                    }
+                    // The host-declared model wins over defaultfp when present
+                    // (Phase 3); a storage assignment that fails falls back to
+                    // the default-model recovery for this call site.
+                    callee_pieces.and_then(|pieces| {
+                        let fp = crate::p4_calls::kuna_slotdeindirect::seed(data, i, &pieces, callee_model)?;
+                        let op = data.get_call_specs(i).get_op();
+                        (!own_slot || crate::p4_calls::kuna_slotargs::backed(data, op, &fp)).then(|| Rc::new(fp))
+                    })
                 };
                 match callee_proto {
                     Some(calleeproto) => {
@@ -669,6 +635,7 @@ impl Action for ActionDefaultParams {
                         }
                     }
                 }
+                crate::p4_calls::kuna_slotdeindirect::note_backing(data, i);
                 // C++ `fc->copy(otherfunc->getFuncProto())` carries the callee's
                 // own extrapop, which `option extrapop <n> <name>` may have set.
                 if has_funcdata {
