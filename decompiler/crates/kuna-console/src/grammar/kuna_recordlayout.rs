@@ -67,16 +67,22 @@ pub(super) fn lay_out(
     members: &[(Rc<Datatype>, Layout)],
     record: Layout,
     union: bool,
+    flexible_tail: bool,
 ) -> Option<(Vec<int4>, int4, int4)> {
     let mut offsets = Vec::with_capacity(members.len());
     let (mut end, mut align) = (0i64, i64::from(record.align.max(1)));
-    for (ty, own) in members {
+    let flex_index = flexible_tail.then(|| members.len().saturating_sub(1));
+    for (i, (ty, own)) in members.iter().enumerate() {
         let packed = record.packed || own.packed;
         let natural = if packed { 1 } else { ty.get_alignment().max(1) };
         let member = i64::from(natural.max(own.align));
         let offset = if union { 0 } else { round_up(end, member) };
         offsets.push(int4::try_from(offset).ok()?);
-        end = end.max(offset + i64::from(ty.get_align_size()));
+        if flex_index == Some(i) {
+            end = end.max(offset);
+        } else {
+            end = end.max(offset + i64::from(ty.get_align_size()));
+        }
         align = align.max(member);
     }
     Some((offsets, int4::try_from(round_up(end, align)).ok()?, int4::try_from(align).ok()?))
@@ -227,10 +233,13 @@ impl<'a> CParse<'a> {
         declist: &[(TypeDeclarator, Layout)],
         record: Layout,
     ) -> KunaResult<Rc<Datatype>> {
+        let flexible_tail = !union && declist.last().is_some_and(|(decl, _)| decl.is_flexible_array());
         let mut members = Vec::with_capacity(declist.len());
-        let mut flags: uint4 = 0;
-        for (decl, own) in declist {
-            if !decl.is_valid()? {
+        let mut flags: uint4 = if flexible_tail { kuna_decomp::dtype::flags::variable_length } else { 0 };
+        for (i, (decl, own)) in declist.iter().enumerate() {
+            let is_flex = flexible_tail && i + 1 == declist.len();
+            let valid = if is_flex { decl.is_valid_flexible()? } else { decl.is_valid()? };
+            if !valid {
                 return self.layout_error(if union { "Invalid union declarator" } else { "Invalid structure declarator" });
             }
             if decl.get_num_bits() != 0 {
@@ -241,7 +250,7 @@ impl<'a> CParse<'a> {
             while let Some(element) = base.get_array_base() {
                 base = element;
             }
-            if base.is_incomplete() || ty.get_metatype() == type_metatype::TYPE_VOID {
+            if base.is_incomplete() || base.get_metatype() == type_metatype::TYPE_VOID {
                 return self.layout_error("Record field has incomplete by-value type");
             }
             if union && decl.get_identifier().is_empty() {
@@ -252,7 +261,7 @@ impl<'a> CParse<'a> {
             }
             members.push((ty, *own));
         }
-        let Some((offsets, size, align)) = lay_out(&members, record, union) else {
+        let Some((offsets, size, align)) = lay_out(&members, record, union, flexible_tail) else {
             return self.layout_error("A record larger than 2 GiB is not supported");
         };
         let fields: Vec<TypeField> = declist
