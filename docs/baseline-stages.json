@@ -926,7 +926,7 @@
     "data:DUPLABELS #2: the second copy has its own label",
     "data:DUPLABELS #3: the first copy calls intarith",
     "data:DUPLABELS #4: the converted integer path jumps to the first copy",
-    "data:DUPLABELS #5: the default path jumps to the copy that stores v3",
+    "data:DUPLABELS #5: the default path jumps to the copy that stores v5",
     "data:DUPLABELS #6: the second copy stores the tag the path chose",
     "data:DWARF function value agrees with its qualified definition",
     "data:DWARFVARIANTS #10: the overlaying Result keeps its recovered tag field",
