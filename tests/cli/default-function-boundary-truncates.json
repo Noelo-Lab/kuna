@@ -18,7 +18,7 @@
     ],
     "stdout_matches": [
       "return\\s+7;",
-      "return\\s+0xffffffff;"
+      "return\\s+-1;"
     ]
   },
   "target": {

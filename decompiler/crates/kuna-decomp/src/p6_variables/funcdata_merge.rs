@@ -422,6 +422,9 @@ impl MergeContext for Funcdata {
     fn stack_copy_moves_write(&self, storage: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_stackvalueorder::moves_write(self, storage, value)
     }
+    fn slot_load_sees_write(&self, slot: HighVariableId, value: HighVariableId) -> bool {
+        crate::p6_variables::kuna_slotloadorder::load_sees_write(self, slot, value)
+    }
     fn high_is_input(&mut self, high: HighVariableId) -> bool {
         self.with_high_split(|hb, ctx| hb.get_mut(high).map(|h| h.is_input(ctx)).unwrap_or(false))
     }

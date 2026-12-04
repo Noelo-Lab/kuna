@@ -3211,7 +3211,7 @@ fn preferred_zext_size(in_size: int4) -> int4 {
 /// subflow.doReplacement(); return 1;`).
 ///
 /// Returns `1` if the transform was constructed AND applied, `0` otherwise.
-fn run_subflow(
+pub(crate) fn run_subflow(
     data: &mut Funcdata,
     root: VarnodeId,
     mask: uintb,
