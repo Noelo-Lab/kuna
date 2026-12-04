@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6327,
-    6327
+    6332,
+    6332
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1727,6 +1727,11 @@
     "data:IMPLIEDREFS #1: at the shipped bound 2 a value with three readers is declared",
     "data:IMPLIEDREFS #2: the declared value is then read at all three uses",
     "data:IMPLIEDREFS #3: `option impliedrefs 4` drops the declaration and inlines the load at each use",
+    "data:IMPORTSLOTVALUES #1: off, both architectures print each typed slot's value as the slot",
+    "data:IMPORTSLOTVALUES #2: on, a function import's slot value is the function",
+    "data:IMPORTSLOTVALUES #3: on, the other function import too",
+    "data:IMPORTSLOTVALUES #4: on, a data import's slot value is its address",
+    "data:IMPORTSLOTVALUES #5: an untyped import's slot keeps its name in every pass",
     "data:INDEXALIASGUARD #1: both passes recover the same four-word stack accumulator, so only its initialisation is in question",
     "data:INDEXALIASGUARD #2: both passes XOR it through the walking pointer, so the reads never moved",
     "data:INDEXALIASGUARD #3: both passes read the finished accumulator bit by bit",

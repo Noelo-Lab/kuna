@@ -1764,6 +1764,34 @@ clang --target=aarch64-linux-gnu -O1 -fPIC -shared -fuse-ld=lld -nostdlib \
 `imported_counter` / `environ` / `stdout`; off they are `*dat_<slot>`.
 `exported_value` / `&exported_value` read the same either way.
 
+### `elf_slotvalues_x86_64.so` / `elf_slotvalues_aarch64.so` — an import's address from its slot
+
+Two `-fPIC` shared objects (~4 KB each) built from `elf_slotvalues.c`, for the
+slot-value arm of `importdata` (`tests/stages/kuna-importslotvalues.xml`). `setup`
+stores `read`'s and `memcpy`'s addresses, `&imported_counter` and `hook`'s address
+into hidden globals, each loaded from the import's `R_*_GLOB_DAT` slot. Each is
+linked against a stub library built from `elf_slotvalues_stub.c`, so the
+undefined symbols take the types its definitions give them: `read` and `memcpy`
+`STT_FUNC`, `imported_counter` `STT_OBJECT`. `hook`, weak and defined nowhere,
+stays `STT_NOTYPE`. The stub is not committed; the fixtures name it only as
+`DT_NEEDED`. Built with zig 0.16.0:
+
+```
+for t in x86_64 aarch64; do
+  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -Wl,--build-id=none \
+         -Wl,-soname,libslotvalues_stub.so -o libslotvalues_stub_$t.so elf_slotvalues_stub.c
+  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -Wl,--build-id=none \
+         -o elf_slotvalues_$t.so elf_slotvalues.c libslotvalues_stub_$t.so
+done
+```
+
+**Pinned VMAs.** x86-64: `setup`@`0x1420`; slots `read`@`0x2530`,
+`memcpy`@`0x2538`, `imported_counter`@`0x2540`, `hook`@`0x2548`. AArch64:
+`setup`@`0x10404`; slots `0x20518`/`0x20520`/`0x20528`/`0x20530`. With
+`importdata` on, `setup` prints `g_read = read;`, `g_copy = memcpy;`,
+`g_counter = &imported_counter;` and `g_hook = dat_<slot>;`; off, every store
+reads `dat_<slot>`.
+
 ### `macho_objc_meta_arm64` — categories, a protocol, ivars
 
 `macho_objc_meta_arm64` (arm64, ~51 KB) is the fixture for the ObjC category /

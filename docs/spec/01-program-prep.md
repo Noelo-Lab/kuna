@@ -2705,6 +2705,16 @@ funcsym stream:
   The commit also records each slot whose FunctionSymbol ends up no-return, and
   the flow makes a call through one direct (chapter [02](02-lift-and-flow.md)),
   so resolving it does not restart the function.
+  The pass also says what each slot's import is, from its undefined symbol's
+  type: a data object (`STT_OBJECT`, `STT_TLS`) joins the Mach-O data slots in
+  `data_import_slots`, and a function (`STT_FUNC`) goes in
+  `function_import_slots`, so a read of the slot's own value prints `&<import>`
+  or `<import>` (chapter [09](09-emission.md)). An untyped symbol, which a link
+  against no library that defines it leaves (a weak import, or every import of
+  a `-nostdlib` object), is neither. On every architecture neither is a slot
+  outside a read-only or RELRO-sealed segment (`sealed_slot`, the same test
+  `stable_slot` below makes on x86), which the program can reassign after
+  relocation: a `-z norelro` link keeps every slot's name.
   On x86 these address-keyed facts also require the whole slot to be in one
   readable file-backed load segment, either read-only or sealed by RELRO
   (`stable_slot`). A writable slot can be reassigned after relocation, so a
