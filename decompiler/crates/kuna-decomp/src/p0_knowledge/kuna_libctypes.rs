@@ -56,7 +56,8 @@ pub const LIBCTYPES_ENV: &str = "KUNA_LIBCTYPES";
 ///
 /// The two enabled values differ only in what is inside the shell, never in
 /// which slots are named: `opaque` interns a sized, fieldless, incomplete
-/// struct, so `f->_IO_read_ptr` renders as `f->field_0x8`; `glibc` fills the
+/// struct, so `f->_IO_read_ptr` renders as a word at its offset,
+/// `((unsigned char **)f)[1]`; `glibc` fills the
 /// nine aggregates whose layout is PUBLIC in the installed headers with their
 /// real x86-64 fields, so the same access renders under its own name and the
 /// loaded value carries the field's type.

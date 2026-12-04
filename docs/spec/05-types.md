@@ -869,6 +869,22 @@ accessor, is not this rule's business. The variables the spill slot itself forms
 table type: the slot's address is taken, so every value it ever holds is one
 variable, and a variable is typed by its most specific member.
 
+(kuna) **A libc record without members is an incomplete type.** A libc record
+the table names but does not lay out (`kuna_libcfit::incomplete`: `sockaddr`,
+`obstack`, `termios`, `utmp` and others under the default, and every named
+record under `libctypes opaque`) is a
+sized struct with no fields, and the header kuna prints declares it as an
+incomplete typedef. `AddTreeState::calc_subtype` used to pretend a field sat at
+any offset inside such a struct, so a pointer plus a constant became a `PTRSUB`
+that printed as `pai->ai_addr->field_0x2`, which compiles against neither the
+real headers nor kuna's own. An offset into such a record now leaves the
+addition alone, and the access prints as a word at a byte offset
+(`((unsigned short *)pai->ai_addr)[1]`, or `*(unsigned int *)(v4 + 0x18)` for
+the `sin6_scope_id` of a `sockaddr_in6`, past the 16 bytes of a `struct
+sockaddr`). This is a correctness fix with no option, and it applies only to the
+names `libctypes` can mint, so a laid-out record and a structure kuna
+synthesizes still name the field at an offset that falls in a gap.
+
 (kuna) **A variadic argument in a floating-point register.** The variadic part
 of a declared prototype has no parameter, so `get_input_local` has no type to
 offer for its arguments, and a value with no other evidence kept an integer

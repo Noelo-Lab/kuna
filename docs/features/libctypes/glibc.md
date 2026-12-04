@@ -2,8 +2,9 @@
 
 `opaque` gives each named libc aggregate its real width and no members. That is enough to keep the pointer-arithmetic seam honest, and
 it says nothing about what is at an offset: the refill body of an inlined `getc`
-reads `f->field_0x8`, and the value it loads is `unsigned char *` only because
-the cast that used to be there said so.
+reads `f->field_0x8` (since the incomplete-type fix, the word `((unsigned char
+**)f)[1]`), and the value it loads is `unsigned char *` only because the cast
+that used to be there said so.
 
 `glibc`, the default on an x86-64 glibc ELF, installs the real x86-64 members of
 the aggregates whose layout the platform publishes in an installed header and an

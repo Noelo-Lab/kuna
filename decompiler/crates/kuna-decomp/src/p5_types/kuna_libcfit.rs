@@ -290,6 +290,13 @@ pub(crate) fn laid_out(t: &Datatype) -> bool {
         && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
 }
 
+/// Is `t` a libc record `libctypes` names but gives no members (an incomplete type)?
+pub(crate) fn incomplete(t: &Datatype) -> bool {
+    t.get_metatype() == type_metatype::TYPE_STRUCT
+        && t.num_depend() == 0
+        && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
+}
+
 /// The ctype accessors' `unsigned short **` and `int **`.
 fn is_pointer_pair(ct: &Datatype) -> bool {
     let Some(inner) = ct.get_ptr_to().filter(|p| p.get_metatype() == type_metatype::TYPE_PTR) else {
