@@ -411,6 +411,10 @@ pub struct Architecture {
     /// upstream `TypeFactory::getTypePointerNoDepth`'s rule (`type.cc:1509`)
     /// applied at the propagation funnel rather than only at LOAD/STORE.
     pub ptrdepthcap: bool,
+    /// (kuna `ptrptr`) Type the address a pointer is loaded from or stored
+    /// through as `T **` when the address family reads as an array of
+    /// pointers.  See [`kuna_ptrptr`](crate::p5_types::kuna_ptrptr).
+    pub ptr_ptr: bool,
     /// (kuna `calltargettype`) Give an indirect call's target the
     /// function-pointer type the call states (`kuna_calltargettype`).
     pub call_target_type: bool,
@@ -2533,6 +2537,7 @@ impl Architecture {
             memset_recover: false,
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
+            ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
             call_target_type: false, // (kuna) option calltargettype; reset_defaults sets the shipped default
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
@@ -3105,6 +3110,7 @@ impl Architecture {
         self.float_globals = true; // (kuna) option floatglobals default-on
         self.call_target_type = true; // (kuna) option calltargettype default-on; acts only with `ctypes` on, and `option calltargettype off` keeps the upstream `code *` spellings
         self.ptrdepthcap = false; // (kuna) DIV-108: default-OFF in the catalog because it changes INFERRED types and the datatest corpus pins the upstream spellings; ON in the `aggressive` preset, which `auto` selects under 500 KiB, so the cap is the default rendering for every real binary
+        self.ptr_ptr = true; // (kuna) option ptrptr default-on: see the phases.toml row
         self.bool_byte = true; // (kuna) option boolbyte default-on: measured 0/675 datatest assertions moved, stages PARITY OK, decbench type_match improved with none worse, speed within budget; docs/features/boolbyte/record.json carries the evidence
         self.arm_constant_shift = crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off;
         self.arm_shift_guard = crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Wide; // (kuna) option armshiftguard default `wide`: only the counts of a lowered double-word shift keep the guard; `needed` adds every count not proven below 32, `always` every guard
@@ -3853,6 +3859,7 @@ impl Architecture {
         ctx.memset_recover = self.memset_recover; // GH-9230/1537 memsetrecover
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
+        ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
         if self.float_globals {

@@ -3894,6 +3894,28 @@ live_true = "on"
 live_false = "off"
 
 [[settable]]
+option = "ptrptr"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P5"
+subphase = "type-propagation"
+strength = "HARD"
+rewind = "P5"
+issue = "ty1203-ptrptr"
+summary = "Type an array of pointers as a pointer to a pointer. `TypeOp::propagateToPointer` (typeop.cc:187) types the address of a LOAD or STORE from the value moved through it, and when that value is itself a pointer it passes back `unknownN *`, never `T **`: the loaded `char *` keeps its type, the array it came from does not, so `argv` is declared `unsigned long *` and every element prints through a cast (`strcoll((char *)*a0,(char *)*a1)`, `matches((char *)*a1,\"list\")`, `*a2 = (unsigned long)ptr`). With the option on, `kuna_ptrptr::pointer_to_pointer` builds that one level under the depth rule of `TypeFactory::getTypePointerNoDepth` (type.cc:1509): the value must point at a concrete type that is not itself a pointer, unknown or code, so the lattice is never asked for a third level and a self-referential node (`p = *p`, an `unknownN *` value) keeps upstream's fixed point. A record is not an array, so the address family -- the base the access peels to through copies, casts and offsets, and everything reached from it the same way -- must also read as an array of pointers: every LOAD and STORE through it is one pointer wide, and no element is used as an integer (multiplied, divided, shifted, masked, compared signed or with a non-zero literal, truncated, handed to a parameter a declared prototype types as an integer) or written with a small literal, a value an integer operation computes, or the result of a call that returns an integer. The candidate is offered to the same `type_order` test every propagation edge applies, so a more specific type already on the address is kept."
+use_when = "On by default. Turn it off to get upstream's `unsigned long *` declaration and the casts on every element back, when a script matches the older text, or when a word array the program fills with pointers and integers alike (a tagged word, a union of a pointer and a count) is read here as an array of pointers."
+example = "option ptrptr off"
+source_decompiler = "ida"
+inspiration = "IDA Pro declares `int rl_qsort_string_compare(const char **a1, const char **a2)` and prints `strcoll(*a1, *a2)` where kuna printed `strcoll((char *)*a0,(char *)*a1)` with both parameters `unsigned long *`; on decbench the pointer-to-pointer parameters were the class where IDA led kuna by the widest margin"
+change_kind = "type-inference"
+tier = "transform"
+symptoms = "argv is declared unsigned long * and every use prints (char *)*a1|a char ** out-parameter is declared unsigned long * and written as *a2 = (unsigned long)p|a value loaded through a pointer is cast to char * at every use|(char *)a1[1] where the source indexes an array of strings|realloc((void *)*a0,n) on a void ** parameter"
+live_field = "ptr_ptr"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
 option = "calltargettype"
 values = "on|off"
 default = "on"
