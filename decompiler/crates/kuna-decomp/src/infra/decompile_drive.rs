@@ -3024,7 +3024,9 @@ pub struct VarInfo {
     pub arg_index: Option<usize>,
     /// 1-based pseudocode lines containing markup-backed references to this variable.
     pub line_numbers: Vec<usize>,
-    /// Machine instruction addresses associated with those pseudocode lines.
+    /// Machine instruction addresses associated with those pseudocode lines; for a
+    /// line that shows a frame local only by address (`&v1`), the instruction the
+    /// reference sits on when that instruction computes the address.
     pub addresses: Vec<u64>,
     /// (kuna `slotsplit`) A piece `slotsplit` cut from a wider frame row, other
     /// than the first piece of that row: the rows without it are the rows
@@ -3231,6 +3233,7 @@ impl CodeProvenance {
         variables: &mut [VarInfo],
     ) -> Vec<BTreeSet<u64>> {
         let storage = kuna_varrefs::StorageIndex::new(fd, variables);
+        let local_refs = crate::kuna_localrefs::LocalReferences::of(arch, fd);
         let mut declarations = None;
         variables
             .iter_mut()
@@ -3245,6 +3248,27 @@ impl CodeProvenance {
                 let evidence = self.evidence_for_refs(&refs);
                 variable.line_numbers = evidence.line_numbers;
                 variable.addresses = evidence.addresses;
+                let local = match (variable.is_param, variable.stack_offset) {
+                    (false, Some(offset)) if variable.kind() != "register" => {
+                        local_refs.for_frame_row(fd, offset, variable.size)
+                    }
+                    _ => &[],
+                };
+                if local.is_empty() {
+                    return refs;
+                }
+                let mut lines: BTreeSet<usize> = variable.line_numbers.iter().copied().collect();
+                let mut addresses: BTreeSet<u64> = variable.addresses.iter().copied().collect();
+                crate::kuna_localrefs::extend_evidence(
+                    local,
+                    |varref| self.variable_uses.get(&varref).map(|e| e.line_numbers.clone()),
+                    &mut lines,
+                    &mut addresses,
+                );
+                variable.line_numbers = lines.into_iter().collect();
+                variable.addresses = addresses.into_iter().collect();
+                let mut refs = refs;
+                refs.extend(local.iter().map(|&(varref, _)| varref));
                 refs
             })
             .collect()

@@ -2406,9 +2406,12 @@ mod tests {
         // and kuna-wordreturn / a constant word returned in the 64-bit return register is the returned int
         // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
         // and kuna-devirtualize-slot / a value stays out of a frame slot a computed read may still see
+        // and kuna-typemerge / typemerge off keeps two same-typed values apart, evident an -O0 frame slot whole
+        // and structheadless-any / a record read past its start in any function, a comparator's kept void *
+        // and kuna-ptrptr / an array of pointers is a pointer to a pointer
         // and kuna-riscv64-int-float-struct, kuna-riscv32-int-float-struct / an integer + float struct in a0 + fa0
         // and kuna-riscv-narrow-float-struct / a soft- or single-float RISC-V image keeps the integer convention for them
-        assert_eq!(count, 1019, "corpus file count drifted");
+        assert_eq!(count, 1023, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
