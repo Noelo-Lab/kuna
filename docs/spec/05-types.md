@@ -1993,13 +1993,12 @@ all. A one-field record answers only for its own shape in the ledger below, and
 it gives way to the record every caller passes (`points_at_lone_record`).
 
 **A record read past its start (`structheadless`).** "No access at offset 0"
-has a second exception, off by default. Under `closed` a parameter read at two
-or more constant offsets, none of them zero, is a record in the same closed
-functions the lone field is (`kuna_structheadless.rs (admits)`), when nothing
-outside the function gave the parameter its pointee (`pointee_is_given`, as
-above) and the parameter did not take the type its callers state for it: a
-`char **` read only at `argv[1]` and `argv[2]` is the vector its callers pass,
-not a record past its start. Everything else a parameter is held to still applies -- already a
+has a second exception, on by default (`any`). A parameter read at two or more
+constant offsets, none of them zero, is a record (`kuna_structheadless.rs
+(admits)`) when nothing outside the function gave the parameter its pointee
+(`pointee_is_given`, as above) and the parameter did not take the type its
+callers state for it: a `char **` read only at `argv[1]` and `argv[2]` is the
+vector its callers pass, not a record past its start. Everything else a parameter is held to still applies -- already a
 pointer, no named pointee, no index, integer use or phi, inside `0x8000`, not an
 array run -- and so does the condition `locals` adds for a view it knows is
 partial: no address may be formed at or past the end of every access
@@ -2012,28 +2011,40 @@ field at its own offset. It is the common shape of a record a function reads onl
 `-O0`'s `sub_53e7` reads `struct fileinfo`'s `stat.st_mode`, `linkmode` and
 `linkok` at 0x30, 0xac and 0xb9 and nothing at 0, and prints each read as a
 cast of a `void *` (`((unsigned int *)a0)[0x2b]`); `statx_to_stat`
-reads eighteen members of a `struct statx` and not `stx_mask`. Over the 45
-castbench binaries (x86-64 coreutils, grep, gzip, diffutils, tar and findutils at
-`-O0`, `-O2` and `-O2 -fno-inline`) 1,238 parameters were declined for this
-reason alone, against 1,716 accepted. The closed condition is what keeps the
-callbacks out, for the reason it keeps them out of the lone field: joined to DWARF,
-the headless parameters of closed functions are 883 struct pointers, no `void *`,
-two `char **` and three integers (75 more are `-O2` parameters DWARF gives only
-through an abstract origin); the two `char **` are coreutils `tail`'s
-`parse_obsolete_option (argc, argv, ...)`, whose callers state `char **` through
-`calleevote` (chapter [04](04-calls-and-prototypes.md)), and the vote keeps
-them. Those of functions whose address is stored are
-202 struct pointers and 53 `void *` -- the `qsort` comparators and hash callbacks
-whose contracts declare `void *`. What the closed condition cannot see is a
-`void *` in an API the program calls directly: bzip2's `BZ2_bzReadClose` takes a
-`BZFILE *`, which is `void`, and casts it to its own `bzFile *` inside, so the
-record it is given is the truer type and DWARF scores it a miss. A headless
-candidate also asks for the one propagation pass a lone field does
+reads eighteen members of a `struct statx` and not `stx_mask`. On 32-bit ARM,
+where nearly every member is four bytes wide and a driver reads a peripheral's or
+a context's registers from 4 on, it is most of the casts a firmware listing
+prints. Over the decbench corpus (770 binaries, three optimization levels) the
+headless parameters `structsynth` declines carry 60,531 of the 535,980 casts kuna
+prints.
+
+The value `closed` keeps the rule to the functions the lone field acts in, whose
+callers are all known direct calls; `any` applies it to every function. Outside
+the closed set a function may be a callback, and a `qsort` or `bsearch`
+comparator reads the same members of both elements it is handed exactly as a
+record reader does while its contract declares both `const void *`. So a headless
+parameter of a function outside the closed set whose `(offset, width)` claims
+equal another parameter's keeps its pointee (`kuna_structheadless.rs
+(mirrors_a_sibling)`). Joined to DWARF, the headless parameters of x86-64
+functions outside the closed set are 508 struct pointers, 40 `void *` and 43
+pointers to pointers; on 32-bit ARM, which has no closed set, 1,384 struct
+pointers and 29 `void *`. The `void *` left are callback cookies (`gnutls`'s PIN
+callback `userdata`, newlib's `__sread` `cookie`, `rsyslog`'s `pvData`) and opaque
+handles (bzip2's `BZ2_bzReadClose` takes a `BZFILE *`, which is `void`, and
+casts it to its own `bzFile *` inside), which the function reads as a record:
+the record is the truer type there, and DWARF scores it a miss. Against
+`structheadless off` on the corpus, 149 of the 1,803 `void *` parameters kuna
+matched become records, casts fall 535,980 -> 485,374, and no comparator is
+lost. The closed set itself exists only on x86-64 in a whole-binary run; joined
+to DWARF its headless parameters are struct pointers but for 7 `void *` and 27
+pointers to pointers.
+
+A headless candidate also asks for the one propagation pass a lone field does
 (`wants_settle_pass`): a record read at offset 0 gives the pointer-arithmetic
 rules a `*a0` to rewrite, so its function always iterates again and is offered to
-the synthesizer, but a headless record gives them nothing, and 287 of the
-declined parameters sat in functions whose main loop ended on the pass that first
-typed them. A headless record is a partial view: it declares the members its
+the synthesizer, but a headless record gives them nothing, and a short function
+whose main loop ends on the pass that first typed its parameter is otherwise
+never offered. A headless record is a partial view: it declares the members its
 reader measured and nothing before them, so a record another function reads whole
 is not the same `struct_N` unless the ledger's containment rule answers one with
 the other, and one program object can be given several names. At a call site a
@@ -2042,8 +2053,12 @@ declared call gives the caller's value -- a named record, a `char **` (chapter
 [04](04-calls-and-prototypes.md), `kuna_structheadless.rs
 (yields_to_a_declared_pointer)`) -- nor is a headless record taken where it types
 as a word a member the function reads through (`kuna_structheadless.rs
-(types_a_pointer_as_a_word)`), and a headless record the caller's own reads
-refuse falls back to the `void *` the callee states without it
+(types_a_pointer_as_a_word)`) or where the caller reads bytes the record leaves
+as filler (`kuna_structheadless.rs (reads_filler)`): betaflight's
+`SCSI_ProcessCmd` switches on the command byte at offset 0 of the buffer its
+handlers read from 1 on, and taking their record would print `switch(*a2)` as
+`switch(a2->field_0x0[0])`. A headless record the caller's own reads refuse
+falls back to the `void *` the callee states without it
 (`kuna_structheadless.rs (bare_pointer_for)`).
 
 At a conflicting offset the **widest** access wins. A field wider than an access

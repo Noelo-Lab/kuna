@@ -1183,7 +1183,7 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
             return true;
         }
         let off = if float || a.stride != 0 { at.rem_euclid(size) } else { at };
-        if off < 0 || off + a.size as i64 > size {
+        if off < 0 || off + a.size as i64 > size || crate::kuna_structheadless::reads_filler(data, ct, off, a.size) {
             return true;
         }
         match member_at(&pointee, off, a.size) {

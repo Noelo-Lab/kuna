@@ -20,25 +20,36 @@
 //!
 //! # The rule
 //!
-//! Under `closed`, a parameter read at two or more constant offsets none of which
-//! is zero is a record when every caller of its function is a known direct call
-//! (`Funcdata::kuna_calleevote_closed`) and nothing outside the function gave
-//! the parameter its pointee (`kuna_structsynth::pointee_is_given`). Every other
-//! condition a parameter is held to still applies, and the one `locals` adds for
-//! a partial view: no address is formed at or past the end of every access
-//! (`kuna_structsynth::points_past`), since a record typed on the accesses would
-//! spell that address as an element of a record array (`&a0[1].field_0x0[0x14]`).
-//! The bytes before the first access become `undefined1` filler, exactly as a
-//! hole does.
+//! A parameter read at two or more constant offsets none of which is zero is a
+//! record when nothing outside the function gave the parameter its pointee
+//! (`kuna_structsynth::pointee_is_given`) and it did not take a type its callers
+//! state. Every other condition a parameter is held to still applies, and the
+//! one `locals` adds for a partial view: no address is formed at or past the end
+//! of every access (`kuna_structsynth::points_past`), since a record typed on the
+//! accesses would spell that address as an element of a record array
+//! (`&a0[1].field_0x0[0x14]`). The bytes before the first access become
+//! `undefined1` filler, exactly as a hole does. `any` (the default) applies it to
+//! every function; `closed` only to one every caller of which is a known direct
+//! call (`Funcdata::kuna_calleevote_closed`), which exists on x86-64 in a
+//! whole-binary run alone.
 //!
-//! # Why a closed function
+//! # Comparators
 //!
-//! A function reached through a pointer takes the generic `void *` its contract
-//! declares: a `qsort` comparator or a hash-table callback reads fields of what
-//! it was handed exactly the way a record reader does. Against DWARF, the
-//! headless parameters of functions whose address is stored are 202 struct
-//! pointers and 53 `void *`; in closed functions they are 883 struct pointers,
-//! no `void *`, and five others.
+//! A `qsort` or `bsearch` comparator reads the same members of both of its
+//! parameters, and its contract declares both `const void *`. Outside the closed
+//! set a headless parameter whose `(offset, width)` claims equal another
+//! parameter's keeps its pointee ([`mirrors_a_sibling`]). Against DWARF the
+//! headless parameters of x86-64 functions outside the closed set are 508 struct
+//! pointers, 40 `void *` and 43 pointers to pointers; on 32-bit ARM, which has no
+//! closed set, 1,384 struct pointers and 29 `void *`. The `void *` that remain
+//! are callback cookies and opaque handles the function reads as a record.
+//!
+//! # A caller's reads
+//!
+//! The record is one function's partial view, and a caller may read the bytes it
+//! leaves as filler -- most often the first member. Such a caller refuses the
+//! record as a vote ([`reads_filler`]), and the vote falls back to the `void *`
+//! the callee states without it ([`bare_pointer_for`]).
 //!
 //! # Why one more propagation pass
 //!
@@ -48,8 +59,8 @@
 //! rules something to rewrite, so its function always iterates again; a headless
 //! record gives them nothing, and 287 of the refused parameters sit in functions
 //! that never iterate. Such a function asks for the one pass
-//! `kuna_structsynth::wants_settle_pass` already asks for on behalf of a lone
-//! field.
+//! `kuna_structsynth::wants_settle_pass` already asks for on behalf of a closed
+//! lone field.
 
 use kuna_base::error::{KunaError, KunaResult};
 
@@ -65,6 +76,9 @@ pub enum StructHeadlessMode {
     Off,
     /// A closed function's parameter may be a record read only past its start.
     Closed,
+    /// Any function's parameter may, unless another parameter of a function
+    /// whose callers are not all known is read the same way.
+    Any,
 }
 
 impl StructHeadlessMode {
@@ -72,9 +86,14 @@ impl StructHeadlessMode {
     pub fn fires(self) -> bool {
         self != StructHeadlessMode::Off
     }
+
+    /// Does the rule act outside the closed set?
+    pub fn open(self) -> bool {
+        self == StructHeadlessMode::Any
+    }
 }
 
-/// (kuna) Parse `option structheadless off|closed`; the caller writes the live field.
+/// (kuna) Parse `option structheadless off|closed|any`; the caller writes the live field.
 pub struct OptionStructHeadless;
 
 impl OptionStructHeadless {
@@ -86,9 +105,10 @@ impl OptionStructHeadless {
         let mode = match p1 {
             "off" => StructHeadlessMode::Off,
             "closed" => StructHeadlessMode::Closed,
+            "any" => StructHeadlessMode::Any,
             other => {
                 return Err(KunaError::parse(format!(
-                    "Unknown structheadless value: {other} (expected off|closed)"
+                    "Unknown structheadless value: {other} (expected off|closed|any)"
                 )))
             }
         };
@@ -97,14 +117,30 @@ impl OptionStructHeadless {
 }
 
 /// May `base`, carrying `ct`, be a record with no access at offset 0: a
-/// parameter of a function whose callers are all known direct calls, under
-/// `closed`, that did not take the type those callers pass?  A caller's `char **`
-/// read only at `argv[1]` and `argv[2]` is the vector, not a record past its start.
+/// parameter of a function whose callers are all known direct calls, or under
+/// `any` of any function, that did not take the type those callers pass?  A
+/// caller's `char **` read only at `argv[1]` and `argv[2]` is the vector, not a
+/// record past its start.
 pub(crate) fn admits(data: &Funcdata, base: VarnodeId, ct: &Datatype) -> bool {
-    data.get_arch().struct_headless.fires()
-        && data.kuna_calleevote_closed()
+    let mode = data.get_arch().struct_headless;
+    mode.fires()
+        && (mode.open() || data.kuna_calleevote_closed())
         && data.vbank().get(base).is_some_and(|v| v.is_input())
         && !crate::kuna_calleevote::took_stated_type(data, base, ct)
+}
+
+/// Is `layout`, a headless parameter's `(offset, width)` claims, also what
+/// another parameter of the same function reads, in a function whose callers
+/// are not all known?  That is a comparator's shape -- `qsort` and `bsearch`
+/// hand it two elements and it reads the same members of both -- and its
+/// contract declares both parameters `const void *`.
+pub(crate) fn mirrors_a_sibling(
+    data: &Funcdata,
+    base: VarnodeId,
+    layout: &[(kuna_base::types::intb, kuna_base::types::int4)],
+    siblings: &[(VarnodeId, Vec<(kuna_base::types::intb, kuna_base::types::int4)>)],
+) -> bool {
+    !data.kuna_calleevote_closed() && siblings.iter().any(|(other, theirs)| *other != base && theirs == layout)
 }
 
 /// Does a declared call in `vn`'s value family -- one that returns the value or
@@ -142,7 +178,7 @@ pub(crate) fn yields_to_a_declared_pointer(data: &Funcdata, vn: VarnodeId, vote:
 }
 
 /// The `void *` a callee's headless record falls back to at a call site where
-/// the record itself is refused, under `closed`.
+/// the record itself is refused.
 ///
 /// A record a callee measured is its own partial view of what it was handed, and
 /// the caller's reads through the same value can disagree with it -- five of
@@ -159,6 +195,26 @@ pub(crate) fn bare_pointer_for(data: &Funcdata, vote: &Datatype) -> Option<std::
     let types = data.get_arch().types()?;
     let void = types.get_type_void().ok()?;
     types.get_type_pointer(vote.get_size(), void, 1).ok()
+}
+
+/// Does an access of `size` bytes at `off` land in bytes `vote`, a headless
+/// record a callee measured, leaves as `undefined1` filler?  The caller then
+/// reads what the callee's partial view never claimed -- most often the
+/// record's first member, which no headless record has -- and taking the record
+/// would print the caller's `*a2` as `a2->field_0x0[0]`.
+pub(crate) fn reads_filler(data: &Funcdata, vote: &Datatype, off: i64, size: kuna_base::types::int4) -> bool {
+    use crate::dtype::type_metatype;
+    if !data.get_arch().struct_headless.fires() || !crate::kuna_structsynth::points_at_headless_record(vote) {
+        return false;
+    }
+    let Some(pt) = vote.get_ptr_to() else { return false };
+    (0..pt.num_depend()).filter_map(|i| pt.get_field(i)).any(|f| {
+        let lo = f.offset as i64;
+        let filler = f.field_type.get_array_base().is_some_and(|b| {
+            b.get_size() == 1 && b.get_metatype() == type_metatype::TYPE_UNKNOWN
+        });
+        filler && off < lo + f.field_type.get_size() as i64 && lo < off + size as i64
+    })
 }
 
 /// Is `ct` a pointer to something -- a named record, a `char`, a `char *` --
@@ -205,13 +261,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn option_parses_both_modes_and_rejects_anything_else() {
+    fn option_parses_every_mode_and_rejects_anything_else() {
         assert_eq!(OptionStructHeadless.apply("off").unwrap().0, StructHeadlessMode::Off);
         assert_eq!(OptionStructHeadless.apply("closed").unwrap().0, StructHeadlessMode::Closed);
+        assert_eq!(OptionStructHeadless.apply("any").unwrap().0, StructHeadlessMode::Any);
         assert!(OptionStructHeadless.apply("on").is_err());
         assert!(!StructHeadlessMode::Off.fires());
         assert!(StructHeadlessMode::Closed.fires());
+        assert!(StructHeadlessMode::Any.fires());
+        assert!(!StructHeadlessMode::Closed.open());
+        assert!(StructHeadlessMode::Any.open());
         assert_eq!(StructHeadlessMode::default(), StructHeadlessMode::Off);
+    }
+
+    /// A comparator reads the same members of both elements it is handed; in a
+    /// function whose callers are all known the same shape is two records of
+    /// one kind, which the closed set already vouches for.
+    #[test]
+    fn a_parameter_read_like_its_sibling_is_a_comparator_only_outside_the_closed_set() {
+        use kuna_base::address::Address;
+        use kuna_base::space::{spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
+        use std::rc::Rc;
+        let mut manage = AddrSpaceManager::new();
+        manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manage.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, 0, 1, 1));
+        manage.insert_space(Rc::clone(&ram)).unwrap();
+        let glb = Rc::new(crate::context::ArchContext::new(manage));
+        let mut fd = Funcdata::new("by_link", "by_link", glb, Address::new(Rc::clone(&ram), 0x12b0), 0x1000_0000, 0).unwrap();
+        let a = fd.new_varnode(8, &Address::new(Rc::clone(&ram), 0x2000), None);
+        let b = fd.new_varnode(8, &Address::new(Rc::clone(&ram), 0x2008), None);
+        let layout = vec![(8, 8), (0x14, 4)];
+        let siblings = vec![(a, layout.clone()), (b, layout.clone())];
+        assert!(mirrors_a_sibling(&fd, a, &layout, &siblings));
+        assert!(!mirrors_a_sibling(&fd, a, &layout, &siblings[..1]), "a base is not its own sibling");
+        let other = vec![(a, layout.clone()), (b, vec![(8, 8), (0x10, 4)])];
+        assert!(!mirrors_a_sibling(&fd, a, &layout, &other));
+        fd.kuna_set_calleevote_closed(true);
+        assert!(!mirrors_a_sibling(&fd, a, &layout, &siblings));
     }
 
     fn ptr_to(ptrto: std::rc::Rc<Datatype>) -> Datatype {

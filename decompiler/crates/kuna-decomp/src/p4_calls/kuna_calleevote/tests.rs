@@ -51,7 +51,7 @@ fn lone(name: &str) -> Rc<Datatype> {
     Rc::new(t)
 }
 
-/// A synthesized record read past its start, as `structheadless closed` mints
+/// A synthesized record read past its start, as `structheadless` mints
 /// it for `tail`'s `parse_obsolete_option`: `field_0x8` and `field_0x10`, nothing
 /// at 0.
 fn headless(name: &str) -> Rc<Datatype> {

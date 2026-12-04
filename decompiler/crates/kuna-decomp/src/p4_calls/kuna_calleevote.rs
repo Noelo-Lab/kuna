@@ -291,7 +291,7 @@ pub fn uncommitted(ct: &Datatype, ptr_size: int4) -> bool {
     uncommitted_under(ct, ptr_size, false)
 }
 
-/// [`uncommitted`], and with `headless` (`structheadless closed`) a record
+/// [`uncommitted`], and with `headless` (`structheadless`) a record
 /// synthesized from reads past its start too. What replaces that partial view
 /// is a type the callers state from outside the recovery -- a `char **`, a
 /// `char *`, a named record -- and never another function's synthesized record,

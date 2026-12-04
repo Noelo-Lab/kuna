@@ -1,0 +1,78 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    structheadless any (the default): a record read only past its start is
+    synthesized in a function whose callers are not known, unless another
+    parameter is read the same way (a comparator).
+
+    The bytes are the CLI fixture
+    decompiler/crates/kuna-analysis/tests/fixtures/structheadless_x86_64:
+
+        struct entry { char *name; long size; unsigned int mode;
+                       unsigned int link; char ok; char linkok; };
+        unsigned int mode_of(const struct entry *e)
+        { return (e->linkok && e->size > 0) ? e->link : e->mode; }
+        int by_link(const void *a, const void *b)
+        { const struct entry *x = a, *y = b;
+          return (x->link < y->link) - (x->size < y->size); }
+
+    mode_of at 0x100000:
+        80 7f 19 00       cmp    byte [rdi+0x19],0
+        74 12             je     +0x12
+        48 83 7f 08 00    cmp    qword [rdi+0x8],0
+        7e 0b             jle    +0xb
+        8b 47 14          mov    eax,[rdi+0x14]
+        c3                ret
+        0f 1f 80 00 00 00 00
+        8b 47 10          mov    eax,[rdi+0x10]
+        c3                ret
+    by_link at 0x100020:
+        8b 46 14          mov    eax,[rsi+0x14]
+        39 47 14          cmp    [rdi+0x14],eax
+        0f 92 c0          setb   al
+        48 8b 4e 08       mov    rcx,[rsi+0x8]
+        31 d2             xor    edx,edx
+        48 39 4f 08       cmp    [rdi+0x8],rcx
+        0f 9c c2          setl   dl
+        0f b6 c0          movzx  eax,al
+        29 d0             sub    eax,edx
+        c3                ret
+
+    This harness decompiles one function from a byte image, so no function is
+    in the closed caller set `closed` needs. Pass 1 (`off`) is the old output:
+    every read of mode_of's parameter is an element of a cast `void *`.
+    Pass 2 (`any`) gives mode_of's parameter a record past its start and every
+    read prints as a field, while by_link, which reads the same two members of
+    both of its parameters as a qsort comparator does, keeps `void *`.
+
+    Stage / sub-stage: P5 "aggregate-union". Pass 1 pins `off`, pass 2 `any`,
+    the default.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+807f1900741248837f08007e0b8b4714c30f1f80000000008b4710c30f1f40008b46143947140f92c0488b4e0831d248394f080f9cc20fb6c029d0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="mode_of"/>
+<symbol space="ram" offset="0x100020" name="by_link"/>
+</binaryimage>
+<script>
+  <com>option structheadless off</com>
+  <com>lo fu mode_of</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu by_link</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option structheadless any</com>
+  <com>lo fu mode_of</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu by_link</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STRUCTHEADLESS-ANY #1: off reads the member at 0x14 through the untyped pointer" min="1" max="1">return \(\(unsigned int \*\)a0\)\[5\];</stringmatch>
+<stringmatch name="STRUCTHEADLESS-ANY #2: any declares the parameter a record past its start" min="1" max="1">unsigned int mode_of\(struct_\d+ \*a0\)</stringmatch>
+<stringmatch name="STRUCTHEADLESS-ANY #3: any reads the member at 0x14 as a field" min="1" max="1">return a0->field_0x14;</stringmatch>
+<stringmatch name="STRUCTHEADLESS-ANY #4: the comparator keeps both parameters void * in both passes" min="2" max="2">by_link\(void \*a0,void \*a1\)</stringmatch>
+</decompilertest>

@@ -1028,13 +1028,14 @@ fn layout_plan(slots: &BTreeMap<intb, Slot>) -> Option<(Vec<(int4, int4, bool)>,
 fn synthesize(data: &mut Funcdata) -> bool {
     let Some(types) = data.get_arch().types_rc() else { return false };
     let raw = collect(data);
+    let siblings = input_layouts(data, &raw);
     let nests = data.get_arch().struct_synth.nests();
     let ptrsize = types.get_size_of_pointer();
     let mut asks = Vec::new();
     let field_type = data.get_arch().field_type;
     for (base, e) in by_creation(data, &raw) {
         let mut e = e.pruned();
-        if !accepts(data, *base, &e) {
+        if !accepts(data, *base, &e, &siblings) {
             continue;
         }
         if field_type {
@@ -1100,8 +1101,9 @@ fn by_creation<'a>(data: &Funcdata, raw: &'a BTreeMap<VarnodeId, Evidence>) -> V
     bases
 }
 
-/// (kuna `calleevote fields`) Does a closed function with a lone-field candidate
-/// need one more propagation pass before its lattice can be read?
+/// (kuna `calleevote fields`) Does a closed function with a lone-field candidate,
+/// or (`structheadless any`) any function with a headless one, need one more
+/// propagation pass before its lattice can be read?
 ///
 /// The plateau signal is set by a propagation pass that changes nothing, and a
 /// short function's main loop can end on the pass that first typed it: nothing
@@ -1109,20 +1111,35 @@ fn by_creation<'a>(data: &Funcdata, raw: &'a BTreeMap<VarnodeId, Evidence>) -> V
 /// settled. Asking for one pass there, once, is what lets a one-field getter be
 /// read at all.
 fn wants_settle_pass(data: &mut Funcdata) -> bool {
-    if !data.kuna_calleevote_closed()
+    let closed = data.kuna_calleevote_closed();
+    let mode = data.get_arch().struct_headless;
+    if !(closed || mode.open())
         || !data.has_type_recovery_started()
         || data.is_type_recovery_exceeded()
         || data.kuna_infertypes_settled()
     {
         return false;
     }
-    let headless = data.get_arch().struct_headless.fires();
     let raw = collect(data);
+    let siblings = input_layouts(data, &raw);
     raw.iter().any(|(base, e)| {
         let e = e.pruned();
-        (is_lone_field(&e) || (headless && crate::kuna_structheadless::is_headless(e.slots.keys())))
-            && accepts(data, *base, &e)
+        ((closed && is_lone_field(&e)) || (mode.fires() && crate::kuna_structheadless::is_headless(e.slots.keys())))
+            && accepts(data, *base, &e, &siblings)
     })
+}
+
+/// The `(offset, width)` claims of every parameter base, pruned as a layout is.
+fn input_layouts(data: &Funcdata, raw: &BTreeMap<VarnodeId, Evidence>) -> Vec<(VarnodeId, Vec<(intb, int4)>)> {
+    raw.iter()
+        .filter(|(vn, _)| data.vbank().get(**vn).is_some_and(|v| v.is_input()))
+        .map(|(vn, e)| (*vn, layout_of(&e.pruned())))
+        .collect()
+}
+
+/// A pruned evidence's `(offset, width)` claims.
+fn layout_of(e: &Evidence) -> Vec<(intb, int4)> {
+    e.slots.iter().map(|(o, s)| (*o, s.width)).collect()
 }
 
 /// The program-wide structure for one measured layout: the shard hook's answer
@@ -1160,8 +1177,9 @@ pub(crate) fn answer_frame(
     answer(data, types, fields, size, &[], &[]).filter(|ct| ct.get_size() == size)
 }
 
-/// Every decline condition for a base, in one place.
-fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence) -> bool {
+/// Every decline condition for a base, in one place. `siblings` is every
+/// parameter base's layout ([`input_layouts`]).
+fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, siblings: &[(VarnodeId, Vec<(intb, int4)>)]) -> bool {
     let Some(v) = data.vbank().get(base) else { return false };
 
     // A record is synthesized over a parameter, under `locals` over a pointer a
@@ -1188,10 +1206,14 @@ fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence) -> bool {
     if crate::kuna_inputhints::took_hint_type(data, base, &ct) {
         return false;
     }
-    let lone = data.kuna_calleevote_closed() && !pointee_is_given(data, base, &ct, e);
-    let headless = lone
+    let closed = data.kuna_calleevote_closed();
+    let own = (closed || data.get_arch().struct_headless.open()) && !pointee_is_given(data, base, &ct, e);
+    let lone = closed && own;
+    let headless = own
         && crate::kuna_structheadless::admits(data, base, &ct)
-        && !(crate::kuna_structheadless::is_headless(e.slots.keys()) && points_past(data, &[base], e.extent()));
+        && !(crate::kuna_structheadless::is_headless(e.slots.keys())
+            && (points_past(data, &[base], e.extent())
+                || crate::kuna_structheadless::mirrors_a_sibling(data, base, &layout_of(e), siblings)));
     accepts_record(data, &ct, e, lone, headless)
 }
 

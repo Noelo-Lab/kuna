@@ -2405,7 +2405,8 @@ mod tests {
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
         // and kuna-wordreturn / a constant word returned in the 64-bit return register is the returned int
         // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
-        assert_eq!(count, 1015, "corpus file count drifted");
+        // and structheadless-any / a record read past its start in any function, a comparator's kept void *
+        assert_eq!(count, 1016, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
