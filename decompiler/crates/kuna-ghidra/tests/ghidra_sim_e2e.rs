@@ -62,6 +62,13 @@ use ghidra_sim::{
     ParsedDoc, SessionTrace, QUERY_COMMAND_IDS,
 };
 
+#[test]
+fn ghidra_sim_cli_oracle_resolves_small_ppc32_imports_at_load() {
+    let binary = repo_root().join("decompiler/crates/kuna-cli/tests/fixtures/ppc32-pic-abi.elf");
+    let oracle = SimOracle::bootstrap(&binary);
+    assert_eq!(oracle.prog.function_named_at(0x1800).as_deref(), Some("extra"));
+}
+
 /// One driven ghidra-mode session over a vendored ELF.
 struct SessionRun {
     oracle: SimOracle,
@@ -559,7 +566,10 @@ const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // sub_3ad0 92 -> 91 with `dedupitetail latch` on by default: the `--root` scan's
 // two copies of `i < argc` join into one latch, so the loop is one `do` loop with
 // the option tests inside instead of a `while( true )` nested in it.
-const PIN_FAILLOG_C_LINES: [usize; 3] = [279, 34, 91];
+// sub_2620 279 -> 305 and sub_3ad0 91 -> 102 with `typemerge evident` by
+// default: values the upstream merge joined only because they share a type
+// print as locals of their own, and each new local adds a declaration line.
+const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 34, 102];
 // Tokens Java's `getC()` cleaner REWRITES (`IllegalCharCppTransformer`).
 // Phase 3 measured 57/10/24 (whole rendered declarators like
 // `"unsigned long *"` as single `<type>` tokens, received by scripts/exports

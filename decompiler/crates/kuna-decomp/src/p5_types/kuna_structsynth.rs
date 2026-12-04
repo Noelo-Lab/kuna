@@ -185,6 +185,9 @@ use crate::funcdata::Funcdata;
 /// a freshly measured layout is, and which ones a later layout took over.
 pub mod ledger;
 
+/// (kuna `structsynth`) The ledger's structures filed by the fields they claim.
+mod index;
+
 /// (kuna `structsynth`) The ledger as data, for a whole-program run split across
 /// worker processes: record, replay, install, force.
 pub mod shard;
@@ -1034,7 +1037,7 @@ fn synthesize(data: &mut Funcdata) -> bool {
     let field_type = data.get_arch().field_type;
     for (base, e) in by_creation(data, &raw) {
         let mut e = e.pruned();
-        if !accepts(data, *base, &e) {
+        if !accepts(data, *base, &e, &raw) {
             continue;
         }
         if field_type {
@@ -1084,8 +1087,17 @@ fn synthesize(data: &mut Funcdata) -> bool {
 
     let mut changed = false;
     for (vn, ct) in installs {
+        let prior = data
+            .vbank()
+            .get(vn)
+            .filter(|v| v.is_input() && points_at_headless_record(&ct))
+            .map(|v| (v.get_addr().clone(), v.get_size()))
+            .zip(vn_type(data, vn).filter(|t| crate::kuna_structheadless::gives_a_pointee(t)));
         if data.vn_update_type_locked(vn, ct, true, false) {
             changed = true;
+            if let Some(((addr, size), prior)) = prior {
+                data.kuna_note_headless_prior(addr, size, prior);
+            }
         }
     }
     changed
@@ -1100,8 +1112,9 @@ fn by_creation<'a>(data: &Funcdata, raw: &'a BTreeMap<VarnodeId, Evidence>) -> V
     bases
 }
 
-/// (kuna `calleevote fields`) Does a closed function with a lone-field candidate
-/// need one more propagation pass before its lattice can be read?
+/// (kuna `calleevote fields`) Does a closed function with a lone-field candidate,
+/// or (`structheadless any`) any function with a headless one, need one more
+/// propagation pass before its lattice can be read?
 ///
 /// The plateau signal is set by a propagation pass that changes nothing, and a
 /// short function's main loop can end on the pass that first typed it: nothing
@@ -1109,20 +1122,34 @@ fn by_creation<'a>(data: &Funcdata, raw: &'a BTreeMap<VarnodeId, Evidence>) -> V
 /// settled. Asking for one pass there, once, is what lets a one-field getter be
 /// read at all.
 fn wants_settle_pass(data: &mut Funcdata) -> bool {
-    if !data.kuna_calleevote_closed()
+    let closed = data.kuna_calleevote_closed();
+    let mode = data.get_arch().struct_headless;
+    if !(closed || mode.open())
         || !data.has_type_recovery_started()
         || data.is_type_recovery_exceeded()
         || data.kuna_infertypes_settled()
     {
         return false;
     }
-    let headless = data.get_arch().struct_headless.fires();
     let raw = collect(data);
     raw.iter().any(|(base, e)| {
         let e = e.pruned();
-        (is_lone_field(&e) || (headless && crate::kuna_structheadless::is_headless(e.slots.keys())))
-            && accepts(data, *base, &e)
+        ((closed && is_lone_field(&e)) || (mode.fires() && crate::kuna_structheadless::is_headless(e.slots.keys())))
+            && accepts(data, *base, &e, &raw)
     })
+}
+
+/// The `(offset, width)` claims of every parameter base, pruned as a layout is.
+fn input_layouts(data: &Funcdata, raw: &BTreeMap<VarnodeId, Evidence>) -> Vec<(VarnodeId, Vec<(intb, int4)>)> {
+    raw.iter()
+        .filter(|(vn, _)| data.vbank().get(**vn).is_some_and(|v| v.is_input()))
+        .map(|(vn, e)| (*vn, layout_of(&e.pruned())))
+        .collect()
+}
+
+/// A pruned evidence's `(offset, width)` claims.
+fn layout_of(e: &Evidence) -> Vec<(intb, int4)> {
+    e.slots.iter().map(|(o, s)| (*o, s.width)).collect()
 }
 
 /// The program-wide structure for one measured layout: the shard hook's answer
@@ -1160,8 +1187,9 @@ pub(crate) fn answer_frame(
     answer(data, types, fields, size, &[], &[]).filter(|ct| ct.get_size() == size)
 }
 
-/// Every decline condition for a base, in one place.
-fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence) -> bool {
+/// Every decline condition for a base, in one place. `raw` is every base's
+/// evidence, which a headless candidate reads its siblings' layouts from.
+fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTreeMap<VarnodeId, Evidence>) -> bool {
     let Some(v) = data.vbank().get(base) else { return false };
 
     // A record is synthesized over a parameter, under `locals` over a pointer a
@@ -1188,10 +1216,14 @@ fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence) -> bool {
     if crate::kuna_inputhints::took_hint_type(data, base, &ct) {
         return false;
     }
-    let lone = data.kuna_calleevote_closed() && !pointee_is_given(data, base, &ct, e);
-    let headless = lone
+    let closed = data.kuna_calleevote_closed();
+    let own = (closed || data.get_arch().struct_headless.open()) && !pointee_is_given(data, base, &ct, e);
+    let lone = closed && own;
+    let headless = own
         && crate::kuna_structheadless::admits(data, base, &ct)
-        && !(crate::kuna_structheadless::is_headless(e.slots.keys()) && points_past(data, &[base], e.extent()));
+        && !(crate::kuna_structheadless::is_headless(e.slots.keys())
+            && (points_past(data, &[base], e.extent(), true)
+                || crate::kuna_structheadless::mirrors_a_sibling(data, base, &layout_of(e), &input_layouts(data, raw))));
     accepts_record(data, &ct, e, lone, headless)
 }
 
@@ -1204,7 +1236,8 @@ fn is_local_base(data: &Funcdata, base: VarnodeId, e: &Evidence) -> bool {
     }
     let rets = returned_values(data);
     let Some(copies) = copies_alone(data, base, &rets) else { return false };
-    !returned_beside_others(data, &copies, &rets) && !points_past(data, &copies, e.extent())
+    let before = data.get_arch().struct_headless.fires();
+    !returned_beside_others(data, &copies, &rets) && !points_past(data, &copies, e.extent(), before)
 }
 
 /// Is `vn` the value a `CALL` or `CALLIND` returned, and did the callee's
@@ -1272,11 +1305,15 @@ pub(crate) fn copies_alone(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -
 }
 
 /// Does a copy of the base form an address at or past `extent`, the end of
-/// every access?  `sortlines` takes `&node->lock` just past the fields it
-/// reads, and `mountlist` keeps `&me->me_next` as its list tail: the record is
-/// wider than this function's accesses show, and a record measured on them
-/// would type `&node[1]` -- the mutex, the tail -- as a record too.
-fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb) -> bool {
+/// every access, or before the base itself?  `sortlines` takes `&node->lock`
+/// just past the fields it reads, and `mountlist` keeps `&me->me_next` as its
+/// list tail: the record is wider than this function's accesses show, and a
+/// record measured on them would type `&node[1]` -- the mutex, the tail -- as a
+/// record too. An address before the base (`(char *)n - 8`, a header the
+/// pointer is past) says the pointer is into the middle of something, and
+/// would print as an element of the record array before it, `&a0[-1]`; that
+/// is asked only with `before`, under `structheadless`.
+fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb, before: bool) -> bool {
     copies.iter().filter_map(|&c| data.vbank().get(c).map(|v| (c, v))).any(|(c, v)| {
         v.descend_iter().filter_map(|u| data.obank().get(u)).any(|op| {
             let term = |slot: int4| op.get_in(slot).and_then(|t| data.vbank().get(t)).filter(|t| t.is_constant());
@@ -1290,7 +1327,7 @@ fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb) -> bool {
                 }),
                 _ => None,
             };
-            off.is_some_and(|k| k >= extent)
+            off.is_some_and(|k| k >= extent || (before && k < 0))
         })
     })
 }
@@ -1340,7 +1377,8 @@ fn copy_root(data: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
 /// `RETURN` reads and a phi writes that return register somewhere: the return
 /// register is then tied as a whole-function local once merging starts
 /// (`mark_output_storage_addr_tied`), long after this pass has run, and a
-/// `rax` value is merged with the `eax` an `int` function returns.
+/// `rax` value is merged with the `eax` an `int` function returns. A flag web
+/// `flagwidth` kept as an `int` ties it only at the return's exact size.
 fn storage_is_tied(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -> bool {
     let Some(v) = data.vbank().get(vn) else { return true };
     if v.is_addr_tied() {
@@ -1355,10 +1393,12 @@ fn storage_is_tied(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -> bool {
         r.get_addr().get_space().is_some_and(|s| s.get_index() == spc.get_index())
             && overlaps(off, size, r.get_offset(), r.get_size())
             && overlapping(data, &spc, r.get_offset(), r.get_size()).any(|id| {
-                let def = data.vbank().get(id).and_then(|w| w.get_def());
-                def.and_then(|d| data.obank().get(d)).is_some_and(|op| {
+                let Some(w) = data.vbank().get(id) else { return false };
+                let phi = w.get_def().and_then(|d| data.obank().get(d)).is_some_and(|op| {
                     matches!(op.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT)
-                })
+                });
+                phi && (!data.kuna_flag_tests.kept.contains(&id)
+                    || (w.get_offset() == r.get_offset() && w.get_size() == r.get_size()))
             })
     });
     joined_return
@@ -1473,7 +1513,7 @@ fn pointee_is_given(data: &Funcdata, base: VarnodeId, ct: &Datatype, e: &Evidenc
 /// gives way to the one every caller of the function passes.
 pub fn points_at_lone_record(ct: &Datatype) -> bool {
     let Some(pt) = ct.get_ptr_to() else { return false };
-    ledger::minted_number(&pt).is_some() && ledger::layout_of(&pt).is_some_and(|l| l.fields.len() == 1)
+    ledger::minted_claims(&pt).is_some_and(|(n, _)| n == 1)
 }
 
 /// (kuna `structheadless`) Is `ct` a pointer to a record this pass minted?
@@ -1485,8 +1525,7 @@ pub fn points_at_synthesized_record(ct: &Datatype) -> bool {
 /// two or more claims and none at offset 0 -- what only a headless read mints?
 pub fn points_at_headless_record(ct: &Datatype) -> bool {
     let Some(pt) = ct.get_ptr_to() else { return false };
-    ledger::minted_number(&pt).is_some()
-        && ledger::layout_of(&pt).is_some_and(|l| l.fields.len() >= 2 && l.fields.first().is_some_and(|f| f.offset > 0))
+    ledger::minted_claims(&pt).is_some_and(|(n, first)| n >= 2 && first.is_some_and(|o| o > 0))
 }
 
 /// (kuna `structsynth nest`) The completed record a pointer to its own shell

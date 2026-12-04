@@ -450,6 +450,14 @@ const STRUCT_SWEEP_MIN_LINES: usize = 2_000;
 /// [`CALLEE_VOTE_BUDGET_PCT`], so it never takes a redo from a committed type.
 const CALLER_PTR_BUDGET_PCT: usize = 2;
 
+/// (kuna `structheadless`) The same for a statement new only in records read
+/// past their start, which `structheadless off` never makes: those redos never
+/// take one from a statement the binary would get without them. What this
+/// budget has left in a round then goes to the statements the other two
+/// declined, since the records also move what those queues hold. Under `off`
+/// there is no such budget.
+const HEADLESS_VOTE_BUDGET_PCT: usize = 2;
+
 /// (kuna `calleevote`) What redoing this function is charged: the lines its
 /// first decompile printed.
 pub(super) fn redo_charge(code: Option<&str>) -> usize {
@@ -617,6 +625,8 @@ fn callee_vote_rounds(
     let printed = slots.printed();
     let mut budget = printed * CALLEE_VOTE_BUDGET_PCT / 100;
     let mut pointer_budget = printed * CALLER_PTR_BUDGET_PCT / 100;
+    let mut headless_budget =
+        if prog.arch().struct_headless.fires() { printed * HEADLESS_VOTE_BUDGET_PCT / 100 } else { 0 };
     let opening = budget;
     let mut spent = 0usize;
     let mut redone = 0usize;
@@ -649,8 +659,15 @@ fn callee_vote_rounds(
         let (pointers_only, queue): (Vec<_>, Vec<_>) = queue
             .into_iter()
             .partition(|(_, key)| caller_ptr && prog.arch().kuna_calleevote.pointers_only(*key));
+        let (headless_only, queue): (Vec<_>, Vec<_>) =
+            queue.into_iter().partition(|(_, key)| prog.arch().kuna_calleevote.headless_only(*key));
         let (mut admitted, mut declined) = admit_within_budget(queue, &mut budget, &mut spent);
         let (more, refused) = admit_within_budget(pointers_only, &mut pointer_budget, &mut spent);
+        admitted.extend(more);
+        declined.extend(refused);
+        let (more, refused) = admit_within_budget(headless_only, &mut headless_budget, &mut spent);
+        admitted.extend(more);
+        let (more, mut declined) = admit_within_budget(declined, &mut headless_budget, &mut spent);
         admitted.extend(more);
         declined.extend(refused);
         for (charge, key) in declined {
@@ -804,7 +821,16 @@ fn converge_callee_first(
         .filter_map(|&index| Some((slots.lines(index), vote_key(&targets[index])?)))
         .collect();
     let mut budget = (slots.printed() * STRUCT_SWEEP_BUDGET_PCT / 100).max(STRUCT_SWEEP_MIN_LINES);
-    let (admitted, _) = admit_within_budget(queue, &mut budget, &mut 0);
+    let mut spent = 0;
+    let (admitted, _) = admit_within_budget(queue, &mut budget, &mut spent);
+    if kuna_decomp::kuna_calleevote::trace() {
+        eprintln!(
+            "[structsweep] {} superseded, {} functions name one, {} redone, {spent} lines",
+            stale.len(),
+            naming.len(),
+            admitted.len()
+        );
+    }
     kuna_decomp::kuna_protoorder::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_calleevote::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_callrettype::forget_statements_naming(prog.arch_mut(), &stale);

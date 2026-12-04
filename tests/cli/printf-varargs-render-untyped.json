@@ -31,8 +31,8 @@
       "eq": 0
     },
     "stdout_matches": [
-      "printf\\(\"%d %s\\\\n\",a0,\\(char \\*\\)\\*a1\\);",
-      "main\\(int a0,unsigned long \\*a1\\)"
+      "printf\\(\"%d %s\\\\n\",a0,\\*a1\\);",
+      "main\\(int a0,char \\*\\*a1\\)"
     ],
     "stdout_absent": [
       "\\(unsigned long\\)a0"

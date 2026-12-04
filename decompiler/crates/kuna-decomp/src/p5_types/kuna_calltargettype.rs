@@ -60,7 +60,9 @@
 //! type rather than its own, so the call's type takes `void *` there.
 //!
 //! In C output a target left with a pointer C cannot call is cast to its call's
-//! type at each call instead ([`uncallable_target_cast`]).
+//! type at each call instead ([`uncallable_target_cast`]), and so is a target
+//! whose read is still cast to one ([`callable_cast`]): a field read through a
+//! pointer of another type, `((char **)p)[1]`, keeps that type at the read.
 //!
 //! Gated by [`ArchContext::call_target_type`](crate::context::ArchContext)
 //! (option `calltargettype on|off`), which is set only together with `ctypes`:
@@ -167,6 +169,21 @@ pub fn uncallable_target_cast(data: &Funcdata, op: OpId, slot: int4, cur: &Datat
     }
     data.obank().get(op).filter(|o| o.code() == OpCode::CPUI_CALLIND)?;
     data.kuna_call_target_type(op)
+}
+
+/// The cast an indirect call `op` takes on its target in `slot` in place of
+/// `cast`, when `cast` is to a pointer C cannot call: the call's own type. A
+/// target read through a pointer of another type (`((char **)p)[1]`) keeps that
+/// pointer's element type at the read whatever its variable is retyped to.
+pub fn callable_cast(data: &mut Funcdata, op: OpId, slot: int4, cast: Option<Rc<Datatype>>) -> Option<Rc<Datatype>> {
+    let cast = cast?;
+    let callind = data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_CALLIND);
+    if slot != 0 || !callind || !data.get_arch().call_target_c || !uncallable_pointer(&cast) {
+        return Some(cast);
+    }
+    let Some(tlst) = data.get_arch().types_rc() else { return Some(cast) };
+    let built = data.kuna_call_target_type(op).or_else(|| call_type(data, &*tlst, op));
+    Some(built.unwrap_or(cast))
 }
 
 /// Is `ty` a pointer to a function with a prototype.
