@@ -1,5 +1,10 @@
 # Stage-model issue testcases
 
+`kuna-relocobj-arm-thumb.xml` loads a synthetic Thumb ELF object and checks
+that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
+branches reach the same addresses as in the GNU-linked image. The assembly
+and linker recipe are in `decompiler/crates/kuna-analysis/tests/fixtures/`.
+
 `kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
@@ -20,6 +25,16 @@ inside the code of a sized PowerPC64 ELFv1 symbol, 28 or 24 bytes long, in both 
 orders. It keeps a routine with no symbol, a symbol, a call target and a descriptor's
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
+
+`kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
+gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
+function that keeps two call results in one frame slot. Under
+`option typemerge on` (upstream) the first loop's counter and the sum print as
+one variable, because their live ranges do not overlap; under
+`option typemerge off` the sum and each loop's counter keep their own
+variables, and so do the frame slot's two values. Under `evident`, the
+default, the frame slot is one variable again while the -O2 function prints as
+under `off`.
 
 `kuna-returndup-auto.xml` checks option `returndup` (default `auto`) on gcc -O0
 x86-64: a guard clause `if (!c) return 0;` keeps its own return, a body that
@@ -155,6 +170,15 @@ negation, where `keep` prints a guard and two returns; a simple condition, two
 guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
 return per path.
+
+`kuna-flagwidth.xml` checks option `flagwidth` (default `on`) on gcc 11 -O2
+x86-64: an `int` run flag and an `int` first-word flag, both tested with
+`test %eax,%eax`, stay `int` in `eax`, and an `int` flag gcc spills to a stack
+slot stays `int` in `eax` and the slot. Under `option flagwidth off` the `int`
+flags are upstream's one-bit `bool` in `zf` or a temporary. Three `_Bool`
+flags are `bool` under both values: the first-word flag written as a `_Bool`
+(gcc, `test %al,%al`) and two clang 14 -Os flags it zero-extends with `movzbl`
+or writes a byte at a time and tests with `test $0x1,%sil`.
 
 `kuna-selectarith.xml` checks option `selectarith` (default `auto`) on gcc -O2
 x86-64: a `cmp; sbb; and` that computes -10 or 0 returns them as two returns,
@@ -337,7 +361,9 @@ arguments, the fifth from the stack slot at SP + 32; they used to load as
 generic MIPS32, which read `bbit0` as a COP2 load and stopped at `sd ra`. A
 generic MIPS image with the same encoding keeps its COP2 load. A strict fix
 with one pass. The fixtures and their recipe are in
-`tests/fixtures/octeon-elf32/`.
+`tests/fixtures/octeon-elf32/`. A little-endian N32 object from
+`tests/fixtures/mips-weak-imports/` exercises a refused load. Its diagnostic
+names both the ELF machine field and the generation in the ABI record.
 
 `kuna-narrowed-call-input.xml` checks a call through a typed field whose
 argument was narrowed to two bytes before the field's prototype was forced on
@@ -678,6 +704,18 @@ read a float argument register: an x86-64 `xmm0` written after a `pxor`, an
 ARM hard-float double forwarded or computed in `d0`, and a variadic callee
 that must not receive a leftover `xmm0`.
 
+`kuna-guardrunjoin.xml` loads the committed gcc -O2 `guardrunjoin` object and
+decompiles `ach`, whose tail call reads the eight-byte `XMM0_Qa` after the
+function wrote its low lane apart from the rest. Heritage joins the two halves
+for that read in front of the call's guard INDIRECTs, not between them and the
+call, so the call keeps its output and the function returns it instead of a
+variable nothing assigns.
+
+`kuna-flexarray.xml` declares `struct Packet { int4 len; char data[]; }`, whose
+trailing flexible array member the C grammar once refused, and a prototype taking
+a `Packet *`. gcc -O2 x86-64 code that reads the byte past the header prints as
+`p->data[0]` under the declared signature.
+
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of
@@ -907,7 +945,7 @@ writeup, not here.
 | `kuna-stackguard-tailcall.xml` | kuna [GH-866](https://github.com/Noelo-Lab/kuna/issues/866) (gcc `-O2`/`-Os` `-fstack-protector`: a canary checked right before a tail call kept `v1 = *(unsigned long *)(fs_offset + 0x28); ... v4 = v1;`) | P7 regions, stackguard (`ActionStripStackGuard` also resolves the canary slot forward from the `FS_OFFSET + 0x28` LOADs the compare reads) | `option stackguard on\|off`: pass 1 (default) pins t2/t2s/k2/w3 with no canary load and no `fs_offset`, pass 2 (off) keeps every check; t3 (check after a call, GH-183 shape) is the control; h6/h7 (no canary, a struct-field compare at offset 0x28) keep their stack stores and call arguments in both passes |
 | `kuna-declaring-double-score-return.xml` | RE-friction need `declaring-double-score-return` (locking a later `/GS` checker void disconnected an earlier `double` accumulation from XMM0) | P7 exact cookie recognition -> P0 restart seed -> P3 locked-void exact-slice return-storage preservation | always on; loop-carried cookie proof, an XMM0 write before an unresolved nested call, and a real 16-byte XMM overlap whose low output lane survives while its upper scratch lane stays killed |
 | `kuna-declaring-double-score-return.xml` (refined cells) | RE-friction need `explicit-double-score-prototype` (low-dword traffic refined one declared `double` return into two 4-byte cells across the `/GS` checker) | P3 exact-cookie unjustified-cell preservation, gated by the caller's locked declared output | inferred/unlocked caller remains truncated; upper XMM scratch stays killed |
-| `gh182-loadguardrange.xml` | kuna [GH-182](https://github.com/Noelo-Lab/kuna/issues/182) (betaflight `cliServo`: `int16_t arguments[6]` written by one indexed `strh` printed as `int2 v5 [4]` subscripted at [0,5], with elements 4/5 split off as never-assigned scalars that are range-checked and stored into the servo config) | P3 SSA guards + P5 value sets + P6 variable & storage model (the LoadGuard/StoreGuard ValueSet range refinement: `Heritage::analyzeNewLoadGuards` runs `ValueSetSolver` over each new indexed-stack guard pointer, `LoadGuard::establishRange`/`finalizeRange` lock the real `[min,max,step]`, and `MapState::addGuard` turns a locked guard into the open hint bound `highind = ((max-min)+1)/step - 1`) | always on (DIV-77): asserts one in-bounds `int2 v7 [8]` and no split-off never-assigned tail scalars |
+| `gh182-loadguardrange.xml` | kuna [GH-182](https://github.com/Noelo-Lab/kuna/issues/182) (betaflight `cliServo`: `int16_t arguments[6]` written by one indexed `strh` printed as `int2 v5 [4]` subscripted at [0,5], with elements 4/5 split off as never-assigned scalars that are range-checked and stored into the servo config) | P3 SSA guards + P5 value sets + P6 variable & storage model (the LoadGuard/StoreGuard ValueSet range refinement: `Heritage::analyzeNewLoadGuards` runs `ValueSetSolver` over each new indexed-stack guard pointer, `LoadGuard::establishRange`/`finalizeRange` lock the real `[min,max,step]`, and `MapState::addGuard` turns a locked guard into the open hint bound `highind = ((max-min)+1)/step - 1`) | always on (DIV-77): asserts one in-bounds `int2 v8 [8]` and no split-off never-assigned tail scalars |
 | `gh468-nulterminator.xml` | kuna [GH-468](https://github.com/Noelo-Lab/kuna/issues/468) (MSVC `/Od` `canary_check`: `char buf[64]` terminated by `buf[sizeof(buf) - 1] = 0` after `strncpy(buf, in, 63)` printed as `uint1 v3 [63]` plus a separate never-read `char v8 = 0` at stack - 0x19) | P6 variable & storage model, stack-frame layout (`ScopeLocal::restructure` closes an open integer array exactly one element after an unread zero store at its end; nothing after that element joins it) | `option nulterminator on\|off`: on = `uint1 v [64]` with `v[0x3f] = 0`, off = the `[63]` array beside the split-off char. Hand-assembled neighbours pin the extent: `pad_after` and `wide_str` gain only the terminator (`[34]` not `[40]`, `uint2 [15]`); a second zero two elements past the new end, a byte after alignment padding, a zeroed local read later, a slot read directly, a non-zero store, a zeroed int after an `int4` array, a two-byte zero after a `char` array and an address-taken byte all stay separate in both passes |
 | `gh510-phiopflags.xml` | kuna [GH-510](https://github.com/Noelo-Lab/kuna/issues/510) (an 18 MB Windows PE: six functions produced no output at all, each one a `LOSS-131` record carrying `index out of bounds: the len is N but the index is N`) | P3 SSA construction, the op-property triple heritage caches on the ops it creates (`glb->inst[opc]`): the phi carries `special|marker|nocollapse` as upstream's `TypeOpMulti` does, so the raw-stack-pointer `PTRSUB(sp,#0)` placeholder is not spliced into a block's leading phi run and `ConditionalJoin::cutDownMultiequals` cannot stop short of a phi it has to cut; correctness fix, no option | default, single pass: 0 of 5 assertions pass pre-fix (the error stub `void scan_list(void)`), 5/5 post-fix |
 | `kuna-floatgrouping.xml` | kuna [GH-641](https://github.com/Noelo-Lab/kuna/issues/641) (two x86-64 functions multiplying the same three floats in opposite orders decompiled to the same C, because `CPUI_FLOAT_MULT`/`CPUI_FLOAT_ADD` pushed the associative integer `*`/`+` tokens and the printer dropped the parentheses around a same-token right operand; one of the two renderings computed a different value than the function it came from) | P9 emit, the operator-token table and the `parentheses` binary case: the two float opcodes get their own singletons carrying `left_to_right_only`, which leaves a same-token left operand bare and parenthesises a right one; correctness fix, no option | default, single pass: the right-grouped product and sum keep `a * (b * c)` / `a + (b + c)` and the flat chain matches exactly one function of each pair, where pre-fix it matched both |
@@ -990,6 +1028,7 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-calleenamedlocals.xml` | kuna [#762](https://github.com/Noelo-Lab/kuna/issues/762): two distinct pointer locals passed to one `consume(Node *object)` both took the name `object`, `dedupvardecls` kept one declaration, and the store after the inner loop cleared the last member's flag instead of the representative's; the same defect through a struct-by-value argument (its fields stored into another struct, or into a same-named global), a user rename (`&v2` printed as the other slot's address), and a slot named like a global (its narrow views read the global), plus a global array a suffixed local must not capture | P6 local naming (a callee-parameter name is made unique against names already bound to other highs; struct roots share only among themselves) + P9 declaration emission (the identical-line collapse only merges lines of one Symbol, and every high printed through another declaration follows its final name); correctness fix, no option. Passes 2 and 3 pin `option dedupvardecls off` and `option namestyle ghidra` |
 | `kuna-stacksolver-unsolved.xml` | kuna [#1288](https://github.com/Noelo-Lab/kuna/issues/1288) (a PKLITE-packed DOS executable decompiled as a raw real-mode image grew memory without bound: `DEC SP` in its packed body solved a stack variable to 65535, the `StackSolver` sentinel for "unsolved", and two such variables re-pushed each other forever; where the solve did finish, the genuine 65535 still read as unsolved and the function kept a raw stack-pointer local) | P6 variables, `ActionStackPtrFlow` extra-pop solve | none (strict fix): the solve terminates and the loop around the call is emitted; `h` reads its return address at entry + 2 with no raw stack-pointer local |
 | `kuna-prefixed-noreturn.xml` | a defined stub named `<prefix>__<runtime name>` (`stub___stack_chk_fail`) read as returning, so flow ran past the caller's last call into padding: AArch64 printed a bogus `UndefinedInstructionException` jump-as-call and x86-64 tripped `funcboundflow` | P2 flow (`is_proxy_no_return_at` ends a call to `<prefix>__<entry>`, for an exact list entry holding an `_`, only when the callee's body is a lone return or one jump and the call is the last instruction of its sized caller; `machine__exit`, `mystack_chk_fail_count`, `handle_exit`, a `session__pthread_exit` with a real body and an `obj__stack_chk_fail` stub called with code after it stay returning) | `option noreturn_known on\|off` |
+| `kuna-prefixed-unsized.xml` | a defined stub named `<prefix>__<runtime name>` whose `FUNC` symbol states no size read as returning, so flow ran past the caller's last call into padding as in `kuna-prefixed-noreturn.xml`, which covers the sized stub | P2 flow (`is_stub_body` takes an unsized callee whose first instruction is an unconditional return; an unsized `hop___assert_fail` whose entry jumps into its own body, `mystack_chk_fail_count`, `machine__exit` and a `stub___stack_chk_fail` called with code after it stay returning; a Thumb caller and callee are found by their instruction addresses, so a Thumb `probe` ends at its unsized `tstub___stack_chk_fail` and a sized 8-byte Thumb `wide___stack_chk_fail` stays returning) | `option noreturn_known on\|off` |
 | `kuna-importdata.xml` | a data import read through its `__got` slot prints as a dereference of the anonymous slot (`*dat_100004000`; 921 such reads in an arm64e iOS system daemon, `*dat_1041cc6c8` for the stack guard in a large third-party iOS app) although the slot is named for the import and painted externref | P9 naming-policy (`PrintC::op_load` resolves a LOAD through an externref import slot as `ActionDeindirect` resolves a call through it) | `option importdata on\|off` (kuna settable, default on) |
 | `kuna-objcrefs.xml` | A large third-party iOS app (84 MB arm64, Swift + ObjC): every message send read `objc_msgSendSuper2(&super, dat_1045b76f0)` even with `objc on`, and 274 of 1,622 calls in a 500-function sample were `sub_1034xxxxx(obj)` through an anonymous `__objc_stubs` entry. P1 external-refinement (`analyzers/objc/kuna_objcrefs.rs` names `__objc_selrefs` / `__objc_classrefs` / `__objc_superrefs` slots and the `objc_msgSend$<sel>` stubs with a pinned prototype; `loader/kuna_dynrelocs.rs (macho_chained)` unpacks the chained-fixup rebases under `dynrelocs`) → P3 fold of the constant slots | `option objc on\|off` (names and the slot fold) |
 | `kuna-ptrauthtrap.xml` | An arm64e iOS system daemon: 205 functions printed `if ((v1 ^ v1 << 1) >> 0x3e & 1) { (*SoftwareBreakpoint(0xc471,..))(); }` before a tail call, the compiler's inline check of an `autibsp` result that SLEIGH hides. P2 flow-classification (`p2_lift/kuna_ptrauthtrap.rs` removes each CBRANCH edge into a `brk #0xc470..0xc473` trap block whose guard is the return-address bit test, pre-SSA) | `option ptrauthtrap on\|off` (new kuna settable) |
@@ -1005,6 +1044,8 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-devirtualize.xml` | A VM-protected function decompiles to the stub that enters its interpreter (an empty body). The synthetic `devirt_vm_x86_64` fixture runs `arg0 == 0 ? 7 : arg0 + 5` as bytecode in a push/ret-dispatched interpreter in its own 64 KiB `.vmp0` | P2 flow-follow (VM devirtualization) | `option deobfuscate off` vs the default `auto`, then the technique named (`option deobfuscate devirtualize`) |
 | `kuna-devirtualize-interp.xml` | A function that is its own bytecode interpreter (the shape Tigress `Virtualize` gives it: the virtual PC a local, the bytecode in the image) decompiles to the interpreter loop. The `devirt_interp_x86_64` fixture (gcc -O0 from `devirt_interp_x86_64.c`) runs one virtual program with a loop and a branch through switch dispatch from writable and read-only bytecode, threaded code copied by `memcpy` into a stack-probed local or by an inline `rep movsq`, two programs interleaved through `pc[sel]`, and bytecode patched with the argument, which is reported incomplete; a Tigress-style interpreter (every variable reached through its slot's address on the virtual stack) keeps the stores and the branch that only an indexed loop reads, a second one returns slots its indexed stores wrote, not their earlier values, and a third keeps a loop's update of a slot only an indexed load reads | P2 flow-follow (VM devirtualization) | `option deobfuscate off` vs the default `auto` |
 | `kuna-devirtualize-sound.xml` | A devirtualized function must not print anything false about its program: loops whose exit tests need more than two observed counter values, branches on memory, globals and pointer arguments, two branches to one label, values across System V calls, two virtual exits into one native epilogue that must run once, a virtual branch decided by a flag a join merged, memory a call writes through a stack-passed pointer and past the first 16 bytes behind a pointer argument. The synthetic `devirt_vm2_x86_64` fixture runs twenty hand-written bytecode programs through one interpreter; three of them report an incomplete program in the header | P2 flow-follow (VM devirtualization) | the default `auto`, one pass (strict correctness fixes) |
+| `kuna-devirtualize-frame.xml` | A read through a computed frame address in a devirtualized function is printed ahead of every direct write of frame storage it may read. The `devirt_frame_x86_64` fixture (gcc -O0 from `devirt_frame_x86_64.c`) is a hand-written Tigress-style interpreter whose program reads `st[i]`, stores the sum to `st[2]` and reads `st[i]` again; the first read printed inside both sums, so the one after the store read `st[2]` back for `i = 2` | P6 implied expressions (`p6_variables/kuna_stackloadcover.rs` `crosses_write`, body policy `loads_before_frame_writes`) | the default `auto`, one pass (strict correctness fix) |
+| `kuna-devirtualize-slot.xml` | A value stays out of a frame slot that a read through a computed frame address may still see. The `devirt_slot_x86_64` fixture (gcc -O0 from `devirt_slot_x86_64.c`) is a hand-written Tigress-style interpreter whose program computes `st[0] & st[1]` and then reads `st[i]`; the AND took `st[1]`'s variable and printed as `v2[1] &= v2[0];` ahead of the read, which returned 8 for `a = 7` where the program returns 16 | P6 merge (`p6_variables/kuna_slotloadorder.rs` `keeps_apart`, in the copy and adjacent merges) | the default `auto`, one pass (strict correctness fix) |
 | `kuna-opaquepointerretype.xml` | `probe` keeps `&frame[1]` in a saved register (ARM32 r4, PowerPC32 r29); `retype` to a pointer to a bodiless `struct Opaque` added a default one-byte frame range that split the array, the copy holding the address was propagated away, and the retype was refused with `int4 *v3` printed instead. P6 frame layout under the stable-names replay (`p6_variables/funcdata_spacebase.rs` `gather_open`): a value carrying a replayed retype's lock whose pointee has no size lays its range out by the pointee it was printed with (`kuna_stablenames.rs` `printed_pointee`) | always on (`retype` directive) |
 | `kuna-stackpointerretype.xml` | `probe` keeps `&frame[1]` in a saved register (ARM32 r4, PowerPC32 r29); `retype` to a 16-byte `Probe *` re-laid the frame as a `Probe` record, which turned the pointer's definition into a copy that was propagated into its readers: the C printed `consume(&v4)` and the retype was refused. P3 copy propagation (`p3_dataflow/ruleaction_3.rs` `RulePropagateCopy`) keeps a copy that is a definition the replayed retype's lock matched (`p6_variables/kuna_stablenames.rs` `is_retyped_definition`) | always on (`retype` directive) |
 | `kuna-poolfallthru.xml` | ARM32 `probe` (little- and big-endian) ends in a call kuna cannot prove no-return, followed by its PC-relative literal pool; the walk took the call's fall-through, decoded the constants as instructions and printed `halt_baddata(); // warn: Bad instruction` after the call. P2 flow classification (`p2_lift/kuna_funcboundflow.rs` `kuna_should_bound_at_pool`): a call's fall-through onto a literal pool the Listing's trusted loads prove (`kuna-analysis` `listing/kuna_poolextents.rs`) ends the function | `option funcboundflow off\|on` |
@@ -1271,3 +1312,10 @@ the incoming values consumed by the neighboring increment and decrement.
 the three-input XOR reaching a predicated store, and the scalar return after
 it. Repeating a source preserves the old destination. The neighboring
 unallocated encoding still stops its function.
+
+`structheadless-any.xml` checks option `structheadless` (default `any`) on gcc
+-O2 x86-64: a parameter read at 0x8, 0x10, 0x14 and 0x19 and never at 0 is a
+`struct_N *` whose reads print as fields in a function no caller set vouches
+for, while a `qsort` comparator that reads the same two members of both
+parameters keeps `void *` for both. Under `off` every read is an element of a
+cast `void *`.

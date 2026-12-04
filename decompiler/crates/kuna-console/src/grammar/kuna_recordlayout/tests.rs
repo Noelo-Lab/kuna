@@ -170,3 +170,72 @@ fn a_record_too_large_for_a_type_size_is_refused() {
         .expect_err("2 GiB");
     assert!(got.contains("larger than 2 GiB"), "{got}");
 }
+
+#[test]
+fn flexible_array_members_follow_c_layout_and_variable_length() {
+    assert_eq!(layout("struct pkt { int4 len; char data[]; };", "pkt"), (at(&[("len", 0), ("data", 4)]), 4, 4));
+    assert_eq!(
+        layout("struct pad { int4 a; char b; char data[]; };", "pad"),
+        (at(&[("a", 0), ("b", 4), ("data", 5)]), 8, 4)
+    );
+    assert_eq!(layout("struct tail_align { char tag; int4 data[]; };", "tail_align"), (at(&[("tag", 0), ("data", 4)]), 4, 4));
+    assert_eq!(layout("struct MyThing { char data[]; };", "MyThing"), (at(&[("data", 0)]), 0, 1));
+    assert_eq!(
+        layout("struct __attribute__((packed)) pf { char tag; int4 data[]; };", "pf"),
+        (at(&[("tag", 0), ("data", 1)]), 1, 1)
+    );
+    assert_eq!(
+        layout("struct af { char tag; char data[] __attribute__((aligned(16))); };", "af"),
+        (at(&[("tag", 0), ("data", 16)]), 16, 16)
+    );
+    assert_eq!(
+        layout("struct md { int4 n; int4 rows[][4]; };", "md"),
+        (at(&[("n", 0), ("rows", 4)]), 4, 4)
+    );
+    assert_eq!(
+        layout("struct ptrs { int4 n; void *items[]; };", "ptrs"),
+        (at(&[("n", 0), ("items", 4)]), 4, 4)
+    );
+
+    let f = factory();
+    parse(&f, "typedef struct { int4 len; char data[]; } Packet;").unwrap();
+    let pkt = f.find_by_name("Packet").unwrap().unwrap();
+    assert!(!pkt.is_incomplete());
+    assert!(pkt.is_variable_length());
+    let (sub, off) = pkt.get_sub_type(4).unwrap();
+    assert_eq!(off, 0);
+    assert_eq!(sub.unwrap().get_metatype(), meta::TYPE_ARRAY);
+
+    parse(&f, "struct MyThing { char data[]; };").unwrap();
+    let mt = f.find_by_name("MyThing").unwrap().unwrap();
+    assert!(!mt.is_incomplete());
+    assert!(mt.is_variable_length());
+    assert_eq!(mt.get_size(), 0);
+    assert!(mt.get_sub_type(0).unwrap().0.is_some());
+
+    parse(&f, "struct bf_flex { int4 flags : 3; char data[]; };").unwrap();
+    let bf = f.find_by_name("bf_flex").unwrap().unwrap();
+    assert!(bf.is_variable_length());
+    assert!(bf.has_bitfields());
+    assert_eq!(bf.get_field(0).unwrap().offset, 1);
+    assert_eq!(bf.get_size(), 4);
+}
+
+#[test]
+fn invalid_flexible_array_placements_are_refused() {
+    let f = factory();
+    parse(&f, "struct Fwd;").unwrap();
+    for decl in [
+        "struct bad1 { char data[]; int4 after; };",
+        "union u { int4 a; char data[]; };",
+        "typedef char buf[];",
+        "struct bad2 { int4 n; int4 rows[4][]; };",
+        "struct bad3 { int4 n; int4 rows[][]; };",
+        "struct bad4 { int4 a[] : 3; };",
+        "struct bad5 { int4 n; struct Fwd data[]; };",
+        "struct bad6 { int4 n; void data[]; };",
+        "struct bad7 { int4 n; char data[0]; };",
+    ] {
+        assert!(parse(&f, decl).is_err(), "expected error for {decl}");
+    }
+}

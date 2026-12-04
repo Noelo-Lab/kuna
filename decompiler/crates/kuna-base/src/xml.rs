@@ -2403,7 +2403,17 @@ mod tests {
         // and kuna-slotdeindirect / an import called through a register loaded from its slot takes its declaration
         // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
-        assert_eq!(count, 1013, "corpus file count drifted");
+        // and kuna-wordreturn / a constant word returned in the 64-bit return register is the returned int
+        // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
+        // and kuna-devirtualize-slot / a value stays out of a frame slot a computed read may still see
+        // and kuna-typemerge / typemerge off keeps two same-typed values apart, evident an -O0 frame slot whole
+        // and structheadless-any / a record read past its start in any function, a comparator's kept void *
+        // and kuna-ptrptr / an array of pointers is a pointer to a pointer
+        // and kuna-flexarray / a struct ending in a flexible array member is declared and its member read
+        // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
+        // and kuna-normalize-branches / a complemented jump-table bound keeps its dispatch edge
+        // and kuna-prefixed-unsized / a <prefix>__<runtime name> stub whose symbol states no size is no-return
+        assert_eq!(count, 1024, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

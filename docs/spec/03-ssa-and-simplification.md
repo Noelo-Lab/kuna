@@ -326,6 +326,24 @@ smaller size, the stale MULTIEQUAL/INDIRECT/return-COPY markers from the earlier
 pass are deleted and the old outputs re-derived as SUBPIECEs of the new full
 range (`heritage.rs (Heritage::remove_revisited_markers)`).
 
+**The join of a refined read stays in front of a guard run (kuna).** A read of
+a refined range becomes the PIECE of its pieces, inserted in front of the op
+that reads it (`heritage.rs (Heritage::concat_pieces)`). Upstream inserts it
+directly before that op. When the op is a CALL, the INDIRECTs that guard the
+call already stand there, so the PIECE landed between them and the CALL: it
+read the pieces after the call's own INDIRECTs, its creation of the return slot
+among them, and the walk that collects the call's output trials, which runs
+back from the CALL over INDIRECTs only (chapter 04, `ActionActiveReturn`),
+stopped at it, so the call kept no output and its creation was left as a
+variable nothing assigns. A pass that reads the 8-byte `XMM0_Qa` as a tail
+call's argument after the function wrote the low lane apart from the rest
+splits that range: gcc -O2's glibc-shaped `acoshf` (`addss %xmm1,%xmm0; jmp
+lg`) printed `lg(CONCAT44((int)(a0 >> 0x20),v2),..); return v2;` with `v2`
+never assigned. The PIECEs now go in front of the guard run, as
+`op_insert_before` places any other op, and the call returns its result
+(`tests/stages/kuna-guardrunjoin.xml`). Its argument is still the input there,
+not the sum the binary passes.
+
 **Refining a revisited range (kuna, #1034).** The two meet when a later pass's
 access joins ranges an earlier pass heritaged apart: an 8-byte read at
 `rsp+0x13`, seen only once a spilled pointer resolves, joins the slots at
@@ -3609,6 +3627,87 @@ cannot tell apart. The net is small (a few perfect functions on ARM firmware,
 none on x86-64), and a narrowed value that a wider reader takes back gains a
 cast (`(long)(int)v` on AArch64), which is why the option stays off by default
 (`tests/stages/kuna-regsigned.xml`).
+
+### (kuna) `flagwidth` — a flag at the width the program tests it
+
+`RuleSubvarCompZero` takes a comparison of a value against zero whose only
+possibly-set bit is bit 0 as proof of a one-bit logical value, and rebuilds the
+value's whole flow at that bit. For a flag (`int first = 1; ... if (first)
+...; first = 0;`) the flow runs back through the MULTIEQUALs that join the
+flag's values, so the register web that would have been the variable becomes
+a one-byte `bool`, declared in whatever storage the rebuilt bit landed in: the
+zero flag the test wrote (`bool v1; // zf`), a temporary, or the register's
+low byte. A gcc `-O2` flag held in `%eax`, `%r12d` or `%r13d` is printed that
+way on x86-64 wherever it is tested.
+
+The program states the flag's width in the instructions that test and write
+it: a compiler tests an `int` with `test %eax,%eax` (or compares it with `1` in
+32 bits), and a `_Bool` with `test %al,%al`, or with `test $1,%sil` on a byte it
+zero-extended. `flagwidth`
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_flagwidth.rs`) reads that
+statement before simplification erases it: `RuleAndCompare` and `RuleAndMask`
+turn clang's `test $1,%sil` on a `movzbl`'d byte into a test of the whole
+eight-byte register. `ActionStart` therefore records, from the raw p-code of
+every instruction (`capture`), whether it compares a value with zero and how:
+an unmasked four-byte value is a full-width test; a value masked by a constant,
+a byte or an eight-byte value is not. The parity flag x86 computes beside the
+zero flag compares a population count, not a value, and is skipped. Every
+register narrower than four bytes that an instruction tests is recorded too.
+
+When the compared value is at least four bytes wide (`tested_at_full_width`),
+`RuleSubvarCompZero` traces the flow as before and declines it
+(`subflow.rs (run_subflow_keeping_webs)`) only when the traced web is one the
+program handles only as a four-byte value (`keeps_int`):
+
+1. no member is narrower than four bytes: a flag written a byte at a time
+   (`mov $1,%sil`) or produced as a byte (a `setcc`, a `movzbl` load) is a byte
+   flag whatever register holds it;
+2. no member is masked by a constant, and every recorded test of a member is a
+   full-width test, with at least one;
+3. the web joins at a MULTIEQUAL of a register whose low byte the language
+   names as a register of its own, and no instruction of the function tests
+   that byte register: gcc tests a `_Bool` it only ever wrote with 32-bit moves
+   with `test %r12d,%r12d`, and gives itself away by testing `%r12b` in another
+   web of the same register (coreutils `sparse_copy`);
+4. every register member of the web is that one register. A flag the compiler
+   moves between registers would keep the copies between them as statements,
+   and a copy left at a loop head reshapes the loop: clang `-O1` turned
+   `while (!done)` into a `while (true)` around a `do`, and tar's
+   `sparse_map_decoder` gained a `goto`, where the one-bit rebuild folds the
+   copies into the conditions;
+5. no stack member shares its slot with a value of another size: a flag
+   spilled into a slot the frame also uses for a pointer would print as
+   `*(int *)&p`.
+
+The flag then keeps its register and its width and types as the integer its
+constants make it (`int v1; // eax`); every test of it prints as before,
+through the truthy form of chapter 9. The MULTIEQUALs of a declined web are
+remembered, and any later flow narrower than four bytes that would rebuild part
+of them declines as well (`holds`, in `run_subflow_returning` and
+`run_ext_uses`): the decline holds for the whole web, so a byte flow from
+`RuleSubvarZext` cannot rebuild ssh-keysign's `int found` as
+`char v1; // r15b`. A flow that rebuilds a web before any full-width root is
+judged is not undone.
+
+Condition 3 is what makes the rule depend on the target. The registers with a
+byte of their own are x86's (every x86-64 general register; on x86-32 only
+`%eax`, `%ebx`, `%ecx` and `%edx`, so a flag the allocator put in `%esi`,
+`%edi` or `%ebp` stays a `bool`) and m68k's data registers. No ARM or AArch64
+register has one, and there an `int` flag and a `_Bool` compile to the same
+`cmp r3,#0` after the same constant moves, so nothing the program does tells
+them apart: without the condition 200 DWARF `_Bool` variables of ARM firmware
+in the decbench corpus printed as `int`. With it, ARM and AArch64 output is
+unchanged.
+
+A kept flag is an ordinary four-byte web from then on, so when its register
+later holds another `int`, the merge of chapter 6 can join the two into one
+variable where the one-bit `bool` never could (bash `kill_pid`:
+`v3 = 1; ... v3 = killpg(a0,a1); return v3;`). A kept flag's MULTIEQUAL in the
+return register does not keep `structsynth` from typing a record a call
+returned in that register unless it is the return's own size (chapter 5,
+`storage_is_tied`), since only then does the register become one
+whole-function variable. The p-code computes the same values either way.
+`option flagwidth off` is upstream's rule (`tests/stages/kuna-flagwidth.xml`).
 
 ## 3.4 Conditional execution
 

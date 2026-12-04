@@ -220,6 +220,76 @@ fn pdb_fingerprint_gate_rejects_a_stale_sidecar() {
     );
 }
 
+/// A little-endian `u32` of `bytes` at `at`, as an index.
+fn index_at(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+}
+
+/// Where stream number `stream` of the MSF file `pdb` begins: the superblock
+/// names the block size (offset 32), the directory's length (44) and the block
+/// listing the directory's blocks (52); the directory is the stream count, each
+/// stream's size, then each stream's blocks.
+fn stream_start(pdb: &[u8], stream: usize) -> usize {
+    let block = index_at(pdb, 32);
+    let directory_len = index_at(pdb, 44);
+    let block_map = index_at(pdb, 52) * block;
+    let directory: Vec<u8> = (0..directory_len.div_ceil(block))
+        .flat_map(|i| {
+            let at = index_at(pdb, block_map + 4 * i) * block;
+            pdb[at..at + block].iter().copied()
+        })
+        .collect();
+    let streams = index_at(&directory, 0);
+    let blocks_of = |s: usize| match index_at(&directory, 4 + 4 * s) {
+        0xffff_ffff => 0,
+        size => size.div_ceil(block),
+    };
+    let before: usize = (0..stream).map(blocks_of).sum();
+    index_at(&directory, 4 + 4 * streams + 4 * before) * block
+}
+
+/// The PDB information stream and the DBI stream; each keeps its age in the third
+/// `u32` of its header.
+const INFORMATION_STREAM: usize = 1;
+const DBI_STREAM: usize = 3;
+
+/// A copy of `pdb_prog.pdb` (both ages 1, the EXE's record asks for 1) with the
+/// age of one stream rewritten.
+fn pdb_prog_with_age(tag: &str, stream: usize, age: u32) -> PathBuf {
+    let mut pdb = std::fs::read(fixtures().join("pdb_prog.pdb")).expect("read the .pdb");
+    let at = stream_start(&pdb, stream) + 8;
+    assert_eq!(index_at(&pdb, at), 1, "the fixture's age, where the header keeps it");
+    pdb[at..at + 4].copy_from_slice(&age.to_le_bytes());
+    let out = std::env::temp_dir().join(format!("kuna-verify-pdb-{tag}.pdb"));
+    std::fs::write(&out, pdb).expect("write the rewritten .pdb");
+    out
+}
+
+/// WHICH AGE: a `.pdb` rewritten after the link — what Microsoft's symbol server
+/// hands out, its publics stripped — has a raised information-stream age and the
+/// link's age still in its DBI header. It is the image's `.pdb` and must name the
+/// function; the same file with another link's DBI age must not.
+#[test]
+fn pdb_age_is_the_dbi_streams() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let rewritten = pdb_prog_with_age("rewritten", INFORMATION_STREAM, 3);
+    let relinked = pdb_prog_with_age("relinked", DBI_STREAM, 2);
+
+    let kept = run(Run::isolated("age-rewritten").with_sidecar(&rewritten));
+    let refused = run(Run::isolated("age-relinked").with_sidecar(&relinked));
+
+    eprintln!("==== information age 3: {kept:>24}   DBI age 2: {refused:>24} ====");
+
+    assert_eq!(
+        kept, COMPUTE_NAME,
+        "a .pdb whose information-stream age moved on but whose DBI age is the record's must apply"
+    );
+    assert!(
+        is_placeholder(&refused),
+        "a .pdb whose DBI age is another link's must be rejected, got `{refused}`"
+    );
+}
+
 /// `kuna_pdb_path` still reaches a `.pdb` that is NOT beside the image, and an
 /// explicit path that fails the fingerprint gate falls through to a sidecar that
 /// passes it.

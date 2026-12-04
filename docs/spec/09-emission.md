@@ -1210,7 +1210,14 @@ not give that type -- its uses disagree, or a declaration fixes another type --
 and the target is still such a pointer,
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
 (uncallable_target_cast)` returns that type and the target is cast to it at the
-call (chapter [05](05-types.md)), in C output only. With the same option on in
+call (chapter [05](05-types.md)), in C output only. The other way round, a
+target of a data-pointer type (`char *`, read through `char **` as a record's
+first field types it) is cast to the prototype-less `code *` by
+`cast_standard`, which prints `(*(void *)p[1])(...)`;
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
+(callable_cast)` swaps that cast for the call's own type, recorded or built
+from the call's arguments and output then, so the call reads
+`(*(int (*)(long *,FILE *))p[1])(a0,fp)`. With the same option on in
 C output, `cast_standard` also prints no cast between a record's declaration and
 its completed definition, which the factory holds as two types and C spells
 alike (`CastStrategyC::with_record_identity`).
@@ -3378,6 +3385,39 @@ storage-backed or name-backed evidence was found
 object survives, and the function-scope uniqueness invariant gives it a suffix
 instead of re-declaring the parameter's identifier.
 
+**(kuna) localrefs — an `&local` reference is a use of the local.** The same
+symbol identity answers the question for a plain local. A frame local whose
+address a call receives prints as `&v1` (`waitpid(a0,&stat_loc,0)`) or as a
+member address (`sigemptyset(&act.field_0x8)`), and that token is the offset
+constant of a `PTRSUB`, not a Varnode of the local's storage, so the `variables`
+row, whose evidence is collected from the storage, left the line out. A local
+filled by a call and read afterwards reported only the reads, and its
+`addresses` never held the instruction that takes its address: a consumer
+pairing frame objects by where they are used found nothing in common between
+the row and the call that fills the object, and decbench's `type_match`
+rejected the right stack-offset pairing for that reason. Every reference high
+bound to a `no_category` Symbol is collected once per function
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_localrefs.rs
+(LocalReferences::of)`), and a stack row whose offset and size are exactly that
+Symbol's storage (`kuna_localrefs.rs (LocalReferences::for_frame_row)`) gains,
+for each reference the markup printed, its line, always in addition to the
+storage evidence (`kuna_localrefs.rs (extend_evidence)`). It also gains the
+address of the instruction the reference's `PTRSUB` sits on, but only when that
+instruction, lifted again on its own, writes a register with the stack pointer
+or with a register plus a constant and touches no memory
+(`kuna_localrefs.rs (computes_frame_address)`): `lea 0x4(%rsp),%rsi`,
+`add r1,sp,#4`, `mov %rsp,%rdi`. The decompiler places a `PTRSUB` where the
+address is used, so when the compiler took the address once (a `lea` hoisted
+above a loop, or kept in a callee-saved register) the reference can sit on a
+load, a register move, a store or an unrelated constant move. Those add the line
+only. The rest of the line belongs to the call's other operands and is not
+claimed. Taking the whole
+line was measured first over the type-match corpus (87,514 functions): it
+paired more ground-truth variables correctly (814 against 597) but took 147
+correct pairings away against 37, because the call line's addresses overlap the
+evidence of every other argument on it. With the one instruction, 21 functions
+move onto a perfect score and none off. The emitted C does not change.
+
 *(kuna perf)* Whether a high is a reference, piece or strict partial whose
 declaration belongs to a same-named sibling (the whole symbol, the storage local
 a `&symbol` reference points at, the group's owner) is answered from the
@@ -4862,6 +4902,22 @@ or store into `void *` storage and an equality test against another `void *`, an
 does not for a compare against a pointer of another type. An address the function only ever
 uses through `void *` is declared at the one type it reads the storage at
 directly (`Plan::direct_type_at`), or as the unknown byte.
+
+A reader that takes the address as a pointer to a record `structsynth`
+measured (chapter 05) is a view of the object rather than a claim on its
+declaration: a headless record is the members one callee reads, and another
+callee or a direct access of the same function reads the object at another
+type. Where the two-type or direct-access refusal would fire and such a reader
+is among the uses, the address is judged again without the record readers
+(`Plan::decide`, `Plan.plain`): the object is declared at the type the other
+uses agree on, or at the direct type, or as the unknown byte, and each record
+reader prints the name through a cast, `setup(&dat_4020,argc);
+tick((struct_0 *)&dat_4020);`. Without it the refusal keeps every use of the
+address a cast integer, `tick((struct_0 *)0x4020)`. The record reader is named
+so under every `structheadless` value, `off` included; the other uses are judged
+without the record readers only while `structheadless` is on, and under `off`
+keep the refusal, so the one spelling `off` changes is the record reader's
+`(struct_0 *)0x4020`, which becomes `(struct_0 *)&dat_4020`.
 
 **The declaration.** `decompile_drive.rs (extract_global_objects)` reads back
 off the printer, after `print_c`, every address the function named and every

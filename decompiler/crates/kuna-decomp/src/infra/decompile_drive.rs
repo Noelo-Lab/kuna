@@ -1563,6 +1563,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     crate::kuna_swiftcall::seed_self_readers(arch, fd);
     // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
     crate::p4_calls::kuna_zerofillreturn::seed(fd);
+    crate::p4_calls::kuna_wordreturn::seed(arch, fd);
     // (kuna `protoorder types`) And for the parameter types earlier callees stated.
     crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
     crate::p4_calls::kuna_callrettype::seed(arch, fd);
@@ -2407,6 +2408,10 @@ fn decompile_func_full_with_objects_inner(
         // writes while the p-code is still as lifted; heritage splits a 128-bit
         // write into the same lanes.
         crate::p4_calls::kuna_zerofillreturn::seed(&mut fd);
+        // (kuna `wordreturn`) And the small constants an instruction writes
+        // into the whole return register, which read like 32-bit writes once
+        // lifted.
+        crate::p4_calls::kuna_wordreturn::seed(arch, &mut fd);
         // (kuna `protoorder` single-function drive) A `kuna decompile` of one
         // function has no callee-first run behind it, so it may state the
         // prototypes of the direct callees its own call sites pass preferred-split
@@ -2568,6 +2573,9 @@ pub fn run_named_pipeline_variant(
     variant: &str,
 ) -> KunaResult<Funcdata> {
     let mut fd = build_and_follow_flow(arch, name, funcaddr, size)?;
+    if variant == "jumptable" && !fd.get_func_proto().has_model() {
+        fd.get_func_proto_mut().set_model(arch.default_fp().cloned());
+    }
     let saved = arch.allacts.get_current_name().to_string();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         arch.allacts.set_current(variant)?;
@@ -3019,7 +3027,9 @@ pub struct VarInfo {
     pub arg_index: Option<usize>,
     /// 1-based pseudocode lines containing markup-backed references to this variable.
     pub line_numbers: Vec<usize>,
-    /// Machine instruction addresses associated with those pseudocode lines.
+    /// Machine instruction addresses associated with those pseudocode lines; for a
+    /// line that shows a frame local only by address (`&v1`), the instruction the
+    /// reference sits on when that instruction computes the address.
     pub addresses: Vec<u64>,
     /// (kuna `slotsplit`) A piece `slotsplit` cut from a wider frame row, other
     /// than the first piece of that row: the rows without it are the rows
@@ -3226,6 +3236,7 @@ impl CodeProvenance {
         variables: &mut [VarInfo],
     ) -> Vec<BTreeSet<u64>> {
         let storage = kuna_varrefs::StorageIndex::new(fd, variables);
+        let local_refs = crate::kuna_localrefs::LocalReferences::of(arch, fd);
         let mut declarations = None;
         variables
             .iter_mut()
@@ -3240,6 +3251,27 @@ impl CodeProvenance {
                 let evidence = self.evidence_for_refs(&refs);
                 variable.line_numbers = evidence.line_numbers;
                 variable.addresses = evidence.addresses;
+                let local = match (variable.is_param, variable.stack_offset) {
+                    (false, Some(offset)) if variable.kind() != "register" => {
+                        local_refs.for_frame_row(fd, offset, variable.size)
+                    }
+                    _ => &[],
+                };
+                if local.is_empty() {
+                    return refs;
+                }
+                let mut lines: BTreeSet<usize> = variable.line_numbers.iter().copied().collect();
+                let mut addresses: BTreeSet<u64> = variable.addresses.iter().copied().collect();
+                crate::kuna_localrefs::extend_evidence(
+                    local,
+                    |varref| self.variable_uses.get(&varref).map(|e| e.line_numbers.clone()),
+                    &mut lines,
+                    &mut addresses,
+                );
+                variable.line_numbers = lines.into_iter().collect();
+                variable.addresses = addresses.into_iter().collect();
+                let mut refs = refs;
+                refs.extend(local.iter().map(|&(varref, _)| varref));
                 refs
             })
             .collect()

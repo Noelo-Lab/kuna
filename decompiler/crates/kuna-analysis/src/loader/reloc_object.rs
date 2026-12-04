@@ -1061,6 +1061,33 @@ mod tests {
         SymbolKind, SymbolScope,
     };
 
+    #[test]
+    fn arm_thumb_relocations_match_gnu_linked_text() {
+        let object = include_bytes!("../../tests/fixtures/arm_thumb_abi_fixture.o");
+        let linked = include_bytes!("../../tests/fixtures/arm_thumb_abi_linked.elf");
+        let object = object::File::parse(&object[..]).unwrap();
+        let linked = object::File::parse(&linked[..]).unwrap();
+        let loaded = layout_relocatable(&object, &ElfFormat);
+        let diagnostics = loaded.diagnostics.report_lines();
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+        for section in object
+            .sections()
+            .filter(|section| section.kind() == SectionKind::Text && section.size() != 0)
+        {
+            let name = section.name().unwrap();
+            let expected = linked.section_by_name(name).unwrap();
+            let vma = loaded.section_vma[&section.index()];
+            assert_eq!(vma, expected.address(), "{name}");
+            let (_, bytes) = loaded
+                .segments
+                .iter()
+                .find(|(base, _)| *base == vma)
+                .unwrap();
+            assert_eq!(bytes.as_slice(), expected.data().unwrap(), "{name}");
+        }
+    }
+
     /// Hand-assemble a minimal little-endian ELF64 **ET_REL** (no program
     /// headers) with one `.text` (ALLOC|EXEC), one `.data` (ALLOC|WRITE), a
     /// `.symtab` (`myfunc`@.text, `datum`@.data, undefined `ext_call`), and a
@@ -1370,6 +1397,37 @@ mod tests {
                 },
             )
             .expect("add synthetic ELF relocation");
+    }
+
+    #[test]
+    fn arm_thumb_invalid_relocations_preserve_the_section() {
+        let mut object =
+            write::Object::new(BinaryFormat::Elf, Architecture::Arm, Endianness::Little);
+        let text = object.section_id(write::StandardSection::Text);
+        let original = [
+            0, 0x40, 0xf2, 0, 0, 0, 0xfe, 0xe7, 0, 0xbf, 0x70, 0x47, 0x1e, 0xff, 0x2f, 0xe1,
+        ];
+        object.append_section_data(text, &original, 4);
+        let arm = add_symbol(
+            &mut object, b"arm_target", write::SymbolSection::Section(text), 12, SymbolKind::Text,
+        );
+        add_elf_relocation(&mut object, text, 1, arm, object::elf::R_ARM_THM_MOVW_ABS_NC);
+        add_elf_relocation(&mut object, text, 6, arm, object::elf::R_ARM_THM_PC11);
+        add_elf_relocation(&mut object, text, 8, arm, object::elf::R_ARM_THM_PC11);
+
+        let bytes = object.write().unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let layout = layout_relocatable(&file, &ElfFormat);
+        assert_eq!(layout.diagnostics.total(), 3);
+        let diagnostics = layout.diagnostics.report_lines();
+        for reason in [
+            RelocationFailure::MisalignedSite,
+            RelocationFailure::RequiresVeneer,
+            RelocationFailure::InvalidEncoding,
+        ] {
+            assert!(diagnostics.iter().any(|line| line.contains(reason.label())), "{diagnostics:?}");
+        }
+        assert_eq!(layout.segments[0].1, original);
     }
 
     #[test]
