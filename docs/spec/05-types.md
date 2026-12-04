@@ -2823,7 +2823,12 @@ bytes, not by exact size: an `int` function returns `eax`, the call's result is
 the 8-byte `rax`, and `kmod`'s module loader kept one `rax` variable for a name
 from `strdup`, its length from `strlen` and a `calloc` record, which the record
 type would have declared `struct_N *`. `tar`'s `wordsplit_add_segm` is the same
-shape with the status in `rax`.
+shape with the status in `rax`. The one phi that counts only at the return's
+exact size is a flag web `flagwidth` kept as an `int` (chapter 3): that is the
+condition the tie itself applies, and with the option off the web is a rebuilt
+`bool` that writes no phi in the register at all, so an openssh `-O0`
+`ssh_packet_send2` keeps the record it fills in from `calloc` whether its
+4-byte `need_rekey` flag is an `int` in `eax` or not.
 
 A function also has one return type, and every value it returns is typed by it
 (`kuna_structsynth.rs (returned_beside_others)`). A record returned on one path

@@ -197,6 +197,10 @@ Three tiers:
 | a signed char loaded with ldrsb is declared int | [`regsigned`](#regsigned----on--off-default-off) |
 | a short counter prints as int with (int)(short) casts at every use | [`regsigned`](#regsigned----on--off-default-off) |
 | an int local prints as long on x86-64 though every value is a movsxd | [`regsigned`](#regsigned----on--off-default-off) |
+| an int flag set to 0 and 1 prints as bool v; // zf | [`flagwidth`](#flagwidth----on--off-default-on) |
+| a flag variable is declared in the zero flag or a temporary instead of its register | [`flagwidth`](#flagwidth----on--off-default-on) |
+| two int flags combined with xor and or print as (bool)(v ^ 1U  | [`flagwidth`](#flagwidth----on--off-default-on) |
+|  w ^ 1U) | [`flagwidth`](#flagwidth----on--off-default-on) |
 | a call before a by-value struct copy prints with no arguments and the pushed values appear as stray local stores | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
 | a pushed return address appears as a local store before a call | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
 | an inner this-only call takes an argument pushed for the outer virtual call after it | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
@@ -1402,6 +1406,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Off by default: on decbench type_match it gains only a few perfect functions (ARM firmware +4, x86-64 +0) and adds casts where a narrowed value is widened again (`(long)(int)v` on AArch64). Turn it on when a `signed char`/`short` local prints `int` on ARM firmware (`v = (int)*(char *)p`, a counter compared as `(int)(char)v`), or an x86-64 `int` prints `long` whose every value is a `movsxd`. The p-code computes the same values either way.
 - **Where / provenance:** P3/simplification-quiescence · kuna · type-inference · ty17-narrow-signed-register-locals
 - **Example:** `option regsigned on`
+
+### `flagwidth` -- on | off, default `on`
+
+- **Symptoms:** an int flag set to 0 and 1 prints as bool v; // zf; a flag variable is declared in the zero flag or a temporary instead of its register; two int flags combined with xor and or print as (bool)(v ^ 1U ;  w ^ 1U).
+- **What it does:** On x86 and m68k, whose registers have a low byte of their own, keep a 0/1 flag the program only ever handles as a four-byte value at that width instead of rebuilding it as a one-bit `bool`. Upstream `RuleSubvarCompZero` takes a comparison against zero of a value whose only possibly-set bit is bit 0 as proof of a one-bit value and rebuilds the value's whole flow at that bit, so a flag (`int first = 1; ... if (first) ...; first = 0;`) whose MULTIEQUAL web lives in `%eax` or `%r13d` is declared `bool v1; // zf`, in the flag register the test wrote or a temporary. The instructions state the width: a compiler tests an `int` with `test %eax,%eax` and a `_Bool` with `test %al,%al`, or with `test $1,%sil` on a byte it zero-extended or wrote a byte at a time. When on, the zero tests of every instruction are read from the raw p-code before simplification folds masks and bytes away, and the flow is declined (`kuna_flagwidth`) for a web with no member narrower than four bytes and none masked, whose every test is an unmasked four-byte one, that is kept in one register with a named low byte (`%al`, `%r12b`, `%sil`; on x86-32 only `%eax`-`%edx`; m68k data registers) which no instruction of the function tests as a byte, and that shares no stack slot with a value of another size; the flag keeps its register and prints `int v1; // eax`, and no narrower flow may rebuild the declined web afterwards. Every other flow keeps the upstream rewrite: on ARM and AArch64, where no register has a byte of its own, an `int` and a `_Bool` flag compile alike. The p-code computes the same values either way.
+- **When to flip:** On by default on x86 and m68k: an `int` flag (`first`, `found`, `err`, `in_run`) prints as the `int` the program keeps in a 32-bit register. On decbench type_match (87,514 functions) it gives 227 variables their DWARF type (+5 perfect functions, 186 better and 2 worse, 8 fewer casts) while 27 lose their match, nearly all where a kept flag merged with another `int` that reuses its register; no DWARF `_Bool` changes type, and ARM and AArch64 output is unchanged. Set it off for upstream Ghidra's output (`bool v1; // zf`), when a source `_Bool` that gcc only ever wrote with 32-bit moves and tested at 32 bits prints as `int`, or when a kept flag merged with another `int` that reuses its register.
+- **Where / provenance:** P3/simplification-quiescence · kuna · type-inference · ty1203-intwidth-full-width-flags
+- **Example:** `option flagwidth off`
 
 ### `calleeargs` -- on | off, default `on` (destructive opt-in)
 
