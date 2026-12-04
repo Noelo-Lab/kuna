@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_252() {
-    assert_eq!(kuna_num_settables(), 252);
-    assert_eq!(SETTABLE_TABLE.len(), 252);
+fn settable_count_is_255() {
+    assert_eq!(kuna_num_settables(), 255);
+    assert_eq!(SETTABLE_TABLE.len(), 255);
 }
 
 #[test]
-fn tier_counts_are_51_core_135_transform_66_analysis() {
+fn tier_counts_are_51_core_138_transform_66_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_51_core_135_transform_66_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (51, 135, 66));
+    assert_eq!((core, transform, analysis), (51, 138, 66));
 }
 
 #[test]
@@ -735,6 +735,10 @@ fn option_values_live_value_present_for_78() {
                             // over an enum field; its live value is
                             // `Architecture::select_arith`.
                             | "selectarith"
+                            // (kuna) `typemerge` takes `on|off|evident` over
+                            // an enum field; its live value is
+                            // `Architecture::type_merge`.
+                            | "typemerge"
                             // (kuna) `passthrough` takes `on|off|bodies` over
                             // two fields; its live value is read from
                             // `Architecture::pass_through` and `pass_through_imports`.
@@ -924,7 +928,9 @@ fn option_values_live_value_present_for_78() {
     // -1: `boolbranch` became three-valued (fold|keep|return) with no `live_field`.
     // -1: `passthrough` became three-valued (on|off|bodies) with no `live_field`.
     // +1 for `copiedconst` (live_field = copied_const).
-    assert_eq!(with_live, 89);
+    // +1 for `flagwidth` (live_field = flag_width).
+    // +1 for `ptrptr` (live_field = ptr_ptr).
+    assert_eq!(with_live, 91);
 }
 
 #[test]
@@ -1192,7 +1198,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `boolbranch`; its P3 row sits after `bytestorewidth`.
     // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
     // +1 for `selectarith`; its P9 row sits after `boolbranch`.
-    assert_eq!(json.matches("},\n").count(), 251);
+    assert_eq!(json.matches("},\n").count(), 254);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

@@ -94,7 +94,7 @@
 <stringmatch name="itaniumclasses #6: on: Circle's own member is the field past its base's" min="1" max="1">return this->field_0xc \* a1 \* this->field_0xc \* 3;</stringmatch>
 <stringmatch name="itaniumclasses #7: on: the constructor stores the typed vptr object" min="1" max="1">this->vptr = &amp;Circle_vptr;</stringmatch>
 <stringmatch name="itaniumclasses #8: on: a member read through XMM0 is a double field" min="1" max="1">float8 shapes::Vec_double::vfunc_2\(Vec_double \*this\)</stringmatch>
-<stringmatch name="itaniumclasses #9: on: a class with two sub-vtables keeps an untyped receiver" min="1" max="1">int4 shapes::Widget::vfunc_2\(void \*a0,int4 a1\)</stringmatch>
+<stringmatch name="itaniumclasses #9: on: a class with two sub-vtables does not type its receiver; the receiver's reads are a record of their own" min="1" max="1">int4 shapes::Widget::vfunc_2\(struct_\d+ \*a0,int4 a1\)</stringmatch>
 <stringmatch name="itaniumclasses #10: on: a class with no size gets only the name" min="1" max="1">unsigned int zoo::Counter::vfunc_0\(void \*this\)</stringmatch>
 <stringmatch name="itaniumclasses #11: on: a by-value return slot is not this" min="1" max="1">bv::Zero::vfunc_2\(struct_\d+ \*a0\)</stringmatch>
 <stringmatch name="itaniumclasses #12: names: Shape::area prints as before class typing" min="1" max="1">^int4 shapes::Shape::vfunc_2\(void \*a0,int4 a1\)$
