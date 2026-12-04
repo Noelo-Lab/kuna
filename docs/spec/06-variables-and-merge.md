@@ -534,6 +534,26 @@ marking (below), three passes fuse variables to reduce clutter:
   globals and 35 address-tied, and the pass made 61.4 million pair tests in
   25 s for 6 merges.
 
+  The grouping knows only the type and the covers, so it cannot tell a source
+  variable reused for two live ranges (one `int i` counting two loops) from
+  separate variables that happen to share a type (two block-scoped loop
+  counters, a counter and a later sum, two call results): it joins both, and
+  the second kind prints as one `vN` holding unrelated values, often as
+  `v1 = f(a0, v1);` where the call's argument and its result were different
+  variables. Option `typemerge` decides whether the same-type groups run at
+  all (`merge.rs (Merge::merge_by_datatype_as)`). ON, the default, is
+  upstream. OFF skips them: each value the required, copy and adjacency merges
+  left alone keeps its own `vN`, the partition Hex-Rays prints (it gives each
+  disjoint value web its own lvar); the prior-name groups of
+  `kuna_stablenames.rs (variable_groups)` still join. Which kind a function
+  holds is a matter of source style the binary does not record, so neither
+  value is right everywhere, and the default stays upstream.
+  On the decbench corpus (87,514 functions, x86-64 and ARM, O0 and O2)
+  OFF changes 22,952 bodies: 6,838 source variables gain a match with the
+  right type and 2,254 lose one, mostly where the source reuses one variable
+  for two live ranges and OFF prints two locals that tie for it; casts fall
+  by 1,971 and printed lines rise by 4.3%.
+
 **Explicit vs implied** — which values get a named token at all. Between the
 required and speculative groups, `coreaction_cleanup.rs (ActionMarkExplicit)`
 decides per Varnode via `coreaction_cleanup.rs (base_explicit)`: explicit

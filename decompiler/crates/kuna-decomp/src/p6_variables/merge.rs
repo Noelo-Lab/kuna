@@ -1548,6 +1548,13 @@ impl Merge {
     /// grouped by exact type identity preserving discovery order, and each group is
     /// merged with [`merge_linear`](Self::merge_linear).
     pub fn merge_by_datatype(&mut self, ctx: &mut dyn MergeContext, range: &[VarnodeId]) -> KunaResult<()> {
+        self.merge_by_datatype_as(ctx, range, true)
+    }
+
+    /// [`Self::merge_by_datatype`], skipping the same-type groups when `by_type`
+    /// is false (option `typemerge`); the prior-variable groups merge either
+    /// way.
+    pub fn merge_by_datatype_as(&mut self, ctx: &mut dyn MergeContext, range: &[VarnodeId], by_type: bool) -> KunaResult<()> {
         // Gather all highs, deduped by mark.
         let mut highlist: Vec<HighVariableId> = Vec::new();
         for &vn in range {
@@ -1574,6 +1581,9 @@ impl Merge {
 
         // Group by exact type (Rc identity) preserving order; each group -> mergeLinear.
         let mut remaining: std::collections::VecDeque<HighVariableId> = highlist.into_iter().collect();
+        if !by_type {
+            remaining.clear();
+        }
         while let Some(first) = remaining.pop_front() {
             let ct = ctx.high_get_type(first);
             let mut highvec = vec![first];

@@ -5562,6 +5562,28 @@ change_kind = "presentation-default"
 tier = "transform"
 symptoms = "a value stored into a stack slot is printed into a register local and the slot is never assigned|a struct filled on the frame is passed by address to a call although the emitted C never wrote it|a declared local is never written and never read anywhere in the function|a `vN = slot;` ... `slot = vN;` round-trip copy pair around a loop that only reads the slot|a call result assigned to a temporary that is immediately assigned to a stack slot"
 
+[[settable]]
+option = "typemerge"
+values = "on|off"
+default = "on"
+live_field = "type_merge"
+live_true = "on"
+live_false = "off"
+destructive = false
+phase = "P6"
+subphase = "merge-aggressiveness"
+strength = "HARD"
+rewind = "P6"
+issue = "decbench-typemerge"
+summary = "Whether ActionMergeType joins variables of one data-type into one printed local. Upstream Merge::mergeByDatatype gathers every variable of the function, groups them by identical type and speculatively joins any two whose live ranges do not intersect, wherever they live, so one `int vN` can hold a loop counter kept in `ebx`, then a call result returned in `eax`, then an unrelated flag. ON (the default) is upstream. OFF skips the same-type groups: each such value keeps its own local, as the copy, adjacency and required merges leave it; the prior-name groups (`kuna_stablenames`) still join."
+use_when = "ON by default (upstream). Flip to off when one local holds values that look unrelated: a loop counter that later holds a call result, `v1 = f(a0, v1);` where the argument and the result mean different things, a storage comment listing registers the value never moves between. OFF only drops merges, so it is never wrong about the program; what it costs is a local per value where the source reused one variable, e.g. two counters for one `int i` that counts two loops, and longer declaration lists. Measured on the decbench corpus (87,514 functions, x86-64 and ARM, O0/O2): off changes 22,952 bodies, 6,838 source variables gain a right-typed match and 2,254 lose one (mostly the reused-variable case), 1,971 fewer casts, 4.3% more printed lines."
+example = "option typemerge off"
+source_decompiler = "ghidra"
+inspiration = "Merge::mergeByDatatype (merge.cc:359-401) via ActionMergeType; Hex-Rays gives each disjoint value web its own lvar"
+change_kind = "presentation-default"
+tier = "transform"
+symptoms = "one local holds two unrelated values one after the other, e.g. a loop counter and then a call result|`v1 = f(a0, v1);` where the call's argument and its result are different variables in the source|two loops whose counters the source declares separately share one counter variable|a local's storage comment lists registers the value never moves between"
+
 # ---------------------------------------------------------------------------
 # (kuna) Loader-tier capability (1 row): arm64e Mach-O spec selection. Like
 # `relocobjects` above, this gates a LOAD-time decision (language_id_for), so the

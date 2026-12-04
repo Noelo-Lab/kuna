@@ -21,6 +21,12 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-typemerge.xml` checks option `typemerge` (default `on`) on gcc -O2
+x86-64: two counting loops and a sum, all `int`. By default the first loop's
+counter and the sum print as one variable, because their live ranges do not
+overlap; under `option typemerge off` the sum and each loop's counter keep
+their own variables.
+
 `kuna-returndup-auto.xml` checks option `returndup` (default `auto`) on gcc -O0
 x86-64: a guard clause `if (!c) return 0;` keeps its own return, a body that
 shares the epilogue's `return 3` prints one return, a void `if (c) return;`

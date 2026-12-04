@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option typemerge` (default `on`), P6 merge: ActionMergeType joins
+    variables of one data-type whose live ranges are disjoint.
+
+    gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none) of
+        extern int get(int);
+        extern void note(int);
+        int count(int n, int m)
+        {
+          int i, t = 0;
+          for (i = 0; i < n; i++)
+            note(i);
+          for (i = 0; i < m; i++)
+            t += get(i);
+          return t;
+        }
+    linked at 0x100000 after -O0 stubs of get and note. Both counters live in
+    ebx, the sum in r12d.
+
+    Pass 1 (default on): the first loop's counter and the sum are both int
+    with disjoint lives, so they print as one variable that counts and then
+    sums (#1, #2). Pass 2 (option typemerge off): the sum keeps its own
+    variable (#3, #4) and the first loop its own counter (#5).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">41545589f55385ff7e154189fc31db9089df83c301e83b0000004139dc75f14531e485ed7e1b31db0f1f84000000000089df83c301e80f0000004101c439dd75ef4489e05b5d415cc3554889e5897dfc8b45fc5dc3554889e5897dfc905dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="count"/>
+<symbol space="ram" offset="0x100049" name="get"/>
+<symbol space="ram" offset="0x100055" name="note"/>
+</binaryimage>
+<script>
+  <com>lo fu count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option typemerge off</com>
+  <com>lo fu count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TYPEMERGE #1: the sum shares the first loop's counter (pass 1)" min="1" max="1">^    note\(v3\);$</stringmatch>
+<stringmatch name="TYPEMERGE #2: one variable spans the counter and the sum registers (pass 1)" min="1" max="1">^  int4 v3; // eax \| ebx \| r12d$</stringmatch>
+<stringmatch name="TYPEMERGE #3: with typemerge off the sum is its own variable (pass 2)" min="1" max="1">^  int4 v5; // eax \| r12d$</stringmatch>
+<stringmatch name="TYPEMERGE #4: with typemerge off the sum adds the second loop's calls (pass 2)" min="1" max="1">^    v5 \+= get\(v3\);$</stringmatch>
+<stringmatch name="TYPEMERGE #5: with typemerge off the first loop has its own counter (pass 2)" min="1" max="1">^    note\(v1\);$</stringmatch>
+</decompilertest>
