@@ -2898,9 +2898,9 @@ renders a read of an import slot whose import is a data object as `&<import>`
 instead of `dat_<slot>`, and one whose import is a function as `<import>`, named by
 the same `query_function` lookup. A slot is a data import's when `machodataslots`
 classifies it from the import's mangling or its ELF symbol is typed data, and a
-function import's when its ELF symbol is typed a function; on x86 an ELF slot is
-either only when the program cannot reassign it after relocation (read-only or
-RELRO, chapter [01](01-program-prep.md)). Any other slot keeps its name: a Mach-O
+function import's when its ELF symbol is typed a function; an ELF slot is either
+only when the program cannot reassign it after relocation (read-only or RELRO,
+chapter [01](01-program-prep.md)), on every architecture. Any other slot keeps its name: a Mach-O
 function import's, and an ELF slot whose symbol is untyped, so a test of the address
 of a weak function no library defines still reads the slot. Before ELF function
 slots were rendered, every function import's slot kept its name for that reason. A
