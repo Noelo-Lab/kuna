@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6278,
-    6278
+    6287,
+    6287
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3583,6 +3583,15 @@
     "data:The weak address still controls the guard",
     "data:Third aggregate field is published",
     "data:Third array field is published",
+    "data:Thumb ADR.W: backward reference reaches the first word",
+    "data:Thumb ADR.W: forward reference reaches the third word",
+    "data:Thumb JUMP11: backward branch reaches the first function",
+    "data:Thumb JUMP11: forward branch reaches the tail section",
+    "data:Thumb MOVT: high half resolves to the loaded section",
+    "data:Thumb MOVW: low half includes the addend",
+    "data:Thumb PC12: wide LDR reaches the fourth word",
+    "data:Thumb PC8: narrow LDR reaches the first word",
+    "data:Thumb control: both unrelocated returns keep their encoding",
     "data:Thumb stmia #1: the base in the list still disassembles with writeback",
     "data:Thumb stmia #2: f returns the written-back base",
     "data:Thumb stmia #3: f keeps its result",

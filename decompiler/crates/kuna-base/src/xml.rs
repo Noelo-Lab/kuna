@@ -2410,7 +2410,8 @@ mod tests {
         // and structheadless-any / a record read past its start in any function, a comparator's kept void *
         // and kuna-ptrptr / an array of pointers is a pointer to a pointer
         // and kuna-flexarray / a struct ending in a flexible array member is declared and its member read
-        assert_eq!(count, 1021, "corpus file count drifted");
+        // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
+        assert_eq!(count, 1022, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

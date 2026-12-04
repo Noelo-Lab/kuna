@@ -1,5 +1,10 @@
 # Stage-model issue testcases
 
+`kuna-relocobj-arm-thumb.xml` loads a synthetic Thumb ELF object and checks
+that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
+branches reach the same addresses as in the GNU-linked image. The assembly
+and linker recipe are in `decompiler/crates/kuna-analysis/tests/fixtures/`.
+
 `kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
