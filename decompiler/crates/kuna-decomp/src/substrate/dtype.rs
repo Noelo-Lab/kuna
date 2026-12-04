@@ -3115,6 +3115,9 @@ impl Datatype {
     /// the `TypePointerRel` arm (whose formal/`stripped` form re-uses the inherited
     /// `TypePointer` logic) can call it.  `extra`/`multiplier` are mutated locally
     /// in the C++ (by-value params), so they are shadowed with `let mut` to match.
+    /// (kuna) A variable-length structure accepts any multiplier: `AddTreeState`
+    /// gives it no multiples, so every indexed term is an offset into its fields,
+    /// and refusing it here would undo each `PTRSUB` that rule builds, forever.
     fn is_ptrsub_matching_pointer(
         ptrto: &Rc<Datatype>,
         wordsize: uint4,
@@ -3155,7 +3158,7 @@ impl Datatype {
             type_metatype::TYPE_STRUCT => {
                 let typesize = ptrto.get_size() as int8;
                 multiplier = AddrSpace::address_to_byte_int(multiplier, *wordsize);
-                if multiplier >= ptrto.get_align_size() as int8 {
+                if multiplier >= ptrto.get_align_size() as int8 && !ptrto.is_variable_length() {
                     return Ok(false);
                 }
                 let new_off = AddrSpace::address_to_byte_int(off, *wordsize);
@@ -8186,6 +8189,36 @@ mod tests {
         assert!(!p_st.is_ptrsub_matching(0, 4, 1).unwrap());
         // extra=0 lands inside field "a" (0 < 4), so the same struct matches.
         assert!(p_st.is_ptrsub_matching(0, 0, 1).unwrap());
+    }
+
+    /// `struct { int n; int data[]; }`: the PTRSUB to `data` that `p->data[i]`
+    /// builds (multiplier 4, the record's own size) holds only when the record
+    /// is variable-length.
+    #[test]
+    fn variable_length_struct_ptrsub_takes_any_multiplier() {
+        let int4 = || {
+            let mut f = Datatype::new_with_align(4, 4, type_metatype::TYPE_INT);
+            f.align_size = 4;
+            Rc::new(f)
+        };
+        let mut arr = Datatype::new_with_align(4, 4, type_metatype::TYPE_ARRAY);
+        arr.kind = DatatypeKind::Array { arrayof: int4(), arraysize: 1 };
+        arr.align_size = 4;
+        let arr = Rc::new(arr);
+        let pointer_to = |extra_flags: uint4| {
+            let mut st = Datatype::new_with_align(4, 4, type_metatype::TYPE_STRUCT);
+            st.kind = DatatypeKind::Struct {
+                field: vec![TypeField::new(0, 0, "n", int4()), TypeField::new(4, 4, "data", Rc::clone(&arr))],
+                bitfield: vec![],
+            };
+            st.align_size = 4;
+            st.flags |= extra_flags;
+            let mut p = Datatype::new_with_align(8, -1, type_metatype::TYPE_PTR);
+            p.kind = DatatypeKind::Pointer { ptrto: Rc::new(st), spaceid: None, truncate: None, wordsize: 1 };
+            p
+        };
+        assert!(!pointer_to(0).is_ptrsub_matching(4, 0, 4).unwrap());
+        assert!(pointer_to(flags::variable_length).is_ptrsub_matching(4, 0, 4).unwrap());
     }
 
     /// `is_primitive_whole` follows the C++ recursion (type.cc:505-518).

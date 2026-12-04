@@ -3206,7 +3206,17 @@ too: clang lays the later definition out by it and GCC ignores it, so the
 layout depends on the compiler; that definition itself is laid out as GCC lays
 it out. Once the record is defined, or on a parameter, a decoration sets no
 layout and is dropped, as both compilers ignore it. A record with no decoration
-keeps the grammar's own layout. `#pragma pack` is a `#` line, which the cut does not read: a record under
+keeps the grammar's own layout. A struct may end with a flexible array member
+(`T data[]`, including as its only member or with fixed inner dimensions such as
+`int rows[][4]`, after bitfield members, and combined with `packed`/`aligned`
+decorations): its offset is
+aligned after the fixed members, its alignment contributes to the struct's
+alignment, it contributes zero bytes to `sizeof`, and the completed struct is
+marked `variable_length` with a one-element trailing array field so offset
+lookups resolve the member name. A flexible array that is not the last member,
+sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
+`void` element type, or stands alone outside a struct is refused.
+`#pragma pack` is a `#` line, which the cut does not read: a record under
 it keeps its natural layout.
 
 The header's directives are placed ahead of the caller's own, whatever the

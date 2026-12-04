@@ -731,6 +731,7 @@ enum TypeModifier {
         #[allow(dead_code)] // C++ ArrayModifier::flags: stored-but-unread in modType.
         flags: uint4,
         arraysize: int4,
+        flexible: bool,
     },
     /// `FunctionModifier` (`grammar.hh:155-166`).  `paramlist` holds the parsed
     /// parameter declarators; a trailing `None` is **not** stored here (the
@@ -754,7 +755,7 @@ impl TypeModifier {
             // PointerModifier::isValid -> true (grammar.hh:141).
             TypeModifier::Pointer { .. } => true,
             // ArrayModifier::isValid -> arraysize>0 (grammar.hh:151).
-            TypeModifier::Array { arraysize, .. } => *arraysize > 0,
+            TypeModifier::Array { arraysize, flexible, .. } => !*flexible && *arraysize > 0,
             // FunctionModifier::isValid (grammar.cc:726-739).
             TypeModifier::Function { paramlist, .. } => {
                 for decl in paramlist {
@@ -1045,7 +1046,41 @@ impl TypeDeclarator {
         if self.basetype.is_none() {
             return Ok(false); // No basetype
         }
+        self.check_specifier_counts()?;
+        for m in &self.mods {
+            if !m.is_valid() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 
+    /// True when the outermost declarator modifier is an unsized `[]` array.
+    pub(super) fn is_flexible_array(&self) -> bool {
+        matches!(self.mods.first(), Some(TypeModifier::Array { flexible: true, .. }))
+    }
+
+    /// Validate a trailing flexible array member of a struct: same specifier
+    /// rules as [`Self::is_valid`], no bitfield width, and every inner modifier
+    /// must be valid.
+    pub(super) fn is_valid_flexible(&self) -> KunaResult<bool> {
+        if !self.is_flexible_array() || self.get_num_bits() != 0 {
+            return Ok(false);
+        }
+        if self.basetype.is_none() {
+            return Ok(false);
+        }
+        self.check_specifier_counts()?;
+        for m in self.mods.iter().skip(1) {
+            if !m.is_valid() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The storage-specifier and type-qualifier checks of C++ `TypeDeclarator::isValid`.
+    fn check_specifier_counts(&self) -> KunaResult<()> {
         let mut count = 0;
         if (self.flags & flags::F_TYPEDEF) != 0 {
             count += 1;
@@ -1079,13 +1114,7 @@ impl TypeDeclarator {
         if count > 1 {
             return Err(KunaError::parse("Multiple type qualifiers"));
         }
-
-        for m in &self.mods {
-            if !m.is_valid() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -1595,7 +1624,12 @@ impl<'a> CParse<'a> {
 
     /// C++ `newArray(TypeDeclarator*,uint4,uintb*)` (`grammar.cc:1032-1038`).
     fn new_array(mut dec: TypeDeclarator, fl: uint4, num: uintb) -> TypeDeclarator {
-        dec.mods.push(TypeModifier::Array { flags: fl, arraysize: num as int4 });
+        dec.mods.push(TypeModifier::Array { flags: fl, arraysize: num as int4, flexible: false });
+        dec
+    }
+
+    fn new_flexible_array(mut dec: TypeDeclarator, fl: uint4) -> TypeDeclarator {
+        dec.mods.push(TypeModifier::Array { flags: fl, arraysize: 1, flexible: true });
         dec
     }
 
@@ -1967,7 +2001,13 @@ impl<'a> CParse<'a> {
             let declist = self.struct_declaration_list()?;
             self.expect_punct(b'}')?;
             self.record_attributes(&mut layout)?;
-            if !layout.is_plain() || declist.iter().any(|(_, own)| !own.is_plain()) {
+            let has_flexible =
+                is_struct && declist.last().is_some_and(|(decl, _)| decl.is_flexible_array());
+            let has_bitfields = declist.iter().any(|(decl, _)| decl.get_num_bits() != 0);
+            if !layout.is_plain()
+                || declist.iter().any(|(_, own)| !own.is_plain())
+                || (has_flexible && !has_bitfields)
+            {
                 return self.new_laid_out_record(is_struct, &ident, declist, layout);
             }
             let declist = declist.into_iter().map(|(decl, _)| decl).collect();
@@ -2293,16 +2333,20 @@ impl<'a> CParse<'a> {
             match self.peek()? {
                 PToken::Punct(b'[') => {
                     self.next()?; // '['
-                    // direct_declarator '[' type_qualifier_list assignment_expression ']'
-                    // | direct_declarator '[' assignment_expression ']'
+                    // direct_declarator '[' type_qualifier_list? assignment_expression? ']'
                     let qual = if matches!(self.peek()?, PToken::TypeQualifier(_)) {
                         self.type_qualifier_list()?
                     } else {
                         0
                     };
-                    let n = self.assignment_expression()?;
-                    self.expect_punct(b']')?;
-                    dec = Self::new_array(dec, qual, n);
+                    if matches!(self.peek()?, PToken::Punct(b']')) {
+                        self.next()?;
+                        dec = Self::new_flexible_array(dec, qual);
+                    } else {
+                        let n = self.assignment_expression()?;
+                        self.expect_punct(b']')?;
+                        dec = Self::new_array(dec, qual, n);
+                    }
                 }
                 PToken::Punct(b'(') => {
                     self.next()?; // '('
@@ -2544,13 +2588,27 @@ impl<'a> CParse<'a> {
         let is_big_endian = self.factory.is_big_endian();
         let mut sublist: Vec<TypeField> = Vec::new();
         let mut bitlist: Vec<TypeBitField> = Vec::new();
-        for decl in &declist {
-            if !decl.is_valid()? {
+        let flexible_tail = declist.last().is_some_and(TypeDeclarator::is_flexible_array);
+        let mut flex_field: Option<(String, Rc<Datatype>)> = None;
+        for (i, decl) in declist.iter().enumerate() {
+            let is_flex = flexible_tail && i + 1 == declist.len();
+            let valid = if is_flex { decl.is_valid_flexible()? } else { decl.is_valid()? };
+            if !valid {
                 self.set_error("Invalid structure declarator");
                 return self.abandon_record(ident, &res);
             }
             let field_type = decl.build_type(self.factory, &self.org)?;
-            if decl.get_num_bits() != 0 {
+            if is_flex {
+                let mut base = Rc::clone(&field_type);
+                while let Some(element) = base.get_array_base() {
+                    base = element;
+                }
+                if base.is_incomplete() || base.get_metatype() == type_metatype::TYPE_VOID {
+                    self.set_error("Record field has incomplete by-value type");
+                    return self.abandon_record(ident, &res);
+                }
+                flex_field = Some((decl.get_identifier().to_string(), field_type));
+            } else if decl.get_num_bits() != 0 {
                 bitlist.push(TypeBitField::new(
                     sublist.len() as int4,
                     decl.get_num_bits(),
@@ -2561,6 +2619,50 @@ impl<'a> CParse<'a> {
             } else {
                 sublist.push(TypeField::new(0, -1, decl.get_identifier(), field_type));
             }
+        }
+        if let Some((flex_name, flex_type)) = flex_field {
+            for field in &sublist {
+                let mut base = Rc::clone(&field.field_type);
+                while let Some(element) = base.get_array_base() {
+                    base = element;
+                }
+                if base.is_incomplete() {
+                    self.set_error("Record field has incomplete by-value type");
+                    return self.abandon_record(ident, &res);
+                }
+            }
+            let (_, fixed_align, extra_flags) = match Datatype::assign_field_offsets(&mut sublist, &mut bitlist) {
+                Ok(laid) => laid,
+                Err(err) => {
+                    self.set_error(err.explain());
+                    return self.abandon_record(ident, &res);
+                }
+            };
+            let end_fields = sublist.last().map_or(0i64, |f| i64::from(f.offset) + i64::from(f.field_type.get_align_size()));
+            let end_bits = bitlist.last().map_or(0i64, |b| i64::from(b.byte_offset) + i64::from(b.byte_size));
+            let end = end_fields.max(end_bits);
+            let flex_align = i64::from(flex_type.get_alignment().max(1));
+            let flex_off = (end + flex_align - 1) / flex_align * flex_align;
+            let new_align = i64::from(fixed_align).max(flex_align);
+            let new_size = (flex_off + new_align - 1) / new_align * new_align;
+            let (Ok(flex_off), Ok(new_size), Ok(new_align)) =
+                (int4::try_from(flex_off), int4::try_from(new_size), int4::try_from(new_align))
+            else {
+                self.set_error("A record larger than 2 GiB is not supported");
+                return self.abandon_record(ident, &res);
+            };
+            sublist.push(TypeField::new(flex_off, flex_off, flex_name, flex_type));
+            let flags = extra_flags | kuna_decomp::dtype::flags::variable_length;
+            return match self.factory.set_fields_struct_raw(&res, sublist, bitlist, new_size, new_align, flags) {
+                Ok(completed) => match anonymous {
+                    Some(name) => self.finish_anonymous_record(completed, name),
+                    None => Ok(completed),
+                },
+                Err(err) => {
+                    self.set_error(err.explain());
+                    self.abandon_record(ident, &res)
+                }
+            };
         }
         // Preserve the incomplete shell on errors: prior pointers already own
         // it, and a later successful definition must complete that same shell.
