@@ -1107,6 +1107,9 @@ pub struct ArchContext {
     /// (kuna) also narrow a register-local web of sign extensions
     /// (`regsigned`). Read by [`crate::kuna_regnarrow`].
     pub narrow_signed: bool,
+    /// (kuna) keep a register flag tested at full width at that width
+    /// (`flagwidth`). Read by [`crate::kuna_flagwidth`].
+    pub flag_width: bool,
     /// (kuna) keep a counted variadic double that also feeds an earlier
     /// argument (`varargsharedfloat`).  Read by
     /// [`crate::p4_calls::kuna_varargsharedfloat::feeds_earlier_argument`].
@@ -1839,6 +1842,7 @@ impl ArchContext {
             narrow_locals: true,
             narrow_ret: true,
             narrow_signed: false,
+            flag_width: true,
             vararg_shared_float: false,  // varargsharedfloat (default-off)
             call_overlap: crate::kuna_calloverlap::LEVEL_AUTO, // calloverlap (default auto)
             spill_arg_trial: 0,          // spillargtrial (0 = upstream: every STORE rejects)
