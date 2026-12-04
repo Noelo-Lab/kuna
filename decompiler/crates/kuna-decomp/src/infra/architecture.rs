@@ -348,6 +348,11 @@ pub struct Architecture {
     /// on every path without a section table, so it is inert for the XML
     /// datatest oracle.
     pub globalref_ranges: Rc<Vec<(u64, u64)>>,
+    /// (kuna `globalref views`) Sorted, merged `[start, stop]` ranges of the
+    /// executable sections of a Thumb-only image, where firmware keeps its
+    /// constant data among the code (`ObjectLoadImage::flash_object_ranges`).
+    /// Empty everywhere else.
+    pub globalref_flash: Rc<Vec<(u64, u64)>>,
     /// (kuna `ptrfromuse`) The image has a section table, so an empty
     /// [`Self::globalref_ranges`] means it holds no data objects, not that
     /// none are known.
@@ -2532,6 +2537,7 @@ impl Architecture {
             eh_sections: None,
             func_sizes: Rc::new(Vec::new()),
             globalref_ranges: Rc::new(Vec::new()),
+            globalref_flash: Rc::new(Vec::new()),
             section_table: false,
             cstring_ranges: Rc::new(Vec::new()),
             cstring_const: false, // (kuna) option cstringconst; reset_defaults sets the shipped default

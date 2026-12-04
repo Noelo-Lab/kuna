@@ -5667,6 +5667,7 @@ pub(crate) fn bootstrap_object(
         &kuna_sleigh::loadimage::LoadImage::get_segments(&loader),
     );
     let globalref_ranges: Vec<(u64, u64)> = loader.data_object_ranges().to_vec();
+    let globalref_flash: Vec<(u64, u64)> = loader.flash_object_ranges().to_vec();
     let section_table = !loader.section_metadata().is_empty();
     let cstring_ranges: Vec<(u64, u64)> =
         kuna_decomp::kuna_cstringconst::literal_sections(
@@ -5906,6 +5907,7 @@ pub(crate) fn bootstrap_object(
 
     // (kuna `globalref`) ... and the sections a program's data objects live in.
     prog.arch_mut().globalref_ranges = std::rc::Rc::new(globalref_ranges);
+    prog.arch_mut().globalref_flash = std::rc::Rc::new(globalref_flash);
     prog.arch_mut().section_table = section_table;
     // (kuna `cstringconst`) ... and the sections that hold only string literals.
     prog.arch_mut().cstring_ranges = std::rc::Rc::new(cstring_ranges);
