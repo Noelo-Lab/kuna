@@ -293,6 +293,15 @@ pub trait MergeContext: HighContext {
     }
     /// `vn->getSpace()->getType() == IPTR_INTERNAL`.
     fn vn_space_internal(&self, vn: VarnodeId) -> bool;
+    /// (kuna) The stack frame slots (offset, size) `vn` occupies or was copied
+    /// out of before simplification removed the copy.
+    fn vn_stack_homes(&self, _vn: VarnodeId) -> Vec<(u64, int4)> {
+        Vec::new()
+    }
+    /// (kuna) `vn->isPersist()`: is `vn` global storage?
+    fn vn_is_persist(&self, _vn: VarnodeId) -> bool {
+        false
+    }
     /// `vn->hasCover()`.
     fn vn_has_cover_flag(&self, vn: VarnodeId) -> bool;
     /// `vn->getSize()`.
@@ -1548,13 +1557,20 @@ impl Merge {
     /// grouped by exact type identity preserving discovery order, and each group is
     /// merged with [`merge_linear`](Self::merge_linear).
     pub fn merge_by_datatype(&mut self, ctx: &mut dyn MergeContext, range: &[VarnodeId]) -> KunaResult<()> {
-        self.merge_by_datatype_as(ctx, range, true)
+        self.merge_by_datatype_as(ctx, range, crate::kuna_typemerge::TypeMerge::On, false)
     }
 
-    /// [`Self::merge_by_datatype`], skipping the same-type groups when `by_type`
-    /// is false (option `typemerge`); the prior-variable groups merge either
-    /// way.
-    pub fn merge_by_datatype_as(&mut self, ctx: &mut dyn MergeContext, range: &[VarnodeId], by_type: bool) -> KunaResult<()> {
+    /// [`Self::merge_by_datatype`] under option `typemerge`: `Off` skips the
+    /// same-type groups and `Evident` merges only the parts of each that
+    /// [`crate::kuna_typemerge::evident_groups`] finds (frame slots count when
+    /// `slots`); the prior-variable groups merge under every value.
+    pub fn merge_by_datatype_as(
+        &mut self,
+        ctx: &mut dyn MergeContext,
+        range: &[VarnodeId],
+        policy: crate::kuna_typemerge::TypeMerge,
+        slots: bool,
+    ) -> KunaResult<()> {
         // Gather all highs, deduped by mark.
         let mut highlist: Vec<HighVariableId> = Vec::new();
         for &vn in range {
@@ -1581,7 +1597,7 @@ impl Merge {
 
         // Group by exact type (Rc identity) preserving order; each group -> mergeLinear.
         let mut remaining: std::collections::VecDeque<HighVariableId> = highlist.into_iter().collect();
-        if !by_type {
+        if policy == crate::kuna_typemerge::TypeMerge::Off {
             remaining.clear();
         }
         while let Some(first) = remaining.pop_front() {
@@ -1597,7 +1613,13 @@ impl Merge {
                 }
             }
             remaining = rest;
-            self.merge_linear(ctx, &mut highvec)?;
+            if policy == crate::kuna_typemerge::TypeMerge::Evident {
+                for mut group in crate::kuna_typemerge::evident_groups(&*ctx, &highvec, slots) {
+                    self.merge_linear(ctx, &mut group)?;
+                }
+            } else {
+                self.merge_linear(ctx, &mut highvec)?;
+            }
         }
         for mut highvec in ctx.kuna_prior_variable_groups(&gathered) {
             self.merge_linear(ctx, &mut highvec)?;
@@ -2721,6 +2743,10 @@ mod tests {
         op_parent_idx: BTreeMap<u64, int4>,
         op_order: BTreeMap<u64, uintm>,
         op_in0: BTreeMap<u64, VarnodeId>,
+        op_in1: BTreeMap<u64, VarnodeId>,
+        op_code: BTreeMap<u64, OpCode>,
+        vn_stack: BTreeMap<u64, Vec<(u64, int4)>>,
+        vn_persist: std::collections::BTreeSet<u64>,
         vn_cover: BTreeMap<u64, Cover>,
         pieces: BTreeMap<u64, (HighVariableId, Vec<u64>)>,
         copy_shadow: bool,
@@ -2740,6 +2766,10 @@ mod tests {
                 op_parent_idx: BTreeMap::new(),
                 op_order: BTreeMap::new(),
                 op_in0: BTreeMap::new(),
+                op_in1: BTreeMap::new(),
+                op_code: BTreeMap::new(),
+                vn_stack: BTreeMap::new(),
+                vn_persist: std::collections::BTreeSet::new(),
                 vn_cover: BTreeMap::new(),
                 pieces: BTreeMap::new(),
                 copy_shadow: false,
@@ -2990,6 +3020,12 @@ mod tests {
         fn vn_space_internal(&self, _vn: VarnodeId) -> bool {
             true
         }
+        fn vn_stack_homes(&self, vn: VarnodeId) -> Vec<(u64, int4)> {
+            self.vn_stack.get(&vkey(vn)).cloned().unwrap_or_default()
+        }
+        fn vn_is_persist(&self, vn: VarnodeId) -> bool {
+            self.vn_persist.contains(&vkey(vn))
+        }
         fn vn_has_cover_flag(&self, _vn: VarnodeId) -> bool {
             true
         }
@@ -3027,17 +3063,17 @@ mod tests {
         fn vn_descend(&self, _vn: VarnodeId) -> Vec<OpId> {
             Vec::new()
         }
-        fn op_code(&self, _op: OpId) -> OpCode {
-            OpCode::CPUI_COPY
+        fn op_code(&self, op: OpId) -> OpCode {
+            self.op_code.get(&okey(op)).copied().unwrap_or(OpCode::CPUI_COPY)
         }
         fn op_out(&self, _op: OpId) -> Option<VarnodeId> {
             None
         }
         fn op_in(&self, op: OpId, slot: int4) -> Option<VarnodeId> {
-            if slot == 0 {
-                self.op_in0.get(&okey(op)).copied()
-            } else {
-                None
+            match slot {
+                0 => self.op_in0.get(&okey(op)).copied(),
+                1 => self.op_in1.get(&okey(op)).copied(),
+                _ => None,
             }
         }
         fn op_num_input(&self, _op: OpId) -> int4 {
@@ -3657,6 +3693,83 @@ mod tests {
         merge.merge_linear(&mut m, &mut highvec).unwrap();
         assert_eq!(m.merged, vec![(hid(7), hid(200), true)]);
         assert!(m.persist_reads <= 2 * u64::from(globals + 2) + 4, "{} reads", m.persist_reads);
+    }
+
+    // --- option typemerge evident --------------------------------------------
+
+    fn one_instance_highs(m: &mut Mock, count: u32) -> Vec<HighVariableId> {
+        for n in 1..=count {
+            let mut s = HighState::default();
+            s.instances = vec![vid(n as u64)];
+            add_high(m, n, s);
+            m.vn_high.insert(vkey(vid(n as u64)), hid(n));
+        }
+        (1..=count).map(hid).collect()
+    }
+
+    /// Highs sharing a frame slot of one offset and size are one group, and
+    /// only when frame slots count.
+    #[test]
+    fn evident_groups_join_one_frame_slot() {
+        let mut m = Mock::new();
+        let highs = one_instance_highs(&mut m, 4);
+        m.vn_stack.insert(vkey(vid(1)), vec![(0xfff4, 4)]);
+        m.vn_stack.insert(vkey(vid(2)), vec![(0xfff0, 4)]);
+        m.vn_stack.insert(vkey(vid(3)), vec![(0xfff4, 4)]);
+        m.vn_stack.insert(vkey(vid(4)), vec![(0xfff4, 2)]);
+        let groups = crate::kuna_typemerge::evident_groups(&m, &highs, true);
+        assert_eq!(groups, vec![vec![hid(1), hid(3)]]);
+        assert!(crate::kuna_typemerge::evident_groups(&m, &highs, false).is_empty());
+    }
+
+    /// Highs each loaded from an address in one variable are one group; a load
+    /// through another variable is not, and frame slots play no part.
+    #[test]
+    fn evident_groups_join_loads_of_one_address() {
+        let mut m = Mock::new();
+        let highs = one_instance_highs(&mut m, 3);
+        for (vn, op, base) in [(1u64, 11u64, hid(20)), (2, 12, hid(21)), (3, 13, hid(20))] {
+            m.vn_def.insert(vkey(vid(vn)), oid(op));
+            m.op_code.insert(okey(oid(op)), OpCode::CPUI_LOAD);
+            m.op_in1.insert(okey(oid(op)), vid(100 + op));
+            m.vn_high.insert(vkey(vid(100 + op)), base);
+        }
+        assert_eq!(crate::kuna_typemerge::evident_groups(&m, &highs, false), vec![vec![hid(1), hid(3)]]);
+    }
+
+    /// Highs each copied out of one global are one group; a copy of a local
+    /// is not.
+    #[test]
+    fn evident_groups_join_copies_of_one_global() {
+        let mut m = Mock::new();
+        let highs = one_instance_highs(&mut m, 3);
+        for (vn, op, src) in [(1u64, 11u64, 41u64), (2, 12, 42), (3, 13, 43)] {
+            m.vn_def.insert(vkey(vid(vn)), oid(op));
+            m.op_in0.insert(okey(oid(op)), vid(src));
+        }
+        m.vn_high.insert(vkey(vid(41)), hid(40));
+        m.vn_high.insert(vkey(vid(42)), hid(40));
+        m.vn_high.insert(vkey(vid(43)), hid(40));
+        m.vn_persist.insert(vkey(vid(41)));
+        m.vn_persist.insert(vkey(vid(43)));
+        assert_eq!(crate::kuna_typemerge::evident_groups(&m, &highs, false), vec![vec![hid(1), hid(3)]]);
+    }
+
+    /// A shared home links highs transitively: 1 and 2 share a slot, 2 and 3 a
+    /// load, so all three are one group.
+    #[test]
+    fn evident_groups_are_transitive() {
+        let mut m = Mock::new();
+        let highs = one_instance_highs(&mut m, 3);
+        m.vn_stack.insert(vkey(vid(1)), vec![(0xffe8, 8)]);
+        m.vn_stack.insert(vkey(vid(2)), vec![(0xffe8, 8)]);
+        for (vn, op) in [(2u64, 12u64), (3, 13)] {
+            m.vn_def.insert(vkey(vid(vn)), oid(op));
+            m.op_code.insert(okey(oid(op)), OpCode::CPUI_LOAD);
+            m.op_in1.insert(okey(oid(op)), vid(100 + op));
+            m.vn_high.insert(vkey(vid(100 + op)), hid(30));
+        }
+        assert_eq!(crate::kuna_typemerge::evident_groups(&m, &highs, true), vec![vec![hid(1), hid(2), hid(3)]]);
     }
 
     // --- Merge::clear resets the cache + trim/partial lists ----------------

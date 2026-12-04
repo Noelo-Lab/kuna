@@ -1232,9 +1232,9 @@ pub struct Architecture {
     /// `indirectonly`, opt-in default-off: the merge it unlocks can fabricate
     /// a store into an escaped frame slot).
     pub mark_indirect_only: bool,
-    /// (kuna) `ActionMergeType` joins variables of one data-type (option
-    /// `typemerge`, default on).
-    pub type_merge: bool,
+    /// (kuna) Which variables of one data-type `ActionMergeType` joins
+    /// (option `typemerge`, default on).
+    pub type_merge: crate::kuna_typemerge::TypeMerge,
     /// (kuna) Strip the glibc -fstack-protector canary epilogue
     /// (C++ `strip_stack_guard`).
     pub strip_stack_guard: bool,
@@ -2722,7 +2722,7 @@ impl Architecture {
             recover_loop_break: false,
             fold_call_returns: false,
             mark_indirect_only: false,
-            type_merge: true,
+            type_merge: crate::kuna_typemerge::TypeMerge::On,
             strip_stack_guard: false,
             strip_msvc_stack_guard: true, // (kuna) option msvcstackguard; shape-gated on the MSVC /GS cookie
             go_bounds: true,
@@ -3104,7 +3104,7 @@ impl Architecture {
         self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default return: a 0/1 select under a branch instruction keeps its if; conditional execution still folds
         self.bool_ret = true; // (kuna) option boolbranch default return: a whole-body short-circuit guard returning 1/0 prints one return of the condition
-        self.type_merge = true; // (kuna) option typemerge default on: upstream ActionMergeType
+        self.type_merge = crate::kuna_typemerge::TypeMerge::On; // (kuna) option typemerge default on: upstream ActionMergeType
         self.select_arith = crate::p9_emit::kuna_selectarith::SelectArith::Auto; // (kuna) option selectarith default auto: arithmetic over one comparison prints as the select it computes in optimized functions
         self.acle_intrinsics = true; // (kuna) option acleintrinsics default-on; reads the AArch64 `ShowMemTag` context and AArch64 user-op names only, so inert on every other target
         self.float_globals = true; // (kuna) option floatglobals default-on

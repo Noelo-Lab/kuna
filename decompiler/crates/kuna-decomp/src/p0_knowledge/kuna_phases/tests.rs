@@ -735,6 +735,10 @@ fn option_values_live_value_present_for_78() {
                             // over an enum field; its live value is
                             // `Architecture::select_arith`.
                             | "selectarith"
+                            // (kuna) `typemerge` takes `on|off|evident` over
+                            // an enum field; its live value is
+                            // `Architecture::type_merge`.
+                            | "typemerge"
                             // (kuna) `passthrough` takes `on|off|bodies` over
                             // two fields; its live value is read from
                             // `Architecture::pass_through` and `pass_through_imports`.
@@ -924,8 +928,7 @@ fn option_values_live_value_present_for_78() {
     // -1: `boolbranch` became three-valued (fold|keep|return) with no `live_field`.
     // -1: `passthrough` became three-valued (on|off|bodies) with no `live_field`.
     // +1 for `copiedconst` (live_field = copied_const).
-    // +1 for `typemerge` (live_field = type_merge).
-    assert_eq!(with_live, 90);
+    assert_eq!(with_live, 89);
 }
 
 #[test]

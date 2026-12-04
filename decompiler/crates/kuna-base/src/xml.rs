@@ -2405,7 +2405,7 @@ mod tests {
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
         // and kuna-wordreturn / a constant word returned in the 64-bit return register is the returned int
         // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
-        // and kuna-typemerge / typemerge off keeps two same-typed values apart
+        // and kuna-typemerge / typemerge off keeps two same-typed values apart, evident an -O0 frame slot whole
         assert_eq!(count, 1016, "corpus file count drifted");
     }
 

@@ -800,6 +800,23 @@ impl MergeContext for Funcdata {
             .map(|s| s.get_type() == spacetype::IPTR_INTERNAL)
             .unwrap_or(false)
     }
+    fn vn_is_persist(&self, vn: VarnodeId) -> bool {
+        self.vbank().get(vn).is_some_and(|v| v.is_persist())
+    }
+    fn vn_stack_homes(&self, vn: VarnodeId) -> Vec<(u64, int4)> {
+        let Some(stack) = self.get_arch().manage().get_stack_space() else { return Vec::new() };
+        let on_stack = |a: &Address| a.get_space().is_some_and(|s| s.get_index() == stack.get_index());
+        let mut out = Vec::new();
+        if let Some(v) = self.vbank().get(vn).filter(|v| on_stack(v.get_addr())) {
+            out.push((v.get_offset(), v.get_size()));
+        }
+        for source in self.kuna_storage_sources(vn) {
+            if on_stack(&source.address) && !out.contains(&(source.address.get_offset(), source.size)) {
+                out.push((source.address.get_offset(), source.size));
+            }
+        }
+        out
+    }
     fn vn_has_cover_flag(&self, vn: VarnodeId) -> bool {
         self.vbank().get(vn).map(|v| v.has_cover()).unwrap_or(false)
     }

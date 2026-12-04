@@ -772,7 +772,11 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "acleintrinsics" => on_off!(acle_intrinsics, "AArch64 ACLE intrinsics"),
-    "typemerge" => on_off!(type_merge, "Merging of same-typed variables"),
+    "typemerge" => {
+        let (mode, msg) = crate::kuna_typemerge::TypeMerge::parse(p1)?;
+        self.type_merge = mode;
+        Ok(msg)
+    },
     "dedupvardecls" => {
         let (val, msg) = crate::kuna_dedupvardecls::OptionDedupVarDecls.apply(p1)?;
         self.dedup_var_decls = val;
