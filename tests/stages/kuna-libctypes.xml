@@ -325,7 +325,7 @@ c3
 <stringmatch name="LIBCTYPES #12: glibc off, a MINTED stat shell reads its size through a cast at an offset" min="1" max="1">&amp;a1-&gt;field_0x30</stringmatch>
 <stringmatch name="LIBCTYPES #13: glibc on, that read is the field" min="1" max="1">return a1-&gt;st_size;</stringmatch>
 <stringmatch name="LIBCTYPES #14: and the value carries the FIELD's type, so the sentinel is a signed -1" min="1" max="1">return -1;</stringmatch>
-<stringmatch name="LIBCTYPES #15: and the lines carrying an offset-named field anywhere in this file are exactly the four of pass 4, the four of the opaque stream passes and the one of pass 13's control" min="9" max="9">field_0x</stringmatch>
+<stringmatch name="LIBCTYPES #15: and the lines carrying an offset-named field anywhere in this file are exactly the four of pass 4, the four of the opaque stream passes, the one of pass 13's control and the four of the two records read past a libc aggregate at their head" min="13" max="13">field_0x</stringmatch>
 <stringmatch name="LIBCTYPES #16: off, the copy-relocated stream slot is an untyped word and its fields are raw offsets" min="1" max="1">return \*\(int8 \*\)\(stdout \+ 0x28\) - \*\(int8 \*\)\(stdout \+ 0x20\);</stringmatch>
 <stringmatch name="LIBCTYPES #17: off, the GOT slot of a shared object is not even named" min="1" max="1">return \*\(int8 \*\)\(\*dat_3fd8 \+ 0x28\) - \*\(int8 \*\)\(\*dat_3fd8 \+ 0x20\);</stringmatch>
 <stringmatch name="LIBCTYPES #18: on, the copy-relocated slot is the stream itself, so the reads are fields of it" min="1" max="1">return \*\(int8 \*\)&amp;stdout-&gt;field_0x28 - \*\(int8 \*\)&amp;stdout-&gt;field_0x20;</stringmatch>
@@ -342,9 +342,9 @@ c3
 <stringmatch name="LIBCTYPES #30: on, its declaration names the shadow record and the stream it is written to" min="1" max="1">void emit\(spwd \*a0,FILE \*a1\)</stringmatch>
 <stringmatch name="LIBCTYPES #31: off, the IMPORTED obstack entry point says nothing either" min="1" max="1">void grow_import\(void\)</stringmatch>
 <stringmatch name="LIBCTYPES #32: on, an import takes glibc's own spelling -- `int`, where the linked-in gnulib copy of #28 takes `size_t`" min="1" max="1">void grow_import\(obstack \*a0,int4 a1\)</stringmatch>
-<stringmatch name="LIBCTYPES #33: an obstack at the head of a larger object -- the function reads past the obstack's 88 bytes, so the pointer is the object's" min="1" max="1">void kws_grow\(void \*a0,int4 a1\)</stringmatch>
-<stringmatch name="LIBCTYPES #34: and a member past the obstack is an offset from it, not an element of an obstack array" min="1" max="1">\(\(int8 \*\)a0\)\[0x12e\] = a1;</stringmatch>
-<stringmatch name="LIBCTYPES #35: the same with a pthread_mutex_t at the head of an instance record" min="1" max="1">unsigned int inst_refs\(void \*a0\)</stringmatch>
+<stringmatch name="LIBCTYPES #33: an obstack at the head of a larger object -- the function reads past the obstack's 88 bytes, so the pointer is the object's, a record read past its start" min="1" max="1">void kws_grow\(struct_\d+ \*a0,int4 a1\)</stringmatch>
+<stringmatch name="LIBCTYPES #34: and a member past the obstack is an offset from it, not an element of an obstack array" min="1" max="1">a0->field_0x970 = a1;</stringmatch>
+<stringmatch name="LIBCTYPES #35: the same with a pthread_mutex_t at the head of an instance record" min="1" max="1">unsigned int inst_refs\(struct_\d+ \*a0\)</stringmatch>
 <stringmatch name="LIBCTYPES #36: the control -- a pointer that stays inside the obstack keeps the name" min="1" max="1">void grow_in\(obstack \*a0,int4 a1\)</stringmatch>
 <stringmatch name="LIBCTYPES #37: on i386 the x86-64 widths are refused, so the timespec slot no longer swallows the local beside it" min="1" max="1">v4 = a0 \+ 2;</stringmatch>
 <stringmatch name="LIBCTYPES #38: and the int array beside the obstack stays an int array" min="1" max="1">v1\[v3\] = a0 \* v3;</stringmatch>
