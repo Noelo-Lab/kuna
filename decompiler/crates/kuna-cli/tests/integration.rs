@@ -548,6 +548,8 @@ mod stack_float_snapshot;
 
 #[path = "register_locals_json.rs"]
 mod register_locals_json;
+#[path = "local_reference_json.rs"]
+mod local_reference_json;
 
 #[path = "stack_object_discovery.rs"]
 mod stack_object_discovery;

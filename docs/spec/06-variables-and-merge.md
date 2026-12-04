@@ -1625,7 +1625,11 @@ When several highs carry the same printed name, `decompile_drive.rs
 byte range is contained by the reported variable, and admits an address constant
 only when it names the variable's base. Name plus containment prevents a
 fragment from a neighbouring frame object from acquiring the array's lines while
-preserving aggregate and element uses.
+preserving aggregate and element uses. A frame local the C shows only by address
+on a line (`waitpid(a0,&stat_loc,0)`) adds that line and, when the reference
+sits on the instruction that computes the address, that instruction, as chapter
+09 describes for
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_localrefs.rs (LocalReferences)`.
 
 **Reporting the declarations outside the frame.** The
 sections above report the parameters and the stack frame. At -O0 that is every
