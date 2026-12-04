@@ -2417,7 +2417,8 @@ mod tests {
         // and kuna-riscv-narrow-float-struct / a soft- or single-float RISC-V image keeps the integer convention for them
         // and kuna-udtrap / an x86 ud2 or ud1 compiler trap ends the flow
         // and kuna-importslotvalues / an import's address read from its own ELF GOT slot is the import (option importdata)
-        assert_eq!(count, 1029, "corpus file count drifted");
+        // and kuna-vcallthis, kuna-vcallthis-a64 / an indirect call through its object's table passes the object (option vcallthis)
+        assert_eq!(count, 1031, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

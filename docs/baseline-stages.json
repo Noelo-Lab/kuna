@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6332,
-    6332
+    6344,
+    6344
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3667,6 +3667,18 @@
     "data:VARIANTNAMES #2: the store names the variant",
     "data:VARIANTNAMES #3: the latch local is typed as the discriminant enum",
     "data:VARIANTNAMES #4: the payload store keeps its named path",
+    "data:VCALLTHIS #1: off, the tail call through o's table passes nothing",
+    "data:VCALLTHIS #2: off, the call through o's table passes nothing",
+    "data:VCALLTHIS #3: on, the tail call passes the object it dispatches on",
+    "data:VCALLTHIS #4: on, the call passes the object it dispatches on",
+    "data:VCALLTHIS #5: in both passes, a first register holding another value passes that value, not the object",
+    "data:VCALLTHIS #6: in both passes, a call through one load is no dispatch and passes nothing",
+    "data:VCALLTHIS-A64 #1: off, the tail call through o's table passes nothing",
+    "data:VCALLTHIS-A64 #2: off, the call through o's table passes nothing",
+    "data:VCALLTHIS-A64 #3: on, the tail call passes the object it dispatches on",
+    "data:VCALLTHIS-A64 #4: on, the call passes the object it dispatches on",
+    "data:VCALLTHIS-A64 #5: in both passes, a first register holding another value passes that value, not the object",
+    "data:VCALLTHIS-A64 #6: in both passes, a call through one load is no dispatch and passes nothing",
     "data:VENEERTAILCALL #1: direct, a bounded veneer's transfer is lost to halt_missing",
     "data:VENEERTAILCALL #2: on, a veneer to a declared prototype tail-calls it, bounded or not",
     "data:VENEERTAILCALL #3: on, a bounded veneer tail-calls a helper with no prototype, A32 and Thumb",
