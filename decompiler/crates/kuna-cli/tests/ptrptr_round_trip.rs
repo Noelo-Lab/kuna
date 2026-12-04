@@ -137,7 +137,10 @@ fn an_array_of_pointers_round_trips_through_the_printed_c() {
             let records = export_whole(fixture, option);
             assert_eq!(records.contains("r_flush(FILE **a0)"), option == "on", "{fixture} {option}:\n{records}");
             for caller in ["r_arith(", "r_inc(", "r_mix("] {
-                assert!(records.contains(&format!("{caller}unsigned long *a0")), "{fixture} {option}: `{caller}`:\n{records}");
+                let head = records.lines().find(|l| l.contains(caller) && !l.contains(';')).unwrap_or("");
+                let word_or_record =
+                    head.contains(&format!("{caller}unsigned long *a0")) || head.contains(&format!("{caller}struct_"));
+                assert!(word_or_record && !head.contains("FILE **"), "{fixture} {option}: `{caller}`:\n{records}");
             }
             assert!(option == "off" || !records.contains("(FILE *)"), "{fixture} {option}:\n{records}");
             for declared in ["v_live(char **a0,int a1)", "v_prev(char **a0)"] {
