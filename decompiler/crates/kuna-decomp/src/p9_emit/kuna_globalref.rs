@@ -109,8 +109,6 @@ struct Direct {
     start: u64,
     size: u64,
     ty: Rc<Datatype>,
-    /// The varnode holding it.
-    vn: Option<VarnodeId>,
     /// No global Symbol covers it, so the body prints it as `dat_<start>`.
     unnamed: bool,
     /// (kuna `elemptr`) The rule typed it an element pointer: the header
@@ -179,9 +177,6 @@ pub struct Plan {
     /// (kuna `elemptr`) The addresses this function indexes with a computed
     /// value: a constant that is the base of a `PTRADD` whose index is not.
     indexed: HashSet<u64>,
-    /// (`views`) The starts whose direct accesses the declaration minted there
-    /// stands for: their bits read and write the same under it.
-    absorbed: HashSet<u64>,
     /// Every global this function's C names, by address.
     pub minted: BTreeMap<u64, Minted>,
 }
@@ -248,7 +243,6 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
                 start: v.get_offset(),
                 size: v.get_size().max(1) as u64,
                 ty: Rc::clone(v.get_type()),
-                vn: Some(vn),
                 unnamed,
                 elem,
             });
@@ -266,7 +260,6 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
         plain,
         viewed,
         indexed,
-        absorbed: HashSet::new(),
         minted: BTreeMap::new(),
     }
 }
@@ -441,19 +434,8 @@ impl Plan {
             }
         };
         let size = decl_type.get_size().max(1) as u64;
-        let mut absorbs = false;
-        for d in self.direct.iter().filter(|d| overlaps(d, off, size)) {
-            if same_object(d, off, size, &decl_type) {
-                continue;
-            }
-            if absorbable(fd, d, off, size, &decl_type) {
-                absorbs = true;
-                continue;
-            }
+        if self.direct.iter().any(|d| overlaps(d, off, size) && !same_object(d, off, size, &decl_type)) {
             return Err(Refusal::DirectAccess);
-        }
-        if absorbs {
-            self.absorbed.insert(off);
         }
         let minted = self.minted.entry(off).or_insert(Minted { decl_type, unknown, array: false });
         let converts = pointee.get_metatype() == type_metatype::TYPE_VOID && void_reader_converts(fd, op, vn);
@@ -528,16 +510,7 @@ impl Plan {
         // does not also read or write its first element by name: that name would
         // be the array. It is then the scalar's address, `(&dat_5c000)[i]`.
         let array = self.indexed.contains(&off) && !unknown && !self.direct.iter().any(|d| overlaps(d, off, size));
-        let views = self.views;
-        let mut absorbs = false;
-        if let Some(d) = self.direct.iter().find(|d| {
-            if !overlaps(d, off, size) || same_object(d, off, size, &decl_type) {
-                return false;
-            }
-            let absorbed = views && absorbable(fd, d, off, size, &decl_type);
-            absorbs |= absorbed;
-            !absorbed
-        }) {
+        if let Some(d) = self.direct.iter().find(|d| overlaps(d, off, size) && !same_object(d, off, size, &decl_type)) {
             if self.trace {
                 eprintln!(
                     "[globalref-direct] {} 0x{off:x} decl={}:{} direct=0x{:x}:{}:{}",
@@ -550,9 +523,6 @@ impl Plan {
                 );
             }
             return Err(Refusal::DirectAccess);
-        }
-        if absorbs {
-            self.absorbed.insert(off);
         }
         self.minted.entry(off).or_insert(Minted { decl_type, unknown, array });
         Ok(())
@@ -569,16 +539,7 @@ impl Plan {
     /// The unnamed program data this function reads or writes directly, by
     /// start and type: the `dat_<addr>` it prints that are not addresses taken.
     pub fn direct_objects(&self) -> impl Iterator<Item = (u64, &Rc<Datatype>, bool)> + '_ {
-        self.direct
-            .iter()
-            .filter(|d| d.unnamed && !self.absorbs(d))
-            .map(|d| (d.start, &d.ty, d.elem))
-    }
-
-    /// (`views`) Does the object minted at `d`'s start stand for `d`?
-    fn absorbs(&self, d: &Direct) -> bool {
-        self.absorbed.contains(&d.start)
-            && self.minted.get(&d.start).is_some_and(|m| m.decl_type.get_size().max(1) as u64 == d.size)
+        self.direct.iter().filter(|d| d.unnamed).map(|d| (d.start, &d.ty, d.elem))
     }
 
     /// (kuna `elemptr`) The type a project header declares the global at `off`
@@ -680,23 +641,6 @@ fn same_object(d: &Direct, off: u64, size: u64, ty: &Rc<Datatype>) -> bool {
             && ty.get_metatype() == type_metatype::TYPE_UINT
             && ty.get_size() == d.ty.get_size()
             && ty.get_size() > 1)
-}
-
-/// (`views`) Is the direct access `d` a whole-width integer read or write of
-/// the object `off` names, declared there as an integer `ty`, whose every use
-/// computes the same under any integer of its width (a copy, a store, an
-/// argument, an equality at `int` width or with zero; `kuna_namedglobals`'s
-/// test)? Its declaration then says nothing the access depends on.
-fn absorbable(fd: &Funcdata, d: &Direct, off: u64, size: u64, ty: &Rc<Datatype>) -> bool {
-    same_integer_slot(d, off, size, ty) && d.vn.is_some_and(|vn| crate::kuna_namedglobals::keeps_bits(fd, vn))
-}
-
-fn same_integer_slot(d: &Direct, off: u64, size: u64, ty: &Rc<Datatype>) -> bool {
-    d.start == off
-        && d.size == size
-        && !d.elem
-        && crate::kuna_namedglobals::is_integer(&d.ty)
-        && crate::kuna_namedglobals::is_integer(ty)
 }
 
 fn same_type(a: &Rc<Datatype>, b: &Rc<Datatype>) -> bool {

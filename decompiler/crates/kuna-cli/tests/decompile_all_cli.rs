@@ -7461,10 +7461,15 @@ fn check_globalref_round_trip(run_native: bool) {
 /// (`globalref views`) The same round trip over a fixture whose addresses are
 /// read at two types, or at another type than the storage is read at directly,
 /// plus the end bound of a pointer walk, which `on` prints as the object after
-/// the array and `views` keeps as its address.
+/// the array and `views` keeps as its address. Four witnesses read storage
+/// directly beside a view of another type, and compute with the type the
+/// header declares: the low word of a long another function adds to, an
+/// unsigned int passed on as a long, an unsigned short slot of an indexed
+/// table, and (not run) a table's first element read as a scalar. Each is
+/// declared at its direct access's own type, or not at all.
 #[test]
 fn an_address_read_at_two_types_round_trips_through_the_printed_c() {
-    let witnesses = ["v_two", "v_shift", "v_flags", "v_bound", "v_after"];
+    let witnesses = ["v_two", "v_shift", "v_flags", "v_bound", "v_after", "v_wide", "v_narrow", "v_carg", "v_tick"];
     let arms: [(&str, &[&str], &[&str]); 2] = [
         (
             "on",
@@ -7474,6 +7479,8 @@ fn an_address_read_at_two_types_round_trips_through_the_printed_c() {
                 "setc((char *)0x30004040,a0);",
                 "v2 != &dat_30004060;",
                 "return addl(&dat_30004060,a0);",
+                "seti((unsigned int *)0x30004068,a0);",
+                "bumpi((int *)0x30004070);",
             ],
             &["extern long dat_30004060; /* also used as: int dat_30004060 */"],
         ),
@@ -7486,12 +7493,22 @@ fn an_address_read_at_two_types_round_trips_through_the_printed_c() {
                 "setc((char *)&dat_30004040,a0);",
                 "v2 != (int *)0x30004060;",
                 "return addl(&dat_30004060,a0);",
+                "seti((unsigned int *)&dat_30004068,a0);",
+                "return dat_30004068 == 0;",
+                "bumpi((int *)&dat_30004070);",
+                "take(dat_30004070);",
+                "((short *)0x30004092)[a2 & 1] = a0 - a1;",
+                "seti((unsigned int *)&dat_30004080,a0);",
             ],
             &[
                 "extern int dat_30004030;",
                 "extern unsigned int dat_3000403c;",
                 "extern unsigned char dat_30004040;",
                 "extern long dat_30004060;\n",
+                "extern int dat_30004068; /* also used as: long dat_30004068 */",
+                "extern unsigned int dat_30004070;\n",
+                "extern unsigned short dat_30004092;\n",
+                "/* dat_30004080 is read at two types, so it is not declared",
             ],
         ),
     ];
@@ -7501,7 +7518,7 @@ fn an_address_read_at_two_types_round_trips_through_the_printed_c() {
         &witnesses,
         &arms,
         GLOBALREF_VIEWS_HARNESS,
-        "7 2 4 1 0 10 110",
+        "7 2 4 1 0 10 110\n1 0 12884901843 12884901846 150 66",
         &[],
     );
 }
@@ -7673,12 +7690,17 @@ int main(void) {
 
 /// The `globalref views` round trip's `main`, in the order of the fixture's.
 const GLOBALREF_VIEWS_HARNESS: &str = r#"int v_two(int); unsigned int v_shift(void); int v_flags(int);
-long v_bound(void); long v_after(long);
+long v_bound(void); long v_after(long); void v_wide(void); _Bool v_narrow(int); long v_carg(void);
+unsigned int v_tick(unsigned short, unsigned short, unsigned int);
 int main(void) {
   if (map_fixture()) return 2;
   int a = v_two(7); unsigned int b = v_shift(); unsigned int c = v_shift();
   int d = v_flags(-1); int e = v_flags(5); long f = v_bound(); long g = v_after(f);
   printf("%d %u %u %d %d %ld %ld\n", a, b, c, d, e, f, g);
+  v_wide();
+  unsigned int h = v_narrow(0); unsigned int i = v_narrow(3); long j = v_carg(); long k = v_carg();
+  unsigned int l = v_tick(40000, 1, 0); unsigned int m = v_tick(50000, 2, 1);
+  printf("%u %u %ld %ld %u %u\n", h, i, j, k, l, m);
   return 0;
 }
 "#;

@@ -227,12 +227,6 @@ impl References {
     }
 }
 
-/// (kuna `globalref views`) Does every read of the integer `id` compute the
-/// same under any integer declaration of its width ([`signedness`])?
-pub(crate) fn keeps_bits(fd: &Funcdata, id: VarnodeId) -> bool {
-    matches!(signedness(fd, id, 0), Ok(None))
-}
-
 /// The metatype C must give the value `id` reads for it to compute what the
 /// printer meant, when the varnode's own type does not settle it: `None`
 /// when any integer of its width serves (a copy, a return, a call argument,

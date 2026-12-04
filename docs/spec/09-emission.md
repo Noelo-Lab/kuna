@@ -4936,20 +4936,20 @@ or as the unknown byte when the function never reads it directly, and every
 reader of another type reads the name through a cast, `zero((char
 *)&dat_30004030,0xc); seti((unsigned int *)&dat_30004030,a0);` beside
 `return dat_30004038 + dat_30004030;`, where `on` keeps both casts on
-`0x30004030`. The value is the same and the declaration agrees with every
-direct access, which is what the direct-access refusal protects. A direct
-access that overlaps the object without starting at it still refuses (the
-declaration would split one store from another), and so does an address
-the function indexes or adds to or subtracts from (`Plan.indexed`, a
-`PTRADD`, `PTRSUB` or integer add reading it), since a biased base such as
-`tab - 1` need not start an object at all. In both judgements, an integer
-direct access at the object's own start and width whose every use keeps its
-bits under any integer type of that width (`kuna_namedglobals.rs
-(keeps_bits)`, the test `signedness` applies to a named global's reads) does
-not stop an integer reader of that width from being the declaration
-(`kuna_globalref.rs (absorbable)`): it computes the same whichever the header
-declares, and the plan stops listing it as an object of its own
-(`Plan::direct_objects`). Finally `views` refuses the bound of a pointer walk
+`0x30004030`. A view never changes the type a direct access is declared at:
+that type is what the access computes with (the width of a compare, the
+extension of an argument passed on to a wider parameter), so it is the
+declaration, and the reader of another type is the one that takes the cast,
+`bumpi((int *)&dat_30004070)` beside `take(dat_30004070)`, an `unsigned int`
+passed to a `long`. Every direct access stays in the function's list of
+objects (`Plan::direct_objects`), so the header's choice across functions
+sees it (*The declaration* below). A direct access that overlaps the object
+at another start or type still refuses, and so does an address the function
+indexes or adds to or subtracts from (`Plan.indexed`, a `PTRADD`, `PTRSUB` or
+integer add reading it), since a biased base such as `tab - 1` need not start
+an object at all: those keep `on`'s verdict, so a table base the function
+indexes as `short` and also reads directly as an `unsigned short` stays
+`((short *)0x30004092)[a2 & 1]`. Finally `views` refuses the bound of a pointer walk
 (`kuna_globalref.rs (is_bound)`): a constant an ordering compare reads, or an
 equality whose other operand is a pointer stepped by a constant through
 copies, casts and joins (the cursor `p = p + 4`, or one an -O0 frame slot
@@ -5163,13 +5163,19 @@ On the 4,815 functions kuna and IDA both emit, casts fall from 45,126 to 44,001
 and no function gains one. Variables and types are untouched, so `type_match`
 cannot move (1,609 perfect functions in both arms of the 444-slice sweep).
 `views` against `on` over the 87,514 functions of the decbench corpus (x86-64
-and ARM Cortex-M at O0, O2 and O2-noinline) changes 1,783 bodies and no variable
-or type: 1,944 constant-address casts become a bare `&dat_<addr>`, 2,079 more
+and ARM Cortex-M at O0, O2 and O2-noinline) changes 1,702 bodies and no variable
+or type: 893 constant-address casts become a bare `&dat_<addr>`, 2,740 more
 addresses are named and keep the cast their reader needs, and 460 walk bounds
 `on` printed as the object after the array keep their address. Casts fall from
-469,296 to 467,824; 875 functions have fewer and 304 more, every one of them a
+469,295 to 468,874; 520 functions have fewer and 308 more, every one of them a
 walk bound. In every DWARF twin with a symbol table, no newly named address is
-a function entry or lies inside a function.
+a function entry or lies inside a function, and the headers of the six
+crazyflie exports declare no directly read `dat_<addr>` at another width or
+signedness than `on` does. Two
+limits remain: a Thumb function's own bytes read as data (a checksum over its
+code) are named `&dat_<addr>`, since the flash sections hold code as well as
+constants, and a string in flash prints as `&dat_<addr>` rather than as its
+literal.
 
 
 Declared function-pointer types retain their embedded prototype in C declarators.

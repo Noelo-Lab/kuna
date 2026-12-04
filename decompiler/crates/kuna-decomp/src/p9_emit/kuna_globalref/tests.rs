@@ -19,7 +19,7 @@ fn void() -> Rc<Datatype> {
 }
 
 fn direct(start: u64, size: u64, ty: Rc<Datatype>) -> Direct {
-    Direct { start, size, ty, vn: None, unnamed: true, elem: false }
+    Direct { start, size, ty, unnamed: true, elem: false }
 }
 
 #[test]
@@ -131,36 +131,18 @@ fn flash_holds_objects_at_even_addresses_under_views() {
     assert!(!holds(&data, &[], true, 0x1012c));
 }
 
-/// (`views`) Only an integer access at the object's own start and width can
-/// stand for the object's integer declaration.
+/// Every unnamed direct access is an object the header declares, whatever
+/// type the function names the same address at: its own declaration is what
+/// the access computes with (a wider or other-signed one would change it).
 #[test]
-fn only_an_integer_access_of_the_same_slot_can_be_absorbed() {
-    let int = core(4, type_metatype::TYPE_INT, "int4");
+fn every_unnamed_direct_access_is_declared_at_its_own_type() {
     let uint = core(4, type_metatype::TYPE_UINT, "uint4");
-    let float = core(4, type_metatype::TYPE_FLOAT, "float4");
-    assert!(same_integer_slot(&direct(0x10, 4, Rc::clone(&int)), 0x10, 4, &uint));
-    assert!(!same_integer_slot(&direct(0x14, 4, Rc::clone(&int)), 0x10, 4, &uint), "another start");
-    assert!(!same_integer_slot(&direct(0x10, 2, Rc::clone(&int)), 0x10, 4, &uint), "another width");
-    assert!(!same_integer_slot(&direct(0x10, 4, Rc::clone(&float)), 0x10, 4, &uint), "a float read");
-    assert!(!same_integer_slot(&direct(0x10, 4, int), 0x10, 4, &float), "a float reader");
-    let mut elem = direct(0x10, 4, uint);
-    elem.elem = true;
-    assert!(!same_integer_slot(&elem, 0x10, 4, &core(4, type_metatype::TYPE_INT, "int4")), "an element pointer");
-}
-
-/// (`views`) A minted object stands for an absorbed access only at its own
-/// start and width.
-#[test]
-fn an_absorbed_access_is_the_minted_object_only_at_its_width() {
-    let uint = core(4, type_metatype::TYPE_UINT, "uint4");
+    let long = core(8, type_metatype::TYPE_INT, "int8");
     let mut plan = Plan::default();
-    plan.minted.insert(
-        0x40,
-        Minted { decl_type: Rc::clone(&uint), unknown: false, array: false },
-    );
-    assert!(!plan.absorbs(&direct(0x40, 4, Rc::clone(&uint))), "nothing was absorbed");
-    plan.absorbed.insert(0x40);
-    assert!(plan.absorbs(&direct(0x40, 4, Rc::clone(&uint))));
-    assert!(!plan.absorbs(&direct(0x40, 8, Rc::clone(&uint))), "another width");
-    assert!(!plan.absorbs(&direct(0x44, 4, uint)), "another start");
+    plan.direct.push(direct(0x40, 4, Rc::clone(&uint)));
+    plan.minted.insert(0x40, Minted { decl_type: long, unknown: false, array: false });
+    let listed: Vec<_> = plan.direct_objects().collect();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0, 0x40);
+    assert!(Rc::ptr_eq(listed[0].1, &uint));
 }
