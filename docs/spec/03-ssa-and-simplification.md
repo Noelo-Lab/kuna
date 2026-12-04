@@ -3658,8 +3658,14 @@ it prints as before, through the truthy form of chapter 9. A one-byte test (a
 upstream's rewrite: no ARM or AArch64 register has one, so on those targets an
 `int` flag and a `_Bool` flag compile to the same instructions and the test
 says nothing; on x86-32 neither do `%esi`, `%edi` and `%ebp`. The p-code
-computes the same values either way. `option flagwidth off` is upstream's
-rule (`tests/stages/kuna-flagwidth.xml`).
+computes the same values either way. A kept flag is an ordinary four-byte
+web from then on, so when its register later holds another `int`, the merge
+of chapter 6 can join the two into one variable where the one-bit `bool`
+never could. Only a flow that starts at a test of four bytes or more is
+checked: a flag also read through its low byte (`test %r15b,%al` on the low
+byte of `%ebp ^ 1`) is still rebuilt from that one-byte test, and a flag
+compared straight in its stack slot has no register to judge by. `option
+flagwidth off` is upstream's rule (`tests/stages/kuna-flagwidth.xml`).
 
 ## 3.4 Conditional execution
 

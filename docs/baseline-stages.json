@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6234,
-    6234
+    6236,
+    6236
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1106,6 +1106,8 @@
     "data:FLAGWIDTH #2: default keeps join_words' int flag in eax",
     "data:FLAGWIDTH #3: the _Bool flag is a bool under both values",
     "data:FLAGWIDTH #4: off rebuilds count_runs' flag as a bool in zf",
+    "data:FLAGWIDTH #5: default keeps spill_flag's int flag in its stack slot",
+    "data:FLAGWIDTH #6: off rebuilds spill_flag's flag as bools in temporaries",
     "data:FLOAT STORAGE TRUNCATION #1: extract the float bits with either cast policy",
     "data:FLOAT STORAGE TRUNCATION #2: numeric conversion remains numeric",
     "data:FLOAT STORAGE TRUNCATION #3: integer truncation keeps its cast with castnarrow off",

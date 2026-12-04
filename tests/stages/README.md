@@ -158,9 +158,11 @@ return per path.
 
 `kuna-flagwidth.xml` checks option `flagwidth` (default `on`) on gcc 11 -O2
 x86-64: an `int` run flag and an `int` first-word flag, both tested with
-`test %eax,%eax`, stay `int` in `eax`, while the same first-word flag written
+`test %eax,%eax`, stay `int` in `eax`, and an `int` flag gcc spills to a stack
+slot stays `int` in `eax` and the slot, while the same first-word flag written
 as a `_Bool`, tested with `test %al,%al`, stays a `bool`. Under `option
-flagwidth off` the two `int` flags are upstream's one-bit `bool` in `zf`.
+flagwidth off` the `int` flags are upstream's one-bit `bool` in `zf` or a
+temporary.
 
 `kuna-selectarith.xml` checks option `selectarith` (default `auto`) on gcc -O2
 x86-64: a `cmp; sbb; and` that computes -10 or 0 returns them as two returns,
