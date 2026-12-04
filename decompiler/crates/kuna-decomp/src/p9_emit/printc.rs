@@ -12196,8 +12196,10 @@ impl PrintC {
             );
             return;
         }
-        if let Some(name) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
-            self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
+            if data {
+                self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+            }
             self.push_atom(&Atom::with_op_vn(
                 name,
                 TagType::VarToken,
@@ -13762,20 +13764,23 @@ fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
     fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
 }
 
-/// The import whose address `op` reads when `vn` is the slot of a data import
-/// itself, not a pointer through it: the loader fills the slot with the import's
-/// address, so a read of the whole value it was loaded with, before or after a
-/// call, is `&import`. An operator C does not apply to a pointer (a mask, a
-/// shift, a multiply) keeps the slot name.
-fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) -> Option<String> {
-    if arch.data_import_slots.is_empty() {
+/// The import whose address `op` reads when `vn` is an import slot itself, not
+/// a pointer through it, and whether the import is data: the loader fills the
+/// slot with the import's address, so a read of the whole value it was loaded
+/// with, before or after a call, is `&import` for a data object and `import`
+/// for a function. An operator C does not apply to a pointer (a mask, a shift,
+/// a multiply) keeps the slot name.
+fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) -> Option<(String, bool)> {
+    if arch.data_import_slots.is_empty() && arch.function_import_slots.is_empty() {
         return None;
     }
     let v = fd.vbank().get(vn)?;
     let slot = v.get_addr();
     let space = slot.get_space()?;
+    let key = (space.get_index(), slot.get_offset());
+    let data = arch.data_import_slots.contains(&key);
     let reader = fd.obank().get(op)?;
-    if !(v.is_persist() && arch.data_import_slots.contains(&(space.get_index(), slot.get_offset())))
+    if !(v.is_persist() && (data || arch.function_import_slots.contains(&key)))
         || v.get_size() as u32 != space.get_addr_size()
         || reader.get_out() == Some(vn)
         || integer_only_operator(reader.code())
@@ -13783,7 +13788,7 @@ fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: Op
     {
         return None;
     }
-    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
+    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| (name, data))
 }
 
 /// An operator whose C spelling rejects a pointer operand.

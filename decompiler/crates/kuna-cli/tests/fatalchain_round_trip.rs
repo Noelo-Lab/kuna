@@ -69,7 +69,7 @@ const IMAGES: &[(&str, &[(&str, &str, &str)])] = &[
         "fatalchain_gcc_O2_x86_64",
         &[
             ("reply", "  if (!v1) {\n    v1 = put(a0,", "  if (((v1) || (v1 = put(a0,"),
-            ("twice", "      fatal(v1,\"second\"); // no-return\n", "    fatal(v1,\"second\"); // no-return\n  return *a0;"),
+            ("twice", "      fatal(v2,\"second\"); // no-return\n", "    fatal(v2,\"second\"); // no-return\n  return *a0;"),
         ],
     ),
     (

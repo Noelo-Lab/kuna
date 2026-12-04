@@ -1417,10 +1417,13 @@ declaration is reported as rejected; an unsized array parameter (`char *argv[]`)
 is stated without the variable, and a forward declaration (`struct s;`) gets
 its own row: an incomplete record until a definition completes it, and for an
 `enum` (C has no incomplete enum) a rejection unless the enum is already
-defined. Not read,
-and reported as rejected: `sizeof` in a constant expression, a flexible array
-member, an anonymous struct or union member, and an empty parameter list
-(`int f()`). Accepted wherever `--assert` is, with its limits: not with
+defined. A struct may end in a flexible array member (`char data[];`): it is
+laid out as C lays it out, adds nothing to the struct's size, and an indexed
+read of it prints as `p->data[i]`. Not read, and reported as rejected: `sizeof` in a
+constant expression, a flexible array member that is not a struct's last
+member or sits in a union, GNU's zero-length array (`data[0]`), an anonymous
+struct or union member,
+and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
 
 **`--svd <device.svd>`** names and types memory-mapped peripheral registers in
@@ -3057,7 +3060,7 @@ act on and is answered; see below.
 | `call` | A CALL to the target (a call site): a direct `CALL 0x1030`, or a `CALL qword ptr [slot]` that reads its destination out of a fixed slot — the shape every imported Windows API call has. The slot is where the edge lands, because the slot is what carries the import's name. Also a call through a register an earlier instruction loaded from such a slot — `adrp x16,_malloc@GOTPAGE; ldr x16,[x16,…]; blr x16`, `mov rax,[rip+slot]; call rax` — filed from the call; the load is its own `read` row of the slot. |
 | `jump` | A direct branch to it: a tail call, a PLT thunk. Intra-function branches are control flow, not references, and are omitted from `--from`. |
 | `data` | The target's address is materialized as a value — address-taken: a function pointer, a string pointer, a global's address. Also the value of a **literal pool** word an instruction loads (`ldr r0,[0x86e4]` where 0x86e4 holds the string's address), which is how an ARM literal gets an owning function at all; the pool word itself is a separate `read` row from the same instruction. Only pointer-sized reads of *non-writable* memory are followed. Also an address a **register pair** forms across instructions (`adrp x0,…; add x0,x0,#0x488`, `lui a0,…; addi a0,a0,0x25`), filed from the instruction that completes it. |
-| `read` | The target is loaded from — including through a register an earlier instruction set to (part of) the address (`adrp x8,…; ldr w0,[x8,#0x1d0]`, `lui a1,…; lw a1,0x1d0(a1)`). |
+| `read` | The target is loaded from — including through a register an earlier instruction set to (part of) the address (`adrp x8,…; ldr w0,[x8,#0x1d0]`, `lui a1,…; lw a1,0x1d0(a1)`), and a GOT slot position-independent ARM code reads through an address it computes from its own location (`ldr r0,[pc,r0]` after a literal load; Thumb's `add r0,pc; ldr r0,[r0]`). The row is the slot; an import's slot names nothing further. |
 | `write` | The target is stored to, likewise. |
 
 ### Addresses formed in two instructions

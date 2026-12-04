@@ -209,3 +209,15 @@ fn a_line_marker_at_the_top_of_the_range_does_not_overflow() {
     let chunks = split_declarations("t.h", "# 18446744073709551615 \"x.h\"\ntypedef int a;\ntypedef int b;\n");
     assert_eq!(chunks.len(), 2);
 }
+
+#[test]
+fn flexible_array_members_survive_header_split() {
+    let got = bodies("struct MyThing { char data[]; };\ntypedef struct { int len; char data[]; } Packet;\n");
+    assert_eq!(
+        got,
+        vec![
+            (1, typedef("struct MyThing{char data[];}")),
+            (2, typedef("typedef struct{int len;char data[];}Packet")),
+        ]
+    );
+}

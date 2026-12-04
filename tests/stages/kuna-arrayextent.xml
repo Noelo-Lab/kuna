@@ -291,8 +291,8 @@ unsigned int v7; // r9d \| stack - 0x4</stringmatch>
 <stringmatch name="ARRAYEXTENT #6: on and bound size the masked index's array to eight elements, both compilers" min="4" max="4">v1\[7\] = a7;</stringmatch>
 <stringmatch name="ARRAYEXTENT #7: off splits the masked array's last four elements, both compilers" min="2" max="2">int4 v1 \[4\]; // ecx \| edi \| edx \| esi \| (r10d \| )?stack - 0x1c</stringmatch>
 <stringmatch name="ARRAYEXTENT #8: struct fields read after the array escapes stay scalars, both compilers, every pass" min="12" max="12">int4 v[45]; // (r8d \| stack - 0x10|eax \| r9d \| stack - 0xc|eax \| r8d \| stack - 0x28|r9d \| stack - 0x24)$</stringmatch>
-<stringmatch name="ARRAYEXTENT #9: two adjacent indexed arrays stay two arrays in every pass" min="3" max="3">uint4 v2 \[4\]; // ebx \| 
-int4 v3 \[4\]; // ecx \| edi \| edx \| esi \| stack - 0x10 \| stack - 0x14 \| stack - 0x18 \| stack - 0xc</stringmatch>
+<stringmatch name="ARRAYEXTENT #9: two adjacent indexed arrays stay two arrays in every pass" min="3" max="3">uint4 v3 \[4\]; // ebx \| 
+int4 v4 \[4\]; // ecx \| edi \| edx \| esi \| stack - 0x10 \| stack - 0x14 \| stack - 0x18 \| stack - 0xc</stringmatch>
 <stringmatch name="ARRAYEXTENT #10: the clang -O1 loop reads through the array in every pass" min="3" max="3">v1 = &amp;v5\[v4\];</stringmatch>
 <stringmatch name="ARRAYEXTENT #11: by default the -O0 arrays take the write-only flag and nothing after it, both compilers" min="2" max="2">int4 v1 \[5\]; // stack - 0x18 \| stack - 0x28$</stringmatch>
 <stringmatch name="ARRAYEXTENT #12: the -O0 loop counters stay scalars in every pass, both compilers" min="15" max="15">for \(v\d = 0; v\d &lt; a0; v\d = v\d \+ 1\) \{</stringmatch>

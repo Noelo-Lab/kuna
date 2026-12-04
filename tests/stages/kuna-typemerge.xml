@@ -1,7 +1,7 @@
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:gcc">
 <!--
-    kuna `option typemerge` (default `on`), P6 merge: ActionMergeType joins
+    kuna `option typemerge` (default `evident`), P6 merge: ActionMergeType joins
     variables of one data-type whose live ranges are disjoint.
 
     count: gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none) of
@@ -36,12 +36,12 @@
     r lives in the frame slot rbp-0x4. Linked at 0x100000 with -O0 stubs of
     get, note, f, g and fail.
 
-    Pass 1 (default on): the first loop's counter and the sum are both int
+    Pass 1 (typemerge on, upstream): the first loop's counter and the sum are both int
     with disjoint lives, so they print as one variable that counts and then
     sums (#1, #2). Pass 2 (typemerge off): the sum keeps its own variable
     (#3, #4) and the first loop its own counter (#5). Pass 3 (off) on run: the
     two values of r print as two locals in the one slot (#6, #7, #9). Pass 4
-    (typemerge evident) on run: an unoptimized function's frame slot is one
+    (typemerge evident, the default) on run: an unoptimized function's frame slot is one
     variable, so r stays one local (#8, #9). Pass 5 (evident) on count: no
     slot or reload ties the counter to the sum, so they stay apart as under
     off (#3, #4, #5).
@@ -56,6 +56,7 @@
 <symbol space="ram" offset="0x1000c1" name="fail"/>
 </binaryimage>
 <script>
+  <com>option typemerge on</com>
   <com>lo fu count</com>
   <com>decompile</com>
   <com>print C</com>
