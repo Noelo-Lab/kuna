@@ -10,7 +10,9 @@
 //! are `v_live` and `v_prev`, which take `main`'s own `char **argv`: a type the
 //! option did not make reaches them with the option on as it does with it off,
 //! though `v_live` compares its elements with the `(char *)-1` sentinel and
-//! `v_prev` reads only `p[-1]`.
+//! `v_prev` reads only `p[-1]`.  Both exports pin `structheadless off`:
+//! plain `decompile-all` text names a synthesized record without defining it,
+//! so a caller given one could not be compiled here.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -99,6 +101,7 @@ fn export(fixture: &str, option: &str) -> String {
     let funcs = FUNCS.join(",");
     let (text, err, rc) = common::run_kuna(&[
         "decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "ptrptr", option,
+        "--option", "structheadless", "off",
     ]);
     assert_eq!(rc, 0, "{err}");
     text.lines().filter(|l| !l.starts_with("// Function: ")).collect::<Vec<_>>().join("\n")
@@ -108,7 +111,9 @@ fn export(fixture: &str, option: &str) -> String {
 /// narrowed by `--functions` states no prototypes between functions.
 fn export_whole(fixture: &str, option: &str) -> String {
     let path = common::fixture(fixture);
-    let (text, err, rc) = common::run_kuna(&["decompile-all", path.as_str(), "--option", "ptrptr", option]);
+    let (text, err, rc) = common::run_kuna(&[
+        "decompile-all", path.as_str(), "--option", "ptrptr", option, "--option", "structheadless", "off",
+    ]);
     assert_eq!(rc, 0, "{err}");
     let mut keep = false;
     let mut out = Vec::new();
@@ -137,10 +142,7 @@ fn an_array_of_pointers_round_trips_through_the_printed_c() {
             let records = export_whole(fixture, option);
             assert_eq!(records.contains("r_flush(FILE **a0)"), option == "on", "{fixture} {option}:\n{records}");
             for caller in ["r_arith(", "r_inc(", "r_mix("] {
-                let head = records.lines().find(|l| l.contains(caller) && !l.contains(';')).unwrap_or("");
-                let word_or_record =
-                    head.contains(&format!("{caller}unsigned long *a0")) || head.contains(&format!("{caller}struct_"));
-                assert!(word_or_record && !head.contains("FILE **"), "{fixture} {option}: `{caller}`:\n{records}");
+                assert!(records.contains(&format!("{caller}unsigned long *a0")), "{fixture} {option}: `{caller}`:\n{records}");
             }
             assert!(option == "off" || !records.contains("(FILE *)"), "{fixture} {option}:\n{records}");
             for declared in ["v_live(char **a0,int a1)", "v_prev(char **a0)"] {
