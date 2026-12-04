@@ -156,6 +156,15 @@ guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
 return per path.
 
+`kuna-flagwidth.xml` checks option `flagwidth` (default `on`) on gcc 11 -O2
+x86-64: an `int` run flag and an `int` first-word flag, both tested with
+`test %eax,%eax`, stay `int` in `eax`, and an `int` flag gcc spills to a stack
+slot stays `int` in `eax` and the slot. Under `option flagwidth off` the `int`
+flags are upstream's one-bit `bool` in `zf` or a temporary. Three `_Bool`
+flags are `bool` under both values: the first-word flag written as a `_Bool`
+(gcc, `test %al,%al`) and two clang 14 -Os flags it zero-extends with `movzbl`
+or writes a byte at a time and tests with `test $0x1,%sil`.
+
 `kuna-selectarith.xml` checks option `selectarith` (default `auto`) on gcc -O2
 x86-64: a `cmp; sbb; and` that computes -10 or 0 returns them as two returns,
 an `sbb` from a constant that stores 1 or 2 to a global prints as `?:`, a

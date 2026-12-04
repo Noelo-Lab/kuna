@@ -1340,7 +1340,8 @@ fn copy_root(data: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
 /// `RETURN` reads and a phi writes that return register somewhere: the return
 /// register is then tied as a whole-function local once merging starts
 /// (`mark_output_storage_addr_tied`), long after this pass has run, and a
-/// `rax` value is merged with the `eax` an `int` function returns.
+/// `rax` value is merged with the `eax` an `int` function returns. A flag web
+/// `flagwidth` kept as an `int` ties it only at the return's exact size.
 fn storage_is_tied(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -> bool {
     let Some(v) = data.vbank().get(vn) else { return true };
     if v.is_addr_tied() {
@@ -1355,10 +1356,12 @@ fn storage_is_tied(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -> bool {
         r.get_addr().get_space().is_some_and(|s| s.get_index() == spc.get_index())
             && overlaps(off, size, r.get_offset(), r.get_size())
             && overlapping(data, &spc, r.get_offset(), r.get_size()).any(|id| {
-                let def = data.vbank().get(id).and_then(|w| w.get_def());
-                def.and_then(|d| data.obank().get(d)).is_some_and(|op| {
+                let Some(w) = data.vbank().get(id) else { return false };
+                let phi = w.get_def().and_then(|d| data.obank().get(d)).is_some_and(|op| {
                     matches!(op.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT)
-                })
+                });
+                phi && (!data.kuna_flag_tests.kept.contains(&id)
+                    || (w.get_offset() == r.get_offset() && w.get_size() == r.get_size()))
             })
     });
     joined_return

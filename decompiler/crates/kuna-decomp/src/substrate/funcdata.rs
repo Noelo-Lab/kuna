@@ -173,6 +173,9 @@ pub struct Funcdata {
     pub(crate) kuna_later_wanted: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     pub(crate) open_dispatch_returns: Vec<crate::p2_lift::kuna_opendispatch::ReturnGuard>,
     pub(crate) kuna_x87_empty_returns: Vec<Address>,
+    /// (kuna `flagwidth`) The zero tests each instruction performs, read from
+    /// its raw p-code before simplification (`p3_dataflow/kuna_flagwidth.rs`).
+    pub(crate) kuna_flag_tests: Box<crate::kuna_flagwidth::FlagTests>,
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
@@ -885,6 +888,7 @@ impl Funcdata {
             kuna_later_tables: None,
             kuna_later_wanted: std::rc::Rc::default(),
             kuna_x87_empty_returns: Vec::new(),
+            kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
             kuna_flow_ranges: Vec::new(),
@@ -4819,6 +4823,7 @@ impl Funcdata {
         self.open_dispatch_returns.clear();
         self.kuna_fpu_trunc_views.clear();
         self.kuna_x87_empty_returns.clear();
+        *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
         self.kuna_flow_ranges.clear();

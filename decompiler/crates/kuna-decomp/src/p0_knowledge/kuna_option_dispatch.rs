@@ -431,6 +431,10 @@ kuna_options! { self, p1;
         self.narrow_signed = on_or_off(p1)?;
         Ok(format!("Signed narrow register local recovery turned {p1}"))
     },
+    "flagwidth" => {
+        self.flag_width = on_or_off(p1)?;
+        Ok(format!("Full-width flag recovery turned {p1}"))
+    },
     "narrowext" => {
         let (mode, msg) = crate::kuna_narrowext::OptionNarrowExt.apply(p1)?;
         if self.narrow_ext != mode {
