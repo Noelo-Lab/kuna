@@ -813,3 +813,39 @@ fn bases_ask_in_the_order_their_varnodes_were_created() {
     let order: Vec<VarnodeId> = by_creation(&data, &raw).into_iter().map(|(vn, _)| *vn).collect();
     assert_eq!(order, vec![older, newer]);
 }
+
+/// A caller that reads bytes a callee's headless record leaves as filler -- its
+/// first member, most often -- reads what that record never claimed.
+#[test]
+fn a_read_of_a_headless_records_filler_is_a_read_it_never_claimed() {
+    use crate::context::ArchContext;
+    use crate::kuna_structheadless::{reads_filler, StructHeadlessMode};
+    use kuna_base::address::Address;
+    use kuna_base::space::{spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
+
+    let f = core_factory();
+    let byte = f.get_base(1, type_metatype::TYPE_UNKNOWN).unwrap();
+    let long = f.get_base(8, type_metatype::TYPE_INT).unwrap();
+    let uint4 = f.get_base(4, type_metatype::TYPE_UINT).unwrap();
+    let fields = vec![
+        TypeField::new(0, 0, "field_0x0", f.get_type_array(8, Rc::clone(&byte)).unwrap()),
+        TypeField::new(1, 8, "field_0x8", Rc::clone(&long)),
+        TypeField::new(2, 0x10, "field_0x10", Rc::clone(&uint4)),
+    ];
+    let st = ledger::lookup_or_mint(&f, fields, 0x18, &[], &[], OFF).unwrap();
+    let vote = f.get_type_pointer(8, st, 1).unwrap();
+    for (mode, fires) in [(StructHeadlessMode::Any, true), (StructHeadlessMode::Closed, true), (StructHeadlessMode::Off, false)] {
+        let mut manage = AddrSpaceManager::new();
+        manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manage.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, 0, 1, 1));
+        manage.insert_space(Rc::clone(&ram)).unwrap();
+        let mut glb = ArchContext::new(manage);
+        glb.struct_headless = mode;
+        let fd = Funcdata::new("f", "f", Rc::new(glb), Address::new(Rc::clone(&ram), 0x1000), 0x10000000, 0).unwrap();
+        assert_eq!(reads_filler(&fd, &vote, 0, 1), fires, "{mode:?}: the first byte");
+        assert_eq!(reads_filler(&fd, &vote, 4, 8), fires, "{mode:?}: a read straddling filler and a field");
+        assert!(!reads_filler(&fd, &vote, 8, 8), "{mode:?}: a claimed field");
+        assert!(!reads_filler(&fd, &vote, 0x10, 4), "{mode:?}: a claimed field");
+    }
+}
