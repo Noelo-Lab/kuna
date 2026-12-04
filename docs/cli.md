@@ -1417,10 +1417,13 @@ declaration is reported as rejected; an unsized array parameter (`char *argv[]`)
 is stated without the variable, and a forward declaration (`struct s;`) gets
 its own row: an incomplete record until a definition completes it, and for an
 `enum` (C has no incomplete enum) a rejection unless the enum is already
-defined. Not read,
-and reported as rejected: `sizeof` in a constant expression, a flexible array
-member, an anonymous struct or union member, and an empty parameter list
-(`int f()`). Accepted wherever `--assert` is, with its limits: not with
+defined. A struct may end in a flexible array member (`char data[];`): it is
+laid out as C lays it out, adds nothing to the struct's size, and an indexed
+read of it prints as `p->data[i]`. Not read, and reported as rejected: `sizeof` in a
+constant expression, a flexible array member that is not a struct's last
+member or sits in a union, GNU's zero-length array (`data[0]`), an anonymous
+struct or union member,
+and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
 
 **`--svd <device.svd>`** names and types memory-mapped peripheral registers in

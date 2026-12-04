@@ -352,6 +352,16 @@ pub fn mode_overrides(name: &str) -> Option<&'static [(&'static str, &'static st
     MODE_TABLE.iter().find(|m| m.name == name && !m.automatic).map(|m| m.overrides)
 }
 
+/// Preset overrides for an already loaded program. File selection and the
+/// PPC32 ABI import walk belong to the next file load in the console.
+pub fn loaded_program_overrides<'a>(
+    overrides: &'a [(&'static str, &'static str)],
+) -> impl Iterator<Item = (&'static str, &'static str)> + 'a {
+    overrides.iter().copied().filter(|(name, _)| {
+        !matches!(*name, "macho-arm64e" | "ppc32picimports")
+    })
+}
+
 /// The shipped mode names, in table order.
 pub fn mode_names() -> impl Iterator<Item = &'static str> {
     MODE_TABLE.iter().map(|m| m.name)

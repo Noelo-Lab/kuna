@@ -116,7 +116,9 @@ slot, and a store to an unknown offset may reach any slot. Temporaries are
 dropped on edges that leave an instruction; a temporary read after such a drop
 without being written again is unknown. If no LR return can see a fully known
 LR on any path, the round has no site, and the multi-state fixed point does
-not run.
+not run. A build with debug assertions that runs the engine in-process, with no
+remote host, runs it all the same for each such function with an LR return and
+requires it to find no site.
 
 In 64-bit code spaces, SLEIGH display operands marked as code addresses retain
 that interpretation through their nested display subtables. Their evaluated bit patterns
