@@ -466,6 +466,7 @@ pub fn universal_sched(
         rrow!("subvar_shift", "subvar", crate::subflow::RuleSubvarShift::new("subvar")),
         rrow!("subvar_zext", "subvar", crate::subflow::RuleSubvarZext::new("subvar")),
         rrow!("subvar_sext", "subvar", crate::subflow::RuleSubvarSext::new("subvar")),
+        rrow!("wordreturn", "subvar", crate::kuna_wordreturn::RuleWordReturn::new("subvar")),
         rrow!("negatenegate", "analysis", crate::ruleaction_7::RuleNegateNegate),
         rrow!("conditionalmove", "conditionalexe", crate::ruleaction_7::RuleConditionalMove::new()),
         rrow!("orpredicate", "conditionalexe", crate::condexe::RuleOrPredicate::new("conditionalexe")),
