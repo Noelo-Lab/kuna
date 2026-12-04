@@ -52,20 +52,40 @@ use crate::funcdata::Funcdata;
 use crate::kuna_elemptr::{GlobalVerdict, Obj};
 use crate::options::on_or_off;
 
-/// `globalref on|off`.
+/// `globalref off|on|views`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OptionGlobalRef;
+
+/// What `globalref` names: nothing, the addresses whose uses agree on one
+/// object, or also those used at another type, read through a cast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlobalRefMode {
+    Off,
+    On,
+    #[default]
+    Views,
+}
 
 impl OptionGlobalRef {
     /// The option name.
     pub const NAME: &'static str = "globalref";
 
-    /// Parse + validate the `on`/`off` value; the caller performs the printer
-    /// write ([`crate::printc::PrintCOptions::set_global_ref`]).
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, String)> {
-        let val = on_or_off(p1)?;
-        let prop = if val { "on" } else { "off" };
-        Ok((val, format!("Constant-address global references turned {prop}")))
+    /// Parse + validate the value; the caller performs the printer write
+    /// ([`crate::printc::PrintCOptions::set_global_ref`]).
+    pub fn apply(&self, p1: &str) -> KunaResult<(GlobalRefMode, String)> {
+        let mode = if p1 == "views" {
+            GlobalRefMode::Views
+        } else if on_or_off(p1)? {
+            GlobalRefMode::On
+        } else {
+            GlobalRefMode::Off
+        };
+        let prop = match mode {
+            GlobalRefMode::Off => "off",
+            GlobalRefMode::On => "on",
+            GlobalRefMode::Views => "on, with views",
+        };
+        Ok((mode, format!("Constant-address global references turned {prop}")))
     }
 }
 
@@ -89,6 +109,8 @@ struct Direct {
     start: u64,
     size: u64,
     ty: Rc<Datatype>,
+    /// The varnode holding it.
+    vn: Option<VarnodeId>,
     /// No global Symbol covers it, so the body prints it as `dat_<start>`.
     unnamed: bool,
     /// (kuna `elemptr`) The rule typed it an element pointer: the header
@@ -143,6 +165,8 @@ impl Seen {
 #[derive(Debug, Default)]
 pub struct Plan {
     on: bool,
+    /// `globalref views`.
+    views: bool,
     trace: bool,
     numeric: HashSet<uintb>,
     direct: Vec<Direct>,
@@ -155,14 +179,21 @@ pub struct Plan {
     /// (kuna `elemptr`) The addresses this function indexes with a computed
     /// value: a constant that is the base of a `PTRADD` whose index is not.
     indexed: HashSet<u64>,
+    /// (`views`) The starts whose direct accesses the declaration minted there
+    /// stands for: their bits read and write the same under it.
+    absorbed: HashSet<u64>,
     /// Every global this function's C names, by address.
     pub minted: BTreeMap<u64, Minted>,
 }
 
 /// Build the plan for `fd`. Off (and empty) unless the option is on, the image
 /// reported data sections, and the output language is C.
-pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
-    if !on || !is_c || arch.globalref_ranges.is_empty() {
+pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool) -> Plan {
+    let views = mode == GlobalRefMode::Views;
+    if mode == GlobalRefMode::Off
+        || !is_c
+        || (arch.globalref_ranges.is_empty() && !(views && !arch.globalref_flash.is_empty()))
+    {
         return Plan::default();
     }
     let data_space = arch.manage().get_default_data_space().map(|s| s.get_index());
@@ -185,7 +216,7 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
                     }
                     continue;
                 }
-                if !in_ranges(&arch.globalref_ranges, off) {
+                if !holds_object(arch, views, off) || (views && is_bound(fd, op, vn)) {
                     continue;
                 }
                 let Some(to) = ct.get_ptr_to() else { continue };
@@ -217,19 +248,32 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, on: bool, is_c: bool) -> Plan {
                 start: v.get_offset(),
                 size: v.get_size().max(1) as u64,
                 ty: Rc::clone(v.get_type()),
+                vn: Some(vn),
                 unnamed,
                 elem,
             });
         }
     }
-    let plain = if viewed.is_empty() { BTreeMap::new() } else { plain_readers(fd, &viewed, arch.elem_ptr) };
+    let plain = if viewed.is_empty() { BTreeMap::new() } else { plain_readers(fd, &viewed, arch.elem_ptr, views) };
     let trace = std::env::var_os("KUNA_GLOBALREF_TRACE").is_some();
-    Plan { on: true, trace, numeric, direct, pointees, plain, viewed, indexed, minted: BTreeMap::new() }
+    Plan {
+        on: true,
+        views,
+        trace,
+        numeric,
+        direct,
+        pointees,
+        plain,
+        viewed,
+        indexed,
+        absorbed: HashSet::new(),
+        minted: BTreeMap::new(),
+    }
 }
 
 /// [`Plan::pointees`] of the addresses in `viewed`, leaving out the readers
 /// that point at a synthesized record.
-fn plain_readers(fd: &Funcdata, viewed: &HashSet<u64>, elem_ptr: bool) -> BTreeMap<u64, Seen> {
+fn plain_readers(fd: &Funcdata, viewed: &HashSet<u64>, elem_ptr: bool, views: bool) -> BTreeMap<u64, Seen> {
     let mut plain: BTreeMap<u64, Seen> = BTreeMap::new();
     for vn in fd.vbank().iter_loc() {
         let Some(v) = fd.vbank().get(vn).filter(|v| v.is_constant() && viewed.contains(&v.get_offset())) else {
@@ -237,7 +281,7 @@ fn plain_readers(fd: &Funcdata, viewed: &HashSet<u64>, elem_ptr: bool) -> BTreeM
         };
         let off = v.get_offset();
         for op in v.descend_iter() {
-            if fd.obank().get(op).is_none() {
+            if fd.obank().get(op).is_none() || (views && is_bound(fd, op, vn)) {
                 continue;
             }
             let ct = v.get_type_read_facing(op);
@@ -262,6 +306,48 @@ fn is_indexed_base(fd: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
     })
 }
 
+/// (`views`) Is the constant `vn` the bound a pointer walk is compared
+/// against: read by an ordering compare, or by an equality whose other
+/// operand steps by a constant (`p != end` after `p = p + 4`)? A bound can lie
+/// one past an array, at the start of whatever object follows it, so it names
+/// no object.
+fn is_bound(fd: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
+    let Some(o) = fd.obank().get(op) else { return false };
+    match o.code() {
+        OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL | OpCode::CPUI_INT_SLESS | OpCode::CPUI_INT_SLESSEQUAL => true,
+        OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL => {
+            let other = if o.get_in(0) == Some(vn) { o.get_in(1) } else { o.get_in(0) };
+            other.is_some_and(|other| walks(fd, other))
+        }
+        _ => false,
+    }
+}
+
+/// Is `v` a pointer that steps by a constant, followed back through copies,
+/// casts, indirects and joins (a loop's cursor `p = p + 4`, an -O0 cursor
+/// reloaded from its frame slot)?
+fn walks(fd: &Funcdata, v: VarnodeId) -> bool {
+    let mut seen = HashSet::new();
+    let mut work = vec![v];
+    while let Some(cur) = work.pop() {
+        if !seen.insert(cur) || seen.len() > 16 {
+            continue;
+        }
+        let Some(def) = fd.vbank().get(cur).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) else {
+            continue;
+        };
+        let constant = |slot| def.get_in(slot).and_then(|i| fd.vbank().get(i)).is_some_and(|i| i.is_constant());
+        match def.code() {
+            OpCode::CPUI_PTRADD if constant(1) && constant(2) => return true,
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if constant(0) || constant(1) => return true,
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.extend(def.get_in(0)),
+            OpCode::CPUI_MULTIEQUAL => work.extend((0..def.num_input()).filter_map(|i| def.get_in(i))),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Does `opcode` read its operand as a number rather than as an address?
 fn reads_as_number(opcode: OpCode) -> bool {
     crate::kuna_inferfuncentry::reads_as_integer(opcode)
@@ -284,6 +370,12 @@ impl Plan {
         if !self.on {
             return None;
         }
+        if self.views && is_bound(fd, op, vn) {
+            if self.trace {
+                eprintln!("[globalref] {} 0x{off:x} {} bound", fd.get_name(), ct.get_name());
+            }
+            return None;
+        }
         let mut cast = false;
         let mut verdict = self.judge(fd, arch, vn, op, off, ct, false);
         let record = crate::kuna_structsynth::points_at_synthesized_record(ct);
@@ -293,6 +385,9 @@ impl Plan {
         {
             cast = record;
             verdict = self.judge(fd, arch, vn, op, off, ct, true);
+        }
+        if self.views && matches!(verdict, Err(Refusal::TwoTypes | Refusal::DirectAccess)) {
+            verdict = self.judge_view(fd, arch, vn, op, off, ct).map(|reads_through_cast| cast = reads_through_cast);
         }
         if self.trace {
             eprintln!(
@@ -307,6 +402,62 @@ impl Plan {
             );
         }
         verdict.ok().map(|()| (off, cast))
+    }
+
+    /// (`views`) Name an address the function uses at more than one type, or
+    /// at another type than it reads the storage at directly. The object is
+    /// declared at the one type the direct accesses at its start agree on, or
+    /// as the unknown byte, and a reader of another type reads it through a
+    /// cast. Returns whether this reader needs the cast. Refused for an
+    /// indexed base, whose address need not start an object (an array less
+    /// one), and wherever a direct access overlaps the object without starting
+    /// with it.
+    fn judge_view(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        op: OpId,
+        off: uintb,
+        ct: &Rc<Datatype>,
+    ) -> Result<bool, Refusal> {
+        let pointee = ct.get_ptr_to().ok_or(Refusal::NotAPointer)?;
+        let code = fd.obank().get(op).map(|o| o.code()).ok_or(Refusal::NotAPointer)?;
+        if matches!(code, OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB | OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB)
+            || self.indexed.contains(&off)
+        {
+            return Err(Refusal::NotAnObject);
+        }
+        let space = Rc::clone(arch.manage().get_default_data_space().ok_or(Refusal::OutsideData)?);
+        if fd.get_arch().query_container_global(&Address::new(space, off), 1, &Address::new_invalid()).is_some() {
+            return Err(Refusal::Symbol);
+        }
+        let (decl_type, unknown) = match self.direct_type_at(off) {
+            Some(read) => (read, false),
+            None => {
+                let byte =
+                    arch.types_impl().get_base(1, type_metatype::TYPE_UNKNOWN).map_err(|_| Refusal::NotAPointer)?;
+                (byte, true)
+            }
+        };
+        let size = decl_type.get_size().max(1) as u64;
+        let mut absorbs = false;
+        for d in self.direct.iter().filter(|d| overlaps(d, off, size)) {
+            if same_object(d, off, size, &decl_type) {
+                continue;
+            }
+            if absorbable(fd, d, off, size, &decl_type) {
+                absorbs = true;
+                continue;
+            }
+            return Err(Refusal::DirectAccess);
+        }
+        if absorbs {
+            self.absorbed.insert(off);
+        }
+        let minted = self.minted.entry(off).or_insert(Minted { decl_type, unknown, array: false });
+        let converts = pointee.get_metatype() == type_metatype::TYPE_VOID && void_reader_converts(fd, op, vn);
+        Ok(!converts && !same_type(&pointee, &minted.decl_type))
     }
 
     /// `view`: the address's synthesized-record readers are views of the
@@ -333,7 +484,7 @@ impl Plan {
         if matches!(pointee.get_metatype(), type_metatype::TYPE_CODE | type_metatype::TYPE_SPACEBASE) {
             return Err(Refusal::Code);
         }
-        if !in_ranges(&arch.globalref_ranges, off) {
+        if !holds_object(arch, self.views, off) {
             return Err(Refusal::OutsideData);
         }
         if self.numeric.contains(&off) {
@@ -377,7 +528,16 @@ impl Plan {
         // does not also read or write its first element by name: that name would
         // be the array. It is then the scalar's address, `(&dat_5c000)[i]`.
         let array = self.indexed.contains(&off) && !unknown && !self.direct.iter().any(|d| overlaps(d, off, size));
-        if let Some(d) = self.direct.iter().find(|d| overlaps(d, off, size) && !same_object(d, off, size, &decl_type)) {
+        let views = self.views;
+        let mut absorbs = false;
+        if let Some(d) = self.direct.iter().find(|d| {
+            if !overlaps(d, off, size) || same_object(d, off, size, &decl_type) {
+                return false;
+            }
+            let absorbed = views && absorbable(fd, d, off, size, &decl_type);
+            absorbs |= absorbed;
+            !absorbed
+        }) {
             if self.trace {
                 eprintln!(
                     "[globalref-direct] {} 0x{off:x} decl={}:{} direct=0x{:x}:{}:{}",
@@ -390,6 +550,9 @@ impl Plan {
                 );
             }
             return Err(Refusal::DirectAccess);
+        }
+        if absorbs {
+            self.absorbed.insert(off);
         }
         self.minted.entry(off).or_insert(Minted { decl_type, unknown, array });
         Ok(())
@@ -406,7 +569,16 @@ impl Plan {
     /// The unnamed program data this function reads or writes directly, by
     /// start and type: the `dat_<addr>` it prints that are not addresses taken.
     pub fn direct_objects(&self) -> impl Iterator<Item = (u64, &Rc<Datatype>, bool)> + '_ {
-        self.direct.iter().filter(|d| d.unnamed).map(|d| (d.start, &d.ty, d.elem))
+        self.direct
+            .iter()
+            .filter(|d| d.unnamed && !self.absorbs(d))
+            .map(|d| (d.start, &d.ty, d.elem))
+    }
+
+    /// (`views`) Does the object minted at `d`'s start stand for `d`?
+    fn absorbs(&self, d: &Direct) -> bool {
+        self.absorbed.contains(&d.start)
+            && self.minted.get(&d.start).is_some_and(|m| m.decl_type.get_size().max(1) as u64 == d.size)
     }
 
     /// (kuna `elemptr`) The type a project header declares the global at `off`
@@ -453,6 +625,8 @@ pub enum Refusal {
     Symbol,
     /// The function reads or writes the storage directly at another width or type.
     DirectAccess,
+    /// (`views`) A reader that need not take the address of an object's start.
+    NotAnObject,
 }
 
 impl Refusal {
@@ -467,8 +641,20 @@ impl Refusal {
             Refusal::VoidReader => "void-reader",
             Refusal::Symbol => "symbol",
             Refusal::DirectAccess => "direct-access",
+            Refusal::NotAnObject => "not-an-object",
         }
     }
+}
+
+/// Could a program object start at `off`: inside a section of program data,
+/// or, under `views`, at an even address of a Thumb-only image's flash (an
+/// odd one there is a code pointer, or the inside of a datum).
+fn holds_object(arch: &Architecture, views: bool, off: u64) -> bool {
+    holds(&arch.globalref_ranges, &arch.globalref_flash, views, off)
+}
+
+fn holds(data: &[(u64, u64)], flash: &[(u64, u64)], views: bool, off: u64) -> bool {
+    in_ranges(data, off) || (views && off & 1 == 0 && in_ranges(flash, off))
 }
 
 /// Is `off` inside one of the sorted, inclusive `ranges`?
@@ -494,6 +680,23 @@ fn same_object(d: &Direct, off: u64, size: u64, ty: &Rc<Datatype>) -> bool {
             && ty.get_metatype() == type_metatype::TYPE_UINT
             && ty.get_size() == d.ty.get_size()
             && ty.get_size() > 1)
+}
+
+/// (`views`) Is the direct access `d` a whole-width integer read or write of
+/// the object `off` names, declared there as an integer `ty`, whose every use
+/// computes the same under any integer of its width (a copy, a store, an
+/// argument, an equality at `int` width or with zero; `kuna_namedglobals`'s
+/// test)? Its declaration then says nothing the access depends on.
+fn absorbable(fd: &Funcdata, d: &Direct, off: u64, size: u64, ty: &Rc<Datatype>) -> bool {
+    same_integer_slot(d, off, size, ty) && d.vn.is_some_and(|vn| crate::kuna_namedglobals::keeps_bits(fd, vn))
+}
+
+fn same_integer_slot(d: &Direct, off: u64, size: u64, ty: &Rc<Datatype>) -> bool {
+    d.start == off
+        && d.size == size
+        && !d.elem
+        && crate::kuna_namedglobals::is_integer(&d.ty)
+        && crate::kuna_namedglobals::is_integer(ty)
 }
 
 fn same_type(a: &Rc<Datatype>, b: &Rc<Datatype>) -> bool {

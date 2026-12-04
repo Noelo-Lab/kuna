@@ -19,7 +19,7 @@ fn void() -> Rc<Datatype> {
 }
 
 fn direct(start: u64, size: u64, ty: Rc<Datatype>) -> Direct {
-    Direct { start, size, ty, unnamed: true, elem: false }
+    Direct { start, size, ty, vn: None, unnamed: true, elem: false }
 }
 
 #[test]
@@ -109,8 +109,58 @@ fn a_void_only_address_adopts_the_one_type_it_is_read_at() {
 }
 
 #[test]
-fn the_option_parses_on_and_off_only() {
-    assert!(OptionGlobalRef.apply("on").unwrap().0);
-    assert!(!OptionGlobalRef.apply("off").unwrap().0);
+fn the_option_parses_off_on_and_views() {
+    assert_eq!(OptionGlobalRef.apply("on").unwrap().0, GlobalRefMode::On);
+    assert_eq!(OptionGlobalRef.apply("off").unwrap().0, GlobalRefMode::Off);
+    assert_eq!(OptionGlobalRef.apply("views").unwrap().0, GlobalRefMode::Views);
+    assert_eq!(GlobalRefMode::default(), GlobalRefMode::Views);
     assert!(OptionGlobalRef.apply("maybe").is_err());
+}
+
+/// (`views`) A Thumb-only image's flash holds objects at even addresses only,
+/// and only under `views`.
+#[test]
+fn flash_holds_objects_at_even_addresses_under_views() {
+    let data = [(0x21000u64, 0x2100fu64)];
+    let flash = [(0x10024u64, 0x10147u64)];
+    assert!(holds(&data, &flash, false, 0x21004));
+    assert!(holds(&data, &flash, true, 0x1012c));
+    assert!(!holds(&data, &flash, false, 0x1012c), "on keeps flash out");
+    assert!(!holds(&data, &flash, true, 0x10035), "an odd address is a Thumb code pointer");
+    assert!(!holds(&data, &flash, true, 0x10148), "past the flash section");
+    assert!(!holds(&data, &[], true, 0x1012c));
+}
+
+/// (`views`) Only an integer access at the object's own start and width can
+/// stand for the object's integer declaration.
+#[test]
+fn only_an_integer_access_of_the_same_slot_can_be_absorbed() {
+    let int = core(4, type_metatype::TYPE_INT, "int4");
+    let uint = core(4, type_metatype::TYPE_UINT, "uint4");
+    let float = core(4, type_metatype::TYPE_FLOAT, "float4");
+    assert!(same_integer_slot(&direct(0x10, 4, Rc::clone(&int)), 0x10, 4, &uint));
+    assert!(!same_integer_slot(&direct(0x14, 4, Rc::clone(&int)), 0x10, 4, &uint), "another start");
+    assert!(!same_integer_slot(&direct(0x10, 2, Rc::clone(&int)), 0x10, 4, &uint), "another width");
+    assert!(!same_integer_slot(&direct(0x10, 4, Rc::clone(&float)), 0x10, 4, &uint), "a float read");
+    assert!(!same_integer_slot(&direct(0x10, 4, int), 0x10, 4, &float), "a float reader");
+    let mut elem = direct(0x10, 4, uint);
+    elem.elem = true;
+    assert!(!same_integer_slot(&elem, 0x10, 4, &core(4, type_metatype::TYPE_INT, "int4")), "an element pointer");
+}
+
+/// (`views`) A minted object stands for an absorbed access only at its own
+/// start and width.
+#[test]
+fn an_absorbed_access_is_the_minted_object_only_at_its_width() {
+    let uint = core(4, type_metatype::TYPE_UINT, "uint4");
+    let mut plan = Plan::default();
+    plan.minted.insert(
+        0x40,
+        Minted { decl_type: Rc::clone(&uint), unknown: false, array: false },
+    );
+    assert!(!plan.absorbs(&direct(0x40, 4, Rc::clone(&uint))), "nothing was absorbed");
+    plan.absorbed.insert(0x40);
+    assert!(plan.absorbs(&direct(0x40, 4, Rc::clone(&uint))));
+    assert!(!plan.absorbs(&direct(0x40, 8, Rc::clone(&uint))), "another width");
+    assert!(!plan.absorbs(&direct(0x44, 4, uint)), "another start");
 }

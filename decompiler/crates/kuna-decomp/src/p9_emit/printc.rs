@@ -476,7 +476,7 @@ pub struct PrintCOptions {
     /// (kuna) A pointer-typed constant that addresses program data prints as
     /// `&dat_<addr>` rather than `(T *)0x<addr>` (`option globalref`).  See
     /// [`crate::kuna_globalref`].
-    pub global_ref: bool,
+    pub global_ref: crate::kuna_globalref::GlobalRefMode,
     /// (kuna `chainassoc`) Whether a same-operator right operand of `&&`/`||`
     /// keeps its parentheses. See [`crate::kuna_chainassoc`].
     pub chain_assoc: crate::kuna_chainassoc::ChainAssoc,
@@ -526,7 +526,7 @@ impl PrintCOptions {
             partial_access: true, // (kuna) `option partialaccess off` restores `name._<off>_<size>_`
             header_carries_types: false,
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
-            global_ref: true,        // (kuna) no upstream equivalent
+            global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
@@ -596,11 +596,11 @@ impl PrintCOptions {
         self.struct_defs
     }
     /// (kuna `globalref`) Name constant addresses as the globals they point at.
-    pub fn set_global_ref(&mut self, val: bool) {
+    pub fn set_global_ref(&mut self, val: crate::kuna_globalref::GlobalRefMode) {
         self.global_ref = val;
     }
-    /// (kuna `globalref`) Current constant-address naming flag.
-    pub fn global_ref(&self) -> bool {
+    /// (kuna `globalref`) Current constant-address naming mode.
+    pub fn global_ref(&self) -> crate::kuna_globalref::GlobalRefMode {
         self.global_ref
     }
     /// (kuna) Toggle inline warning style (`option warnstyle`, DIV-39).
@@ -12119,7 +12119,7 @@ impl PrintC {
                     return;
                 }
                 if !v.is_synthetic_literal() && self.out_lang == crate::kuna_lang::OutLang::C
-                    && self.options.global_ref
+                    && self.options.global_ref != crate::kuna_globalref::GlobalRefMode::Off
                     && ct.get_metatype() == crate::dtype::type_metatype::TYPE_PTR
                     && ct.get_word_size() == Some(1)
                     && ct.get_size() == arch.types().get_size_of_pointer()
