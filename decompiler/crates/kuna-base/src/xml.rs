@@ -2407,7 +2407,8 @@ mod tests {
         // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
         // and kuna-devirtualize-slot / a value stays out of a frame slot a computed read may still see
         // and kuna-riscv64-int-float-struct, kuna-riscv32-int-float-struct / an integer + float struct in a0 + fa0
-        assert_eq!(count, 1018, "corpus file count drifted");
+        // and kuna-riscv-narrow-float-struct / a soft- or single-float RISC-V image keeps the integer convention for them
+        assert_eq!(count, 1019, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
