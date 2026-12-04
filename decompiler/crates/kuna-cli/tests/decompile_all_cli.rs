@@ -3077,7 +3077,7 @@ fn a_nan_returned_in_s0_round_trips() {
     for want in [
         "float qnanf_(void)",
         "return NAN;",
-        "v1 = qnanf_();",
+        "v2 = qnanf_();",
         "float qp(void)",
         ".from = 0x7fc00123 }).to;",
         ".from = 0x7fa00000 }).to;",
@@ -8133,8 +8133,8 @@ int main(void) {
             O2_MAIN,
             O2_WANT,
             &[
-                ("v1 = (char *)after_colon(a0);", "v1 = after_colon(a0);"),
-                ("v1 = (char *)fallback_name();", "v1 = fallback_name();"),
+                ("s = (char *)after_colon(a0);", "s = after_colon(a0);"),
+                ("s_2 = (char *)fallback_name();", "s_2 = fallback_name();"),
                 ("stream = (FILE *)pick_stream(a0);", "stream = pick_stream(a0);"),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
                 ("v1 = (char *)skip_blanks(a0);", "v1 = skip_blanks(a0);"),
