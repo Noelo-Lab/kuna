@@ -606,3 +606,6 @@ mod export_unit_calls;
 
 #[path = "verify_xref_rebuild.rs"]
 mod verify_xref_rebuild;
+
+#[path = "verify_xref_walkmode.rs"]
+mod verify_xref_walkmode;

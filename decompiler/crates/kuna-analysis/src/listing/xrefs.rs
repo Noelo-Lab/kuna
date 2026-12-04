@@ -909,7 +909,12 @@ pub fn build_with_unflagged_focus(
 /// time, with the decoder's own mode writes masked ([`super::kuna_walkcontext`]).
 /// Every other walk paints and decodes inside a `DecodeContextScope` rolled back
 /// on return: a `globalset` there writes a mode up to the next change point, past
-/// the code that called for it, and a later walk or decompile would read that mode.
+/// the code that called for it, and a later walk or decompile would read that
+/// mode. On ARM that walk also carries each edge's mode with `TMode` writes
+/// masked ([`super::kuna_walkcontext::WalkContext::carrying`]), so a `blx` to a
+/// callee below its caller does not turn the rest of the caller or higher seeds
+/// into Thumb, and stops fall-through at unconditional calls to no-return
+/// functions.
 fn descend(
     view: &dyn ImageView,
     arch: &Architecture,
@@ -1083,10 +1088,12 @@ fn descend(
     let mut frame_candidates = Vec::new();
     let mut frame_cache = crate::aif::ArmFrames::default();
     let mut frame_partition = None;
-    let mut walk_context = super::kuna_walkcontext::WalkContext::new(
-        prologues, translate, arch, &code_space, exec,
-    );
-    if arch.analysis_listing && arch.input_arm_isa_override {
+    let mut walk_context = if prologues {
+        super::kuna_walkcontext::WalkContext::new(true, translate, arch, &code_space, exec)
+    } else {
+        arm.then(|| super::kuna_walkcontext::WalkContext::carrying(translate, arch)).flatten()
+    };
+    if prologues && arch.analysis_listing && arch.input_arm_isa_override {
         if let Some(context) = &mut walk_context {
             context.seed_inventory_modes(seed_set.iter().copied(), &arch.arm_inventory_modes);
         }
@@ -1366,7 +1373,9 @@ fn descend(
         if !walked.insert(entry) {
             continue;
         }
-        let entry_mode = walk_context.as_ref().and_then(|context| context.entry(entry));
+        let entry_mode = walk_context.as_ref().and_then(|context| {
+            if prologues { context.entry(entry) } else { Some(context.start(arch, &code_space, entry)) }
+        });
         let mut insn_queue = VecDeque::from([(entry, entry_mode)]);
         let body_range = admitted.contains(&entry)
             .then(|| unflagged[unflagged.partition_point(|&(lo, _)| lo <= entry) - 1]);
@@ -1427,7 +1436,12 @@ fn descend(
                 if got_machine.is_some() {
                     gotbase.cases(vma, &read.cases);
                 }
-                insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
+                insn_queue.extend(read.cases.iter().map(|&target| {
+                    let target_mode = walk_context
+                        .as_ref()
+                        .and_then(|context| context.carried(target, mode));
+                    (target, target_mode)
+                }));
             }
             insn_queue.pop_front()
         }) {
@@ -1456,7 +1470,8 @@ fn descend(
             {
                 continue; // out of bounds (the `flow.rs` gate)
             }
-            let selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, vma, mode);
+            let selection = walk_context.as_ref()
+                .and_then(|context| context.select(arch, &code_space, vma, mode));
             if let Some(contexts) = &mut fingerprint_contexts {
                 contexts.record(partition.len(), arch, &Address::new(Rc::clone(&code_space), vma), selection.as_ref());
             }
@@ -1620,17 +1635,22 @@ fn descend(
                     func_queue.push_back(target);
                 } else {
                     let target_mode = walk_context.as_ref()
-                        .and_then(|context| context.successor(target, mode, &commits));
+                        .and_then(|context| context.successor(target, context.carried(target, mode), &commits));
                     if pool.is_some() {
                         st.entries.record(target, vma);
                     }
                     insn_queue.push_back((target, target_mode));
                 }
             }
-            if let Some(fall) = c.fall_through {
+            let halts = c.flow.is_call
+                && !c.flow.is_conditional
+                && walk_context.as_ref().is_some_and(|context| {
+                    context.halts(arch, &code_space, &c.flows, c.call_count)
+                });
+            if let Some(fall) = c.fall_through.filter(|_| !halts) {
                 // Fall-through is not a reference; it is only a walk successor.
                 let fall_mode = walk_context.as_ref()
-                    .and_then(|context| context.successor(fall, mode, &commits));
+                    .and_then(|context| context.successor(fall, context.carried(fall, mode), &commits));
                 insn_queue.push_back((fall, fall_mode));
             }
 
@@ -1723,7 +1743,12 @@ fn descend(
                         if got_machine.is_some() {
                             gotbase.cases(vma, &cases);
                         }
-                        insn_queue.extend(cases.iter().map(|&target| (target, mode)));
+                        insn_queue.extend(cases.iter().map(|&target| {
+                            let target_mode = walk_context
+                                .as_ref()
+                                .and_then(|context| context.carried(target, mode));
+                            (target, target_mode)
+                        }));
                     }
                     let unread = !call_table && (unbounded || cases.is_empty());
                     if branch.is_some_and(|b| unread && kuna_switchtable::key_of(b, data_space.as_ref()).is_some()) {
@@ -1865,7 +1890,9 @@ fn descend(
 
     for (from, to, entry, mode) in std::mem::take(&mut st.skips) {
         if to != entry && st.funcs.contains(&to) {
-            let _selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, from, mode);
+            let _selection = walk_context
+                .as_ref()
+                .and_then(|c| c.select(arch, &code_space, from, mode));
             let text = assembly(translate, from, &code_space);
             st.file(from, to, XrefKind::Jump, &text);
         }
