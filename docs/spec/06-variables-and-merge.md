@@ -719,6 +719,27 @@ uses upstream STORE guards rather than the bounded guarded-global machinery.
 The native roundtrip and hardware-watchpoint tests in `globalorder_cli.rs`
 check values, final memory, and the actual sequence of volatile accesses.
 
+A value also stays out of an address-tied frame slot that a read through a
+computed frame address may still see. A Cover ends at the slot's last direct
+read, so once nothing names the slot again the adjacent merge lets the output
+of `t = slot & x` take the slot's variable, and the copy merge joins `t` with
+the slot of a later `slot = t`; either way the slot prints as written where
+`t` is computed. A LOAD through a computed frame address reads the
+slot's memory and not its Varnode: chapter 03's LOAD guard keeps the value it
+may read alive, but no Cover reaches the LOAD. `kuna_slotloadorder.rs
+(keeps_apart)` refuses the copy merge and the adjacent merge between such a
+slot and a HighVariable that is not address-tied when `(load_sees_write)`
+finds, on some path forward from a write of the value, a guarded LOAD whose
+range holds one of the slot's bytes before any write of the slot. A write is a
+live operation, not a marker, whose output is an instance; a COPY of the slot
+into the value writes what the slot already holds and is not one. A guard on
+dynamically allocated stack does not count. The walk enters a block once and
+keeps the two apart when it has entered 1024; a function with no LOAD guard is
+not walked. For `st[3] = st[0] & st[1]; x = *(long *)((char *)&st[0] + i * 8);`
+in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
+v2[3] = v2[1]; v1 = v2[v3];`, and the read took the AND for `i = 1`; kept
+apart it prints `v2 = v3[1] & v3[0]; v3[3] = v2; v1 = v3[v4];`.
+
 The alias test compares the two accesses, not only the two pointers. It proves
 a STORE harmless only when both pointers derive from one base through matching
 op shapes (a constant step, or the same op on each side down to a common
