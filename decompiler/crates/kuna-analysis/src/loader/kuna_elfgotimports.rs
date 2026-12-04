@@ -36,7 +36,7 @@ pub(crate) fn resolve(file: &object::File) -> Vec<(u64, Vec<u8>)> {
 /// the slot, so the import facts keyed by entry address are emitted at the slot
 /// as well as at the import's stub (`protos::loaded_import_addrs`, `noreturn`).
 pub(crate) fn function_slots(file: &object::File) -> Vec<(u64, Vec<u8>)> {
-    let mut slots = resolve_where(file, |kind| !matches!(kind, SymbolKind::Data | SymbolKind::Tls));
+    let mut slots = resolve_where(file, |kind| !is_data(kind));
     if !slots.is_empty() {
         let stable = stable_slot(file);
         slots.retain(|(slot, _)| stable(*slot));
@@ -55,6 +55,11 @@ fn stable_slot<'a>(file: &'a object::File) -> impl Fn(u64) -> bool + 'a {
     };
     let relro = bytes.and_then(super::kuna_dynrelocs::protected_pages);
     move |slot| bytes.is_none() || super::kuna_dynrelocs::protected_slot(file, slot, relro)
+}
+
+/// Is a symbol of `kind` a data object rather than a function or untyped?
+fn is_data(kind: SymbolKind) -> bool {
+    matches!(kind, SymbolKind::Data | SymbolKind::Tls)
 }
 
 fn resolve_where(file: &object::File, keep: impl Fn(SymbolKind) -> bool) -> Vec<(u64, Vec<u8>)> {
@@ -108,8 +113,14 @@ fn minted_name(name: &[u8], mode: NameChars) -> String {
 }
 
 /// Names each undefined-symbol `GLOB_DAT` slot for its import (a symbol-table
-/// name, not a function-inventory entry) and paints it `externref`. Its output is
-/// committed only when `importdata` is on.
+/// name, not a function-inventory entry), paints it `externref`, and says
+/// whether the import is a data object (the symbol is typed data or TLS) or a
+/// function (typed a function), so a read of the slot's own value prints
+/// `&<import>` or `<import>`. An untyped symbol, which a link against no
+/// library that defines it leaves, may be either, so its slot is neither and a
+/// read of its value keeps the slot's name; so does a slot the program could
+/// reassign after relocation (`stable_slot`), whose value need not be the
+/// import's any more. Its output is committed only when `importdata` is on.
 pub struct ElfGotImportPass;
 
 impl AnalysisPass for ElfGotImportPass {
@@ -124,9 +135,23 @@ impl AnalysisPass for ElfGotImportPass {
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
         let mode = symbolnamechars_mode();
+        let slots_of = |keep: fn(SymbolKind) -> bool| -> std::collections::HashSet<u64> {
+            resolve_where(ctx.file, keep).into_iter().map(|(slot, _)| slot).collect()
+        };
+        let data = slots_of(is_data);
+        let functions = slots_of(|kind| kind == SymbolKind::Text);
+        let stable = stable_slot(ctx.file);
         for ((slot, end), name) in ranged(ctx.file) {
             out.externref.push((slot, end));
             out.import_slot_names.push((slot, minted_name(&name, mode)));
+            if !stable(slot) {
+                continue;
+            }
+            if data.contains(&slot) {
+                out.data_import_slots.push(slot);
+            } else if functions.contains(&slot) {
+                out.function_import_slots.push(slot);
+            }
         }
         out
     }
@@ -136,7 +161,9 @@ impl AnalysisPass for ElfGotImportPass {
 mod tests {
     use object::read::{Object, ObjectSection};
 
-    use super::{function_slots, minted_name, ranged, resolve, slots, NameChars};
+    use object::SymbolKind;
+
+    use super::{function_slots, is_data, minted_name, ranged, resolve, resolve_where, slots, NameChars};
 
     fn fixture() -> Vec<u8> {
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/elf_gotdata_x86_64.so")).unwrap()
@@ -163,6 +190,26 @@ mod tests {
         let untyped_bytes = fixture();
         let untyped = object::File::parse(&*untyped_bytes).unwrap();
         assert_eq!(function_slots(&untyped), resolve(&untyped));
+    }
+
+    #[test]
+    fn a_slot_holds_data_or_a_function_by_its_symbols_type() {
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/elf_slotvalues_x86_64.so")).unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let named = |keep: fn(SymbolKind) -> bool| {
+            let mut slots: Vec<_> = resolve_where(&file, keep)
+                .into_iter()
+                .map(|(slot, name)| (slot, String::from_utf8(name).unwrap()))
+                .collect();
+            slots.sort();
+            slots
+        };
+        assert_eq!(named(is_data), [(0x2540, "imported_counter".to_string())]);
+        assert_eq!(
+            named(|kind| kind == SymbolKind::Text),
+            [(0x2530, "read".to_string()), (0x2538, "memcpy".to_string())]
+        );
+        assert!(resolve(&file).contains(&(0x2548, b"hook".to_vec())));
     }
 
     #[test]
