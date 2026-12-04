@@ -358,10 +358,12 @@ const SIGACTION_FIELDS: &[GlibcField] = &[
     f(0x90, "sa_restorer", FTy::VoidPtr),
 ];
 
-/// `sigset_t`, `sizeof` 128. Its one member (`__val`) is reserved, so it is
-/// complete with no member: `sigaction` holds it by value, and a by-value
-/// member must be a complete type.
-const SIGSET_FIELDS: &[GlibcField] = &[];
+/// `sigset_t`, `sizeof` 128: the set's sixteen words. `__val` is spelled in the
+/// implementation's namespace, but unlike the padding rows it is the set's
+/// own storage, and the only thing a body does with it is copy it a word at a
+/// time (`act.sa_mask = caught_signals`, `saved = oact.sa_mask`), which prints
+/// `act.sa_mask.__val[3]` with it and a cast to `unsigned long *` without.
+const SIGSET_FIELDS: &[GlibcField] = &[f(0x00, "__val", FTy::Arr(&FTy::ULong, 16))];
 
 /// Every published layout, keyed by the bare name `super::NAMED_AGGREGATES`
 /// interns the aggregate under.

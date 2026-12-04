@@ -914,17 +914,18 @@ fn the_mutex_destroy_slot_stays_out() {
     assert!(LIBC_EXT_NAMED.iter().any(|(n, _)| *n == "pthread_mutex_init"));
 }
 
-/// `sigset_t` is complete with no member: a complete type is one variable, so
-/// `sigemptyset(&act.sa_mask)` addresses a member of the caller's `sigaction`
-/// instead of splitting it at offset 8, and with no member there is no
-/// `__val` for a body to print.
+/// `sigset_t` is complete, so `sigemptyset(&act.sa_mask)` addresses a member
+/// of the caller's `sigaction` instead of splitting it at offset 8, and its one
+/// member is the word array a mask copy reads a word at a time.
 #[test]
-fn glibc_sigset_is_complete_and_memberless() {
+fn glibc_sigset_is_its_word_array() {
     let types = factory();
     let set = named_aggregate("sigset_t", &types, 1, Layout::Glibc).expect("mint sigset_t");
     assert_eq!(set.get_size(), 128);
     assert!(!set.is_incomplete(), "complete, so the frame keeps it whole");
-    assert_eq!(set.num_depend(), 0, "and memberless");
+    let val = set.get_field(0).expect("__val");
+    assert_eq!((val.offset, val.name.as_str()), (0, "__val"));
+    assert_eq!(val.field_type.get_size(), 128, "sixteen 8-byte words");
     let act = named_aggregate("sigaction", &types, 1, Layout::Glibc).expect("mint sigaction");
     let field = |off| {
         (0..act.num_depend())

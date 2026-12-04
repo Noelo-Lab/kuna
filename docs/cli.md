@@ -2008,7 +2008,7 @@ direct call the call graph knows: a function
 whose address code takes, or the image stores as an aligned pointer-width word, has
 callers nobody can list and states nothing. A name with no layout is not a
 commitment: `FILE *` is voted only where the shell carries its fields
-(`--option libctypes glibc`). The callee is decompiled once more
+(`libctypes glibc`, the default on an x86-64 glibc ELF; not under `opaque`). The callee is decompiled once more
 with that type as a vote its own uses can refuse. That second decompile is the
 option's whole cost, so a function's printed length is what redoing it charges:
 the redo pass may reprint 5% of what the first pass printed, shortest function
