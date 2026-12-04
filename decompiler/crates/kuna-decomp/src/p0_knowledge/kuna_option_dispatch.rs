@@ -431,6 +431,10 @@ kuna_options! { self, p1;
         self.narrow_signed = on_or_off(p1)?;
         Ok(format!("Signed narrow register local recovery turned {p1}"))
     },
+    "flagwidth" => {
+        self.flag_width = on_or_off(p1)?;
+        Ok(format!("Full-width flag recovery turned {p1}"))
+    },
     "narrowext" => {
         let (mode, msg) = crate::kuna_narrowext::OptionNarrowExt.apply(p1)?;
         if self.narrow_ext != mode {
@@ -709,6 +713,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "ptrdepthcap" => on_off!(ptrdepthcap, "inferred pointer-nesting cap"),
+    "ptrptr" => on_off!(ptr_ptr, "pointer-to-pointer typing through loads and stores"),
     "calltargettype" => on_off!(call_target_type, "indirect-call target types"),
     "floatglobals" => on_off!(float_globals, "float typing of globals moved only through float registers"),
     "boolbyte" => on_off!(bool_byte, "truth-valued byte typing"),
@@ -772,6 +777,11 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "acleintrinsics" => on_off!(acle_intrinsics, "AArch64 ACLE intrinsics"),
+    "typemerge" => {
+        let (mode, msg) = crate::kuna_typemerge::TypeMerge::parse(p1)?;
+        self.type_merge = mode;
+        Ok(msg)
+    },
     "dedupvardecls" => {
         let (val, msg) = crate::kuna_dedupvardecls::OptionDedupVarDecls.apply(p1)?;
         self.dedup_var_decls = val;

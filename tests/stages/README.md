@@ -21,6 +21,15 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-typemerge.xml` checks option `typemerge` (default `on`) on x86-64: a
+gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
+function that keeps two call results in one frame slot. By default the first
+loop's counter and the sum print as one variable, because their live ranges do
+not overlap; under `option typemerge off` the sum and each loop's counter keep
+their own variables, and so do the frame slot's two values. Under
+`option typemerge evident` the frame slot is one variable again while the -O2
+function prints as under `off`.
+
 `kuna-returndup-auto.xml` checks option `returndup` (default `auto`) on gcc -O0
 x86-64: a guard clause `if (!c) return 0;` keeps its own return, a body that
 shares the epilogue's `return 3` prints one return, a void `if (c) return;`
@@ -155,6 +164,15 @@ negation, where `keep` prints a guard and two returns; a simple condition, two
 guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
 return per path.
+
+`kuna-flagwidth.xml` checks option `flagwidth` (default `on`) on gcc 11 -O2
+x86-64: an `int` run flag and an `int` first-word flag, both tested with
+`test %eax,%eax`, stay `int` in `eax`, and an `int` flag gcc spills to a stack
+slot stays `int` in `eax` and the slot. Under `option flagwidth off` the `int`
+flags are upstream's one-bit `bool` in `zf` or a temporary. Three `_Bool`
+flags are `bool` under both values: the first-word flag written as a `_Bool`
+(gcc, `test %al,%al`) and two clang 14 -Os flags it zero-extends with `movzbl`
+or writes a byte at a time and tests with `test $0x1,%sil`.
 
 `kuna-selectarith.xml` checks option `selectarith` (default `auto`) on gcc -O2
 x86-64: a `cmp; sbb; and` that computes -10 or 0 returns them as two returns,
@@ -1282,3 +1300,10 @@ the incoming values consumed by the neighboring increment and decrement.
 the three-input XOR reaching a predicated store, and the scalar return after
 it. Repeating a source preserves the old destination. The neighboring
 unallocated encoding still stops its function.
+
+`structheadless-any.xml` checks option `structheadless` (default `any`) on gcc
+-O2 x86-64: a parameter read at 0x8, 0x10, 0x14 and 0x19 and never at 0 is a
+`struct_N *` whose reads print as fields in a function no caller set vouches
+for, while a `qsort` comparator that reads the same two members of both
+parameters keeps `void *` for both. Under `off` every read is an element of a
+cast `void *`.
