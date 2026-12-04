@@ -495,33 +495,82 @@ pointers in this function and, through the prototype and the synthesized
 record, in every other. So the address family must read as an array of `T *`.
 The family is the base the access address peels to, and every address computed
 from it by copies, constant offsets, indexes and joins (a loop cursor's
-MULTIEQUAL); when the base is itself a join, each input's base is audited too.
+MULTIEQUAL); when the base is itself a join, each input's base is audited too,
+and a base loaded from memory brings every other load of the same place.
 Every LOAD and STORE through the family must be pointer-wide. No element may be
-read as a number: multiplied, divided, shifted, masked, compared signed or with
-a non-zero literal, ordered against a value typed as an integer, or passed to a
-declared integer parameter. No element may be written with a number: a small
-literal of either sign, the result of arithmetic, a comparison or an
-extension, a call declared to return an integer, a pointer difference, or any of
-these merged on another path. Nor may an element be written with the address of
-a frame object, whose type is the frame's (a Windows x86 handler links its own
-stack record through `fs:0`). And when the family is accessed at two or more
-constant offsets, every offset must hold a value already typed `T *`: an
-array's elements are one type, while a record keeps counts beside its pointers
-(a hash table's `n_entries`, a database's `mtime`) that are never visibly
-numbers in a function that only copies them, and pointers of different types
+read as a number: multiplied, divided, shifted, masked, zero- or sign-extended,
+compared signed or with a non-zero literal, ordered against a value typed as an
+integer, passed to a declared integer parameter, or stepped by a constant that
+is neither a whole number of its pointees nor the start of one of the
+pointee's members (`a0[1] + 1` for a `FILE *` is a count, `p + 8` for a record
+pointer the address of a field); an element stepped by a constant is followed,
+so `a0[1] - 1 <= 1` reads it as a number too. A negation (`INT_2COMP`, or a
+product by -1) is how the IR spells the subtrahend of a pointer difference, and
+is not read as a number. No element may be written with a number: a small literal of
+either sign, the result of arithmetic, a comparison or an extension, a call
+declared to return an integer, a pointer difference in any spelling (`a - b`,
+`a + -b`, `a + b * -1`, `&a[-b]`), a value some other use reads as a number, or
+any of these merged on another path; nor with the slot's own value stepped by
+something that is not a whole number of pointees (`a0[2] = a0[2] + 1` for an
+`int *`). Nor may an element be written with the address of a frame object,
+whose type is the frame's (a Windows x86 handler links its own stack record
+through `fs:0`). When the family is accessed at two or more constant offsets,
+every offset must hold a value already typed `T *`, or the family must also be
+indexed by a computed count of elements (`a0[i]`, a PTRADD of the element size
+or an add of a product or shift by it, but not `a0[i * 7]`, which steps by a
+record of seven) with every offset a whole element: an array's elements are
+one type, while a record keeps counts beside its pointers (a hash table's
+`n_entries`, a database's `mtime`) that are never visibly numbers in a
+function that only copies them, and pointers of different types
 side by side. An out-parameter (offset 0 alone) and an indexed walk need no
 such evidence, but a lone access at a non-zero constant offset is a record's
 field: an array is reached at its first element or through an index. Nor may
 a loaded element flow back into the family through copies and joins: a list
 walk `p = *p` makes the element and the array one variable, and `T = T *` has
-no solution. Over the decbench corpus (87,514
-functions) the option gives 2,488 ground-truth variables their source type and
-takes it from 113, moves 622 functions onto a perfect score and none off, and
-removes 15,645 casts (535,980 to 520,335); instruction counts move by at most
-+0.42%. The largest group of the 113 (39) is a record whose first field is a
-pointer, read only through that field in a callee (`obj->fs` in FatFs,
-`ssh->state`): one offset cannot tell it from `T **out`, and the prototype
-carries `T **` to callers that use the rest of the record.
+no solution; and no stored element may be read through a loaded one
+(`*q = *v` after `v = *q`, a queue unlinking its head), since that element
+points at an element. Where a member is returned, every value the function
+returns joins the family, as reached through a join, since the returns share
+one return type, and no constant address it returns (not null, not a small
+literal, directly or through a join) may be held as something else: a global
+the function also reads or writes directly at another type, or the same
+address the function uses elsewhere as a pointer to another type
+(`v31 == &dat_179210` beside `return &dat_179210` in bash's
+`parameter_brace_expand`, whose `T **` came from a callee's stated return),
+which `globalref` would refuse to name and print as a hex literal behind a
+cast.
+
+The same audit runs where the type arrives through a prototype.
+`protoorder`'s argument vote, `calleevote`, `callerptr` and `callrettype` offer
+a function the `T **` a callee or caller states for a parameter or a return
+value; `kuna_ptrptr::received_record` audits the receiving function's own
+family of that value as above, with the statement standing for a typed element
+at offset 0, and refuses the statement when the family reads as a record. A
+constant address is refused as well when the function holds it as something
+else, as above (`dat_c040` holding a `char *` as one word of a record). A
+refused argument vote falls back to a pointer to a pointer-wide unknown, which
+is what the callee states without the option, so the caller keeps the word
+pointer and the record's integer fields stay integers: in the `ptrptr` fixture
+`r_flush(FILE **a0)` reads only the record's first field, and its callers
+`r_arith(unsigned long *a0,long a1)`, `r_inc` and `r_mix` still compute
+`a0[1] + a1`. The statement is not withdrawn from the callee: decompiling every
+callee whose `T **` a caller refused again without it was measured on the
+corpus below and lost 72 ground-truth variables (66 correct `char **`
+parameters of callees whose callers merely pass the pointer on) for three fewer
+records read at another width, and 465 more casts.
+
+Over the decbench corpus (87,514 functions) the option gives 2,543
+ground-truth variables their source type and takes it from 52, moves 642
+functions onto a perfect score and none off, and removes 15,764 casts
+(535,980 to 520,216); instruction counts rise by 0.4 to 0.5% (cachegrind,
+sshd, e2fsck and tar at -O0). Of the 29 parameters whose type moves from an
+integer to a pointer, 22 have a ground-truth variable: 16 are now right, 6
+point at a record whose pointee is still wrong, and none was an integer. The
+largest remaining group of losses (12) is a string parameter that register
+allocation merges with a record pointer in one variable (bash's `value`
+beside its `SHELL_VAR *`). An array of records read only at its first field,
+a pointer, still reads as `T **` (u-boot's command table walked by
+`find_cmd_tbl`).
 
 **The `code` pointee.** The generic `code` type is built with
 size 1, so that `code *` arithmetic steps one byte at a time, and

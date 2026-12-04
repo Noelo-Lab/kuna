@@ -224,7 +224,8 @@ pub fn call_argument_vote(
     if vote_holds(data, op, fc, slot, arg_size, ct)? {
         return Some(Rc::clone(ct));
     }
-    let bare = crate::kuna_structheadless::bare_pointer_for(data, ct)?;
+    let bare = crate::kuna_structheadless::bare_pointer_for(data, ct)
+        .or_else(|| crate::kuna_ptrptr::word_pointer_for(data, ct))?;
     vote_holds(data, op, fc, slot, arg_size, &bare)?.then_some(bare)
 }
 
@@ -730,7 +731,12 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                 || (loaded_elsewhere && !float_seen)
                 || globals.iter().any(|(at, size)| !crate::kuna_floatglobals::float_only(data, at, *size))
         }
-        Some(Class::Pointer) => float_seen || integer_seen || pointee_refuses(data, &family, ct, 0),
+        Some(Class::Pointer) => {
+            float_seen
+                || integer_seen
+                || pointee_refuses(data, &family, ct, 0)
+                || crate::kuna_ptrptr::received_record(data, &family, ct)
+        }
         _ => float_seen,
     }
 }

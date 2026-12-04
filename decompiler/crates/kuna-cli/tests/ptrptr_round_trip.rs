@@ -4,7 +4,9 @@
 //! (functions renamed `s_<name>`) under gcc and clang: every printed function
 //! must compute what the source does, and with the option on the witnesses take
 //! `char **` while the controls keep their word arrays (`w_grow`'s `void *`
-//! element names no element type).
+//! element names no element type).  The record chain is exported by a whole
+//! `decompile-all`, where `r_flush` states `FILE **` to its callers: the
+//! callers compute with the record's integer fields and must not take it.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -13,6 +15,8 @@ use crate::common::process::Capped;
 const SOURCE: &str = include_str!("../../kuna-analysis/tests/fixtures/ptrptr_x86_64.c");
 
 const FUNCS: &[&str] = &["w_cmp", "w_walk", "w_out", "w_grow", "c_words", "c_list", "c_db", "c_span"];
+
+const RECORD: &[&str] = &["r_flush", "r_arith", "r_inc", "r_mix"];
 
 const PRELUDE: &str = "#include <stdbool.h>\n#define PTRPTR_NO_MAIN\n";
 
@@ -60,6 +64,16 @@ int main(void) {
   F(c_span)(&p1, av[1]);
   s_c_span(&p2, av[1]);
   same("c_span", p1, p2);
+  struct ctx x1 = { stdout, 5, 6, "n", 7 }, x2 = x1;
+  same("r_arith", F(r_arith)(&x1, 4L), s_r_arith(&x2, 4));
+  same("r_arith n", x1.n, x2.n);
+  same("r_arith m", x1.m, x2.m);
+  F(r_inc)(&x1);
+  s_r_inc(&x2);
+  same("r_inc n", x1.n, x2.n);
+  same("r_inc u", (long)x1.u, (long)x2.u);
+  same("r_inc m", x1.m, x2.m);
+  same("r_mix", F(r_mix)(&x1, 1), s_r_mix(&x2, 1));
   return bad != 0;
 }
 "#;
@@ -67,7 +81,7 @@ int main(void) {
 /// The source with every exported function renamed `s_<name>`.
 fn reference() -> String {
     let mut src = SOURCE.to_string();
-    for name in FUNCS {
+    for name in FUNCS.iter().chain(RECORD) {
         src = src.replace(&format!(" {name}("), &format!(" s_{name}("));
     }
     src
@@ -83,6 +97,26 @@ fn export(fixture: &str, option: &str) -> String {
     text.lines().filter(|l| !l.starts_with("// Function: ")).collect::<Vec<_>>().join("\n")
 }
 
+/// The record chain from a whole `decompile-all`: a run narrowed by
+/// `--functions` states no prototypes to callers.
+fn export_records(fixture: &str, option: &str) -> String {
+    let path = common::fixture(fixture);
+    let (text, err, rc) = common::run_kuna(&["decompile-all", path.as_str(), "--option", "ptrptr", option]);
+    assert_eq!(rc, 0, "{err}");
+    let mut keep = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("// Function: ") {
+            keep = RECORD.iter().any(|r| rest.starts_with(&format!("{r} @")));
+            continue;
+        }
+        if keep {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
 #[test]
 fn an_array_of_pointers_round_trips_through_the_printed_c() {
     let compilers: Vec<_> = ["gcc", "clang"]
@@ -93,7 +127,13 @@ fn an_array_of_pointers_round_trips_through_the_printed_c() {
     let reference = reference();
     for fixture in ["ptrptr_gcc_O0_x86_64", "ptrptr_gcc_O2_x86_64"] {
         for option in ["on", "off"] {
-            let text = export(fixture, option);
+            let records = export_records(fixture, option);
+            assert_eq!(records.contains("r_flush(FILE **a0)"), option == "on", "{fixture} {option}:\n{records}");
+            for caller in ["r_arith(", "r_inc(", "r_mix("] {
+                assert!(records.contains(&format!("{caller}unsigned long *a0")), "{fixture} {option}: `{caller}`:\n{records}");
+            }
+            assert!(option == "off" || !records.contains("(FILE *)"), "{fixture} {option}:\n{records}");
+            let text = format!("{}\n{records}", export(fixture, option));
             let witnesses = ["w_cmp(char **a0,char **a1)", "w_walk(char **a0)", "w_out(char **a0,char *a1)"];
             for w in witnesses {
                 assert_eq!(text.contains(w), option == "on", "{fixture} {option}: `{w}`:\n{text}");

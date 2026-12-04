@@ -6,7 +6,10 @@
  * distance between two pointers.  `w_files` (kmod's depmod_output loop) calls
  * through the second field of records its static cursor walks; reloads of the
  * cursor read only the first field, the name, so the cursor is typed
- * `char **`, and the call must still be cast to a function pointer.
+ * `char **`, and the call must still be cast to a function pointer.  `r_flush`
+ * reads only the first field of a record, a `FILE *`, and states `FILE **` to
+ * its callers; `r_arith`, `r_inc` and `r_mix` pass the record on and compute
+ * with its integer fields, so the statement must not reach them.
  *
  * Build (non-PIE at 0x30000000, -x drops the local symbols):
  *   gcc -O2 -fno-inline -fno-builtin -fno-pie -no-pie -Wl,-Ttext-segment=0x30000000 -Wl,-x \
@@ -104,6 +107,13 @@ NI void c_db(struct db *d, char *h, long t) { d->head = strchr(h, '='); d->tail 
 
 NI void c_span(long *out, char *s) { char *e = strchr(s, '='); *out = e - s; }
 
+struct ctx { FILE *f; long n; unsigned long u; char *name; long m; };
+
+NI int r_flush(struct ctx *c) { return fflush(c->f); }
+NI long r_arith(struct ctx *c, long k) { r_flush(c); c->n = c->n + k; c->m = c->m + 3; return c->n + c->m; }
+NI void r_inc(struct ctx *c) { r_flush(c); c->n++; c->u += 9; c->m -= 2; }
+NI long r_mix(struct ctx *c, int i) { r_flush(c); long *p = &c->n; return p[i] + 1; }
+
 #ifndef PTRPTR_NO_MAIN
 int main(int argc, char **argv) {
     char *av[] = { "x", "he=llo", "go", 0 };
@@ -121,6 +131,9 @@ int main(int argc, char **argv) {
     printf("%d %d %d %s %d %ld %d %ld %s %ld %ld %d\n", w_cmp(&av[0], &av[1]), w_args(3, av), w_walk(av), o,
            b != 0, c_rec(&r), c_list(&n1), c_words(w, 3), d.tail, d.stamp, span, w_files("b\n", stdout, AT_FDCWD));
     free(b);
+    struct ctx x = { stdout, argc, (unsigned long)argc, av[0], argc };
+    r_inc(&x);
+    printf("%ld %ld\n", r_arith(&x, argc), r_mix(&x, 1));
     return argc > 99 ? (int)(long)argv[0] : 0;
 }
 #endif
