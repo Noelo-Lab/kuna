@@ -35,14 +35,7 @@
 //! A fill length one byte short of a multiple of 16 that still fits the gap is
 //! the `sizeof(buf) - 1` idiom (`readlink(p, buf, sizeof buf - 1)`), so the
 //! array keeps that byte. The bytes past the array stay unmapped, as alignment
-//! padding is.
-//!
-//! [`gather`] also records which frame offsets one call receives together, and
-//! [`keeps_escaped_slot`] keeps an open range with no index evidence from
-//! absorbing the next slot as a constant-initialized element when one call
-//! receives both addresses (`getsockopt(fd, 1, 4, &optval, &optlen)` is two
-//! objects). Upstream's gap and absorption are restored with
-//! `option arraysize off`.
+//! padding is. Upstream's gap is restored with `option arraysize off`.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -529,22 +522,10 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
     let mut sizes: BTreeMap<intb, Evidence> = BTreeMap::new();
     let mut stored: StoredResults = Vec::new();
     let mut counted: Vec<(intb, intb, Says, Option<VarnodeId>)> = Vec::new();
-    let mut passed: Vec<(intb, intb)> = Vec::new();
     for i in 0..fd.num_calls() {
         let fc = fd.get_call_specs(i);
         let Some(o) = fd.obank().get(fc.get_op()) else { continue };
-        if o.is_dead() || !matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
-            continue;
-        }
-        let mut starts: Vec<intb> = (1..o.num_input())
-            .filter_map(|s| o.get_in(s).and_then(|v| start_of(fd, v, &bases)))
-            .collect();
-        starts.sort_unstable();
-        starts.dedup();
-        for (n, &lo) in starts.iter().enumerate() {
-            passed.extend(starts[n + 1..].iter().map(|&hi| (lo, hi)));
-        }
-        if o.code() != OpCode::CPUI_CALL {
+        if o.code() != OpCode::CPUI_CALL || o.is_dead() {
             continue;
         }
         let name = fc.get_name();
@@ -588,9 +569,6 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
             }
         }
     }
-    passed.sort_unstable();
-    passed.dedup();
-    state.set_call_argument_pairs(passed);
     if counted.is_empty() {
         return;
     }
@@ -609,19 +587,6 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
     }
     let reaches = bases.iter().map(|(&base, &offset)| trace(fd, base, offset, &stored)).collect();
     state.set_stated_sizes(sizes, unproven, reaches);
-}
-
-/// Must the open range `cur` keep `next` out instead of absorbing it as a
-/// constant-initialized element (`RangeHint::is_const_absorbable`)? It must when
-/// `cur` has no index evidence and one call receives both addresses:
-/// `optval = 0; optlen = 4; getsockopt(fd, 1, 4, &optval, &optlen)` is two
-/// objects, not `int optval[2]` passed as `optval, &optval[1]`. Addresses that
-/// separate calls receive (`p = &frame[1]; consume(p); consume(frame);`) or
-/// that the function only walks keep the upstream array.
-pub fn keeps_escaped_slot(cur: &RangeHint, next: &RangeHint, state: &MapState) -> bool {
-    cur.highind <= 0
-        && cur.is_const_absorbable(next)
-        && state.passed_together(cur.sstart, next.sstart)
 }
 
 /// The byte size the open range `cur`, whose absorbed hints end at `cur_end`,

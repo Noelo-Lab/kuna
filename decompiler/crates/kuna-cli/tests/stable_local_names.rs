@@ -260,8 +260,8 @@ fn retypes_only_in(
 /// A retype that keeps a local's width types the whole printed variable:
 /// `type v5 unsigned long` used to split `v5`'s `rax` part off as a new
 /// `v14`, `type v13 long` merged `v12` and `v5` differently and added a
-/// `v14`, and in `handle_intel` `type v5 unsigned long` (its `long` result in
-/// `rax`) and `type v9 int` each added a `v11`.
+/// `v14`, and in `handle_intel` `type v6 unsigned long` and `type v9 int` each
+/// added a `v11`.
 #[test]
 fn a_same_width_retype_types_the_whole_variable() {
     retypes_only_in(
@@ -275,7 +275,7 @@ fn a_same_width_retype_types_the_whole_variable() {
     retypes_only_in("stablenames_x86_64", "mix", &["type v12 long"], &[], ("  long v12;", "  unsigned long v12;"), &[]);
     retypes_only_in("stablenames_x86_64", "mix", &["type v7 unsigned long"], &[], ("  unsigned long v7;", "  long v7;"), &[]);
     let function = "handle_intel.constprop.0";
-    retypes_only_in("mcount_x86_64", function, &["type v5 unsigned long"], &[], ("  unsigned long v5;", "  long v5;"), &[]);
+    retypes_only_in("mcount_x86_64", function, &["type v6 unsigned long"], &[], ("  unsigned long v6;", "  long v6;"), &[]);
     retypes_only_in("mcount_x86_64", function, &["type v9 int"], &[], ("  int v9;", "  unsigned int v9;"), &["(unsigned int)"]);
 }
 

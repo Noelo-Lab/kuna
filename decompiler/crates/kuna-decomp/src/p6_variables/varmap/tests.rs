@@ -979,18 +979,6 @@ type Hint = (uintb, Rc<Datatype>, uint4, RangeType, int4);
 /// The start of the local covering `[off, off + size)` after `restructure`
 /// over `hints`, with `bases` as the guarded store bases.
 fn restructured_start(hints: &[Hint], bases: Vec<intb>, off: uintb, size: int4) -> uintb {
-    restructured_start_passing(hints, bases, Vec::new(), off, size)
-}
-
-/// [`restructured_start`], with `passed` as the offset pairs one call receives
-/// the exact addresses of together (`MapState::set_call_argument_pairs`).
-fn restructured_start_passing(
-    hints: &[Hint],
-    bases: Vec<intb>,
-    passed: Vec<(intb, intb)>,
-    off: uintb,
-    size: int4,
-) -> uintb {
     let f = factory();
     let mut sl = scope_local();
     let spc = Rc::clone(sl.get_space_id());
@@ -1004,7 +992,6 @@ fn restructured_start_passing(
         state.add_range_pub(*start, Some(Rc::clone(ct)), *flags, *rt, *hi);
     }
     state.set_absorbing_bases(bases);
-    state.set_call_argument_pairs(passed);
     sl.restructure(&mut state, &f).expect("restructure");
     let scope = sl.scope_id();
     let at = Address::new(Rc::clone(&spc), off);
@@ -1576,30 +1563,4 @@ fn selected_register_entry_retains_its_name_and_type() {
     assert!(scope
         .build_localtype_seed_at(&addr, 4, &missing, &types)
         .is_none());
-}
-
-#[test]
-fn an_escaped_slot_one_call_receives_with_its_neighbour_is_not_absorbed_as_a_constant_element() {
-    // `optval = 0; optlen = 4; getsockopt(fd, 1, 4, &optval, &optlen)`: an open
-    // int at 0x10 (its address taken, no index) and a constant stored at 0x14,
-    // whose own address is taken too. `p = &frame[1]; consume(p); consume(frame);`
-    // hands the two addresses to separate calls and stays one array.
-    let int4 = base(4, type_metatype::TYPE_INT);
-    let uint4 = base(4, type_metatype::TYPE_UINT);
-    let hints: Vec<Hint> = vec![
-        (0x10, Rc::clone(&int4), 0, RangeType::Fixed, -1),
-        (0x10, Rc::clone(&int4), 0, RangeType::Open, -1),
-        (0x14, Rc::clone(&uint4), COPY_CONSTANT, RangeType::Fixed, -1),
-        (0x14, Rc::clone(&uint4), 0, RangeType::Open, -1),
-    ];
-    assert_eq!(restructured_start_passing(&hints, Vec::new(), Vec::new(), 0x14, 4), 0x10);
-    assert_eq!(restructured_start_passing(&hints, Vec::new(), vec![(0x10, 0x18)], 0x14, 4), 0x10);
-    assert_eq!(restructured_start_passing(&hints, Vec::new(), vec![(0x10, 0x14)], 0x14, 4), 0x14);
-    assert_eq!(restructured_start_passing(&hints, Vec::new(), vec![(0x10, 0x14)], 0x10, 4), 0x10);
-    let indexed: Vec<Hint> = vec![
-        (0x10, Rc::clone(&int4), 0, RangeType::Open, 1),
-        (0x14, Rc::clone(&uint4), COPY_CONSTANT, RangeType::Fixed, -1),
-        (0x14, Rc::clone(&uint4), 0, RangeType::Open, -1),
-    ];
-    assert_eq!(restructured_start_passing(&indexed, Vec::new(), vec![(0x10, 0x14)], 0x14, 4), 0x10);
 }

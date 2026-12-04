@@ -1605,8 +1605,9 @@ byte range is contained by the reported variable, and admits an address constant
 only when it names the variable's base. Name plus containment prevents a
 fragment from a neighbouring frame object from acquiring the array's lines while
 preserving aggregate and element uses. A frame local the C shows only by address
-on a line (`waitpid(a0,&stat_loc,0)`) adds that line and the instruction that
-computes the address, as chapter 09 describes for
+on a line (`waitpid(a0,&stat_loc,0)`) adds that line and, when the reference
+sits on the instruction that computes the address, that instruction, as chapter
+09 describes for
 `decompiler/crates/kuna-decomp/src/p9_emit/kuna_localrefs.rs (LocalReferences)`.
 
 **Reporting the declarations outside the frame.** The
@@ -2313,31 +2314,6 @@ the result was capped by a comparison (`if (n >= sizeof buf) return -1; buf[n]
 memset(a, 0, 34)` keeps its gap, but a fill length into a buffer the range
 types as `char` is taken as is (`long a[6]; read(fd, a, 44)` is `char[44]`).
 `off` keeps upstream's gap.
-
-The same option decides where an escaped range ends when the next slot holds a
-constant. Upstream's constant absorption (`varmap.rs
-(RangeHint::is_const_absorbable)`) lets an open range swallow the slot right
-after it when a constant is stored there, reading `int a[2] = {0, 4}` stored
-one element at a time as one array. `optval = 0; optlen = 4;
-getsockopt(fd, 1, 4, &optval, &optlen)` has the same frame shape, and printed as
-`int optval [2]` with the call receiving `optval,(uint4 *)&optval[1]`: one
-object where the program has two, and a cast at every call that receives the
-second. `gather` therefore also records, for every call (`CALL` or `CALLIND`),
-which frame offsets it receives the exact addresses of together, through the
-same `start_of` walk (`varmap.rs (MapState::passed_together)`), and
-`kuna_arraysize.rs (keeps_escaped_slot)` refuses the absorption when the open
-range has no index evidence (`highind` of 0 or less) and one call receives both
-its start and the next slot's start: one call given two neighbouring addresses
-as two arguments is given two objects. A range with index evidence (`a[i]`
-after `fill(a)`) still absorbs its constant elements, and so does a range whose
-two addresses reach separate calls (`p = &frame[1]; consume(p); consume(frame);`
-over `int frame[6] = {0}`) or whose next slot's address the function only walks
-(`for (p = &nids[1]; *p != -1; p++)`). Over the type-match corpus this splits
-160 function bodies; the `getsockopt`/`setsockopt` `optval`/`optlen`
-pair, the `int err` that absorbed the `gp_offset` and `fp_offset` words of the
-`va_list` passed beside it, cpuid output words and register/data byte pairs
-handed to one I2C call on ARM firmware are the common shapes, and the cast count
-drops. `off` keeps the upstream absorption.
 **A pointer walk's buffer and its end bound (kuna `endptrbound`, default on).**
 A loop that walks a stack buffer with a pointer stops on the address one past
 the buffer's last element, and nothing in the hint sources above says that

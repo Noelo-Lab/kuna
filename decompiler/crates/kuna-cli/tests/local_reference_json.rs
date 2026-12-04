@@ -48,7 +48,10 @@ fn an_address_taken_local_reports_the_line_that_passes_its_address() {
         .as_array()
         .expect("variables")
         .iter()
-        .find(|v| v["kind"] == "stack" && code.contains(&format!("&{}", v["name"].as_str().unwrap_or("?"))))
+        .find(|v| {
+            v["kind"] == "stack"
+                && code.contains(&format!("&{}", v["name"].as_str().unwrap_or("?")))
+        })
         .unwrap_or_else(|| panic!("no address-taken stack row in {f}"));
     let lines = numbers(&row["line_numbers"]);
     assert!(lines.contains(&call), "line {call} passes the address: {row}\n{code}");
