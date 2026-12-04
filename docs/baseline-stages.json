@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6241,
-    6241
+    6250,
+    6250
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3549,6 +3549,15 @@
     "data:TRUNCPTRFLOW #5: both stack arguments are added",
     "data:TRUNCPTRFLOW #6: the declared pointer argument is read directly",
     "data:TRUNCPTRFLOW #7: pointer_ninth decompiles",
+    "data:TYPEMERGE #1: the sum shares the first loop's counter (pass 1)",
+    "data:TYPEMERGE #2: one variable spans the counter and the sum registers (pass 1)",
+    "data:TYPEMERGE #3: with typemerge off or evident the sum is its own variable (passes 2 and 5)",
+    "data:TYPEMERGE #4: with typemerge off or evident the sum adds the second loop's calls (passes 2 and 5)",
+    "data:TYPEMERGE #5: with typemerge off or evident the first loop has its own counter (passes 2 and 5)",
+    "data:TYPEMERGE #6: with typemerge off the O0 frame slot of r splits into a second local (pass 3)",
+    "data:TYPEMERGE #7: with typemerge off the second call's result is the second local (pass 3)",
+    "data:TYPEMERGE #8: with typemerge evident the O0 frame slot of r stays one local (pass 4)",
+    "data:TYPEMERGE #9: the first call's result keeps the slot's local in passes 3 and 4",
     "data:The C view keeps its original zero-carrier expression",
     "data:The aggressive preset names the PPC32 PIC import",
     "data:The call through a default-visible definition's slot keeps the definition's name",
