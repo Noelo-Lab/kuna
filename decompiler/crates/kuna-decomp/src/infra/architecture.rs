@@ -492,6 +492,9 @@ pub struct Architecture {
     /// (kuna `callerptr`) Does a pointer-width integer parameter every caller
     /// passes some pointer or a null take a pointer?
     pub caller_ptr: bool,
+    /// (kuna `vcallthis`) Does an indirect call through the table of the object
+    /// in the first argument register pass that object?
+    pub vcall_this: bool,
     /// (kuna `calleereginputs`) Does an x86-32 call take `__thiscall` or
     /// `__fastcall` from the registers its callee reads?
     pub callee_reginputs: bool,
@@ -1328,9 +1331,13 @@ pub struct Architecture {
     /// **on**.
     pub import_data: bool,
     /// (kuna `importdata`) `(space index, offset)` of each import slot whose
-    /// import is a data object (`machodataslots`): a read of the slot's own
-    /// value renders `&<import>`.
+    /// import is a data object (`machodataslots`, `elfgotimports`): a read of the
+    /// slot's own value renders `&<import>`.
     pub data_import_slots: std::collections::BTreeSet<(int4, uintb)>,
+    /// (kuna `importdata`) `(space index, offset)` of each import slot whose
+    /// import is a function (`elfgotimports`): a read of the slot's own value
+    /// renders `<import>`.
+    pub function_import_slots: std::collections::BTreeSet<(int4, uintb)>,
     /// (kuna `castimplied`) Leave out a cast C's own conversion rules already
     /// perform: a value-preserving integer widening passed to a trusted
     /// parameter, assigned to or returned as exactly its type, or stacked under
@@ -2124,7 +2131,7 @@ pub struct Architecture {
     /// name-recovery half. On a Windows PE, read the CodeView fingerprint
     /// (`{guid, age, path}` from the debug directory), locate the external `.pdb`
     /// (tier-1: the `kuna_pdb_path` env var, the fid `kuna_fid_db` precedent),
-    /// **fingerprint-gate** it (the supplied `.pdb`'s `pdb_information().guid/age`
+    /// **fingerprint-gate** it (the supplied `.pdb`'s GUID and DBI-stream age
     /// must match the PE's CodeView record — a MISMATCH/ABSENT `.pdb` emits nothing,
     /// the FID full-hash-match discipline of never applying wrong external
     /// knowledge), and on a match walk the global symbols (`S_PUB32`/`S_GPROC32`) to
@@ -2569,6 +2576,7 @@ impl Architecture {
             callbacktype: crate::kuna_callbacktype::CallbackTypeMode::Off, // (kuna) option callbacktype
             calleevote: crate::kuna_calleevote::CalleeVoteMode::Off, // (kuna) option calleevote
             caller_ptr: false, // (kuna) option callerptr
+            vcall_this: false, // (kuna) option vcallthis; reset_defaults sets the shipped default
             callee_reginputs: true, // (kuna) option calleereginputs; default on, inert off x86-32 Windows
             callee_reginputs_custom: false, // (kuna) option calleereginputs `custom`; reset_defaults sets the shipped default
             return_branch: false, // (kuna) option returnbranch; reset_defaults sets the shipped default
@@ -2751,6 +2759,7 @@ impl Architecture {
             goto_next: false, // (kuna) option gotonext; reset_defaults sets the shipped default
             import_data: false,
             data_import_slots: std::collections::BTreeSet::new(),
+            function_import_slots: std::collections::BTreeSet::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
@@ -3148,6 +3157,7 @@ impl Architecture {
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost
+        self.vcall_this = true; // (kuna) option vcallthis default-on: 0/675 datatest and 0 stage assertions move; on stripped -O2 x86-64 sqlite3 18 functions gain a receiver (17 through sqlite3_io_methods, one through an sqlite3_module), none contradicted
         self.calleevote = crate::kuna_calleevote::CalleeVoteMode::Fields; // (kuna) option calleevote default `fields`: on a whole-binary run a parameter every known caller passes the same committed pointer to takes it, and a closed function's lone field is a record field; inert without a callee-first pass
         self.protoorder = crate::kuna_protoorder::ProtoOrderMode::Cycles; // (kuna) option protoorder default `cycles`: the callee's recovered parameter types reach its call sites as a vote, with no lock and no arity change, and a function in a recursive component states its types too (`types` is the same without them); `lock` also states the arity and stays opt-in
         self.return_branch = true; // (kuna) option returnbranch default-on: 0/675 datatest assertions move; restore the spec's RETURN with `option returnbranch off`
@@ -3905,6 +3915,7 @@ impl Architecture {
         ctx.arg_clobber = self.arg_clobber; // argclobber
         ctx.pass_through = self.pass_through; // passthrough
         ctx.pass_through_imports = self.pass_through_imports; // passthrough on|bodies
+        ctx.vcall_this = self.vcall_this; // vcallthis
         ctx.mixed_tail_ret = self.mixed_tail_ret; // mixedtailret
         ctx.cache_return = self.cache_return; // cachereturn
         ctx.readonly_calls = self.readonly_calls;
@@ -5455,6 +5466,31 @@ impl Architecture {
             self.kuna_callwide.clear();
         }
         self.defaultfp = Some(model);
+    }
+
+    /// (kuna) Replace each model `derive` rebuilds, wherever the registry, the
+    /// default or an evaluation nomination holds it.
+    pub(crate) fn kuna_replace_models(&mut self, derive: impl Fn(&ProtoModel) -> Option<ProtoModel>) {
+        let mut swaps: Vec<(Rc<ProtoModel>, Rc<ProtoModel>)> = Vec::new();
+        for old in self.proto_models.values().chain(&self.defaultfp) {
+            if !swaps.iter().any(|(seen, _)| Rc::ptr_eq(seen, old)) {
+                if let Some(new) = derive(old) {
+                    swaps.push((Rc::clone(old), Rc::new(new)));
+                }
+            }
+        }
+        if swaps.is_empty() {
+            return;
+        }
+        let swap = |model: &mut Rc<ProtoModel>| {
+            if let Some((_, new)) = swaps.iter().find(|(old, _)| Rc::ptr_eq(old, model)) {
+                *model = Rc::clone(new);
+            }
+        };
+        self.proto_models.values_mut().for_each(&swap);
+        self.defaultfp.iter_mut().chain(&mut self.evalfp_current).chain(&mut self.evalfp_current_spec).for_each(&swap);
+        self.kuna_callwide.clear();
+        self.share_proto_models();
     }
 
     /// Share `defaultfp` and the named models into the type factory, which the

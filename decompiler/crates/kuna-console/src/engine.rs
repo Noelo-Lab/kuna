@@ -5566,6 +5566,9 @@ pub(crate) fn bootstrap_object(
     drop(parsed);
     sleigh.base_mut().unwrap().mapped_flow_boundary_image =
         kuna_decomp::kuna_mappedflowboundary::eligible_elf(&bytes, &arch_id);
+    // (kuna) A RISC-V header stating the soft- or single-float ABI drops the
+    // hard-float models' direct-field structure rules.
+    kuna_decomp::kuna_riscvfloatabi::apply(sleigh.base_mut().unwrap(), &bytes);
     let input_context_paints = install_input_isa(
         sleigh.base_mut().unwrap(),
         &arch_id,
@@ -6238,6 +6241,7 @@ fn commit_analysis_output(
     }
     let code_space_index = code_space.get_index();
     prog.arch_mut().data_import_slots.extend(out.data_import_slots.iter().map(|&slot| (code_space_index, slot)));
+    prog.arch_mut().function_import_slots.extend(out.function_import_slots.iter().map(|&slot| (code_space_index, slot)));
 
     // 1a. Named data globals with a known byte size (`out.data_objects`, the DWARF
     //     top-level variables). Mapped into the global scope with an

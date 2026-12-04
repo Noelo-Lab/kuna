@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_255() {
-    assert_eq!(kuna_num_settables(), 255);
-    assert_eq!(SETTABLE_TABLE.len(), 255);
+fn settable_count_is_256() {
+    assert_eq!(kuna_num_settables(), 256);
+    assert_eq!(SETTABLE_TABLE.len(), 256);
 }
 
 #[test]
-fn tier_counts_are_51_core_138_transform_66_analysis() {
+fn tier_counts_are_51_core_139_transform_66_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_51_core_138_transform_66_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (51, 138, 66));
+    assert_eq!((core, transform, analysis), (51, 139, 66));
 }
 
 #[test]
@@ -930,7 +930,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `copiedconst` (live_field = copied_const).
     // +1 for `flagwidth` (live_field = flag_width).
     // +1 for `ptrptr` (live_field = ptr_ptr).
-    assert_eq!(with_live, 91);
+    // +1 for `vcallthis` (live_field = vcall_this).
+    assert_eq!(with_live, 92);
 }
 
 #[test]
@@ -1198,7 +1199,8 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `boolbranch`; its P3 row sits after `bytestorewidth`.
     // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
     // +1 for `selectarith`; its P9 row sits after `boolbranch`.
-    assert_eq!(json.matches("},\n").count(), 254);
+    // +1 for `vcallthis`; its P4 row sits after `passthrough`.
+    assert_eq!(json.matches("},\n").count(), 255);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

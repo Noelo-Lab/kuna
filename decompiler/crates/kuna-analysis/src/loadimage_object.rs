@@ -2083,9 +2083,9 @@ fn language_id_for(
     if let Some(target) = target {
         return Ok(target.as_bytes().to_vec());
     }
-    if let Some(id) = crate::loader::kuna_mipsocteon::language_id(file)
-        .map_err(|error| KunaError::lowlevel(format!("File: {filename}: {error}; pass an explicit --target")))?
-    {
+    let (octeon, mips_detail) = crate::loader::kuna_mipsocteon::probe(file);
+    let target_error = |reason: &str| KunaError::lowlevel(format!("File: {filename}: {reason}; pass an explicit --target"));
+    if let Some(id) = octeon.map_err(|reason| target_error(mips_detail.as_deref().unwrap_or(reason)))? {
         return Ok(id.into_bytes());
     }
     if let Some(id) = crate::loader::kuna_ppcaputarget::language_id(file) {
@@ -2138,6 +2138,9 @@ fn language_id_for(
     let id: String = match compose_language_id(arch, endian, model) {
         Some(id) => id,
         None => {
+            if let Some(detail) = mips_detail {
+                return Err(target_error(&detail));
+            }
             return Err(KunaError::lowlevel(format!(
                 "File: {filename} : unsupported machine {arch:?} \
                  (no kuna SLEIGH language; pass an explicit --target language id)"
