@@ -19,9 +19,11 @@
 //! `sigset_t`, handed to `sigemptyset`). A hint that fails does not reconcile, and the
 //! merge goes on as it would for the fieldless shell; two fixed hints at one
 //! offset concede an unknown type rather than let the record win on type order.
-//! The concession holds for the rest of the merged range: a later record hint
-//! there, typically the open hint the record's own address leaves, concedes too
-//! rather than take an unknown that proves nothing. At `-O2` a `pollfd` and a
+//! When the concession leaves an unknown, it holds for the rest of the merged
+//! range: a later record hint inside that extent, typically the open hint the
+//! record's own address leaves, concedes too rather than take an unknown that
+//! proves nothing. A record that reaches past the extent still merges as before,
+//! so no call is handed a slot smaller than what it fills. At `-O2` a `pollfd` and a
 //! `double` whose address goes to a parser share one word, and the record's
 //! open hint used to win the slot from the double.
 

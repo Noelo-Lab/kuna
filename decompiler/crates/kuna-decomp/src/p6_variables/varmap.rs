@@ -525,7 +525,12 @@ impl RangeHint {
 
         if self.contain(b) {
             did_reconcile = self.reconcile_with(b, libc_records)?;
-            if refuse_records && !self.is_type_lock() && crate::p6_variables::kuna_libcslot::is_record(&b.type_) {
+            if refuse_records
+                && !self.is_type_lock()
+                && self.type_.get_metatype() == type_metatype::TYPE_UNKNOWN
+                && b.sstart.wrapping_add(b.size as intb) <= self.sstart.wrapping_add(self.size as intb)
+                && crate::p6_variables::kuna_libcslot::is_record(&b.type_)
+            {
                 res_type = 2;
             } else if !did_reconcile && self.start != b.start {
                 res_type = 2;
@@ -1882,7 +1887,7 @@ impl ScopeLocal {
                 if cur.merge_with(&next, &self.space, types, state.libc_records, conceded)? {
                     overlap_problems = true;
                 }
-                conceded |= misfit;
+                conceded |= misfit && cur.type_.get_metatype() == type_metatype::TYPE_UNKNOWN;
                 cur_end = cur_end.max(next_end);
                 let aggregate = matches!(
                     cur.type_.get_metatype(),

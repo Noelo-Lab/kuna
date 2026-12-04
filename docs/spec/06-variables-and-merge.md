@@ -2046,11 +2046,14 @@ and an untyped hint proves nothing. Two different libc records share a slot
 only where one is the other's member (`act.sa_mask`, a `sigset_t`). A
 hint that fails does not line up, so the merge concedes exactly as it would for
 the fieldless shell, and two fixed hints at one offset concede rather than let
-the record win on type order alone (`RangeHint::merge_with`). The concession
-holds for the rest of the merged range (`restructure` passes `refuse_records`):
-a later record hint there, typically the open hint the record's own address
-leaves, concedes too, where the unknown type the first concession left would
-otherwise prove nothing and let it win. A `pollfd` and a `double` whose address
+the record win on type order alone (`RangeHint::merge_with`). When that
+concession leaves an unknown type, it holds for the rest of the merged range
+(`restructure` passes `refuse_records`): a later record hint inside the unknown's
+extent, typically the open hint the record's own address leaves, concedes too,
+where the unknown alone would prove nothing and let it win. A record reaching
+past the extent merges as before, so a call is never handed a slot smaller than
+what it fills (a `struct sigaction` and a `struct stat` sharing a frame at `-O0`
+keep the larger of the two). A `pollfd` and a `double` whose address
 goes to a parser share one word at `-O2`, and the record's open hint used to
 take the slot from the double. With the option off, or between hints neither of
 which is a laid-out libc record, nothing changes.

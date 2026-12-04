@@ -387,9 +387,14 @@ fn a_conceded_libc_slot_refuses_a_later_record_hint() {
     let mut first = conceded.clone();
     first.merge_with(&open, &space, &f, true, false).unwrap();
     assert_eq!(first.type_.get_name(), "pollfd", "an unknown hint alone proves nothing");
-    let mut after = conceded;
+    let mut after = conceded.clone();
     after.merge_with(&open, &space, &f, true, true).unwrap();
     assert_eq!(after.type_.get_metatype(), type_metatype::TYPE_UNKNOWN, "tail: the double's word stays conceded");
+    let pair = f.get_type_array(2, Rc::clone(&open.type_)).unwrap();
+    let wider = RangeHint::new(0x10, 16, 0x10, pair, 0, RangeType::Open, -1);
+    let mut past = conceded;
+    past.merge_with(&wider, &space, &f, true, true).unwrap();
+    assert_ne!(past.type_.get_metatype(), type_metatype::TYPE_UNKNOWN, "a record past the extent is not cut down to it");
 }
 
 // --- MapState: sort + reconcileDatatypes ----------------------------------
