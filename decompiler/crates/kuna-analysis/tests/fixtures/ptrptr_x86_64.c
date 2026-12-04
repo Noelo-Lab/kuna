@@ -3,7 +3,10 @@
  * their word type: a record of one pointer and one count, a list node read
  * through itself, a word array holding small numbers beside a pointer, a
  * record of two pointers and a count, and an out-parameter set to the
- * distance between two pointers.
+ * distance between two pointers.  `w_files` (kmod's depmod_output loop) calls
+ * through the second field of records its static cursor walks; reloads of the
+ * cursor read only the first field, the name, so the cursor is typed
+ * `char **`, and the call must still be cast to a function pointer.
  *
  * Build (non-PIE at 0x30000000, -x drops the local symbols):
  *   gcc -O2 -fno-inline -fno-builtin -fno-pie -no-pie -Wl,-Ttext-segment=0x30000000 -Wl,-x \
@@ -15,9 +18,11 @@
  * runs them all and prints one line.  PTRPTR_NO_MAIN leaves `main` out, for
  * the round trip in kuna-cli/tests/ptrptr_round_trip.rs.
  */
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define NI __attribute__((noinline))
 
@@ -41,6 +46,38 @@ NI int w_grow(void **buf, size_t n) {
     if (!p) return -1;
     *buf = p;
     return 0;
+}
+
+NI int out_a(void *d, FILE *f) { return fputs("a\n", f) < 0 ? -1 : 0; }
+NI int out_b(void *d, FILE *f) { return fputs((char *)d, f) < 0 ? -1 : 0; }
+
+NI int w_files(void *d, FILE *out, int dfd) {
+    static const struct outfile {
+        const char *name;
+        int (*cb)(void *d, FILE *f);
+    } *itr, files[] = { { "f.a", out_a }, { "f.b", out_b }, { 0, 0 } };
+    int err = 0;
+    for (itr = files; itr->cb != 0; itr++) {
+        FILE *fp = out;
+        char tmp[64] = "";
+        if (fp == 0) {
+            snprintf(tmp, sizeof tmp, "%s.%i", itr->name, getpid());
+            int fd = openat(dfd, tmp, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+            if (fd < 0) continue;
+            fp = fdopen(fd, "wb");
+            if (fp == 0) { close(fd); continue; }
+        }
+        int r = itr->cb(d, fp);
+        if (fp == out) continue;
+        fclose(fp);
+        if (r < 0) {
+            fprintf(stderr, "could not write %s\n", itr->name);
+            err = -1;
+            break;
+        }
+        renameat(dfd, tmp, dfd, itr->name);
+    }
+    return err;
 }
 
 struct rec { char *name; long count; };
@@ -81,8 +118,8 @@ int main(int argc, char **argv) {
     w_grow(&b, 16);
     c_db(&d, av[1], 42);
     c_span(&span, av[1]);
-    printf("%d %d %d %s %d %ld %d %ld %s %ld %ld\n", w_cmp(&av[0], &av[1]), w_args(3, av), w_walk(av), o,
-           b != 0, c_rec(&r), c_list(&n1), c_words(w, 3), d.tail, d.stamp, span);
+    printf("%d %d %d %s %d %ld %d %ld %s %ld %ld %d\n", w_cmp(&av[0], &av[1]), w_args(3, av), w_walk(av), o,
+           b != 0, c_rec(&r), c_list(&n1), c_words(w, 3), d.tail, d.stamp, span, w_files("b\n", stdout, AT_FDCWD));
     free(b);
     return argc > 99 ? (int)(long)argv[0] : 0;
 }

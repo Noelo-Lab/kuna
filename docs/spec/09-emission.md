@@ -1210,7 +1210,14 @@ not give that type -- its uses disagree, or a declaration fixes another type --
 and the target is still such a pointer,
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
 (uncallable_target_cast)` returns that type and the target is cast to it at the
-call (chapter [05](05-types.md)), in C output only. With the same option on in
+call (chapter [05](05-types.md)), in C output only. The other way round, a
+target of a data-pointer type (`char *`, read through `char **` as a record's
+first field types it) is cast to the prototype-less `code *` by
+`cast_standard`, which prints `(*(void *)p[1])(...)`;
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
+(callable_cast)` swaps that cast for the call's own type, recorded or built
+from the call's arguments and output then, so the call reads
+`(*(int (*)(long *,FILE *))p[1])(a0,fp)`. With the same option on in
 C output, `cast_standard` also prints no cast between a record's declaration and
 its completed definition, which the factory holds as two types and C spells
 alike (`CastStrategyC::with_record_identity`).

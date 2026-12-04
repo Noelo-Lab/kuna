@@ -392,8 +392,8 @@ fn get_input_cast_op(
             let curtype = data.vn_high_type_read_facing(invn, op);
             let care_ptr_uint = declared_storage || reqtype.get_metatype() != type_metatype::TYPE_UNKNOWN
                 || crate::p9_emit::kuna_unknowncasts::declared_argument(data, op, slot);
-            strat
-                .cast_standard(&reqtype, &curtype, false, care_ptr_uint)
+            let cast = strat.cast_standard(&reqtype, &curtype, false, care_ptr_uint);
+            crate::kuna_calltargettype::callable_cast(data, op, slot, cast)
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
         }
