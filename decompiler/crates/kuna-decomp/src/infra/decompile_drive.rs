@@ -1563,6 +1563,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     crate::kuna_swiftcall::seed_self_readers(arch, fd);
     // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
     crate::p4_calls::kuna_zerofillreturn::seed(fd);
+    crate::p4_calls::kuna_wordreturn::seed(arch, fd);
     // (kuna `protoorder types`) And for the parameter types earlier callees stated.
     crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
     crate::p4_calls::kuna_callrettype::seed(arch, fd);
@@ -2407,6 +2408,10 @@ fn decompile_func_full_with_objects_inner(
         // writes while the p-code is still as lifted; heritage splits a 128-bit
         // write into the same lanes.
         crate::p4_calls::kuna_zerofillreturn::seed(&mut fd);
+        // (kuna `wordreturn`) And the small constants an instruction writes
+        // into the whole return register, which read like 32-bit writes once
+        // lifted.
+        crate::p4_calls::kuna_wordreturn::seed(arch, &mut fd);
         // (kuna `protoorder` single-function drive) A `kuna decompile` of one
         // function has no callee-first run behind it, so it may state the
         // prototypes of the direct callees its own call sites pass preferred-split

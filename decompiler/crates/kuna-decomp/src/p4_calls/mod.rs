@@ -93,6 +93,7 @@ pub mod kuna_armfloatreturn; // (kuna) an ARM hard-float function returns and ta
 pub mod kuna_x87return;
 pub mod kuna_narrowext; // (kuna) a narrow integer argument or return value is extended as the ABI states
 pub mod kuna_narrowret; // (kuna) a call reads the narrow value its callee returns zero-extended
+pub mod kuna_wordreturn; // (kuna) a constant a 32-bit write leaves in the 64-bit return register is the returned word
 pub mod kuna_narrowargs; // (kuna) a parameter whose body reads only its low bytes is declared that narrow
 pub mod kuna_entryreads; // (kuna) the incoming registers a function's own body reads
 pub mod kuna_callerargs; // (kuna) a 32-bit ARM parameter every caller passes narrow is declared that narrow
