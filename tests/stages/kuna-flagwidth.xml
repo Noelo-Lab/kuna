@@ -1,0 +1,63 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    flagwidth on gcc 11 -O2 x86-64: a 0/1 flag kept in a 32-bit register.
+        int count_runs(const int *a, int n)
+        { int in_run = 0, runs = 0;
+          for (int i = 0; i < n; i++)
+            if (a[i] > 0) { if (!in_run) runs++; in_run = 1; } else in_run = 0;
+          return runs; }
+        join_words(char *dst, const char *const *w, int n): an int first = 1
+          that skips the separator before the first word, cleared after it;
+        join_words_b: the same with _Bool first.
+    count_runs tests in_run with test eax,eax and join_words tests first with
+    test eax,eax, so both are 32-bit values; join_words_b tests first with
+    test al,al, the byte a _Bool is.
+
+    Stage: P3 simplification.  P0 assertion: option flagwidth on|off.
+    Pass 1 (default on) keeps the int flags in eax (#1, #2) and the _Bool a
+    bool (#3); pass 2 (off) is upstream's one-bit rebuild into zf (#4).
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+f30f1efa85f67e488d46ff4531c0488d54870431c0eb1f660f1f840000000000
+85c075094183c001b8010000004883c7044839d774118b0f85c97fe44883c704
+31c04839d775ef4489c0c30f1f4400004531c04489c0c3660f1f840000000000
+f30f1efa85d20f8e890000008d42ff4531c04c8d54c608b801000000eb0b6690
+4883c6084939f27456488b0e0fb61184d274ed85c0755942c604072c0fb61145
+8d48014d63c184d274d6418d41014d63c948984c29c9662e0f1f840000000000
+885407ff4c63c04883c0010fb65401ff84d275ec4883c60831c04939f275aa49
+63c04801c74489c0c60700c30f1f40004589c1ebb54531c0c607004489c0c390
+f30f1efa85d20f8e890000008d42ff4531c04c8d54c608b801000000eb0b6690
+4883c6084939f27456488b0e0fb61184d274ed84c0755942c604072c0fb61145
+8d48014d63c184d274d6418d41014d63c948984c29c9662e0f1f840000000000
+885407ff4c63c04883c0010fb65401ff84d275ec4883c60831c04939f275aa49
+63c04801c74489c0c60700c30f1f40004589c1ebb54531c0c607004489c0c3
+</bytechunk>
+</binaryimage>
+<script>
+  <com>map function r0x401000 count_runs</com>
+  <com>map function r0x401060 join_words</com>
+  <com>map function r0x401100 join_words_b</com>
+  <com>lo fu count_runs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu join_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu join_words_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option flagwidth off</com>
+  <com>lo fu count_runs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu join_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FLAGWIDTH #1: default keeps count_runs' int flag in eax" min="1" max="1">^  int4 v2; // eax$</stringmatch>
+<stringmatch name="FLAGWIDTH #2: default keeps join_words' int flag in eax" min="1" max="1">^  int4 v3; // eax$</stringmatch>
+<stringmatch name="FLAGWIDTH #3: the _Bool flag is a bool under both values" min="2" max="2">^  bool v3; // zf$</stringmatch>
+<stringmatch name="FLAGWIDTH #4: off rebuilds count_runs' flag as a bool in zf" min="1" max="1">^  bool v2; // zf$</stringmatch>
+</decompilertest>

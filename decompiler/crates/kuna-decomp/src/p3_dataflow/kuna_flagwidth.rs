@@ -39,7 +39,7 @@ fn byte_addressable_register(data: &Funcdata, vn: VarnodeId) -> bool {
     data.get_arch()
         .manage()
         .register_lookup()
-        .is_some_and(|lookup| !lookup.get_register_name(space, low, 1).is_empty())
+        .is_some_and(|lookup| !lookup.get_exact_register_name(space, low, 1).is_empty())
 }
 
 /// Does a flow over `traced` rebuild a variable web of a whole register: a

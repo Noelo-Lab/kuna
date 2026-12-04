@@ -197,6 +197,10 @@ Three tiers:
 | a signed char loaded with ldrsb is declared int | [`regsigned`](#regsigned----on--off-default-off) |
 | a short counter prints as int with (int)(short) casts at every use | [`regsigned`](#regsigned----on--off-default-off) |
 | an int local prints as long on x86-64 though every value is a movsxd | [`regsigned`](#regsigned----on--off-default-off) |
+| an int flag set to 0 and 1 prints as bool v; // zf | [`flagwidth`](#flagwidth----on--off-default-on) |
+| a flag variable is declared in the zero flag or a temporary instead of its register | [`flagwidth`](#flagwidth----on--off-default-on) |
+| two int flags combined with xor and or print as (bool)(v ^ 1U  | [`flagwidth`](#flagwidth----on--off-default-on) |
+|  w ^ 1U) | [`flagwidth`](#flagwidth----on--off-default-on) |
 | a call before a by-value struct copy prints with no arguments and the pushed values appear as stray local stores | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
 | a pushed return address appears as a local store before a call | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
 | an inner this-only call takes an argument pushed for the outer virtual call after it | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
@@ -1402,6 +1406,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Off by default: on decbench type_match it gains only a few perfect functions (ARM firmware +4, x86-64 +0) and adds casts where a narrowed value is widened again (`(long)(int)v` on AArch64). Turn it on when a `signed char`/`short` local prints `int` on ARM firmware (`v = (int)*(char *)p`, a counter compared as `(int)(char)v`), or an x86-64 `int` prints `long` whose every value is a `movsxd`. The p-code computes the same values either way.
 - **Where / provenance:** P3/simplification-quiescence · kuna · type-inference · ty17-narrow-signed-register-locals
 - **Example:** `option regsigned on`
+
+### `flagwidth` -- on | off, default `on`
+
+- **Symptoms:** an int flag set to 0 and 1 prints as bool v; // zf; a flag variable is declared in the zero flag or a temporary instead of its register; two int flags combined with xor and or print as (bool)(v ^ 1U ;  w ^ 1U).
+- **What it does:** Keep a 0/1 flag the program tests at a register's full width at that width instead of rebuilding it as a one-bit `bool`. Upstream `RuleSubvarCompZero` takes a comparison against zero of a value whose only possibly-set bit is bit 0 as proof of a one-bit value and rebuilds the value's whole flow at that bit, so a flag (`int first = 1; ... if (first) ...; first = 0;`) whose MULTIEQUAL web lives in `%eax` or `%r13d` is declared `bool v1; // zf`, in the flag register the test wrote or a temporary. Where the instruction set can test the register's low byte, the test's width is the program's own statement: a compiler tests a `_Bool` with `test %al,%al` and an `int` with `test %eax,%eax` (or combines two `int` flags with 32-bit `xor`/`or` and branches on the result). When on, a compared value of four bytes or more whose one-bit flow would rebuild a MULTIEQUAL output of four bytes or more in a register whose low byte has a register name of its own (`%al`, `%r12b`, `%sil`) is left alone (`kuna_flagwidth`), so the flag keeps its register and prints `int v1; // eax`. A one-byte test, a flow with no register web (`(x >> 3 & 1) != 0`) and a register with no byte of its own (every ARM and AArch64 register, x86-32 `%esi`/`%edi`/`%ebp`), where an `int` and a `_Bool` flag compile alike, keep the upstream rewrite. The p-code computes the same values either way.
+- **When to flip:** On by default: an x86 `int` flag (`first`, `found`, `err`, `in_run`) prints as the `int` the program keeps in a 32-bit register. Set it off for upstream Ghidra's output, where such a flag is a `bool` named after the flag register (`bool v1; // zf`), or when the source wrote a `_Bool` the compiler widened and tested at 32 bits. MEASURE
+- **Where / provenance:** P3/simplification-quiescence · kuna · type-inference · ty1203-intwidth-full-width-flags
+- **Example:** `option flagwidth off`
 
 ### `calleeargs` -- on | off, default `on` (destructive opt-in)
 

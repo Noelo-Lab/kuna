@@ -3628,6 +3628,39 @@ none on x86-64), and a narrowed value that a wider reader takes back gains a
 cast (`(long)(int)v` on AArch64), which is why the option stays off by default
 (`tests/stages/kuna-regsigned.xml`).
 
+### (kuna) `flagwidth` — a flag at the width the program tests it
+
+`RuleSubvarCompZero` takes a comparison of a value against zero whose only
+possibly-set bit is bit 0 as proof of a one-bit logical value, and rebuilds the
+value's whole flow at that bit. For a flag (`int first = 1; ... if (first)
+...; first = 0;`) the flow runs back through the MULTIEQUALs that join the
+flag's values, so the register web that would have been the variable becomes
+a one-byte `bool`, declared in whatever storage the rebuilt bit landed in: the
+zero flag the test wrote (`bool v1; // zf`), a temporary, or the register's
+low byte. A gcc `-O2` flag held in `%eax`, `%r12d` or `%r13d` is printed that
+way on x86-64 wherever it is tested.
+
+Where the instruction set can test the low byte of the register, the width of
+the test is the program's own statement of the flag's width: a compiler tests
+a `_Bool` with `test %al,%al` and an `int` with `test %eax,%eax` (or combines
+two `int` flags with 32-bit `xor` and `or` and branches on the result).
+`flagwidth` (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_flagwidth.rs`)
+reads it. When the compared value is at least four bytes wide
+(`tested_at_full_width`), `RuleSubvarCompZero` traces the flow as before and
+then declines it (`subflow.rs (run_subflow_keeping_webs)`) if the flow would
+rebuild a MULTIEQUAL output of at least four bytes held in a register whose low
+byte the language names as a register of its own (`joins_register_web`;
+`%al`, `%r12b`, `%sil`). The flag then keeps its register and its width and
+types as the integer its constants make it (`int v1; // eax`); every test of
+it prints as before, through the truthy form of chapter 9. A one-byte test (a
+`_Bool`), a flow with no register web (an expression such as
+`(x >> 3 & 1) != 0`), and every register with no byte of its own keep
+upstream's rewrite: no ARM or AArch64 register has one, so on those targets an
+`int` flag and a `_Bool` flag compile to the same instructions and the test
+says nothing; on x86-32 neither do `%esi`, `%edi` and `%ebp`. The p-code
+computes the same values either way. `option flagwidth off` is upstream's
+rule (`tests/stages/kuna-flagwidth.xml`).
+
 ## 3.4 Conditional execution
 
 `decompiler/crates/kuna-decomp/src/p3_dataflow/condexe.rs
