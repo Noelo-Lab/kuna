@@ -915,6 +915,11 @@ pub struct ArchContext {
     /// `ActionInferTypes::propagateTypeEdge` (`coreaction_infertypes`); the
     /// mechanism lives in `kuna_ptrdepth`.
     pub ptrdepthcap: bool,
+    /// (kuna `ptrptr`) Let a LOAD or STORE type its address `T **` when the
+    /// value moved is a `T *` and the address family is an array of pointers.
+    /// Read by `propagate_load_store` (`coreaction_infertypes`); the rule lives
+    /// in `kuna_ptrptr`.
+    pub ptr_ptr: bool,
     /// (kuna `calltargettype`) Give an indirect call's target the
     /// function-pointer type the call states; set only when `ctypes` is on too.
     /// Read by
@@ -1780,6 +1785,7 @@ impl ArchContext {
             memset_recover: false,       // GH-9230/1537 memsetrecover
             rodata_string: false,        // (kuna) rodatastring
             ptrdepthcap: false,          // (kuna) option ptrdepthcap
+            ptr_ptr: false,              // (kuna) option ptrptr
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
             float_globals: None,         // (kuna) option floatglobals

@@ -51,6 +51,9 @@ pub struct StatedReturn {
     pub size: int4,
     /// Its recovered type.
     pub ct: Rc<Datatype>,
+    /// (`ptrptr`) A pointer to a pointer every returned value holds only
+    /// because `ptrptr` built it ([`crate::kuna_ptrptr::introduced`]).
+    pub made: bool,
 }
 
 /// The run's statements, keyed like `Architecture::kuna_protoorder_types`.
@@ -147,7 +150,20 @@ fn recovered_return(data: &Funcdata) -> Option<StatedReturn> {
     if !crate::kuna_returnuncomputed::every_return_computes_with(data, true) {
         return None;
     }
-    Some(StatedReturn { addr, size: out.get_size(), ct: Rc::clone(ct) })
+    let made = data
+        .obank()
+        .iter_code(OpCode::CPUI_RETURN)
+        .filter_map(|r| data.obank().get(r)?.get_in(1))
+        .all(|v| crate::kuna_ptrptr::introduced(data, v, ct));
+    Some(StatedReturn { addr, size: out.get_size(), ct: Rc::clone(ct), made })
+}
+
+/// Does the callee of `fc` state a pointer to a pointer for its result that
+/// it holds without `ptrptr`?
+pub(crate) fn stated_without_ptrptr(data: &Funcdata, fc: &FuncCallSpecs) -> bool {
+    key(fc.get_entry_address())
+        .and_then(|k| data.kuna_callret_type(k))
+        .is_some_and(|s| !s.made && crate::kuna_ptrptr::pointer_to_pointer_type(&s.ct))
 }
 
 /// A type a return statement may carry: a pointer, an integer wider than a
@@ -456,6 +472,8 @@ pub fn stated_return_type(data: &Funcdata, op: OpId, fc: &FuncCallSpecs) -> Opti
         return None;
     }
     if crate::kuna_protoorder::output_refuses(data, outvn, &stated.ct)
+        || (stated.made
+            && crate::kuna_ptrptr::received_record(data, &crate::kuna_protoorder::value_family(data, outvn), &stated.ct))
         || declared_contradicts(data, op, outvn, &stated.ct)
         || accesses_disagree(data, outvn, &stated.ct)
     {

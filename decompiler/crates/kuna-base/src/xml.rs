@@ -2408,7 +2408,8 @@ mod tests {
         // and kuna-devirtualize-slot / a value stays out of a frame slot a computed read may still see
         // and kuna-typemerge / typemerge off keeps two same-typed values apart, evident an -O0 frame slot whole
         // and structheadless-any / a record read past its start in any function, a comparator's kept void *
-        assert_eq!(count, 1019, "corpus file count drifted");
+        // and kuna-ptrptr / an array of pointers is a pointer to a pointer
+        assert_eq!(count, 1020, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
