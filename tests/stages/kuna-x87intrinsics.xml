@@ -49,7 +49,7 @@ c3
 <stringmatch name="X87INTRINSICS #3: sin takes the same angle" min="1" max="1">__CIsin\(\(float10\)a0\)</stringmatch>
 <stringmatch name="X87INTRINSICS #4: sqrt takes the sum of squares" min="1" max="1">__CIsqrt\(v[0-9]+ \* v[0-9]+ \+ v[0-9]+ \* v[0-9]+\)</stringmatch>
 <stringmatch name="X87INTRINSICS #5: atan2 takes y then x" min="1" max="1">__CIatan2\(\(float10\)a0,\(float10\)a1\)</stringmatch>
-<stringmatch name="X87INTRINSICS #6: pow and fmod take both operands" min="2" max="2">__CI(pow|fmod)\(v[0-9]+,v[0-9]+\)</stringmatch>
+<stringmatch name="X87INTRINSICS #6: pow and fmod take both operands" min="2" max="2">__CI(pow|fmod)\(x(_00)?,y(_00)?\)</stringmatch>
 <stringmatch name="X87INTRINSICS #7: an imported _CIcos takes the value loaded into ST0" min="1" max="1">_CIcos\(\(float10\)v[0-9]+\)</stringmatch>
 <stringmatch name="X87INTRINSICS #8: the imported _CIcos reads nothing off the caller's stack" min="0" max="0">_CIcos\([^;]*CONCAT</stringmatch>
 </decompilertest>
