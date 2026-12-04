@@ -778,6 +778,14 @@ back out.
 
 ## Speed
 
+Third round, instructions executed (cachegrind, `decompile-all --jobs 1`) on the
+campaign's eight speed binaries, `opaque` default against the `glibc` default:
+982.81 G → 982.71 G, **−0.01%**, each binary between −0.26% (O0 `sshd`) and
++0.11% (O2-noinline `sshd`). The ARM `betaflight` image prints byte-identical C,
+as the target gate requires.
+
+The first round's wall-clock pairs:
+
 Interleaved `opaque`/`glibc` pairs, minimum and median of 15 each, alternating
 which arm runs first. The box was shared with another corpus sweep throughout,
 which is why the minimum is the number to read.
