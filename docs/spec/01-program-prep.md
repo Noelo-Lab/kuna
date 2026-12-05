@@ -10992,6 +10992,88 @@ base plus one, arithmetic that names nothing. Before this, a slot reached either
 way was referenced by no load, and `kuna xrefs --to` it answered with nothing or
 with the address-taken row alone.
 
+(kuna) **PPC32 GOT pointers** (PPC32 only, always on,
+`decompiler/crates/kuna-analysis/src/listing/kuna_ppcgotbase.rs`).
+Position-independent PPC32 code reaches every global through a pointer each
+function computes once and keeps. `bcl 20,31,$+4` (or `bl $+4`) puts the next
+instruction's address in LR, `mflr r30` takes it, and constants are added to it —
+immediates in GCC's code (`addis r30,r30,2; addi r30,r30,0x7c00`), or the word a
+load relative to that same address reads from beside the code in Clang's and in
+GCC's `-fPIC -mbss-plt` code (`lwz r3,-24(r30); add r30,r3,r30`). Older `-fpic`
+code and `-fpic -mbss-plt` call the `blrl` that GNU ld keeps in the word before
+the GOT (`bl _GLOBAL_OFFSET_TABLE_@local-4`), which returns with the GOT's
+address in LR. A slot is then `lwz r9,-0x8000(r30)`. Its address is in no
+instruction; the base outlives the few instructions register pair carrying
+holds a constant for and crosses every branch of the body; and under `-fPIC` it
+is `.got2` plus 0x8000, a different value in each translation unit, so no symbol
+states it for the module the way `_GLOBAL_OFFSET_TABLE_` states i386's. Before
+this, `kuna xrefs` listed no data reference at all from such a function.
+
+Those two instructions are the only sources of a value: the branch-and-link to
+the next instruction, and a call whose target word, in `.got`, is `blrl`. From
+one a value is followed through a copy of a whole register (`mr`, the `or` of a
+register with itself, is one), the addition or subtraction of a constant, and the addition of a word-sized read-only word that
+a load relative to such a value reads; the sum of two derived values is a
+distance and is dropped. A `LOAD` or `STORE` whose address is a register holding
+a derived value, plus a constant, files a `Read` or `Write` of the address when
+it is mapped, so the word Clang reads from beside the code is a read too. A
+register holds a value at an instruction only if every recorded path into the
+instruction leaves the same value there. A write ends it on that path alone
+(GCC restores r30 in each return block), a call ends it in a register the
+convention does not preserve (the word Clang adds is in one), a function that tests an argument ahead of its
+prologue has its base where the prologue dominates, and a join one path reaches
+without the idiom has none. A load that overwrites the register it reads through
+is still the read. An instruction whose own p-code branches (`isel`) may or may
+not have written what it writes, so it leaves nothing known there. Only the
+access is filed: the word a slot holds is the loader's to write, so nothing is
+said about what the loaded pointer points at, and a derived value left in a
+register is not filed as an address taken, since the `addis` that starts a
+large GOT offset would name a page nothing uses. A value is followed, and an
+access filed, only in a register calls preserve other than the stack pointer,
+where compilers keep the pointer (r30): a base taken through another register
+(`mflr r12; addis r30,r12,..`) is not followed, and the one use of any other
+register is the word added to such a value.
+
+The walk decodes an instruction before it has seen every edge into it, and
+decodes each instruction once, in whichever function's walk reaches it first
+(a cold part placed ahead of its parent decodes the parent's tail), so the
+analysis runs once, over the whole image, when the walk ends. While the walk
+decodes, each instruction is reduced to what it leaves in every register it
+writes in terms of the registers it started with, its accesses as register plus
+displacement, and its successors, including the cases of a dispatch resolved
+later; no p-code is kept. An image whose read-only words hold neither `bcl 20,31,$+4` nor
+`bl $+4`, and whose `.got` holds no `blrl`, records nothing. Neither does the e500
+language variant, whose general registers are eight bytes wide: nothing is
+recorded unless r30 is a four-byte register. The forward
+analysis then starts with nothing at every function entry and at every
+instruction no entry reaches, and meets at joins by keeping the values all
+arriving paths agree on.
+
+The walk follows a call that does not return into whatever comes next, which
+may be another function reading through its own callers' register (a linker
+call stub does). Every function entry therefore starts with nothing, and a
+value passes a call only inside the extent a symbol states for its function
+(`.symtab` or `.dynsym`, overlapping extents taken as one), which no edge
+carries it out of. Code with no symbol that follows such a call gets none. A
+function no symbol sizes, as a stripped image's unexported ones, has no stated
+end, and the walk runs on past whatever ends it into the code that follows: a
+call that does not return, a `trap` or an exit `sc` (lifted, like the
+conditional traps, as operations p-code does not define), a conditional branch
+that is always taken. There a value is believed only up to the first call,
+conditional branch or undefined operation, which is as far as running the
+idiom proves the code runs; an unconditional branch and a resolved dispatch
+carry it on. On six BusyBox builds stripped of `.symtab`, whose exported
+functions `.dynsym` still sizes, that leaves 60% of the reads the unstripped
+builds get. What is still assumed there is that an ordinary instruction
+completes: a load placed to fault on purpose is taken to fall through. A cold part split out under its own symbol
+runs with its parent's registers but starts with nothing like any entry, so its
+reads are not filed, and neither are those of the parent's code it jumps back
+into. Two more things stay unread. A GCC switch in position-independent code
+loads its table's address from a slot the loader fills, so the dispatch is
+not resolved and the cases are not decoded. And a call to the word before the
+GOT is a source only when that word is `blrl`; Clang's `-fpic` code linked by
+LLD 21 calls a word that is not, and is not read.
+
 (kuna) **Accesses through a held address** (ARM only, always on):
 the slot's word, a PC-composed address and a GOTOFF address are each the address
 of a datum, and the program goes on to read and write it through the register
