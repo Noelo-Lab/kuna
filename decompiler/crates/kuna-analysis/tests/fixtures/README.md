@@ -3049,3 +3049,38 @@ copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
 (`llvm-mc -triple=x86_64`, `ld.lld -shared`), is GCC 15.2's `-O0 -fomit-frame-pointer` code for
 `open("f", h)`, which stages the literal's address through rdx: x86-64 is not a target the rule
 serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.
+
+### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
+
+Four shared objects, not stripped, built by Ubuntu GCC 15.2.0 and GNU Binutils 2.46:
+
+```sh
+F="-shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000"
+powerpc-linux-gnu-gcc -O2 -fPIC -fstack-protector-all $F preparedreturn_ppc32.c -o preparedreturn_ppc32.so
+powerpc-linux-gnu-gcc $F preparedreturn_ppc32_calls.s -o preparedreturn_ppc32_calls.so
+aarch64-linux-gnu-gcc $F preparedreturn_a64.s -o preparedreturn_a64.so
+arm-linux-gnueabihf-gcc $F preparedreturn_arm.s -o preparedreturn_arm.so
+```
+
+`preparedreturn_ppc32.so` (5504 bytes, SHA-256
+`449e332ea7b52ed7278ff9834702f6f15eb8ef62e60ad877ccfff15540c5ca71`) holds `sum` and `twice`, whose
+stack-protector epilogues set `r3` to the return value, test the canary and call the hidden
+`__stack_chk_fail_local` the image defines after them (it calls `__stack_chk_fail` through a
+secure-PLT stub; `after` keeps that stub from directly following the handler). `preparedreturn_ppc32_calls.so` (5308 bytes, SHA-256
+`d6261a382b6fb73da9558d366d517baa38d0ce6dc374db8b1fac66d6595defaf`) is authored: each caller runs
+`mulli r3,r3,3; cmpwi r4,0; bne 1f; blr` and calls on the other arm. `early` calls `quiet` (`blr`),
+`relayed` calls `relay` (which calls `quiet`), `reads` calls `take` (`addi r3,r3,1`), `outside`
+the undefined `ext_note`, `used` calls `quiet` and adds 1 to what it hands back, `second` loads
+`r4` and calls `later` (`mr r3,r4; li r4,0`), `forcall` computes the value on the calling arm only,
+and in `shared` two checks with their own return values branch to one calling arm.
+`preparedreturn_a64.so` (5768 bytes, SHA-256
+`52d95b5bddb65473206c0000e728cd00a19281f5530fce247b7198765f2f6e0c`) is the same shape authored for
+AArch64 (`add w0,w0,w0,lsl 1; cbnz w1,1f; ret`): `early`, `reads` and `used` as above, and
+`counted` calling `bump`, which increments a global, `stored`, which does it with a double in
+`d0` and calls `record` (`str d0,[x1]`), and `copied`, which holds the value in `w19` and copies it to
+`w0` on each arm before calling `reset` (`mov w0,0`). `preparedreturn_arm.so` (5320 bytes, SHA-256
+`87447750ea53ff9e6ff6bcde0ae115f896aec54456a9fbd0d98b896e89535252`) is authored ARM-state code: `differ`
+(`cmp r0,#0; moveq r0,#7; cmp r1,#0; bxeq lr; b total`) and `inverse` (`bxne lr`) return `r0`
+conditionally ahead of a tail call to `total`, which loads a global into `r0`, `early` calls
+the Thumb `still`, and the Thumb `moved` copies its value into `r0` ahead of the branch (`mov r0,r2`). Each `.s` names itself with `.file`, so two builds give the same bytes. Used by `tests/stages/kuna-preparedreturn.xml`
+and `kuna-cli/tests/prepared_return.rs`.

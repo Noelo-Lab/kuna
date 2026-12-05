@@ -2801,6 +2801,55 @@ classified:
   heap by tens of KiB to megabytes per probed callee, which a `--max-fn-memory`
   limit then charged to whichever later function crossed it. `off` restores the
   pre-option rendering.
+- **A value prepared for the return** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_preparedreturn.rs`, always on):
+  where the first argument register is also the return register, a compiler
+  places the return value before a branch whose other arm calls. GCC's PPC32
+  stack-protector epilogue does it in every protected function: `add r3,r3,r9`,
+  the canary test, and on the failing arm `bl __stack_chk_fail_local`, a hidden
+  function the image defines. While return recovery is under way `onlyOpUse`
+  steps over the RETURN that also reads the value, so the trial is active and
+  the call printed `__stack_chk_fail_local(v3)`; where the handler followed the
+  function, the call took the return value away from it (`void twice(..)`).
+  The callee-body veto above does not apply: the caller computed the value, and
+  the handler does not overwrite `r3`.
+
+  The trial is scored `no-use` when two things hold. The callee **takes no
+  general-purpose argument register** of the call's convention: its body is in
+  the image, and the entry-liveness summary shows no path reading one before
+  writing it (`never_takes_but_handed`, `returns_untouched`). Every argument
+  register is asked, not only the trial's, because a callee that ignores its
+  first parameter and reads its second would lose both once the first is scored
+  unused. And the value is **what the function returns on a path the call is
+  not on**: the function wrote it, and through copies, extensions, low pieces
+  and merges it is the data input of a normal RETURN whose block, or the
+  predecessor a merge takes it from, the call's block does not reach (a merge
+  that leads to the call does not count). The value is also followed back
+  through the truncation that hands a word of a wider register to the call (an
+  e500 GPR), through a copy within one register, and through a copy from
+  another register only where that copy runs on the returning path too (GCC's
+  Thumb `mov r0,r2; cmp r3,#0; blt`): `mov w0,w19` on the calling arm places
+  the value for the call, and the argument stays. A merge of such values is
+  one too, for a failing arm several checks share.
+
+  Two limits come from what the walk cannot see. It ends each path at the
+  callee's first call, and a register handed to that call unwritten may be read
+  after it: with `-fipa-ra` GCC keeps a value in an argument register across a
+  call to a local function it knows leaves the register alone (`void late(int
+  x) { tick(); g = x; }` compiles to `bl tick; ...; str r0,[r3]`). Such a path
+  counts only where nothing of the caller's can come back in the register: the
+  target is declared without parameters and is external (no body, or a stub
+  that only jumps on) or known not to return, is a body known not to return,
+  or writes the register on every path; and the target must take none of it in turn, at most four calls
+  deep. And a callee that leaves a register alone hands the caller's value
+  back, so a caller that reads the register after the call is using an identity
+  function: nothing is decided at a call where some register trial may come
+  back that way, for any of its registers, since the caller's scoring of one
+  trial can rest on the trials around it. An undeclared external has no body to
+  read and keeps its argument, as does a callee the decode cannot finish, such
+  as one past the instruction budget. Only trials in the general-purpose
+  argument registers are decided: `d0` is AArch64's floating-point return
+  register and its first floating-point argument register, and a callee that
+  stores it (`str d0,[x1]`) reads no general-purpose one.
 - **Hidden-return register** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_hiddenretarg.rs`):
   every AArch64 cspec (Linux, Apple, Windows) lists `x8`, the indirect-result
   register, as the `hiddenret` input entry, and trial scoring treats it like
