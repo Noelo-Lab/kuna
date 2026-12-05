@@ -190,6 +190,7 @@ pub struct Funcdata {
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
+    pub(crate) kuna_vararg_folded: Option<crate::kuna_varargsave::Folded>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
@@ -904,6 +905,7 @@ impl Funcdata {
             kuna_x87_empty_returns: Vec::new(),
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
+            kuna_vararg_folded: None,
             kuna_home_spills: Vec::new(),
             kuna_flow_ranges: Vec::new(),
             kuna_unoptimized: None,
@@ -2682,6 +2684,11 @@ impl Funcdata {
         spc: &std::rc::Rc<kuna_base::space::AddrSpace>,
     ) -> kuna_base::error::KunaResult<int4> {
         self.heritage.num_heritage_passes(spc)
+    }
+
+    /// (kuna `varargsave`) The register-save stores the fold removed.
+    pub fn vararg_folded(&self) -> Option<&crate::kuna_varargsave::Folded> {
+        self.kuna_vararg_folded.as_ref()
     }
 
     /// Overall count of heritage passes (C++ `Funcdata::getHeritagePass`,
@@ -4862,6 +4869,7 @@ impl Funcdata {
         self.kuna_x87_empty_returns.clear();
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
+        self.kuna_vararg_folded = None;
         self.kuna_home_spills.clear();
         self.kuna_flow_ranges.clear();
         self.kuna_unoptimized = None;
