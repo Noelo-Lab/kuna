@@ -83,7 +83,7 @@ test-ghidra:
 # Spec honesty gate: docs/spec/ anchors resolve, every phase folder is owned by
 # exactly one chapter, and (strict) every settable option is mentioned.
 check-spec:
-	python3 tools/check_spec.py
+	$(PYTHON) -m scripts.spec
 
 # The RE-friction loop's regression corpus: every gap it closes leaves the acceptance probe
 # that proved the fix in tests/cli/ (docs/re-pipeline.md sec.3). Without a runner they are

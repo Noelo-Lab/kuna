@@ -71,16 +71,12 @@ decompiling them.
 
 ## Options worth knowing
 
-`kuna catalog --engine jvm` lists every `jvm_*` option; an option has that one name
-(Vineflower's long and three-letter names are not accepted). The ones a user reaches for:
+Run `kuna catalog --engine jvm` for the complete list. Pass the catalog name to `--option`.
 
 | Option | Default | Effect |
 |---|---|---|
 | `jvm_include_runtime` | `on` | the JDK read as context (above) |
 | `jvm_kt_enable` | `on` | Kotlin classes as Kotlin; `--language java` is `off` (below) |
-
-`--lib PATH` adds class files or jars as context without
-decompiling them.
 
 ## Kotlin
 
@@ -154,11 +150,10 @@ companion object's member is in the `$Companion` class, and a method the Kotlin 
 folds into another declaration (a `$default` stub, a lambda's method, a `@JvmStatic`
 forwarder) has no text of its own. `--language java` (`jvm_kt_enable off`) writes every
 class as Java, which shows what the Kotlin view hides: the accessors, the `$default` stubs,
-the `Intrinsics` checks. Every JSON record carries the `language` of its unit. `docs/cli.md`, "Kotlin
-classes", has the naming table and examples.
+the `Intrinsics` checks. Every JSON record carries the `language` of its unit.
+See the JVM command selectors in `kuna docs cli`.
 
-**Options.** The plugin's options are the `jvm_kt_*` rows of `kuna catalog --engine jvm`;
-each also answers to Vineflower's name (`kt-enable`, ...):
+**Options.** The plugin's controls are the `jvm_kt_*` rows of `kuna catalog --engine jvm`.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -345,8 +340,8 @@ writers record each one as they write it (`src/infra/kuna_spans.rs`), changing n
 
 The Kotlin writer does not print method comments at all, so a Kotlin method's flagged
 comments show only as CLI warnings; a lambda's own flagged comments are printed by neither
-writer and are not reported. `docs/cli.md` (*Failures and warnings*) lists the flagged and
-the informational comments, the record shapes and the summary line.
+writer and are not reported. `kuna docs cli` describes the JSON failure records, project summary
+and exit codes.
 
 The engine's log (the logger the CLI installs is silent) has lines with no comment in the
 output: `Statement cannot be decomposed although reducible!` is a dead end of DomHelper's

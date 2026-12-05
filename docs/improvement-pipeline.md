@@ -249,16 +249,17 @@ python3 -m scripts.pipeline.timeit --record docs/features/<slug>/record.json \
   --option <slug> --binary <bin> --selector <fn> --repeat 5   # splices speed_* into the record
 ```
 
-**The four gates, all green, before commit**:
+Before committing, run all five gates.
 `make test` (**PARITY OK** 675/675) · `make test-stages` (**PARITY OK**) ·
-`make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
+`make test-jvm` · `make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
 
-**The PR** carries the per-feature bundle `docs/features/<slug>/`:
+Use `docs/features/<slug>/` for the working analysis and plan. On a completed
+feature, publish the final record as `docs/features/records/<slug>.json` and
+put its runnable example in the PR. Keep raw timing runs, comparison dumps,
+PR drafts and one-off scripts in the working directory. Commit fixtures needed
+by regression tests alongside those tests.
 
-- `analysis.md` — why the reference is better, the exact construct, the owning phase.
-- `angr-vs-kuna.txt` — the side-by-side the decision rests on.
-- `plan.md` — the design (and `proposal.md` on the large route).
-- `record.json` — the machine record. The tooling reads these exact keys (`timeit`
+The tooling reads these exact keys (`timeit`
   writes the `speed_*` block; `prdemo` reads `option/binary/selector/func_addr/
   test_name/default_on/demo_extra_options`; decbench's `rescore --record` splices
   `ged_before/ged_after`):
@@ -295,7 +296,7 @@ Non-negotiable; the worker prompt enforces them per-feature and the orchestrator
 re-queues violations.
 
 1. **One PR per ported feature.** Exactly one `kuna_<slug>.rs` + one stage test + one
-   `docs/features/<slug>/` bundle per PR, and at most one option. No drive-by changes.
+   feature record per PR, and at most one option. No drive-by changes.
 2. **End-to-end testcase.** The stage test of §3.5 over the full
    `binary → decompile(addr|func)` path: two-pass (option off = the bug, default = the fix)
    when the change ships behind an option, one pass pinning the fixed output when it does
