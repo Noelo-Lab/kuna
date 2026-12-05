@@ -171,11 +171,15 @@
 //! carries an argument: AArch64 `w0`, where an `unsigned int` callee returns and
 //! `x0` holds the first argument. The RETURN's read would then be the only thing
 //! that names the register, and the function's input would be as wide as its
-//! callee's result. When the result is the register's low half and no call can
-//! precede any of the calls that produce it, the register reaches each as the
-//! function's own input, and each gets a read of the whole register and its
+//! callee's result. When the result is a low part of the register and no call
+//! can precede any of the calls that produce it, the register reaches each as
+//! the function's own input, and each gets a read of the whole register and its
 //! trial with the RETURN's read ([`whole_register`]), as it has when the callee
-//! returns eight bytes.
+//! returns eight bytes. The call's result is then found among its output
+//! trials wherever it stands ([`claimed_result_trial`]). Heritage does not
+//! split one byte of a four-byte register from the rest, and the RETURN is
+//! then given the call's result in place of the copy of it that is left
+//! ([`return_result_directly`]).
 
 use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
@@ -236,6 +240,9 @@ pub struct PassThroughClaim {
     /// A RETURN reached from no call hands back the function's own value in the
     /// range beside the tail calls (`mixedtailret`).
     pub beside_own: bool,
+    /// The range is the low part of a register the producing calls were given
+    /// a read of whole ([`whole_register`]).
+    pub whole: bool,
 }
 
 /// How many bytes of `[addr, addr+size)` the callee of `fc` takes as a
@@ -1137,6 +1144,7 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
                         ret_owners: Vec::new(),
                         body_touches: false,
                         beside_own: false,
+                        whole: false,
                     })
                 }
             }
@@ -1553,15 +1561,16 @@ fn claim_tail_return(
             let t = active.get_num_trials() - 1;
             active.get_trial_mut(t).set_slot(slot);
         }
-        if let Some((reg, reg_size)) = whole {
+        if let Some((reg, reg_size)) = &whole {
             for &op in &producers {
-                read_whole_register(data, op, &reg, reg_size);
+                read_whole_register(data, op, reg, *reg_size);
             }
         }
         match claims.iter_mut().find(|c| c.addr == addr && c.size == size) {
             Some(c) => {
                 c.ret_owners.extend(producers.iter().copied());
                 c.beside_own |= beside_own;
+                c.whole |= whole.is_some();
             }
             None => claims.push(PassThroughClaim {
                 addr,
@@ -1570,6 +1579,7 @@ fn claim_tail_return(
                 ret_owners: producers.clone(),
                 body_touches,
                 beside_own,
+                whole: whole.is_some(),
             }),
         }
     }
@@ -1764,6 +1774,63 @@ pub fn tail_return_type(data: &Funcdata, op: OpId, size: int4) -> Option<std::rc
     (*osize == size && ct.get_size() == size).then(|| std::rc::Rc::clone(ct))
 }
 
+/// The output trial of the claimed call `call` that stands on exactly
+/// `[addr, addr+size)`, or -1: the lookup `collectOutputTrialVarnodes` falls
+/// back on for a range `ParamActive::which_trial` finds no trial for.
+///
+/// Heritage splits a register read whole and in part into the part and the
+/// rest and gives the call an output trial for each in address order. Upstream's
+/// `whichTrial` compares a one-byte range with the first trial only, so on a
+/// big-endian target, where the rest of the register stands before the result
+/// byte, the result matched no trial and the call lost its output. Only a
+/// claim whose producing calls were given the whole register
+/// ([`whole_register`]) is looked up here: other code relies on the upstream
+/// lookup as it is (`kuna_callretpair`).
+pub fn claimed_result_trial(data: &Funcdata, call: OpId, active: &crate::fspec::ParamActive, addr: &Address, size: int4) -> int4 {
+    if !data
+        .kuna_passthrough_claims()
+        .iter()
+        .any(|c| c.whole && c.addr == *addr && c.size == size && c.ret_owners.contains(&call))
+    {
+        return -1;
+    }
+    (0..active.get_num_trials())
+        .find(|&i| active.get_trial(i).get_address() == addr && active.get_trial(i).get_size() == size)
+        .unwrap_or(-1)
+}
+
+/// Let every reader of the claimed call `call`'s result read the result itself,
+/// once `ActionActiveReturn` has given the call its output.
+///
+/// One byte of a four-byte register is not split from the other three: the
+/// call kills the whole register it was given a read of ([`whole_register`]),
+/// the RETURN reads the result through a SUBPIECE, and `RulePullsubIndirect`
+/// leaves a COPY of the call's output in the same storage. Copy propagation
+/// never enters a RETURN and `bool` does not propagate across a COPY, so the
+/// function would return `char` where its callee states `bool`. The COPY must
+/// be the output's only reader and write the same storage.
+pub fn return_result_directly(data: &mut Funcdata, call: OpId) {
+    let Some(out) = data.obank().get(call).and_then(|o| o.get_out()) else { return };
+    let Some((addr, size)) = data.vbank().get(out).map(|v| (v.get_addr().clone(), v.get_size())) else { return };
+    if !data
+        .kuna_passthrough_claims()
+        .iter()
+        .any(|c| c.whole && c.addr == addr && c.size == size && c.ret_owners.contains(&call))
+    {
+        return;
+    }
+    let Some(copy) = data.lone_descend(out) else { return };
+    let Some(copied) = data.obank().get(copy).filter(|o| o.code() == OpCode::CPUI_COPY).and_then(|o| o.get_out()) else {
+        return;
+    };
+    if !data.vbank().get(copied).is_some_and(|v| *v.get_addr() == addr) {
+        return;
+    }
+    if data.total_replace(copied, out).is_ok() {
+        data.op_destroy(copy);
+    }
+}
+
 /// Must heritage leave `[addr, addr+size)` out of the function's own RETURN
 /// trials?
 ///
@@ -1793,8 +1860,8 @@ fn overlaps_claim(claims: &[PassThroughClaim], addr: &Address, size: int4) -> bo
 }
 
 /// The single general-purpose register that `[addr, addr+size)` is the low
-/// half of. Heritage refines a register read whole and in part into the part
-/// and the rest, and only a half leaves a rest the call's result can sit beside.
+/// part of, whatever fraction of it. Heritage refines a register read whole and
+/// in part into the part and the rest, except one byte of four.
 fn wider_register(entries: &[crate::fspec::ParamEntry], addr: &Address, size: int4) -> Option<(Address, int4)> {
     entries
         .iter()
@@ -1802,7 +1869,7 @@ fn wider_register(entries: &[crate::fspec::ParamEntry], addr: &Address, size: in
             e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL
                 && e.is_exclusion()
                 && e.get_space().get_type() == spacetype::IPTR_PROCESSOR
-                && e.get_size() == 2 * size
+                && e.get_size() > size
                 && e.justified_contain(addr, size) == 0
         })
         .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()))
@@ -1810,7 +1877,7 @@ fn wider_register(entries: &[crate::fspec::ParamEntry], addr: &Address, size: in
 
 /// The whole register to give each producing call a read of when `[addr,
 /// addr+size)` is claimed for their result alone ([`result_alone`]): the range
-/// is the low half of one of the function's own argument registers
+/// is the low part of one of the function's own argument registers
 /// ([`wider_register`]) and no call can precede a producer ([`first_calls`]),
 /// so the register reaches each as the function's input.
 fn whole_register(

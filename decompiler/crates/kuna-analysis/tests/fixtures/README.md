@@ -3059,6 +3059,47 @@ Used by `tests/stages/kuna-passthrough-narrowret.xml`,
 `tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
 `tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
 
+### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
+
+All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+F="-O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-z,norelro"
+aarch64-linux-gnu-gcc $F fwdbyte.c -o fwdbyte_a64.so
+aarch64-linux-gnu-gcc $F -mbig-endian fwdbyte.c -o fwdbyte_a64be.so
+arm-linux-gnueabi-gcc $F -marm fwdbyte.c -o fwdbyte_arm.so
+powerpc-linux-gnu-gcc $F fwdbyte.c -o fwdbyte_ppc.so
+powerpc64le-linux-gnu-gcc $F -DEXPORTED fwdbyte.c -o fwdbyte_ppc64le.so
+```
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `fwdbyte_a64.so` | 4440 | `02a5f0637f9068a26772395b42a8a3255960fdbe1fcf731aaf6913d6034adfec` |
+| `fwdbyte_a64be.so` | 4440 | `c6ad7d3fa3d3da306a038e30d29adba9f99c79be039f285a8ff98dbd00605dd2` |
+| `fwdbyte_arm.so` | 2504 | `1cb44e17ade032a37dc42574e6bc24920d53e50dc61261de3982b6ae0373eabc` |
+| `fwdbyte_ppc.so` | 3880 | `146f2c511e2a0ffa068e31fb2e237e3bf31b7efd5eb821512b3709542bd0cb51` |
+| `fwdbyte_ppc64le.so` | 6320 | `c12a452a00b25ea3c9c6be5d15cbb66ab3f761b3ef546c982622c89c9899f90a` |
+
+`has_one`, `kind_one`, `skind_one`, `flag_one`, `sflag_one` and `mixed_b` each load two
+arguments and jump to their callee (`mov w2,w1; mov w1,#1; b has` on AArch64, `mov r2,r1;
+mov r1,#1; b has` on ARM, `mr r5,r4; li r4,1; b has` on PPC32), leaving the first argument
+in its register and returning the callee's result. `has` returns `_Bool`, `kind_b`
+`unsigned char`, `skind_b` `signed char`, `flag_h` `unsigned short` and `sflag_h` `short`,
+and each hands its first parameter on to the undefined `find`; `mix_b` adds its
+`unsigned char` first parameter. `has_locked` calls the undefined `lock` before `has`,
+`has_if` returns 0 itself on one path and tail-calls `has` on the other, and `has_called`
+calls `has`, then `lock`, and returns the saved result. The callees are hidden so that
+the ARM and PPC32 wrappers reach them with a plain branch. `fwdbyte_ppc64le.so` is built
+with `-DEXPORTED`, which leaves them exported: each wrapper there calls its callee through
+the linker's stub and returns (`bl`, `ld r2,24(r1)`, epilogue, `blr`), and a whole-image run
+states the callees' results at one and two bytes of the 8-byte `r3`.
+
+Used by `tests/stages/kuna-passthrough-byteret.xml`,
+`tests/cli/forwarded-parameter-keeps-the-register-width-behind-a-one-byte-result.json`,
+`tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
+`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json` and
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`.
+
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
 `copiedconst_a64_le.so` (4880 bytes, SHA-256

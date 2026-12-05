@@ -8084,16 +8084,29 @@ and its argument trial together with the RETURN's read (`whole_register`).
 No call may own an argument trial on any part of the range (narrow, or the
 whole register already), no RETURN may hand it back as the function's own
 value, no op of the function may touch the
-register, and the range must be the low half of a single general-purpose
-argument register of the function's model (a joined register pair is not
-one). Heritage refines a register that is read whole and in part into the part
-and the rest, and a smaller part leaves a rest no trial stands on: with the
-one byte a big-endian AArch64 callee states for `unsigned char`, the call lost
-its result (`flag_b(a0,1,a1); return v1;`), so such a claim is left as it was.
-A result narrower than half the register therefore keeps the defect on every
-target and byte order: behind a callee stated `bool` or `unsigned char` the
-forwarded pointer still prints one byte wide (`bool has_one(char a0,unsigned
-int a1)`) and refuses a pointer type.
+register, and the range must be the low part, of any width, of a single
+general-purpose argument register of the function's model (a joined register
+pair is not one). Behind a callee stated `bool` or `unsigned char` the
+forwarded pointer printed one byte wide (`bool has_one(char a0,unsigned int
+a1)`) and refused a pointer type. Heritage refines a register that is read
+whole and in part into the part and the rest, and gives the call an output
+trial for each in address order. Upstream's `whichTrial` returns from inside
+its loop for a one-byte range, after comparing it with the first trial alone,
+so on big-endian AArch64, where the seven-byte rest of `x0` stands before the
+result byte, the result matched no trial and the call lost it (`has(a0,1,a1);
+return v1;`). For a call that was given the whole register, a range that
+lookup misses is matched to the output trial standing on exactly that range
+(`claimed_result_trial`); the upstream lookup itself is unchanged, because
+`kuna_callretpair` builds on what it misses. One byte of a four-byte register
+is the split heritage does not make:
+the call kills the whole of `r0`, the RETURN reads its low byte through a
+SUBPIECE, and once `ActionActiveReturn` has given the call its one-byte output
+`RulePullsubIndirect` has left a COPY of it in the same storage for the RETURN
+to read. Copy propagation never enters a RETURN, and `bool` does not propagate
+across a COPY, so the function would print `char has_one` around a `bool`
+callee. Where such a COPY is the only reader of the result of a call that was
+given the whole register, its readers read the result itself and the COPY goes
+(`return_result_directly`).
 The register then reaches every producer as the function's own input,
 heritage visits it whole in the pass that first sees it, the trial is the one
 the call gets around an 8-byte callee, left inactive as above, and the
@@ -8121,14 +8134,20 @@ The float registers are left as they were: a `double` handed on in `d0` beside
 a claimed `float` result still prints at the result's width (`float
 fthird(unsigned int a0,double a1)`). The rule has no target gate: it applies
 wherever a return register is also an argument register and a callee states a
-result half as wide. That is a 32-bit result on AArch64 and PowerPC64 (r3)
-and a 16-bit one on ARM, Thumb and PPC32 (`unsigned short flag_s(...)` behind `mov
-r2,r1; mov r1,#1; b flag_s` gave `enabled_s(unsigned short a0,unsigned int
-a1)` and now gives `unsigned int a0`). The x86-64 and i386 stack conventions
+result narrower than it. That is a 32-bit or a `bool` result on AArch64, a
+32-, 16- or 8-bit one on PowerPC64 (r3), and a 16- or 8-bit one on ARM, Thumb
+and PPC32 (`unsigned short flag_s(...)` behind `mov r2,r1; mov r1,#1; b
+flag_s` gave `enabled_s(unsigned short a0,unsigned int a1)` and now gives
+`unsigned int a0`). An AArch64 callee that extends an `unsigned char` or
+`short` result states it at four bytes. The x86-64 and i386 stack conventions
 return in a register that carries no argument, and RISC-V callees state their
 return at the whole register. Pinned by
-`tests/stages/kuna-passthrough-narrowret.xml` on AArch64 and ARM; PowerPC64
-is not pinned. Once a type is asserted for the widened parameter, its locked
+`tests/stages/kuna-passthrough-narrowret.xml` on AArch64 and ARM for a result
+of half the register, by `tests/stages/kuna-passthrough-byteret.xml` on
+AArch64 in both byte orders, ARM and PPC32 for one byte, and by
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`
+on PowerPC64 for one and two bytes of eight. Once a type is asserted for the
+widened parameter, its locked
 input counts as a touch of the return register and the tail-call result is no
 longer claimed, so the function prints `void` and the bare call, as it already
 did around an 8-byte callee.
