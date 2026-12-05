@@ -1,12 +1,12 @@
 ---
 name: kuna-decompiler
-description: Use the Kuna CLI to recover searchable C and assembly, trace program logic, and validate findings in CTF solving, vulnerability hunting, malware identification, and program repair. Covers using Kuna, not developing the decompiler.
+description: Use the Kuna CLI to recover searchable C and assembly, trace program logic, compare functions with BSim, and identify library code with FunctionID. Covers using Kuna, not developing the decompiler.
 ---
 
 # Kuna for reversing binaries
 
-Kuna provides fast, flexible, source-like decompilation through a CLI on PATH, not an
-MCP server. It needs no connection and saves no analysis state between invocations.
+Kuna decompiles locally through a CLI on PATH, not an MCP server. Decompilation
+does not require a network connection or save analysis state between invocations.
 In a checkout, the built CLI is `decompiler/target/release/kuna`.
 
 Decompile once for the chosen scope, then reuse the output with `rg`, file reads, and
@@ -119,6 +119,55 @@ syntax, supported combinations, exit codes, and JSON schemas; `modes` for preset
 size thresholds; `options` when tuning as below. Use `kuna --help` or
 `kuna <subcommand> --help` for quick syntax checks. Avoid loading `kuna docs --all`
 or the full option catalog into context for routine analysis.
+
+## Find similar functions with BSim
+
+Use BSim to find candidate matches across builds. Similarity measures shape,
+not identity. Read both similarity and significance, and compare code or
+instructions before accepting a name. A truncated result is not exhaustive.
+
+```sh
+kuna bsim build ./known-build -o ./known.kbsm
+kuna bsim info ./known.kbsm --json
+kuna bsim query ./target --corpus ./known.kbsm --address 0x401230 --json
+kuna bsim compare ./target --address 0x401230 \
+  --reference ./known-build --reference-address 0x401000 --json
+```
+
+The default CLI works offline. A CLI built with `bsim-network` can query a
+Kuna BSim server (`--server "$BSIM_URL"`) or existing PostgreSQL BSim
+(`--postgres`), and compare a returned `--match-id`. Native server comparison
+fetches and verifies the original binary; PostgreSQL comparison needs a local
+`--reference`. If `diff` is null, read both `code` results before drawing
+conclusions.
+
+Use `kuna-bsim-server import` for original binaries and
+`kuna-bsim-server import-ghidra` for saved Ghidra 12.1.2 projects or `.gzf`
+archives. Neither requires a running Ghidra installation. With `bsim-network`,
+`kuna bsim push` uploads the whole executable with a reviewed name. Publish
+only with permission and a separate write token. See `kuna docs cli` for
+build, authentication, and TLS instructions.
+
+## Identify library functions with FunctionID
+
+Use FunctionID for library fingerprints, not similarity ranking. Query exact
+loaded addresses without renaming; repeat `--addr` or use `--addr @FILE` for
+a batch. Query accepts Kuna `.fid` v2 and Ghidra `.fidb` or `.fidbf`.
+
+```sh
+kuna fid build ./lib.o -o ./lib.fid --lang x86:LE:64:default --cspec gcc
+kuna fid query ./target --db ./lib.fid --addr 0x401230 --json
+kuna_fid_db="$PWD/lib.fid" kuna functions ./target --option listing on --option fid on --json
+```
+
+For a raw image, add `--raw-image --target ... --base ...` and, for ARM32,
+the verified `--isa arm|thumb`. The query's `--addr` seeds discovery. For
+automatic naming with `functions`, supply a verified numeric `--entry`.
+Choose the library's actual language and compiler spec when building.
+`single_candidate` is not a verified identity;
+check instructions and reference provenance before renaming. A lookup error
+is not a no-match. For automatic naming, check `fid_databases[].status` before
+assuming the database was usable.
 
 ## Explore options only when the task warrants it
 
