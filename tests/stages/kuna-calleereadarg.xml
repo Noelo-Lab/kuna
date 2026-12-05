@@ -33,10 +33,16 @@
             sbb %ecx,%ecx computes its result and flags from ecx compared
             with itself, which reads no value: cmpf(p[0],p[1]) in both passes.
       k1d   is clang -O2 g3(1, 0, x): clang leaves esi alone because g3 never
-            reads it, so esi still holds the caller's own q.  g3 reads edx,
-            but the gap in front of it is the caller's incoming register,
-            which the callee does not read either, so nothing is added:
-            g3(1) in both passes.
+            reads it, so esi still holds the caller's own q.  clang computes
+            x with add edx,2, whose own zero flag the je reads, so x is
+            scored as the argument the add wrote (kuna_resultflags.rs), and
+            the gap in front of it is filled with what esi holds:
+            g3(1,a1,*a0 + 2), as AArch64's adds w2,w8,#2 already gave.
+      k1t   is the same caller passing 2 and computing x gcc's way,
+            lea edx,[rax+2]; test edx,edx, so the test is a use and the trial
+            is refused.  g3 reads edx, but the gap in front of it is the
+            caller's incoming register, which the callee does not read either,
+            so nothing is added: g3(2).
 
     Without the rule ext() renders at both t9 and fwd; at the default it is
     ext(x) at both, and the controls are unchanged.
@@ -53,7 +59,8 @@ ffff4883c40883c001c3b805000000c38b3f83ff057f05e944ffffff89f8c390
 31c039f70f97c019c909c8c30f1f40008b57088b0e01d183f9057f078b77048b
 3febdd89c8c3662e0f1f8400000000008d0c7f8d049201c8c30f1f8000000000
 538b1783c20274114889f3bf01000000e8dbffffff03035bc3b8050000005bc3
-6869000f1f44000000000000
+6869000f1f4400000000000000000000
+538b078d500285d274114889f3bf02000000e8a9ffffff03035bc3b8050000005bc3
 </bytechunk>
 <symbol space="ram" offset="0x401000" name="ext"/>
 <symbol space="ram" offset="0x401010" name="g"/>
@@ -68,6 +75,7 @@ ffff4883c40883c001c3b805000000c38b3f83ff057f05e944ffffff89f8c390
 <symbol space="ram" offset="0x401140" name="k1d"/>
 <symbol space="ram" offset="0x401160" name="msg"/>
 <symbol space="ram" offset="0x401168" name="gv"/>
+<symbol space="ram" offset="0x401170" name="k1t"/>
 </binaryimage>
 <script>
   <com>lo fu t9</com>
@@ -88,6 +96,9 @@ ffff4883c40883c001c3b805000000c38b3f83ff057f05e944ffffff89f8c390
   <com>lo fu k1d</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu k1t</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="calleereadarg #1: t9's tested argument is never dropped" min="0" max="0">return ext\(\) \+ 1;</stringmatch>
@@ -97,5 +108,6 @@ ffff4883c40883c001c3b805000000c38b3f83ff057f05e944ffffff89f8c390
 <stringmatch name="calleereadarg #5: a callee that reads no register gets no argument" min="1" max="1">  g\(\);</stringmatch>
 <stringmatch name="calleereadarg #6: a variadic register-save prologue is no evidence, so vlog keeps one argument" min="1" max="1">vlog\(msg\); // tail-call</stringmatch>
 <stringmatch name="calleereadarg #7: a register a callee subtracts from itself (sbb %ecx,%ecx) is no evidence, so cmpf keeps two arguments" min="1" max="1">return cmpf\(v[0-9]+,v[0-9]+\); // tail-call</stringmatch>
-<stringmatch name="calleereadarg #8: the caller's own incoming register left in an argument slot the callee never reads is no gap to fill, so g3 keeps one argument" min="1" max="1">v[0-9]+ = g3\(1\);</stringmatch>
+<stringmatch name="calleereadarg #8: an argument the add computes and branches on is g3's, and the gap in front of it holds the caller's q" min="1" max="1">v[0-9]+ = g3\(1,a1,\*a0 \+ 2\);</stringmatch>
+<stringmatch name="calleereadarg #9: the caller's own incoming register left in an argument slot the callee never reads is no gap to fill, so g3 keeps one argument" min="1" max="1">v[0-9]+ = g3\(2\);</stringmatch>
 </decompilertest>

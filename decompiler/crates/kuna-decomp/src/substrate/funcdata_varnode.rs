@@ -2276,6 +2276,10 @@ impl Funcdata {
         let forced_return = crate::p4_calls::kuna_voidret::scoring_return(self, opmatch);
         let call_return = crate::p4_calls::kuna_exclusivecallret::applies(self, opmatch, trial);
         let mut reached_match = false;
+        // (kuna) `resultflags`: the instruction defining the value a call is
+        // scored for, whose own branch flags are not a use of it.
+        let own_flags_def = crate::p4_calls::kuna_resultflags::scored_def(self, invn, opmatch);
+        let (mut own_flags_skipped, mut own_def_again) = (false, false);
         let mut i = 0;
         while i < varlist.len() {
             if crate::decompile_drive::budget_probe() {
@@ -2298,6 +2302,18 @@ impl Funcdata {
                 // [`crate::p4_calls::kuna_zeroidiomuse`].
                 if crate::p4_calls::kuna_zeroidiomuse::op_discards_operand(self, op) {
                     continue;
+                }
+                // (kuna) A flag the instruction that wrote a call's argument
+                // computes from it, deciding only branches, is that
+                // instruction's side effect, not a second use; but a value that
+                // goes round into that instruction again is a loop's.  See
+                // [`crate::p4_calls::kuna_resultflags`].
+                if let Some(def) = own_flags_def {
+                    if crate::p4_calls::kuna_resultflags::decides_branch_only(self, op, vn, def) {
+                        own_flags_skipped = true;
+                        continue;
+                    }
+                    own_def_again |= op == def;
                 }
                 // (kuna) `voidret` — a forced return value may also be stored
                 // and branched on.  See [`crate::p4_calls::kuna_voidret::returned_use`].
@@ -2487,6 +2503,9 @@ impl Funcdata {
                 break;
             }
             i += 1;
+        }
+        if own_flags_skipped && own_def_again {
+            res = false;
         }
         for (vn, _, _) in &varlist {
             if let Some(v) = self.vbank_mut().get_mut(*vn) {
