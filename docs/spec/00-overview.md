@@ -177,6 +177,10 @@ from the real CLI, reject empty or repeated entries, and exercise both help
 spellings for every advertised command. Version/help aliases remain separate;
 missing or unknown commands retain exit status 2 and diagnostics on stderr.
 
+Catalog search selects options by a case-insensitive substring of their name, aliases,
+summary or symptoms. Text output gives one line per match. JSON returns the same
+full rows as an unfiltered catalog query.
+
 The CLI shares flag-value and option-pair consumption in
 `decompiler/crates/kuna-cli/src/args.rs`. Command-specific parsers retain their
 flag sets and diagnostics; option names are validated before loading, and pairs

@@ -60,11 +60,7 @@ new external dependency or wasm-only stage-model option. Like the native file
 front-ends, it resolves the default `auto` mode from the input byte length and
 uses the core `fast_funcdisc` option for rooted whole-image inventory recovery
 with conservative pointer validation.
-`make binaries` builds a
-fixed crate list that does not include it, and
-`check_spec.py` only scans `kuna-decomp`/`kuna-analysis`, so the only gate that touches it
-is `make rust-test` (`cargo test --workspace`), which compiles it natively and
-runs its frontend tests.
+The workspace suite (`make rust-test`) compiles the WASM crate natively and runs its frontend tests.
 
 `kuna_wasm` runs `kuna decompile-all`'s core loop via the **shared decompile-project
 core** — `kuna_console::project` (`decompile_targets` + the `.c`/`.h`/`.asm`/`README.md`

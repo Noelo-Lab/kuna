@@ -5,7 +5,7 @@
 Self-maintaining like scripts/port_status.py: campaign features are detected
 from phases.toml provenance (``inspiration = "decbench:<case-id>; ..."``),
 triage state from docs/decbench/triage/*.md front-matter, and benchmark deltas
-from docs/features/*/record.json ``ged_*`` blocks. Nothing is hand-listed.
+from the ``ged_*`` fields of active and published feature records.
 """
 from __future__ import annotations
 
@@ -63,15 +63,17 @@ def triage_records() -> list[dict]:
 
 def feature_records() -> list[dict]:
     out = []
-    if not FEATURES_DIR.is_dir():
-        return out
-    for rj in sorted(FEATURES_DIR.glob("*/record.json")):
+    records = {p.stem: p for p in (FEATURES_DIR / "records").glob("*.json")}
+    for path in FEATURES_DIR.glob("*/record.json"):
+        if path.parent.name != "records":
+            records[path.parent.name] = path
+    for slug, rj in sorted(records.items()):
         try:
             rec = json.loads(rj.read_text())
         except Exception:  # noqa: BLE001
             continue
         if any(k.startswith("ged_") for k in rec):
-            out.append({"slug": rj.parent.name, **{k: rec[k] for k in rec if k.startswith("ged_")}})
+            out.append({"slug": slug, **{k: rec[k] for k in rec if k.startswith("ged_")}})
     return out
 
 
