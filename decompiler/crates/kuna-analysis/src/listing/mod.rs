@@ -44,6 +44,7 @@ pub mod kuna_pdecode;
 pub mod kuna_dosexit;
 pub mod kuna_mzsweep;
 pub mod kuna_rawdiscover;
+mod kuna_rawarmdiscover;
 pub mod kuna_rawextent;
 pub mod kuna_tailcallentry;
 pub mod kuna_falseentry;

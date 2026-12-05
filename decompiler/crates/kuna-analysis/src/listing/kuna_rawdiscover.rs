@@ -35,12 +35,14 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
-use kuna_sleigh::translate::Translate;
+use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
+use kuna_sleigh::translate::{PcodeEmit, Translate};
 
 use crate::listing::classify::classify;
-use crate::listing::decode::decode_one;
+use crate::listing::decode::decode_ops;
 use crate::listing::kuna_dosexit::{self, DosExits};
 use crate::listing::kuna_mzsweep::{self, MzEvidence, SweepRun};
 use crate::listing::kuna_rawextent;
@@ -54,6 +56,8 @@ pub struct RawDiscovery {
     pub dos_exits: DosExits,
     /// Where each entry's flow ends ([`kuna_rawextent`]), on x86 real mode.
     pub flow_ends: Option<BTreeMap<u64, u64>>,
+    /// Bounded mode changes reached through the raw ARM32 seeds' control flow.
+    pub mode_paints: Vec<crate::pass::ContextPaint>,
 }
 
 /// Every function entry a raw image yields: the seeds, the targets of every
@@ -79,11 +83,21 @@ pub fn discover(
     mz: Option<&MzEvidence>,
 ) -> RawDiscovery {
     if seeds.is_empty() || exec_ranges.is_empty() {
-        return RawDiscovery { entries: seeds.to_vec(), dos_exits: DosExits::default(), flow_ends: None };
+        return RawDiscovery {
+            entries: seeds.to_vec(),
+            dos_exits: DosExits::default(),
+            flow_ends: None,
+            mode_paints: Vec::new(),
+        };
+    }
+    if mz.is_none() {
+        if let Some(arm) = super::kuna_rawarmdiscover::discover(arch, translate, code_space, exec_ranges, seeds) {
+            return arm;
+        }
     }
     let mut roots: Vec<u64> = seeds.to_vec();
     roots.extend(crate::loader::kuna_realmodecs::without_commits(arch, translate, || {
-        let swept = sweep_call_targets(translate, code_space, exec_ranges, mz);
+        let swept = sweep_call_targets(translate, code_space, exec_ranges, mz, || {});
         match mz {
             Some(mz) => swept
                 .into_iter()
@@ -116,7 +130,7 @@ pub fn discover(
     out.dedup();
     let dos_exits = kuna_dosexit::analyze(arch, translate, code_space, &listing);
     let flow_ends = kuna_rawextent::measure(arch, translate, code_space, &listing, &out, &dos_exits);
-    RawDiscovery { entries: out, dos_exits, flow_ends }
+    RawDiscovery { entries: out, dos_exits, flow_ends, mode_paints: Vec::new() }
 }
 
 /// Decode `exec_ranges` end to end and return the target of every direct call.
@@ -136,11 +150,12 @@ pub fn discover(
 /// [`discover`] runs it with x86 real-mode segment commits masked off
 /// ([`crate::loader::kuna_realmodecs::without_commits`]): a branch decoded from
 /// data must not move the segment the code after its target decodes in.
-fn sweep_call_targets(
+pub(super) fn sweep_call_targets(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
     exec_ranges: &[(u64, u64)],
     mz: Option<&MzEvidence>,
+    mut observe_decode: impl FnMut(),
 ) -> Vec<u64> {
     // An instruction can never start off the language's alignment, so that is
     // both the smallest honest resynchronization step and the one that keeps a
@@ -148,36 +163,59 @@ fn sweep_call_targets(
     // requirement, which is what `get_alignment` documents.
     let step = translate.translate_base().get_alignment().max(1) as u64;
     let mut out: Vec<u64> = Vec::new();
+    let mut ops = Vec::new();
     for &(lo, hi) in exec_ranges {
         let mut vma = lo;
         let mut run = SweepRun::default();
         while vma < hi {
-            let Ok(decoded) = decode_one(translate, vma, code_space, false, false) else {
+            let before = out.len();
+            let len = match mz {
+                Some(_) => decode_ops(translate, vma, code_space, &mut ops),
+                None => translate.one_instruction(
+                    &mut CallTargets { entries: &mut out, ranges: exec_ranges },
+                    &Address::new(Rc::clone(code_space), vma),
+                ).map(|len| len.max(0) as u32),
+            };
+            observe_decode();
+            let Ok(len @ 1..) = len else {
+                out.truncate(before);
                 run.undecodable();
                 vma = next_aligned(vma, step);
                 continue;
             };
-            if decoded.len == 0 {
-                run.undecodable();
-                vma = next_aligned(vma, step);
-                continue;
+            if let Some(mz) = mz {
+                let c = classify(&ops, vma, len);
+                if run.step(mz, vma, len, &c.flow) {
+                    out.extend(c.calls().iter().copied().filter(|t| in_ranges(exec_ranges, *t)));
+                }
             }
-            let c = classify(&decoded.ops, vma, decoded.len);
-            let counts = match mz {
-                Some(mz) => run.step(mz, vma, decoded.len, &c.flow),
-                None => c.flow.is_call,
-            };
-            if counts {
-                out.extend(
-                    c.calls().iter().copied().filter(|t| in_ranges(exec_ranges, *t)),
-                );
-            }
-            vma = vma.saturating_add(u64::from(decoded.len));
+            vma = vma.saturating_add(u64::from(len));
         }
     }
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The plain sweep consumes only direct call targets; avoid copying and
+/// classifying the other p-code the translator emits for each instruction.
+struct CallTargets<'a> {
+    entries: &'a mut Vec<u64>,
+    ranges: &'a [(u64, u64)],
+}
+
+impl PcodeEmit for CallTargets<'_> {
+    fn dump(&mut self, _addr: &Address, op: OpCode, _out: Option<&VarnodeData>, inputs: &[VarnodeData]) {
+        if op != OpCode::CPUI_CALL {
+            return;
+        }
+        if let Some(addr) = inputs.first().map(VarnodeData::get_addr) {
+            let target = addr.get_offset();
+            if !addr.is_constant() && in_ranges(self.ranges, target) {
+                self.entries.push(target);
+            }
+        }
+    }
 }
 
 /// The next address strictly after `vma` that is a multiple of `step`.

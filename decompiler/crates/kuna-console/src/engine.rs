@@ -3140,7 +3140,10 @@ impl ConsoleProgram {
     /// (kuna #1288) The DOS exits of a real-mode image are parked for the flow,
     /// and the functions they make no-return are returned for the caller to
     /// mark once the entries are installed.
-    fn discover_raw_entries(&mut self) -> Vec<kuna_analysis::pass::NoReturnFact> {
+    fn discover_raw_entries(
+        &mut self,
+        mode_paints: &mut Vec<kuna_analysis::pass::ContextPaint>,
+    ) -> Vec<kuna_analysis::pass::NoReturnFact> {
         let Some(code_space) = self.analysis_code_space.clone() else {
             return Vec::new();
         };
@@ -3174,6 +3177,7 @@ impl ConsoleProgram {
             self.pending_synthetic_entries.push(Address::new(Rc::clone(&code_space), vma));
         }
         self.flow_ends = found.flow_ends;
+        *mode_paints = found.mode_paints;
         self.arch_mut().dos_exit_sites = found.dos_exits.sites;
         found.dos_exits.noreturn
     }
@@ -3209,6 +3213,7 @@ impl ConsoleProgram {
         if apply_rust_names && (self.rust_profile_image_modified || self.analysis_image.is_none()) {
             return Err(KunaError::lowlevel("Rust signature application requires an unmodified object image before its analysis commit"));
         }
+        let mut raw_mode_paints = Vec::new();
         if !self.pending_synthetic_entries.is_empty() {
             // (kuna `rawdiscover`) A headerless image reaches this point holding
             // only the `--entry` addresses the caller typed, because the
@@ -3216,7 +3221,7 @@ impl ConsoleProgram {
             // `object::File`. Discover the rest first, so the entries it finds
             // are named and installed by the same loop.
             let dos_noreturn = if self.container == ProgramContainer::Raw {
-                self.discover_raw_entries()
+                self.discover_raw_entries(&mut raw_mode_paints)
             } else {
                 Vec::new()
             };
@@ -3563,6 +3568,7 @@ impl ConsoleProgram {
         // terms: see `suppress_pdb_interior_entries`.
         suppress_pdb_interior_entries(self.arch(), &code_space, &mut merged);
         merged.context_paints.extend(input_context_paints);
+        merged.context_paints.extend(raw_mode_paints);
         self.fid_databases = std::mem::take(&mut merged.fid_databases);
         let committed = commit_analysis_output(self, &code_space, merged, zero_size_data_names);
         self.stash_float_scan();

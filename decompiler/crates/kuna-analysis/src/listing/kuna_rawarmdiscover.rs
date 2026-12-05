@@ -1,0 +1,370 @@
+//! Raw ARM32 inventory and decode context are different kinds of evidence.
+//! Keep the established stateful sweep and descent as candidate-entry evidence,
+//! but do not publish the context from guesses made in data. If anything wrote
+//! context, walk the explicit roots again from the clean input mode, carrying
+//! the mode on each edge rather than inheriting writes from unrelated bytes.
+
+use std::borrow::Cow;
+use std::rc::Rc;
+
+use kuna_base::space::AddrSpace;
+use kuna_decomp::architecture::Architecture;
+use kuna_decomp::kuna_fasthash::{FxHashMap, FxHashSet};
+use kuna_num::opcodes::OpCode;
+use kuna_sleigh::translate::Translate;
+use smallvec::SmallVec;
+
+use super::classify::{Classified, absolute_branch_target, classify};
+use super::decode::decode_ops;
+use super::kuna_armwalkmode::{ModeField, RETURN_SEARCH_LIMIT, ReturnSearch, return_evidence};
+use super::kuna_rawdiscover::{RawDiscovery, sweep_call_targets};
+use super::model::{FlowKind, RawOp};
+use super::walk::in_exec;
+use crate::pass::ContextPaint;
+
+pub(super) fn discover(
+    arch: &Architecture,
+    translate: &dyn Translate,
+    space: &Rc<AddrSpace>,
+    ranges: &[(u64, u64)],
+    seeds: &[u64],
+) -> Option<RawDiscovery> {
+    if !arch.input_arm_isa_override || !crate::loadimage_object::is_arm32_language(&arch.archid) {
+        return None;
+    }
+    let field = ModeField::from_arch(arch)?;
+    let hint = field.get(arch, space, seeds[0]);
+    let scratch = translate.context_scope()?;
+    let mut changed_context = false;
+    let mut entries = sweep_call_targets(translate, space, ranges, None, || {
+        if !changed_context {
+            changed_context = !translate.last_context_commits().is_empty();
+        }
+    });
+    entries.extend_from_slice(seeds);
+    entries.sort_unstable();
+    entries.dedup();
+    let mut walk = Walk {
+        translate, space, field, hint,
+        ops: Vec::new(), functions: Vec::new(), pending: Vec::new(),
+        visited: FxHashSet::default(), visited_functions: FxHashSet::default(),
+    };
+    walk.enqueue_roots(&entries);
+    walk.run(ranges, None, &mut changed_context);
+    drop(scratch);
+    entries.clear();
+    entries.extend(walk.visited_functions.iter().map(|item| item.location.addr));
+    let mut mode_paints = Vec::new();
+
+    if changed_context {
+        // A commit-free compatibility walk already used the input mode
+        // throughout. Otherwise even a non-mode write could have hidden a
+        // seed-reached edge, so the decision does not depend on spotting BLX.
+        let scratch = translate.context_scope()?;
+        scratch.protect_variable(b"TMode").ok()?;
+        walk.visited_functions.clear();
+        let coverage = proof_coverage(ranges);
+        let mut proof = Proof::default();
+        walk.enqueue_roots(seeds);
+        walk.functions.sort_unstable_by_key(|item| item.location.addr);
+        walk.run(&coverage, Some(&mut proof), &mut changed_context);
+        entries.extend(walk.visited_functions.iter().map(|item| item.location.addr));
+        mode_paints = proof.mode_paints(&coverage, hint);
+    }
+
+    entries.sort_unstable();
+    entries.dedup();
+    Some(RawDiscovery {
+        entries,
+        dos_exits: Default::default(),
+        flow_ends: None,
+        mode_paints,
+    })
+}
+
+struct Walk<'a> {
+    translate: &'a dyn Translate,
+    space: &'a Rc<AddrSpace>,
+    field: ModeField,
+    hint: u32,
+    ops: Vec<RawOp>,
+    functions: Vec<Item>,
+    pending: Vec<Item>,
+    visited: FxHashSet<u64>,
+    visited_functions: FxHashSet<Item>,
+}
+
+impl Walk<'_> {
+    fn enqueue_roots(&mut self, roots: &[u64]) {
+        self.functions.extend(roots.iter().map(|&addr| Item {
+            location: ModeAddress { addr, mode: self.hint }, called: false,
+        }));
+    }
+
+    fn next(&mut self) -> Option<Item> {
+        self.pending.pop().or_else(|| {
+            while let Some(item) = self.functions.pop() {
+                if self.visited_functions.insert(item) {
+                    return Some(item);
+                }
+            }
+            None
+        })
+    }
+
+    /// The raw inventory needs only addresses, not a Listing's instruction,
+    /// function or reference models. Use the same two-level worklist for both
+    /// traversals, and the Listing's classifier and executable admission rule.
+    /// With no carried mode this preserves the legacy LIFO decode order.
+    fn run(&mut self, coverage: &[(u64, u64)], mut proof: Option<&mut Proof>, changed_context: &mut bool) {
+        let mut reads = proof.as_ref().map(|_| self.field.read_override(self.translate));
+        let mut return_budget = RETURN_SEARCH_LIMIT;
+        loop {
+            while let Some(item) = self.next() {
+                let ModeAddress { addr, mode } = item.location;
+                if !in_exec(coverage, addr) {
+                    continue;
+                }
+                if let Some(proof) = &mut proof {
+                    let alignment = if mode == 0 { 4 } else { 2 };
+                    if !addr.is_multiple_of(alignment) || proof.revisit(item, &mut self.pending) {
+                        continue;
+                    }
+                } else if !self.visited.insert(addr) {
+                    continue;
+                }
+                if let Some(reads) = &mut reads {
+                    reads.set(Some(mode));
+                }
+                let len = decode_ops(self.translate, addr, self.space, &mut self.ops);
+                if proof.is_none() && !*changed_context {
+                    *changed_context = !self.translate.last_context_commits().is_empty();
+                }
+                let Ok(len @ 1..) = len else {
+                    if proof.is_none() {
+                        self.visited.remove(&addr);
+                    }
+                    continue;
+                };
+                if proof.is_some() && !contains_span(coverage, addr, u64::from(len)) {
+                    continue;
+                }
+                let flow = classify(&self.ops, addr, len);
+                let mut callee = None;
+                if !flow.calls().is_empty() {
+                    let commits = if proof.is_some() { self.translate.last_context_commits() } else { Vec::new() };
+                    for &target in flow.calls() {
+                        if !in_exec(coverage, target) {
+                            continue;
+                        }
+                        let target_mode = if proof.is_some() {
+                            self.field.successor(target, mode, &commits)
+                        } else {
+                            mode
+                        };
+                        let location = ModeAddress { addr: target, mode: target_mode };
+                        self.functions.push(Item { location, called: proof.is_some() });
+                        callee.get_or_insert(location);
+                    }
+                }
+                if let Some(proof) = &mut proof {
+                    proof.record(item, len, flow, callee, self.hint, &self.ops, &mut self.pending);
+                } else {
+                    push_successors(item, &flow, &mut self.pending);
+                }
+            }
+            if !proof.as_mut().is_some_and(|proof| proof.resume(&mut self.pending, &mut return_budget)) {
+                break;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct ModeAddress {
+    addr: u64,
+    mode: u32,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct Item {
+    location: ModeAddress,
+    called: bool,
+}
+
+fn push_successors(item: Item, flow: &Classified, pending: &mut Vec<Item>) {
+    push_targets(item, flow.branches().iter().chain(&flow.fall_through), pending);
+}
+
+fn push_targets<'a>(item: Item, targets: impl Iterator<Item = &'a u64>, pending: &mut Vec<Item>) {
+    pending.extend(targets.map(|&addr| Item {
+        location: ModeAddress { addr, ..item.location },
+        ..item
+    }));
+}
+
+struct ProofInsn {
+    len: u32,
+    called: bool,
+    returns: bool,
+    branches: SmallVec<[u64; 1]>,
+    fall_through: Option<u64>,
+}
+
+impl ProofInsn {
+    fn successors(&self) -> impl Iterator<Item = &u64> {
+        self.branches.iter().chain(&self.fall_through)
+    }
+}
+
+#[derive(Default)]
+struct Proof {
+    decoded: FxHashMap<ModeAddress, ProofInsn>,
+    held: Vec<(ModeAddress, u64, ModeAddress)>,
+    returns: ReturnSearch<ModeAddress>,
+    has_alternate: bool,
+}
+
+impl Proof {
+    fn revisit(&mut self, item: Item, pending: &mut Vec<Item>) -> bool {
+        let Some(insn) = self.decoded.get_mut(&item.location) else { return false };
+        if item.called && !insn.called {
+            insn.called = true;
+            push_targets(item, insn.successors(), pending);
+        }
+        true
+    }
+
+    fn record(
+        &mut self,
+        item: Item,
+        len: u32,
+        mut flow: Classified,
+        callee: Option<ModeAddress>,
+        hint: u32,
+        ops: &[RawOp],
+        pending: &mut Vec<Item>,
+    ) {
+        if let Some(next) = flow.fall_through.filter(|&next| {
+            (flow.flow.is_call || flow.flow.kind == FlowKind::CallOther)
+                && !ops.iter().any(|op| {
+                    op.opcode == OpCode::CPUI_CBRANCH && absolute_branch_target(op) == Some(next)
+                })
+        }) {
+            flow.fall_through = None;
+            if let Some(callee) = callee {
+                self.held.push((item.location, next, callee));
+            }
+        }
+        push_successors(item, &flow, pending);
+        self.has_alternate |= item.location.mode != hint;
+        self.decoded.insert(item.location, ProofInsn {
+            len,
+            called: item.called,
+            returns: return_evidence(flow.flow, false),
+            branches: SmallVec::from_slice(flow.branches()),
+            fall_through: flow.fall_through,
+        });
+    }
+
+    /// Like the object walk, give callees a chance to establish a return.
+    /// Unlike the object walk, an unresolved or budget-exhausted edge supplies
+    /// no proof. Charge blocked-edge reconsideration against the same budget.
+    fn resume(&mut self, pending: &mut Vec<Item>, budget: &mut usize) -> bool {
+        self.held.retain(|&(caller, next, callee)| {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            if !self.returns.find(callee, budget, false, |at, successors| {
+                let Some(insn) = self.decoded.get(&at) else { return false };
+                if insn.returns {
+                    return true;
+                }
+                successors.extend(insn.successors().map(|&addr| ModeAddress { addr, ..at }));
+                false
+            }) {
+                return *budget != 0;
+            }
+            let insn = self.decoded.get_mut(&caller).expect("held caller is decoded");
+            insn.fall_through = Some(next);
+            pending.push(Item {
+                location: ModeAddress { addr: next, ..caller }, called: insn.called,
+            });
+            false
+        });
+        !pending.is_empty()
+    }
+
+    /// A seed's initial hint is weaker than a direct call's mode. When two
+    /// call-backed instruction spans overlap, retain the hint there rather
+    /// than treating the opposite-mode decode as the only one with evidence.
+    fn mode_paints(self, coverage: &[(u64, u64)], hint: u32) -> Vec<ContextPaint> {
+        if !self.has_alternate {
+            return Vec::new();
+        }
+        let mut hint_spans = Vec::new();
+        let mut alternate = Vec::new();
+        for (at, insn) in self.decoded {
+            if !insn.called {
+                continue;
+            }
+            let spans = if at.mode == hint { &mut hint_spans } else { &mut alternate };
+            spans.push((at.addr, at.addr + u64::from(insn.len)));
+        }
+        if alternate.is_empty() {
+            return Vec::new();
+        }
+        merge_spans(&mut hint_spans);
+        alternate.sort_unstable();
+        let mut opposing = hint_spans.into_iter().peekable();
+        alternate.retain(|&(start, end)| {
+            while opposing.peek().is_some_and(|&(_, hi)| hi <= start) {
+                opposing.next();
+            }
+            !opposing.peek().is_some_and(|&(lo, _)| lo < end)
+        });
+        merge_sorted_spans(&mut alternate);
+        let mut paints = Vec::new();
+        for (addr, end) in alternate {
+            paints.push(ContextPaint { addr, end: Some(end), var: "TMode", value: hint ^ 1 });
+            if in_exec(coverage, end) {
+                paints.push(ContextPaint { addr: end, end: Some(end + 1), var: "TMode", value: hint });
+            }
+        }
+        paints
+    }
+}
+
+fn contains_span(coverage: &[(u64, u64)], addr: u64, len: u64) -> bool {
+    let index = coverage.partition_point(|&(lo, _)| lo <= addr);
+    index != 0 && addr.checked_add(len).is_some_and(|end| end <= coverage[index - 1].1)
+}
+
+fn proof_coverage(ranges: &[(u64, u64)]) -> Cow<'_, [(u64, u64)]> {
+    if ranges.len() <= 1 {
+        return Cow::Borrowed(ranges);
+    }
+    let mut coverage = ranges.to_vec();
+    merge_spans(&mut coverage);
+    Cow::Owned(coverage)
+}
+
+fn merge_spans(spans: &mut Vec<(u64, u64)>) {
+    spans.sort_unstable();
+    merge_sorted_spans(spans);
+}
+
+fn merge_sorted_spans(spans: &mut Vec<(u64, u64)>) {
+    let mut used = 0;
+    for i in 0..spans.len() {
+        let (start, end) = spans[i];
+        if used != 0 && start <= spans[used - 1].1 {
+            spans[used - 1].1 = spans[used - 1].1.max(end);
+        } else {
+            spans[used] = (start, end);
+            used += 1;
+        }
+    }
+    spans.truncate(used);
+}

@@ -9364,8 +9364,8 @@ Neither of the two things that actually find functions needs that metadata, so
 both run over the raw loader's synthetic `CODE` section instead. A **linear
 call-target sweep** decodes each executable range end to end and collects the
 statically derivable target of every direct call, dropping targets outside the
-executable ranges; on a failed or zero-length decode it advances by the code
-space's addressable unit rather than stopping, so a run of data costs
+executable ranges; on a failed or zero-length decode it advances to the next
+instruction-alignment boundary rather than stopping, so a run of data costs
 resynchronization instead of the rest of the range. Those targets join the
 caller's seeds as roots of the ordinary recursive descent, which decodes each
 for real and promotes the direct-call closure. Seeds are never dropped, so the
@@ -9379,6 +9379,38 @@ painted any whole-image mode claim), and the PPC64 local-entry fold is empty.
 The gap-filling AIF walk is not run: it needs at least 20 already-discovered
 functions to build its prologue fingerprint histogram, which is a corpus a raw
 image does not have until this pass has already produced one.
+
+On raw 32-bit ARM, `--isa arm|thumb` supplies the initial mode, not a
+restriction on the modes direct calls can reach. The established stateful
+sweep and its descent run in private context. This preserves their entry
+candidates even when the input mode is wrong, but their mode and Thumb IT
+writes never become program context. When either traversal wrote context, a
+separate descent starts from the explicit seeds, without using the sweep's
+decodes. An ordinary `BL` carries the caller's mode, as do branches and
+fall-through; a direct `BLX` takes the mode it commits at its callee alone. A
+seed visited in the input mode can still be visited in the opposite mode
+through a call, regardless of address or seed order. A32 proof decodes start
+on word boundaries; Thumb proof decodes start on halfword boundaries. Each
+decoded instruction must fit in contiguous executable coverage, which may
+span adjacent mapped regions but not a hole or a non-executable region.
+An unconditional call's continuation is followed only after a bounded
+search finds a return through already proven flow; a predicated call can
+also reach its continuation by skipping the call. An unresolved transfer
+does not supply this proof. When call-backed instructions in opposing modes
+overlap, leave the overlapping alternate-mode instructions unpainted. A
+seed's input hint alone does not contradict a call-backed mode.
+
+Decoded opposite-mode spans are applied after the initial input mode at
+analysis commit; code that the explicit seeds cannot reach retains the input
+mode. Neither the candidate sweep nor these context facts prove that
+unreferenced bytes are code, or infer an alternate entry mode without
+reachable interworking.
+
+Against main `b71f54cba`, paired raw `functions --jobs 1` runs on the
+Debian 12 armhf `ldconfig` text and QEMU ARM U-Boot 2023.01 kept identical
+entry addresses, names, and sizes with either explicit ISA. The median of
+five warm runs for each input and ISA was 10–12% faster with the
+inventory-only walk in the Cargo test profile on one x86-64 CPU.
 
 Because a seed no longer bounds the run, `--entry` seeds a raw load without
 *selecting*: with a discovered inventory beyond it, an entry that also filtered
