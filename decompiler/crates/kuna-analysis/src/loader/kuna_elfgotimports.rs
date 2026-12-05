@@ -44,6 +44,41 @@ pub(crate) fn function_slots(file: &object::File) -> Vec<(u64, Vec<u8>)> {
     slots
 }
 
+/// Default-visible definitions that x86 ELF function slots may bind to a
+/// different implementation. A protected slot keeps its value after relocation,
+/// but the dynamic linker can choose an implementation outside this image.
+pub(crate) fn interposable_function_entries(file: &object::File) -> std::collections::BTreeSet<u64> {
+    use object::{ObjectSymbolTable, SymbolFlags};
+    let mut entries = std::collections::BTreeSet::new();
+    if file.kind() != object::ObjectKind::Dynamic
+        || file.format() != object::BinaryFormat::Elf
+        || !matches!(file.architecture(), object::Architecture::I386 | object::Architecture::X86_64)
+    {
+        return entries;
+    }
+    let Some((_, glob_dat, jump_slot)) = crate::loader::kuna_dynrelocs::reloc_triple(file.architecture()) else {
+        return entries;
+    };
+    let (Some(relocs), Some(symbols)) = (file.dynamic_relocations(), file.dynamic_symbol_table()) else {
+        return entries;
+    };
+    for (_, reloc) in relocs {
+        let RelocationFlags::Elf { r_type } = reloc.flags() else { continue };
+        if r_type != glob_dat && r_type != jump_slot {
+            continue;
+        }
+        let RelocationTarget::Symbol(index) = reloc.target() else { continue };
+        let Ok(symbol) = symbols.symbol_by_index(index) else { continue };
+        let SymbolFlags::Elf { st_info, st_other } = symbol.flags() else { continue };
+        if !symbol.is_undefined() && !symbol.is_local() && st_other & 3 == object::elf::STV_DEFAULT
+            && matches!(st_info & 15, object::elf::STT_FUNC | object::elf::STT_NOTYPE)
+        {
+            entries.insert(symbol.address());
+        }
+    }
+    entries
+}
+
 /// On x86 a call through a function slot takes the slot's facts directly, so a
 /// writable slot, which the program can reassign after relocation, gets none of
 /// them; it keeps its import name, as a data slot does.
