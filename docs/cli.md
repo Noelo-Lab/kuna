@@ -5842,6 +5842,10 @@ against a `libc.a` database it keeps only a few percent of the correct names.
 A name strict declines still counts against a different FLIRT name at that
 address.
 
+For Ghidra `.fidbf` and `.fidb` databases, Kuna honors mandatory record
+restrictions before proposing a name. A record that requires call relationships
+is not used for naming when that evidence is unavailable.
+
 ### Which database applies, and what a run says about it
 
 A `.fid` header records the language (`--lang`) and compiler spec (`--cspec`)
@@ -5854,6 +5858,9 @@ applies to an `x86:LE:64:default` gcc image, while an `AARCH64:LE:64:v8A` or
 defines applies to nothing. The `.ldefs` facts are not always the id's fields:
 `MIPS:BE:64:64-32addr` has a 32-bit address size, and `ARM:LEBE:32:v8LEInstruction`
 and `AARCH64:BE:64:v8A` have little-endian instructions.
+Kuna applies this rule to each Ghidra library separately. It reads Ghidra
+databases without a Ghidra installation. A packed `.fidb` declaring more than
+128 MiB of uncompressed data is rejected before decompression.
 
 `kuna fid build` refuses an object whose own language, the one kuna decodes it
 with, `--lang` does not apply to: it exits 1 without writing the database, and an
@@ -5870,7 +5877,7 @@ became of it:
 | `loaded` | Read, applies to the image, matched against. |
 | `missing` | No file at that path. |
 | `unreadable` | The path exists but cannot be read (a directory, no permission). |
-| `invalid` | Not a kuna `.fid` (bad magic, unsupported version, truncated). |
+| `invalid` | Unrecognized, incompatible format version, or malformed database. |
 | `incompatible` | A valid database whose language does not apply to the image. |
 
 Every status but `loaded` is printed once on stderr (by the text `decompile` too,
@@ -5887,8 +5894,10 @@ warning: FID database /work/aarch64.fid: database language AARCH64:LE:64:v8A (AA
 The `--json` documents of `functions`, `functions --summary`, `decompile` and
 `decompile-all` carry a top-level `fid_databases` array with one
 `{path, status, records, language, compiler_spec, reason}` per configured
-database. `records`, `language` and `compiler_spec` come from the header and are
-`null` when it was not read; `reason` is `null` for `loaded`. The `--summary`
+database. `records` is the number of indexed records; `language` and
+`compiler_spec` describe the Kuna header or a representative Ghidra library.
+These fields are `null` when the database could not be read; `reason` is `null`
+for `loaded`. The `--summary`
 document also lists the stderr sentence in `warnings`, and its text form prints
 `fid database\t<status>\t<records>\t<path>`. The key is absent when no database
 is configured or FID did not run, so those documents are unchanged. FID runs when
@@ -5899,61 +5908,74 @@ its fingerprint had no unique match; beside any other status, nothing was looked
 
 ### Build a FID database
 
-When an input symbol has a nonzero size, `kuna fid build` clips its linear
-decode to that size and the next function entry. ARM32 Thumb function symbols
-are decoded in Thumb mode at their even address. Symbols without a size retain
-the next-entry approximation. Rebuilding an older database can change its
-records because trailing padding is no longer included; existing databases
-remain readable, but need rebuilding to benefit from the new extents.
+Build and lookup walk reachable instructions, bounded by the next function
+entry. They include direct branches and proven switch cases, and decline to
+fingerprint functions with unresolved indirect jumps. ARM32 Thumb symbols
+decode in Thumb mode at their even address. Rebuild version-1 Kuna `.fid`
+databases from the original inputs; their fingerprints are incompatible.
 
 ### `kuna fid query` — candidates for an address, without renaming
 
-`kuna fid query <binary> --db <file.fid> --addr <address|@FILE> [--addr <address|@FILE> ...] --json`
+`kuna fid query <binary> --db <database> --addr <address|@FILE> [--addr <address|@FILE> ...] --json`
 reports full-hash candidates without renaming. Addresses are hex, `0x` optional.
 `--addr @FILE` reads them one per line, in the format `decompile-all --addr @FILE` reads.
-The kuna `.fid` database must apply to the binary (see above); Ghidra `.fidbf`
-is not supported.
+Kuna accepts `.fid`, `.fidbf`, and `.fidb` databases. Only compatible libraries
+from a Ghidra database contribute candidates.
+
+For a raw image, supply the SLEIGH target and the address of file offset zero.
+The `--addr` values seed discovery. Raw ARM32 also requires `--isa arm|thumb`;
+an odd Thumb pointer selects its underlying even address.
+
+```bash
+kuna fid query ./rom.bin --db ./library.fidb --addr 0x329 --raw-image \
+  --target ARM:LE:32:v7 --base 0 --isa thumb --json
+```
+
+For automatic naming, give `kuna functions` the same raw mapping, an explicit
+`--entry`, `--option listing on --option fid on`, and the database in `kuna_fid_db`.
 
 For one address, the JSON root contains `binary`, `database`, `requested_address`,
 `address`, `entry_source`, `instruction_boundary`, `identity_verified`, `status`
 and `candidates`. `requested_address` is the input; for an ARM32 Thumb pointer
 `address` has its low bit cleared. `entry_source` is `discovered` when the initial
 Listing already has a function there, or `user_supplied` when the query adds it.
+Raw query addresses are always `user_supplied` seeds.
 `instruction_boundary` is `instruction_start`, `inside_instruction`, `undecoded`,
 or `non_executable`, according to the initial Listing. These are analysis facts,
 not proof that the address is a function entry.
 
 Status `single_candidate` means the full-hash bucket has one distinct name;
 `ambiguous` means multiple names and `no_match` an empty bucket. These three also
-carry `database_format` (`kuna_fid`), `language`, `match_basis` (`full_hash`) and
+carry `database_format` (`kuna_fid` or `ghidra_fid`), `language`, `match_basis` (`full_hash`) and
 the function's own `full_hash`, `specific_hash` and `code_unit_size`; each candidate
 is `{name, specific_hash, specific_hash_matches, code_unit_size, code_unit_size_matches}`, sorted by name.
+Ghidra candidates also carry `ghidra_flags`; the query lists candidates before
+applying the automatic naming policy.
 `identity_verified` is always false: even a single candidate can be wrong, and
 functions whose masked bodies are identical share a bucket, so one name can be
 reported at several addresses. Specific hashes are reported for comparison and do
 not decide the match. The result summarizes their agreement as
 `specific_hash_evidence`: `matching_candidate`, `no_candidate_matches`, or
 `no_candidates`. `unavailable` includes a `reason`, such as `too_short` (fewer
-code units than FID hashes), `mask_failed` (an instruction did not decode) or
-`decode_context_mismatch` (the ARM32 decode context no longer reproduced the
-Listing). Malformed or incompatible input is an error.
+code units than FID hashes), `mask_failed` (an instruction did not decode),
+`decode_context_mismatch` (ARM32 context no longer reproduced the decode), or
+`unresolved_computed_jump` (switch targets could not be proven). Malformed or
+incompatible input is an error.
 
 For multiple addresses the root is `{binary, database, queries}`; `queries`
 contains results in input order, including duplicate addresses. An address that
 cannot be queried has `status: "error"` and a `reason`; a database or binary
-error fails the command. One address retains the single-result JSON shape. The
-input and database are loaded once, and discovered functions share the Listing.
-Other addresses get separate Listings, and each query uses a scoped decode
-context to avoid changing another result; each such address therefore costs one
-more walk of the whole image. The query's Listing is seeded from the container
-alone, so `kuna functions` can name entries it reports as `user_supplied`. The
-Listing uses a contiguous-entry approximation and does not account for
-relocations; relocatable query targets are unsupported.
+error fails the command. One address retains the single-result JSON shape. Raw
+addresses share one partition seeded by the whole batch; an invalid raw seed
+fails the load. On object images, discovered functions share the initial
+Listing. Each added entry needs a separate walk and scoped decode context. The
+initial Listing is seeded from the container alone, so `kuna functions` can name
+entries the query reports as `user_supplied`. Relocatable query targets are
+unsupported.
 
-Exit codes: `0` the document was written (whatever each `status`); `1` the binary
-or database could not be read or loaded (a relocatable object included), the
-database language differs, or the single queried address is not a decodable
-entry; `2` a malformed command line, with the usage block.
+Exit codes: `0` the document was written; inspect each result's `status`.
+`1` the binary or database could not be loaded, a raw seed is out of range, or a
+single linked-image address is not a decodable entry. `2` malformed command line.
 
 ## `kuna flirt make` — write FLIRT `.pat` and `.sig` files
 
