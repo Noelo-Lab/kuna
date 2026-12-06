@@ -762,15 +762,29 @@ fn prologue_push(data: &Funcdata, store: OpId, proto: &crate::fspec::FuncProto) 
 /// `version_etc(FILE *,char const *,char const *,char const *,...)` would come
 /// out with fourteen parameters. A read that only stores the register does not
 /// count: clang's `push %rax` reserves an aligned stack slot, and is no
-/// `test %al,%al`. Also read by [`crate::p4_calls::kuna_calleereadarg`].
+/// `test %al,%al`.
 pub(crate) fn tests_the_vararg_count(data: &Funcdata) -> bool {
-    vararg_count_read(data, false)
+    vararg_count_read(data, false, true)
+}
+
+/// [`tests_the_vararg_count`] without the reads an op makes whose result does
+/// not depend on the register ([`reads_formally`]): `xor %eax,%eax` and `pxor
+/// %xmm0,%xmm0` zero it, and are no `test %al,%al`. What the callee-read rule
+/// asks of the calling function (`kuna_calleereadarg`). `passthrough` still
+/// counts them: its vararg-tail statement (`kuna_varargtail`) reads every
+/// argument of a call the function set up as variadic as one a caller may
+/// leave unset, so a wrapper that zeroes `eax` for its own variadic call
+/// (gnulib `dup_safer`, `return fcntl(fd, F_DUPFD, 3)`) would state its `fd`
+/// optional, and every caller would drop it.
+pub(crate) fn reads_the_vararg_count(data: &Funcdata) -> bool {
+    vararg_count_read(data, false, false)
 }
 
 /// Does the entry block read the return-only register before writing it,
-/// counting a read by a `STORE` of its value only with `stores`? An injected
-/// no-op moves nothing: a MIPS mode switch's `v0 = v0` is no such read.
-fn vararg_count_read(data: &Funcdata, stores: bool) -> bool {
+/// counting a read by a `STORE` of its value only with `stores`, and a formal
+/// read ([`reads_formally`]) only with `formal`? An injected no-op moves
+/// nothing: a MIPS mode switch's `v0 = v0` is no such read.
+fn vararg_count_read(data: &Funcdata, stores: bool, formal: bool) -> bool {
     if data.bblocks_get_size() == 0 {
         return false;
     }
@@ -786,8 +800,9 @@ fn vararg_count_read(data: &Funcdata, stores: bool) -> bool {
             cur = o.basic_neighbours().1;
             continue;
         }
+        let skip = !formal && reads_formally(data, op);
         for i in 0..o.num_input() {
-            if !stores && ((i == 2 && o.code() == OpCode::CPUI_STORE) || only_stored(data, op)) {
+            if skip || (!stores && ((i == 2 && o.code() == OpCode::CPUI_STORE) || only_stored(data, op))) {
                 continue;
             }
             let Some(v) = o.get_in(i).and_then(|v| data.vbank().get(v)) else { continue };
@@ -807,6 +822,33 @@ fn vararg_count_read(data: &Funcdata, stores: bool) -> bool {
         cur = o.basic_neighbours().1;
     }
     false
+}
+
+/// Does `op` combine one storage with itself into a result that does not
+/// depend on its value: `xor %eax,%eax` and `pxor %xmm0,%xmm0` zeroing a
+/// register, or the flags `sub %eax,%eax` computes from it first? Its reads are
+/// formal, as the callee entry decode scores them, and are no `test %al,%al`.
+/// `and`/`or` of a register with itself keep its value and are still reads.
+fn reads_formally(data: &Funcdata, op: OpId) -> bool {
+    let Some(o) = data.obank().get(op) else { return false };
+    if o.num_input() != 2 {
+        return false;
+    }
+    let storage = |i: int4| o.get_in(i).and_then(|v| data.vbank().get(v)).map(|v| (v.get_addr().clone(), v.get_size()));
+    let (Some(a), Some(b)) = (storage(0), storage(1)) else { return false };
+    a == b
+        && matches!(
+            o.code(),
+            OpCode::CPUI_INT_XOR
+                | OpCode::CPUI_INT_SUB
+                | OpCode::CPUI_INT_LESS
+                | OpCode::CPUI_INT_SLESS
+                | OpCode::CPUI_INT_LESSEQUAL
+                | OpCode::CPUI_INT_SLESSEQUAL
+                | OpCode::CPUI_INT_EQUAL
+                | OpCode::CPUI_INT_NOTEQUAL
+                | OpCode::CPUI_INT_SBORROW
+        )
 }
 
 /// Is `op` a COPY into a temporary that only STOREs of the same instruction
@@ -1982,6 +2024,13 @@ pub fn capture(fc: &mut FuncCallSpecs, data: &Funcdata) -> Option<PendingPassThr
     }
     let body_blocked = !candidates.is_empty() && body_boundary_loaded(fc, data);
     (!candidates.is_empty()).then_some(PendingPassThrough { op, candidates, body_blocked })
+}
+
+/// Does this pass forward `vn`, read by the call `fc` at `[addr, addr+size)`:
+/// the function's own value there, which the callee takes ([`stated_width`])?
+/// Such a register is one [`capture`] records and [`extend_pending`] adds.
+pub(crate) fn forwards(data: &Funcdata, fc: &FuncCallSpecs, vn: VarnodeId, addr: &Address, size: int4) -> bool {
+    carries_own_value(data, fc.get_op(), vn, addr, size) && stated_width(data, fc, addr, size).is_some()
 }
 
 /// Is `vn`, read by the call `op` at `[addr, addr+size)`, the function's own

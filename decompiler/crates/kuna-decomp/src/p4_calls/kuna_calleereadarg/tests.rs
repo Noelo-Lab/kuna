@@ -226,6 +226,25 @@ fn a_last_register_pushed_beneath_another_is_no_variadic_save() {
     assert!(!may_save_varargs(&named, &last));
 }
 
+/// The callee's entry by the same test: nuttx `env_removevar(env, index)`
+/// opens with gcc's `push {r3, r4, r5, lr}` pad and reads `r1` as an index, so
+/// `r1` is its argument. A `push {r2, r3}` of its own stores the last register
+/// highest, the save `va_arg` reads, and still declines.
+#[test]
+fn a_callee_that_pushes_the_last_register_beneath_another_still_takes_what_it_reads() {
+    let reg = reg_space();
+    let last = loc(&reg, 0x88);
+    let (a, s) = loc(&reg, 0x10);
+    let pad = body(&[0x10, 0x88], true).with_stored_below_byte(0x88);
+    assert!(!reads_last(&pad, &last));
+    assert!(reads_as_argument(&pad, &a, s, Some(&last), false));
+    let save = body(&[0x10, 0x88], true).with_stored_top_byte(0x88);
+    assert!(reads_last(&save, &last));
+    assert!(!reads_as_argument(&save, &a, s, Some(&last), false));
+    let oz = body(&[0x10, 0x80, 0x88], true).with_stored_below_byte(0x80).with_stored_below_byte(0x88);
+    assert!(reads_last(&oz, &last));
+}
+
 /// clang -Oz reserves stack by pushing dead registers (`sub sp, #12; push {r3,
 /// r4, lr}`) and then saves `r1`-`r3` with `stm r0!, {r1, r2, r3}`, or the
 /// last one alone with `str r3, [sp, #20]`: the pad beside a save is still a
