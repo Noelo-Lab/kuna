@@ -20,8 +20,14 @@
 //! heritage joins it into (SUBPIECE and PIECE), so a slot that is half of an
 //! earlier call's `double` is read at its own offset.
 //!
+//! Lined-up slots also change how heritage cuts a call's tail: an earlier
+//! call's `double` across two slots joins two arguments into one range
+//! ([`split_tail_pieces`] takes it apart) or refines one 8-byte argument into
+//! two slot writes ([`join_tail_halves`] puts it back), as the call's format
+//! reads it ([`format_layout`]).
+//!
 //! Slots line up only where the stack pointer is known after every call, so
-//! the rule applies only in a function whose every call has an exact pop
+//! the rules apply only in a function whose every call has an exact pop
 //! ([`crate::p4_calls::kuna_calleeprotostack::every_pop_exact`]). Elsewhere a
 //! guessed pop shifts one path's slots against another's, and a slot the
 //! caller wrote would read as an earlier call's.
@@ -178,6 +184,60 @@ pub fn stale(data: &Funcdata, vn: VarnodeId) -> bool {
     false
 }
 
+/// The callee-relative extent of each argument the format of the locked
+/// variadic call `fc` consumes past its named parameters, in `width`-byte
+/// slots, or `None` when the format is not a constant, immutable printf string
+/// this reading covers ([`super::kuna_vfpstackvararg::conversions`]). A
+/// `double` and a 64-bit integer take 8 bytes. A long double's size depends on
+/// the C library, so a format that may name one is not read.
+fn format_layout(data: &Funcdata, fc: &crate::fspec::FuncCallSpecs, width: int4) -> Option<Vec<(i64, int4)>> {
+    use super::kuna_vfpstackvararg::Arg;
+    let format = fc.proto().get_param(fc.proto().num_params().checked_sub(1)?)?;
+    if fc.get_name().contains("scanf")
+        || !format.get_type()?.get_ptr_to().is_some_and(|t| t.get_size() == 1 && t.is_char_print())
+    {
+        return None;
+    }
+    let active = fc.active_input();
+    let index = active.which_trial(&format.get_address(), format.get_size());
+    if index < 0 {
+        return None;
+    }
+    let call = data.obank().get(fc.get_op())?;
+    let vn = call.get_in(active.get_trial(index).get_slot())?;
+    let (value, size) = super::kuna_varargforward::constant_value(data, vn, 0)?;
+    let bytes = super::kuna_formatwitness::pointed_readonly_format(data, value, size, call.get_addr())?;
+    if bytes.windows(2).any(|w| w[0] == b'L' && b"fFeEgGaA".contains(&w[1])) {
+        return None;
+    }
+    let mut at = named_end(data, fc)?;
+    let mut layout = Vec::new();
+    for arg in super::kuna_vfpstackvararg::conversions(&bytes)? {
+        let bytes = if arg == Arg::Word { width } else { 8 };
+        let bytes = (bytes + width - 1) / width * width;
+        layout.push((at, bytes));
+        at += bytes as i64;
+    }
+    Some(layout)
+}
+
+/// The value `lo` and `hi` are consecutive `width`-byte pieces of, and the
+/// offset of `lo` in it: each is a SUBPIECE of the same Varnode.
+fn pieces_of(data: &Funcdata, lo: VarnodeId, hi: VarnodeId, width: int4) -> Option<(VarnodeId, u64)> {
+    let piece = |vn: VarnodeId| {
+        let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
+        let at = data.vbank().get(op.get_in(1)?)?;
+        (op.code() == OpCode::CPUI_SUBPIECE && at.is_constant()).then(|| (op.get_in(0), at.get_offset()))
+    };
+    let ((Some(whole), at), (Some(other), next)) = (piece(lo)?, piece(hi)?) else { return None };
+    (whole == other && next == at + width as u64).then_some((whole, at))
+}
+
+/// Is `vn` a value rather than a stack range heritage joined: not stack storage?
+fn is_value(data: &Funcdata, vn: VarnodeId) -> bool {
+    data.vbank().get(vn).is_some_and(|v| v.get_space().get_type() != spacetype::IPTR_SPACEBASE)
+}
+
 /// Split each variadic tail trial that heritage joined across slots back into
 /// the slot-sized pieces the caller wrote, the first arm of upstream
 /// `ActionParamDouble` (`coreaction.cc:1641`) for the tail of a locked
@@ -185,8 +245,9 @@ pub fn stale(data: &Funcdata, vn: VarnodeId) -> bool {
 /// value is a PIECE splits at the low piece. Another call's `double` written
 /// over two slots joins them into one range, and without the split the two
 /// pointers wine's `TRACE("%p, %p\n",iface,stream)` passes print as one
-/// `CONCAT44`. A value written whole (a `double` stored with `fstp`) is no
-/// PIECE and stays one argument. Only in a function whose every pop is exact.
+/// `CONCAT44`. The split stays out of an argument the call's format reads as
+/// 8 bytes ([`format_layout`]), and, without a format to read, out of the two
+/// halves of one value. Only in a function whose every pop is exact.
 pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
     let mut count = 0;
     let mut exact: Option<bool> = None;
@@ -197,6 +258,7 @@ pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
         }
         let Some(end) = named_end(data, fc) else { continue };
         let op = fc.get_op();
+        let mut layout: Option<Option<Vec<(i64, int4)>>> = None;
         let mut j = 0;
         while j < data.get_call_specs(i).active_input().get_num_trials() {
             let t = data.get_call_specs(i).active_input().get_trial(j);
@@ -224,6 +286,14 @@ pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
             if split % width != 0 || !data.get_call_specs(i).proto().check_input_split(&addr, size, split) {
                 continue;
             }
+            let at = start + split as i64;
+            let whole = match layout.get_or_insert_with(|| format_layout(data, data.get_call_specs(i), width)) {
+                Some(layout) => layout.iter().any(|&(arg, bytes)| arg < at && at < arg + bytes as i64),
+                None => pieces_of(data, least, most, split).is_some_and(|(value, _)| is_value(data, value)),
+            };
+            if whole {
+                continue;
+            }
             if !*exact.get_or_insert_with(|| crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data)) {
                 return count;
             }
@@ -235,6 +305,122 @@ pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
             count += 1;
             // Look at the low piece again: it may join pieces of its own.
             j -= 1;
+        }
+    }
+    count
+}
+
+/// Two adjacent slot trials of call spec `i` past `end` that hold one
+/// argument: the call's format reads 8 bytes at the lower ([`format_layout`]),
+/// or, without a format to read, they are the two halves of one value. Gives
+/// the lower input slot, the lower trial's address, the value they are pieces
+/// of with the offset of the lower one, and the low and high inputs.
+#[allow(clippy::type_complexity)]
+fn halves_pair(
+    data: &Funcdata,
+    i: int4,
+    end: i64,
+    width: int4,
+    layout: Option<&[(i64, int4)]>,
+) -> Option<(int4, kuna_base::address::Address, Option<(VarnodeId, u64)>, VarnodeId, VarnodeId)> {
+    let fc = data.get_call_specs(i);
+    let active = fc.active_input();
+    let call = data.obank().get(fc.get_op())?;
+    let slot_of = |at: i64| {
+        (0..active.get_num_trials()).map(|j| active.get_trial(j)).find(|t| {
+            let addr = t.get_address();
+            !t.is_checked()
+                && !t.is_unref()
+                && t.get_size() == width
+                && addr.get_space().is_some_and(|s| {
+                    s.get_type() == spacetype::IPTR_SPACEBASE && !s.is_big_endian() && signed(s, addr.get_offset()) == at
+                })
+        })
+    };
+    for j in 0..active.get_num_trials() {
+        let t = active.get_trial(j);
+        let Some(spc) = t.get_address().get_space() else { continue };
+        let start = signed(spc, t.get_address().get_offset());
+        if start < end || start.rem_euclid(width as i64) != 0 {
+            continue;
+        }
+        let Some(lo) = slot_of(start) else { continue };
+        let Some(hi) = slot_of(start + width as i64) else { continue };
+        if (lo.get_slot() - hi.get_slot()).abs() != 1 {
+            continue;
+        }
+        let (Some(lo_vn), Some(hi_vn)) = (call.get_in(lo.get_slot()), call.get_in(hi.get_slot())) else { continue };
+        let pieces = pieces_of(data, lo_vn, hi_vn, width);
+        let joined = match layout {
+            Some(layout) => layout.contains(&(start, 2 * width)),
+            None => pieces.is_some_and(|(value, _)| is_value(data, value)),
+        };
+        if joined {
+            return Some((lo.get_slot().min(hi.get_slot()), lo.get_address().clone(), pieces, lo_vn, hi_vn));
+        }
+    }
+    None
+}
+
+/// Join two adjacent slot trials of a locked variadic call's tail that carry
+/// one argument back into one, the join arm of upstream `ActionParamDouble`
+/// (`coreaction.cc:1641`) for that tail. Exact pops line a `double` or a
+/// 64-bit integer up with the slots an earlier call's `double` covered, and
+/// heritage then refines it into two slot-sized writes:
+/// `mylog(0,"%f %d\n",s[k].d,k)` after `takes_d(k,s->d)` would print the
+/// `double` as two 32-bit halves. The format decides where it can be read
+/// ([`format_layout`]); otherwise only the two halves of one value join. Only
+/// in a function whose every pop is exact.
+pub fn join_tail_halves(data: &mut Funcdata) -> int4 {
+    let mut count = 0;
+    let mut exact: Option<bool> = None;
+    let Some(width) = data.get_arch().manage().get_stack_space().map(|s| s.get_addr_size() as int4) else {
+        return 0;
+    };
+    if width <= 0 {
+        return 0;
+    }
+    for i in 0..data.num_calls() {
+        let fc = data.get_call_specs(i);
+        if !fc.is_input_active() || !fc.is_dotdotdot() || !fc.proto().is_input_locked() {
+            continue;
+        }
+        let Some(end) = named_end(data, fc) else { continue };
+        let op = fc.get_op();
+        let layout = format_layout(data, fc, width);
+        while let Some((slot, addr, pieces, lo, hi)) = halves_pair(data, i, end, width, layout.as_deref()) {
+            if !*exact.get_or_insert_with(|| crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data)) {
+                return count;
+            }
+            if data.get_call_specs_mut(i).get_active_input().join_trial(slot, &addr, 2 * width).is_err() {
+                break;
+            }
+            let at = data.obank().get(op).expect("varargstale: stale call").get_addr().clone();
+            let joined = match pieces {
+                Some((value, 0)) if data.vbank().get(value).is_some_and(|v| v.get_size() == 2 * width) => value,
+                Some((value, offset)) => {
+                    let sub = data.new_op(2, at);
+                    data.op_set_opcode(sub, crate::typeop::type_op_for(OpCode::CPUI_SUBPIECE));
+                    let _ = data.op_set_input(sub, value, 0);
+                    let c = data.new_constant(4, offset);
+                    let _ = data.op_set_input(sub, c, 1);
+                    let out = data.new_unique_out(2 * width, sub).expect("varargstale: joined output");
+                    data.op_insert_before(sub, op);
+                    out
+                }
+                None => {
+                    let piece = data.new_op(2, at);
+                    data.op_set_opcode(piece, crate::typeop::type_op_for(OpCode::CPUI_PIECE));
+                    let _ = data.op_set_input(piece, hi, 0);
+                    let _ = data.op_set_input(piece, lo, 1);
+                    let out = data.new_unique_out(2 * width, piece).expect("varargstale: joined output");
+                    data.op_insert_before(piece, op);
+                    out
+                }
+            };
+            let _ = data.op_set_input(op, joined, slot);
+            data.op_remove_input(op, slot + 1);
+            count += 1;
         }
     }
     count

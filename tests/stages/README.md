@@ -513,8 +513,13 @@ call's, and `conv`, which frees its call's argument with `pop edx`, returns
 its pointer instead of `CONCAT44`, as do `next1` and `pcallk`, whose epilogue
 pops their last call's argument slot into EDX. `tempo` passes the variadic
 `trace` two pointers in slots its next call writes a `double` across; they stay
-two arguments and the `double` stays one. Every assertion but the eighth, which
-pins the `double`, fails without the guards.
+two arguments and the `double` stays one. `wide` passes `trace` a `double` and
+a `long long` (`%lld` and `%I64d`) from a struct in the slots an earlier call's
+`double` covered, and each stays one argument. `setloc` (-O0) calls the
+`setlocale` import through EAX after two declared callees whose returns prove
+their pops, and passes it `locale`, not the earlier call's last argument.
+Every assertion but the eighth, which pins the `double`, fails without the
+guards.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the

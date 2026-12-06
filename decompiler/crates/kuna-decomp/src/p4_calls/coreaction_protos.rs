@@ -1249,9 +1249,10 @@ impl Action for ActionParamDouble {
         Some(Box::new(ActionParamDouble { base: self.base.clone() }))
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
-        // (kuna) `varargstale`: the first arm below, for the variadic tail of
-        // a locked call in a function whose every pop is exact.
+        // (kuna) `varargstale`: both arms below, for the variadic tail of a
+        // locked call in a function whose every pop is exact.
         self.base.count += crate::p4_calls::kuna_varargstale::split_tail_pieces(data);
+        self.base.count += crate::p4_calls::kuna_varargstale::join_tail_halves(data);
         // C++ coreaction.cc:1641 — ActionParamDouble::apply. Over each call spec:
         //   - when fc->isInputActive(): walk active trials; for a checked,
         //     stack-relative, PIECE-written trial, splitTrial + reorder op inputs

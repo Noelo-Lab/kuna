@@ -190,13 +190,38 @@ pub fn settle_declared_pops(data: &mut crate::funcdata::Funcdata) {
     if taken.is_empty() {
         return;
     }
-    let exact = (0..data.num_calls()).all(|i| taken.iter().any(|&(t, _)| t == i) || pop_exact(data, i));
+    let exact = (0..data.num_calls())
+        .all(|i| taken.iter().any(|&(t, _)| t == i) || pop_exact(data, i) || declared_import_call(data, i));
     if exact {
         return;
     }
     for (i, declared) in taken {
         data.get_call_specs_mut(i).proto_mut().set_extra_pop(declared);
     }
+}
+
+/// Will call spec `i`, through a register its own block loads from an
+/// import's slot (gcc -O0's `mov eax,[__imp_X]; call eax`), take that
+/// import's declaration with a stated pop once `ActionDeindirect` resolves it
+/// ([`crate::p4_calls::kuna_slotdeindirect::declared`])? Its pop is then exact.
+fn declared_import_call(data: &crate::funcdata::Funcdata, i: int4) -> bool {
+    let fc = data.get_call_specs(i);
+    if fc.proto().is_input_locked() {
+        return false;
+    }
+    let Some(slot) = crate::p4_calls::kuna_slotdeindirect::register_slot(data, fc.get_op()) else {
+        return false;
+    };
+    if !crate::p6_variables::kuna_calleepop::is_imported(data, &slot) {
+        return false;
+    }
+    let Some((name, entry, proto)) = data.get_arch().query_function(&slot) else { return false };
+    let fp = if proto.is_input_locked() {
+        Some(proto)
+    } else {
+        crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name)
+    };
+    fp.is_some_and(|fp| fp.get_extra_pop() != EXTRAPOP_UNKNOWN)
 }
 
 /// The callee-frame offset at and above which a declared callee's stack contract

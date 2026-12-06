@@ -6,11 +6,14 @@
    frees ctor's argument with `pop edx` and returns its own in EAX; tempo
    passes trace two pointers in the slots its second call writes a double
    across; next1 and pcallk (assembly) pop into EDX the slot that held their
-   last call's argument.
+   last call's argument; wide passes trace a double and a long long from a
+   struct in the slots an earlier call's double covered; setloc (-O0) calls
+   the setlocale import through EAX after two calls whose pops their returns
+   prove.
 
    Build (MinGW-w64 GCC 15.2.0): i686-w64-mingw32-gcc -O2 -g -fno-inline
           -nostdlib -Wl,-e,__start -o dwarfpop_vararg_pe_i386.exe
-          dwarfpop_vararg_pe_i386.c */
+          dwarfpop_vararg_pe_i386.c -lmsvcrt */
 typedef __builtin_va_list va_list;
 #define va_start(v, l) __builtin_va_start(v, l)
 #define va_end(v) __builtin_va_end(v)
@@ -208,6 +211,51 @@ void tempo(struct state *L, void *iface, void *stream, const double *t)
     sink = L->top;
 }
 
+struct rec { int k; double d; long long q; };
+
+__attribute__((noinline, noclone)) void takes_d(int k, double d)
+{
+    sink = k + (int)d;
+}
+
+void wide(struct state *L, struct rec *s, int k)
+{
+    takes_d(k, s->d);
+    trace(L, "%f %d\n", s[k].d, k);
+    takes_d(k, s->d);
+    trace(L, "%lld|%d\n", s[k].q, k);
+    takes_d(k, s->d);
+    trace(L, "%I64d|%d\n", s->q, k);
+}
+
+__declspec(dllimport) char *__cdecl setlocale(int category, const char *locale);
+
+__attribute__((noinline, noclone)) const char *optstring(struct state *L, int narg, const char *def, unsigned *l)
+{
+    return narg > L->top ? def : L->buf + (l ? *l : 0);
+}
+
+__attribute__((noinline, noclone)) int checkoption(struct state *L, int narg, const char *def, const char *const lst[])
+{
+    return narg + (def != 0) + (lst[0] != 0) + L->top;
+}
+
+__attribute__((noinline, noclone)) void pushstring(struct state *L, const char *s)
+{
+    L->top += s != 0;
+}
+
+static const int cats[] = { 0, 1, 2 };
+static const char *const catnames[] = { "all", "collate", 0 };
+
+__attribute__((optimize("O0"))) int setloc(struct state *L)
+{
+    const char *l = optstring(L, 1, 0, 0);
+    int op = checkoption(L, 2, "all", catnames);
+    pushstring(L, setlocale(cats[op], l));
+    return 1;
+}
+
 static const struct reg regs[] = { { "f", 0 }, { 0, 0 } };
 
 void _start(void)
@@ -222,4 +270,7 @@ void _start(void)
     static const double t = 120.0;
     tempo(&L, &ar, &s, &t);
     sink = next1(&L, 3) + pcallk(&L, 1, 2);
+    static struct rec recs[2] = { { 1, 2.5, 7 }, { 2, 3.5, 9 } };
+    wide(&L, recs, 1);
+    sink = setloc(&L);
 }

@@ -5335,6 +5335,15 @@ arguments are read. In a MinGW function that calls `lstrcpyA` and `htons`
 through registers, `lstrcpyA` lost both its arguments, and a callee without
 debug information read the last two of its three as one. This is the rule
 `calleepurge` already applies to its own proven pops (`every_pop_settled`).
+A call through a register that its own block loads from an import's slot
+(gcc -O0's `mov eax,[__imp_X]; call eax`) counts as exact when the import's
+declaration, which `ActionDeindirect` gives it later, states its pop
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(declared_import_call)`, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
+(register_slot)`). Without it lua's -O0 `os_setlocale` gave
+`luaL_optlstring` its declared 20-byte pop back, while the slots `setlocale`
+reads had been judged under the returns' pops, and the call read
+`luaL_checkoption`'s `2` as its `locale`.
 
 With every pop right, a GCC frame's outgoing slots line up from one call to
 the next, and two readings of a variadic call depend on that. A stack slot
@@ -5367,7 +5376,21 @@ trial at its low piece when its value is a PIECE of what the caller wrote
 (split_tail_pieces)`), the first arm of upstream `ActionParamDouble` limited to
 a locked variadic call's tail: wine's `TRACE("%p, %p\n",iface,stream)`
 printed the two pointers as one `CONCAT44` once a later call's `double` joined
-their slots. A `double` stored whole is no PIECE and stays one argument.
+their slots. The other way round, heritage refines a `double` or a 64-bit
+integer into two slot-sized writes when an earlier call's `double` covered one
+of its slots, and the call gets a trial per slot. `ActionParamDouble` joins two
+such adjacent tail trials back into one
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs
+(join_tail_halves)`), the join arm of upstream `ActionParamDouble`. Where the
+call's format is a constant, immutable printf string, its conversions decide
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs
+(format_layout)`): `%f`, `%g`, `%lld` and msvcrt's `%I64d` take 8 bytes, the
+join is made at those, and the split is not made inside them. Without a format
+to read, only the two halves of one value (SUBPIECEs of it at consecutive
+slot offsets) join, and they do not split. `mylog(0,"%f %d\n",s[k].d,k)` after
+`takes_d(k,s->d)` printed the `double` as `SUB84(s[k].d,0)` and its shifted
+high half, and `sprintf(buf,"%I64d|%d",x + 1,a)` printed `x + 1` as two
+words.
 
 The same park is read a second time, at de-indirection. `ActionDefaultParams`
 runs once at the head of the function, when a `call dword ptr [IAT slot]` is
@@ -6565,7 +6588,12 @@ popped `edx` is `this` as well and the function returned `CONCAT44(this,this)`
 as an `unsigned long long`. lua's regparm `check_next1`, whose `edx` is also
 written before the call, popped the slot that held `luaZ_fill(z)`'s argument
 and returned `CONCAT44(z,1)`. A `push 1; pop edx` sets its register and keeps
-its value.
+its value. The rule is a heuristic and reads only the function itself: a
+hand-written `push ecx; call g; ...; pop edx; ret` whose caller reads EDX as
+the high half of a 64-bit result is the same instructions, and it loses that
+half and the parameter that fed it. No compiler output in the corpora has
+that shape, while Delphi's and GCC's 32-bit functions use it to free stack
+space, so the rule takes the common reading.
 
 #### (kuna) The register an epilogue pops to release the frame (`kuna_epiloguepop.rs`)
 
