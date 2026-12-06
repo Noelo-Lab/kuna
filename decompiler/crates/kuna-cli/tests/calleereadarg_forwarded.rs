@@ -1,0 +1,96 @@
+//! A callee the callee-read rule takes past gcc's alignment pad (`push {r3,
+//! r4, r5, lr}`) leaves the registers `passthrough` forwards to it to
+//! `passthrough`, which forwards the float registers beside them as well
+//! (cleanflight's `biquadFilterUpdate` handing `biquadFilterInit` all five).
+use crate::common;
+use object::write::{Object, Symbol, SymbolSection};
+use object::{
+    Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+};
+use std::process::Command;
+
+/// A Thumb hard-float object (Tag_ABI_VFP_args: VFP registers), GNU as for
+/// cortex-m4 with fpv4-sp-d16:
+///
+/// ```text
+/// init:    push {r3, r4, r5, lr}      @ gcc's alignment pad
+///          vpush {d8}; mov r4, r0; vmov s16, r1; vmov.f32 s17, s1; mov r5, r2
+///          vcvt.f32.u32 s16, s16; vmul.f32 s16, s16, s0; vmov.f32 s0, s16
+///          bl sinf; vdiv.f32 s0, s0, s17; cmp r5, #1; bne 1f
+///          vadd.f32 s0, s0, s0
+/// 1:       vstr s0, [r4]; movs r3, #0; str r3, [r4, #4]
+///          vpop {d8}; pop {r3, r4, r5, pc}
+/// sinf:    vmul.f32 s0, s0, s0; bx lr
+/// update:  push {r4, r5, r6, lr}; mov r4, r0; ldr r6, [r0, #4]; ldr r5, [r0, #8]
+///          bl init; str r6, [r4, #4]; str r5, [r4, #8]; pop {r4, r5, r6, pc}
+/// ```
+fn image() -> Vec<u8> {
+    let code: [u16; 42] = [
+        0xb538, 0xed2d, 0x8b02, 0x4604, 0xee08, 0x1a10, 0xeef0, 0x8a60, 0x4615, 0xeeb8, 0x8a48,
+        0xee28, 0x8a00, 0xeeb0, 0x0a48, 0xf000, 0xf80d, 0xee80, 0x0a28, 0x2d01, 0xd101, 0xee30,
+        0x0a00, 0xed84, 0x0a00, 0x2300, 0x6063, 0xecbd, 0x8b02, 0xbd38, 0xee20, 0x0a00, 0x4770,
+        0xb570, 0x4604, 0x6846, 0x6885, 0xf7ff, 0xffd9, 0x6066, 0x60a5, 0xbd70,
+    ];
+    let mut object = Object::new(BinaryFormat::Elf, Architecture::Arm, Endianness::Little);
+    let text = object.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+    let bytes: Vec<_> = code.into_iter().flat_map(u16::to_le_bytes).collect();
+    object.append_section_data(text, &bytes, 4);
+    for (name, value, size) in [
+        ("init", 0x00, 0x3c),
+        ("sinf", 0x3c, 0x06),
+        ("update", 0x42, 0x12),
+    ] {
+        object.add_symbol(Symbol {
+            name: name.as_bytes().to_vec(),
+            value: value + 1,
+            size,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+    }
+    let attributes =
+        object.add_section(Vec::new(), b".ARM.attributes".to_vec(), SectionKind::Other);
+    object.append_section_data(attributes, b"A\x11\0\0\0aeabi\0\x01\x07\0\0\0\x1c\x01", 1);
+    object.write().unwrap()
+}
+
+/// The arguments of the first call to `callee` in `text`.
+fn arguments(text: &str, callee: &str) -> usize {
+    let call = format!("{callee}(");
+    let at = text.find(&call).unwrap_or_else(|| panic!("{text}")) + call.len();
+    let (mut depth, mut count) = (0, 1);
+    for c in text[at..].chars() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => break,
+            ')' => depth -= 1,
+            ',' if depth == 0 => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+#[test]
+fn a_forwarder_keeps_the_float_arguments_beside_the_registers_it_hands_on() {
+    let path = common::scratch_file("calleereadarg-forwarded", "o");
+    std::fs::write(&path, image()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["decompile-all", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let update = text
+        .split("// Function: update @")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(arguments(update, "init"), 5, "{update}");
+}

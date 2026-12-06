@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6539,
-    6539
+    6543,
+    6543
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4399,6 +4399,10 @@
     "data:calleereadarg #6: a variadic register-save prologue is no evidence, so vlog keeps one argument",
     "data:calleereadarg #7: a register a callee subtracts from itself (sbb %ecx,%ecx) is no evidence, so cmpf keeps two arguments",
     "data:calleereadarg #8: the caller's own incoming register left in an argument slot the callee never reads is no gap to fill, so g3 keeps one argument",
+    "data:calleereadarg callee pad #1: unset passes the index removevar reads after its push {r3, r4, r5, lr}",
+    "data:calleereadarg callee pad #2: the index is never dropped",
+    "data:calleereadarg callee pad #3: a callee that pads but never reads r1 gets one argument",
+    "data:calleereadarg callee pad #4: a callee that saves r2 and r3 for va_arg still declines",
     "data:calleereadarg zeroing #1: zx and zn pass len, read by take",
     "data:calleereadarg zeroing #2: zp passes len past its pxor/movaps zeroing",
     "data:calleereadarg zeroing #3: no caller that zeroes a register first drops len",

@@ -2026,6 +2026,13 @@ pub fn capture(fc: &mut FuncCallSpecs, data: &Funcdata) -> Option<PendingPassThr
     (!candidates.is_empty()).then_some(PendingPassThrough { op, candidates, body_blocked })
 }
 
+/// Does this pass forward `vn`, read by the call `fc` at `[addr, addr+size)`:
+/// the function's own value there, which the callee takes ([`stated_width`])?
+/// Such a register is one [`capture`] records and [`extend_pending`] adds.
+pub(crate) fn forwards(data: &Funcdata, fc: &FuncCallSpecs, vn: VarnodeId, addr: &Address, size: int4) -> bool {
+    carries_own_value(data, fc.get_op(), vn, addr, size) && stated_width(data, fc, addr, size).is_some()
+}
+
 /// Is `vn`, read by the call `op` at `[addr, addr+size)`, the function's own
 /// incoming value there: its input Varnode, carried past calls that leave it
 /// alone, an earlier call's result it hands on, or a float or integer register

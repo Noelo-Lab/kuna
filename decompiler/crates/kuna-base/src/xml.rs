@@ -2434,7 +2434,8 @@ mod tests {
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
         // and kuna-smodpow2-thumb / gcc's Thumb conditional-negate signed remainder by a power of two
         // and kuna-calleereadarg-zeroing / a zeroing idiom in the entry block is no vector-register count
-        assert_eq!(count, 1048, "corpus file count drifted");
+        // and kuna-calleereadarg-calleepad-thumb / gcc's alignment pad in a callee's entry is no register save
+        assert_eq!(count, 1049, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -3006,7 +3006,23 @@ classified:
   SysV, `x7` on AArch64, `r3` on ARM): a variadic register-save prologue reads
   every one through the last, and an LLVM `-Oz` prologue that reserves stack by
   pushing dead registers (`push {r2, r3, r4, lr}`) takes them downward from
-  the first saved register, so it reaches `r3` first. The caller set the call
+  the first saved register, so it reaches `r3` first. gcc's alignment pad
+  is no such read: it pushes `r3` alone beneath a higher register (`push
+  {r3, r4, r5, lr}`), which no save does (see the calling function's
+  entry below), and NuttX `unsetenv` printed `env_removevar(v1)` without
+  the index `env_removevar` reads in `r1` straight after that push
+  (`kuna_calleereadarg.rs (reads_last)`). An `-Oz` pad of two or more
+  dead registers stores `r2` beneath a higher register as well, and
+  still declines. This weighs only the entry walk's own reads: a list
+  `protoorder` states for a padded callee is the callee's own recovery,
+  which takes the pushed `r3` as a parameter (cleanflight's two-argument
+  `i2c_OLED_send_byte` recovers four), and a read only that list shows
+  still declines. Nor does the rule take a register `passthrough` forwards
+  to a padded callee (the caller's own value there, which the callee's
+  stated list takes): `passthrough` forwards the float registers beside
+  it as well, and cleanflight's `biquadFilterUpdate` printed three of the
+  five arguments it hands `biquadFilterInit`, two of them in `s0` and `s1`,
+  when this rule added the integer ones first. The caller set the call
   up as variadic (SysV's `xor %eax,%eax`, recorded before heritage): gcc saves
   only the registers `va_arg` can reach when it can bound them, and gnulib
   `open_safer` reads `rdx` alone. The calling function is or may be variadic

@@ -173,8 +173,31 @@ pub(crate) fn reads_as_argument(
     last: Option<&(Address, int4)>,
     stores: bool,
 ) -> bool {
-    let Some((last_addr, last_size)) = last else { return false };
-    live.reads_low_byte(addr, size, stores, true) && !live.proves_read(last_addr, *last_size)
+    let Some(last) = last else { return false };
+    live.reads_low_byte(addr, size, stores, true) && !reads_last(live, last)
+}
+
+/// Does the callee summary `live` read `last`, the final register of the
+/// argument class, the way a variadic register save or a dead-register pad
+/// does? gcc's alignment pad stores `last` alone beneath a higher register
+/// (Thumb `push {r3, r4, r5, lr}` in front of `env_removevar(env, index)`), and
+/// is no save. An LLVM `-Oz` pad of two or more dead registers pushes them
+/// downward from the first saved one, so it also stores the register beneath
+/// `last` that way (`push {r2, r3, r4, lr}`), and still declines. Only the
+/// entry walk's own reads are weighed this way: the list `protoorder` states
+/// for a padded callee is that callee's own recovery, which takes the pushed
+/// `r3` as a parameter (cleanflight's two-argument `i2c_OLED_send_byte`
+/// recovers four), so a stated read still declines on any read of `last`.
+pub(crate) fn reads_last(live: &CalleeEntryDead, last: &(Address, int4)) -> bool {
+    live.proves_read(&last.0, last.1) && !pads(live, last)
+}
+
+/// Does the callee summary `live` store `last` beneath a higher register with
+/// the register below it not stored that way: gcc's alignment pad, not an
+/// LLVM `-Oz` one ([`reads_last`])?
+fn pads(live: &CalleeEntryDead, (a, s): &(Address, int4)) -> bool {
+    let below = a + -i64::from(*s);
+    live.stores_below_another(a, *s) && !live.stores_below_another(&below, *s)
 }
 
 /// Is the calling function declared with a fixed parameter list: a locked
@@ -276,6 +299,12 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             )
     });
     let active = fc.active_input();
+    // A callee only the alignment-pad exception admits was `passthrough`'s
+    // alone, and a register `passthrough` forwards to it stays so: it forwards
+    // the float registers beside it as well, and cleanflight's
+    // `biquadFilterUpdate` printed three of the five arguments it hands
+    // `biquadFilterInit` when this rule added the integer ones first.
+    let padded = live.zip(last.as_ref()).is_some_and(|(f, l)| f.proves_read(&l.0, l.1) && pads(f, l));
     let mut any = false;
     let mut fresh = false;
     let mut row: Vec<Option<Slot>> = Vec::new();
@@ -326,7 +355,9 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             }
             _ => false,
         };
-        let reads = refused && vn.is_some() && as_argument;
+        let forwarded =
+            padded && vn.is_some_and(|v| crate::p4_calls::kuna_passthrough::forwards(data, fc, v, &addr, size));
+        let reads = refused && vn.is_some() && as_argument && !forwarded;
         any |= reads;
         fresh |= reads && !live.is_some_and(|f| reads_as_argument(f, &addr, size, last.as_ref(), stores));
         row.push(Some(Slot { index: i, addr, size, width, vn, reads }));
