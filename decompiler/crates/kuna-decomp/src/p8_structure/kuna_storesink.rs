@@ -185,7 +185,7 @@ fn side_effect(code: OpCode) -> bool {
 struct Reads {
     /// The variables and constants it reads.
     leaves: Vec<VarnodeId>,
-    /// It loads from memory.
+    /// It loads from memory or reads a global.
     memory: bool,
     /// It calls a function or writes memory.
     call: bool,
@@ -197,6 +197,8 @@ impl Reads {
         let Some(v) = fd.vbank().get(vn) else { return false };
         self.leaves.push(vn);
         if !v.is_implied() {
+            // A global (a register at a fixed address too) is read from memory where it prints.
+            self.memory |= v.is_persist();
             return true;
         }
         let Some(op) = v.get_def().and_then(|d| fd.obank().get(d)) else { return true };

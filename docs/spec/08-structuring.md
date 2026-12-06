@@ -1554,17 +1554,20 @@ not call unoptimized:
   stored (`if (dir) addr |= 1; else addr &= ~1; reg->dr = addr;`), and keeps
   its statements;
 - the store's address reads nothing the join computes and no call, and an
-  address read from memory needs arms that neither read memory nor call (C
-  leaves the order of a store's address and value open).
+  address read from memory (a load, or a global such as a peripheral register
+  at a fixed address) needs arms that neither read memory nor call (C leaves
+  the order of a store's address and value open).
 
 Nothing runs between an arm's assignment and the store, so storing at the end
 of each arm computes what the assignment and the store did. The transform is
-print-only: `kuna_iteregion.rs (match_ite_assignment)` declines the `if` so no
-select is marked, `printc.rs (plan_store_sinks)` collects the stores before the
-function's declarations (leaving out an `if` printed as a boolean, an arm that
-needs a byte-copy form, and any output language but C), and
-`printc.rs (emit_basic_block_ops)` prints each arm as the store with the arm's
-value (`printc.rs (push_store_value)`) and skips the store in the join.
+print-only and C-only (`architecture.rs (build_arch_handle_for_entry)` turns
+it off for Rust and Go output, which keep the select):
+`kuna_iteregion.rs (match_ite_assignment)` declines the `if` so no select is
+marked, `printc.rs (plan_store_sinks)` collects the stores before the
+function's declarations (leaving out an `if` printed as a boolean and an arm
+that needs a byte-copy form), and `printc.rs (emit_basic_block_ops)` prints
+each arm as the store with the arm's value (`printc.rs (push_store_value)`)
+and skips the store in the join.
 Measured on the decbench corpus (O0, O2, O2-noinline) against off: 26
 functions gain an exact control-flow match and none lose one; 34 scores change
 (31 better, 3 worse, the last of a run of `x = c ? a : b;` stores that ends a

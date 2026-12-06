@@ -4025,7 +4025,7 @@ impl Architecture {
         ctx.iteregion_record = self.iteregion_record; // iteregion auto
         ctx.iteexpr = self.iteexpr; // iteexpr (computed-arm ?: extension, runtime-choice)
         ctx.iteboolean = self.iteboolean; // iteboolean (0/1 select -> boolean assignment)
-        ctx.store_sink = self.store_sink; // storesink
+        ctx.store_sink = self.store_sink && self.print.out_lang() == crate::kuna_lang::OutLang::C; // storesink: only C prints the stores
         ctx.param_copy_hoist = self.param_copy_hoist; // paramcopyhoist (parameter copy-shadow -> entry block)
         ctx.duplicate_shared_returns = self.duplicate_shared_returns; // returndup
         ctx.duplicate_call_returns = self.duplicate_call_returns; // returndup calls
