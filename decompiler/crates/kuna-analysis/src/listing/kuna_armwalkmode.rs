@@ -79,6 +79,11 @@ impl ModeField {
 
     /// An edge keeps the decoded mode unless its target has a `TMode` commit.
     pub(super) fn successor(&self, at: u64, mode: u32, commits: &[ContextCommitRecord]) -> u32 {
+        self.committed(at, commits).unwrap_or(mode)
+    }
+
+    /// The `TMode` value `commits` set at `at`, if any.
+    pub(super) fn committed(&self, at: u64, commits: &[ContextCommitRecord]) -> Option<u32> {
         let bits = self.bits();
         commits
             .iter()
@@ -88,7 +93,7 @@ impl ModeField {
                     && usize::try_from(c.word).ok() == Some(self.word)
                     && c.mask & bits == bits
             })
-            .map_or(mode, |c| (c.value >> self.shift) & self.mask)
+            .map(|c| (c.value >> self.shift) & self.mask)
     }
 
     pub(super) fn read_override<'t>(&self, translate: &'t dyn Translate) -> ModeOverride<'t> {

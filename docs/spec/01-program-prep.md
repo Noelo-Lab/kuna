@@ -9458,11 +9458,14 @@ unpainted. A seed's input hint alone does not contradict a call-backed mode.
 Decoded opposite-mode spans are applied after the initial input mode at
 analysis commit; code that the explicit seeds cannot reach retains the input
 mode. Two opposite-mode spans are joined across a gap that holds no
-call-reached input-mode instruction and no entry, so the cases of an A32
-`add pc, pc, rN` or a Thumb `tbb` table, which the walk does not decode,
-keep the mode of their function. Every other discovered entry is set to the
-input mode explicitly, so a mode the decompiler commits later at a call
-target (a `BLX` the seeds never reached) extends only to the next entry.
+call-reached input-mode instruction, no entry and no declared function
+start, so the cases of an A32 `add pc, pc, rN` or a Thumb `tbb` table, which
+the walk does not decode, keep the mode of their function. Every other
+discovered entry and declared function start (`--define-function` or a
+function assertion, sized or not) is set to the input mode explicitly, so a
+mode the decompiler commits later at a call target (a `BLX` the seeds never
+reached) extends only to the next entry. A declared start bounds the spans
+this way without being added to the inventory.
 Neither the candidate sweep nor these context facts prove that unreferenced
 bytes are code, or infer an alternate entry mode without reachable
 interworking.
@@ -9471,8 +9474,12 @@ The ARM32 flow ends and literal pools, the Thumb call-result evidence and the
 declared-root extents described above are read from a `PARTITION_ONLY`
 Listing over the final entries, decoded in a discarded context scope with
 these paints applied and TMode held. They therefore see the modes the
-decompiler uses rather than the sweep's speculative commits. Under the wrong
-explicit ISA, code that no seed reaches is measured in that input mode.
+decompiler uses rather than the sweep's speculative commits. The one
+exception is an entry that the seeds do not reach and no opposite-mode span
+covers, where the candidate walk decoded a direct `BLX` to it and every such
+call agrees on the mode. That entry is measured in the mode those calls
+commit, up to the next entry, as when one of its callers is decompiled before
+it. The decompiler's own context is not changed.
 
 The inventory walks cost less than the Listing that the ordinary raw path
 builds, but this path builds that Listing as well for its evidence, so it

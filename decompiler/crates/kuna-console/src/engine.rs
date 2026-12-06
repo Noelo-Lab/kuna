@@ -3172,12 +3172,13 @@ impl ConsoleProgram {
         );
         let seeds: Vec<u64> =
             self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
-        let mut assertion_roots = if is_arm32_language(&self.arch().archid) {
+        let (mut assertion_roots, mut declared) = if is_arm32_language(&self.arch().archid) {
             crate::assertions::raw_extent_roots(self, flags)
         } else {
-            BTreeSet::new()
+            (BTreeSet::new(), Vec::new())
         };
         assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
+        declared.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
         let known: BTreeSet<u64> = seeds.iter().copied().collect();
         let found = {
             let arch = self.arch();
@@ -3189,6 +3190,7 @@ impl ConsoleProgram {
                 &exec,
                 &seeds,
                 assertion_roots,
+                &declared,
                 mz,
             )
         };

@@ -8,14 +8,17 @@ use serde_json::Value;
 use crate::common;
 
 fn functions(image: &Path, command: &str, base: &str, isa: &str, seeds: &[&str]) -> Vec<Value> {
+    let args: Vec<&str> = seeds.iter().flat_map(|seed| ["--entry", *seed]).collect();
+    run(image, command, base, isa, &args)
+}
+
+fn run(image: &Path, command: &str, base: &str, isa: &str, extra: &[&str]) -> Vec<Value> {
     let specs = common::repo_root().join("specs");
     let mut args = vec![
         command, image.to_str().unwrap(), "--json", "--raw-image", "--target",
         "ARM:LE:32:v7:default", "--base", base, "--isa", isa, "--sleighpath", specs.to_str().unwrap(),
     ];
-    for seed in seeds {
-        args.extend(["--entry", *seed]);
-    }
+    args.extend_from_slice(extra);
     let (stdout, stderr, status) = common::run_kuna(&args);
     assert_eq!(status, 0, "{stderr}");
     let mut output: Value = serde_json::from_str(&stdout).expect("function JSON");
@@ -198,4 +201,63 @@ fn a32_switch_cases_reached_only_through_the_table_keep_a32() {
     let rows = functions(image.path(), "decompile-all", "0x8000", "thumb", &["0x8001"]);
     let code = code(&rows, 0x8010);
     assert!(code.contains("return 5;") && code.contains("return 9;"), "{rows:?}");
+}
+
+#[test]
+fn an_entry_only_an_unreached_blx_switches_is_measured_in_that_mode() {
+    let mut bytes = [0u8; 0x40];
+    // 0x8000: Thumb push {r4,lr}; bl 0x8010; pop {r4,pc}, which nothing calls.
+    bytes[..8].copy_from_slice(&[0x10, 0xb5, 0x00, 0xf0, 0x05, 0xf8, 0x10, 0xbd]);
+    // 0x8010: Thumb push {r4,lr}; blx 0x8020; pop {r4,pc}, found by the sweep.
+    bytes[0x10..0x18].copy_from_slice(&[0x10, 0xb5, 0x00, 0xf0, 0x06, 0xe8, 0x10, 0xbd]);
+    // 0x8020: A32 mov r4,#0x1c00000; add r0,r0,r4; bx lr, whose first
+    // halfword reads as a Thumb bx lr. 0x8030: the Thumb seed.
+    for (dst, word) in bytes[0x20..0x2c].chunks_exact_mut(4).zip([0xe3a04770_u32, 0xe0800004, 0xe12fff1e]) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes[0x30..0x34].copy_from_slice(&[0x07, 0x20, 0x70, 0x47]);
+    let image = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(image.path(), bytes).unwrap();
+    let rows = functions(image.path(), "functions", "0x8000", "thumb", &["0x8031"]);
+    let size = |address: u64| rows.iter().find(|row| row["address"].as_u64() == Some(address)).map(|row| row["size"].clone());
+    assert_eq!(size(0x8020), Some(12.into()), "{rows:?}");
+    assert_eq!(size(0x8030), Some(4.into()), "{rows:?}");
+}
+
+#[test]
+fn a_declared_function_between_two_opposite_mode_callees_keeps_its_mode() {
+    let mut bytes = vec![0u8; 0x340];
+    // 0x8000: the A32 seed, push {r4,lr}; blx 0x8100; blx 0x8300; pop {r4,pc}.
+    // The Thumb leaves movs r0,#1 / #2; bx lr sit at 0x8100 and 0x8300, and a
+    // declared A32 add r0,r0,#3; bx lr that nothing calls at 0x8200.
+    for (dst, word) in bytes.chunks_exact_mut(4).zip([0xe92d4010_u32, 0xfa00003d, 0xfa0000bc, 0xe8bd8010]) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes[0x100..0x104].copy_from_slice(&[0x01, 0x20, 0x70, 0x47]);
+    for (dst, word) in bytes[0x200..0x208].chunks_exact_mut(4).zip([0xe2800003_u32, 0xe12fff1e]) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes[0x300..0x304].copy_from_slice(&[0x02, 0x20, 0x70, 0x47]);
+    let image = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(image.path(), &bytes).unwrap();
+    for declared in ["0x8200", "0x8200-0x8208"] {
+        let args = ["--entry", "0x8000", "--define-function", declared];
+        let rows = run(image.path(), "decompile-all", "0x8000", "arm", &args);
+        assert!(code(&rows, 0x8200).contains("return a0 + 3;"), "{declared}: {rows:?}");
+    }
+
+    // The mirror image: a Thumb seed BLXes two A32 leaves around a declared
+    // Thumb adds r0,#3; bx lr.
+    bytes.fill(0);
+    bytes[..12].copy_from_slice(&[0x10, 0xb5, 0x00, 0xf0, 0x7e, 0xe8, 0x00, 0xf0, 0x7c, 0xe9, 0x10, 0xbd]);
+    for (at, value) in [(0x100, 0xe3a00001_u32), (0x300, 0xe3a00002)] {
+        for (dst, word) in bytes[at..at + 8].chunks_exact_mut(4).zip([value, 0xe12fff1e]) {
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+    }
+    bytes[0x200..0x204].copy_from_slice(&[0x03, 0x30, 0x70, 0x47]);
+    std::fs::write(image.path(), &bytes).unwrap();
+    let args = ["--entry", "0x8001", "--define-function", "0x8201"];
+    let rows = run(image.path(), "decompile-all", "0x8000", "thumb", &args);
+    assert!(code(&rows, 0x8200).contains("return a0 + 3;"), "{rows:?}");
 }

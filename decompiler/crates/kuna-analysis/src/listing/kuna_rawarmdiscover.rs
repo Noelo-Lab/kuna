@@ -35,6 +35,7 @@ pub(super) fn discover(
     ranges: &[(u64, u64)],
     seeds: &[u64],
     assertion_roots: &mut BTreeSet<u64>,
+    declared: &[u64],
 ) -> Option<RawDiscovery> {
     if !arch.input_arm_isa_override || !crate::loadimage_object::is_arm32_language(&arch.archid) {
         return None;
@@ -54,7 +55,7 @@ pub(super) fn discover(
     let mut walk = Walk {
         translate, space, field, hint,
         ops: Vec::new(), functions: Vec::new(), pending: Vec::new(),
-        visited: FxHashSet::default(), visited_functions: FxHashSet::default(),
+        visited: FxHashSet::default(), visited_functions: FxHashSet::default(), call_modes: Vec::new(),
     };
     walk.enqueue_roots(&entries);
     walk.run(ranges, None, &mut changed_context);
@@ -62,6 +63,7 @@ pub(super) fn discover(
     entries.clear();
     entries.extend(walk.visited_functions.iter().map(|item| item.location.addr));
     let mut mode_paints = Vec::new();
+    let mut entry_modes = Vec::new();
 
     if changed_context {
         // A commit-free compatibility walk already used the input mode
@@ -78,14 +80,41 @@ pub(super) fn discover(
         entries.extend(walk.visited_functions.iter().map(|item| item.location.addr));
         entries.sort_unstable();
         entries.dedup();
-        mode_paints = proof.mode_paints(&coverage, hint, &entries);
-        push_entry_stops(&entries, &coverage, hint, &mut mode_paints);
+        // A declared function bounds the mode spans as an entry does.
+        let starts = if declared.is_empty() {
+            Cow::Borrowed(entries.as_slice())
+        } else {
+            let mut starts = [entries.as_slice(), declared].concat();
+            starts.sort_unstable();
+            starts.dedup();
+            Cow::Owned(starts)
+        };
+        mode_paints = proof.mode_paints(&coverage, hint, &starts);
+        let alternate = alternate_spans(&mode_paints, hint);
+        push_entry_stops(&starts, &alternate, &coverage, hint, &mut mode_paints);
+        // Only measurement reads a mode the candidate walk's calls committed
+        // at an entry, and only where the proof is silent and they agree.
+        let proven: FxHashSet<u64> = walk.visited_functions.iter().map(|item| item.location.addr).collect();
+        let mut call_modes = std::mem::take(&mut walk.call_modes);
+        call_modes.sort_unstable();
+        call_modes.dedup();
+        for group in call_modes.chunk_by(|a, b| a.0 == b.0) {
+            let [(addr, value)] = *group else { continue };
+            if value != hint
+                && entries.binary_search(&addr).is_ok()
+                && !proven.contains(&addr)
+                && !painted(&alternate, addr)
+            {
+                entry_modes.push(ContextPaint { addr, end: None, var: "TMode", value });
+            }
+        }
     }
 
     entries.sort_unstable();
     entries.dedup();
     let (flow_ends, call_returns) = listing_evidence(
-        arch, translate, space, ranges, &entries, &mode_paints, hint, std::mem::take(assertion_roots),
+        arch, translate, space, ranges, &entries, &mode_paints, &entry_modes, hint,
+        std::mem::take(assertion_roots),
     );
     Some(RawDiscovery {
         entries,
@@ -97,9 +126,11 @@ pub(super) fn discover(
 }
 
 /// The flow ends, Thumb call-result reads and declared-root extents that the
-/// ordinary raw path reads from its partition. Decode that partition in the
-/// modes the decompiler will use, the input mode with `mode_paints` applied
-/// and TMode held, inside a scope that is discarded afterwards.
+/// ordinary raw path reads from its partition. Decode that partition with
+/// `mode_paints` applied and TMode held, inside a scope that is discarded
+/// afterwards. An entry the seeds do not reach is decoded from the mode a
+/// `BLX` in the candidate walk committed at it (`entry_modes`), as that caller
+/// decompiled first would set it.
 #[allow(clippy::too_many_arguments)]
 fn listing_evidence(
     arch: &Architecture,
@@ -108,11 +139,12 @@ fn listing_evidence(
     ranges: &[(u64, u64)],
     entries: &[u64],
     mode_paints: &[ContextPaint],
+    entry_modes: &[ContextPaint],
     hint: u32,
     assertion_roots: BTreeSet<u64>,
 ) -> (Option<BTreeMap<u64, u64>>, RawThumbCallReturns) {
     let Some(scope) = translate.context_scope() else { return (None, Default::default()) };
-    for paint in mode_paints {
+    for paint in mode_paints.iter().chain(entry_modes) {
         let begin = Address::new(Rc::clone(space), paint.addr);
         let _ = arch.with_context_db_mut(|db| match paint.end {
             Some(end) => {
@@ -143,6 +175,8 @@ struct Walk<'a> {
     pending: Vec<Item>,
     visited: FxHashSet<u64>,
     visited_functions: FxHashSet<Item>,
+    /// The `TMode` each direct call of the candidate walk committed at its target.
+    call_modes: Vec<(u64, u32)>,
 }
 
 impl Walk<'_> {
@@ -203,7 +237,7 @@ impl Walk<'_> {
                 let flow = classify(&self.ops, addr, len);
                 let mut callee = None;
                 if !flow.calls().is_empty() {
-                    let commits = if proof.is_some() { self.translate.last_context_commits() } else { Vec::new() };
+                    let commits = self.translate.last_context_commits();
                     for &target in flow.calls() {
                         if !in_exec(coverage, target) {
                             continue;
@@ -211,6 +245,9 @@ impl Walk<'_> {
                         let target_mode = if proof.is_some() {
                             self.field.successor(target, mode, &commits)
                         } else {
+                            if let Some(committed) = self.field.committed(target, &commits) {
+                                self.call_modes.push((target, committed));
+                            }
                             mode
                         };
                         let location = ModeAddress { addr: target, mode: target_mode };
@@ -423,19 +460,32 @@ fn bridge_gaps(spans: &mut Vec<(u64, u64)>, hint_spans: &[(u64, u64)], entries: 
 /// explicitly set address, across every function after it. Set the input mode
 /// explicitly at each entry outside an opposite-mode span, so such a commit
 /// stops at the next entry.
-fn push_entry_stops(entries: &[u64], coverage: &[(u64, u64)], hint: u32, paints: &mut Vec<ContextPaint>) {
-    let alternate: Vec<(u64, u64)> = paints
-        .iter()
-        .filter(|paint| paint.value != hint)
-        .filter_map(|paint| Some((paint.addr, paint.end?)))
-        .collect();
+fn push_entry_stops(
+    entries: &[u64],
+    alternate: &[(u64, u64)],
+    coverage: &[(u64, u64)],
+    hint: u32,
+    paints: &mut Vec<ContextPaint>,
+) {
     for &entry in entries {
-        let index = alternate.partition_point(|&(lo, _)| lo <= entry);
-        let painted = index != 0 && entry < alternate[index - 1].1;
-        if !painted && in_exec(coverage, entry) {
+        if !painted(alternate, entry) && in_exec(coverage, entry) {
             paints.push(ContextPaint { addr: entry, end: Some(entry + 1), var: "TMode", value: hint });
         }
     }
+}
+
+/// The sorted opposite-mode spans of `paints`.
+fn alternate_spans(paints: &[ContextPaint], hint: u32) -> Vec<(u64, u64)> {
+    paints
+        .iter()
+        .filter(|paint| paint.value != hint)
+        .filter_map(|paint| Some((paint.addr, paint.end?)))
+        .collect()
+}
+
+fn painted(alternate: &[(u64, u64)], addr: u64) -> bool {
+    let index = alternate.partition_point(|&(lo, _)| lo <= addr);
+    index != 0 && addr < alternate[index - 1].1
 }
 
 fn contains_span(coverage: &[(u64, u64)], addr: u64, len: u64) -> bool {
