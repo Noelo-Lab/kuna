@@ -58,6 +58,51 @@
     `jmp vp`. The merged call's join has more predecessors than the check
     reads, so under on the copies are kept apart as under off, each passing
     its own format string (#10).
+
+    two and bump (gcc 11 -O2, linked at 0x130000 with an -O2 stub of prep and
+    -O0 stubs of side and done; __printf_chk is left as a bare address at
+    0x130800 and g0..g15 are at 0x230000) are
+        void two(const char *fmt, long x, long y, int k)
+        {
+          if (k) {
+            printf(fmt, x, y + 1);
+            return;
+          }
+          prep();
+          printf(fmt, x);
+        }
+        void bump(int c)
+        {
+          g0++; g1++; ... g15++;
+          if (c)
+            side(1);
+          else
+            side(2);
+          done();
+        }
+    two's two `jmp __printf_chk` meet where rcx holds y + 1 on one path and
+    what prep left of k on the other. Scored once over the join, that trial
+    fails for both paths and the merged call would drop y + 1; the trial is
+    scored path by path first, so under on the copies are kept apart and the
+    first path passes y + 1 (#11). bump's sixteen global updates leave a
+    MULTIEQUAL and an INDIRECT per global in the join, which the argument
+    check does not read, and done takes no argument, so its two copies stay
+    one call (#12).
+
+    extra (gcc 11 -O2, linked at 0x140000; vsink and vside are bare addresses
+    at 0x140800 and 0x140810, declared void) is
+        typedef long (*lfn)(void *, long);
+        long extra(void *p, long a, int k)
+        {
+          if (k) { vside(1); return ((lfn)vsink)(p, a + 1); }
+          vside(2);
+          return ((lfn)vsink)(p, a * 3);
+        }
+    declared to return int8. Its RETURN reads rax, which the void vsink only
+    leaves behind, so the merged block keeps an INDIRECT that creates that
+    value for good. The check no longer waits on it: once the call's input
+    trials are scored it reads the arguments, finds a + 1 and a * 3 merged,
+    and keeps the two copies apart (#13).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">554889fde8c40000008b550485d275288b450885c075094889ef5de9b80000004889efe8c60000004889ef5de9a70000000f1f80000000004889efe8a30000004889ef5de98f0000000f1f8000000000558b47044889fd85c07415e8830000008b750c4889ef5de98d0000000f1f4000e879000000488d7d10be070000005de97500000066662e0f1f84000000000090488b3569ff0f00554889fd4885f674104889ef5de96c0000000f1f8000000000bf08000000e84d0000004889ef5d4889c648890538ff0f00e948000000554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df88975f4905dc3554889e5897dfcb8000000005dc3554889e548897df8488975f0905dc3</bytechunk>
 <symbol space="ram" offset="0x100000" name="janitor"/>
@@ -85,9 +130,33 @@
 <bytechunk space="ram" offset="0x120000" readonly="true">83ff090f842f0100007f2583ff040f84940100007e6a83ff070f849901000083ff087534bfa902120031c0e99801000083ff0e0f842f0100007e7d83ff100f843401000083ff117557bfe602120031c0e9730100000f1f0083ff050f84f700000083ff060f855a010000bfa002120031c0e952010000662e0f1f84000000000083ff020f840f0100007e4d83ff030f8584000000bf8e02120031c0e92801000083ff0f0f851c010000bfdb02120031c0e9130100000f1f0083ff0c0f84870000007e3583ff0d7558bfca02120031c0e9f40000000f1f400085ff0f84a800000083ff010f85de000000bf7f02120031c0e9d30000000f1f0083ff0a742b83ff0b0f85c0000000bfbc02120031c0e9b6000000660f1f440000c30f1f8000000000c30f1f8000000000bfb502120031c0e9940000000f1f4000bfb202120031c0e9840000000f1f4000bfc602120031c0e9740000000f1f4000bf9702120031c0e9640000000f1f4000bfd102120031c0e9540000000f1f4000bfdf02120031c0e9440000000f1f4000bf7c02120031c0e9340000000f1f4000bf8502120031c0e9240000000f1f4000bf9102120031c0e9140000000f1f4000bfa302120031c0e904000000c3c3c3c3554889e54883ec684889bd28ffffff4889b558ffffff48899560ffffff48898d68ffffff4c898570ffffff4c898d78ffffff84c074200f2945800f294d900f2955a00f295db00f2965c00f296dd00f2975e00f297df0c78538ffffff08000000c7853cffffff30000000488d451048898540ffffff488d8550ffffff48898548ffffff8b8538ffffff83f82f77118b8538ffffff83c008898538ffffffeb12488b8540ffffff4883c00848898540ffffff90c9c36330006331202564006332202564202564006333006334202564006335202564202564006336006337202564006338202564202564006339006331302025640063313120256420256400633132006331332025640063313420256420256400633135006331362025640063313720256420256400</bytechunk>
 <symbol space="ram" offset="0x120000" name="wide"/>
 <symbol space="ram" offset="0x1201c8" name="vp"/>
+<bytechunk space="ram" offset="0x130000" readonly="true">41544989f4554889fd4883ec0885c9751fe80a0100004883c4084c89e24889eebf010000005d31c0415ce9d1070000904883c408488d4a0131c04889f25d4889fe415cbf01000000e9b30700000f1f004883ec084883051c001000014883050c00100001488305fcff0f0001488305ecff0f0001488305dcff0f0001488305ccff0f0001488305bcff0f0001488305acff0f00014883059cff0f00014883058cff0f00014883057cff0f00014883056cff0f00014883055cff0f00014883054cff0f00014883053cff0f00014883052cff0f000185ff7418bf01000000e8210000004883c408e9220000000f1f440000bf02000000e8090000004883c408e90a000000554889e5897dfc905dc3554889e5905dc3662e0f1f8400000000006690c3</bytechunk>
+<symbol space="ram" offset="0x130000" name="two"/>
+<symbol space="ram" offset="0x130050" name="bump"/>
+<symbol space="ram" offset="0x130103" name="side"/>
+<symbol space="ram" offset="0x13010d" name="done"/>
+<symbol space="ram" offset="0x130120" name="prep"/>
+<symbol space="ram" offset="0x130800" name="__printf_chk"/>
+<bytechunk space="ram" offset="0x140000" readonly="true">554889fd534889f34883ec0885d27520bf02000000e8f60700004883c408488d345b4889ef5b5de9d40700000f1f4000bf01000000e8d60700004883c408488d73014889ef5b5de9b4070000</bytechunk>
+<symbol space="ram" offset="0x140000" name="extra"/>
+<symbol space="ram" offset="0x140800" name="vsink"/>
+<symbol space="ram" offset="0x140810" name="vside"/>
 <bytechunk space="ram" offset="0x200000" readonly="false">0000000000000000</bytechunk>
+<bytechunk space="ram" offset="0x230000" readonly="false">0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
 </binaryimage>
 <script>
+  <com>parse line extern void vsink(void *p,int8 a);</com>
+  <com>parse line extern void vside(int4 i);</com>
+  <com>parse line extern int8 extra(void *p,int8 a,int4 k);</com>
+  <com>lo fu extra</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bump</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>lo fu fan</com>
   <com>decompile</com>
   <com>print C</com>
@@ -138,4 +207,8 @@
 <stringmatch name="TAILMERGE #8: on, fan's ten callees each keep a call per path (pass 1)" min="20" max="20">^ +cb[0-9]\(a0( \+ 4)?,(0x[0-9a-f]+|[0-9]+)\); // tail-call$</stringmatch>
 <stringmatch name="TAILMERGE #9: on, keeping fan's callees apart takes one restart (pass 1)" min="0" max="0">Exceeded maximum restarts</stringmatch>
 <stringmatch name="TAILMERGE #10: on, wide's eighteen copies behind one wide join keep a call each (pass 1)" min="18" max="18">^ +vp\(0x1202[0-9a-f][0-9a-f]\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #11: on, two keeps the argument only its first path passes (pass 1)" min="1" max="1">^  __printf_chk\(1,a0,a1,a2 \+ 1\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #12: on, bump's two done copies stay one call behind sixteen globals (pass 1)" min="1" max="1">^ +done\(\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #13: on, extra keeps a call per path behind its returned rax (pass 1)" min="1" max="1">^    vsink\(p,a \* 3\); // tail-call$
+^    return v1;$</stringmatch>
 </decompilertest>

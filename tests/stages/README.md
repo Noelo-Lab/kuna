@@ -1392,6 +1392,10 @@ return; under `all` the two `report` calls merge too, over a local that each
 path sets. Ten callees that each pass different arguments per path are kept
 apart in one restart, within the function's restart budget, and eighteen
 copies of a variadic call behind a join too wide to check keep a call each.
+Two `__printf_chk` copies, only one of which passes a third value, stay
+apart so that path keeps it, and a no-argument call after sixteen global
+updates stays one call. `extra`, declared to return `int8` over a void tail
+callee, still has its two copies with different arguments kept apart.
 
 `kuna-mips-exception-pc.xml` checks Octeon EPC readback, the sign-extended
 word and full doubleword stores, consecutive writes, and a write from zero.

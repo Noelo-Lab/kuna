@@ -2207,27 +2207,50 @@ different arguments on each path (`if (c) report(p, 1); else report(q, 7);`)
 almost always wrote the calls apart. So under `on`,
 `kuna_tailmerge.rs (ActionTailMergeSplit)` revisits each merged call in the
 `returnsplit` group, after `returndup calls`, once prototype recovery has
-settled it (no INDIRECT in the block still creates an output). An argument
-that is a MULTIEQUAL of the join is first compared with the MULTIEQUALs of
-globals in the same block: when, edge by edge, its input is the global's input
-or one is a COPY of the other, the argument is that global's value at the join
-and the call reads the global instead (`if (!table) table = make(8);
-add(v, table);`). When the call still reads (directly or through at most four
-in-block ops) a MULTIEQUAL that is not a global's value, the callee goes into
-the function's overrides (`Override::set_tail_merge_apart`) and the function
-restarts; on the re-flow `ActionTailMerge` skips that callee, so its copies
-print exactly as under `off`. Every merged call settled at that point is
-checked before the restart, so the callees to keep apart share one restart of
-the function's budget of eight. A join the check cannot read, with more than
-16 predecessors or 48 ops, or with another call, is kept apart the same way:
-the merge stays only where every path is shown to pass the same arguments,
-since a merged variadic call there keeps only the arguments its trials agree
-on and drops those only some paths pass (bash `print_redirection`'s
-`cprintf ("%d<&%d", ...)`). `all` skips the check and keeps every merge.
-`tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock, two calls
-with different arguments and a lazily created global under each value, ten
-callees kept apart in one restart, and eighteen variadic copies behind a wide
-join.
+settled its inputs (its call spec has no input trial left to score, and every
+input's space has been heritaged; an INDIRECT in the block that creates what a
+void callee leaves in a return register does not hold it back). An argument that is a MULTIEQUAL of the join
+is first compared with the MULTIEQUALs of globals in the same block: when, edge
+by edge, its input is the global's input or one is a COPY of the other, the
+argument is that global's value at the join and the call reads the global
+instead (`if (!table) table = make(8); add(v, table);`). When the call still
+reads (directly or through at most four in-block ops) a MULTIEQUAL that is not
+a global's value, the callee goes into the function's overrides
+(`Override::set_tail_merge_apart`) and the function restarts; on the re-flow
+`ActionTailMerge` skips that callee, so its copies print exactly as under
+`off`. Every merged call settled at that point is checked before the restart,
+so the callees to keep apart share one restart of the function's budget of
+eight.
+
+A join the check cannot read is kept apart the same way: one with more than
+16 predecessors, another call or a branch, or an argument whose chain of
+in-block ops runs deeper than four or past 48 ops, or reaches a Varnode
+heritage never wrote. The merge stays only where every path is shown to pass
+the same arguments, since a merged variadic call there keeps only the
+arguments its trials agree on and drops those only some paths pass (bash
+`print_redirection`'s `cprintf ("%d<&%d", ...)`). The check counts only the
+ops it follows back from the call, so the MULTIEQUAL and INDIRECT each global
+leaves in the join cost nothing: bash `initialize_traps` updates many globals
+before its no-argument tail call and keeps the merge.
+
+A trial dropped before that check runs leaves no input to read, so it is
+caught earlier. At the top of `ActionActiveParam`,
+`kuna_tailmerge.rs (keep_apart_dropped_trials)` takes each merged call's
+unscored input trials. For one that reads a MULTIEQUAL of the join, it scores
+each incoming value as that path's own call would: `AncestorRealistic` from
+that MULTIEQUAL input, read for the call, then `ancestorOpUse`. When one
+path's value would be an argument and another's is unrealistic (clobbered by
+an earlier call, or the function's untouched input), the one verdict over the
+join fails the trial on every path and the merged call loses the argument
+(`if (k) { printf(fmt, x, y + 1); return; } prep(); printf(fmt, x);` printed
+`__printf_chk(1,a0,a1)`). So the callee is kept apart and the function
+restarts at once. `all` skips both checks and keeps every merge, with that
+loss. `tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock, two
+calls with different arguments and a lazily created global under each value,
+ten callees kept apart in one restart, eighteen variadic copies behind a wide
+join, a variadic argument only one path passes, a no-argument call behind
+sixteen global updates, and a function declared to return what its void tail
+callee leaves in `rax`.
 
 ### orchain — the split that must not happen (decbench)
 

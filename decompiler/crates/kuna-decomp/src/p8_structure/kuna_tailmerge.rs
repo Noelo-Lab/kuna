@@ -21,9 +21,12 @@
 //! MULTIEQUAL of the join, the function is decompiled again with that callee's
 //! copies left apart, exactly as under `off`. An argument that is, path by path, the value
 //! of a global whose own MULTIEQUAL sits in the join reads the global instead
-//! and stays merged (`if (!g) g = make(); use(g);`). A join too wide to check
-//! is kept apart too: a merge stays only where every path passes the same
-//! arguments. `all` keeps every merge.
+//! and stays merged (`if (!g) g = make(); use(g);`). A join the check cannot
+//! read is kept apart too: a merge stays only where every path passes the
+//! same arguments. [`keep_apart_dropped_trials`] does the same, before
+//! `ActionActiveParam` scores them, for a trial that one path fills with an
+//! argument and another leaves unrealistic, as one verdict over the join
+//! would drop it for every path. `all` keeps every merge.
 
 use std::collections::BTreeMap;
 
@@ -31,6 +34,7 @@ use kuna_base::error::{KunaError, KunaResult};
 use kuna_num::opcodes::OpCode;
 
 use kuna_base::address::Address;
+use kuna_base::space::spacetype;
 use kuna_base::types::int4;
 
 use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
@@ -198,8 +202,11 @@ pub fn mode(p1: &str) -> KunaResult<(bool, bool, &'static str)> {
 
 /// Most paths a merged call is checked over; a wider join is kept apart.
 const MAX_SPLIT_PREDS: int4 = 16;
-/// Most ops of a merged call's block the check reads; a longer one is kept apart.
+/// Most ops of the join the argument check follows back from the call; a
+/// longer chain is kept apart.
 const MAX_SPLIT_OPS: usize = 48;
+/// Deepest chain of ops the argument check follows back from the call.
+const MAX_SPLIT_DEPTH: u32 = 4;
 
 /// Keep apart the copies of a tail call whose paths pass it different
 /// arguments (`option tailmerge on`): the function is decompiled again with
@@ -250,14 +257,91 @@ impl Action for ActionTailMergeSplit {
         // Decompile again with these copies apart, exactly as the binary lays
         // them out: every callee settled now in one restart, as each restart
         // spends the function's shared budget.
-        for callee in apart {
-            data.get_override_mut().set_tail_merge_apart(callee);
-        }
-        data.set_restart_pending(true);
-        data.kuna_set_restart_now();
+        keep_apart(data, apart);
         self.base.count += 1;
         0
     }
+}
+
+/// Decompile the function again with the copies of each of `callees` apart.
+fn keep_apart(data: &mut Funcdata, callees: Vec<Address>) {
+    for callee in callees {
+        data.get_override_mut().set_tail_merge_apart(callee);
+    }
+    data.set_restart_pending(true);
+    data.kuna_set_restart_now();
+}
+
+/// Before `ActionActiveParam` scores the input trials of the merged calls
+/// (`option tailmerge on`): keep apart each callee one of whose trials reads a
+/// MULTIEQUAL of the join that some path fills with a value its own call would
+/// pass and another path leaves unrealistic (clobbered by an earlier call, or
+/// never written). Scored once over the join, such a trial is dropped for
+/// every path, so an argument only some paths pass would vanish without
+/// leaving a merged input for [`ActionTailMergeSplit`] to see.
+pub(crate) fn keep_apart_dropped_trials(data: &mut Funcdata) {
+    if !data.get_arch().tail_merge_split || data.kuna_tailmerge_calls.is_empty() {
+        return;
+    }
+    let mut apart: Vec<Address> = Vec::new();
+    for call in data.kuna_tailmerge_calls.clone() {
+        let Some(idx) = data.get_call_specs_index(call) else { continue };
+        if !data.get_call_specs(idx).is_input_active() {
+            continue;
+        }
+        let callee = data.get_call_specs(idx).get_entry_address().clone();
+        if apart.contains(&callee) {
+            continue;
+        }
+        let Some(b) = data.obank().get(call).filter(|o| !o.is_dead()).and_then(|o| o.get_parent()) else { continue };
+        let trials = data.get_call_specs(idx).active_input().get_num_trials();
+        for t in 0..trials {
+            let trial = data.get_call_specs(idx).active_input().get_trial(t).clone();
+            if trial.is_checked() {
+                continue;
+            }
+            let Some(vn) = data.obank().get(call).and_then(|o| o.get_in(trial.get_slot())) else { continue };
+            let Some(m) = merge_def(data, b, vn) else { continue };
+            if data.vbank().get(vn).is_some_and(|v| v.is_persist()) {
+                continue;
+            }
+            if paths_disagree(data, call, m, &trial) {
+                apart.push(callee);
+                break;
+            }
+        }
+    }
+    if !apart.is_empty() {
+        keep_apart(data, apart);
+    }
+}
+
+/// Does some path into the join MULTIEQUAL `m` hand `call` a value its own
+/// call would take for `trial`, while another path's value is unrealistic?
+fn paths_disagree(data: &mut Funcdata, call: OpId, m: OpId, trial: &crate::fspec::ParamTrial) -> bool {
+    let maxancestor = data.get_arch().trim_recurse_max;
+    let stack = data
+        .obank()
+        .get(call)
+        .and_then(|o| o.get_in(trial.get_slot()))
+        .and_then(|v| data.vbank().get(v))
+        .is_some_and(|v| v.get_space().get_type() == spacetype::IPTR_SPACEBASE);
+    let n = data.obank().get(m).map(|o| o.num_input()).unwrap_or(0);
+    let (mut passes, mut drops) = (false, false);
+    for i in 0..n {
+        let mut walk = crate::funcdata_varnode::AncestorRealistic::new();
+        walk.read_for(call);
+        let (realistic, solid) =
+            walk.execute(data, m, i, trial.get_size(), false, trial.is_killed_by_call(), !stack);
+        if !(realistic || solid) {
+            drops = true;
+            continue;
+        }
+        let Some(v) = data.obank().get(m).and_then(|o| o.get_in(i)) else { continue };
+        let mut t = trial.clone();
+        passes |= data.ancestor_op_use(maxancestor, v, call, &mut t, 0, 0);
+    }
+    passes && drops
 }
 
 enum Verdict {
@@ -265,27 +349,17 @@ enum Verdict {
     Gone,
     /// Every path passes the same arguments.
     Keep,
-    /// Prototype recovery has not settled the call yet.
+    /// Prototype recovery has not settled the call's inputs yet.
     Later,
     /// Keep the copies of the call to this callee apart.
     Split(Address),
 }
 
-fn block_ops(data: &Funcdata, b: BlockId) -> Vec<OpId> {
-    let mut ops = Vec::new();
-    let mut cur = data.bb_op_head(b);
-    while let Some(op) = cur {
-        ops.push(op);
-        cur = data.obank().get(op).and_then(|o| o.basic_neighbours().1);
-    }
-    ops
-}
-
 /// Is `call` a merge to keep, or which callee's copies to keep apart? Only a
 /// join shown to pass the same arguments on every path stays merged: one the
-/// check cannot read (too wide, too long, another call or branch) is kept
-/// apart, as a merged variadic call there can drop the arguments only some
-/// paths pass.
+/// check cannot read (too wide, another call or branch, a chain too deep or
+/// long to follow, a value not yet in SSA form) is kept apart, as a merged
+/// variadic call there can drop the arguments only some paths pass.
 fn settle(data: &mut Funcdata, call: OpId) -> Verdict {
     let Some(op) = data.obank().get(call) else { return Verdict::Gone };
     if op.is_dead() || op.code() != OpCode::CPUI_CALL {
@@ -301,40 +375,45 @@ fn settle(data: &mut Funcdata, call: OpId) -> Verdict {
     if blk.size_in() > MAX_SPLIT_PREDS {
         return apart;
     }
-    let ops = block_ops(data, b);
-    if ops.len() > MAX_SPLIT_OPS {
-        return apart;
+    if data.get_call_specs(i).is_input_active() || unheritaged_input(data, call) {
+        return Verdict::Later;
     }
-    let mut calls = 0;
-    for &o in &ops {
+    let mut globals = Vec::new();
+    let mut cur = data.bb_op_head(b);
+    while let Some(o) = cur {
         let Some(od) = data.obank().get(o) else { return apart };
-        if od.is_indirect_creation() {
-            return Verdict::Later;
-        }
         if (od.is_branch() && od.code() != OpCode::CPUI_RETURN) || od.is_call() && o != call {
             return apart;
         }
-        calls += od.is_call() as u32;
-        let free_input = (0..od.num_input())
-            .any(|s| od.get_in(s).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_free() && !v.is_constant() && !v.is_annotation()));
-        if free_input {
-            return Verdict::Later;
+        let persist = od.get_out().and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_persist());
+        if od.code() == OpCode::CPUI_MULTIEQUAL && persist {
+            globals.push(o);
         }
+        cur = od.basic_neighbours().1;
     }
-    if calls != 1 {
+    read_globals(data, b, &globals, call);
+    let mut budget = MAX_SPLIT_OPS;
+    if reads_local_merge(data, b, call, 0, &mut budget) {
         return apart;
     }
-    read_globals(data, &ops, call);
-    if !reads_local_merge(data, &ops, call, 0) {
-        return Verdict::Keep;
-    }
-    apart
+    Verdict::Keep
 }
 
-/// The MULTIEQUAL in `ops` that defines `vn`, if any.
-fn merge_def(data: &Funcdata, ops: &[OpId], vn: VarnodeId) -> Option<OpId> {
+/// Does `call` read a Varnode of a space heritage has not reached yet?
+fn unheritaged_input(data: &Funcdata, call: OpId) -> bool {
+    let Some(o) = data.obank().get(call) else { return false };
+    (1..o.num_input()).any(|s| {
+        o.get_in(s).and_then(|v| data.vbank().get(v)).is_some_and(|v| {
+            v.is_free() && !v.is_constant() && !v.is_annotation() && data.heritage_pass(v.get_addr()) < 0
+        })
+    })
+}
+
+/// The MULTIEQUAL in block `b` that defines `vn`, if any.
+fn merge_def(data: &Funcdata, b: BlockId, vn: VarnodeId) -> Option<OpId> {
     let def = data.vbank().get(vn)?.get_def()?;
-    (ops.contains(&def) && data.obank().get(def)?.code() == OpCode::CPUI_MULTIEQUAL).then_some(def)
+    let d = data.obank().get(def)?;
+    (d.get_parent() == Some(b) && d.code() == OpCode::CPUI_MULTIEQUAL).then_some(def)
 }
 
 /// Does `a` hold the same value as `b`: the same Varnode, or one a COPY of the other?
@@ -350,23 +429,24 @@ fn same_value(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
 }
 
 /// Point each argument of `call` that merges, path by path, the values of a
-/// global whose own MULTIEQUAL sits in the same block at that MULTIEQUAL: the
-/// argument is the global's value at the join (`if (!g) g = make(); use(g);`).
-fn read_globals(data: &mut Funcdata, ops: &[OpId], call: OpId) {
+/// global whose own MULTIEQUAL (one of `globals`) sits in the same block `b`
+/// at that MULTIEQUAL: the argument is the global's value at the join
+/// (`if (!g) g = make(); use(g);`).
+fn read_globals(data: &mut Funcdata, b: BlockId, globals: &[OpId], call: OpId) {
     let Some(n) = data.obank().get(call).map(|o| o.num_input()) else { return };
     for slot in 1..n {
         let Some(vn) = data.obank().get(call).and_then(|o| o.get_in(slot)) else { continue };
-        let Some(m) = merge_def(data, ops, vn) else { continue };
+        let Some(m) = merge_def(data, b, vn) else { continue };
         let Some(mop) = data.obank().get(m) else { continue };
         let ins: Vec<VarnodeId> = (0..mop.num_input()).filter_map(|i| mop.get_in(i)).collect();
         let size = data.vbank().get(vn).map(|v| v.get_size()).unwrap_or(0);
-        let global = ops.iter().copied().find(|&g| {
+        let global = globals.iter().copied().find(|&g| {
             let Some(gop) = data.obank().get(g) else { return false };
-            if g == m || gop.code() != OpCode::CPUI_MULTIEQUAL || gop.num_input() as usize != ins.len() {
+            if g == m || gop.num_input() as usize != ins.len() {
                 return false;
             }
             let Some(out) = gop.get_out().and_then(|o| data.vbank().get(o)) else { return false };
-            if !out.is_persist() || out.get_size() != size {
+            if out.get_size() != size {
                 return false;
             }
             ins.iter().enumerate().all(|(i, &a)| gop.get_in(i as int4).is_some_and(|b| same_value(data, a, b)))
@@ -377,19 +457,27 @@ fn read_globals(data: &mut Funcdata, ops: &[OpId], call: OpId) {
     }
 }
 
-/// Does `op` read, within `ops`, a MULTIEQUAL that is not a global's value?
-fn reads_local_merge(data: &Funcdata, ops: &[OpId], op: OpId, depth: u32) -> bool {
-    let Some(o) = data.obank().get(op) else { return false };
+/// Does `op` read, within block `b`, a MULTIEQUAL that is not a global's
+/// value, or a value the check cannot read: one not yet in SSA form, or one
+/// whose chain of ops in `b` runs past [`MAX_SPLIT_DEPTH`] or `budget` ops?
+fn reads_local_merge(data: &Funcdata, b: BlockId, op: OpId, depth: u32, budget: &mut usize) -> bool {
+    let Some(o) = data.obank().get(op) else { return true };
     (0..o.num_input()).any(|slot| {
-        let Some(vn) = o.get_in(slot) else { return false };
-        let Some(def) = data.vbank().get(vn).and_then(|v| v.get_def()) else { return false };
-        if !ops.contains(&def) {
+        let Some(v) = o.get_in(slot).and_then(|vn| data.vbank().get(vn)) else { return true };
+        let Some(def) = v.get_def() else {
+            return v.is_free() && !v.is_constant() && !v.is_annotation();
+        };
+        let Some(d) = data.obank().get(def) else { return true };
+        if d.get_parent() != Some(b) {
             return false;
         }
-        let Some(d) = data.obank().get(def) else { return false };
         if d.code() == OpCode::CPUI_MULTIEQUAL {
-            return !data.vbank().get(vn).is_some_and(|v| v.is_persist());
+            return !v.is_persist();
         }
-        depth < 4 && reads_local_merge(data, ops, def, depth + 1)
+        if depth >= MAX_SPLIT_DEPTH || *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        reads_local_merge(data, b, def, depth + 1, budget)
     })
 }

@@ -1368,6 +1368,9 @@ impl Action for ActionActiveParam {
         // C++ coreaction.cc:1769 — ActionActiveParam::apply: per sub-function, run
         // input-parameter recovery over its active trials.
         use crate::funcdata_callsite::{build_input_from_trials, final_input_check};
+        // (kuna `tailmerge`) A merged tail call's trials, before one verdict
+        // over the join drops an argument only some paths pass.
+        crate::p8_structure::kuna_tailmerge::keep_apart_dropped_trials(data);
         // aliascheck.gather(&data, getStackSpace(), true): deferred local-alias
         // checker for the spacebase-parameter branch.
         let mut aliascheck = data.build_alias_checker_deferred();
