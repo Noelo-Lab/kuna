@@ -3300,6 +3300,28 @@ tier = "transform"
 symptoms = "goto into the middle of a sibling branch's arm (compiler cross-jumping)|shared non-return tail reached by goto from an else-if chain|label planted inside an else block targeted from another branch"
 
 [[settable]]
+option = "tailmerge"
+values = "on|all|off"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "kuna-tailmerge"
+summary = "Merge the copies of a tail call that an optimizing compiler made for each path reaching it. gcc -O2 duplicates a function's final call into every block that ends there, so `lock(p); if (a) f(p); else g(p); unlock(p);` compiles to blocks that each `jmp unlock`, and the structurer printed `if (a) { f(p); unlock(p); return; } g(p); unlock(p);`. On the raw p-code, before SSA and before call recovery gives a call its parameter trials, the pass finds every direct tail call (a CALL that ends its block, followed by the RETURN block the flow planted at the same address) and groups them by callee. Each group of two or more becomes one CALL and RETURN in the RETURN block of the lowest-addressed site, reached from every former site, so the paths join before the call and heritage merges the argument registers with MULTIEQUALs. The same instructions run on whatever machine state reaches them, so the program is unchanged. Under `on`, once prototype recovery has settled the call (the returnsplit group, after `returndup calls`), a merged call whose arguments still read a MULTIEQUAL of the join restarts the function with that callee's copies left apart, so they print exactly as under `off`, because a source that passes different arguments usually wrote a call in each branch; an argument that is, on every path, the value of a global whose own MULTIEQUAL sits in the join (`if (!g) g = make(); use(g);`) reads that global and stays merged. A join the check cannot read is kept apart the same way, and so is a callee one of whose parameter trials some path fills with an argument while another path leaves it unrealistic, scored path by path before ActionActiveParam would drop it for every path. `all` keeps every merge. The surviving call keeps its call spec and its `tail-call` warning; the merged sites lose theirs."
+use_when = "On by default: an -O2 function whose branches each end in the same call with the same arguments (a release, an unlock, a final `add(v, table)`) prints one call after the if/else, as the source wrote it, instead of the call and a `return;` per branch. Set `all` to merge copies whose arguments differ too, printing one call after an if/else that sets them (`if (c) x = a; else x = b; f(x);`), though a variadic call there can lose an argument only some paths pass; set `off` for the binary's layout, one call per path. The source may have written the same call in each branch (`if (c) f(p); else f(p);`), which compiles to the same code, so `off` is right there."
+example = "option tailmerge off"
+source_decompiler = "kuna"
+inspiration = "gcc -O2 tail duplication of a sibling call (`jmp f` copied into each predecessor of the tail block); rsyslog janitorCB, bash mkbuiltins save_builtin"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "the same call followed by `return;` ends several branches of an -O2 function|an if/else that ends in one call prints as early returns, each repeating the call|`// tail-call` on several identical calls in one function"
+live_field = "tail_merge"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
 option = "retsplitglobal"
 values = "on|off"
 default = "on"
