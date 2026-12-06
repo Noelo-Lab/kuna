@@ -100,7 +100,7 @@ pub(crate) enum FrameAnd {
 }
 
 /// Fold `(value + c) & mask` where `value` is the stack-pointer input `sp`, or
-/// `sp + n` with an `n` the mask keeps whole, or (`whole_term`) where a value
+/// a sum of `sp` and terms the mask keeps whole, or (`whole_term`) where a value
 /// the mask keeps whole is added besides, as in `sp - n`, an `n` rounded to
 /// the alignment. An AND that realigns the frame ([`record`]) reads `sp` as
 /// 256-aligned, as upstream did. A rounding the ABI fixes ([`entry_alignment`],
@@ -115,19 +115,19 @@ pub(crate) fn fold_frame_and(
     let (base, constant) = if is_sp(value) {
         (value, !whole_term)
     } else {
-        let def = data.vbank().get(value).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d));
-        let Some(op) = def.filter(|op| op.code() == OpCode::CPUI_INT_ADD) else {
+        let mut terms = Vec::new();
+        if !sum_terms(data, value, &mut terms) {
             return FrameAnd::NotFrame;
-        };
-        let (Some(a), Some(b)) = (op.get_in(0), op.get_in(1)) else {
-            return FrameAnd::NotFrame;
-        };
-        let whole = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|v| v.get_nz_mask() & mask == v.get_nz_mask());
-        match (is_sp(a), is_sp(b)) {
-            (true, false) if whole(b) => (a, false),
-            (false, true) if whole(a) => (b, false),
-            _ => return FrameAnd::NotFrame,
         }
+        let whole = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|v| v.get_nz_mask() & mask == v.get_nz_mask());
+        let mut sps = terms.iter().filter(|&&t| is_sp(t));
+        let (Some(&sp), None) = (sps.next(), sps.next()) else {
+            return FrameAnd::NotFrame;
+        };
+        if !terms.iter().all(|&t| t == sp || whole(t)) {
+            return FrameAnd::NotFrame;
+        }
+        (sp, false)
     };
     let size = data.vbank().get(base).map_or(0, |v| v.get_size());
     let full = calc_mask(size);
@@ -213,6 +213,22 @@ fn linear_in_sp(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<(i8, uintb
             Some((coef, c.wrapping_add(k) & full))
         }
         _ => None,
+    }
+}
+
+/// The most terms [`sum_terms`] splits a sum into.
+const MAX_TERMS: usize = 8;
+
+/// Split `vn` into the terms of its `INT_ADD`s, at most [`MAX_TERMS`]; false
+/// when there are more.
+fn sum_terms(data: &Funcdata, vn: VarnodeId, terms: &mut Vec<VarnodeId>) -> bool {
+    let def = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d));
+    match def.filter(|op| op.code() == OpCode::CPUI_INT_ADD).and_then(|op| Some((op.get_in(0)?, op.get_in(1)?))) {
+        Some((a, b)) => sum_terms(data, a, terms) && sum_terms(data, b, terms),
+        None => {
+            terms.push(vn);
+            terms.len() <= MAX_TERMS
+        }
     }
 }
 
