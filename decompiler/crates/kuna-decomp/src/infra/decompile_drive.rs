@@ -228,6 +228,9 @@ impl FlowEnvironment for ArchFlowEnv {
         }
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
+    fn query_declared_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
+        crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
+    }
     fn query_call_cleanup(&self, call_at: &Address) -> u32 {
         if !self.arch().kuna_retpop {
             return 0;

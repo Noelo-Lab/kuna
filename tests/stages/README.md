@@ -501,6 +501,44 @@ of the `ret 8` function g see both pushed arguments popped, so a later `[esp+4]`
 reads the caller's own argument. A second caller reaches g through a register
 and sees the same pop.
 
+`kuna-dwarfpop.xml` checks a MinGW GCC i386 PE whose DWARF declares
+`__cdecl` callees without naming a convention. A call to `clear` (`ret`, and a
+call to the import `puts` that leaves its stack pointer unproven) on one of two
+paths that merge before a call to `copy` leaves `copy` its caller's own `ptr`,
+and a local struct cleared by `fill` and handed to `query` is read back
+as the fields `query` wrote, with no outgoing argument stored into it. Before
+the fix the declaration's arity was taken as bytes the callee pops.
+
+`kuna-dwarfpopsettle.xml` checks the same kind of PE where a corrected pop
+would sit among guessed ones. `smtp_send` calls `lstrcpyA` and `htons`
+through registers and two GCC-local functions that take their arguments in
+registers, and keeps `lstrcpyA(rcpt_domain,&rcpt[1])`. `setfuncs` calls
+`checkstack`, written in assembly without debug information, between
+declared callees, and keeps its three arguments. Before the fix `lstrcpyA`
+lost both arguments and `checkstack` read its last two as one.
+
+`kuna-varargstale.xml` checks a MinGW i386 PE whose calls line up only once
+every pop is right. `setfuncs` keeps `error`'s argument written over the
+`double` an earlier call took, `errorfb` and `lexerror` (both -O0) give each
+variadic call only the arguments their formats take instead of an earlier
+call's, and `conv`, which frees its call's argument with `pop edx`, returns
+its pointer instead of `CONCAT44`, as do `next1` and `pcallk`, whose epilogue
+pops their last call's argument slot into EDX. `tempo` passes the variadic
+`trace` two pointers in slots its next call writes a `double` across; they stay
+two arguments and the `double` stays one. `wide` passes `trace` a `double` and
+a `long long` (`%lld` and `%I64d`) from a struct in the slots an earlier call's
+`double` covered, and each stays one argument. `setloc` (-O0) calls the
+`setlocale` import through EAX after two declared callees whose returns prove
+their pops, and passes it `locale`, not the earlier call's last argument.
+`wide_ld` passes `trace` a `long double` (`%Lf`) after a `double` call, and it
+stays one argument instead of a 4-byte and a 6-byte piece. `strlist` passes
+`vjoin`, which walks a NULL-terminated list of strings and has no format, the
+strings `"%lld"`, `s` and `NULL`; `s` and `NULL` stay two arguments. The last
+assertion loads an x86-64 ELF, `varargstale_ld_x86_64`, whose `human` passes
+`sprintf` a stack `long double` like coreutils `human_readable`, and checks that
+no `sprintf` there takes two arguments for it: the rules are x86-32 only. Every assertion but the eighth, which
+pins the `double`, fails without the guards.
+
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
 register-save prologue folds: they print `...` after their named parameters
@@ -904,6 +942,8 @@ writeup, not here.
 | `gh1627-x86-senduipi-gatherpf.xml` | [Kuna #1627](https://github.com/Noelo-Lab/kuna/issues/1627) | S1 decode-table / S2 p-code lift (x86 spec-fix, no option) | `F3 0F C7 /6` reg-form is `SENDUIPI r64` (was RDRAND), with `UIRET`/`TESTUI`/`CLUI`/`STUI` in `uintr.sinc`; RIP-relative `0F 18 /7`,`/6` are `PREFETCHIT0/1`; `VGATHERPF*` use the VSIB operand tables so the index is a ZMM/YMM register and the user-op takes an address |
 
 | `gh1628-x86-vmx-decode-flags.xml` | [Kuna #1628](https://github.com/Noelo-Lab/kuna/issues/1628) | S1 decode-table / S2 p-code lift (x86 spec-fix, no option) | `VMREAD`/`VMWRITE` decode without REX.W in 64-bit mode; every VMX user-op returns its status (0/1/2) and `vmxflags` sets ZF/CF from it, so `setna` after `vmlaunch` reads the VMX outcome; `VMPTRST` stores the VMCS pointer |
+
+| `kuna-x86-vector-extract.xml` | Authored x86-64 element extracts | S1 decode-table / S2 p-code lift (x86 spec-fix, no option) | EVEX `VPEXTRB` and `VPEXTRW` (`0F3A 14`/`15`) write the register `ModRM.r/m` names (were the `ModRM.reg` one, so `{evex} vpextrb $9,%xmm1,%eax` wrote `ECX`); a 32-bit destination clears the upper half of its 64-bit register; `imm8` selects an element by its low 4, 3, 2 or 1 bits (VEX `vpextrb $9` read byte 1, `vpextrd $6` read 0); VEX `VPEXTRW` and `VPEXTRQ` are shifts instead of user-ops; an EVEX memory destination scales its 8-bit displacement by the element size (`{evex} vpextrw $5,%xmm1,2(%rsi)` stored at `RSI + 0x10`) |
 
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 

@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna review testcase: a pop a declared callee's own returns prove replaces
+    the declared one only where every other pop in the function is exact
+    (kuna_calleeprotostack, always on).
+
+    Issue:      kuna PR 1928 review - a MinGW i386 function whose other calls
+                keep a guessed pop (an import called through a register, a
+                callee without debug information) or a declared pop the
+                callee's code does not confirm (a GCC-local function that
+                takes its arguments in EAX/EDX/ECX while its DWARF lays them
+                out on the stack). The solver's guesses were made against the
+                declared pops, so correcting one of them moved where the other
+                calls' arguments were read: lstrcpyA lost both of its arguments
+                and checkstack read its last two as one.
+    Stage:      P4 calls - ActionDefaultParams
+                (`p4_calls/kuna_calleeprotostack.rs` settle_declared_pops).
+    P0 assert:  none (a correctness fix).
+
+    dwarfpop_settle_pe_i386.exe (MinGW GCC -O2 -g, source and build line in
+    dwarfpop_settle_pe_i386.c): smtp_send (0x401060) calls lstrcpyA and htons
+    through registers and the local resolve and send_server. setfuncs
+    (0x401220) calls checkstack, written in assembly, between declared
+    callees.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/dwarfpop_settle_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401220</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="DWARFPOP settle #1: lstrcpyA keeps the domain it copies" min="1" max="1">lstrcpyA\(rcpt_domain,&amp;rcpt\[1\]\);</stringmatch>
+<stringmatch name="DWARFPOP settle #2: no lstrcpyA call loses its arguments" min="0" max="0">lstrcpyA\(\);</stringmatch>
+<stringmatch name="DWARFPOP settle #3: checkstack keeps three arguments" min="1" max="1">_checkstack\(L,nup,"too many upvalues"\);</stringmatch>
+</decompilertest>

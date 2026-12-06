@@ -1,0 +1,122 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna review testcase: once every pop in a MinGW i386 function is right, a
+    variadic call's slots past its named parameters line up with an earlier
+    call's arguments, and a register popped to free stack space holds what
+    the slot held (kuna_varargstale, kuna_retpushedhalf,
+    kuna_returnuncomputed; always on).
+
+    Issue:      kuna PR 1928 review - with the declared callees' pops taken
+                from their returns, lua's luaL_error lost "too many upvalues"
+                (checkversion's double had been written across that slot),
+                luaO_pushfstring and lua_pushfstring read an earlier call's
+                argument as an extra one, and an old-MinGW C++ function that
+                frees its call's argument with `pop edx` returned
+                CONCAT44(this,this), as did lua's check_next1 and
+                finishpcall at -Os. A wine TRACE("%p, %p\n",iface,stream)
+                printed its two pointers as one CONCAT44 once a later
+                double joined their slots. A double and a long long passed
+                to a variadic call in slots an earlier call's double covered
+                printed as two 32-bit halves, and an import called through a
+                register after two such calls (lua's os_setlocale at -O0)
+                read an earlier call's last argument as its own. A %Lf
+                long double printed as a 4-byte and a 6-byte piece, and a
+                list of strings whose first one reads like "%lld" printed
+                its next two as one 64-bit argument.
+    Stage:      P3 heritage (`p3_dataflow/heritage.rs`
+                guard_vararg_tail_input), P4 ActionActiveParam
+                (`p4_calls/kuna_varargstale.rs` stale), P4 ActionParamDouble
+                (`p4_calls/kuna_varargstale.rs` split_tail_pieces,
+                join_tail_halves), P4 ActionDefaultParams
+                (`p4_calls/kuna_calleeprotostack.rs` settle_declared_pops),
+                P4 output
+                prototype (`p4_calls/kuna_retpushedhalf.rs` is_cleanup_pop,
+                `p4_calls/kuna_returnuncomputed.rs` argument_slot).
+    P0 assert:  none (a correctness fix).
+
+    dwarfpop_vararg_pe_i386.exe (MinGW GCC 15.2.0 -O2 -g, source and build
+    line in dwarfpop_vararg_pe_i386.c): setfuncs (0x401390), errorfb
+    (0x401000) and lexerror (0x4010d0), both -O0, conv (0x40116a),
+    assembly without debug information, next1 (0x401184) and pcallk
+    (0x4011ab), assembly that pops its last call's argument slot into EDX
+    in the epilogue, tempo (0x4014f0), whose two pointers sit in the
+    slots its next call writes a double across, wide (0x401580), which
+    passes a double and a long long from a struct in slots an earlier
+    call's double covered, setloc (0x4011d0, -O0), which calls the
+    setlocale import through EAX, wide_ld (0x4016e0), which passes a long
+    double there, and strlist (0x401760), whose vjoin("%lld",s,NULL) is no
+    printf. varargstale_ld_x86_64 (x86-64 ELF, GCC 11.4 -O0 -g) is off
+    target: human passes sprintf a long double on the stack, in the slot
+    adjust_value's argument used, as coreutils human_readable does. #17
+    checks that no sprintf there takes two arguments for it, which the
+    slot rules gave it when they also ran on x86-64.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/dwarfpop_vararg_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401390</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x40116a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401184</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4011ab</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4014f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401580</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4011d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4016e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401760</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/varargstale_ld_x86_64</com>
+  <com>read symbols</com>
+  <com>load function human</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="VARARGSTALE #1: error keeps the argument written over the earlier double" min="1" max="1">_error\(L,"stack overflow \(%s\)","too many upvalues"\);</stringmatch>
+<stringmatch name="VARARGSTALE #2: a format with no conversion takes no argument" min="1" max="1">_pushfstring\(L," in main chunk"\);</stringmatch>
+<stringmatch name="VARARGSTALE #3: the first call's argument is its own" min="1" max="1">_pushfstring\(L,"%s:",ar-&gt;short_src\);</stringmatch>
+<stringmatch name="VARARGSTALE #4: the second call does not take the first call's msg" min="1" max="1">_pushfstring\(ls,"%s near %s",v1,_txttoken\(ls,token\)\);</stringmatch>
+<stringmatch name="VARARGSTALE #5: the popped argument is not a returned half" min="0" max="0">CONCAT44</stringmatch>
+<stringmatch name="VARARGSTALE #6: conv returns its pointer" min="1" max="1">str \* _conv\(str \*a0\)</stringmatch>
+<stringmatch name="VARARGSTALE #7: two pointers in slots a later double spans stay two" min="1" max="1">_trace\(L,"%p, %p\\n",iface,stream\);</stringmatch>
+<stringmatch name="VARARGSTALE #8: the double written whole stays one argument" min="1" max="1">_trace\(L," - dblTempo = %g\\n",\*t\);</stringmatch>
+<stringmatch name="VARARGSTALE #9: a slot read back after its call's return is no returned half" min="1" max="1">unsigned int _next1\(</stringmatch>
+<stringmatch name="VARARGSTALE #10: an epilogue pop that frees the frame is no returned half" min="1" max="1">int4 _pcallk\(state \*a0</stringmatch>
+<stringmatch name="VARARGSTALE #11: a %f double over an earlier double's slots stays one argument" min="1" max="1">_trace\(L,"%f %d\\n",s\[k\]\.d,k\);</stringmatch>
+<stringmatch name="VARARGSTALE #12: a %lld long long copied in two moves stays one argument" min="1" max="1">_trace\(L,"%lld\|%d\\n",s\[k\]\.q,k\);</stringmatch>
+<stringmatch name="VARARGSTALE #13: an msvcrt %I64d long long stays one argument" min="1" max="1">_trace\(L,"%I64d\|%d\\n",s-&gt;q,k\);</stringmatch>
+<stringmatch name="VARARGSTALE #14: an import called through a register takes its own arguments" min="1" max="1">_pushstring\(L,setlocale\(category,locale\)\);</stringmatch>
+<stringmatch name="VARARGSTALE #15: a %Lf long double over an earlier double's slot stays one argument" min="1" max="1">_trace\(L,"%Lf %d\\n",[^,]*s-&gt;ld,k\);</stringmatch>
+<stringmatch name="VARARGSTALE #16: a string list whose first string reads like a format is no printf" min="1" max="1">_vjoin\("%lld",s,0\);</stringmatch>
+<stringmatch name="VARARGSTALE #17: x86-64 does not split a long double sprintf argument; the slot rules are x86-32 only" min="0" max="0">sprintf\(buf,"%\.[01]Lf",[^,)]*,[^)]*\);</stringmatch>
+</decompilertest>

@@ -963,6 +963,9 @@ pub struct Heritage {
     memory_ops: Option<Vec<crate::context::OpId>>,
     /// (kuna `haltloopguard`) This pass's exitless loops, found at most once.
     halt_loops: Option<Vec<BlockId>>,
+    /// (kuna `varargstale`) Whether this pass's function has an exact pop at
+    /// every call, found at most once.
+    vararg_exact: Option<bool>,
     /// (kuna `haltloopguard`) The ranges to keep alive at each exitless loop
     /// block's entry, keyed by the block's index, read at renaming.
     halt_loop_marks: BTreeMap<usize, Vec<Address>>,
@@ -1043,6 +1046,7 @@ impl Heritage {
             persist_skips: None,
             memory_ops: None,
             halt_loops: None,
+            vararg_exact: None,
             halt_loop_marks: BTreeMap::new(),
             halt_loop_reach: Vec::new(),
             store_frame_unresolved: None,
@@ -1872,6 +1876,12 @@ impl Heritage {
         // (kuna) `option calloverlap off|auto|in|full` — the two upstream partial-range
         // overlap guards.  See [`crate::p3_dataflow::kuna_calloverlap`].
         let overlap_level = fd.get_arch().call_overlap;
+        // (kuna) `varargstale`: a variadic call's tail slots are split out of a
+        // wider range only where the slots line up (x86-32, every pop exact).
+        let vararg_exact = addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE)
+            && *self
+                .vararg_exact
+                .get_or_insert_with(|| crate::p4_calls::kuna_varargstale::lined_up(fd));
         // Lift the call specs out so each trial-registering mutation can also take
         // `&mut Funcdata` (the C++ mutates `fd` through the `FuncCallSpecs *`).
         let mut qlst = fd.take_call_specs();
@@ -1914,7 +1924,7 @@ impl Heritage {
                     && (crate::kuna_lockedreturnarg::argument_in_locked_output(fc)
                         || crate::kuna_varargretreg::argument_in_own_output(fd, fc, &trans_addr, size))
                 {
-                    Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level);
+                    Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level, vararg_exact);
                 }
                 continue;
             }
@@ -2152,7 +2162,7 @@ impl Heritage {
                 && !self.guard_counted_float_input(fd, fc, addr, size)
                 && !self.guard_joined_stack_input(fd, fc, addr, &trans_addr, size)
             {
-                Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level);
+                Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level, vararg_exact);
             }
 
             // The `unknown_effect`/`return_address` INDIRECT-*op* (heritage.cc:1512-
@@ -2284,6 +2294,7 @@ impl Heritage {
         trans_addr: &Address,
         size: int4,
         overlap_level: int4,
+        vararg_exact: bool,
     ) {
         use crate::fspec::Containment;
         if !crate::kuna_armfloatreturn::call_input_allowed(fd, fc, trans_addr, size) {
@@ -2308,6 +2319,8 @@ impl Heritage {
                 let op = fc.get_op();
                 let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
                 let _ = fd.op_insert_input(op, vn, nin);
+            } else if vararg_exact {
+                Self::guard_vararg_tail_input(fd, fc, addr, trans_addr, size);
             }
         } else if ic == Containment::ContainedBy {
             // A declared slot extension makes the slot the argument the call reads.
@@ -2345,6 +2358,59 @@ impl Heritage {
             } else if overlap_level == super::kuna_calloverlap::LEVEL_AUTO {
                 Self::guard_call_read_float_input(fd, fc, addr, trans_addr, size);
             }
+        }
+    }
+
+    /// (kuna) `varargstale`: a heritaged stack range that starts in a named
+    /// parameter of a locked variadic call and runs past the named ones (an
+    /// earlier call's `double` written across what are now two slots) yields a
+    /// trial for each whole slot past them, the SUBPIECE of the range. Without
+    /// it the range's overlap with the named trial drops the variadic argument
+    /// written into its upper half.
+    fn guard_vararg_tail_input(
+        fd: &mut crate::funcdata::Funcdata,
+        fc: &mut crate::fspec::FuncCallSpecs,
+        addr: &Address,
+        trans_addr: &Address,
+        size: int4,
+    ) {
+        use kuna_base::space::spacetype;
+        let Some(spc) = trans_addr.get_space().cloned() else { return };
+        if spc.get_type() != spacetype::IPTR_SPACEBASE
+            || spc.is_big_endian()
+            || !fc.is_dotdotdot()
+            || !fc.proto().is_input_locked()
+        {
+            return;
+        }
+        let slot = spc.get_addr_size() as int4;
+        let start = crate::p4_calls::kuna_varargstale::signed(&spc, trans_addr.get_offset());
+        let Some(end) = crate::p4_calls::kuna_varargstale::named_end(fd, fc) else { return };
+        if slot <= 0 || start.rem_euclid(slot as i64) != 0 || start + size as i64 <= end {
+            return;
+        }
+        let mut at = end.max(start);
+        while at + slot as i64 <= start + size as i64 {
+            let diff = at - start;
+            let slot_trans = Address::new(Rc::clone(&spc), spc.wrap_offset(trans_addr.get_offset().wrapping_add(diff as u64)));
+            if at.rem_euclid(slot as i64) == 0 && fc.get_active_input().which_trial(&slot_trans, slot) < 0 {
+                let op = fc.get_op();
+                let call_addr = fd.obank().get(op).expect("guardCalls: stale call").get_addr().clone();
+                let subpiece_op = fd.new_op(2, call_addr);
+                fd.op_set_opcode(subpiece_op, typeop_skeleton(kuna_num::opcodes::OpCode::CPUI_SUBPIECE));
+                let whole_vn = fd.new_varnode(size, addr, None);
+                fd.vbank_mut().get_mut(whole_vn).expect("guardCalls: whole vn").set_active_heritage();
+                let _ = fd.op_set_input(subpiece_op, whole_vn, 0);
+                let c = fd.new_constant(4, diff as u64);
+                let _ = fd.op_set_input(subpiece_op, c, 1);
+                let caller_slot = addr + diff;
+                let vn = fd.new_varnode_out(slot, &caller_slot, subpiece_op).expect("guardCalls: tail subpiece out");
+                fd.op_insert_before(subpiece_op, op);
+                fc.get_active_input().register_trial(&slot_trans, slot);
+                let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
+                let _ = fd.op_insert_input(op, vn, nin);
+            }
+            at += slot as i64;
         }
     }
 
@@ -6320,6 +6386,7 @@ impl Heritage {
         // (kuna `calleeprotostack`) The alias gather is only valid for the
         // data-flow as it stands, so it is dropped at every pass boundary.
         self.protostack_alias = None;
+        self.vararg_exact = None;
         // Preserve positive raw-frame evidence before SSA simplification can
         // remove the nested frame setup. Later prototype recovery may be the
         // first time the caller-frame-floor rule becomes applicable.
@@ -6711,7 +6778,7 @@ mod tests {
             specs.init_active_input();
             let whole = Address::new(register.clone(), 0x20);
             for _ in 0..2 {
-                Heritage::guard_call_input(&mut fd, &mut specs, &whole, &whole, 8, crate::kuna_calloverlap::LEVEL_OFF);
+                Heritage::guard_call_input(&mut fd, &mut specs, &whole, &whole, 8, crate::kuna_calloverlap::LEVEL_OFF, false);
             }
             for (slot, offset) in [0x20, 0x24].into_iter().enumerate() {
                 let piece = Address::new(register.clone(), offset);
