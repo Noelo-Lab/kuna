@@ -110,6 +110,8 @@
   "within_noise": true
  },
  "spec_chapters": [
+  "docs/spec/01-program-prep.md",
+  "docs/spec/03-ssa-and-simplification.md",
   "docs/spec/04-calls-and-prototypes.md",
   "docs/spec/05-types.md",
   "docs/spec/09-emission.md"
