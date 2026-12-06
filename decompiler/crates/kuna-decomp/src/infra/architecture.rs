@@ -1928,9 +1928,9 @@ pub struct Architecture {
     /// byte-identical (real-ELF path only). Default **on** (DIV-19).
     pub analysis_noreturn_reach: bool,
     /// (kuna, Ghidra-gap) `call error(nonzero,…)` call-site addresses whose fall-through
-    /// the decompile stage must prune (as `CALL_RETURN` flow overrides). Populated at the
+    /// flow ends with a no-return halt. Populated at the
     /// analysis commit from `AnalysisOutput::no_fallthru_calls` (empty unless `listing` +
-    /// `noreturn_known` are on); read by `decompile-all` per function. glibc `error()`
+    /// `noreturn_known` are on); read during call setup. glibc `error()`
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,

@@ -2422,7 +2422,8 @@ mod tests {
         // and elf-export-jumps / dynamic exports and PLT stubs sharing a GOT slot
         // and kuna-passthrough-narrowret / a parameter forwarded to a call whose narrower result is returned keeps its register's width
         // and kuna-passthrough-byteret / the same behind a one-byte result, in both byte orders and in a four-byte register
-        assert_eq!(count, 1035, "corpus file count drifted");
+        // and kuna-gotslotnoreturn / a wrapper of a no-return import called through its GOT slot is no-return
+        assert_eq!(count, 1036, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
