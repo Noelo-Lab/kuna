@@ -263,7 +263,7 @@ impl<'a> BitReader<'a> {
 mod tests {
     use super::*;
 
-    /// The vendored fixture's first block: 226 compressed bytes that decode to
+    /// The vendored fixture's first block: 211 compressed bytes that decode to
     /// the original `Elf64_Ehdr` + 13 `Elf64_Phdr`s. Its opening bit word
     /// `0xff21fbf6` spends eight 1-bits on literals (`\x7fELF\x02\x01\x01\x00`)
     /// and then a length-8 match at offset 1, which lays down `e_ident`'s zero
@@ -276,7 +276,7 @@ mod tests {
                 .join("tests/fixtures/upx_packed_x86_64"),
         )
         .expect("fixture");
-        let out = decompress(Variant::Nrv2b, BitOrder::Le32, &image[0x10c..0x10c + 226], 792)
+        let out = decompress(Variant::Nrv2b, BitOrder::Le32, &image[0x10c..0x10c + 211], 792)
             .expect("first block decodes");
         assert_eq!(out.len(), 792);
         assert_eq!(&out[..8], b"\x7fELF\x02\x01\x01\x00");

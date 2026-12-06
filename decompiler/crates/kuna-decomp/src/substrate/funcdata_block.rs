@@ -146,6 +146,7 @@ impl Funcdata {
         let sroot = sb.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
         sb.root = Some(sroot);
         *self.sblocks_mut() = sb;
+        self.kuna_structure_flips_mut().clear();
     }
 
     /// Sort the top-level components of the structured graph into their final
@@ -845,6 +846,9 @@ impl Funcdata {
     /// Does block `bb` contain only MULTIEQUAL/INDIRECT marker ops and branches
     /// (C++ `BlockBasic::hasOnlyMarkers`, `block.cc:2626`)?
     pub fn bb_has_only_markers(&self, bb: BlockId) -> bool {
+        if self.bblocks_ref().block(bb).get_flags() & block_flags::f_stack_scope_boundary != 0 {
+            return false;
+        }
         for op in self.bb_ops(bb) {
             let o = self.obank().get(op).expect("bb_has_only_markers: stale op");
             if o.is_marker() {
@@ -861,6 +865,9 @@ impl Funcdata {
     /// Should block `bb` be removed because it does nothing useful
     /// (C++ `BlockBasic::isDoNothing`, `block.cc:2644`)?
     pub fn bb_is_do_nothing(&self, bb: BlockId) -> bool {
+        if self.bblocks_ref().block(bb).get_flags() & block_flags::f_stack_scope_boundary != 0 {
+            return false;
+        }
         let g = self.bblocks_ref();
         // No return / cbranch.
         if g.block(bb).size_out() != 1 {
@@ -2015,7 +2022,9 @@ impl Funcdata {
         path_spine: &[Address],
         path_returns: &[(Address, int4)],
         linear: bool,
+        bit_calls: Option<&[(Address, int4)]>,
     ) -> KunaResult<Option<(usize, bool, bool)>> {
+        let bits = bit_calls.is_some();
         use kuna_base::types::uintb;
 
         // Don't re-install if a table already exists for this branch address.
@@ -2089,8 +2098,9 @@ impl Funcdata {
             // reaches it by.
             let entered = out_blocks.clone();
             crate::p2_lift::kuna_loweredswitchexact::raw_case_entries(self, head, &mut out_blocks);
-            // Need at least 2 case edges + a default for a switch.
-            if out_blocks.len() < 3 {
+            // Need at least 2 case edges + a default for a switch; the cases of a
+            // bit test may share one body.
+            if out_blocks.len() < if bits { 2 } else { 3 } {
                 return Ok(None);
             }
 
@@ -2103,7 +2113,11 @@ impl Funcdata {
             }
             // (kuna `loweredswitchexact`) Nothing a deleted compare block writes may be
             // read again on the raw p-code this edits.
-            if !crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values(self, head, &out_blocks) {
+            let keeps = match bit_calls {
+                Some(calls) => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values_as_seen(self, head, &out_blocks, crate::p2_lift::kuna_loweredswitchexact::Seen { returns: path_returns, calls: Some(calls) }),
+                None => crate::p2_lift::kuna_loweredswitchexact::raw_install_keeps_values(self, head, &out_blocks),
+            };
+            if !keeps {
                 return Ok(None);
             }
             let strict = out_blocks == entered
@@ -2130,9 +2144,10 @@ impl Funcdata {
         // intact so heritage threads SSA through it and the printer names it.
         // (kuna `loweredswitchvalue`) Prefer what the head compare itself reads:
         // `var_addr` need not hold the compared value at the head.
-        use crate::p2_lift::kuna_loweredswitchvalue::{head_compare_operand, HeadOperand};
+        use crate::p2_lift::kuna_loweredswitchvalue::{head_compare_operand, head_compare_operand_through_offset, HeadOperand};
         let head_operand = if prefer_head_operand {
-            head_compare_operand(self, head, cbranch, var_addr, var_size)
+            let find = if bits { head_compare_operand_through_offset } else { head_compare_operand };
+            find(self, head, cbranch, var_addr, var_size)
                 .filter(|op| *op != HeadOperand::Storage(var_addr.clone()))
         } else {
             None
@@ -2166,6 +2181,7 @@ impl Funcdata {
             .and_then(|o| o.get_in(1))
             .and_then(|b| self.vbank().get(b))
             .and_then(|v| v.get_def());
+        let slice = if bits { crate::p2_lift::kuna_bitswitch::condition_slice(self, head, cbranch) } else { Vec::new() };
 
         // (3) Rewire the head block.
         //
@@ -2225,6 +2241,11 @@ impl Funcdata {
         // out-edge index equals the order of insertion.
         for &tb in &out_blocks {
             self.bblocks_mut().add_edge(head, tb);
+        }
+        // (kuna `bitswitch`) Drop what computed the replaced branch, such as the
+        // flag an unoptimizing gcc materializes for the range check.
+        if let Some(calls) = bit_calls {
+            crate::p2_lift::kuna_bitswitch::prune_condition(self, head, &slice, &out_blocks, crate::p2_lift::kuna_loweredswitchexact::Seen { returns: path_returns, calls: Some(calls) });
         }
 
         // (4) Sweep the now-unreachable comparison-cascade spine.  structure_reset
@@ -3059,6 +3080,9 @@ impl Funcdata {
     /// `blockaction.cc:2242`).  Only MULTIEQUAL / COPY / RETURN ops with
     /// constant/annotation/non-free inputs are allowed.
     pub(crate) fn return_split_is_splittable(&self, b: BlockId) -> bool {
+        if self.bblocks_ref().block(b).get_flags() & block_flags::f_stack_scope_boundary != 0 {
+            return false;
+        }
         let mut global_stores: usize = 0;
         let mut cur = self.bb_op_head(b);
         while let Some(op) = cur {
@@ -3315,6 +3339,54 @@ impl Funcdata {
         }
     }
 
+    /// (kuna) True when a switch's shared return must stay shared: the switch
+    /// recovered no default target and no range guard on its index, so the
+    /// printer emits the return after the switch and C still needs it for a
+    /// selector value that matches no `case`.
+    ///
+    /// A table bounded by a guard is different: out-of-range values leave
+    /// through the guard edge (the source's `if (3 < x - 6) return 0;` before
+    /// the switch), so the ordinary per-arm split is safe.  A table with a
+    /// recovered default block is likewise covered by that default arm.
+    fn returndup_switch_implicit_exit(&self, b: BlockId) -> bool {
+        let graph = self.bblocks_ref();
+        let blk = graph.block(b);
+        for i in 0..blk.size_in() {
+            let p = blk.get_in(i);
+            let arm = graph.block(p);
+            if arm.size_out() != 1 || arm.get_out(0) != b {
+                continue; // not a case arm that flows straight to the return
+            }
+            for k in 0..arm.size_in() {
+                let s = arm.get_in(k);
+                let sw = graph.block(s);
+                let n = sw.size_out();
+                if !sw.is_switch_out() || n <= 1 {
+                    continue; // needs a multi-way table dispatch
+                }
+                if (0..n).any(|j| sw.get_out(j) == b) {
+                    continue; // an explicit switch edge keeps that path's return
+                }
+                let Some(branch) = self.bb_op_tail(s) else { continue };
+                let Some(op) = self.obank().get(branch) else { continue };
+                if op.code() != OpCode::CPUI_BRANCHIND {
+                    continue;
+                }
+                let addr = op.get_addr();
+                let Some(jt) = self.jumpvec_ref().iter().find(|jt| {
+                    jt.get_indirect_op() == Some(branch) || jt.get_op_address() == addr
+                }) else {
+                    continue; // no recovered table: leave today's behavior
+                };
+                if jt.get_default_block() >= 0 || jt.kuna_guard_count() > 0 {
+                    continue; // a default target or a range guard covers the miss
+                }
+                return true; // no default and no guard: `b` is the printed continuation
+            }
+        }
+        false
+    }
+
     pub(crate) fn returndup_apply(&mut self, max_splits: int4, max_inedges: int4) -> int4 {
         // (kuna `returndup auto`) the recorded return statements first.
         let mut count = crate::p8_structure::kuna_o0returns::split(self, max_splits, max_inedges);
@@ -3376,6 +3448,10 @@ impl Funcdata {
                 parents.push(b);
             }
         }
+
+        // (kuna) Keep the shared return when no switch default or range guard
+        // covers a selector value that matches no case.
+        parents.retain(|&p| !self.returndup_switch_implicit_exit(p));
 
         // (kuna) A shared return that is the out-target two guards must keep in
         // common is the operand chain of a short-circuit expression: splitting it
@@ -3502,6 +3578,12 @@ impl Funcdata {
             if crate::p8_structure::kuna_o0returns::recorded(self, parent) {
                 continue;
             }
+            // (kuna) A table with neither a default target nor a range guard
+            // keeps its shared return after the switch; peeling the arms would
+            // leave the unmatched selector value without one.
+            if self.returndup_switch_implicit_exit(parent) {
+                continue;
+            }
             let mut edges = self.earlyreturn_const_edges(parent);
             if edges.is_empty() {
                 continue;
@@ -3621,6 +3703,46 @@ impl Funcdata {
         }
     }
 
+    /// Keep native lifetime boundaries without introducing fake memory effects.
+    pub(crate) fn split_stack_scope_before(&mut self, first: OpId) -> BlockId {
+        let old = self.obank().get(first).unwrap().get_parent().unwrap();
+        self.split_stack_scope_at(old, Some(first))
+    }
+
+    pub(crate) fn split_stack_scope_after(&mut self, last: OpId) -> BlockId {
+        let op = self.obank().get(last).unwrap();
+        let old = op.get_parent().unwrap();
+        let next = op.basic_neighbours().1;
+        self.split_stack_scope_at(old, next)
+    }
+
+    fn split_stack_scope_at(&mut self, old: BlockId, first: Option<OpId>) -> BlockId {
+        if first.is_some() && self.bb_op_head(old) == first {
+            self.bblocks_mut().block_mut(old).set_flag(block_flags::f_stack_scope_boundary);
+            return old;
+        }
+        let root = self.bblocks_root_pub();
+        let new = self.bblocks_mut().new_block_basic(root);
+        self.copy_basic_range(old, new);
+        if let Some(first) = first {
+            let mut moving = false;
+            for id in self.bb_ops(old) {
+                moving |= id == first;
+                if moving {
+                    self.bb_remove_op(old, id);
+                    self.bb_insert_op(id, new, None);
+                }
+            }
+            self.obank_mut().get_mut(first).unwrap().set_flag(crate::op::pcodeop_flags::startbasic);
+        }
+        while self.bblocks_ref().block(old).size_out() != 0 {
+            self.bblocks_mut().move_out_edge(old, 0, new);
+        }
+        self.bblocks_mut().add_edge(old, new);
+        self.bblocks_mut().block_mut(new).set_flag(block_flags::f_stack_scope_boundary);
+        new
+    }
+
     /// Merge the given basic block with the block it flows into
     /// (C++ `Funcdata::spliceBlockBasic`, `funcdata_block.cc:927`).
     ///
@@ -3649,6 +3771,9 @@ impl Funcdata {
             }
             o.ok_or_else(|| KunaError::lowlevel("Cannot splice basic blocks"))?
         };
+        if self.bblocks_ref().block(outbl).get_flags() & block_flags::f_stack_scope_boundary != 0 {
+            return Err(KunaError::lowlevel("Cannot splice a native stack-lifetime boundary"));
+        }
 
         // Remove any jump op at the end of -bl- (C++ funcdata_block.cc:941).
         // `op_destroy` is now available (used by condexe.execute), so the

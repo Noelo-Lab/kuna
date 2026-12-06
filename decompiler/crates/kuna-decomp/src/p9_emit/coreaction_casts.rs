@@ -392,10 +392,15 @@ fn get_input_cast_op(
             let curtype = data.vn_high_type_read_facing(invn, op);
             let care_ptr_uint = declared_storage || reqtype.get_metatype() != type_metatype::TYPE_UNKNOWN
                 || crate::p9_emit::kuna_unknowncasts::declared_argument(data, op, slot);
-            strat
-                .cast_standard(&reqtype, &curtype, false, care_ptr_uint)
+            let cast = strat.cast_standard(&reqtype, &curtype, false, care_ptr_uint);
+            crate::kuna_calltargettype::callable_cast(data, op, slot, cast)
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
+                .or_else(|| {
+                    matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+                        .then(|| crate::kuna_structheadless::view_cast(data, op, slot, &curtype))
+                        .flatten()
+                })
         }
     }
 }
@@ -572,10 +577,50 @@ fn get_input_cast_equal(
     let slottype = data.vn_high_type_read_facing(slotvn, op);
     let standard = strat.cast_standard(&reqtype, &slottype, false, false);
     let other = if slot == 0 { in1 } else { in0 };
-    if standard.is_none() && promotes_with_other_sign(data, strat, slotvn, other, &slottype, &reqtype) {
-        return Some(reqtype);
+    if standard.is_none() {
+        if promotes_with_other_sign(data, strat, slotvn, other, &slottype, &reqtype) {
+            return Some(reqtype);
+        }
+        if let Some(word) = compared_word_type(data, strat, op, slotvn, other, &reqtype) {
+            return Some(word);
+        }
     }
     standard
+}
+
+/// Two-byte target `int` does not promote its own words; wider C hosts do.
+/// Beside a word of the other sign whose top bit may be set, the cast takes
+/// that word's type, so both sides widen alike on such a host.
+fn compared_word_type(
+    data: &mut Funcdata,
+    strat: &CastStrategyC,
+    op: OpId,
+    vn: VarnodeId,
+    other: VarnodeId,
+    compared: &Rc<Datatype>,
+) -> Option<Rc<Datatype>> {
+    if strat.promote_size() != 2 || compared.get_size() != 2 || !data.get_arch().int_promotion {
+        return None;
+    }
+    let v = data.vbank().get(vn)?;
+    if v.get_size() != 2 || !v.is_implied() || v.has_implied_field()
+        || !v.get_def().and_then(|id| data.obank().get(id)).is_some_and(|op|
+            matches!(op.code(), OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB))
+    {
+        return None;
+    }
+    let int_range = super::kuna_castimplied::int_range;
+    int_range(compared)?;
+    let other_type = data.vn_high_type_read_facing(other, op);
+    let signed = |t: &Datatype| t.get_metatype() == type_metatype::TYPE_INT;
+    let top_bit_clear = data.vbank().get(other)
+        .is_some_and(|o| !kuna_base::address::signbit_negative(o.get_nz_mask(), o.get_size()));
+    let other_sign = other_type.get_size() == 2 && int_range(&other_type).is_some()
+        && signed(&other_type) != signed(compared) && !top_bit_clear;
+    let word = if other_sign { &other_type } else { compared };
+    let (min, max) = int_range(word)?;
+    let fits = super::kuna_truncarg::c_range(data, vn, 0).is_some_and(|(lo, hi)| min <= lo && hi <= max);
+    (!fits).then(|| Rc::clone(word))
 }
 
 /// (kuna) The integer operand type of an `==`/`!=` that orders after a
@@ -1498,7 +1543,12 @@ impl Funcdata {
     /// `ActionSetCasts::castInput` (coreaction.cc:2743-2810).
     fn cast_input(&mut self, op: OpId, slot: int4, strat: &CastStrategyC) -> int4 {
         let ct = match get_input_cast(self, strat, op, slot) {
-            Some(c) => c,
+            Some(c) => {
+                if let Some(before) = crate::kuna_structheadless::view_cast_before(self, op, slot, &c) {
+                    self.kuna_note_view_cast(op, slot, before);
+                }
+                c
+            }
             None => {
                 // markExplicitUnsigned / markExplicitLongSize.
                 let mut ctx = FuncdataCastContext::new(self);

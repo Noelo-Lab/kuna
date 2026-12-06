@@ -43,6 +43,11 @@ pinned C++ compiler reproduces the prior hashes on the base and yields the
 same six updated element streams as the Rust compiler. The generic MIPS32
 and MIPS64 XML outputs differ only in constructor source line numbers.
 
+The four Octeon digests include the saved-PC transfers, the Status word write,
+exception-level selection and the Octeon III ERETNC constructor. The native
+Ghidra SLEIGH compiler reproduces the previous digests on the base sources
+and agrees with Rust `slacomp` on all four updated streams.
+
 The SPARC entries include kuna's destination corrections for `fdtoi`, `fqtoi`,
 `fstox` and `fqtox`. The first three were regenerated with Ghidra's C++
 compiler on the corrected sources, which reproduces the previous hashes on the
@@ -109,6 +114,25 @@ It also includes the `W`-destination sign-extending loads (`ldrsb`, `ldrsh`,
 zero bits 63:32. The digest was regenerated with `slacomp`, which reproduces
 the previous AArch64 digest on the previous sources and reports the same
 compiler warnings on both.
+The SVE2 three-input XOR constructor also changes the AArch64 entry.
+Ghidra's native SLEIGH compiler reproduces the previous digest on the
+original sources, and `slacomp` agrees on the updated digest.
+
+The scalar SVE count instructions change the AArch64 entry again. The native
+compiler reproduces the previous digest on the original sources and agrees
+with the Rust compiler on the updated two-input count operations.
+
+The single-predicate WHILELO constructors update the AArch64 entry for
+predicate and NZCV writes. The pinned native compiler reproduces the base
+digest and agrees with the Rust compiler on the changed spec.
+
+The contiguous SVE word loads and scalar word broadcast change the AArch64
+entry. The pinned native compiler reproduces the base digest and agrees
+with the Rust compiler on the updated spec.
+
+The X-register CASP constructor changes the AArch64 entry for register-pair
+order and XZR handling. The native compiler reproduces the prior digest
+on the base and agrees with the Rust compiler on the corrected spec.
 
 The RISC-V entry includes the Zcmp/Zcmt constructors (`riscv.zc.sinc`), the
 `Zcmp` context bit and the `c.fsdsp` guard on it. Its digest was regenerated

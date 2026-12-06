@@ -2,12 +2,17 @@
 //! `decompile` executable) — port of `main()` at
 //! `decompiler/cpp/ghidra_process.cc:518-537`.
 //!
-//! No arguments are parsed; the process communicates exclusively over
-//! stdin/stdout and silently waits for the first command burst (there is
-//! no startup handshake — the Java side only waits 200 ms and checks
-//! liveness before sending registerProgram).
+//! The process communicates exclusively over stdin/stdout and silently
+//! waits for the first command burst (there is no startup handshake — the
+//! Java side only waits 200 ms and checks liveness before sending
+//! registerProgram).
 //!
 //! Departures from the C++ main, all deliberate:
+//! - `--version`, the one argument parsed, prints `kuna_ghidra <version>`
+//!   and exits 0.  The Ghidra extension runs it to learn whether this build
+//!   starts on the host at all: a glibc build does not where the host's
+//!   glibc is older than the one it was linked against, and the extension
+//!   then spawns the static build shipped beside it.
 //! - `signal(SIGSEGV, segvHandler)` / `_Exit(1)` is not ported: safe Rust
 //!   has no expected SIGSEGV, and the OS default termination pops no
 //!   dialog on the platforms kuna targets.
@@ -24,9 +29,13 @@
 
 use std::io;
 
-use kuna_ghidra::process::GhidraProcess;
+use kuna_ghidra::process::{kuna_version, GhidraProcess};
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("kuna_ghidra {}", kuna_version());
+        return;
+    }
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
     let mut process = GhidraProcess::new(stdin, stdout);

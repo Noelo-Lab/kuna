@@ -1,5 +1,6 @@
 //! Process handling shared by CLI integration tests.
 
+use super::linux_host::OnLinux;
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
@@ -41,16 +42,15 @@ pub fn output_with_timeout(
     cap: Duration,
     poll_interval: Duration,
 ) -> Option<Output> {
-    let child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    super::linux_host::route(command);
+    let child = spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))
         .unwrap_or_else(|error| panic!("cannot run {command:?}: {error}"));
     collect(child, cap, poll_interval)
 }
 
 /// `Command::output`/`Command::status` with a kill-and-reap cap, so a child that
-/// never exits fails its test instead of stalling the suite.
+/// never exits fails its test instead of stalling the suite. On Windows a Linux
+/// toolchain or program runs in WSL ([`super::linux_host`]).
 pub trait Capped {
     fn capped_output(&mut self) -> io::Result<Output>;
     fn capped_status(&mut self) -> io::Result<ExitStatus>;
@@ -58,19 +58,31 @@ pub trait Capped {
 
 impl Capped for Command {
     fn capped_output(&mut self) -> io::Result<Output> {
-        let child = self
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+        super::linux_host::route(self);
+        self.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = spawn(self)?;
         collect(child, DEFAULT_CAP, Duration::from_millis(5))
             .ok_or_else(|| timed_out(self, DEFAULT_CAP))
     }
 
     fn capped_status(&mut self) -> io::Result<ExitStatus> {
-        let mut child = self.spawn()?;
+        super::linux_host::route(self);
+        let mut child = spawn(self)?;
         reap(&mut child, DEFAULT_CAP, Duration::from_millis(5))
             .ok_or_else(|| timed_out(self, DEFAULT_CAP))
+    }
+}
+
+/// A concurrent fork can briefly inherit the writer of a freshly built tool.
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match command.spawn() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -124,7 +136,7 @@ fn reap(child: &mut Child, cap: Duration, poll_interval: Duration) -> Option<Exi
 }
 
 /// Whether a trivial program `compiler` builds with `flags`, which carry its
-/// `-fsanitize=` selection, gets past start-up; probed once per process. Some
+/// `-fsanitize=` selection, gets past start-up; probed once per process after a successful build. Some
 /// ASan runtimes (Apple clang 17 on Darwin 25) hang before `main`, so such a
 /// compiler is as unusable for a sanitizer round trip as a missing one. Only
 /// that hang skips: a build that fails or a program that exits non-zero keeps
@@ -139,17 +151,27 @@ pub fn sanitizer_runs(compiler: &str, flags: &[&str]) -> bool {
     if let Some(&usable) = probes.get(&key) {
         return usable;
     }
-    let usable = probe_sanitizer(Path::new(compiler), flags, ASAN_PROBE_CAP);
-    if !usable {
-        eprintln!("skipping {compiler} {flags:?}: a trivial program built with it hangs at start-up");
-    }
+    let usable = match probe_sanitizer(Path::new(compiler), flags, ASAN_PROBE_CAP) {
+        SanitizerProbe::BuildFailed => return true,
+        SanitizerProbe::Exited => true,
+        SanitizerProbe::Hung => {
+            eprintln!("skipping {compiler} {flags:?}: a trivial program built with it hangs at start-up");
+            false
+        }
+    };
     probes.insert(key, usable);
     usable
 }
 
-/// One uncached `sanitizer_runs` probe: false only when the trivial program
-/// built and was still running after `cap`.
-pub fn probe_sanitizer(compiler: &Path, flags: &[&str], cap: Duration) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+pub enum SanitizerProbe {
+    BuildFailed,
+    Exited,
+    Hung,
+}
+
+/// One uncached probe. A failed build provides no evidence about the runtime.
+pub fn probe_sanitizer(compiler: &Path, flags: &[&str], cap: Duration) -> SanitizerProbe {
     let source = super::scratch_file("sanitizer-probe", "c");
     let executable = source.with_extension("exe");
     std::fs::write(&source, "int main(void) { return 0; }\n").unwrap();
@@ -160,16 +182,22 @@ pub fn probe_sanitizer(compiler: &Path, flags: &[&str], cap: Duration) -> bool {
         .arg(&executable)
         .capped_output()
         .is_ok_and(|output| output.status.success());
-    let hung = built
-        && output_with_timeout(
+    let result = if built {
+        match output_with_timeout(
             Command::new(&executable)
                 .env("ASAN_OPTIONS", "detect_leaks=0")
+                .on_linux()
                 .stdin(Stdio::null()),
             cap,
             Duration::from_millis(20),
-        )
-        .is_none();
+        ) {
+            Some(_) => SanitizerProbe::Exited,
+            None => SanitizerProbe::Hung,
+        }
+    } else {
+        SanitizerProbe::BuildFailed
+    };
     let _ = std::fs::remove_file(&source);
     let _ = std::fs::remove_file(&executable);
-    !hung
+    result
 }

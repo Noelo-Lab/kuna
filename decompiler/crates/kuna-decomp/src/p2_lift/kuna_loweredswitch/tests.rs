@@ -872,7 +872,25 @@ fn sample_record(fd: &Funcdata) -> KunaLoweredSwitchRecord {
         shape_without: None,
         base_shape: false,
         retry: false,
+        bits: false,
+        calls: Vec::new(),
+        compiled: None,
     }
+}
+
+/// The install hands a pass the verdict of the first record that has one, and
+/// a later record does not replace it.
+#[test]
+fn install_keeps_the_first_verdict_it_is_handed() {
+    use crate::p3_dataflow::kuna_unoptimized::{frame_pointer, is_unoptimized, keep, verdict};
+    let mut fd = build_fd();
+    keep(&mut fd, None);
+    assert_eq!(verdict(&fd), None);
+    keep(&mut fd, Some((true, false)));
+    keep(&mut fd, Some((false, true)));
+    assert_eq!(verdict(&fd), Some((true, false)));
+    assert!(is_unoptimized(&fd));
+    assert!(!frame_pointer(&fd));
 }
 
 #[test]

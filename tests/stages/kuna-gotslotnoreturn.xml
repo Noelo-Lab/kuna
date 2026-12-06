@@ -1,0 +1,131 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    The XML wrapper only provides the harness architecture. The script loads
+    GCC 15.2 x86-64 shared objects built from one source,
+    tests/fixtures/got-slot-noreturn/wrap.c (recipe there).
+    wrap_noplt_x86_64.so is built -fno-plt, so every call to an import reads
+    its target from the import's GOT slot (call *exit@GOTPCREL(%rip));
+    wrap_plt_x86_64.so calls through the PLT and is the control.
+
+    Hidden wrappers bind locally. A default-visible definition may be
+    interposed. The status fixtures distinguish fixed, reaching definitions
+    from a join, a clobber, a zero low word and a different ELF symbol.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/got-slot-noreturn/wrap_noplt_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu k</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu m</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu u</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/got-slot-noreturn/wrap_plt_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu m</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu u</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/got-slot-noreturn/status_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu joined</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide_zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu atomic_status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu underscored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu definite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu floating_status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/got-slot-noreturn/status_writable_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu definite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/got-slot-noreturn/status_i386</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/got-slot-binding/binding_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu interposed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="GOT slot no-return #1: die, whose exit goes through the GOT slot, is no-return to its caller, as through the PLT" min="2" max="2">die\(\); // no-return</stringmatch>
+<stringmatch name="GOT slot no-return #2: die2, which calls exit through the slot on both paths, is no-return, as through the PLT" min="2" max="2">die2\(a0\); // no-return</stringmatch>
+<stringmatch name="The call through the interposable wrapper's slot keeps its store and return" min="1" max="1">^ *vanish\(\);$
+seen = a0;
+return 0xb;</stringmatch>
+<stringmatch name="GOT slot no-return #4: no caller runs on past a no-return wrapper into the next function" min="0" max="0">funcboundflow</stringmatch>
+<stringmatch name="The nonzero error arm ends at the call, with the store on the returning path" min="2" max="2">error\(1,0,"bad %d".*; // no-return
+seen = a0;
+return a0 \* 3;</stringmatch>
+<stringmatch name="The terminal call supplies no result to the caller" min="0" max="0">= error\(</stringmatch>
+<stringmatch name="Both returning g paths retain the int result" min="2" max="2">^int4 g\(</stringmatch>
+<stringmatch name="GOT slot no-return #6: control: maybe, which exits on one path only, stays returning in both images" min="2" max="2">^ *maybe\([^)]*\);$</stringmatch>
+<stringmatch name="GOT slot no-return #7: control: drop, a tail jump to free through its slot, stays returning in both images" min="2" max="2">^ *drop\([^)]*\);$</stringmatch>
+<stringmatch name="A branch can bypass the nonzero definition" min="1" max="1">return 0x29;</stringmatch>
+<stringmatch name="The high half of RDI is outside the status argument" min="1" max="1">return 0x2a;</stringmatch>
+<stringmatch name="XADD writes the second operand" min="1" max="1">return 0x2b;</stringmatch>
+<stringmatch name="The underscored ELF import returns" min="1" max="1">__error\(7\);
+return 0x2c;</stringmatch>
+<stringmatch name="A stable slot and a reaching nonzero definition end the path" min="1" max="1">error\(7,0,"status"\); // no-return</stringmatch>
+<stringmatch name="An x87 store and a vector clear between the status and the call keep it" min="1" max="1">error\(8,0,"status"\); // no-return</stringmatch>
+<stringmatch name="The floating argument setup does not resume after the call" min="0" max="0">return 0x2e;</stringmatch>
+<stringmatch name="A writable error slot retains fall-through for the same instructions" min="1" max="1">return 0x2d;</stringmatch>
+<stringmatch name="i386 status is the stack argument even when EDI is nonzero" min="1" max="1">error\(0,0,"stack status"\);
+return 0x2f;</stringmatch>
+<stringmatch name="A returning replacement for an unconditional slot call retains its result" min="1" max="1">^ *exported\(\);$
+return 0x2c;</stringmatch>
+</decompilertest>

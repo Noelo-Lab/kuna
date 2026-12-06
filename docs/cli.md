@@ -11,6 +11,12 @@ document — and exits `0` before anything is loaded, so it needs neither an inp
 nor a compiled `.sla`. `kuna --help` lists the subcommands. Help goes to stderr, as
 every usage block in this CLI does.
 
+**JVM class files, jars, directories, DEX files and APKs** are inputs too: the commands that take an input
+recognize them and decompile them to Java (and Kotlin classes to Kotlin) with a separate
+engine. Where this reference
+says *binary*, read *native binary*; everything specific to JVM inputs is in *JVM inputs*
+below.
+
 All command output goes through a fallible stdout boundary. A downstream reader that closes
 the pipe early is a normal terminal condition, not the `println!` panic (exit `101`) it used
 to be: no panic text, no broken-pipe diagnostic. It suppresses the *diagnostic*, not the
@@ -171,7 +177,25 @@ kuna test --all --baseline docs/baseline.json          # expect: PARITY OK
 kuna test --datatests --json                           # machine-readable
 kuna test --datatests --datatests-dir tests/stages \
     --baseline docs/baseline-stages.json               # the stage-issue corpus (= make test-stages)
+kuna test --jvm                                        # the JVM engine's corpus (= make test-jvm)
 ```
+
+`--jvm` runs the JVM engine's regression corpus (`decompiler/managed/kuna-jvm/corpus/cases.tsv`, `decompiler/managed/kuna-jvm/corpus/README.md`)
+in process: each case decompiles its class files with its pinned options and must print
+its pinned text, by a digest of kuna's text or by an expected file of kuna's reviewed text.
+It has no baseline: every case must match, and
+`--baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
+keys, and it needs neither the SLEIGH specs nor a JDK. `--name N` keeps the cases whose id
+contains `N`, `--jobs N|auto` sets how many run at once (default: the core count, at most
+16), `--manifest FILE` runs another manifest, `--out DIR` (new or empty) writes each run's compared text as
+`DIR/<id>.java` or `.kt`, and `--save-digests` re-records in the manifest the `kuna`
+digest of each run it made, once a change of kuna's text is reviewed. A digest
+mismatch prints both digests; `decompiler/managed/kuna-jvm/corpus/README.md`, "Running a case and investigating a
+red one", has the commands. The datatest flags (`--all`, `--unittests`,
+`--datatests`, `--datatests-dir`, `--binary`, `--sleighpath`) are refused next to it, and
+`--jobs`, `--manifest`, `--out` and `--save-digests` without it (exit `2`). The summary line reads
+`jvm: 985/985 cases matched (0 mismatch, 0 error) in 5.2 s`. `--all`
+stays unit tests plus datatests.
 
 `kuna test` parses the harness's two streams separately (unit results on **stderr**,
 datatest results on **stdout**) and exits nonzero on any failure or baseline regression.
@@ -242,12 +266,29 @@ kuna decompile ./stripped.bin 0x401040 --addr
 kuna decompile ./a.out main --option compareform canonical
 kuna decompile ./sparc.elf main --option returnpair single
 kuna decompile ./a.out main --language rust
+kuna decompile ./protected.exe main --deobfuscate off
 ```
 
 Drives `decomp_dbg` as a subprocess and captures `print C` via `openfile write`, so
 interactive prompts never pollute the output. `--option NAME VALUE` (repeatable) and
 `--kassert "<args>"` flip phase-model sub-phase assertions per run; `--mode
 auto|reliable|aggressive|fast` applies an option preset (`docs/modes.md`).
+`--deobfuscate LIST` selects the deobfuscation techniques and is accepted by
+every subcommand that takes `--option`, of which it abbreviates one, `--option
+deobfuscate LIST`. `auto` (the default) lets each technique act on the
+functions where it detects its obfuscation, `off` decompiles the protected code
+as it is, and technique names separated by commas run those alone, on the
+requested function, without waiting for their detection. The one technique so
+far is `devirtualize`, which recovers a function protected by a VM-based
+obfuscator (VMProtect, Themida, Tigress Virtualize) with the Pushan algorithm
+(NDSS 2027); the header of a function it recovered starts with `warn:
+devirtualize:`. An unknown technique is an error that lists the known ones.
+A recovery runs under its own work budget, which `--max-fn-seconds` does not
+count: over 48 protected test functions the decompile took 12 s at the median
+and five minutes at most, with up to 3.7 GiB resident. `--max-fn-memory` does
+stop it, and in a `--jobs` run so does the pool's stall watchdog (four times
+`--max-fn-seconds`), which leaves that function an `error` record to decompile
+on its own. `--deobfuscate off` skips it.
 For an AArch64 target (any compiler spec with `<prefersplit>`), a single-function
 decompile also bootstraps its direct callees' recovered parameter types — at most
 32, no recursion, types only — so a split-register argument takes the callee's
@@ -616,7 +657,8 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `format [<func>::]<addr> hex\|dec\|oct\|bin\|char [<value>]` | the form the constant read by the instruction at `<addr>` is printed in |
 | `isolate [<func>::]<symbol>` | this local is its own variable: it is not merged with another |
 | `typedef <C declaration>` | intern a `struct`/`union`/`enum`/`typedef` so `type` can name it |
-| `data <addr> <C typedeclaration>` | a named, typed global at an address |
+| `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
+| `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
@@ -625,6 +667,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `function <start>[-<end>][=<name>]` | the `--define-function` spelling, on this plane |
 | `readonly <addr>+<size>` | the bytes in this range never change at run time |
 | `volatile <addr>+<size>` | device memory: every access is a real access |
+| `mmio-mask <addr> <bytes> <hex-mask> <name_Msk>` | name an exact mask of a volatile register read in C; the width is decimal (1, 2, 4, or 8 bytes) |
 | `bytes <addr> <hex\|@FILE>` | the bytes mapped here are these, whatever the file holds |
 
 Storage is a register name (`RDI`), the console's `%RDI`, or its address grammar
@@ -641,6 +684,14 @@ including a `typedef` you asserted earlier in the same run.
 A `data` declaration replaces inferred strings that overlap its byte range,
 including one that runs past either end. Interior named data and previous
 explicit declarations retain their mappings.
+
+The bare address retains the default mapping. To select another processor space,
+use `[space,addr]` as one token with the exact, case-sensitive space name. The
+hexadecimal address is in that space's addressable units: `[mem,0x181]` on AVR
+means byte `0x181` in `mem`, while `[code,0x181]` means word `0x181` (byte `0x302`)
+in `code`. An unknown space or out-of-range address is reported as a rejected
+assertion, and an unknown space's message lists the target's processor spaces;
+`--assert-strict` exits nonzero.
 
 **`name`/`type` reach the register locals, not just the stack ones.** A local
 kuna prints with a storage comment — `unsigned long v6; // rax` — has no symbol
@@ -739,6 +790,22 @@ per-function `stack_objects` array when objects were recovered. Each row has
 `id`, then reflects an applied object name. Pass `id` to a function-scoped
 `name`/`type` directive. Native addresses follow the CLI's address units; treat
 selectors as opaque identifiers. `--no-vars` suppresses these records.
+
+For Android ELF, `decompile --json`, `decompile-all --json` and project
+`index.jsonl` rows carry `java_calls` and `binder_services` when the respective
+analysis recovers evidence for that function (`java_calls` only with
+`--option jnicalls on`, which is off by default). A Java call records its native
+`owner` and `site`, dispatch and argument form, and a list of targets with
+class, name, JVM descriptor and native `lookup` instruction. A known class
+also supplies a JVM `key` such as `Ltest/Bridge;->count(I)I`. A null class
+leaves the key null. `incomplete` means some paths have an unresolved target;
+an ID read from a cache, or a call inside a helper, is always incomplete.
+A Binder service records its interface `descriptor`, the `define_site`
+instruction and the `create`, `destroy` and `transact` callbacks. Each
+transaction carries its numeric `code`, a nullable method `name` and a
+nullable callback comparison `site`. These native addresses are hexadecimal
+strings. The service appears on its callbacks and on the function containing
+the definition instruction.
 
 For an existing mapped frame layout, a logical name can appear as a typed
 `<name>_view` pointer into that physical object. Repeated uses of the same family
@@ -859,6 +926,16 @@ The console spelling is `map prototype <func> <C declaration>`, which is why
 `<func>` survives into a hand-driven `decomp_dbg` session too; `parse line
 extern <decl>` binds by the declared name and can only confirm a signature for
 a function that is already called that.
+
+When decompiling the body of a function with an explicit fixed-arity x86-64
+System V prototype, Kuna checks whether the body uses an incoming integer
+argument register outside the declared storage. The assertion report names the
+function and register, and its JSON row is `rejected` although the C is still
+rendered under the asserted prototype. Normal mode emits the C with a
+diagnostic. With `--assert-strict` the same contradiction gives exit status 1.
+A register is not reported when its entry value reaches a use only where
+control flow merges it with a value the body computed, or when the body only
+passes it to a callee with no declared prototype.
 
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for
@@ -1024,6 +1101,31 @@ second `callee` for the same call site replaces the first, which is reported
 rejected. A call site the function's flow never reaches is refused after the
 decompile, and the run exits non-zero. In the console the same fact is
 `override indirect <callsite> <name|address>`, given after `load function`.
+
+**`import` names a pointer slot the import table does not.** A call through an
+import slot prints the import's name because the loader read the name from the
+import table. A packer that rebuilds the table keeps the slots and drops the
+names: Themida leaves a protected PE's Import Address Table where the linker put
+it and lists one import per DLL, so every other call through it prints as
+`(*dat_403064)(&v4,0,0x10)`. The same holds for a table a program fills itself
+from `GetProcAddress` or `dlsym`, and for a dumped image. When you know what a
+slot holds, from the unprotected build, a debugger or a memory dump, say so:
+
+```console
+$ kuna decompile ./blaster_tiger_protected.exe 0x40134e --addr
+  (*dat_403064)(&v2,0,0x10);
+$ kuna decompile ./blaster_tiger_protected.exe 0x40134e --addr --assert 'import 0x403064 memset'
+  memset(&v2,0,0x10);
+```
+
+The slot becomes what an import table entry makes it: a function symbol named
+`<name>` at the slot, with the slot's pointer word marked as an external
+reference, so every call through it, in native code and in a devirtualized
+function alike, is a call to `<name>` with that name's built-in signature when
+kuna has one. Reads and writes of the slot itself still print it as data, it is
+not listed as a function body, and a symbol already at the slot is renamed. One
+directive names one slot; an `@FILE` of them restores a whole table. In the
+console the fact is `map import <slot> <name>`, given after `read symbols`.
 
 **Known computed-branch destinations.** Use `jumptable SITE TARGET [TARGET ...]`
 when you know every taken destination of one computed jump. Supply hexadecimal
@@ -1297,7 +1399,12 @@ warning: --types bad.h:4: CURL_EXTERN CURL *curl_easy_init(void): rejected: Bad 
 
 What a header may say is what the `typedef` and `prototype` directives accept,
 with a few spellings rewritten first: `__attribute__((..))`, `__asm__(..)`,
-`__extension__`, `__restrict` and `_Noreturn` are dropped; a function body is
+`__extension__`, `__restrict` and `_Noreturn` are dropped, except an
+attribute's `aligned` and `packed` entries, `_Alignas` and
+`__declspec(align(N))`, which lay a record and its members out as the compiler
+does (one the layout cannot represent, such as a packed or aligned record with
+bitfields, a packed enum or `aligned` without a value, is reported as
+rejected); a function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C
@@ -1305,11 +1412,50 @@ gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
 declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
-`__builtin_va_list` is `void *`. Variable declarations are skipped. Not read,
-and reported as rejected: `sizeof` in a constant expression, a flexible array
-member, an anonymous struct or union member, and an empty parameter list
-(`int f()`). Accepted wherever `--assert` is, with its limits: not with
+`__builtin_va_list` is `void *`. Variable declarations are skipped, but a
+`struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
+is stated without the variable, and a forward declaration (`struct s;`) gets
+its own row: an incomplete record until a definition completes it, and for an
+`enum` (C has no incomplete enum) a rejection unless the enum is already
+defined. A struct may end in a flexible array member (`char data[];`): it is
+laid out as C lays it out, adds nothing to the struct's size, and an indexed
+read of it prints as `p->data[i]`. Not read, and reported as rejected: `sizeof` in a
+constant expression, a flexible array member that is not a struct's last
+member or sits in a union, GNU's zero-length array (`data[0]`), an anonymous
+struct or union member,
+and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
+
+**`--svd <device.svd>`** names and types memory-mapped peripheral registers in
+`decompile`, `decompile-all`, `decompile-project`, and `decompile-graph`. Use
+the SVD for the exact device. For example, for a Thumb image linked at
+`0x08000000` with an entry at `0x08000100`:
+
+```bash
+kuna decompile firmware.bin 0x08000100 --svd device.svd \
+  --raw-image --target ARM:LE:32:v8:default --base 0x08000000 --isa thumb
+```
+
+Kuna expands `derivedFrom` and peripheral, cluster, register, and field arrays. It
+imports byte-addressed 8-, 16-, 32-, and 64-bit registers as unsigned volatile
+globals, named from their peripheral, clusters, and register (for example,
+`RCC_CR`). Read-only hardware registers are still volatile: their values can
+change between reads. For aliases at the same address, Kuna prefers the first
+non-alternate definition. An explicit `--assert 'data …'` at the same address
+can override the imported name and type.
+
+In C output, an exact `&` mask on a proven full-width register read can use
+the field name, for example `RCC_CR & RCC_CR_HSERDY_Msk`. Kuna defines the
+macro with the original literal in the function's output and undefines it
+at the end. A mask stays numeric if register views at that address disagree,
+if more than one field matches, or if the value came from another source. Kuna
+does not emit C bitfield lvalues, infer field writes, or interpret enumerated
+field values, interrupts, reset values, or device-specific side effects.
+The SVD does not set the firmware's image base or identify literal pools.
+Kuna names accesses when it can resolve their addresses. If a known flash
+literal stays unresolved in a raw image, use a `readonly` assertion for the
+literal's bytes, not for the device register. Use one SVD per run, with
+`--jobs 1` and without `--stream`.
 
 **Paths containing spaces work (DIV-100).** This is the one surface that reaches the engine
 through a console *script* rather than an in-process call, and the console reads a
@@ -1527,9 +1673,10 @@ object-file view and refuse it with a capability error, as for a TE.
 `--raw-image` loads a file that has no object header. It is separate from
 `decompile --raw`, which still means “also print raw p-code.” A raw image must
 name its decoder with `--target <SLEIGH-language-id>`, map file offset zero with
-`--base <address>`, and supply at least one numeric entry. `decompile` uses its
-positional address; the other supported commands accept repeatable `--entry` or
-`--addr` values.
+`--base <address>`. Decompilation and inventory also need a numeric entry:
+`decompile` uses its positional address, and the inventory commands accept
+repeatable `--entry` or `--addr` values. `disassemble`, `read`, and `raw-pcode`
+take a numeric address or range instead and do not discover functions.
 
 ```bash
 kuna decompile payload.bin 0x4001 --raw-image \
@@ -1573,17 +1720,20 @@ $ kuna functions fw.bin --json --raw-image \
 `decompile-all` decompiles the discovered inventory, not just the seed. `--addr`
 still does both, so it remains the way to narrow a raw run to named addresses.
 A function no direct call reaches and no seed names is still undiscovered;
-`--define-function` asserts it. Named `--functions`, section-relative selectors,
-`--slice`, `--summary`, and `--reachable-from` are rejected. Support is limited
-to `decompile` (text and JSON), `decompile-all`, `functions`, and
-`decompile-project`; `decompile-graph`, `disassemble`/`read`, `xrefs`, and
-`strings` require object metadata. A headerless file used without `--raw-image`
-reports the required raw-image command shape, including when its first byte is
+`--define-function` or `--assert function` declares it. Named `--functions`, section-relative selectors,
+`--slice`, `--summary`, and `--reachable-from` are rejected. `decompile-graph`,
+`xrefs`, and `strings` still require object metadata. A headerless file used
+without `--raw-image` reports the required raw-image command shape, including when its first byte is
 `<`; only a parsed document containing `<binaryimage>` is treated as XML. Quoted
 console filenames preserve paths containing whitespace; the interactive spelling
 is `load raw <target> <base> <entry[,entry...]> <filename>`, where the target may
 be quoted too, as the DOS target needs: `load raw "x86:LE:16:Real Mode:default"
 0x0 0x70 dazzle.exe`.
+
+On raw Thumb, an unconditional direct call whose decoded caller reads `r0`
+can help recover the wrapper's return value even when only the wrapper is
+selected. A call found only by the sweep is not evidence, and explicit
+prototypes and bounds still take precedence.
 
 **Failure contract (DIV-45).** A function whose decompile pipeline aborts is
 *loud*:
@@ -1651,6 +1801,60 @@ The whole-binary surface (the benchmark + LLM path). Runs **in-process**
 (`kuna_console::engine::bootstrap_from_object` → `commit_pending_analysis` → loop
 `decompile_func` + `print_c`), loading + analyzing the binary **once** instead of
 `kuna decompile`'s subprocess-per-function (≈10×+ faster on a many-function binary).
+
+### `--functions` / `--addr` — a selection, inline or from a file
+
+`--functions a,b,…` selects functions by name or alias, and `--addr` by address,
+`.section+0xOFF` or `INDEX:0xOFF`. Both are repeatable and add up, and a function
+that both select is decompiled once. Either one reads its list from a file when the
+value starts with `@`, so a selection of any size fits on a command line. The same
+holds on `decompile-project` and `decompile-graph`, for a raw image's `--entry`, and
+for `kuna fid query --addr`:
+
+```bash
+kuna functions ./big.exe --json --sort size --limit 500 | jq -r '.functions[].address_hex' > big.txt
+kuna decompile-project ./big.exe -o proj --addr @big.txt
+kuna decompile-all ./a.out --functions @names.txt --json
+grep -v TODO worklist.txt | kuna decompile-all ./a.out --addr @- --json
+```
+
+The file holds one entry per line. Blank lines are skipped, `#` starts a comment
+that runs to the end of its line, and the spaces around an entry are trimmed. A line
+is one whole entry: a `--functions` file is not split on commas, so it can name
+`operator new` or a demangled name that contains a comma, which the inline list
+cannot. In a `--functions` file a `#` starts a comment only at the start of a line
+or after a space or tab, because a name kuna prints can hold one: the Swift thunk
+`M.T.vtable#2.method`, the Rust closure `f::{closure#0}`. A line of an `--addr`
+file is anything `--addr` takes, or a `--define-function` line
+(`start[-end][=name]`), which selects its start. The boundaries file kept for
+`--define-function @FILE` therefore also selects the functions it declares:
+
+```bash
+kuna decompile-project ./packed.exe -o proj --define-function @bounds.txt --addr @bounds.txt
+```
+
+`@-` reads the list from standard input, once per command line. A second `@-` is
+refused, and so is a terminal. A value that starts with `@@` is that value with one
+`@` removed. That is how to select a name that itself starts with `@`, such as the
+MSVC `__fastcall` name `@check@8`: `--functions @@check@8`. Inside an inline comma
+list (`--functions main,@check@8`) and inside a file, `@` is an ordinary character.
+`kuna decompile` takes one function, not a list, so its positional target is
+never read as a file.
+
+A file that cannot be read, a file that lists nothing, and a bad entry are usage
+errors (exit 2). The message names the flag, and for a bad entry the file and line:
+
+```console
+$ kuna decompile-all ./a.out --addr @picked.txt
+error: --addr @picked.txt:3: invalid address "mian"
+```
+
+An empty list is refused rather than read as no selection, which would decompile
+the whole binary. A name the image does not carry is the usual `warning: no
+function named …` for that name, and the run goes on with the rest. Each address
+is one binary search of the inventory, so a long list costs little on its own: on
+`libLLVM-15.so.1` (98,598 functions), selecting all 98,598 addresses from a file
+adds less than a second to a load of about 10 s.
 
 ### Triage — narrowing the run
 
@@ -2202,7 +2406,17 @@ sectionless ELF; a corrupt one the loader recovers from the program headers) is 
 against its executable load segments instead, so the last entry of a segment runs to
 the end of that segment rather than to the end of a `.text` — looser, but still an
 upper bound, where every entry used to report `0` and `--min-size 1` discarded the
-whole binary. An MS-DOS executable or a `--raw-image` x86 real-mode program has no
+whole binary.
+
+On a 32-bit ARM raw image, a complete decoded walk can shorten the clip to
+the last reached instruction inside it, including any gaps. The extent also
+includes the literal pool bytes (and their preceding padding) that the function
+loads or addresses, up to the clip. An unresolved path or an exhausted walk
+budget keeps the clip. Mapped entry-only declarations can get the same
+measurement without seeding the ordinary function inventory. Explicit
+extents take precedence.
+
+An MS-DOS executable or a `--raw-image` x86 real-mode program has no
 section table, and its one CODE range is the whole load module, data segments
 included, so there the extent ends where the function's flow does: from the entry to
 the end of the last instruction reached from it before the next entry, calls not
@@ -2835,6 +3049,8 @@ kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
+kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
+kuna xrefs libplayer.so --from 0x5084 --kind java-call --option jnicalls on --json
 ```
 
 The navigation query: `--to` returns everything that references the target — call
@@ -2859,7 +3075,7 @@ act on and is answered; see below.
 | `call` | A CALL to the target (a call site): a direct `CALL 0x1030`, or a `CALL qword ptr [slot]` that reads its destination out of a fixed slot — the shape every imported Windows API call has. The slot is where the edge lands, because the slot is what carries the import's name. Also a call through a register an earlier instruction loaded from such a slot — `adrp x16,_malloc@GOTPAGE; ldr x16,[x16,…]; blr x16`, `mov rax,[rip+slot]; call rax` — filed from the call; the load is its own `read` row of the slot. |
 | `jump` | A direct branch to it: a tail call, a PLT thunk. Intra-function branches are control flow, not references, and are omitted from `--from`. |
 | `data` | The target's address is materialized as a value — address-taken: a function pointer, a string pointer, a global's address. Also the value of a **literal pool** word an instruction loads (`ldr r0,[0x86e4]` where 0x86e4 holds the string's address), which is how an ARM literal gets an owning function at all; the pool word itself is a separate `read` row from the same instruction. Only pointer-sized reads of *non-writable* memory are followed. Also an address a **register pair** forms across instructions (`adrp x0,…; add x0,x0,#0x488`, `lui a0,…; addi a0,a0,0x25`), filed from the instruction that completes it. |
-| `read` | The target is loaded from — including through a register an earlier instruction set to (part of) the address (`adrp x8,…; ldr w0,[x8,#0x1d0]`, `lui a1,…; lw a1,0x1d0(a1)`). |
+| `read` | The target is loaded from — including through a register an earlier instruction set to (part of) the address (`adrp x8,…; ldr w0,[x8,#0x1d0]`, `lui a1,…; lw a1,0x1d0(a1)`), and a GOT slot position-independent 32-bit code reads through an address it computes from its own location: ARM's `ldr r0,[pc,r0]` after a literal load and Thumb's `add r0,pc; ldr r0,[r0]`, and PPC32's `lwz r9,-0x8000(r30)` where every path into the load derives r30 from `bcl 20,31,$+4; mflr r30` or from a call to the `blrl` before the GOT. The row is the slot; an import's slot names nothing further. |
 | `write` | The target is stored to, likewise. |
 
 ### Addresses formed in two instructions
@@ -2964,8 +3180,24 @@ stub whose forwarding jump the walk could not decode), the answer is still for t
 selected address, and stderr says so with
 `warning: "NAME" also names 0x...; this answer is for 0x... only, query that address for the rest`.
 
-Flags: `--json`, `--kind call,jump,data,read,write,pointer` (repeatable-by-comma
+Flags: `--json`, `--kind call,jump,data,read,write,pointer,java-call` (repeatable-by-comma
 filter), plus the shared `--mode`, `--option N V`, `--slice`, `--target`, `--sleighpath`.
+
+On an Android ELF with `--option jnicalls on` (Java call recovery is off by
+default), a JVM lookup key in `--to` accepts the complete class,
+method name and descriptor, including the return type. Quote the key so the
+shell preserves it. A key such as `Ldemo/Player;->seek(I)V` can be copied
+directly from a JNI call comment in the decompiled code. Each matching row
+names the native function, its call instruction, the dispatch and argument
+form, and the lookup instructions
+behind the candidate targets. The `incomplete` field records additional
+unknown possibilities. A Java target has no native implementation address.
+`--from <native function or instruction> --kind java-call` returns those same
+rows. For a Java query, `coverage.enabled` records whether the analysis ran
+on this target, and `coverage.limited` reports a decoding or analysis limit
+even if the query returned zero rows. A mixed native query (including `--kind call`) adds `java_refs` and
+`java_refs_count` when managed calls are present. Its ordinary `xrefs` and
+`count` keep their native address semantics.
 
 **A pointer stored in data is a `pointer` row, not an instruction xref.** The
 `xrefs` rows are references an instruction makes. A word in `.data` that holds a
@@ -3022,6 +3254,9 @@ with the reason, so the text answer never reads as complete when it is not:
  "coverage": {"decoded": true, "section": "__TEXT,__text",
               "code_section": true, "executable": true,
               "unwalked": [{"name","address","address_hex","section"}],
+              "unread_tables_count": N,
+              "unread_tables": [{"address","address_hex",
+                                 "function": {"name","address","address_hex"}}],
               "notes": ["..."]},
  "xrefs": [{"address","address_hex","kind",
             "from_address","from_address_hex","to_address","to_address_hex",
@@ -3139,7 +3374,9 @@ no such gap.
 | `code_section` | That section is marked as code, so every walk decodes it. |
 | `executable` | The image maps that memory executable. `null` when it is in no section, or for a relocatable object. |
 | `unwalked` | The targets of decoded direct calls and branches that lie in executable memory not marked as code, that a symbol names, and that the walk did not decode. The references they make are in no answer; `--from` one decodes it. |
-| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section; a `--to` answer gets one while `unwalked` is not empty, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
+| `unread_tables_count` | How many computed jumps through a jump table the walk could not read (see below) the answer may be missing code behind: for `--from` a function, the ones it dispatches from; for `--from` such a jump, that jump; for a `--to` that finds nothing, every one in the image. Code only they reach was not decoded. `0` otherwise. |
+| `unread_tables` | The first three of those jumps in address order, the ones the note names, with the function each is in (`null` when nothing owns it). |
+| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section, and one when the function (or the jump) asked about dispatches through a jump table the walk could not read (see below); a `--to` answer gets one while `unwalked` is not empty, when it finds nothing and the image has such a jump, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
 
 An incoming JSON answer may include `target.call_destination_candidate`. It names
 the lowest-address decoded direct call site to the exact selected address. The
@@ -3180,6 +3417,48 @@ back are indistinguishable from one long one. Without a range check to read, not
 is followed. This is what puts the callees inside a `switch` on
 `kuna decompile-graph`'s callee list.
 
+The base and the range check need not sit in the dispatch's own block. A base
+hoisted above a loop or an `if/else`, or shared by two switches (MSVC keeps one
+`LEA reg,[__ImageBase]` for every table of a function), is found by following the
+one decoded branch into a block nothing falls into, and a range check may sit up
+to 128 instructions above the jump. Either way the check must compare the register
+the table is indexed by, or one it was copied from just above the comparison, with
+no call in between that may overwrite it, and
+`jae` after `cmp $c` admits `c` cases where `ja` admits `c + 1`. A dispatch whose
+check compares another value, or that a branch enters between the check and the
+jump, is still not followed. A block several branches enter is followed back the
+same way when all of them sit in one straight run that nothing else enters and
+that does not change the base (MSVC's `if (a && b && c) { ...; continue; }` above
+a switch). MSVC's byte-index switch (`movzx eax, byte ptr [rdi+rbx+map]; mov
+ecx,[rdi+rax*4+table]`) is read when its check compares the byte table's index:
+the jump table then has one entry per value the checked byte entries take, which
+must be every value up to the largest. A byte or halfword table indexed at
+another scale than its entry width, or sign-extended (`movsx`), is not read.
+
+A table the walk does not read is not silent. A computed jump whose target is an
+entry read out of a table (a pointer at an index scaled by its width, or a
+narrower entry added back to a base), but whose base or range check the walk
+cannot prove, leaves its case bodies undecoded, and the references they make are
+in no answer: gcc `-fipa-ra` keeps the base in a caller-saved register across a
+call, a float-derived selector has no range check, MIPS PIC loads the base from
+the GOT. `--from` a function that dispatches through such a table says so in
+`coverage.notes`, as does `--from` the jump itself, and a `--to` that finds
+nothing names the first three in the image with their functions, since the
+reference asked about may be made in a case body (`coverage.unread_tables` lists
+the same three, `coverage.unread_tables_count` counts them all). A jump through
+a pointer (a structure field, an argument, a GOT or import slot, a vtable, a
+returned value, an array of function pointers passed in or called after the
+epilogue, a table whose entries are function entries), a PLT stub and a return
+index no table and add no note, and neither does a table the walk read.
+`kuna decompile` reads a switch through the function's own data flow and
+recovers many of these.
+
+```
+$ kuna xrefs unreadtable_x86_64 --to t_c_0
+note: 3 computed jumps dispatch through jump tables the walk could not read (their base or bound is not proven), at 0x10001b in caller_saved, 0x100052 in unguarded, 0x10007a in bit_index: code only those jumps reach was not decoded, so a reference made there is not in this answer
+# 0 references to t_c_0 @ 0x100128
+```
+
 A target nothing references is exit `0` with `count: 0` — an answer, not a
 failure. A name that resolves to nothing is exit `1` with the reason on stderr; a
 malformed command line is exit `2` with the usage block.
@@ -3209,6 +3488,11 @@ lists its function extent, a bare address 64 bytes, and `--count`, `--bytes` or
 a `0xstart-0xend` range bound the walk; a derived walk stops at 1024
 instructions. A window the caller bounded is answered without the whole-image
 discovery walk when that walk could not change it, as for `disassemble`.
+
+For a headerless file, use `--raw-image --target T --base ADDRESS` and a
+numeric address or range, as in `disassemble`. Listing and `--follow` addresses
+use the selected target's CODE units; p-code varnode offsets keep the
+translator's representation.
 
 The straight line is lifted forward from the start and never guessed: it stops
 at the first instruction that does not lift or that would cross the end of the
@@ -3294,6 +3578,24 @@ overrides the derived extent, and a listing stops at whichever limit it reaches
 first. Also accepted: `--as`, `--follow`, `--json`, plus the shared `--mode`,
 `--option N V`, `--slice`, `--target`, `--sleighpath`.
 
+For a headerless image, use a numeric address or range with `--raw-image`,
+`--target`, and `--base`. For example, these AVR bytes contain `NOP; RET`:
+
+```bash
+printf '\000\000\010\225' > avr.bin
+kuna disassemble avr.bin 0x100-0x102 --raw-image --target avr8:LE:16:default --base 0x100
+kuna read avr.bin 0x101 --bytes 2 --raw-image --target avr8:LE:16:default --base 0x100
+```
+
+Address `0x101` selects file offset `2`. Numeric addresses, displayed row
+addresses, and span endpoints are in CODE units; `--bytes`, `size`, and file
+offsets are always bytes. A partial final word rounds the displayed exclusive
+end up, not the byte count. Operand text is the language's own rendering and is
+not rescaled: AVR prints branch targets as byte offsets, so a `rjmp 0x2` row at
+`0x0` jumps to the row at `0x1`. Reads have file provenance and no object fixups.
+For raw ARM32, specify `--isa arm|thumb`. A single odd code address denotes a
+Thumb pointer; explicit ranges and data addresses are literal.
+
 ```
 $ kuna disassemble ./fauxware main --count 9
 # 9 instructions at main @ 0x40071d (0x40071d..0x40073e, 33 bytes)
@@ -3341,6 +3643,7 @@ rather than a `.byte 0xb8` at `0x10020` followed by rows at `0x10021`, `0x10025`
 and `0x10029` — addresses no ARM instruction can begin at. The grid is the
 alignment the rows already decoded all share, so an ARM listing of 4-byte rows
 resumes on 4 and a Thumb listing that has decoded a 2-byte row resumes on 2.
+In raw word-addressed images an undecoded row runs to the next CODE word.
 Staying on the grid is also what lets the literal pool below be recognized at
 all: a pool word is only folded when it starts a decoded row.
 
@@ -4258,7 +4561,9 @@ The project-export face of the same in-process core
 web UI's Download-Binary-Source zip and `kuna_wasm project`). Identical
 load-once/decompile-many path and flags —
 `--functions`/`--addr`/`--max-fn-seconds`/`--max-fn-memory`/`--mode`/`--option`/
-`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`; no `--json`. Omitted mode is the same
+`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`; no `--json`.
+`--functions` and `--addr` take `@FILE` lists here too
+([above](#--functions----addr--a-selection-inline-or-from-a-file)). Omitted mode is the same
 size-based `auto` policy as the other file front-ends. In particular, a project input
 at least 2 MiB automatically suppresses the exhaustive Listing consumers, prologue
 scan, and AIF gap walk through the `fast` preset, while substituting rooted direct-call
@@ -4291,7 +4596,9 @@ measures it, with the NUL bytes no function lifted left out of the total:
 A share short of 100% never rounds up to it. The clause is left out when the
 image publishes no executable bytes.
 
-Writes a project folder — default `<binary-filename>.kuna/` next to the binary,
+On a JVM input the export is a source tree instead, one `.java` file (`.kt` for a class
+written as Kotlin) per root class under its package path (*JVM inputs* below). For a native binary it writes a
+project folder — default `<binary-filename>.kuna/` next to the binary,
 `-o/--output DIR` overrides — of four artifacts designed so a human or LLM can study the
 binary and attempt recompilation:
 
@@ -4326,6 +4633,33 @@ binary and attempt recompilation:
   use their source address space's units; a `dat_<hex>` label retains the coordinate
   printed in C, and aliases a named symbol only in the same address space at the same
   displayed coordinate.
+
+  A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was
+  decompiled from, not every CODE section. For each selected function that is its
+  extent, `[entry, entry + size)` as `kuna functions` reports it, joined with every
+  instruction its decompile decoded (the `ranges` of `decompile-all --json`). Those
+  ranges reach past the extent where the flow does, for example to the `.cold` block
+  gcc lays out away from its function. The union is clipped to the CODE sections and
+  merged where it touches, and each stretch is swept under its own
+  `; --- code range 0x<start>..0x<end> ---` line, in address order, where a whole-image
+  export prints `; --- code section` lines. Only the selected functions are labeled.
+  Inside a stretch the sweep is the whole-image one, apart from an instruction that
+  would run past the stretch's end, which becomes `db` lines. A function with no
+  extent and nothing decoded inside a CODE section gets no stretch and no label. The
+  data tail labels the `dat_<hex>` addresses the `.c` references, as a whole-image
+  tail does, but of the image's named globals only those the `.c` names or the swept
+  code points into. The `.c` names a global the `.h` declares, or a name the C text
+  spells, split at `.` and `:` so `obj.field` and `ns::obj` name `obj`. The code
+  points into a global when a `0x<hex>` constant in a swept instruction's operands
+  falls inside it, so a string the C prints as a literal keeps its `s_<hex>` label
+  when an instruction loads its address. A small constant can keep a label at a low
+  address as well, such as an ARM vector name. The globals left out still end a bare
+  `dat_<hex>` label's dump, so every label reads as it does in a tail that keeps
+  them all. The README's file inventory says the `.asm`
+  covers the selected functions' code; the `.c`, the `.h` and the rest of the README
+  are what they were. Four functions of `libLLVM-15.so.1` (117 MB) selected with
+  `--addr` export in 7 s with a 15 KB `.asm`, where the whole-image `.asm` was
+  869 MB and the export took 32 s.
 - `README.md` — size, arch id, entry point, function counts, sections table, file
   inventory. The entry point is the container's, reported through the inventory
   (an ARM entry carrying the Thumb bit prints at its even address) and
@@ -4382,7 +4716,11 @@ two header lines, `index.jsonl` empty — and `.streaming` moves to phase `decom
 carrying `functions_total`. From there the decompile, the disassembly sweep and the
 writer run at once: the `.asm` completes early, and each function is appended to the
 `.c` and then announced in `index.jsonl`. Finalisation puts the real type block in
-the `.h`, appends the `.asm` tails, rewrites the README and removes `.streaming`.
+the `.h`, appends the `.asm` tails, rewrites the README and removes `.streaming`. A
+narrowed export (`--functions`/`--addr`) is the exception for the `.asm`: its sweep
+covers the bytes the selected functions' decompiles decoded, so it runs during
+finalisation, ahead of the tails, and the `.asm` holds only its two header lines
+until then.
 
 **The order.** Two seeds start it: the image entry point (resolved through the
 inventory, so an ARM entry carrying the Thumb bit lands on its even address) and
@@ -4487,7 +4825,7 @@ the export runs.
 | `functions_failed` | How many of `functions_done` are error records. |
 | `seconds_since_last_result` | How long the decompile has been quiet — the staleness signal. |
 | `c_bytes` | Size of the `.c` as of this write. |
-| `asm` | `pending` (the sweep has not started), `sweeping`, or `complete`. An image with no CODE section has nothing to sweep and reports `complete` from the first `decompiling` write — it is `pending` for as long as the phase is `loading`, since the target set that decides there is nothing to sweep is not resolved yet. |
+| `asm` | `pending` (the sweep has not started), `sweeping`, or `complete`. An image with no CODE section has nothing to sweep and reports `complete` from the first `decompiling` write — it is `pending` for as long as the phase is `loading`, since the target set that decides there is nothing to sweep is not resolved yet. A narrowed export's sweep waits for the decompile, so it reads `pending` until `phase` is `finalizing`. |
 | `error` | `null`, or why the run stopped. Non-null only with `phase: failed`. |
 
 It is written on the writer's own 500 ms clock rather than per result, so it can trail
@@ -4766,6 +5104,106 @@ module-qualified callee — the loader retains no library-module mapping.
 
 Design notes and the reasoning behind each rule: spec §9.7.
 
+## JVM inputs — class files, jars, directories, DEX files and APKs
+
+```sh
+kuna functions app.jar --filter 'Main\.check' --json
+kuna decompile app.jar 'com.ex.Main.check(Ljava/lang/String;)Z'
+kuna decompile-project app.apk -o out
+```
+
+The JVM engine recognizes class files, jars (including war, ear and zip), directories,
+DEX versions 035–039 and APKs. It distinguishes class files from fat Mach-O by the
+class-file version and recognizes executable jars with a launcher prefix. An archive
+uses its class files if present, otherwise its root `classes*.dex` entries in order.
+The first DEX definition of a class wins. Multi-release jar variants are skipped and
+nested jars stay unopened. A directory must contain classes. Jmod, jimage, malformed
+DEX and archives without classes or DEX produce an input error. Use `--raw-image`
+to select native processing explicitly.
+
+For Android translation limits, JDK selection, Kotlin output and engine diagnostics,
+run `kuna docs jvm`. [JVM engine manual](jvm.md)
+
+### Commands and selectors
+
+| Command | JVM output and selection |
+|---|---|
+| `decompile INPUT [TARGET]` | A class's compilation unit, a nested class's declaration or one or more methods. Only a single class file may omit the target. |
+| `decompile-all INPUT` | One compilation unit per root class. `--functions A,B` selects classes or methods. A method selection or triage flag prints methods with source paths and lines. An explicitly selected whole class still prints as a unit. |
+| `decompile-project INPUT [-o DIR]` | Package-relative `.java` and `.kt` files under `DIR` (default `<input>.kuna/`). Nested classes share their outer class's file. Accepts `--functions A,B`. |
+| `functions INPUT` | Class and method inventory read directly from the input. Includes synthetic methods even when they have no source declaration. |
+
+Use a dotted or slashed class name, optionally ending in `.class`; a simple name
+must be unique. Both `Outer$Inner` and `Outer.Inner` select nested classes.
+`Class.method` and `Class#method` select all overloads in source order. Append the
+JVM descriptor to select one. Use `<init>` and `<clinit>` for constructors and
+static initializers. On a single class file the method name alone suffices.
+
+Kotlin selections use class-file names from `functions`. Select a property by its
+getter or setter, a companion method on `Outer$Companion`, and a top-level function
+on the file class (such as `CountersKt`) or the multifile part class. Methods folded
+into another declaration have no selectable Kotlin text. Methods sharing a Kotlin
+declaration print together in text and have separate JSON records.
+
+### Flags
+
+- `--filter REGEX`, `--min-size N`, `--max-size N`, `--sort addr|size|name` and
+  `--limit N` apply to `functions` and `decompile-all`. Filter on the qualified
+  method name including descriptor. Size is bytecode length. Address order is
+  class-file order. A limited selection skips synthetic and bridge methods.
+- `--language auto|java` selects the source language. The default writes Kotlin
+  for Kotlin classes and Java otherwise. `java` sets `jvm_kt_enable off` and
+  conflicts with explicitly turning that option on.
+- `--option NAME VALUE` uses the names and value types in `kuna catalog --engine jvm`.
+  Accepted `--mode` presets all use the JVM defaults. Repeat `--lib PATH` to add
+  classes, archives or directories as type context. Pin the runtime with
+  `--option jvm_include_runtime /path/to/jdk` or disable it with `off`.
+- `--jobs N|auto` sets the worker count. Decompilation commands accept
+  `--max-fn-seconds N` per method and `--max-fn-memory MiB` for the shared process.
+  The time limit defaults to 120 seconds. Zero disables it.
+- Native image, address, assertion, SLEIGH and worker-tuning flags are usage
+  errors. JVM inventory lacks the native `--summary` and `--reachable-from` modes.
+
+### The JSON documents
+
+`decompile --json` and `decompile-all --json` use the native decompilation schema
+with these changes.
+
+| Field | JVM value |
+|---|---|
+| `engine`, `language`, `runtime` | `"jvm"`, the units' language (`java`, `kotlin`, `mixed` or null for none), and the context JDK as `{path, version}` or null. |
+| `omitted` | Always includes `variables`, `types` and `stack_objects`. Use `--omit line_mappings,classes` to omit either or both additional collections. |
+| `count`, `total` | Emitted methods, and the full input's method count when a method selection or triage flag narrows the result. Folded or hidden methods have no record. |
+| `functions[]` | Native method keys plus `class`, `method`, `descriptor`, `access`, `path`, `language`, `line`, `nested_errors` and `warnings`. Addresses and `object_location` are null, aliases empty and `unstructured_gotos` zero. `size` is bytecode length. Line mapping addresses are bytecode offsets within the method. `line` locates the declaration in its source file. |
+| `classes[]` | One record per class selected whole, with `name`, `path`, `language`, `size`, `code`, `status`, `error`, `note` and `nested_errors`. Size counts the input class-file bytes for the unit. Status is `decompiled`, `failed` (error comment or null code), or `hidden` (null path, code and error, with the reason in `note`). A method-only selection produces an empty array. |
+
+`functions --json` returns `binary`, `engine`, `count`, `total`, `error`,
+`functions` and `classes`. Its method records contain `name`, `address`, `address_hex`,
+`aliases`, `object_location`, `size`, `class`, `method`, `descriptor` and `access`.
+Class records contain `name`, `outer` (null for a top-level class), `source_file`,
+`size` in bytes and `access`. Inventory requires no decompilation.
+
+### Failures and warnings
+
+A failed method body appears as a comment in the source and sets the method record's
+`error`. Each failed body printed inside it also appears in `nested_errors` as
+`{body, error}`. When only nested bodies failed, the method's error is
+`in <body>: <message>` for each, joined with `; `. Failures outside methods belong
+to the class's `nested_errors`. Flagged writer comments such as `Could not resugar
+all assert statements!` appear in `warnings` and leave a successful method's
+`error` null. `decompile` reports these warnings and failed bodies on stderr.
+
+`decompile-project` writes partial units and gives a failed class without output
+a one-line stub at its expected Java path. The summary reports file counts by
+language, bytes, successful and failed classes and methods, and any failed bodies
+outside methods. A method counts once even if several bodies inside it failed.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Successful selection or inventory. Batch and project output succeeded for at least one class, possibly with failed methods. |
+| `1` | Input or selection error, unsupported command, all selected methods failed, selected class failed, or no class could be decompiled in a batch. |
+| `2` | Invalid flag, option, value or command syntax. |
+
 ## `kuna docs` — the manual, inside the binary
 
 ```bash
@@ -4787,6 +5225,8 @@ it needs to drive it.
 | `agents` | `docs/agents.md` | the repo rulebook and the doc map |
 | `phases` | `docs/phases.md` | the P0–P9 model, for reasoning about *which* decision to flip |
 | `modes` | `docs/modes.md` | the `--mode` presets and the size thresholds `auto` selects on |
+| `jvm` | `docs/jvm.md` | the JVM engine: its inputs, the JDK it reads, the options worth knowing, Kotlin output, failures, its limits |
+| `options-jvm` | `docs/options-jvm.md` | the generated `jvm_*` option catalog |
 
 `docs/options.md` is generated (`kuna catalog --markdown > docs/options.md`) and dominates
 the embedded bytes at ~281 KB. A test asserts the embedded copy is byte-identical to the file
@@ -4823,38 +5263,39 @@ kept, `2` usage error or no agent config directory found.
 
 ## `kuna catalog` — option discovery (the LLM control API)
 
-```bash
-kuna catalog --json              # the flippable assertion list, for an agent
-kuna catalog --markdown          # regenerate docs/options.md
-kuna catalog --check             # fail on catalog/registration drift (CI)
-kuna catalog --tier transform    # filter to the transform-tier control surface
+```sh
+kuna catalog --engine all --search "jump table"    # find candidates across engines
+kuna catalog --option jumptablemax --json         # inspect one option
+kuna catalog --engine jvm --search bridge --json
 ```
 
-By default, reads the static catalog directly from the linked engine library, without
-starting `decomp_dbg` or loading SLEIGH specs. The single source of truth is
-`settableTable`, generated from `decompiler/crates/kuna-decomp/phases.toml`; the console's
-`phase catalog` command uses the same emitter. `--json` emits a JSON **array** with one
-object per option —
-`[{option,values,default,destructive_as_default,phase,subphase,strength,rewind,issue,summary,
-use_when,example,source_decompiler,inspiration,change_kind,tier,symptoms}]` — and `--option
-NAME` keeps that shape with one element, so a consumer reads both the same way. `--tier`
-filters the array exactly as it filters the table. It and
-`kuna docs --json` (`[{topic,title,summary,bytes}]`) are the two array-rooted documents;
-every other subcommand's `--json` is an object (`{binary,...}`, `{modes:[...]}`), and each
-`--help` names its root. `--markdown` output is tier-grouped and symptom-indexed; `--check`
-cross-checks the selected catalog against this `kuna` build's
-`kuna_decomp::options::KUNA_OPTION_NAMES` in-process.
+Search matches a case-insensitive substring in the option name, aliases, summary
+or symptoms. Text search prints one line per match with its name, values, default,
+phase and tier. Add `--json` for the complete matching rows, or `--tier` to
+restrict either output to `transform`, `analysis` or `core`.
 
-`--decomp-dbg PATH`, or a non-empty `KUNA_DECOMP_DBG` when that flag is absent, opts
-text, JSON and check modes into the existing external console query. The flag takes
-precedence over the environment; a missing explicitly selected binary is an error,
-not a fallback to the local catalog. Build-identity warnings stay on stderr.
-`--sleighpath` and `--engine` remain accepted for compatibility; neither selects an
-external query on its own, and only that route uses their engine/specs configuration.
-`--markdown` always describes this `kuna` build, even with an external override.
+JSON always returns an array, including for an exact `--option NAME` lookup.
+Each row contains `option`, `values`, `default`, `destructive_as_default`,
+`phase`, `subphase`, `strength`, `rewind`, `issue`, `summary`, `use_when`,
+`example`, `source_decompiler`, `inspiration`, `change_kind`, `tier` and
+`symptoms`. A search with no matches returns an empty array. An unknown exact
+option is an error.
 
-The rendered catalog is `docs/options.md`; the model behind it is `docs/phases.md` /
-`docs/spec/`; the defaults are recorded in `docs/history.md`.
+The default listing covers native options. An exact lookup also resolves a JVM
+option such as `jvm_decompile_finally`. Select `--engine native|jvm|all` to
+include `engine` and `aliases` fields. The combined listing puts native rows
+first. The legacy engine spellings `cpp` and `rust` use the default listing.
+
+`--markdown` renders the native manual and `--markdown --engine jvm` renders
+the JVM manual. Each uses the registry compiled into the binary. Markdown
+requires a single engine. `--check` verifies catalog registration and reports
+drift via a nonzero exit status.
+
+Catalog queries normally work offline without processor specs. For native text,
+JSON and validation queries, `--decomp-dbg PATH` takes precedence over a nonempty
+`KUNA_DECOMP_DBG` to select an external console. A missing selected executable
+is an error. `--sleighpath` supplies its spec directory. Identity warnings go
+to stderr.
 
 ## `kuna specs` — the SLEIGH compiler
 
@@ -4884,6 +5325,10 @@ It applies to every surface that reads the image — `decompile`, `functions`,
 `decompile-project` — so an inventory, its `--summary`, and a string scan of the
 same file all describe the same slice.
 
+A JVM class file starts with the same `CA FE BA BE` magic. It is told apart by bytes
+6-7, which hold its major version (45 or more) where a fat header holds the low half of
+its architecture count, and goes to the JVM engine, which refuses `--slice`.
+
 ## `--image NAME` — one image of a dyld shared cache
 
 A dyld shared cache (`dyld_shared_cache_arm64e` and the sub-caches beside it)
@@ -4912,7 +5357,8 @@ slot the cache builder coalesced. `--option dyldcrossrefs off` shows the raw
 island addresses instead. `--image` is global: it applies to every subcommand
 and is passed to the `decomp_dbg` subprocess through `KUNA_DYLD_IMAGE`. The
 console spells it `option dyldimage NAME`, given before `load file`; it is
-accepted before any image is loaded.
+accepted before any image is loaded. A JVM input goes to the JVM engine, which
+refuses `--image` and `--image=NAME` (exit `2`), as it refuses `--slice`.
 
 ### Several images, and `--follow-images N`
 
@@ -5089,6 +5535,62 @@ applies to `decompile`, `decompile-all`, `decompile-project`,
 `decompile-graph`, `functions`, `disassemble`, `raw-pcode`, `read`, `xrefs`,
 `strings`, `crypto` and `blobs`; `kuna fid build` reads a whole archive itself.
 
+## `kuna bsim` — function similarity across a corpus
+
+FID asks whether a function matches a known library fingerprint. BSim uses
+weighted features from the decompiler's IR to find functions with similar shape.
+From a Kuna checkout, try this with the bundled fixture:
+
+```bash
+bin=tests/fixtures/fid/callees/prog
+kuna bsim build "$bin" -o app.kbsm
+kuna bsim query "$bin" --corpus app.kbsm --address 0x401000 --json
+kuna bsim info app.kbsm --json
+```
+
+`build` signs discovered function bodies and stores the signatures in a corpus
+with one weights profile. A new corpus defaults to the profile for the input
+language. Use `--profile nosize` when creating a corpus for mixed native
+architectures or address sizes. Appends and queries inherit the stored profile
+and reject incompatible inputs. Rebuild version-1 `.kbsm` files.
+
+Ingest deduplicates by the MD5 of the source bytes used to load the executable
+(the extracted Mach-O for a dyld shared cache). `build` does not accept Mach-O
+fileset collections: their entries can share a language and source digest.
+Supply a standalone image instead. `--max-functions N` caps the
+total signatures for that executable, including any already stored. Rerun a
+capped or incomplete ingest with a higher cap or no cap to fill missing entries
+without duplicating rows. `info` reports whether the ingest is complete. An
+executable with no signatures is not stored. To add a different build with the
+same filename, pass `--name`.
+
+`query` signs the function at `--address` or `--name` and reports the best matches
+first, with **similarity** (0 to 1) and **significance**. It applies
+`--min-similarity` (default 0.7) before the positive `--max-matches` limit
+(default 10). An empty result includes the floor and the number of functions
+considered. **A match measures shape, not identity.** Unrelated functions that
+compile alike can score highly, and structurally identical PLT stubs can score 1.0.
+
+Kuna bundles the default weights for each local profile. To override them,
+use `--weights <dir>`, set `KUNA_BSIM_WEIGHTS`, or put the selected profile's
+`lshweights_*.xml` beside the corpus, in that order. The weight table's signature
+settings must match the corpus. No Ghidra installation is needed.
+
+### Compare two local function bodies
+
+`compare` decompiles both entries and emits a unified C diff. No corpus is
+required; the reference binary and address are explicit.
+
+```bash
+kuna bsim compare "$bin" --address 0x401000 \
+    --reference "$bin" --reference-address 0x401020 --json
+```
+
+JSON includes both C bodies and a `diff`. If either entry has no local body or
+its decompilation fails or is truncated at 1,000 lines, `diff` is null. Textual
+agreement does not establish semantic equivalence. Direct local comparison
+does not verify reference identity.
+
 ## `kuna fid` — function identification by fingerprint
 
 `kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>` writes a kuna
@@ -5103,6 +5605,20 @@ against a `libc.a` database it keeps only a few percent of the correct names.
 A name strict declines still counts against a different FLIRT name at that
 address.
 
+For Ghidra `.fidbf` and `.fidb` databases, Kuna honors mandatory record
+restrictions before proposing a name. A record that requires call relationships
+is not used for naming when that evidence is unavailable, and a record that
+requires the specific hash is not used when Kuna's specific hash differs. Such
+a record still makes a different name in the same bucket ambiguous, except that
+a specific-hash miss drops the record when Kuna's specific hash matches another
+record in the bucket. A naming
+record also needs Ghidra's minimum match score of 14.6. The score counts the
+record's code units (instructions other than calls), adds 0.67 for each
+constant when the specific hash matches, and is at least 24 for an
+`AUTO_PASS` record, so an `AUTO_PASS` record always reaches it. Kuna does not add
+Ghidra's caller and callee scores, so a short function that Ghidra names only
+through its callers or callees keeps its placeholder.
+
 ### Which database applies, and what a run says about it
 
 A `.fid` header records the language (`--lang`) and compiler spec (`--cspec`)
@@ -5115,6 +5631,9 @@ applies to an `x86:LE:64:default` gcc image, while an `AARCH64:LE:64:v8A` or
 defines applies to nothing. The `.ldefs` facts are not always the id's fields:
 `MIPS:BE:64:64-32addr` has a 32-bit address size, and `ARM:LEBE:32:v8LEInstruction`
 and `AARCH64:BE:64:v8A` have little-endian instructions.
+Kuna applies this rule to each Ghidra library separately. It reads Ghidra
+databases without a Ghidra installation. A packed `.fidb` declaring more than
+128 MiB of uncompressed data is rejected before decompression.
 
 `kuna fid build` refuses an object whose own language, the one kuna decodes it
 with, `--lang` does not apply to: it exits 1 without writing the database, and an
@@ -5131,7 +5650,7 @@ became of it:
 | `loaded` | Read, applies to the image, matched against. |
 | `missing` | No file at that path. |
 | `unreadable` | The path exists but cannot be read (a directory, no permission). |
-| `invalid` | Not a kuna `.fid` (bad magic, unsupported version, truncated). |
+| `invalid` | Unrecognized, incompatible format version, or malformed database. |
 | `incompatible` | A valid database whose language does not apply to the image. |
 
 Every status but `loaded` is printed once on stderr (by the text `decompile` too,
@@ -5148,8 +5667,10 @@ warning: FID database /work/aarch64.fid: database language AARCH64:LE:64:v8A (AA
 The `--json` documents of `functions`, `functions --summary`, `decompile` and
 `decompile-all` carry a top-level `fid_databases` array with one
 `{path, status, records, language, compiler_spec, reason}` per configured
-database. `records`, `language` and `compiler_spec` come from the header and are
-`null` when it was not read; `reason` is `null` for `loaded`. The `--summary`
+database. `records` is the number of indexed records; `language` and
+`compiler_spec` describe the Kuna header or a representative Ghidra library.
+These fields are `null` when the database could not be read; `reason` is `null`
+for `loaded`. The `--summary`
 document also lists the stderr sentence in `warnings`, and its text form prints
 `fid database\t<status>\t<records>\t<path>`. The key is absent when no database
 is configured or FID did not run, so those documents are unchanged. FID runs when
@@ -5160,60 +5681,74 @@ its fingerprint had no unique match; beside any other status, nothing was looked
 
 ### Build a FID database
 
-When an input symbol has a nonzero size, `kuna fid build` clips its linear
-decode to that size and the next function entry. ARM32 Thumb function symbols
-are decoded in Thumb mode at their even address. Symbols without a size retain
-the next-entry approximation. Rebuilding an older database can change its
-records because trailing padding is no longer included; existing databases
-remain readable, but need rebuilding to benefit from the new extents.
+Build and lookup walk reachable instructions, bounded by the next function
+entry. They include direct branches and proven switch cases, and decline to
+fingerprint functions with unresolved indirect jumps. ARM32 Thumb symbols
+decode in Thumb mode at their even address. Rebuild version-1 Kuna `.fid`
+databases from the original inputs; their fingerprints are incompatible.
 
 ### `kuna fid query` — candidates for an address, without renaming
 
-`kuna fid query <binary> --db <file.fid> --addr <address> [--addr <address> ...] --json`
+`kuna fid query <binary> --db <database> --addr <address|@FILE> [--addr <address|@FILE> ...] --json`
 reports full-hash candidates without renaming. Addresses are hex, `0x` optional.
-The kuna `.fid` database must apply to the binary (see above); Ghidra `.fidbf`
-is not supported.
+`--addr @FILE` reads them one per line, in the format `decompile-all --addr @FILE` reads.
+Kuna accepts `.fid`, `.fidbf`, and `.fidb` databases. Only compatible libraries
+from a Ghidra database contribute candidates.
+
+For a raw image, supply the SLEIGH target and the address of file offset zero.
+The `--addr` values seed discovery. Raw ARM32 also requires `--isa arm|thumb`;
+an odd Thumb pointer selects its underlying even address.
+
+```bash
+kuna fid query ./rom.bin --db ./library.fidb --addr 0x329 --raw-image \
+  --target ARM:LE:32:v7 --base 0 --isa thumb --json
+```
+
+For automatic naming, give `kuna functions` the same raw mapping, an explicit
+`--entry`, `--option listing on --option fid on`, and the database in `kuna_fid_db`.
 
 For one address, the JSON root contains `binary`, `database`, `requested_address`,
 `address`, `entry_source`, `instruction_boundary`, `identity_verified`, `status`
 and `candidates`. `requested_address` is the input; for an ARM32 Thumb pointer
 `address` has its low bit cleared. `entry_source` is `discovered` when the initial
 Listing already has a function there, or `user_supplied` when the query adds it.
+Raw query addresses are always `user_supplied` seeds.
 `instruction_boundary` is `instruction_start`, `inside_instruction`, `undecoded`,
 or `non_executable`, according to the initial Listing. These are analysis facts,
 not proof that the address is a function entry.
 
 Status `single_candidate` means the full-hash bucket has one distinct name;
 `ambiguous` means multiple names and `no_match` an empty bucket. These three also
-carry `database_format` (`kuna_fid`), `language`, `match_basis` (`full_hash`) and
+carry `database_format` (`kuna_fid` or `ghidra_fid`), `language`, `match_basis` (`full_hash`) and
 the function's own `full_hash`, `specific_hash` and `code_unit_size`; each candidate
 is `{name, specific_hash, specific_hash_matches, code_unit_size, code_unit_size_matches}`, sorted by name.
+Ghidra candidates also carry `ghidra_flags`; the query lists candidates before
+applying the automatic naming policy.
 `identity_verified` is always false: even a single candidate can be wrong, and
 functions whose masked bodies are identical share a bucket, so one name can be
 reported at several addresses. Specific hashes are reported for comparison and do
 not decide the match. The result summarizes their agreement as
 `specific_hash_evidence`: `matching_candidate`, `no_candidate_matches`, or
 `no_candidates`. `unavailable` includes a `reason`, such as `too_short` (fewer
-code units than FID hashes), `mask_failed` (an instruction did not decode) or
-`decode_context_mismatch` (the ARM32 decode context no longer reproduced the
-Listing). Malformed or incompatible input is an error.
+code units than FID hashes), `mask_failed` (an instruction did not decode),
+`decode_context_mismatch` (ARM32 context no longer reproduced the decode), or
+`unresolved_computed_jump` (switch targets could not be proven). Malformed or
+incompatible input is an error.
 
 For multiple addresses the root is `{binary, database, queries}`; `queries`
 contains results in input order, including duplicate addresses. An address that
 cannot be queried has `status: "error"` and a `reason`; a database or binary
-error fails the command. One address retains the single-result JSON shape. The
-input and database are loaded once, and discovered functions share the Listing.
-Other addresses get separate Listings, and each query uses a scoped decode
-context to avoid changing another result; each such address therefore costs one
-more walk of the whole image. The query's Listing is seeded from the container
-alone, so `kuna functions` can name entries it reports as `user_supplied`. The
-Listing uses a contiguous-entry approximation and does not account for
-relocations; relocatable query targets are unsupported.
+error fails the command. One address retains the single-result JSON shape. Raw
+addresses share one partition seeded by the whole batch; an invalid raw seed
+fails the load. On object images, discovered functions share the initial
+Listing. Each added entry needs a separate walk and scoped decode context. The
+initial Listing is seeded from the container alone, so `kuna functions` can name
+entries the query reports as `user_supplied`. Relocatable query targets are
+unsupported.
 
-Exit codes: `0` the document was written (whatever each `status`); `1` the binary
-or database could not be read or loaded (a relocatable object included), the
-database language differs, or the single queried address is not a decodable
-entry; `2` a malformed command line, with the usage block.
+Exit codes: `0` the document was written; inspect each result's `status`.
+`1` the binary or database could not be loaded, a raw seed is out of range, or a
+single linked-image address is not a decodable entry. `2` malformed command line.
 
 ## `kuna flirt make` — write FLIRT `.pat` and `.sig` files
 

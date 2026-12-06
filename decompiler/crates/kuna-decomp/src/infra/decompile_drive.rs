@@ -78,6 +78,51 @@ impl FlowEnvironment for ArchFlowEnv {
         self.ppc32_lr.is_some_and(|lr| crate::kuna_ppc32lrflow::is_lr_return(fd, op, lr))
     }
 
+    fn octeon_saved_pcs(&self, site: &Address) -> Option<[kuna_base::space::VarnodeStorage; 2]> {
+        // The remote front end identifies its language by a session number.
+        self.arch().userops.get_op_by_name(b"octeon_sync")?;
+        let translate = self.arch().translate();
+        let loader = translate.loader_rc();
+        let mut image = loader.try_borrow_mut().ok()?;
+        let mut word = [0; 4];
+        let saved = image.read_window();
+        let read = image.load_fill(&mut word, site);
+        if let Some(window) = saved { image.restore_read_window(window); }
+        read.ok()?;
+        if !matches!(u32::from_be_bytes(word), 0x4200_0018 | 0x4200_0058) {
+            return None;
+        }
+        drop(image);
+        Some([translate.get_register("EPC").ok()?, translate.get_register("ErrorEPC").ok()?])
+    }
+
+    fn octeon_resume_span(&self, entry: &Address) -> Option<u32> {
+        let translate = self.arch().translate();
+        let loader = translate.loader_rc();
+        let window = loader.try_borrow().ok()?.read_window();
+        let _context = translate.decode_context_scope();
+        let mut collector = RawOpCollector { ops: Vec::new(), ended: false };
+        let space = entry.get_space()?;
+        let span = octeon_block_span(entry.get_offset(), |offset| {
+            collector.ops.clear();
+            let at = Address::new(space.clone(), offset);
+            let step = translate.one_instruction(&mut collector, &at).ok()?;
+            let transfer = collector.ops.iter().any(|op| match op.code {
+                OpCode::CPUI_RETURN | OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND | OpCode::CPUI_CALL => true,
+                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => op.ins.first().is_some_and(|to| {
+                    // A delayed jump may target the instruction just after its slot.
+                    // A four-byte MOVZ can only skip to its own fall-through here.
+                    to.space.as_ref().is_some_and(|dest| dest.get_index() == space.get_index())
+                        && (step == 8 || Some(to.offset) != offset.checked_add(step as u64))
+                }),
+                _ => false,
+            });
+            Some((step, collector.ops.len(), transfer))
+        });
+        if let Some(saved) = window { loader.borrow_mut().restore_read_window(saved); }
+        span
+    }
+
     fn is_isa_mode_switch(&self, index: u64) -> bool {
         self.arch()
             .userops
@@ -122,6 +167,12 @@ impl FlowEnvironment for ArchFlowEnv {
     /// target the walk is about to queue.  A loader already borrowed elsewhere
     /// reports `true` (queue it), which is the behaviour that predates the probe.
     fn code_bytes_mapped(&self, addr: &Address) -> bool {
+        // (kuna deobf) A recovered body's instruction has no bytes but is lifted.
+        if let Some(ov) = self.arch().translate().as_sleigh().and_then(|s| s.pcode_overlay()) {
+            if ov.contains(addr) {
+                return true;
+            }
+        }
         let loader_rc = self.arch().translate().loader_rc();
         let Ok(mut loader) = loader_rc.try_borrow_mut() else {
             return true;
@@ -195,6 +246,9 @@ impl FlowEnvironment for ArchFlowEnv {
     }
     fn query_call_no_return(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleenoreturn::is_no_return(self.arch(), entry)
+    }
+    fn terminal_call_site(&self, site: &Address) -> bool {
+        self.arch().error_noreturn_callsites.binary_search(&site.get_offset()).is_ok()
     }
     fn query_call_no_return_at(&self, entry: &Address, call: &Address, fallthrough: &Address) -> bool {
         crate::p4_calls::kuna_calleenoreturn::is_proxy_no_return_at(self.arch(), entry, call, fallthrough)
@@ -533,6 +587,13 @@ impl FlowEnvironment for ArchFlowEnv {
         }
         crate::kuna_msvcimportcall::locked_import_slot(fd, op, locked)
     }
+    fn noreturn_import_slot(&self, fd: &Funcdata, op: crate::context::OpId) -> Option<Address> {
+        let slots = &self.arch().noreturn_import_slots;
+        if slots.is_empty() {
+            return None;
+        }
+        crate::kuna_msvcimportcall::noreturn_import_slot(fd, op, slots)
+    }
     fn msvc_locked_entry(&self, entry: &Address) -> bool {
         let locked = &self.arch().msvcsig_import_slots;
         !locked.is_empty()
@@ -603,6 +664,15 @@ impl FlowEnvironment for ArchFlowEnv {
         Some(crate::kuna_brktrap::BrkTrap { callother, code })
     }
 
+    /// (kuna `udtrap`) Only the x86 specs define the `invalidInstructionException`
+    /// user-op, so every other language returns at the index lookup.
+    fn is_ud_trap(&self, fd: &Funcdata, op: crate::context::OpId) -> bool {
+        self.arch()
+            .userops
+            .get_op_by_name(crate::kuna_kernelbug::INVALID_INSTRUCTION_USEROP)
+            .is_some_and(|invalid| crate::kuna_udtrap::is_ud_trap_branchind(fd, op, invalid.get_index() as u32))
+    }
+
     /// (kuna `kernelbug`) Empty on every image without a `__bug_table`, so the
     /// address lookup is the only cost; the user-op indices are resolved by name
     /// (`invalidInstructionException` on x86, `SoftwareBreakpoint` on AArch64).
@@ -650,7 +720,21 @@ impl FlowEnvironment for ArchFlowEnv {
             arch.tail_call_jumps,
             dest_is_known_function,
             dest_is_self,
+            || self.is_import_stub(dest),
         )
+    }
+
+    fn is_import_stub(&self, dest: &Address) -> bool {
+        let arch = self.arch();
+        if !arch.tail_call_jumps {
+            return false;
+        }
+        let Some(memory) = arch.manage().get_default_data_space() else {
+            return false;
+        };
+        self.query_call(dest).is_some()
+            && decode_raw_run(arch, dest, 2, 8)
+                .is_some_and(|ops| crate::kuna_tailcalljump::kuna_is_import_stub(&ops, memory.get_index()))
     }
 
     fn is_tail_call_table(
@@ -772,6 +856,38 @@ impl ArchFlowEnv {
             self.return_discard_memo.borrow_mut().insert(k, verdict);
         }
         verdict
+    }
+}
+
+/// Count complete fixed-width Octeon instructions and folded delay slots.
+fn octeon_block_span(entry: u64, mut decode: impl FnMut(u64) -> Option<(i32, usize, bool)>) -> Option<u32> {
+    let mut bytes = 0;
+    let mut remaining_ops = 256_usize;
+    for _ in 0..64 {
+        let (step, ops, transfer) = decode(entry.checked_add(u64::from(bytes))?)?;
+        if !matches!(step, 4 | 8) { return None; }
+        remaining_ops = remaining_ops.checked_sub(ops)?;
+        bytes += step as u32;
+        if transfer { return Some(bytes); }
+    }
+    None
+}
+
+#[cfg(test)]
+mod octeon_span_tests {
+    use super::octeon_block_span;
+
+    #[test]
+    fn validates_the_final_instruction_before_accepting_a_transfer() {
+        for (step, ops, expected) in [(4, 255, Some(8)), (8, 255, Some(12)), (8, 256, None), (0, 1, None), (12, 1, None)] {
+            assert_eq!(octeon_block_span(0x1000, |at| Some(if at == 0x1000 {
+                (4, 1, false)
+            } else {
+                (step, ops, true)
+            })), expected);
+        }
+        assert_eq!(octeon_block_span(0, |at| Some((4, 1, at == 63 * 4))), Some(256));
+        assert_eq!(octeon_block_span(0, |_| Some((4, 1, false))), None);
     }
 }
 
@@ -908,10 +1024,12 @@ pub fn build_and_follow_flow_within_budget(
     flow_overrides: &[(Address, kuna_base::types::uint4)],
 ) -> KunaResult<Funcdata> {
     let started = std::time::Instant::now();
+    let uncharged = FN_UNCHARGED.with(std::cell::Cell::get);
     let mut fd = within_flow_budget(arch, |arch| {
         build_and_follow_flow_with_override(arch, name, entry, size, flow_overrides)
     })?;
-    fd.set_flow_spent(started.elapsed());
+    let uncharged = FN_UNCHARGED.with(std::cell::Cell::get).saturating_sub(uncharged);
+    fd.set_flow_spent(started.elapsed().saturating_sub(uncharged));
     Ok(fd)
 }
 
@@ -1022,7 +1140,7 @@ pub fn build_and_follow_flow_with_override_and_protos(
 /// — including the indirect override a prior `deindirect` installed — survives the
 /// clear, so the re-flow rebuilds the CALLIND straight as a direct CALL).
 #[allow(clippy::mutable_key_type)]
-fn follow_flow_on_fd(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
+pub(crate) fn follow_flow_on_fd(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
     let mut data = follow_lr_flow(arch, fd)?;
     let bindings = crate::kuna_ppc32piccalls::prove(&data, arch);
@@ -1084,9 +1202,30 @@ fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata>
 }
 
 /// C++ `Funcdata::followFlow` through `startProcessing`'s sorting, without
-/// publishing the flow's buffered comments.
+/// publishing the flow's buffered comments. A bounded isolated callee drive
+/// (`with_caller_return_types`) fails when an instruction crosses its declared
+/// extent, where an ordinary drive still shows the clipped body.
 #[allow(clippy::mutable_key_type)]
 fn generate_flow(
+    arch: &mut Architecture,
+    fd: Funcdata,
+    ppc32_lr: Option<crate::kuna_ppc32lrflow::Key>,
+    lr_branches: Option<&crate::kuna_ppc32lrflow::BranchPlans>,
+) -> KunaResult<Funcdata> {
+    let comments = fd.pending_comment_count();
+    let mut data = generate_flow_once(arch, fd, ppc32_lr, lr_branches)?;
+    // (kuna deobf) Obfuscation only the plain flow shows: the flow is
+    // followed again from the body a deobfuscator recovered.
+    if crate::kuna_deobf::after_flow(arch, &data) {
+        data.clear();
+        data.truncate_pending_comments(comments);
+        data = generate_flow_once(arch, data, ppc32_lr, lr_branches)?;
+    }
+    Ok(data)
+}
+
+#[allow(clippy::mutable_key_type)]
+fn generate_flow_once(
     arch: &mut Architecture,
     fd: Funcdata,
     ppc32_lr: Option<crate::kuna_ppc32lrflow::Key>,
@@ -1095,6 +1234,10 @@ fn generate_flow(
     let _load = arch.load_scope();
     crate::kuna_mipsunaligned::paint(arch);
     crate::kuna_memtag::paint(arch, fd.get_address());
+    let mut fd = fd;
+    // (kuna deobf) The front of the deobfuscation plane: a function a
+    // deobfuscator recovers a body for is lifted from it instead of its bytes.
+    let recovered = crate::kuna_deobf::front(arch, &mut fd);
     // C++ Funcdata::followFlow(baddr, eaddr): a function carrying a declared byte
     // extent restricts flow to it; size 0 keeps the unbounded default the whole
     // engine has used until now (`kuna_console::engine::UNBOUNDED_SIZE`), so this
@@ -1108,7 +1251,7 @@ fn generate_flow(
     });
     let env = ArchFlowEnv {
         ppc32_lr,
-        mapped_image: if arch.mapped_flow_boundary_image {
+        mapped_image: if recovered.is_none() && arch.mapped_flow_boundary_image {
             arch.translate().loader_rc().borrow().shared_bytes()
         } else {
             None
@@ -1116,6 +1259,9 @@ fn generate_flow(
         arch: arch as *const Architecture,
         return_discard_memo: Default::default(),
     };
+    for line in recovered.iter().flat_map(|body| &body.header) {
+        fd.warning_header(line);
+    }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
     if let Some((baddr, eaddr)) = range {
@@ -1129,7 +1275,11 @@ fn generate_flow(
     // options `maxinstruction` / `errortoomanyinstructions` / `unimplemented` /
     // `jumpload` mutate them (options.cc ports in `p0_knowledge/options.rs`).
     flow.set_flags(arch.flowoptions);
-    flow.set_maximum_instructions(arch.max_instructions);
+    flow.set_maximum_instructions(if recovered.is_some() {
+        arch.max_instructions.max(crate::kuna_deobf::RECOVERED_MAX_INSTRUCTIONS)
+    } else {
+        arch.max_instructions
+    });
     // C++ followFlow: generateOps() then generateBlocks().  The jump-table
     // recovery loop runs inside generateOps (via the action sub-pipeline).
     // A panic in one recovery is the function's error, as it is in the main
@@ -1157,7 +1307,16 @@ fn generate_flow(
         }
         generated?;
     }
+    if flow.data.get_size() > 0
+        && CONTRACT_DEPTH.with(|depth| depth.get() != 0)
+        && flow.get_size() > flow.data.get_size()
+    {
+        return Err(KunaError::lowlevel("Isolated callee instruction crosses its declared extent"));
+    }
     flow.generate_blocks()?;
+    if recovered.is_some() {
+        crate::kuna_body::mark_incidental_copies(&mut flow.data);
+    }
     // C++ followFlow: switchOverJumpTables(flow) — map each recovered table's
     // addresses to the basic-block out-edges (the `target` surface is
     // `FlowInfo::target`).  Drive it before the FlowInfo is consumed.
@@ -1327,7 +1486,7 @@ fn run_jumptable_pipeline(
     }
 }
 
-/// Run the `decompile` universalAction root to completion against `fd` (C++
+/// Run the selected universalAction root to completion against `fd` (C++
 /// `IfcDecompile::execute`, ifacedecomp.cc:889 — `getCurrent()->reset(fd)` then
 /// `getCurrent()->perform(fd)`).  Returns the perform result (`>=0` change
 /// count, `<0` on a breakpoint).
@@ -1335,11 +1494,15 @@ fn run_jumptable_pipeline(
 /// The action root owns the restart loop (C++ non-virtual `Action::perform`,
 /// already ported in `action.rs`); this drives it through the engine-side
 /// [`ActionContext`] so the warning-emission points are observable.
-fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> {
+///
+/// A restarted pass starts from the prototype store the drive handed the first
+/// one: `ActionOutputPrototype` attaches a store late in every pass and
+/// `Funcdata::clear` keeps it (with its output cleared), so without the detach a
+/// restarted pass would see a store from its first action on where a fresh pass
+/// sees none.
+fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> KunaResult<int4> {
     let _load = arch.load_scope();
-    // C++ allacts.setCurrent("decompile") derives the filtered decompile root
-    // (idempotent if already current).
-    arch.allacts.set_current("decompile")?;
+    arch.allacts.set_current(action)?;
     // The action loop's in-loop restart cannot re-follow flow (no SLEIGH
     // translator inside `allacts`); it hands a pending restart up here via
     // `ctx.reflow_requested`.  This outer loop owns `&mut Architecture`, so it can
@@ -1360,6 +1523,7 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> 
     // root is current, and the caller's tree is paused mid-pass.
     let mut contract_root: Option<Box<dyn Action>> = None;
     let mut contract_budget = MAX_CONTRACT_CALLEES;
+    let seeded_store = fd.get_func_proto().has_store();
     loop {
         let res = {
             let deadline = arch.kuna_fn_deadline;
@@ -1434,9 +1598,19 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> 
         if spoiled {
             return Ok(total);
         }
+        // (kuna `loweredswitch auto`) A restart requested only for a bit-test
+        // switch whose install declines would compute this pass again.
+        if reflow_requested && !abandoned && fd.has_restart_pending() && reflows + 1 < MAX_REFLOW {
+            if let Some(recs) = crate::p2_lift::kuna_installprobe::take_sole(fd) {
+                if crate::p2_lift::kuna_installprobe::declines(arch, fd, recs, seeded_store)? {
+                    fd.set_restart_pending(false);
+                }
+            }
+        }
         // (kuna `bejoin evidence`) A call resolved mid-pass to a proven
         // callee read it unproven: run the pass again with its verdict.
         if !(reflow_requested && fd.has_restart_pending()) && !crate::kuna_bejoin::wide_callee_missed(arch, fd) {
+            crate::kuna_deobf::audit(arch, fd);
             drain_pipeline_comments(arch, fd);
             return Ok(total);
         }
@@ -1446,6 +1620,7 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> 
             // analyzed to print, so keep it and say more restarts were pending.
             fd.warning_header("Exceeded maximum restarts with more pending");
             fd.set_restart_pending(false);
+            crate::kuna_deobf::audit(arch, fd);
             drain_pipeline_comments(arch, fd);
             return Ok(total);
         }
@@ -1462,45 +1637,69 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<int4> 
         let armed = fd.kuna_callee_contract_armed();
         refollow_flow(arch, fd)?;
         fd.kuna_set_callee_contract_armed(armed);
-        // (kuna `rustabi`) The re-flow hands back a FRESH Funcdata, so the
-        // callee-body evidence has to be taken again or the call-output seam
-        // silently loses its veto on every restarted function.  Cached, so this
-        // is a map lookup per call.
-        crate::kuna_rustabi::seed_callee_return_writes(arch, fd);
-        // (kuna `bejoin evidence`) And the wide-return verdicts.
-        crate::kuna_bejoin::seed_wide_returns(arch, fd);
-        crate::p4_calls::kuna_callwide::seed(arch, fd);
-        // (kuna `calleedeadarg`) Same story for the entry-liveness probe the
-        // input-trial scoring seam consults.
-        crate::p4_calls::kuna_calleedeadarg::seed_callee_entry_dead(arch, fd);
-        crate::kuna_swiftcall::seed_self_readers(arch, fd);
-        // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
-        crate::p4_calls::kuna_zerofillreturn::seed(fd);
-        // (kuna `protoorder types`) And for the parameter types earlier callees stated.
-        crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
-        crate::p4_calls::kuna_callrettype::seed(arch, fd);
-        crate::p4_calls::kuna_narrowret::seed(arch, fd);
-        crate::p4_calls::kuna_voidret::seed(arch, fd);
-        crate::p4_calls::kuna_calleevote::seed(arch, fd);
-        crate::p4_calls::kuna_callerargs::seed(arch, fd);
-        crate::kuna_elemptr::seed(arch, fd);
-        // The call-guard seam's view of the callee's writes; shares rustabi's
-        // cache, so this is a map lookup.
-        crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
-        crate::kuna_calleememory::seed(arch, fd);
+        if !seeded_store {
+            fd.get_func_proto_mut().detach_store();
+        }
+        seed_after_reflow(arch, fd);
     }
 }
 
-/// Flush any analysis comments the **action pipeline** buffered on the `Funcdata`
-/// (e.g. the `branchflip:` warning that `ActionBranchFlip` records at S8) into the
-/// comment database for emit.  The flow-time `Funcdata::warning`s are drained in
-/// `follow_flow_on_fd` before the pipeline runs; warnings raised *inside* the
-/// pipeline land here.  No-op when nothing was buffered.
+/// Seed a re-flowed `fd` with what the drive knows about its callees, as every
+/// pass after the first starts.
+pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
+    // (kuna `rustabi`) The re-flow hands back a FRESH Funcdata, so the
+    // callee-body evidence has to be taken again or the call-output seam
+    // silently loses its veto on every restarted function.  Cached, so this
+    // is a map lookup per call.
+    crate::kuna_rustabi::seed_callee_return_writes(arch, fd);
+    // (kuna `bejoin evidence`) And the wide-return verdicts.
+    crate::kuna_bejoin::seed_wide_returns(arch, fd);
+    crate::p4_calls::kuna_callwide::seed(arch, fd);
+    // (kuna `calleedeadarg`) Same story for the entry-liveness probe the
+    // input-trial scoring seam consults.
+    crate::p4_calls::kuna_calleedeadarg::seed_callee_entry_dead(arch, fd);
+    crate::p4_calls::kuna_preparedreturn::seed(arch, fd);
+    crate::kuna_swiftcall::seed_self_readers(arch, fd);
+    // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
+    crate::p4_calls::kuna_zerofillreturn::seed(fd);
+    crate::p4_calls::kuna_wordreturn::seed(arch, fd);
+    // (kuna `protoorder types`) And for the parameter types earlier callees stated.
+    crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
+    crate::p4_calls::kuna_callrettype::seed(arch, fd);
+    crate::p4_calls::kuna_narrowret::seed(arch, fd);
+    crate::p4_calls::kuna_voidret::seed(arch, fd);
+    crate::p4_calls::kuna_calleevote::seed(arch, fd);
+    crate::p4_calls::kuna_callerargs::seed(arch, fd);
+    crate::kuna_elemptr::seed(arch, fd);
+    // The call-guard seam's view of the callee's writes; shares rustabi's
+    // cache, so this is a map lookup.
+    crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
+    crate::kuna_calleememory::seed(arch, fd);
+}
+
+/// Publish analysis diagnostics after simplification. A recovered jump's
+/// fallback diagnostic belongs to its call operation, not an address that can
+/// outlive the call when another operation from the same instruction survives.
+/// It is published ahead of the pipeline's own comments, as flow published it,
+/// so a pipeline warning at the same address keeps printing after it.
 fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
+    // (kuna `stackalloc`) Only the final pass's recovery notes are stated.
+    fd.publish_stack_alloc_notes();
     if !arch.kuna_drive_publishes() {
         return;
     }
     let func_addr = fd.get_address().clone();
+    for call in fd.call_specs().iter().filter(|call| call.is_bad_jump_table()) {
+        let Some(op) = fd.obank().get(call.get_op()) else { continue; };
+        if !op.is_dead() && matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
+            arch.commentdb.add_comment_no_duplicate(
+                crate::architecture::comment_type::warning,
+                &func_addr,
+                op.get_addr(),
+                "WARNING: Treating indirect jump as call",
+            );
+        }
+    }
     for (tp, ad, txt) in fd.drain_pending_comments() {
         arch.commentdb.add_comment_no_duplicate(tp, &func_addr, &ad, &txt);
     }
@@ -1566,6 +1765,26 @@ pub fn decompile_func_with_symbols(
     mapped_symbols: &[(String, std::rc::Rc<crate::dtype::Datatype>, Address, kuna_base::types::uint4)],
 ) -> KunaResult<Funcdata> {
     decompile_func_full(arch, name, funcaddr, size, mapped_symbols, None)
+}
+
+/// Build the normalized IR used by Ghidra's `generateSignatures` command.
+pub fn normalize_function(
+    arch: &mut Architecture,
+    name: &str,
+    entry: Address,
+    size: int4,
+) -> KunaResult<Funcdata> {
+    let _drive = arch.kuna_drive_scope();
+    let saved = arch.allacts.get_current_name().to_owned();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut fd = build_and_follow_flow(arch, name, entry, size)?;
+        if run_pipeline(arch, &mut fd, "normalize")? < 0 {
+            return Err(KunaError::lowlevel("normalize pipeline hit a breakpoint"));
+        }
+        Ok(fd)
+    }));
+    arch.allacts.set_current(&saved)?;
+    result.unwrap_or_else(|payload| Err(KunaError::lowlevel(panic_message(payload))))
 }
 
 /// How many direct callees a single-function drive may decompile just to state
@@ -1763,6 +1982,88 @@ fn state_contracts(arch: &mut Architecture, entries: Vec<Address>, budget: usize
     tried
 }
 
+/// Make the possible producers of a raw Thumb wrapper's observed return
+/// available to its forced redo. This does not lock a callee or publish a
+/// prototype: the redo scores the actual SSA value reaching every return.
+/// `callee_bound` declines drives whose directives cannot be applied in isolation.
+/// The callee drives run under a drive scope, so they publish nothing the
+/// wrapper's own redo would not.
+pub fn with_caller_return_types(
+    arch: &mut Architecture,
+    root: &Funcdata,
+    storage: &(Address, int4),
+    callee_bound: &dyn Fn(u64, &str) -> Option<int4>,
+    redo: impl FnOnce(&mut Architecture) -> KunaResult<Funcdata>,
+) -> Option<Funcdata> {
+    use crate::p4_calls::{kuna_callerreads, kuna_callrettype};
+
+    if arch.kuna_raw_thumb_call_returns.is_empty() {
+        return redo(arch).ok().filter(kuna_callerreads::returns_value);
+    }
+    let mut entries = if arch.call_ret_type {
+        kuna_callerreads::forwarded_callees(root)
+    } else {
+        Vec::new()
+    };
+    entries.sort_unstable_by_key(|fc| crate::p4_calls::kuna_protoorder::stated_key(fc.get_entry_address()));
+    entries.dedup_by(|a, b| a.get_entry_address() == b.get_entry_address());
+    let mut statements = Vec::new();
+    {
+        let _scope = arch.kuna_drive_scope();
+        for call in entries.into_iter().take(MAX_TAIL_CONTRACTS) {
+            if deadline_passed() {
+                break;
+            }
+            let entry = call.get_entry_address();
+            let Some(key) = crate::p4_calls::kuna_protoorder::stated_key(entry) else { continue };
+            if entry == root.get_address()
+                || !arch.kuna_raw_thumb_call_returns.has_callee(key.1)
+                || arch.symboltab.function_proto_pieces_across_scopes(entry).is_some()
+            {
+                continue;
+            }
+            let Some(size) = callee_bound(key.1, call.get_name()) else { continue };
+            let stated = recover_isolated_callee(arch, entry, size, Some(MAX_TAIL_CALLEE_INSTRUCTIONS), |_, callee| {
+                if !kuna_callerreads::has_complete_value(callee)
+                    || (0..callee.num_calls()).any(|i| {
+                        let target = callee.get_call_specs(i).get_entry_address();
+                        target == root.get_address() || target == entry
+                    })
+                {
+                    return None;
+                }
+                let stated = kuna_callrettype::recovered_return(callee, true)?;
+                (stated.addr == storage.0 && stated.size == storage.1).then(|| Rc::new(stated))
+            });
+            if let Some(stated) = stated {
+                statements.push((key, stated));
+            }
+        }
+    }
+    let previous: Vec<_> = statements
+        .into_iter()
+        .map(|(key, stated)| (key, arch.kuna_callret_types.insert(key, stated)))
+        .collect();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| redo(arch)));
+    for (key, stated) in previous {
+        kuna_callrettype::restore(arch, key, stated);
+    }
+    if result.is_err() {
+        kuna_callerreads::release(arch, root.get_address());
+    }
+    result
+        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        .ok()
+        .filter(|fd| {
+            let output = fd.get_func_proto().get_output();
+            output.get_address() == storage.0
+                && output.get_size() == storage.1
+                && kuna_callerreads::returns_value(fd)
+                && kuna_callerreads::has_complete_value(fd)
+                && crate::kuna_returnuncomputed::every_return_computes_with(fd, true)
+        })
+}
+
 /// Decompile one callee far enough to state its recovered parameter types, then
 /// restore the caller's drive state.  The restored state is the per-drive
 /// switches the callee drive rewrites; the statements are handed back explicitly
@@ -1780,6 +2081,35 @@ fn recover_one_contract(
     instruction_limit: Option<u32>,
 ) -> Option<(Option<Rc<crate::kuna_protoorder::RecoveredTypes>>, Vec<Address>)> {
     arch.kuna_protoorder_types = prior.clone();
+    recover_isolated_callee(arch, entry, 0, instruction_limit, |arch, callee| {
+        let calls = (0..callee.num_calls())
+            .filter_map(|i| {
+                let entry = callee.get_call_specs(i).get_entry_address();
+                (!entry.is_invalid()).then(|| entry.clone())
+            })
+            .collect();
+        let name = format!("sub_{:x}", entry.get_offset());
+        let _ = crate::p4_calls::kuna_protoorder::park_recovered(
+            arch,
+            entry,
+            &name,
+            callee,
+            callee.get_func_proto(),
+            crate::p4_calls::kuna_protoorder::ProtoOrderMode::Types,
+        );
+        let stated = crate::p4_calls::kuna_protoorder::stated_key(entry)
+            .and_then(|key| arch.kuna_protoorder_types.get(&key).cloned());
+        Some((stated, calls))
+    })
+}
+
+fn recover_isolated_callee<T>(
+    arch: &mut Architecture,
+    entry: &Address,
+    size: int4,
+    instruction_limit: Option<u32>,
+    extract: impl FnOnce(&mut Architecture, &Funcdata) -> Option<T>,
+) -> Option<T> {
     let saved_deadline = arch.kuna_fn_deadline;
     let saved_action = arch.allacts.get_current_name().to_string();
     let saved_max_instructions = arch.max_instructions;
@@ -1796,26 +2126,14 @@ fn recover_one_contract(
         arch.max_instructions = arch.max_instructions.min(limit);
         arch.flowoptions |= crate::flow::flow_flags::error_toomanyinstructions;
     }
+    if size > 0 {
+        arch.flowoptions &= !crate::flow::flow_flags::ignore_outofbounds;
+        arch.flowoptions |= crate::flow::flow_flags::error_outofbounds;
+    }
     CONTRACT_DEPTH.with(|depth| depth.set(depth.get() + 1));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let callee = decompile_func(arch, &name, entry.clone(), 0).ok()?;
-        let calls = (0..callee.num_calls())
-            .filter_map(|i| {
-                let entry = callee.get_call_specs(i).get_entry_address();
-                (!entry.is_invalid()).then(|| entry.clone())
-            })
-            .collect();
-        let _ = crate::p4_calls::kuna_protoorder::park_recovered(
-            arch,
-            entry,
-            &name,
-            &callee,
-            callee.get_func_proto(),
-            crate::p4_calls::kuna_protoorder::ProtoOrderMode::Types,
-        );
-        let stated = crate::p4_calls::kuna_protoorder::stated_key(entry)
-            .and_then(|key| arch.kuna_protoorder_types.get(&key).cloned());
-        Some((stated, calls))
+        let callee = decompile_func(arch, &name, entry.clone(), size).ok()?;
+        extract(arch, &callee)
     }));
     CONTRACT_DEPTH.with(|depth| depth.set(depth.get() - 1));
     arch.kuna_fn_deadline = saved_deadline;
@@ -2129,9 +2447,11 @@ fn decompile_func_full_with_objects_inner(
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
+                       withdrawn: Option<&Option<String>>,
                        condstmts_seed: &std::collections::BTreeSet<Address>,
                        elfmain: Option<&crate::kuna_elfmaindecl::Runtime>,
-                       latch_join: bool|
+                       latch_join: bool,
+                       chain_any: bool|
      -> KunaResult<Funcdata> {
         // Kept for the parked-prototype lookup below (the flow build consumes the
         // address).
@@ -2153,8 +2473,12 @@ fn decompile_func_full_with_objects_inner(
         if unguarded {
             fd.withdraw_stack_store_guard();
         }
+        if withdrawn.is_some() {
+            fd.withdraw_stack_alloc();
+        }
         fd.set_condstmts_seed(condstmts_seed.clone());
         fd.kuna_latch_join_withdrawn = !latch_join;
+        fd.set_chainfold_withdrawn(!chain_any);
         // The prototype the function is decompiled *against*. Two sources, in
         // precedence order:
         //
@@ -2301,6 +2625,7 @@ fn decompile_func_full_with_objects_inner(
         // input-trial scoring seam consults, for the same reason and at the same
         // point.
         crate::p4_calls::kuna_calleedeadarg::seed_callee_entry_dead(arch, &mut fd);
+        crate::p4_calls::kuna_preparedreturn::seed(arch, &mut fd);
         // (kuna `swiftcall`) Which direct callees do not read `swiftself`, for
         // the stale-`self` test at the same seam.
         crate::kuna_swiftcall::seed_self_readers(arch, &mut fd);
@@ -2308,6 +2633,10 @@ fn decompile_func_full_with_objects_inner(
         // writes while the p-code is still as lifted; heritage splits a 128-bit
         // write into the same lanes.
         crate::p4_calls::kuna_zerofillreturn::seed(&mut fd);
+        // (kuna `wordreturn`) And the small constants an instruction writes
+        // into the whole return register, which read like 32-bit writes once
+        // lifted.
+        crate::p4_calls::kuna_wordreturn::seed(arch, &mut fd);
         // (kuna `protoorder` single-function drive) A `kuna decompile` of one
         // function has no callee-first run behind it, so it may state the
         // prototypes of the direct callees its own call sites pass preferred-split
@@ -2348,11 +2677,15 @@ fn decompile_func_full_with_objects_inner(
         crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, &mut fd);
         crate::kuna_calleememory::seed(arch, &mut fd);
         // Report a pass panic as a per-function failure at the driver boundary.
-        let res =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_pipeline(arch, &mut fd)));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_pipeline(arch, &mut fd, "decompile")
+        }));
         match res {
             Ok(r) => {
                 r?;
+                if let Some(Some(note)) = withdrawn {
+                    fd.warning_header(note);
+                }
                 Ok(fd)
             }
             Err(payload) => {
@@ -2365,56 +2698,98 @@ fn decompile_func_full_with_objects_inner(
             }
         }
     };
-    // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
-    // runtime seed typed and named is decompiled again without the seed.
     let mut prefollowed = prefollowed;
-    let mut elfmain = elfmain_rt.as_ref();
+    // (kuna `condfold auto`) A function whose fold of a chain into an ordinary
+    // block still prints a goto is decompiled again without such folds; the copy
+    // with fewer gotos wins, the second on a tie.
+    let mut chain_any = true;
+    let mut relaxed: Option<(KunaResult<Funcdata>, int4)> = None;
     let result = loop {
-        // (kuna `dedupitetail latch`) A function whose joined loop latch prints
-        // gotos is decompiled again without the join; the copy with fewer gotos wins.
-        let mut joined: Option<(KunaResult<Funcdata>, int4)> = None;
+        // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
+        // runtime seed typed and named is decompiled again without the seed.
+        let mut elfmain = elfmain_rt.as_ref();
         let result = loop {
-            let latch_join = joined.is_none();
-            // (kuna `stackstoreguard`) A function whose final layout spoiled what the
-            // guard needs is analyzed again from scratch without it.
-            let mut seed = std::collections::BTreeSet::new();
-            let mut unguarded = false;
-            let mut result = match attempt(prefollowed.take(), false, &seed, elfmain, latch_join) {
-                Ok(fd) if fd.stack_store_guard_spoiled() => {
-                    unguarded = true;
-                    attempt(None, true, &seed, elfmain, latch_join)
-                }
-                other => other,
-            };
-            // (kuna `condstmts`) A function whose final structure folded a block over the
-            // cap is analyzed again with that block complex from the first structuring on.
-            for _ in 0..crate::p8_structure::kuna_condstmts::MAX_REATTEMPTS {
-                let Ok(fd) = &result else { break };
-                let Some(next) = crate::p8_structure::kuna_condstmts::next_seed(fd) else { break };
-                seed = next;
-                match attempt(None, unguarded, &seed, elfmain, latch_join) {
-                    Ok(fd) => result = Ok(fd),
-                    Err(_) => break,
-                }
-            }
-            match joined.take() {
-                None => match result.as_ref().ok().and_then(crate::p8_structure::kuna_latchjoin::joined_gotos) {
-                    Some(with) if with > 0 => joined = Some((result, with)),
-                    _ => break result,
-                },
-                Some((first, with)) => {
-                    break match &result {
-                        Ok(plain) if crate::p8_structure::kuna_latchjoin::fewer_gotos(plain, with) => result,
-                        _ => first,
+            // (kuna `dedupitetail latch`) A function whose joined loop latch prints
+            // gotos is decompiled again without the join; the copy with fewer gotos wins.
+            let mut joined: Option<(KunaResult<Funcdata>, int4)> = None;
+            let result = loop {
+                let latch_join = joined.is_none();
+                // (kuna `stackstoreguard`) A function whose final layout spoiled what the
+                // guard needs is analyzed again from scratch without it. (kuna
+                // `stackalloc`) So is one whose allocation recovery changed the analysis
+                // but declined, keeping only the reason. (kuna `condstmts`) A function
+                // whose final structure folded a block over the cap is analyzed again
+                // with that block complex from the first structuring on. Every analysis
+                // a reattempt yields is checked again for all three.
+                let mut seed = std::collections::BTreeSet::new();
+                let mut unguarded = false;
+                let mut withdrawn: Option<Option<String>> = None;
+                let mut reattempts = 0;
+                let mut result =
+                    attempt(prefollowed.take(), false, None, &seed, elfmain, latch_join, chain_any);
+                loop {
+                    let Ok(fd) = &result else { break };
+                    // A failed guard or withdrawal reattempt replaces the analysis (a
+                    // declined one stopped early); a failed structuring retry keeps it.
+                    // The guard is judged on the first analysis only, as before.
+                    let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
+                    let replace_on_error =
+                        if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
+                            unguarded = true;
+                            true
+                        } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
+                            withdrawn = fd.stack_alloc_spoiled().map(|note| note.map(str::to_owned));
+                            true
+                        } else if let Some(next) = (reattempts
+                            < crate::p8_structure::kuna_condstmts::MAX_REATTEMPTS)
+                            .then(next_seed)
+                            .flatten()
+                        {
+                            seed = next;
+                            reattempts += 1;
+                            false
+                        } else {
+                            break;
+                        };
+                    match attempt(None, unguarded, withdrawn.as_ref(), &seed, elfmain, latch_join, chain_any) {
+                        Err(_) if !replace_on_error => break,
+                        next => result = next,
                     }
                 }
+                match joined.take() {
+                    None => match result.as_ref().ok().and_then(crate::p8_structure::kuna_latchjoin::joined_gotos) {
+                        Some(with) if with > 0 => joined = Some((result, with)),
+                        _ => break result,
+                    },
+                    Some((first, with)) => {
+                        break match &result {
+                            Ok(plain) if crate::p8_structure::kuna_latchjoin::fewer_gotos(plain, with) => result,
+                            _ => first,
+                        }
+                    }
+                }
+            };
+            if elfmain.is_some() && !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
+                elfmain = None;
+                continue;
             }
+            break result;
         };
-        if elfmain.is_some() && !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
-            elfmain = None;
-            continue;
+        match relaxed.take() {
+            None => match result.as_ref().ok().and_then(crate::p8_structure::kuna_fatalchain::late_gotos) {
+                Some(with) => {
+                    relaxed = Some((result, with));
+                    chain_any = false;
+                }
+                None => break result,
+            },
+            Some((first, with)) => {
+                break match &result {
+                    Ok(plain) if crate::p2_lift::kuna_loweredswitchkeep::printed_gotos(plain) <= with => result,
+                    _ => first,
+                }
+            }
         }
-        break result;
     };
     // (kuna decompile-all watchdog) Disarm the deadline once the drive is over so
     // no later, non-drive pipeline run (console sub-queries) consults a stale one;
@@ -2447,6 +2822,9 @@ pub fn run_named_pipeline_variant(
     variant: &str,
 ) -> KunaResult<Funcdata> {
     let mut fd = build_and_follow_flow(arch, name, funcaddr, size)?;
+    if variant == "jumptable" && !fd.get_func_proto().has_model() {
+        fd.get_func_proto_mut().set_model(arch.default_fp().cloned());
+    }
     let saved = arch.allacts.get_current_name().to_string();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         arch.allacts.set_current(variant)?;
@@ -2898,7 +3276,9 @@ pub struct VarInfo {
     pub arg_index: Option<usize>,
     /// 1-based pseudocode lines containing markup-backed references to this variable.
     pub line_numbers: Vec<usize>,
-    /// Machine instruction addresses associated with those pseudocode lines.
+    /// Machine instruction addresses associated with those pseudocode lines; for a
+    /// line that shows a frame local only by address (`&v1`), the instruction the
+    /// reference sits on when that instruction computes the address.
     pub addresses: Vec<u64>,
     /// (kuna `slotsplit`) A piece `slotsplit` cut from a wider frame row, other
     /// than the first piece of that row: the rows without it are the rows
@@ -3105,6 +3485,7 @@ impl CodeProvenance {
         variables: &mut [VarInfo],
     ) -> Vec<BTreeSet<u64>> {
         let storage = kuna_varrefs::StorageIndex::new(fd, variables);
+        let local_refs = crate::kuna_localrefs::LocalReferences::of(arch, fd);
         let mut declarations = None;
         variables
             .iter_mut()
@@ -3119,6 +3500,27 @@ impl CodeProvenance {
                 let evidence = self.evidence_for_refs(&refs);
                 variable.line_numbers = evidence.line_numbers;
                 variable.addresses = evidence.addresses;
+                let local = match (variable.is_param, variable.stack_offset) {
+                    (false, Some(offset)) if variable.kind() != "register" => {
+                        local_refs.for_frame_row(fd, offset, variable.size)
+                    }
+                    _ => &[],
+                };
+                if local.is_empty() {
+                    return refs;
+                }
+                let mut lines: BTreeSet<usize> = variable.line_numbers.iter().copied().collect();
+                let mut addresses: BTreeSet<u64> = variable.addresses.iter().copied().collect();
+                crate::kuna_localrefs::extend_evidence(
+                    local,
+                    |varref| self.variable_uses.get(&varref).map(|e| e.line_numbers.clone()),
+                    &mut lines,
+                    &mut addresses,
+                );
+                variable.line_numbers = lines.into_iter().collect();
+                variable.addresses = addresses.into_iter().collect();
+                let mut refs = refs;
+                refs.extend(local.iter().map(|&(varref, _)| varref));
                 refs
             })
             .collect()
@@ -3689,6 +4091,7 @@ thread_local! {
     static FN_TABLE_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static FN_PROBES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static FN_SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FN_UNCHARGED: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
 
 /// How many [`budget_probe`] calls between clock reads.
@@ -3719,6 +4122,17 @@ fn fn_budget(arch: &Architecture) -> Option<std::time::Duration> {
 /// boundary interrupts, to give up early.
 pub(crate) fn deadline_passed() -> bool {
     FN_DEADLINE.with(|d| d.get().is_some_and(budget_spent))
+}
+
+/// (kuna deobf) Take `spent` off the running drive's clock. A deobfuscator
+/// that recovers a body runs under its own work budget, so the per-function
+/// budget covers only the decompilation that follows it.
+pub(crate) fn uncharge(arch: &mut Architecture, spent: std::time::Duration) {
+    if let Some(deadline) = arch.kuna_fn_deadline.as_mut() {
+        *deadline += spent;
+    }
+    FN_DEADLINE.with(|d| d.set(d.get().map(|at| at + spent)));
+    FN_UNCHARGED.with(|u| u.set(u.get() + spent));
 }
 
 /// (kuna decompile-all watchdog) [`deadline_passed`] for a walk that recurses

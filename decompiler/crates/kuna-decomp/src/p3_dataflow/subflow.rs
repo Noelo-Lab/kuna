@@ -690,9 +690,9 @@ impl SubvariableFlow {
     }
 
     /// Determine if the given subgraph variable can act as a \e created value for
-    /// the given INDIRECT/CALL op (C++ `SubvariableFlow::tryCallReturnPush`).
-    ///
-    /// STUB(W4): `fd->getCallSpecs(op)` / `isOutputLocked` / `isOutputActive`.
+    /// the given CALL op (C++ `SubvariableFlow::tryCallReturnPush`): the call's
+    /// output is narrowed to the logical value unless its prototype locks the
+    /// output or output recovery is still deciding it.
     fn try_call_return_push(
         &mut self,
         data: &Funcdata,
@@ -711,12 +711,15 @@ impl SubvariableFlow {
         if self.bitsize < 8 {
             return Ok(false); // Make sure logical value is at least a byte
         }
-        // FuncCallSpecs *fc = fd->getCallSpecs(op); if (0) ...; isOutputLocked/Active
-        let _ = op;
-        Err(KunaError::lowlevel(
-            "kuna rust port: SubvariableFlow::tryCallReturnPush needs FuncCallSpecs \
-             (isOutputLocked / isOutputActive) — STUB(W4)",
-        ))
+        let Some(idx) = data.get_call_specs_index(op) else {
+            return Ok(false);
+        };
+        let fc = data.get_call_specs(idx);
+        if fc.proto().is_output_locked() || fc.is_output_active() {
+            return Ok(false);
+        }
+        self.add_push(data, op, rvn)?;
+        Ok(true)
     }
 
     /// Determine if the subgraph variable can act as a switch variable for the
@@ -2984,7 +2987,39 @@ impl Rule for RuleSubvarCompZero {
             }
         }
 
+        if crate::kuna_flagwidth::tested_at_full_width(data, vn) {
+            return run_subflow_keeping_webs(data, vn, mask);
+        }
         run_subflow(data, vn, mask, false, false, false)
+    }
+}
+
+/// (kuna `flagwidth`) [`run_subflow`] for a one-bit flow, declined when the
+/// flow would rebuild a register web the program keeps as an `int`; the
+/// declined web's phis are remembered so that no narrower flow rebuilds it.
+fn run_subflow_keeping_webs(data: &mut Funcdata, root: VarnodeId, mask: uintb) -> int4 {
+    let Ok(mut subflow) = SubvariableFlow::new(data, root, mask, false, false, false) else { return 0 };
+    if !matches!(subflow.do_trace(data), Ok(true)) {
+        return 0;
+    }
+    let traced: Vec<VarnodeId> = subflow.varmap.keys().copied().collect();
+    if crate::kuna_flagwidth::keeps_int(data, &traced) {
+        let webs: Vec<VarnodeId> = traced
+            .into_iter()
+            .filter(|&vn| {
+                data.vbank()
+                    .get(vn)
+                    .and_then(|v| v.get_def())
+                    .and_then(|d| data.obank().get(d))
+                    .is_some_and(|o| o.code() == OpCode::CPUI_MULTIEQUAL)
+            })
+            .collect();
+        data.kuna_flag_tests.kept.extend(webs);
+        return 0;
+    }
+    match subflow.do_replacement(data) {
+        Ok(()) => 1,
+        Err(_) => 0,
     }
 }
 
@@ -3208,7 +3243,7 @@ fn preferred_zext_size(in_size: int4) -> int4 {
 /// subflow.doReplacement(); return 1;`).
 ///
 /// Returns `1` if the transform was constructed AND applied, `0` otherwise.
-fn run_subflow(
+pub(crate) fn run_subflow(
     data: &mut Funcdata,
     root: VarnodeId,
     mask: uintb,
@@ -3239,6 +3274,9 @@ fn run_ext_uses(data: &mut Funcdata, root: VarnodeId, mask: uintb, sext: bool) -
     if !matches!(subflow.do_trace(data), Ok(true)) {
         return None;
     }
+    if crate::kuna_flagwidth::holds(data, mask, subflow.varmap.keys().copied()) {
+        return None;
+    }
     subflow.do_replacement(data).ok()?;
     let narrow = subflow
         .rvarena
@@ -3267,6 +3305,9 @@ fn run_subflow_returning(
     match subflow.do_trace(data) {
         Ok(true) => {}
         _ => return (0, false),
+    }
+    if crate::kuna_flagwidth::holds(data, mask, subflow.varmap.keys().copied()) {
+        return (0, false);
     }
     match subflow.do_replacement(data) {
         Ok(()) => (1, subflow.returns_traversed),
@@ -4536,7 +4577,7 @@ impl SplitDatatype {
         }
         if data.get_arch().byte_store_width {
             let big = data.vbank().get(out_vn).expect("stale out").get_space().is_big_endian();
-            if super::kuna_bytestorewidth::keeps_constant_whole(data, in_vn, out_type, big) {
+            if super::kuna_bytestorewidth::keeps_constant_whole(data, copy_op, in_vn, out_type, big) {
                 return Ok(false);
             }
         }
@@ -4715,7 +4756,7 @@ impl SplitDatatype {
         if data.get_arch().byte_store_width && load_op.is_none() {
             let store_in0 = data.obank().get(store_op).expect("stale store").get_in(0).expect("store in0");
             let big = space_from_const(data, store_in0).is_big_endian();
-            if super::kuna_bytestorewidth::keeps_constant_whole(data, in_vn, out_type, big) {
+            if super::kuna_bytestorewidth::keeps_constant_whole(data, store_op, in_vn, out_type, big) {
                 return Ok(false);
             }
         }

@@ -103,6 +103,16 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
                 return t;
             }
         }
+        // (kuna `stackalloc`) Runtime stack storage is addressed through a byte
+        // pointer, as the backing is bytes; never an integer of its width.
+        if in0_off == crate::userop::BUILTIN_STACK_ALLOC as u64 && data.get_arch().stack_alloc {
+            if let Some(tlst) = arch.types() {
+                let ws = data.get_arch().manage().get_default_data_space().map(|s| s.get_word_size()).unwrap_or(1);
+                if let Ok(ptr) = tlst.get_type_char(1).and_then(|c| tlst.get_type_pointer(out_size, c, ws)) {
+                    return ptr;
+                }
+            }
+        }
     }
     // C++ `TypeOpCall::getOutputLocal` (typeop.cc:722) / `TypeOpCallind::getOutputLocal`
     // (typeop.cc:778): when the resolved `FuncCallSpecs` has a locked (committed)
@@ -432,8 +442,7 @@ fn get_local_type(data: &Funcdata, vn: VarnodeId) -> (Rc<Datatype>, bool) {
         }
     }
     // for each reading op: newct = op->inputTypeLocal(slot); pick the more specific.
-    let descend: Vec<OpId> = v.descend_iter().collect();
-    for op in descend {
+    for op in v.descend_iter() {
         let slot = data.obank().get(op).map(|o| o.get_slot(vn)).unwrap_or(0);
         let newct = input_type_local(data, op, slot);
         ct = Some(match ct {
@@ -467,6 +476,7 @@ fn build_localtypes(data: &mut Funcdata) {
     if data.get_arch().elem_ptr {
         data.kuna_elemptr_begin_pass();
     }
+    let pass = crate::kuna_votememo::begin(data);
     for vn in order {
         let (vn_addr, vn_size, vn_type_lock);
         {
@@ -603,9 +613,10 @@ fn build_localtypes(data: &mut Funcdata) {
                 .or_else(|| float_bits.vote(data, vn, &ct))
                 .unwrap_or(ct)
         };
-        let ct = if from_seed {
+        let ct = if from_seed || !crate::kuna_zextreturn::returned_integer(data, vn, &ct) {
             ct
         } else {
+            let ct = crate::kuna_zextreturn::signed_word_vote(data, vn, &ct).unwrap_or(ct);
             crate::kuna_zextreturn::unsigned_return_vote(data, vn, &ct).unwrap_or(ct)
         };
         let v = data.vbank_mut().get_mut(vn).expect("build_localtypes: stale vn");
@@ -614,6 +625,7 @@ fn build_localtypes(data: &mut Funcdata) {
         }
         v.set_temp_type(ct);
     }
+    drop(pass);
     // (kuna `elemptr`) A candidate an earlier pass typed is now the index of
     // another base: the IR that pass built around it stays, so start over
     // without it.
@@ -1167,6 +1179,13 @@ fn propagate_load_store(
             return None;
         }
         let spc = space_from_const(data, op, 0)?;
+        // (kuna `ptrptr`) A pointer moved through an array of pointers types
+        // the array `T **`; see `kuna_ptrptr`.
+        if let Some(ptrptr) =
+            crate::kuna_ptrptr::pointer_to_pointer(data, op, &alttype, out_size, spc.get_word_size())
+        {
+            return Some(ptrptr);
+        }
         propagate_to_pointer(tlst, alttype, out_size, spc.get_word_size() as int4)
     } else {
         // (kuna) `code` is size 1 only so that `code *` arithmetic steps one
@@ -1654,7 +1673,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // PropagationState: (vn, descend index, op, slot, inslot).
     struct PState {
         vn: VarnodeId,
-        descend: Vec<OpId>,
+        descend: smallvec::SmallVec<[OpId; 4]>,
         d_idx: usize,
         op: Option<OpId>,
         slot: int4,
@@ -1665,7 +1684,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // the Varnode has descendants start at the first; else start at the def with
     // inslot=-1.
     fn make_state(data: &Funcdata, vn: VarnodeId) -> PState {
-        let descend: Vec<OpId> =
+        let descend: smallvec::SmallVec<[OpId; 4]> =
             data.vbank().get(vn).map(|v| v.descend_iter().collect()).unwrap_or_default();
         let mut st = PState { vn, descend, d_idx: 0, op: None, slot: 0, inslot: -1 };
         if !st.descend.is_empty() {
