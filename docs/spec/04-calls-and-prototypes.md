@@ -2816,7 +2816,9 @@ classified:
   The trial is scored `no-use` when two things hold. The callee **takes no
   general-purpose argument register** of the call's convention: its body is in
   the image, and the entry-liveness summary shows no path reading one before
-  writing it (`never_takes_but_handed`, `returns_untouched`). Every argument
+  writing it (`never_takes_but_handed`, `returns_untouched`). A callee
+  declared without parameters is taken at its declaration instead of its body
+  where it is known not to return or its body only jumps on (`classify`). Every argument
   register is asked, not only the trial's, because a callee that ignores its
   first parameter and reads its second would lose both once the first is scored
   unused. And the value is **what the function returns on a path the call is
