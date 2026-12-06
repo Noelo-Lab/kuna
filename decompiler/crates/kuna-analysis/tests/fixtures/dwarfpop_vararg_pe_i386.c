@@ -9,7 +9,9 @@
    last call's argument; wide passes trace a double and a long long from a
    struct in the slots an earlier call's double covered; setloc (-O0) calls
    the setlocale import through EAX after two calls whose pops their returns
-   prove.
+   prove; wide_ld passes trace a long double there; strlist passes vjoin,
+   which walks a NULL-terminated list of strings, a first string that reads
+   like a format.
 
    Build (MinGW-w64 GCC 15.2.0): i686-w64-mingw32-gcc -O2 -g -fno-inline
           -nostdlib -Wl,-e,__start -o dwarfpop_vararg_pe_i386.exe
@@ -256,6 +258,36 @@ __attribute__((optimize("O0"))) int setloc(struct state *L)
     return 1;
 }
 
+struct lrec { double d; long double ld; };
+
+__attribute__((noipa)) void takes_d2(int k, double d)
+{
+    sink = k + (int)d;
+}
+
+void wide_ld(struct state *L, struct lrec *s, int k)
+{
+    takes_d2(k, s->d);
+    trace(L, "%Lf %d\n", s->ld, k);
+}
+
+__attribute__((noinline, noclone)) int vjoin(const char *first, ...)
+{
+    va_list ap;
+    va_start(ap, first);
+    int n = 0;
+    for (const char *p = first; p; p = va_arg(ap, const char *))
+        n += p[0];
+    va_end(ap);
+    return n;
+}
+
+int strlist(struct rec *s, int k)
+{
+    takes_d2(k, s->d);
+    return vjoin("%lld", (const char *)s, (const char *)0);
+}
+
 static const struct reg regs[] = { { "f", 0 }, { 0, 0 } };
 
 void _start(void)
@@ -273,4 +305,7 @@ void _start(void)
     static struct rec recs[2] = { { 1, 2.5, 7 }, { 2, 3.5, 9 } };
     wide(&L, recs, 1);
     sink = setloc(&L);
+    static struct lrec lr = { 1.5, 2.5L };
+    wide_ld(&L, &lr, 1);
+    sink = strlist(recs, 1);
 }

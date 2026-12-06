@@ -20,7 +20,10 @@
                 to a variadic call in slots an earlier call's double covered
                 printed as two 32-bit halves, and an import called through a
                 register after two such calls (lua's os_setlocale at -O0)
-                read an earlier call's last argument as its own.
+                read an earlier call's last argument as its own. A %Lf
+                long double printed as a 4-byte and a 6-byte piece, and a
+                list of strings whose first one reads like "%lld" printed
+                its next two as one 64-bit argument.
     Stage:      P3 heritage (`p3_dataflow/heritage.rs`
                 guard_vararg_tail_input), P4 ActionActiveParam
                 (`p4_calls/kuna_varargstale.rs` stale), P4 ActionParamDouble
@@ -40,8 +43,10 @@
     in the epilogue, tempo (0x4014f0), whose two pointers sit in the
     slots its next call writes a double across, wide (0x401580), which
     passes a double and a long long from a struct in slots an earlier
-    call's double covered, and setloc (0x4011d0, -O0), which calls the
-    setlocale import through EAX.
+    call's double covered, setloc (0x4011d0, -O0), which calls the
+    setlocale import through EAX, wide_ld (0x4016e0), which passes a long
+    double there, and strlist (0x401760), whose vjoin("%lld",s,NULL) is no
+    printf.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -79,6 +84,12 @@ c3
   <com>load addr 0x4011d0</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load addr 0x4016e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401760</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="VARARGSTALE #1: error keeps the argument written over the earlier double" min="1" max="1">_error\(L,"stack overflow \(%s\)","too many upvalues"\);</stringmatch>
@@ -95,4 +106,6 @@ c3
 <stringmatch name="VARARGSTALE #12: a %lld long long copied in two moves stays one argument" min="1" max="1">_trace\(L,"%lld\|%d\\n",s\[k\]\.q,k\);</stringmatch>
 <stringmatch name="VARARGSTALE #13: an msvcrt %I64d long long stays one argument" min="1" max="1">_trace\(L,"%I64d\|%d\\n",s-&gt;q,k\);</stringmatch>
 <stringmatch name="VARARGSTALE #14: an import called through a register takes its own arguments" min="1" max="1">_pushstring\(L,setlocale\(category,locale\)\);</stringmatch>
+<stringmatch name="VARARGSTALE #15: a %Lf long double over an earlier double's slot stays one argument" min="1" max="1">_trace\(L,"%Lf %d\\n",[^,]*s-&gt;ld,k\);</stringmatch>
+<stringmatch name="VARARGSTALE #16: a string list whose first string reads like a format is no printf" min="1" max="1">_vjoin\("%lld",s,0\);</stringmatch>
 </decompilertest>

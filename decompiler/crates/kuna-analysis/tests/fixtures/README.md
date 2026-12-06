@@ -2991,8 +2991,8 @@ recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
 
 ### `dwarfpop_vararg_pe_i386.exe` — variadic slots and a cleanup pop once every pop is right
 
-`dwarfpop_vararg_pe_i386.exe` (18,435 bytes, PE32/i386 with DWARF, SHA-256
-`ebdc4ef05c3cddae016b46043a4d1f04917e3e2c0e924bb7a5b10edda586dc83`) is built from
+`dwarfpop_vararg_pe_i386.exe` (20,723 bytes, PE32/i386 with DWARF, SHA-256
+`3948b609b3173d203d474d8c67ce5bffd9cf9a05dd4112c528663045cc6e9206`) is built from
 `dwarfpop_vararg_pe_i386.c` with MinGW-w64 GCC 15.2.0 (build line in the source).
 `setfuncs`@`0x401390` passes `checkversion` a `double` across two outgoing slots and then
 the variadic `error` an argument in the upper one. `errorfb`@`0x401000` and
@@ -3007,7 +3007,10 @@ slot that held their last call's argument. `tempo`@`0x4014f0` passes the variadi
 from a struct, each after `takes_d` wrote a `double` across the same slots.
 `setloc`@`0x4011d0` (`-O0`, like lua's `os_setlocale`) calls the msvcrt `setlocale`
 import through EAX after `optstring` and `checkoption`, whose returns prove they pop
-nothing. Used by `tests/stages/kuna-varargstale.xml`.
+nothing. `wide_ld`@`0x4016e0` passes `trace` a `long double` (`%Lf`) after
+`takes_d2` wrote a `double` across its first slot, and `strlist`@`0x401760` passes
+`vjoin`, which walks a NULL-terminated list of strings, a first string `"%lld"`.
+Used by `tests/stages/kuna-varargstale.xml`.
 
 ### `dwarfpop_settle_pe_i386.exe` — declared MinGW callees among guessed pops
 

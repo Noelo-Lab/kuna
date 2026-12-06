@@ -521,8 +521,11 @@ a `long long` (`%lld` and `%I64d`) from a struct in the slots an earlier call's
 `double` covered, and each stays one argument. `setloc` (-O0) calls the
 `setlocale` import through EAX after two declared callees whose returns prove
 their pops, and passes it `locale`, not the earlier call's last argument.
-Every assertion but the eighth, which pins the `double`, fails without the
-guards.
+`wide_ld` passes `trace` a `long double` (`%Lf`) after a `double` call, and it
+stays one argument instead of a 4-byte and a 6-byte piece. `strlist` passes
+`vjoin`, which walks a NULL-terminated list of strings and has no format, the
+strings `"%lld"`, `s` and `NULL`; `s` and `NULL` stay two arguments. Every
+assertion but the eighth, which pins the `double`, fails without the guards.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the

@@ -5385,12 +5385,18 @@ such adjacent tail trials back into one
 call's format is a constant, immutable printf string, its conversions decide
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs
 (format_layout)`): `%f`, `%g`, `%lld` and msvcrt's `%I64d` take 8 bytes, the
-join is made at those, and the split is not made inside them. Without a format
-to read, only the two halves of one value (SUBPIECEs of it at consecutive
-slot offsets) join, and they do not split. `mylog(0,"%f %d\n",s[k].d,k)` after
-`takes_d(k,s->d)` printed the `double` as `SUB84(s[k].d,0)` and its shifted
-high half, and `sprintf(buf,"%I64d|%d",x + 1,a)` printed `x + 1` as two
-words.
+join is made at those, and the split is not made inside them. The last named
+`char *` is read as a format only on evidence: the callee's name contains
+`printf`, or its declaration names the parameter `fmt` or `format`. An
+`execl`-style `vjoin("%lld",s,NULL)` walks a list of strings, and reading its
+first one as a format printed `s` and `NULL` as one 64-bit argument. A format
+that may name a long double (`%Lf`) is not read, since its size depends on the
+C library. Without a format to read, only consecutive pieces of one value
+(SUBPIECEs of it at consecutive offsets, of any size) join, and they do not
+split; a `%Lf` long double arrives as a 4-byte and a 6-byte piece.
+`mylog(0,"%f %d\n",s[k].d,k)` after `takes_d(k,s->d)` printed the `double` as
+`SUB84(s[k].d,0)` and its shifted high half, and `sprintf(buf,"%I64d|%d",x +
+1,a)` printed `x + 1` as two words.
 
 The same park is read a second time, at de-indirection. `ActionDefaultParams`
 runs once at the head of the function, when a `call dword ptr [IAT slot]` is

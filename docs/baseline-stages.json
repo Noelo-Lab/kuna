@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6547,
-    6547
+    6549,
+    6549
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3847,6 +3847,8 @@
     "data:VARARGSTALE #12: a %lld long long copied in two moves stays one argument",
     "data:VARARGSTALE #13: an msvcrt %I64d long long stays one argument",
     "data:VARARGSTALE #14: an import called through a register takes its own arguments",
+    "data:VARARGSTALE #15: a %Lf long double over an earlier double's slot stays one argument",
+    "data:VARARGSTALE #16: a string list whose first string reads like a format is no printf",
     "data:VARARGSTALE #1: error keeps the argument written over the earlier double",
     "data:VARARGSTALE #2: a format with no conversion takes no argument",
     "data:VARARGSTALE #3: the first call's argument is its own",

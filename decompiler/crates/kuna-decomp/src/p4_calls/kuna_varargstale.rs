@@ -190,10 +190,18 @@ pub fn stale(data: &Funcdata, vn: VarnodeId) -> bool {
 /// this reading covers ([`super::kuna_vfpstackvararg::conversions`]). A
 /// `double` and a 64-bit integer take 8 bytes. A long double's size depends on
 /// the C library, so a format that may name one is not read.
+///
+/// The last named parameter is a format only on evidence: the callee is a
+/// `printf` (the name test of Ghidra's `FormatStringAnalyzer`), or its
+/// declaration names the parameter `fmt` or `format`. An `execl`-style
+/// `vjoin("%lld",s,NULL)` walks a list of strings, and reading its first
+/// string as a format would join `s` and `NULL` into one 64-bit argument.
 fn format_layout(data: &Funcdata, fc: &crate::fspec::FuncCallSpecs, width: int4) -> Option<Vec<(i64, int4)>> {
     use super::kuna_vfpstackvararg::Arg;
     let format = fc.proto().get_param(fc.proto().num_params().checked_sub(1)?)?;
+    let named = format.get_name().to_ascii_lowercase();
     if fc.get_name().contains("scanf")
+        || !(fc.get_name().contains("printf") || named.contains("fmt") || named.contains("format"))
         || !format.get_type()?.get_ptr_to().is_some_and(|t| t.get_size() == 1 && t.is_char_print())
     {
         return None;
@@ -221,8 +229,8 @@ fn format_layout(data: &Funcdata, fc: &crate::fspec::FuncCallSpecs, width: int4)
     Some(layout)
 }
 
-/// The value `lo` and `hi` are consecutive `width`-byte pieces of, and the
-/// offset of `lo` in it: each is a SUBPIECE of the same Varnode.
+/// The value `lo` and `hi` are consecutive pieces of, `lo` being `width`
+/// bytes, and the offset of `lo` in it: each is a SUBPIECE of the same Varnode.
 fn pieces_of(data: &Funcdata, lo: VarnodeId, hi: VarnodeId, width: int4) -> Option<(VarnodeId, u64)> {
     let piece = |vn: VarnodeId| {
         let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
@@ -310,11 +318,13 @@ pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
     count
 }
 
-/// Two adjacent slot trials of call spec `i` past `end` that hold one
-/// argument: the call's format reads 8 bytes at the lower ([`format_layout`]),
-/// or, without a format to read, they are the two halves of one value. Gives
-/// the lower input slot, the lower trial's address, the value they are pieces
-/// of with the offset of the lower one, and the low and high inputs.
+/// Two adjacent trials of call spec `i` past `end` that hold one argument:
+/// two slots the call's format reads as one 8-byte argument
+/// ([`format_layout`]), or, without a format to read, two consecutive pieces
+/// of one value, whatever their sizes (a long double arrives as 4 and 6
+/// bytes). Gives the lower input slot, the lower trial's address, the joined
+/// size, the value they are pieces of with the offset of the lower one, and
+/// the low and high inputs.
 #[allow(clippy::type_complexity)]
 fn halves_pair(
     data: &Funcdata,
@@ -322,16 +332,17 @@ fn halves_pair(
     end: i64,
     width: int4,
     layout: Option<&[(i64, int4)]>,
-) -> Option<(int4, kuna_base::address::Address, Option<(VarnodeId, u64)>, VarnodeId, VarnodeId)> {
+) -> Option<(int4, kuna_base::address::Address, int4, Option<(VarnodeId, u64)>, VarnodeId, VarnodeId)> {
     let fc = data.get_call_specs(i);
     let active = fc.active_input();
     let call = data.obank().get(fc.get_op())?;
-    let slot_of = |at: i64| {
+    // The unchecked trial at `at`, of `width` bytes when the format decides.
+    let trial_at = |at: i64| {
         (0..active.get_num_trials()).map(|j| active.get_trial(j)).find(|t| {
             let addr = t.get_address();
             !t.is_checked()
                 && !t.is_unref()
-                && t.get_size() == width
+                && (layout.is_none() || t.get_size() == width)
                 && addr.get_space().is_some_and(|s| {
                     s.get_type() == spacetype::IPTR_SPACEBASE && !s.is_big_endian() && signed(s, addr.get_offset()) == at
                 })
@@ -344,33 +355,34 @@ fn halves_pair(
         if start < end || start.rem_euclid(width as i64) != 0 {
             continue;
         }
-        let Some(lo) = slot_of(start) else { continue };
-        let Some(hi) = slot_of(start + width as i64) else { continue };
+        let Some(lo) = trial_at(start) else { continue };
+        let Some(hi) = trial_at(start + lo.get_size() as i64) else { continue };
         if (lo.get_slot() - hi.get_slot()).abs() != 1 {
             continue;
         }
         let (Some(lo_vn), Some(hi_vn)) = (call.get_in(lo.get_slot()), call.get_in(hi.get_slot())) else { continue };
-        let pieces = pieces_of(data, lo_vn, hi_vn, width);
+        let pieces = pieces_of(data, lo_vn, hi_vn, lo.get_size());
         let joined = match layout {
             Some(layout) => layout.contains(&(start, 2 * width)),
             None => pieces.is_some_and(|(value, _)| is_value(data, value)),
         };
         if joined {
-            return Some((lo.get_slot().min(hi.get_slot()), lo.get_address().clone(), pieces, lo_vn, hi_vn));
+            let size = lo.get_size() + hi.get_size();
+            return Some((lo.get_slot().min(hi.get_slot()), lo.get_address().clone(), size, pieces, lo_vn, hi_vn));
         }
     }
     None
 }
 
-/// Join two adjacent slot trials of a locked variadic call's tail that carry
-/// one argument back into one, the join arm of upstream `ActionParamDouble`
+/// Join two adjacent trials of a locked variadic call's tail that carry one
+/// argument back into one, the join arm of upstream `ActionParamDouble`
 /// (`coreaction.cc:1641`) for that tail. Exact pops line a `double` or a
 /// 64-bit integer up with the slots an earlier call's `double` covered, and
-/// heritage then refines it into two slot-sized writes:
-/// `mylog(0,"%f %d\n",s[k].d,k)` after `takes_d(k,s->d)` would print the
-/// `double` as two 32-bit halves. The format decides where it can be read
-/// ([`format_layout`]); otherwise only the two halves of one value join. Only
-/// in a function whose every pop is exact.
+/// heritage then refines it into two writes: `mylog(0,"%f %d\n",s[k].d,k)`
+/// after `takes_d(k,s->d)` would print the `double` as two 32-bit halves. The
+/// format decides where it can be read ([`format_layout`]); otherwise only
+/// consecutive pieces of one value join, which also rejoins a `%Lf` long
+/// double. Only in a function whose every pop is exact.
 pub fn join_tail_halves(data: &mut Funcdata) -> int4 {
     let mut count = 0;
     let mut exact: Option<bool> = None;
@@ -388,23 +400,23 @@ pub fn join_tail_halves(data: &mut Funcdata) -> int4 {
         let Some(end) = named_end(data, fc) else { continue };
         let op = fc.get_op();
         let layout = format_layout(data, fc, width);
-        while let Some((slot, addr, pieces, lo, hi)) = halves_pair(data, i, end, width, layout.as_deref()) {
+        while let Some((slot, addr, size, pieces, lo, hi)) = halves_pair(data, i, end, width, layout.as_deref()) {
             if !*exact.get_or_insert_with(|| crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data)) {
                 return count;
             }
-            if data.get_call_specs_mut(i).get_active_input().join_trial(slot, &addr, 2 * width).is_err() {
+            if data.get_call_specs_mut(i).get_active_input().join_trial(slot, &addr, size).is_err() {
                 break;
             }
             let at = data.obank().get(op).expect("varargstale: stale call").get_addr().clone();
             let joined = match pieces {
-                Some((value, 0)) if data.vbank().get(value).is_some_and(|v| v.get_size() == 2 * width) => value,
+                Some((value, 0)) if data.vbank().get(value).is_some_and(|v| v.get_size() == size) => value,
                 Some((value, offset)) => {
                     let sub = data.new_op(2, at);
                     data.op_set_opcode(sub, crate::typeop::type_op_for(OpCode::CPUI_SUBPIECE));
                     let _ = data.op_set_input(sub, value, 0);
                     let c = data.new_constant(4, offset);
                     let _ = data.op_set_input(sub, c, 1);
-                    let out = data.new_unique_out(2 * width, sub).expect("varargstale: joined output");
+                    let out = data.new_unique_out(size, sub).expect("varargstale: joined output");
                     data.op_insert_before(sub, op);
                     out
                 }
@@ -413,7 +425,7 @@ pub fn join_tail_halves(data: &mut Funcdata) -> int4 {
                     data.op_set_opcode(piece, crate::typeop::type_op_for(OpCode::CPUI_PIECE));
                     let _ = data.op_set_input(piece, hi, 0);
                     let _ = data.op_set_input(piece, lo, 1);
-                    let out = data.new_unique_out(2 * width, piece).expect("varargstale: joined output");
+                    let out = data.new_unique_out(size, piece).expect("varargstale: joined output");
                     data.op_insert_before(piece, op);
                     out
                 }
