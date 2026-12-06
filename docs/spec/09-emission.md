@@ -4436,9 +4436,12 @@ part of a named string is the raw window
 `*(*T)(unsafe.Add(unsafe.Pointer(&s), off))`. A 16-byte value of another
 type passed where a string is expected, or the reverse, is reinterpreted by a
 function literal, `func(value [16]byte) string { return
-*(*string)(unsafe.Pointer(&value)) }(x)`, never converted. C and Rust print
-the struct, its `str` and `len` fields, and `CONCAT88` for a header built
-from words.
+*(*string)(unsafe.Pointer(&value)) }(x)`, never converted. An indirect call
+whose target is typed as a function returning the string is a string in Go
+whatever its 16-byte output carries, so its result passes to a string
+parameter unconverted (`kuna_gostringargs.rs (called_string)`). C and Rust
+print the struct, its `str` and `len` fields, and `CONCAT88` for a header
+built from words.
 
 Go has neither ternary nor comma expressions. Recovered if diamonds remain
 statements. A short-circuit operand with leading statements evaluates those

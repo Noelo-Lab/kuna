@@ -1183,6 +1183,14 @@ pub fn forwarded_own_input(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
             found = true;
             continue;
         }
+        // (kuna `gostringargs`) a word of the function's own joined string input
+        if let Some((word, _)) = crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, cur) {
+            if word != *addr {
+                return false;
+            }
+            found = true;
+            continue;
+        }
         let Some(op) = v.get_def().and_then(|d| data.obank().get(d)) else { return false };
         let ins: Vec<VarnodeId> = match op.code() {
             OpCode::CPUI_MULTIEQUAL => (0..op.num_input()).filter_map(|i| op.get_in(i)).collect(),

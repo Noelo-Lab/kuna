@@ -627,8 +627,8 @@ local types (`kuna_gostringtypes.rs (piece_word_type)`, read in
 `input_type_local_with`): the most significant word is the length, an `int64`,
 and the least is the data pointer, a `*uint8`. Without it a `PIECE` input
 suggested only an unknown type, so a word read nowhere else stayed untyped and
-a word read elsewhere took that reader's type alone: a caller forwarding its own
-two words printed its length parameter as `*[32]byte`.
+a word read elsewhere took that reader's type alone (chapter 04 covers the
+callee votes).
 
 **The dereferenced-only parameter (`ptrfromuse`).** A parameter the body only
 ever uses as a memory base is declared as an integer, and which integer it is

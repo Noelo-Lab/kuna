@@ -40,6 +40,19 @@ pub(crate) fn reinterpretation(cx: &SpellCtx, target: &Rc<Datatype>, source: &Rc
     Some(format!("func(value {from}) {to} {{ return *(*{to})(unsafe.Pointer(&value)) }}"))
 }
 
+/// The string an inlined indirect call `value` has in Go when its target was
+/// typed as a function returning the string layout: the printed call is a
+/// string even where its output still holds the sixteen raw bytes.
+pub(crate) fn called_string(cx: &SpellCtx, fd: &Funcdata, value: VarnodeId) -> Option<Rc<Datatype>> {
+    let node = fd.vbank().get(value)?;
+    let def = node.get_def().filter(|_| node.is_implied())?;
+    let call = fd.obank().get(def).filter(|o| o.code() == OpCode::CPUI_CALLIND)?;
+    let target = fd.kuna_call_target_type(def).unwrap_or_else(|| fd.vn_type_read_facing(call.get_in(0).unwrap(), def));
+    let code = target.get_ptr_to()?;
+    let output = code.get_code_prototype()?.get_output_type()?;
+    fields(cx, output).map(|_| Rc::clone(output))
+}
+
 impl PrintC {
     /// `len(s)` for the length word and `unsafe.StringData(s)` for the data word.
     pub(crate) fn push_go_string_projection(

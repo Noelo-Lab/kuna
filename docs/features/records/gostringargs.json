@@ -1,0 +1,117 @@
+{
+ "slug": "gostringargs",
+ "option": "gostringargs",
+ "status": "implemented-default-off",
+ "default_on": false,
+ "requires_option": "godwarfsig",
+ "profile": "Little-endian amd64 Go ELF, ABIInternal; string inputs that godwarfsig verified (kind-24 descriptor, *uint8 at 0, signed machine-word length at 8, two consecutive integer registers)",
+ "phase": "P1",
+ "subphase": "external-refinement",
+ "tier": "analysis",
+ "change_kind": "analysis-enablement",
+ "source_decompiler": "angr",
+ "angr_commit": "6afa0c79a83d9f677a46b0275cdb63bf16c1979e",
+ "angr_version": "10.0.6.dev0",
+ "pr": 1474,
+ "builds_on": "godwarfsig kind-24 validation (#1760)",
+ "design": {
+  "storage": "Each verified string formal becomes one parameter whose storage is a join of its two registers (ParameterPieces::assign_address_from_pieces), typed by the reserved __kuna_go_string layout with the GoStringArgument facet. The whole prototype must reassign to the same physical registers, or nothing is grouped.",
+  "go_output": "Length word prints as int64(len(s)), data word as unsafe.StringData(s); a constant header in read-only data prints as its exact literal; a header built from separate words is reinterpreted in place through struct { data *byte; len int64 }. No unsafe.String reconstruction, no range loops, no dropped integer conversions.",
+  "c_rust_output": "The struct, its str and len fields, and CONCAT88 for a header built from words.",
+  "whole_binary": "FuncProto::possible_input_param sees a register inside a piece of a joined string parameter; a word heritage splits out of the function's own joined input counts as that input for the trial test and passthrough; callerptr counts the data word of a declared string argument as a proved pointer; protoorder classes each word through the string layout."
+ },
+ "scope": {
+  "in": [
+   "amd64 ABIInternal string inputs verified by godwarfsig"
+  ],
+  "out": [
+   "string results",
+   "slices",
+   "interfaces",
+   "stack-placed strings (including -N -l builds, where godwarfsig verifies nothing and the option is inert)",
+   "hidden-context functions",
+   "other architectures"
+  ],
+  "caveats": [
+   "unsafe.StringData of an empty string returns the header's pointer word under gc; the Go specification leaves it unspecified. The native checks include zero-length strings with non-nil data",
+   "A constant header prints as a literal; pointer identity of that literal is not reproduced",
+   "An access to a named string that is neither word prints as a raw window *(*T)(unsafe.Add(unsafe.Pointer(&s), off))"
+  ]
+ },
+ "tests": {
+  "stage": "tests/stages/ghangr-go-string-args.xml (25 assertions, option off and on)",
+  "console": "kuna-console/tests/verify_gostringargs.rs (grouping, Go/C/Rust printing, malformed and unrelated contracts unchanged, printed Go compiled and checked against the source)",
+  "cli": "kuna-cli/tests/go_string_forwarders.rs (whole-binary forwarding of string words; fails before the passthrough/protoorder/callerptr/own-word fixes)",
+  "fixture": "tests/fixtures/go-dwarf-signatures gains handOn, handOnCaller, keepPointer, keepFirst, stash and dataOnly; original 754 text bytes unchanged"
+ },
+ "native_equivalence": {
+  "toolchains": [
+   "go1.22.5",
+   "go1.27.4"
+  ],
+  "witness_functions": 20,
+  "inputs": "empty, zero-length non-nil, NUL, invalid UTF-8, multibyte, 300-byte",
+  "result": "printed Go for all 20 witnesses compiled and matched the original's 401 output lines on both toolchains, also under -gcflags=all=-N -l and -d=checkptr; 0 range loops, 0 unsafe.String"
+ },
+ "sweep": {
+  "images": 42,
+  "real_go_binaries": [
+   "addr2line",
+   "buildid",
+   "gofmt",
+   "nm (each go1.22.5 and go1.27.4)",
+   "rootlesskit-docker-proxy"
+  ],
+  "functions_per_language": 52799,
+  "default_off_vs_main": "byte-identical in Go and C (noisy binaries re-run at --max-fn-seconds 120; one function times out on both sides)",
+  "changed_on_vs_off": {
+   "go": 9252,
+   "c": 9249,
+   "c_outside_go_set": 0
+  },
+  "go_classes": {
+   "literal(+renumber)": 6680,
+   "string-caller": 1836,
+   "grouped-definition": 656,
+   "renumber": 70,
+   "other": 7,
+   "budget-timeout": 3
+  },
+  "read_by_hand": "every function whose control skeleton, call sequence or non-string signature moved (199) and every unclassified one (7)",
+  "right_to_wrong": 0,
+  "per_callee_arity": "no call site gained or lost an argument outside grouped callees, except an itab method call now printed through its typed target and the unsafe.String rebuild removed from a fixture"
+ },
+ "gates": {
+  "make_test": "675/675, PARITY OK",
+  "make_test_stages": "6600/6600, PARITY OK (baseline re-saved for the new assertions and the catalog rename)",
+  "make_test_jvm": "985/985",
+  "make_rust_test": "12906 passed; the 6 failures need Go >= 1.20 or a darwin cross-build and pass under go1.22.5 and go1.27.4",
+  "make_check_spec": "OK (lenient and strict)",
+  "make_lint": "OK",
+  "make_test_tools": "165 OK",
+  "counters": "no drift",
+  "catalog_check": "OK",
+  "catalog_rows": 272
+ },
+ "speed": {
+  "method": "paired interleaved runs, PR option off vs main b7d418739, same specs",
+  "decompile_all_buildid_go1_22_5": {
+   "runs": 5,
+   "main_median_s": 29.899,
+   "pr_median_s": 30.043,
+   "delta_pct": 0.48
+  },
+  "datatests_675": {
+   "runs": 6,
+   "main_median_s": 2.652,
+   "pr_median_s": 2.661,
+   "delta_pct": 0.35
+  },
+  "within_noise": true
+ },
+ "spec_chapters": [
+  "docs/spec/04-calls-and-prototypes.md",
+  "docs/spec/05-types.md",
+  "docs/spec/09-emission.md"
+ ]
+}

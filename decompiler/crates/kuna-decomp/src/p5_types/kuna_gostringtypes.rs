@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::context::OpId;
+use crate::context::{OpId, VarnodeId};
 use crate::dtype::{Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::kuna_langfacet::LangFacet;
@@ -34,4 +34,12 @@ pub fn piece_word_type(data: &Funcdata, op: OpId, slot: i32) -> Option<Rc<Dataty
     let string = crate::p3_dataflow::kuna_gostringpiece::string_argument(data, out)?;
     let [pointer, length] = LangFacet::GoStringArgument.go_string_fields(&string)?;
     Some(if slot == 0 { length } else { pointer })
+}
+
+/// The field type the string argument's PIECE `piece` reads `word` as: the
+/// type a declared parameter gives the word, as a locked parameter gives its
+/// own argument.
+pub fn string_word_type(data: &Funcdata, piece: OpId, word: VarnodeId) -> Option<Rc<Datatype>> {
+    let slot = data.obank().get(piece)?.get_slot(word);
+    piece_word_type(data, piece, slot)
 }

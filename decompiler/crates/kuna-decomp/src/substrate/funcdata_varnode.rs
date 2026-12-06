@@ -3425,7 +3425,9 @@ impl AncestorRealistic {
         // If the parameter itself is an input, we don't consider this realistic
         // (unless we are re-testing a conditional-execution trial).
         let in_slot = fd.obank().get(op).and_then(|o| o.get_in(slot));
-        let is_input = in_slot.and_then(|v| fd.vbank().get(v)).map(|v| v.is_input()).unwrap_or(false);
+        let is_input = in_slot.and_then(|v| fd.vbank().get(v)).map(|v| v.is_input()).unwrap_or(false)
+            // (kuna `gostringargs`) a word split out of the function's own joined string input
+            || in_slot.is_some_and(|v| crate::p3_dataflow::kuna_gostringpiece::own_string_word(fd, v).is_some());
         if is_input && !trial_has_cond_exe {
             return (false, false);
         }

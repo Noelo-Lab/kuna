@@ -82,6 +82,24 @@ for name,body,_,_ in functions:
          '.size main.'+name+',.-main.'+name)
 emit('.global runtime.panicIndex', '.type runtime.panicIndex,@function', 'runtime.panicIndex: ud2',
      '.size runtime.panicIndex,.-runtime.panicIndex')
+# Functions with no DWARF of their own, around the declared string wrappers.
+plain = [
+    ('handOn', 'sub $8,%rsp; xor %rbx,%rax; mov %rax,(%rsp); mov %rcx,%rax; mov %rdi,%rbx; '
+               'call main.stringBits; xor (%rsp),%rax; add $8,%rsp; ret'),
+    ('handOnCaller', 'call main.handOn; ret'),
+    ('keepPointer', 'mov %rax,(%rbx); ret'),
+    ('keepFirst', 'movzbl (%rax),%eax; ret'),
+    ('stash', 'sub $24,%rsp; mov %rax,(%rsp); mov %rcx,8(%rsp); call main.stringLen; '
+              'mov (%rsp),%rax; mov 8(%rsp),%rbx; call main.keepPointer; add $24,%rsp; ret'),
+]
+for name,body in plain:
+    emit('.p2align 4', '.global main.'+name, '.type main.'+name+',@function', 'main.'+name+':', body,
+         '.size main.'+name+',.-main.'+name)
+# A declared string wrapper after them, which hands only its data word on.
+late = [('dataOnly', 'call main.keepFirst; ret', [('s', 'string', pair)], ['u8'])]
+for name,body,_,_ in late:
+    emit('.p2align 4', '.global main.'+name, '.type main.'+name+',@function', 'main.'+name+':', body,
+         '.size main.'+name+',.-main.'+name)
 emit('.data', '.global main.state', 'main.state: .long 0',
      '.section .go.buildinfo,"a"', '.balign 16', '.ascii "\\377 Go buildinf:"', '.byte 8,2', '.zero 16',
      '.byte 8', '.ascii "go1.22.5"', '.byte 0', '.section .debug_abbrev,"",@progbits')
@@ -120,7 +138,7 @@ def function(name,inputs,results):
     for i,ty in enumerate(results):emit('.byte 3',string('~r'+str(i)),'.byte 1',ref(ty),'.byte 1,0x53' if name=='badResultReg' else '.byte 0')
     emit('.byte 0')
 cu_start('cu_functions')
-for name,_,inputs,results in functions:
+for name,_,inputs,results in functions + late:
     if name not in ['wrongProducer','abstractIdentity']:function(name,inputs,results)
 emit('abstract_function:', '.byte 10',string('main.abstractIdentity'),'.byte 1',
      'abstract_parameter:', '.byte 11',string('p'),'.byte 0',ref('u64'),'.byte 0',

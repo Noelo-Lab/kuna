@@ -3218,6 +3218,41 @@ same joined value on. A call whose callee has no grouped prototype keeps its
 two words. An explicit function or call-site prototype keeps precedence and
 the arity it declares.
 
+The words of such an argument still carry their fields' classes when
+`protoorder` weighs a callee's recovered type for one of them
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_protoorder.rs
+(family_refuses)`). A word read by the string's `PIECE` is read as the length
+integer or the data pointer, as a stated parameter would read it, so a
+pointer vote from another callee does not turn a forwarded length into
+`*[32]byte`.
+
+A register inside a piece of a joined string parameter is a possible input of
+the prototype, as it was when the words were two parameters
+(`decompiler/crates/kuna-decomp/src/p4_calls/fspec.rs (possible_input_param)`,
+through `kuna_gostringpiece.rs (string_piece_holds)`). Without that, `RAX`
+read as a register only the result comes back in: a call whose string
+argument was just moved into `RAX:RBX` read as set up variadic, so a function
+forwarding its own registers into such a call stated them as a variadic tail
+and its callers dropped them, and a grouped function's own data word failed
+`passthrough`'s check that the register it forwards is one of its inputs.
+The data word of a joined argument is a pointer the declaration proves for
+`callerptr` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callerptr.rs
+(declared_pointer_argument)`), as a declared `*byte` parameter proved it
+before. `string_argument` sees through the cast emission puts between the
+string and the call, which is where that vote is recorded.
+
+Inside a function whose own string is joined, heritage splits the input into
+its words with a `SUBPIECE` each. Such a word reaching a call is still the
+function's incoming register (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
+(own_string_word)`): the input trial test treats it as an input Varnode, which
+shows no movement into the argument
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_varnode.rs
+(AncestorRealistic::execute)` and `p4_calls/funcdata_callsite.rs`), and
+`passthrough` forwards it as the function's own value
+(`kuna_passthrough.rs (forwarded_own_input)`). A callee that reads only the
+data word is therefore handed `unsafe.StringData(s)` alone, not the length
+that happens to sit in the next register.
+
 ### Caller-proved big-endian pair returns
 
 The `callwide` option (`off|on`, default **off**) adds positive caller evidence

@@ -1122,6 +1122,7 @@ impl PrintC {
             return;
         }
         let source = self.go_value_type(fd, arch, value, op);
+        let source = super::kuna_gostringargs::called_string(&self.rt_ctx, fd, value).unwrap_or(source);
         if let Some(raw) = integer_constant(fd, value)
             .filter(|_| integer_type(&source) && integer_type(target))
         {
