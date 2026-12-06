@@ -3,9 +3,9 @@
 //! t &= m; if (t >= 0) r = -t;` with `m = 2^n - 1` (`rsbs r3,r0,#0; and
 //! r0,r0,#m; and r3,r3,#m; it pl; rsbpl r0,r3,#0`), so the remainder is a
 //! MULTIEQUAL of `x & m` and `-((-x) & m)` at the join of a branch on the sign
-//! of `x` or `-x`.  [`RuleSignModBranch`] turns that MULTIEQUAL into
-//! `INT_SREM(x, 2^n)`; the negate, the masks and the branch then fall to
-//! dead-code and empty-block removal.
+//! of `x` or `-x`.  [`recover`], tried by `RuleMultiCollapse` on every
+//! MULTIEQUAL, turns it into `INT_SREM(x, 2^n)`; the negate, the masks and the
+//! branch then fall to dead-code and empty-block removal.
 //!
 //! When the masks work on the low bytes of a wider `x` (a `char` or `short`
 //! remainder of an `int` sum), the join becomes those low bytes of the wide
@@ -18,11 +18,9 @@
 //! remainder, whichever way it decides `0` and the minimum.
 
 use kuna_base::address::calc_mask;
-use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use super::kuna_sdivpow2::{constant, deciding_edge, def_op, input, same, size};
-use crate::action::{ActionGroupList, Rule};
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 
@@ -150,50 +148,38 @@ fn remainder(data: &Funcdata, phi: OpId) -> Option<(VarnodeId, u32)> {
     (neg_edge == x_negative_edge).then_some((x, n))
 }
 
-/// Rule `RuleSignModBranch` (name "signmodbranch"): a MULTIEQUAL that is
-/// `x % 2^n` computed by a conditional negate becomes `INT_SREM(x, 2^n)`, or
-/// its low bytes when the MULTIEQUAL is narrower than `x`.
-pub struct RuleSignModBranch;
-
-impl Rule for RuleSignModBranch {
-    fn get_op_list(&self) -> Vec<OpCode> {
-        vec![OpCode::CPUI_MULTIEQUAL]
-    }
-
-    fn clone_rule(&self, grouplist: &ActionGroupList) -> Option<Box<dyn Rule>> {
-        grouplist.contains("analysis").then(|| Box::new(RuleSignModBranch) as Box<dyn Rule>)
-    }
-
-    fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
-        let Some((x, n)) = remainder(data, op) else { return 0 };
-        let Some(bb) = data.obank().get(op).and_then(|o| o.get_parent()) else { return 0 };
-        let sz = size(data, x);
-        let out_size = data.obank().get(op).and_then(|o| o.get_out()).map_or(sz, |o| size(data, o));
-        data.op_uninsert(op);
-        if out_size == sz {
-            data.op_set_opcode_code(op, OpCode::CPUI_INT_SREM);
-            data.op_insert_begin(op, bb);
-            data.op_set_input(op, x, 0).expect("signmodbranch: dividend");
-            let d = data.new_constant(sz, 1u64 << n);
-            data.op_set_input(op, d, 1).expect("signmodbranch: divisor");
-            return 1;
-        }
-        // The join keeps its low bytes of the wide remainder.
-        data.op_set_opcode_code(op, OpCode::CPUI_SUBPIECE);
+/// Turn the MULTIEQUAL `op` that is `x % 2^n` computed by a conditional
+/// negate into `INT_SREM(x, 2^n)`, or into its low bytes when `op` is
+/// narrower than `x`.
+pub fn recover(op: OpId, data: &mut Funcdata) -> bool {
+    let Some((x, n)) = remainder(data, op) else { return false };
+    let Some(bb) = data.obank().get(op).and_then(|o| o.get_parent()) else { return false };
+    let sz = size(data, x);
+    let out_size = data.obank().get(op).and_then(|o| o.get_out()).map_or(sz, |o| size(data, o));
+    data.op_uninsert(op);
+    if out_size == sz {
+        data.op_set_opcode_code(op, OpCode::CPUI_INT_SREM);
         data.op_insert_begin(op, bb);
-        let addr = data.obank().get(op).expect("signmodbranch: op").get_addr().clone();
-        let rem = data.new_op(2, addr);
-        data.op_set_opcode_code(rem, OpCode::CPUI_INT_SREM);
-        let r = data.new_unique_out(sz, rem).expect("signmodbranch: remainder");
-        data.op_set_input(rem, x, 0).expect("signmodbranch: dividend");
+        data.op_set_input(op, x, 0).expect("smodpow2: dividend");
         let d = data.new_constant(sz, 1u64 << n);
-        data.op_set_input(rem, d, 1).expect("signmodbranch: divisor");
-        data.op_insert_before(rem, op);
-        data.op_set_input(op, r, 0).expect("signmodbranch: low bytes");
-        let zero = data.new_constant(4, 0);
-        data.op_set_input(op, zero, 1).expect("signmodbranch: offset");
-        1
+        data.op_set_input(op, d, 1).expect("smodpow2: divisor");
+        return true;
     }
+    // The join keeps its low bytes of the wide remainder.
+    data.op_set_opcode_code(op, OpCode::CPUI_SUBPIECE);
+    data.op_insert_begin(op, bb);
+    let addr = data.obank().get(op).expect("smodpow2: op").get_addr().clone();
+    let rem = data.new_op(2, addr);
+    data.op_set_opcode_code(rem, OpCode::CPUI_INT_SREM);
+    let r = data.new_unique_out(sz, rem).expect("smodpow2: remainder");
+    data.op_set_input(rem, x, 0).expect("smodpow2: dividend");
+    let d = data.new_constant(sz, 1u64 << n);
+    data.op_set_input(rem, d, 1).expect("smodpow2: divisor");
+    data.op_insert_before(rem, op);
+    data.op_set_input(op, r, 0).expect("smodpow2: low bytes");
+    let zero = data.new_constant(4, 0);
+    data.op_set_input(op, zero, 1).expect("smodpow2: offset");
+    true
 }
 
 #[cfg(test)]

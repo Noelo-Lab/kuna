@@ -2337,10 +2337,10 @@ ARM gcc computes the signed remainder `x % 2^n` the same way, without a shift:
 `rsbs r3,r0,#0; and r0,r0,#m; and r3,r3,#m; it pl; rsbpl r0,r3,#0` with
 `m = 2^n - 1`, so the remainder is a MULTIEQUAL of `x & m` and `-(-x & m)` at
 the join of a branch on the sign of `-x`, which printed as `t = -x; r = x & m;
-if (0 <= t) r = -(t & m);`. `RuleSignModBranch` (`signmodbranch`, in the
-analysis pool after `signmod2opt`,
-`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_smodpow2.rs`) turns that
-MULTIEQUAL into `INT_SREM(x, 2^n)` when all of these hold: it has two inputs of
+if (0 <= t) r = -(t & m);`. `RuleMultiCollapse`, which the analysis pool
+already offers every MULTIEQUAL, first tries
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_smodpow2.rs`, which turns
+that MULTIEQUAL into `INT_SREM(x, 2^n)` when all of these hold: it has two inputs of
 one size, one `x & m` and the other the negation (INT_2COMP, or a multiply by
 -1) of `t & m` for the same `m`; `m` is `2^n - 1` with `n` at most
 `8 * size - 2`; each input arrives over a different out edge of one CBRANCH

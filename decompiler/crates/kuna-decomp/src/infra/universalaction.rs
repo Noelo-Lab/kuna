@@ -437,7 +437,6 @@ pub fn universal_sched(
         rrow!("signmod2nopt", "analysis", crate::ruleaction_7::RuleSignMod2nOpt),
         rrow!("signmod2nopt2", "analysis", crate::ruleaction_7::RuleSignMod2nOpt2),
         rrow!("signmod2opt", "analysis", crate::ruleaction_7::RuleSignMod2Opt),
-        rrow!("signmodbranch", "analysis", crate::kuna_smodpow2::RuleSignModBranch),
         rrow!("switchsingle", "analysis", crate::ruleaction_4::RuleSwitchSingle),
         rrow!("condnegate", "analysis", crate::ruleaction_4::RuleCondNegate),
         rrow!("boolnegate", "analysis", crate::ruleaction_5::RuleBoolNegate::new("analysis")),

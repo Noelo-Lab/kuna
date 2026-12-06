@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use kuna_base::address::Address;
+use kuna_base::types::int4;
 use kuna_base::space::{addrspace_flags, spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
 
 use super::*;
@@ -158,7 +159,7 @@ fn build(s: &Shape) -> Built {
 /// Whether the rule turns the join into `INT_SREM(x, divisor)`.
 fn rem(s: &Shape, divisor: u64) -> bool {
     let mut b = build(s);
-    if RuleSignModBranch.apply_op(b.phi, &mut b.fd) == 0 {
+    if !recover(b.phi, &mut b.fd) {
         assert_eq!(b.fd.obank().get(b.phi).unwrap().code(), OpCode::CPUI_MULTIEQUAL);
         return false;
     }
@@ -251,4 +252,12 @@ fn the_two_arms_compute_the_truncating_remainder() {
             }
         }
     }
+}
+
+#[test]
+fn multicollapse_recovers_the_remainder() {
+    use crate::action::Rule;
+    let mut b = build(&MOD128);
+    assert_eq!(crate::ruleaction_3::RuleMultiCollapse::default().apply_op(b.phi, &mut b.fd), 1);
+    assert_eq!(b.fd.obank().get(b.phi).unwrap().code(), OpCode::CPUI_INT_SREM);
 }
