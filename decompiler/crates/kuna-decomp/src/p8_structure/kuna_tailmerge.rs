@@ -21,7 +21,9 @@
 //! MULTIEQUAL of the join, the function is decompiled again with that callee's
 //! copies left apart, exactly as under `off`. An argument that is, path by path, the value
 //! of a global whose own MULTIEQUAL sits in the join reads the global instead
-//! and stays merged (`if (!g) g = make(); use(g);`). `all` keeps every merge.
+//! and stays merged (`if (!g) g = make(); use(g);`). A join too wide to check
+//! is kept apart too: a merge stays only where every path passes the same
+//! arguments. `all` keeps every merge.
 
 use std::collections::BTreeMap;
 
@@ -194,9 +196,9 @@ pub fn mode(p1: &str) -> KunaResult<(bool, bool, &'static str)> {
     }
 }
 
-/// Most paths a merged call is checked over; a wider join stays merged.
+/// Most paths a merged call is checked over; a wider join is kept apart.
 const MAX_SPLIT_PREDS: int4 = 16;
-/// Most ops of a merged call's block the check reads.
+/// Most ops of a merged call's block the check reads; a longer one is kept apart.
 const MAX_SPLIT_OPS: usize = 48;
 
 /// Keep apart the copies of a tail call whose paths pass it different
@@ -233,22 +235,27 @@ impl Action for ActionTailMergeSplit {
         }
         let calls = std::mem::take(&mut data.kuna_tailmerge_calls);
         let mut pending = Vec::new();
+        let mut apart = Vec::new();
         for call in calls {
             match settle(data, call) {
                 Verdict::Gone | Verdict::Keep => {}
                 Verdict::Later => pending.push(call),
-                Verdict::Split(callee) => {
-                    // Decompile again with these copies apart, exactly as the
-                    // binary lays them out.
-                    data.get_override_mut().set_tail_merge_apart(callee);
-                    data.set_restart_pending(true);
-                    data.kuna_set_restart_now();
-                    self.base.count += 1;
-                    return 0;
-                }
+                Verdict::Split(callee) => apart.push(callee),
             }
         }
-        data.kuna_tailmerge_calls = pending;
+        if apart.is_empty() {
+            data.kuna_tailmerge_calls = pending;
+            return 0;
+        }
+        // Decompile again with these copies apart, exactly as the binary lays
+        // them out: every callee settled now in one restart, as each restart
+        // spends the function's shared budget.
+        for callee in apart {
+            data.get_override_mut().set_tail_merge_apart(callee);
+        }
+        data.set_restart_pending(true);
+        data.kuna_set_restart_now();
+        self.base.count += 1;
         0
     }
 }
@@ -274,6 +281,11 @@ fn block_ops(data: &Funcdata, b: BlockId) -> Vec<OpId> {
     ops
 }
 
+/// Is `call` a merge to keep, or which callee's copies to keep apart? Only a
+/// join shown to pass the same arguments on every path stays merged: one the
+/// check cannot read (too wide, too long, another call or branch) is kept
+/// apart, as a merged variadic call there can drop the arguments only some
+/// paths pass.
 fn settle(data: &mut Funcdata, call: OpId) -> Verdict {
     let Some(op) = data.obank().get(call) else { return Verdict::Gone };
     if op.is_dead() || op.code() != OpCode::CPUI_CALL {
@@ -284,21 +296,23 @@ fn settle(data: &mut Funcdata, call: OpId) -> Verdict {
     if blk.size_out() != 0 || blk.size_in() < 2 {
         return Verdict::Gone;
     }
-    if blk.size_in() > MAX_SPLIT_PREDS || data.get_call_specs_index(call).is_none() {
-        return Verdict::Keep;
+    let Some(i) = data.get_call_specs_index(call) else { return Verdict::Gone };
+    let apart = Verdict::Split(data.get_call_specs(i).get_entry_address().clone());
+    if blk.size_in() > MAX_SPLIT_PREDS {
+        return apart;
     }
     let ops = block_ops(data, b);
     if ops.len() > MAX_SPLIT_OPS {
-        return Verdict::Keep;
+        return apart;
     }
     let mut calls = 0;
     for &o in &ops {
-        let Some(od) = data.obank().get(o) else { return Verdict::Keep };
+        let Some(od) = data.obank().get(o) else { return apart };
         if od.is_indirect_creation() {
             return Verdict::Later;
         }
         if (od.is_branch() && od.code() != OpCode::CPUI_RETURN) || od.is_call() && o != call {
-            return Verdict::Keep;
+            return apart;
         }
         calls += od.is_call() as u32;
         let free_input = (0..od.num_input())
@@ -308,14 +322,13 @@ fn settle(data: &mut Funcdata, call: OpId) -> Verdict {
         }
     }
     if calls != 1 {
-        return Verdict::Keep;
+        return apart;
     }
     read_globals(data, &ops, call);
     if !reads_local_merge(data, &ops, call, 0) {
         return Verdict::Keep;
     }
-    let Some(i) = data.get_call_specs_index(call) else { return Verdict::Keep };
-    Verdict::Split(data.get_call_specs(i).get_entry_address().clone())
+    apart
 }
 
 /// The MULTIEQUAL in `ops` that defines `vn`, if any.

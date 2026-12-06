@@ -2178,11 +2178,18 @@ add(v, table);`). When the call still reads (directly or through at most four
 in-block ops) a MULTIEQUAL that is not a global's value, the callee goes into
 the function's overrides (`Override::set_tail_merge_apart`) and the function
 restarts; on the re-flow `ActionTailMerge` skips that callee, so its copies
-print exactly as under `off`. A join with more than 16 predecessors or 48 ops,
-or with another call, stays merged. `all` skips the check and keeps every
-merge. `tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock,
-two calls with different arguments and a lazily created global under each
-value.
+print exactly as under `off`. Every merged call settled at that point is
+checked before the restart, so the callees to keep apart share one restart of
+the function's budget of eight. A join the check cannot read, with more than
+16 predecessors or 48 ops, or with another call, is kept apart the same way:
+the merge stays only where every path is shown to pass the same arguments,
+since a merged variadic call there keeps only the arguments its trials agree
+on and drops those only some paths pass (bash `print_redirection`'s
+`cprintf ("%d<&%d", ...)`). `all` skips the check and keeps every merge.
+`tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock, two calls
+with different arguments and a lazily created global under each value, ten
+callees kept apart in one restart, and eighteen variadic copies behind a wide
+join.
 
 ### orchain — the split that must not happen (decbench)
 

@@ -1364,4 +1364,6 @@ x86-64, where gcc copies each function's final call into every path. Three
 `if (!table) table = make(8); add(v, table);` prints as written, its merged
 argument read from `table`. Under `off` every copy is its own call and
 return; under `all` the two `report` calls merge too, over a local that each
-path sets.
+path sets. Ten callees that each pass different arguments per path are kept
+apart in one restart, within the function's restart budget, and eighteen
+copies of a variadic call behind a join too wide to check keep a call each.

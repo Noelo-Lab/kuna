@@ -44,6 +44,20 @@
     (#2), check is as in pass 1 (#3), and save keeps two calls (#6). Pass 3
     (all): check's two calls are one, its arguments merged per path (#4), and
     save's argument is a local holding table (#7).
+
+    fan (gcc 11 -O2 -fno-jump-tables, linked at 0x110000 with -O0 stubs of
+    cb0..cb9) is an else-if chain over k whose arm i calls cbi(p, i + 1) when c
+    is set and cbi(p + 1, i + 20) otherwise, each call a `jmp cbi`. Under on,
+    all ten callees pass different arguments per path and are kept apart
+    together, in one restart, so every path prints its own call (#8) and the
+    function stays within its restart budget (#9).
+
+    wide (gcc 11 -O2 -fno-jump-tables, linked at 0x120000 with an -O0 stub of
+    vp) is a switch of eighteen cases, case i calling the variadic vp with its
+    own format string "ci", "ci %d" or "ci %d %d" and a and b to match, each a
+    `jmp vp`. The merged call's join has more predecessors than the check
+    reads, so under on the copies are kept apart as under off, each passing
+    its own format string (#10).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">554889fde8c40000008b550485d275288b450885c075094889ef5de9b80000004889efe8c60000004889ef5de9a70000000f1f80000000004889efe8a30000004889ef5de98f0000000f1f8000000000558b47044889fd85c07415e8830000008b750c4889ef5de98d0000000f1f4000e879000000488d7d10be070000005de97500000066662e0f1f84000000000090488b3569ff0f00554889fd4885f674104889ef5de96c0000000f1f8000000000bf08000000e84d0000004889ef5d4889c648890538ff0f00e948000000554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df88975f4905dc3554889e5897dfcb8000000005dc3554889e548897df8488975f0905dc3</bytechunk>
 <symbol space="ram" offset="0x100000" name="janitor"/>
@@ -56,9 +70,30 @@
 <symbol space="ram" offset="0x1000f9" name="report"/>
 <symbol space="ram" offset="0x100107" name="make"/>
 <symbol space="ram" offset="0x100115" name="add"/>
+<bytechunk space="ram" offset="0x110000" readonly="true">85f6751485d27458be01000000e972010000660f1f44000083fe01745383fe02746e83fe03745983fe040f84b000000083fe050f84b700000083fe060f848e00000083fe070f84d500000083fe080f84ea00000083fe090f84fd000000c366904883c704be14000000e916010000669085d2742cbe02000000e914010000669085d2743cbe04000000e920010000669085d2741cbe03000000e90201000066904883c704be15000000e9e400000066904883c704be16000000e9e200000066904883c704be17000000e9e0000000669085d2745cbe07000000e9fa000000669085d2741cbe05000000e9ce000000669085d2741cbe06000000e9cc00000066904883c704be18000000e9ae00000066904883c704be19000000e9ac000000669085d27428be08000000e9b800000066904883c704be1a000000e99a00000085d27426be09000000e9a80000004883c704be1b000000e98c00000085d27418be0a000000e99a0000004883c704be1c000000e97e0000004883c704be1d000000e97e000000554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3</bytechunk>
+<symbol space="ram" offset="0x110000" name="fan"/>
+<symbol space="ram" offset="0x110184" name="cb0"/>
+<symbol space="ram" offset="0x110192" name="cb1"/>
+<symbol space="ram" offset="0x1101a0" name="cb2"/>
+<symbol space="ram" offset="0x1101ae" name="cb3"/>
+<symbol space="ram" offset="0x1101bc" name="cb4"/>
+<symbol space="ram" offset="0x1101ca" name="cb5"/>
+<symbol space="ram" offset="0x1101d8" name="cb6"/>
+<symbol space="ram" offset="0x1101e6" name="cb7"/>
+<symbol space="ram" offset="0x1101f4" name="cb8"/>
+<symbol space="ram" offset="0x110202" name="cb9"/>
+<bytechunk space="ram" offset="0x120000" readonly="true">83ff090f842f0100007f2583ff040f84940100007e6a83ff070f849901000083ff087534bfa902120031c0e99801000083ff0e0f842f0100007e7d83ff100f843401000083ff117557bfe602120031c0e9730100000f1f0083ff050f84f700000083ff060f855a010000bfa002120031c0e952010000662e0f1f84000000000083ff020f840f0100007e4d83ff030f8584000000bf8e02120031c0e92801000083ff0f0f851c010000bfdb02120031c0e9130100000f1f0083ff0c0f84870000007e3583ff0d7558bfca02120031c0e9f40000000f1f400085ff0f84a800000083ff010f85de000000bf7f02120031c0e9d30000000f1f0083ff0a742b83ff0b0f85c0000000bfbc02120031c0e9b6000000660f1f440000c30f1f8000000000c30f1f8000000000bfb502120031c0e9940000000f1f4000bfb202120031c0e9840000000f1f4000bfc602120031c0e9740000000f1f4000bf9702120031c0e9640000000f1f4000bfd102120031c0e9540000000f1f4000bfdf02120031c0e9440000000f1f4000bf7c02120031c0e9340000000f1f4000bf8502120031c0e9240000000f1f4000bf9102120031c0e9140000000f1f4000bfa302120031c0e904000000c3c3c3c3554889e54883ec684889bd28ffffff4889b558ffffff48899560ffffff48898d68ffffff4c898570ffffff4c898d78ffffff84c074200f2945800f294d900f2955a00f295db00f2965c00f296dd00f2975e00f297df0c78538ffffff08000000c7853cffffff30000000488d451048898540ffffff488d8550ffffff48898548ffffff8b8538ffffff83f82f77118b8538ffffff83c008898538ffffffeb12488b8540ffffff4883c00848898540ffffff90c9c36330006331202564006332202564202564006333006334202564006335202564202564006336006337202564006338202564202564006339006331302025640063313120256420256400633132006331332025640063313420256420256400633135006331362025640063313720256420256400</bytechunk>
+<symbol space="ram" offset="0x120000" name="wide"/>
+<symbol space="ram" offset="0x1201c8" name="vp"/>
 <bytechunk space="ram" offset="0x200000" readonly="false">0000000000000000</bytechunk>
 </binaryimage>
 <script>
+  <com>lo fu fan</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>lo fu janitor</com>
   <com>decompile</com>
   <com>print C</com>
@@ -100,4 +135,7 @@
 <stringmatch name="TAILMERGE #6: off, save keeps a call per path (pass 2)" min="1" max="1">^    add\(a0,dat_200000\); // tail-call$
 ^    return;$</stringmatch>
 <stringmatch name="TAILMERGE #7: all, save's argument is a local holding table (pass 3)" min="1" max="1">^    v1 = dat_200000;$</stringmatch>
+<stringmatch name="TAILMERGE #8: on, fan's ten callees each keep a call per path (pass 1)" min="20" max="20">^ +cb[0-9]\(a0( \+ 4)?,(0x[0-9a-f]+|[0-9]+)\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #9: on, keeping fan's callees apart takes one restart (pass 1)" min="0" max="0">Exceeded maximum restarts</stringmatch>
+<stringmatch name="TAILMERGE #10: on, wide's eighteen copies behind one wide join keep a call each (pass 1)" min="18" max="18">^ +vp\(0x1202[0-9a-f][0-9a-f]\); // tail-call$</stringmatch>
 </decompilertest>
