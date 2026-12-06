@@ -8067,6 +8067,72 @@ the callees compute a truth value in a whole 32-bit register (findutils
 $31` and `mov $1`, and prints `unsigned int` where `voidret` had read its
 callers' `char`).
 
+A claimed result narrower than its register can lie in a register that also
+carries an argument. On AArch64 a callee stated `unsigned int` returns in `w0`,
+the low half of the `x0` that holds the first argument, and `mov w2,w1; mov
+w1,#1; b flag_of` names `x0` nowhere: the RETURN's read of `w0` is the only
+thing that makes heritage visit the register, and it visits four bytes of it.
+`guardCalls` would register an argument trial for those four bytes at the call,
+left inactive as above, and `fillinMap` would keep it as the argument below the
+two the function loads. The function then printed `unsigned int enabled(unsigned
+int a0,unsigned int a1)` for a pointer it hands on whole, and refused a pointer
+type asserted for `a0` as the wrong size, where the same instructions around an
+`unsigned long` callee, or with the option off, give `unsigned long a0`. So
+when the claim is made, and no call can precede any of the calls that produce
+the claimed result, each of those calls is given a read of the whole register
+and its argument trial together with the RETURN's read (`whole_register`).
+No call may own an argument trial on any part of the range (narrow, or the
+whole register already), no RETURN may hand it back as the function's own
+value, no op of the function may touch the
+register, and the range must be the low half of a single general-purpose
+argument register of the function's model (a joined register pair is not
+one). Heritage refines a register that is read whole and in part into the part
+and the rest, and a smaller part leaves a rest no trial stands on: with the
+one byte a big-endian AArch64 callee states for `unsigned char`, the call lost
+its result (`flag_b(a0,1,a1); return v1;`), so such a claim is left as it was.
+A result narrower than half the register therefore keeps the defect on every
+target and byte order: behind a callee stated `bool` or `unsigned char` the
+forwarded pointer still prints one byte wide (`bool has_one(char a0,unsigned
+int a1)`) and refuses a pointer type.
+The register then reaches every producer as the function's own input,
+heritage visits it whole in the pass that first sees it, the trial is the one
+the call gets around an 8-byte callee, left inactive as above, and the
+parameter is as wide as its register. Planting the read while heritage guarded
+the call, after the range was already visited, made the next pass revisit the
+register and restart the function. A function with a producing call that
+another call can precede is left exactly as it was, because there the register
+may hold that call's result (`bl get; mov w1,#1; mov w2,#7; b fwd_u` hands on
+get's `unsigned int`) and is where `capture` reads a value forwarded past an
+earlier call (`bl lock; b flag_at` still prints `lock(a0); return
+flag_at((int)a0);`, the cut that `kuna_wholeinputarg` removes only under a
+stated prototype). That holds for the whole function, so the defect remains
+where one path forwards the register to the producing call and another reaches
+its producer through an earlier call (`if (id) return flag_of(b,1,id);
+setk(b, v*2.0); return get();`, and `if (id > 4) return flag_of(b,1,id);
+return twice(get());`): both still print the parameter at the result's width.
+A call that does not produce the result, such as the `setk` of `fadd d0,d0,d0;
+bl setk; b get`, keeps the narrow trial that a callee stated after the first
+heritage is given its argument from, so a pointer forwarded there still prints
+at the result's width (`setk(a0 + a0,a1)` with `unsigned int a1`). A callee
+that states a parameter of that same narrow width (`unsigned mix(unsigned
+seed, ...)`, whose body adds `w0`) owns an argument trial for the range, and
+the forwarded parameter stays four bytes.
+The float registers are left as they were: a `double` handed on in `d0` beside
+a claimed `float` result still prints at the result's width (`float
+fthird(unsigned int a0,double a1)`). The rule has no target gate: it applies
+wherever a return register is also an argument register and a callee states a
+result half as wide. That is a 32-bit result on AArch64 and PowerPC64 (r3)
+and a 16-bit one on ARM, Thumb and PPC32 (`unsigned short flag_s(...)` behind `mov
+r2,r1; mov r1,#1; b flag_s` gave `enabled_s(unsigned short a0,unsigned int
+a1)` and now gives `unsigned int a0`). The x86-64 and i386 stack conventions
+return in a register that carries no argument, and RISC-V callees state their
+return at the whole register. Pinned by
+`tests/stages/kuna-passthrough-narrowret.xml` on AArch64 and ARM; PowerPC64
+is not pinned. Once a type is asserted for the widened parameter, its locked
+input counts as a touch of the return register and the tail-call result is no
+longer claimed, so the function prints `void` and the bare call, as it already
+did around an 8-byte callee.
+
 A callee with **no parameters** states its return the same way: `protoorder`
 records the return value of a function whose list is empty, where it used to
 decline the whole statement as saying nothing, so `int f(void) { return getv();
