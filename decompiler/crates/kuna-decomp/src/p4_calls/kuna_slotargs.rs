@@ -329,7 +329,7 @@ fn written(
                 if !fc.proto().has_model() {
                     break;
                 }
-                if pop == EXTRAPOP_UNKNOWN && op.code() == OpCode::CPUI_CALL && fc.callee_purge() == Some(ret) {
+                if pop == EXTRAPOP_UNKNOWN && op.code() == OpCode::CPUI_CALL && crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(fc).extra_pop() == Some(ret) {
                     pop = ret;
                 }
                 if pop == EXTRAPOP_UNKNOWN {

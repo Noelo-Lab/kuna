@@ -2432,9 +2432,10 @@ mod tests {
         // and kuna-guardfold / a computed limit test joins the identical-return guard before it (option guardfold)
         // and kuna-stackalloc / a runtime stack reservation lowers to __builtin_alloca under stackalloc on
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
+        // and kuna-smodpow2-thumb / gcc's Thumb conditional-negate signed remainder by a power of two
         // and kuna-stackalignbuf / a buffer rounded up inside the frame keeps its rounding
         // and kuna-stackalignbuf-i386, kuna-stackalignbuf-thumb / a frame realigned through a register or mixed with the caller's frame keeps its locals
-        assert_eq!(count, 1049, "corpus file count drifted");
+        assert_eq!(count, 1050, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

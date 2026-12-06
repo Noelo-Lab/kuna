@@ -306,6 +306,11 @@ into both values, `x / 8 * 8`, which gcc rounds with `and $-8`, and a store of
 and keeps its `if`. `kuna-sdivpow2-thumb.xml` checks gcc's two Thumb forms: an
 `it lt; addlt` and an add taken out of line by `blt`.
 
+`kuna-smodpow2-thumb.xml` checks gcc's Thumb signed remainder by a power of
+two, `rsbs; and; and; it pl; rsbpl`: `x % 128`, `(x + 1) % 16` and a byte
+stored back as `*p = (*p + 1) % 4` print with no branch, while the same code under `it mi`, or with a different mask on the
+negated arm, computes something else and keeps its `if`.
+
 `kuna-wsignload-a64.xml` checks that an AArch64 sign-extending byte or
 halfword load into a `W` register (`ldrsb`, `ldrsh`, `ldursb`, `ldursh` in
 the unsigned-offset, register, unscaled, pre- and post-index forms)
