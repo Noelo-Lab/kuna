@@ -7174,7 +7174,13 @@ every other binary's pass list is byte-identical to before the pass existed):
   the threshold, `vs2012_x86` named a three-unit `___get_sigabrt` getter in a
   Visual Studio 2005 program `Platform::Details::Cleanup`. A record below the
   threshold cannot license its name, but its name still makes a competing one
-  ambiguous.
+  ambiguous. The same holds for a `FORCE_SPECIFIC` record whose specific hash
+  Kuna misses: Kuna's specific hash ignores relocations, so Ghidra may match
+  that record and rank it first. When Kuna's specific hash equals another
+  record's in the bucket, it is the hash Ghidra computes, and the miss drops the
+  record as Ghidra does. In the stock `vs2012_x86` database, `__SEH_epilog4`
+  and `__EH_epilog3` share a full hash and are both `FORCE_SPECIFIC`; the
+  matching one is named.
 
   A `.fidbf` is a raw Ghidra buffer file: a master table lists schemas and
   B-tree roots, and large records can continue through chained buffers.

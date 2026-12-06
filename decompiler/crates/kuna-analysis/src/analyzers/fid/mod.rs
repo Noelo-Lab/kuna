@@ -246,19 +246,23 @@ fn ghidra_function_score(record: &FidRecord, specific_matches: bool) -> f32 {
 
 /// A Ghidra name must be unique and have a row whose policy Kuna can satisfy
 /// and whose score reaches Ghidra's threshold. Relation evidence, unknown
-/// flags and a short score cannot license a name, but such rows can still make
-/// a competing name uncertain. Strict evidence must come from one eligible
-/// record, never from a record with restrictions we cannot satisfy.
+/// flags, a missed `FORCE_SPECIFIC` hash and a short score cannot license a
+/// name, but such rows can still make a competing name uncertain. Kuna's
+/// specific hash ignores relocations, so Ghidra may match a `FORCE_SPECIFIC`
+/// row Kuna misses; once Kuna's hash equals some row's, it is Ghidra's hash and
+/// a miss drops the row as `AUTO_FAIL` does. Strict evidence must come from one
+/// eligible record, never from a record with restrictions we cannot satisfy.
 fn pick_ghidra_name<'a>(records: &'a [FidRecord], query: &FidHashQuad) -> Option<(&'a str, bool)> {
     use ghidrafid::{AUTO_FAIL, FORCE_RELATION, FORCE_SPECIFIC, KNOWN_FLAGS};
 
     let mut name = None;
     let mut supported = false;
     let mut strict = false;
+    let specific_known = records.iter().any(|record| record.specific_hash == query.specific_hash);
     for record in records {
         let flags = record.flags;
         let specific_matches = record.specific_hash == query.specific_hash;
-        if flags & AUTO_FAIL != 0 || (flags & FORCE_SPECIFIC != 0 && !specific_matches) {
+        if flags & AUTO_FAIL != 0 || (flags & FORCE_SPECIFIC != 0 && !specific_matches && specific_known) {
             continue;
         }
         let candidate = record.name.as_ref();
@@ -266,6 +270,7 @@ fn pick_ghidra_name<'a>(records: &'a [FidRecord], query: &FidHashQuad) -> Option
             return None;
         }
         if flags & (FORCE_RELATION | !KNOWN_FLAGS) == 0
+            && (flags & FORCE_SPECIFIC == 0 || specific_matches)
             && ghidra_function_score(record, specific_matches) >= GHIDRA_SCORE_THRESHOLD
         {
             supported = true;
@@ -389,5 +394,33 @@ mod tests {
         let short = FidRecord { code_unit_size: 5, ..rec(0x1234, "short") };
         assert_eq!(pick_ghidra_name(&[long.clone(), short], &quad()), None);
         assert_eq!(pick_ghidra_name(&[long], &quad()), Some(("long", false)));
+    }
+
+    #[test]
+    fn ghidra_force_specific_miss_still_blocks_a_competing_name() {
+        use ghidrafid::FORCE_SPECIFIC;
+
+        // Kuna's specific hash (0) misses Y's, but Ghidra's may match it and
+        // rank Y first, so X must not be named on its own.
+        let x = FidRecord { code_unit_size: 20, specific_hash: 1, ..rec(0x1234, "X") };
+        let y = FidRecord { code_unit_size: 20, specific_hash: 2, specific_addl: 5,
+            flags: FORCE_SPECIFIC, ..rec(0x1234, "Y") };
+        assert_eq!(pick_ghidra_name(&[x.clone(), y.clone()], &quad()), None);
+        assert_eq!(pick_ghidra_name(&[y.clone(), x.clone()], &quad()), None);
+        // The same name on the missed row neither blocks nor licenses it.
+        let y_as_x = FidRecord { name: "X".into(), ..y.clone() };
+        assert_eq!(pick_ghidra_name(&[x.clone(), y_as_x.clone()], &quad()), Some(("X", false)));
+        assert_eq!(pick_ghidra_name(&[y_as_x], &quad()), None);
+        // When the specific hash matches, Y licenses its own name.
+        let query = FidHashQuad { specific_hash: 2, ..quad() };
+        assert_eq!(pick_ghidra_name(&[y.clone()], &query), Some(("Y", false)));
+        // Kuna's hash equals X's, so it is Ghidra's hash and Y's miss is real.
+        let query = FidHashQuad { specific_hash: 1, ..quad() };
+        assert_eq!(pick_ghidra_name(&[x.clone(), y.clone()], &query), Some(("X", false)));
+        // Two FORCE_SPECIFIC twins (__SEH_epilog4 and __EH_epilog3 in the stock
+        // vs2012_x86 database): the one whose specific hash matches is named.
+        let x_forced = FidRecord { flags: FORCE_SPECIFIC, ..x };
+        assert_eq!(pick_ghidra_name(&[x_forced.clone(), y.clone()], &query), Some(("X", false)));
+        assert_eq!(pick_ghidra_name(&[x_forced, y], &quad()), None);
     }
 }
