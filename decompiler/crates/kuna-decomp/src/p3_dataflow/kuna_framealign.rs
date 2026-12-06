@@ -71,10 +71,18 @@ pub(crate) fn abi_stack_align(archid: &str) -> uintb {
 
 /// The bytes a call pushes on a target whose ABI keeps the stack pointer
 /// 16-aligned at every call ([`CALL_ALIGN`]), so the entry stack pointer plus
-/// this is a multiple of 16: 8 on x86-64 (SysV and Win64), 0 elsewhere, where
-/// [`entry_alignment`] says all that is known.
+/// this is a multiple of 16: 8 on x86-64 (SysV and Win64), 4 on i386 under
+/// gcc's model (the Linux psABI since gcc 4.5), 0 elsewhere, such as i386
+/// Windows code, whose stack is only 4-aligned, where [`entry_alignment`] says
+/// all that is known.
 pub(crate) fn entry_push(archid: &str) -> uintb {
-    if archid.starts_with("x86:LE:64:") { 8 } else { 0 }
+    if archid.starts_with("x86:LE:64:") {
+        8
+    } else if archid == "x86:LE:32:default:gcc" {
+        4
+    } else {
+        0
+    }
 }
 
 /// The alignment of the stack pointer at a call where [`entry_push`] is not 0.
