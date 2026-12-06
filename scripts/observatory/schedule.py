@@ -24,7 +24,7 @@ _BOXED = re.compile(r"act!\(\s*(?:[\w:]+::)*(\w+)::boxed\(\s*\"([^\"]+)\"\s*\)")
 _NEWBOX = re.compile(r"act!\(\s*Box::new\(\s*(?:[\w:]+::)*(\w+)::new\(([^)]*)\)", re.S)
 _CONTAINER = re.compile(r'name:\s*"([^"]+)"')
 _DEFSITE = re.compile(r'(\w+)\s*\{\s*base:\s*ActionBase::new\(\s*[^,]*?,\s*"([^"]+)"\s*,\s*("[^"]+"|[\w.]+)\s*,?\s*\)', re.S)
-_FOLDER = re.compile(r"^(p\d_\w+|substrate|infra)$")
+_FOLDER = re.compile(r"^(p\d_\w+|substrate|infra|deobf)$")
 
 LEGEND = {
     "repeat": "repeatapply: the node loops until no member applies",
@@ -99,7 +99,7 @@ def extract_registry(root: Path | None = None) -> dict:
         known[name] = {
             "kind": "rule",
             "group": group,
-            "definedIn": str(module.relative_to(root)) if module else None,
+            "definedIn": module.relative_to(root).as_posix() if module else None,
         }
 
     struct_group = dict(_BOXED.findall(ua_text))
@@ -121,7 +121,7 @@ def extract_registry(root: Path | None = None) -> dict:
             known[name] = {
                 "kind": "action",
                 "group": group,
-                "definedIn": str(path.relative_to(root)),
+                "definedIn": path.relative_to(root).as_posix(),
             }
 
     for name in _CONTAINER.findall(ua_text):

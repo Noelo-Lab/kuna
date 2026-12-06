@@ -271,11 +271,6 @@ impl Gp {
         self.imports.iter().map(|(&symbol, &slot)| (SymbolIndex(symbol), slot))
     }
 
-    /// How many bytes one GOT entry spans.
-    pub(super) fn entry(&self) -> u64 {
-        self.entry
-    }
-
     /// How many bytes the GOT spans.
     pub(super) fn size(&self) -> u64 {
         self.capacity * self.entry

@@ -240,6 +240,15 @@ pub mod pcodeop_addlflags {
     /// (kuna `postinc`) This LOAD or STORE prints its pointer as `p++` and the
     /// increment after it prints nothing. Set by [`crate::p9_emit::kuna_postinc`].
     pub const kuna_postinc: uint4 = 0x8000000;
+    /// (kuna `copiedconst`) This COPY or extension writes a constant its own
+    /// instruction states, as decoded: no load, no register input. Set by the
+    /// flow only while the option applies; read by [`crate::p4_calls::kuna_copiedconst`].
+    pub const kuna_liftconst: uint4 = 0x10000000;
+    /// (kuna) This COPY or OR writes a constant into the whole of an 8-byte
+    /// return register through an instruction that names the whole register
+    /// (`lea` to `rax`, `mov x0,#0xffffffff`), as decoded, or copies such a
+    /// COPY's constant. Set and read by [`crate::p4_calls::kuna_wordreturn`].
+    pub const kuna_widecopy: uint4 = 0x20000000;
 }
 
 // ---------------------------------------------------------------------------

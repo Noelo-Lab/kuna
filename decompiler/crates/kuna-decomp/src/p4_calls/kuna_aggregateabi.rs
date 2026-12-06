@@ -106,6 +106,18 @@ pub(super) fn float_fields(dt: &Rc<Datatype>, max: i32) -> bool {
         })
 }
 
+/// One direct floating field and one direct integer field, in either order.
+pub(super) fn float_integer_fields(dt: &Rc<Datatype>) -> bool {
+    use type_metatype::{TYPE_BOOL, TYPE_FLOAT, TYPE_INT, TYPE_UINT};
+    !dt.has_bitfields()
+        && direct_fields(dt).is_some_and(|fields| {
+            let metas: Vec<_> = fields.iter().map(|field| field.dt.get_metatype()).collect();
+            metas.len() == 2
+                && metas.contains(&TYPE_FLOAT)
+                && metas.iter().any(|m| matches!(m, TYPE_INT | TYPE_UINT | TYPE_BOOL))
+        })
+}
+
 fn physical_pieces(
     addr: &Address,
     size: u32,
@@ -159,9 +171,11 @@ fn append_padding(
     Ok(())
 }
 
-/// Assign each direct field independently, keeping its byte offset in the struct.
+/// Assign each direct field its own register, keeping its byte offset in the struct.
+/// A floating field takes the floating class and any other field takes `class`;
+/// the assignment fails, consuming nothing, unless every field gets a register.
 /// ABI padding has no physical value. Zero pieces retain its logical offsets;
-/// heritage discards writes to these pieces instead of creating register uses.
+/// heritage discards writes to these pieces and reads them as constants.
 pub(super) fn assign_fields(
     dt: &Rc<Datatype>,
     class: type_class,
@@ -179,14 +193,20 @@ pub(super) fn assign_fields(
     let mut field_pieces = Vec::new();
     for field in &fields {
         let mut param = ParameterPieces::default();
+        let field_class = if field.dt.get_metatype() == type_metatype::TYPE_FLOAT {
+            type_class::TYPECLASS_FLOAT
+        } else {
+            class
+        };
         if resource.assign_address_fallback(
-            class,
+            field_class,
             &field.dt,
             true,
             &mut pending,
             &mut param,
             manager,
         )? == fail
+            || param.addr.get_space().zip(resource.get_spacebase()).is_some_and(|(a, b)| Rc::ptr_eq(a, b))
         {
             return Ok(fail);
         }

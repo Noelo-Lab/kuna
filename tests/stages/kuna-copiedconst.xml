@@ -1,0 +1,305 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    kuna P4 active-input trial scoring (option copiedconst, default on): a constant
+    an undeclared import takes in two argument registers is an argument in the later
+    one too.
+
+    GCC compiles ext4(p, 64, 0, 64) to mov x3,#64; mov w2,#0; mov x1,x3; bl ext4.
+    checkCallDoubleUse refuses x3 because its value also feeds the active x1, so
+    the call printed ext4(p,0x40,0).  The refusal is right for a scratch register,
+    and the controls keep their arity: merged is a tail-duplicated call whose other
+    copy loads x2, kept holds 64 across a call to a local function, swap breaks a
+    cycle through x2, staged loads through x3, hole leaves x1 and x2 unset, stored
+    also stores the constant, built copies an address adrp and add build, ordered
+    sets 1 in x2 while x1 still has to move into x0, pooled stages two
+    literal-pool words through r2 and r3 as unoptimized code does, and optnull is
+    accept(fd, NULL, NULL) in an unoptimized function, which stages the first
+    NULL through r3 for glibc's transparent union.  lowered is an unoptimized
+    switch that kuna re-rolls from its compare tree: the function must stay
+    unoptimized once the switch is installed, or the rule completes a call on
+    that pass only and the re-rolled switch is withdrawn for it.  sctty, in ARM
+    state, passes 0 twice to the variadic libc ioctl, whose return value the
+    prototype declares and the caller does not use: the call reads the constant
+    whatever reads its result.  narrow copies only the low half of 1 << 32 into
+    w1, so the two registers do not carry one constant, while widths passes -3
+    as an unsigned and an unsigned long and copies it from x3 into w2, -3 at
+    both widths.  opened is x86-64, which the rule does not serve: GCC -O0
+    stages a literal's address through rdx before moving it into rdi.
+
+    Stage: P4 calls (input trial scoring).  Two passes per image: copiedconst off
+    (the dropped argument), then the default.
+
+    Images: decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_a64_le.so and
+    copiedconst_a64_be.so (copiedconst_a64.s), copiedconst_t32.so (copiedconst_t32.s),
+    copiedconst_a64_le.o, the relocatable object of copiedconst_a64.s, whose
+    undefined callees are imports too (twice only, in #1 and #2), and
+    copiedconst_x64.so (copiedconst_x64.s).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c0035fd61f2003d5</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_a64_le.so</com>
+  <com>read symbols</com>
+  <com>option copiedconst off</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function merged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function swap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function staged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function hole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function built</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ordered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lowered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function widths</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_a64_be.so</com>
+  <com>read symbols</com>
+  <com>option copiedconst off</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function merged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function swap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function staged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function hole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function built</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ordered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lowered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function widths</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_t32.so</com>
+  <com>read symbols</com>
+  <com>option copiedconst off</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function merged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pooled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function optnull</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sctty</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_a64_le.o</com>
+  <com>read symbols</com>
+  <com>option copiedconst off</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_x64.so</com>
+  <com>read symbols</com>
+  <com>option copiedconst off</com>
+  <com>load function opened</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_a64_le.so</com>
+  <com>read symbols</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function merged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function swap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function staged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function hole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function built</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ordered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lowered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function widths</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_a64_be.so</com>
+  <com>read symbols</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function merged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function swap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function staged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function hole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function built</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ordered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lowered</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function widths</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_t32.so</com>
+  <com>read symbols</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function merged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pooled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function optnull</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sctty</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_a64_le.o</com>
+  <com>read symbols</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/copiedconst_x64.so</com>
+  <com>read symbols</com>
+  <com>load function opened</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="copiedconst #1: off, the constant passed twice loses its later register" min="4" max="4">ext4\(\w+,0x40,0\);</stringmatch>
+<stringmatch name="copiedconst #2: on, it is kept" min="4" max="4">ext4\(\w+,0x40,0,0x40\);</stringmatch>
+<stringmatch name="copiedconst #3: off, the 32-bit constant passed twice loses its later register" min="2" max="2">ext3\(\w+,0x11\);</stringmatch>
+<stringmatch name="copiedconst #4: on, it is kept" min="2" max="2">ext3\(\w+,0x11,0x11\);</stringmatch>
+<stringmatch name="copiedconst #5: a tail-duplicated call keeps two arguments" min="6" max="6">ext2\(0x40,7\);</stringmatch>
+<stringmatch name="copiedconst #6: and gains none" min="0" max="0">ext2\(0x40,7,</stringmatch>
+<stringmatch name="copiedconst #7: an in-image callee keeps its arguments" min="4" max="4">local1\(\w+,0x40\);</stringmatch>
+<stringmatch name="copiedconst #8: and so does the call after it" min="4" max="4">ext3\(\w+\);</stringmatch>
+<stringmatch name="copiedconst #9: a cycle broken through a scratch register stays two arguments" min="4" max="4">ext2\(a\d+,a\d+\);</stringmatch>
+<stringmatch name="copiedconst #10: a staged load stays one argument" min="4" max="4">ext1\(\*\w+\);</stringmatch>
+<stringmatch name="copiedconst #11: a constant behind unset registers stays one argument" min="4" max="4">ext1\(5\);</stringmatch>
+<stringmatch name="copiedconst #12: a constant also stored stays three arguments" min="4" max="4">ext3\(\w+,0x40,0\);</stringmatch>
+<stringmatch name="copiedconst #13: an address two instructions build stays two arguments" min="4" max="4">ext2\(\w+,0x30aa8\);</stringmatch>
+<stringmatch name="copiedconst #14: literal-pool words staged through scratch registers stay two arguments" min="2" max="2">ext2\(0x12345,0x12345\);</stringmatch>
+<stringmatch name="copiedconst #15: and gain none" min="0" max="0">0x12345,0x12345,0x12345</stringmatch>
+<stringmatch name="copiedconst #16: a constant waiting while its register is moved out stays two arguments" min="4" max="4">ext2\(\w+,1\);</stringmatch>
+<stringmatch name="copiedconst #17: and gains none" min="0" max="0">ext2\(\w+,1,1\);</stringmatch>
+<stringmatch name="copiedconst #18: an unoptimized function's staged constant stays three arguments" min="2" max="2">ext3\(\w+,0,0\);</stringmatch>
+<stringmatch name="copiedconst #19: and gains none" min="0" max="0">ext3\(\w+,0,0,0\);</stringmatch>
+<stringmatch name="copiedconst #20: an unoptimized switch re-rolled from its compare tree stays a switch" min="4" max="4">switch\(\w+\) \{</stringmatch>
+<stringmatch name="copiedconst #21: off, a variadic import's constant passed twice loses its later register" min="1" max="1">ioctl\(0,0x540e\);</stringmatch>
+<stringmatch name="copiedconst #22: on, it is kept although the call's result is unused" min="1" max="1">ioctl\(0,0x540e,0\);</stringmatch>
+<stringmatch name="copiedconst #23: x86-64, which the rule does not serve, keeps two arguments" min="2" max="2">open\("f",h\);</stringmatch>
+<stringmatch name="copiedconst #24: a copy of the constant's low half stays three arguments" min="4" max="4">ext3\(\w+,0,5\);</stringmatch>
+<stringmatch name="copiedconst #25: and gains none" min="0" max="0">ext3\(\w+,0,5,</stringmatch>
+<stringmatch name="copiedconst #26: off, a constant copied at a narrower width loses its later register" min="2" max="2">ext4\(\w+,5,0xfffffffd\);</stringmatch>
+<stringmatch name="copiedconst #27: on, it is kept" min="2" max="2">ext4\(\w+,5,0xfffffffd,0xfffffffffffffffd\);</stringmatch>
+</decompilertest>

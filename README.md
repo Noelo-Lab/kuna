@@ -1,7 +1,10 @@
 # Kuna
 
 <p align="center">
-   <img src="./assets/kuna_transparent.png" style="width: 30%;" alt="Kuna Logo"/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./integrations/web/assets/img/kuna-mark-dark.svg">
+    <img src="./integrations/web/assets/img/kuna-mark.svg" width="240" alt="Kuna Logo">
+  </picture>
 </p>
 
 An agent-first decompiler designed to be refined by other agents.
@@ -31,7 +34,11 @@ kuna decompile ./stripped.bin 0x401040 --addr
 kuna decompile-project ./a.out
 # flip a feature internal to the decompiler (useful for LLMs)
 kuna decompile ./a.out main --option compareform canonical
+# JVM class files, jars and directories decompile to Java (Kotlin classes to Kotlin)
+kuna decompile app.jar com.ex.Main
 ```
+
+Find options by name or symptom with `kuna catalog --engine all --search "jump table"`. Read a match with `kuna catalog --option NAME --json`. Both commands use the catalog shipped in the binary.
 
 When using it with an agent, install the built-in [skill](skills/kuna/SKILL.md) to inform your agent on its efficient usage.
 It ships inside the binary, so `kuna install-skill` sets it up for Claude Code, Codex and OpenCode offline (`--dir DIR` for other agents, `--print` to just read it).
@@ -80,6 +87,7 @@ To use Kuna as the decompiler backend there, swap the native decompiler binary d
 3. Verify the swap: decompile a function and check for the `/* Kuna v<version> */` marker in the output.
 
 No specs download is needed: `kuna_ghidra` gets the processor specs and p-code from Ghidra itself.
+If `./decompile --version` fails instead of printing a version (``version `GLIBC_2.34' not found``, or `No such file or directory` on Alpine and NixOS), copy `kuna_ghidra_static` from the same directory instead: it is the same backend linked statically, and runs on any Linux.
 On other platforms, use the matching `os/<platform>/` directory (`linux_arm_64`, `mac_x86_64`, `mac_arm_64`, or `win_x86_64`, where both files end in `.exe`).
 To revert to the stock Ghidra decompiler, restore the backup with `cp decompile.ghidra.orig decompile`.
 The [extension README](integrations/ghidra/KunaDecompiler/README.md#use-with-pyghidra-headless--scripting) also covers an in-script PyGhidra toggle and a drop-in that leaves the stock binary untouched.
@@ -134,11 +142,12 @@ Everything lands in `decompiler/target/release/`. For development, work in the c
 directly: `cd decompiler && cargo build` / `cargo test --workspace`.
 
 ### Test
-Four gates, all expected green before every commit:
+Five gates, all expected green before every commit:
 
 ```bash
 make test        # the 675/675 decompiler regression parity (tests/datatests/ vs docs/baseline.json)
 make test-stages # the kuna-owned issue testcases (tests/stages/ vs docs/baseline-stages.json)
+make test-jvm    # the JVM engine's Vineflower-derived corpus (decompiler/managed/kuna-jvm/corpus/: every case matches)
 make rust-test   # the full cargo workspace suite (ported unit tests, golden differential
                  # vectors, SLEIGH-compiler .sla content-parity, docs/options.md freshness, ...)
 make check-spec  # docs/spec/ honesty: anchors and inline code paths resolve, and each
@@ -153,9 +162,11 @@ corpus (`tests/datatests/`, 83 files / 675 assertions) with the Rust decompiler.
 | Path | What it is |
 |---|---|
 | `decompiler/` | The engine — a cargo workspace. `kuna-decomp` (the decompiler, phase-foldered `p0_knowledge/`…`p9_emit/`), `kuna-analysis` (the loader/analyzer tier), `kuna-sleigh`/`kuna-slacomp` (SLEIGH runtime + compiler, binary `slacomp`), `kuna-console` (the `decomp_dbg`/`decomp_test_dbg` binaries), `kuna-cli` (the `kuna` binary), `kuna-ghidra`/`kuna-wasm` (the Ghidra and browser front-ends), plus support crates |
+| `decompiler/managed/` | Non-native engines: `kuna-jvm`, a Rust port of [Vineflower](https://github.com/Vineflower/vineflower) 1.12.0 and its bundled plugins that decompiles JVM class files and jars to Java, and Kotlin classes to Kotlin (`docs/jvm.md`) |
 | `tests/datatests/` | Upstream XML decompilation regression tests (83 files → 675 assertions); the corpus `make test` runs |
 | `tests/stages/` | kuna-owned issue testcases; the corpus `make test-stages` runs |
 | `tests/golden/` | Differential golden vectors for the workspace suite (`make rust-test`) |
+| `decompiler/managed/kuna-jvm/corpus/` | The JVM engine's regression corpus: class files and Vineflower's exact output for each; the corpus `make test-jvm` runs |
 | `specs/Ghidra/Processors/` | Vendored SLEIGH processor specs; `.sla` are build artifacts produced by `slacomp` |
 | `integrations/` | Front-ends embedding the engine: `ghidra/` (kuna as stock Ghidra's decompiler core) and `web/` (the project site + in-browser decompiler) |
 | `scripts/` + `tools/` | Python helpers and drivers for the improvement pipeline (`docs/improvement-pipeline.md`) and the decbench campaign (`docs/decbench-loop.md`) |

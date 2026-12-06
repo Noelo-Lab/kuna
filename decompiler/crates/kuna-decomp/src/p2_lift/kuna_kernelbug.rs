@@ -43,7 +43,9 @@
 //! # What it will not do
 //!
 //! * **Only table entries.** A `ud2` or `brk #0x800` the table does not name
-//!   (an `__builtin_trap`, a KGDB or kprobes breakpoint) keeps its rendering.
+//!   (an `__builtin_trap`, a KGDB or kprobes breakpoint) is left to
+//!   [`kuna_udtrap`](crate::kuna_udtrap) on x86 and to
+//!   [`kuna_brktrap`](crate::kuna_brktrap) on AArch64.
 //! * **Only the exact lifted shape.** The BRANCHIND must jump through exactly
 //!   the storage the trap's CALLOTHER wrote in the same instruction
 //!   (`kuna_brktrap::brk_site`'s walk).

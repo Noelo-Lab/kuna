@@ -1,6 +1,7 @@
 use crate::common;
 use crate::common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 const MAIN: &str = r#"
 #include <stdio.h>
@@ -44,7 +45,7 @@ fn printed_c(listing: &str) -> String {
 /// controls keep theirs, as do a truth value merged with a byte truncated from
 /// a word (`pick` is no `bool`) and a byte merged with a sign-extended
 /// half-word.  On x86-64 the 32-bit `whole` is declared `int`, so it states
-/// nothing and its caller keeps `%rax` whole.
+/// nothing; its caller uses only `%eax` of the call and returns 32 bits.
 #[test]
 fn a_call_result_takes_the_width_its_callee_returns() {
     let on = decompile("narrowret_thumb_O2.o", "on");
@@ -69,7 +70,7 @@ fn a_call_result_takes_the_width_its_callee_returns() {
     }
     for option in ["on", "off"] {
         let text = decompile("narrowret_gcc_O2_x86_64.o", option);
-        assert!(text.contains("unsigned long returns_word(int a0)"), "{text}");
+        assert!(text.contains("unsigned int returns_word(int a0)"), "{text}");
     }
 }
 
@@ -92,7 +93,7 @@ fn a_narrowed_call_result_round_trips_through_the_printed_c() {
                     .args(["-std=gnu11", "-w", "-O2"])
                     .args(common::CC_GCC15_DEMOTE)
                     .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
-                    .output()
+                    .capped_output()
                     .expect("spawn the C compiler");
                 assert!(
                     out.status.success(),

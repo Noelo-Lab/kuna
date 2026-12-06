@@ -209,9 +209,12 @@ fn test_full_session_byte_exact() {
         .end_command();
 
     let mut process = GhidraProcess::new(Cursor::new(input.0), Vec::new());
+    let loader_option = kuna_decomp::kuna_macho_arm64e::MACHO_ARM64E_ENV;
+    let before = std::env::var_os(loader_option);
     let mut statuses = Vec::new();
     for _ in 0..6 {
         statuses.push(process.read_command().expect("command completes"));
+        assert_eq!(std::env::var_os(loader_option), before);
     }
     assert_eq!(statuses, vec![0, 0, 0, 0, 0, 1]);
     let (_, out) = process.into_inner();
@@ -667,4 +670,240 @@ fn test_inject_query_matches_captured_ghidra_bytes() {
         assert_eq!(vn.size, 4);
     }
     assert_eq!(ins.len(), 1);
+}
+
+/// Decode the packed structure reply to a real getDataType query.
+fn wire_record(
+    big_endian: bool,
+    size: i64,
+    members: &[(&str, i64, i64, i64, &str)],
+) -> Rc<kuna_decomp::dtype::Datatype> {
+    use kuna_base::address::ATTRIB_FIRST;
+    use kuna_base::marshal::{ATTRIB_ID, ATTRIB_METATYPE, ATTRIB_NAME, ATTRIB_OFFSET, ATTRIB_SIZE};
+    use kuna_decomp::prettyprint::ids::{ELEM_BITFIELD, ELEM_FIELD, ELEM_TYPE};
+    use kuna_ghidra::client::GhidraClient;
+
+    let mut bytes = Vec::new();
+    let mut e = PackedEncode::new(&mut bytes);
+    e.open_element(&ELEM_TYPE);
+    e.write_string(&ATTRIB_NAME, b"Packet");
+    e.write_string(&ATTRIB_METATYPE, b"struct");
+    e.write_signed_integer(&ATTRIB_SIZE, size);
+    for (ordinal, &(name, offset, first, width, meta)) in members.iter().enumerate() {
+        let element = if width == -1 {
+            &ELEM_FIELD
+        } else {
+            &ELEM_BITFIELD
+        };
+        e.open_element(element);
+        e.write_string(&ATTRIB_NAME, name.as_bytes());
+        e.write_signed_integer(&ATTRIB_OFFSET, offset);
+        if width != -1 {
+            e.write_signed_integer(&ATTRIB_ID, ordinal as i64);
+            e.write_signed_integer(&ATTRIB_FIRST, first);
+            e.write_signed_integer(&ATTRIB_SIZE, width);
+        }
+        e.open_element(&ELEM_TYPE);
+        e.write_string(&ATTRIB_METATYPE, meta.as_bytes());
+        e.write_signed_integer(&ATTRIB_SIZE, 4);
+        e.close_element(&ELEM_TYPE);
+        e.close_element(element);
+    }
+    e.close_element(&ELEM_TYPE);
+
+    let reply = Wire::new().burst(8).string(&bytes).burst(9);
+    let mut client = GhidraClient::new(Cursor::new(reply.0), Vec::new());
+    let manager = kuna_base::space::AddrSpaceManager::new();
+    let mut decoder = kuna_base::marshal::PackedDecode::new(&manager);
+    assert!(client.get_data_type("Packet", 1, &mut decoder).unwrap());
+    let factory = kuna_decomp::dtype::TypeFactoryImpl::new();
+    factory.set_default_alignment_map();
+    factory.set_max_basetype_size(8);
+    factory.set_truncate_big_endian(big_endian);
+    let decoded = factory.decode_type(&mut decoder).unwrap();
+    let warnings = factory.take_wire_warnings();
+    assert_eq!(warnings.len(), usize::from(decoded.has_warning()));
+    assert!(factory.take_wire_warnings().is_empty());
+    decoded
+}
+
+#[test]
+fn packed_bitfield_extent_includes_first_bit() {
+    use kuna_decomp::dtype::{type_metatype::TYPE_INT, DatatypeKind};
+    for big in [false, true] {
+        let dt = wire_record(
+            big,
+            12,
+            &[
+                ("cross", 1, 6, 4, "uint"),
+                ("edge", 3, 3, 5, "uint"),
+                ("inner", 4, 2, 3, "uint"),
+                ("signed_byte", 5, 0, 8, "int"),
+                ("flag", 6, 1, 1, "bool"),
+                ("plain", 8, 0, -1, "uint"),
+            ],
+        );
+        let DatatypeKind::Struct { field, bitfield } = &dt.kind else {
+            panic!("expected struct")
+        };
+        assert_eq!(bitfield[0].byte_size, 2, "bits 6..10 cross a byte boundary");
+        assert!(dt.has_bitfields());
+        assert_eq!(field[0].name, "plain");
+        assert_eq!(bitfield[0].byte_offset, 1);
+        assert_eq!(bitfield[0].is_big_endian, big);
+        assert_eq!(bitfield[1].byte_size, 1);
+        assert_eq!(bitfield[2].byte_size, 1);
+        assert_eq!(bitfield[3].field_type.get_metatype(), TYPE_INT);
+        assert_eq!(bitfield[3].ident, 3);
+        assert!(!dt.has_warning());
+        assert!(dt.has_bit_fields_in_range(2, 1));
+        assert!(!dt.has_bit_fields_in_range(8, 4));
+        let bytes = [0x81u8, 0xc2];
+        let word = if big {
+            u16::from_be_bytes(bytes)
+        } else {
+            u16::from_le_bytes(bytes)
+        };
+        let bits = bitfield[0].bits();
+        assert_eq!(
+            (u64::from(word) & bits.get_mask()) >> bits.least_sig_bit,
+            if big { 7 } else { 10 }
+        );
+    }
+}
+
+#[test]
+fn packed_members_remain_ordered_after_rejections() {
+    use kuna_decomp::dtype::DatatypeKind;
+    for big in [false, true] {
+        let (prefix, suffix) = if big { (4, 0) } else { (0, 4) };
+        let record = wire_record(
+            big,
+            12,
+            &[
+                ("prefix", 0, prefix, 4, "uint"),
+                ("duplicate", 0, prefix, 4, "uint"),
+                ("suffix", 0, suffix, 4, "uint"),
+                ("past_end", 11, 6, 4, "uint"),
+                ("word", 1, 0, -1, "uint"),
+                ("inside_word", 3, 1, 3, "uint"),
+                ("backwards", 0, 0, 2, "uint"),
+                ("too_wide", 6, 0, 33, "uint"),
+                ("negative", 6, -1, 2, "uint"),
+                ("wrapped", 1_i64 << 32, 0, 2, "uint"),
+                ("float", 6, 0, 16, "float"),
+                ("zero", 6, 0, 0, "uint"),
+                ("last", 7, 0, 8, "int"),
+                ("plain_overlap", 7, 0, -1, "int"),
+                ("tail", 8, 0, -1, "uint"),
+            ],
+        );
+        let DatatypeKind::Struct { field, bitfield } = &record.kind else {
+            panic!("expected struct")
+        };
+        assert!(record.has_warning());
+        assert_eq!(
+            field.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["word", "tail"]
+        );
+        assert_eq!(
+            bitfield.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["prefix", "suffix", "last"]
+        );
+        for b in bitfield {
+            assert_eq!(
+                record.find_matching_bit_field(&b.bits()).unwrap().name,
+                b.name
+            );
+        }
+    }
+}
+
+#[test]
+fn packed_legacy_container_and_type_echo_preserve_field_identity() {
+    use kuna_base::marshal::Decoder;
+    use kuna_decomp::dtype::{DatatypeKind, TypeFactoryImpl};
+    for big in [false, true] {
+        let dt = wire_record(big, 4, &[("window", 1, 9, 3, "int")]);
+        let factory = TypeFactoryImpl::new();
+        factory.set_default_alignment_map();
+        factory.set_max_basetype_size(8);
+        factory.set_truncate_big_endian(big);
+        let mut bytes = Vec::new();
+        dt.encode(&mut PackedEncode::new(&mut bytes)).unwrap();
+        let manager = kuna_base::space::AddrSpaceManager::new();
+        let mut decoder = PackedDecode::new(&manager);
+        decoder.ingest_stream(&bytes).unwrap();
+        let echoed = factory.decode_type(&mut decoder).unwrap();
+        let DatatypeKind::Struct { bitfield, .. } = &echoed.kind else {
+            panic!("expected struct")
+        };
+        let b = &bitfield[0];
+        assert_eq!(
+            (b.byte_offset, b.byte_size, b.least_sig_bit),
+            (if big { 1 } else { 2 }, 1, 1)
+        );
+        assert_eq!((b.name.as_str(), b.ident, b.num_bits), ("window", 0, 3));
+    }
+}
+
+#[test]
+fn packed_big_endian_fields_fill_the_word_in_significance_order() {
+    use kuna_decomp::{bitfield::BitFieldTransform, context::VarnodeId};
+    let dt = wire_record(true, 2, &[
+        ("hi", 0, 6, 2, "uint"), ("mid", 0, 7, 7, "uint"), ("lo", 1, 0, 7, "uint"),
+    ]);
+    let mut transform = BitFieldTransform::new(&dt, 0, true);
+    transform.establish_fields(VarnodeId::default(), 2, true);
+    let ranges: Vec<_> = transform.work_list.iter().map(|node| {
+        (node.field().unwrap().name.as_str(), node.bits_field.least_sig_bit, node.bits_field.num_bits)
+    }).collect();
+    assert_eq!(ranges, [("lo", 0, 7), ("mid", 7, 7), ("hi", 14, 2)]);
+}
+
+#[test]
+fn distant_packed_bitfield_does_not_overlap_byte_zero() {
+    use kuna_decomp::bitfield::BitRange;
+    let offset = 0x2000_0000;
+    for big in [false, true] {
+        let dt = wire_record(big, offset + 1, &[("far", offset, 0, 1, "uint")]);
+        assert!(dt.find_matching_bit_field(&BitRange::new(0, 1, 0, 1, big)).is_none());
+        assert!(!dt.has_bit_fields_in_range(0, 1));
+        assert!(dt.has_bit_fields_in_range(offset as i32, 1));
+        let size = dt.get_size();
+        assert!(dt.has_bit_fields_in_range(0, size));
+        let mut fields = Vec::new();
+        dt.collect_bit_fields(0, &mut fields, 0, size);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].bitfield.name, "far");
+    }
+}
+
+#[test]
+fn nested_wire_bitfield_is_relative_to_its_immediate_structure() {
+    use kuna_base::marshal::{IdRegistry, XmlDecode};
+    use kuna_decomp::{bitfield::BitFieldTransform, context::VarnodeId, dtype::TypeFactoryImpl};
+    let xml = br#"<type name="Outer" metatype="struct" size="8">
+        <field name="inner" offset="4"><type name="Inner" metatype="struct" size="1">
+        <bitfield name="flag" offset="0" first="0" size="1"><type metatype="uint" size="4"/></bitfield>
+        </type></field></type>"#;
+    let tree = kuna_base::xml::xml_tree(xml).unwrap();
+    let mgr = kuna_base::space::AddrSpaceManager::new();
+    let mut ids = IdRegistry::with_base_ids();
+    kuna_decomp::dtype::register_type_wire_ids(&mut ids);
+    for big in [false, true] {
+        let factory = TypeFactoryImpl::new();
+        factory.set_default_alignment_map();
+        factory.set_max_basetype_size(8);
+        factory.set_truncate_big_endian(big);
+        let mut decoder = XmlDecode::new_with_root(&mgr, &ids, tree.get_root(), 0);
+        let dt = factory.decode_type(&mut decoder).unwrap();
+        let mut transform = BitFieldTransform::new(&dt, 0, big);
+        transform.establish_fields(VarnodeId::default(), 8, true);
+        let flag = &transform.work_list[1];
+        assert_eq!(flag.field().unwrap().name, "flag");
+        assert_eq!(flag.field().unwrap().ident, -1, "legacy input supplies no component ordinal");
+        assert_eq!(flag.bits_field.least_sig_bit, if big { 24 } else { 32 });
+        assert_eq!(transform.work_list.iter().map(|node| node.bits_field.num_bits).sum::<i32>(), 64);
+    }
 }

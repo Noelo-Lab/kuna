@@ -1,6 +1,7 @@
 use crate::common;
 use std::process::Command;
 use std::time::Duration;
+use crate::common::process::Capped;
 
 #[path = "fixtures/ppc32_import_fixture.rs"]
 mod fixture;
@@ -36,6 +37,7 @@ fn decompile_fixture(f: &fixture::Fixture, extra: &[&str]) -> std::process::Outp
         ])
         .args(["--assert", "prototype check int check(int a0)"])
         .args(extra)
+        .env_remove("KUNA_DECOMP_DBG")
         .output()
         .unwrap();
     std::fs::remove_file(path).unwrap();
@@ -528,7 +530,7 @@ fn check_runtime_with_flags(c: &str, expected: &str, flags: &[&str]) {
             .arg(&source)
             .arg("-o")
             .arg(&executable)
-            .output()
+            .capped_output()
             .unwrap();
         assert!(
             build.status.success(),
@@ -942,4 +944,169 @@ fn clobbered_targets_are_not_followed_as_constants() {
             assert!(!c.contains("return 7;"), "{c}");
         }
     }
+}
+
+/// Each caller moves a constant code address into LR by one mechanism and returns 7 from there.
+fn follows_to_seven(callers: &[(&str, &[u32])], flags: &[&str]) {
+    for little in [false, true] {
+        for model in ["default", "e500"] {
+            let target = format!("PowerPC:{}:32:{model}", if little { "LE" } else { "BE" });
+            for (name, words) in callers {
+                let output = run_decompile(little, words.to_vec(), &["--target", &target]);
+                assert!(output.status.success(), "{name} {target}: {output:?}");
+                let c = String::from_utf8(output.stdout).unwrap();
+                assert!(
+                    c.contains("return 7;") && !c.contains("jump-as-call"),
+                    "{name} {target}: {c}"
+                );
+                check_runtime_with_flags(&format!("// {name} {target}\n{c}"), "7", flags);
+            }
+        }
+    }
+}
+
+/// The target's bits become known from an and with an or, an or with an and, an add of zero
+/// between them, an and with zero, and a shift by the register's width.
+#[test]
+fn known_bits_complete_a_computed_lr_target() {
+    let bits_and_or = [
+        0x7d8802a6, 0x70690003, 0x61290003, 0x38091015, 0x7c0803a6, 0x4e800020, 0x38600007,
+        0x7d8803a6, 0x4e800020,
+    ];
+    let bits_or_and = [
+        0x7d8802a6, 0x60690003, 0x71290003, 0x38091015, 0x7c0803a6, 0x4e800020, 0x38600007,
+        0x7d8803a6, 0x4e800020,
+    ];
+    let bits_add_zero = [
+        0x7d8802a6, 0x70690003, 0x39290000, 0x61290003, 0x38091019, 0x7c0803a6, 0x4e800020,
+        0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let zero_mask = [
+        0x7d8802a6, 0x39200000, 0x7c694838, 0x38091018, 0x7c0803a6, 0x4e800020, 0x38600007,
+        0x7d8803a6, 0x4e800020,
+    ];
+    let shift_out = [
+        0x7d8802a6, 0x39600020, 0x7c695c30, 0x38091018, 0x7c0803a6, 0x4e800020, 0x38600007,
+        0x7d8803a6, 0x4e800020,
+    ];
+    follows_to_seven(
+        &[
+            ("bits_and_or", &bits_and_or),
+            ("bits_or_and", &bits_or_and),
+            ("bits_add_zero", &bits_add_zero),
+            ("zero_mask", &zero_mask),
+            ("shift_out", &shift_out),
+        ],
+        &[],
+    );
+}
+
+/// The slot is written through a copy of r1, through r1 plus an offset, and beside a store to
+/// another slot.
+#[test]
+fn stack_slots_reached_through_a_copied_pointer_keep_computed_lr_targets() {
+    let copy_alias = [
+        0x7d8802a6, 0x9421fff0, 0x7c290b78, 0x38001028, 0x90090008, 0x38000000, 0x80010008,
+        0x38210010, 0x7c0803a6, 0x4e800020, 0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let offset_alias = [
+        0x7d8802a6, 0x9421ffe0, 0x39210008, 0x38001028, 0x9009000c, 0x38000000, 0x80010014,
+        0x38210020, 0x7c0803a6, 0x4e800020, 0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let other_slot = [
+        0x7d8802a6, 0x9421ffe0, 0x38001028, 0x90010008, 0x90610010, 0x38000000, 0x80010008,
+        0x38210020, 0x7c0803a6, 0x4e800020, 0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    follows_to_seven(
+        &[
+            ("copy_alias", &copy_alias),
+            ("offset_alias", &offset_alias),
+            ("other_slot", &other_slot),
+        ],
+        &[],
+    );
+}
+
+/// The pointer is one of two stack addresses: the target is stored and loaded through it, or
+/// stored in both slots and loaded through it.
+#[test]
+fn a_slot_behind_either_of_two_stack_addresses_keeps_its_target() {
+    let either_slot = [
+        0x7d8802a6, 0x9421ffe0, 0x2c030000, 0x4182000c, 0x39210008, 0x48000008, 0x39210010,
+        0x38001038, 0x90090000, 0x38000000, 0x80090000, 0x38210020, 0x7c0803a6, 0x4e800020,
+        0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let both_slots = [
+        0x7d8802a6, 0x9421ffe0, 0x3800103c, 0x90010008, 0x90010010, 0x2c030000, 0x4182000c,
+        0x39210008, 0x48000008, 0x39210010, 0x38000000, 0x80090000, 0x38210020, 0x7c0803a6,
+        0x4e800020, 0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    follows_to_seven(
+        &[
+            ("either_slot", &either_slot),
+            ("both_slots", &both_slots),
+        ],
+        &["-Wno-error=return-type"],
+    );
+}
+
+/// A constant condition leaves one arm dead. That arm overwrites the register, overwrites the
+/// stack slot or stores through a parameter before a load from the image; each comes before and
+/// after the live arm.
+#[test]
+fn an_arm_no_path_takes_does_not_hide_a_computed_lr_target() {
+    let dead_arm_register = [
+        0x7d8802a6, 0x39200000, 0x2c090000, 0x4182000c, 0x7c601b78, 0x48000008, 0x38001024,
+        0x7c0803a6, 0x4e800020, 0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let dead_arm_register_late = [
+        0x7d8802a6, 0x39200000, 0x2c090000, 0x4082000c, 0x38001024, 0x48000008, 0x7c601b78,
+        0x7c0803a6, 0x4e800020, 0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let dead_arm_slot = [
+        0x7d8802a6, 0x9421fff0, 0x39200000, 0x2c090000, 0x40820010, 0x38001038, 0x90010008,
+        0x48000008, 0x90610008, 0x38000000, 0x80010008, 0x38210010, 0x7c0803a6, 0x4e800020,
+        0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let dead_arm_slot_early = [
+        0x7d8802a6, 0x9421fff0, 0x39200000, 0x2c090000, 0x4182000c, 0x90610008, 0x4800000c,
+        0x38001038, 0x90010008, 0x38000000, 0x80010008, 0x38210010, 0x7c0803a6, 0x4e800020,
+        0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    let dead_arm_store = [
+        0x7d8802a6, 0x39200000, 0x2c090000, 0x4082000c, 0x60000000, 0x48000008, 0x90630000,
+        0x3960102c, 0x800b0000, 0x7c0803a6, 0x4e800020, 0x00001030, 0x38600007, 0x7d8803a6,
+        0x4e800020,
+    ];
+    let dead_arm_store_early = [
+        0x7d8802a6, 0x39200000, 0x2c090000, 0x4182000c, 0x90630000, 0x48000008, 0x60000000,
+        0x3960102c, 0x800b0000, 0x7c0803a6, 0x4e800020, 0x00001030, 0x38600007, 0x7d8803a6,
+        0x4e800020,
+    ];
+    follows_to_seven(
+        &[
+            ("dead_arm_register", &dead_arm_register),
+            ("dead_arm_register_late", &dead_arm_register_late),
+            ("dead_arm_slot", &dead_arm_slot),
+            ("dead_arm_slot_early", &dead_arm_slot_early),
+            ("dead_arm_store", &dead_arm_store),
+            ("dead_arm_store_early", &dead_arm_store_early),
+        ],
+        &[],
+    );
+}
+
+/// The register holding the target is live around a counted loop.
+#[test]
+fn a_target_set_before_a_loop_is_followed() {
+    let counted_loop = [
+        0x7d8802a6, 0x3800101c, 0x39200003, 0x3529ffff, 0x4082fffc, 0x7c0803a6, 0x4e800020,
+        0x38600007, 0x7d8803a6, 0x4e800020,
+    ];
+    follows_to_seven(
+        &[
+            ("counted_loop", &counted_loop),
+        ],
+        &[],
+    );
 }

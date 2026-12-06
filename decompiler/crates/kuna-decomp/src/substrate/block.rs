@@ -189,6 +189,10 @@ pub mod block_flags {
     pub const f_delayed_donothing: uint4 = 0x80000;
     /// Has the final transform been run
     pub const f_final_transform: uint4 = 0x100000;
+    /// A native stack-lifetime boundary must survive basic-block coalescing.
+    pub const f_stack_scope_boundary: uint4 = 0x200000;
+    /// A structured graph with a C lexical stack-storage lifetime.
+    pub const f_stack_scope: uint4 = 0x400000;
 }
 
 /// Boolean properties on edges (C++ `FlowBlock::edge_flags`,
@@ -1007,12 +1011,15 @@ pub struct BlockGraph {
     pub arena: BlockArena,
     /// The root BlockGraph node id (C++ `this` of the top BlockGraph), if built
     pub root: Option<BlockId>,
+    /// (kuna `foldentry`) Edges a fold moved from a component other than its
+    /// entry onto the folded node ([`crate::p8_structure::kuna_foldentry`]).
+    pub side_entries: u32,
 }
 
 impl BlockGraph {
     /// Construct an empty graph.
     pub fn new() -> BlockGraph {
-        BlockGraph { arena: BlockArena::with_key(), root: None }
+        BlockGraph { arena: BlockArena::with_key(), root: None, side_entries: 0 }
     }
 
     /// Borrow a block (panics on stale handle, per ADR 0001).
@@ -1848,12 +1855,15 @@ impl BlockGraph {
     }
 
     /// Inherit our edges from the edges of our components
-    /// (C++ `BlockGraph::selfIdentify`, `block.cc:895`).
+    /// (C++ `BlockGraph::selfIdentify`, `block.cc:895`).  An outside edge into a
+    /// component other than the first is moved too, and counted in
+    /// [`BlockGraph::side_entries`].
     fn self_identify(&mut self, graph_id: BlockId) {
         if self.arena[graph_id].list.is_empty() {
             return;
         }
         let comps: Vec<BlockId> = self.arena[graph_id].list.clone();
+        let entry = comps[0];
         for mybl in comps {
             // walk intothis
             let mut i = 0;
@@ -1862,6 +1872,9 @@ impl BlockGraph {
                 if self.arena[otherbl].parent == Some(graph_id) {
                     i += 1;
                 } else {
+                    if mybl != entry {
+                        self.side_entries += 1;
+                    }
                     for j in 0..self.arena[otherbl].outofthis.len() as int4 {
                         if self.arena[otherbl].outofthis[j as usize].point == Some(mybl) {
                             self.replace_out_edge(otherbl, j, graph_id);
@@ -2261,7 +2274,7 @@ impl BlockGraph {
             }
         };
         let fl1 = self.arena[bl].flags
-            & (block_flags::f_unstructured_targ | block_flags::f_entry_point);
+            & (block_flags::f_unstructured_targ | block_flags::f_entry_point | block_flags::f_stack_scope_boundary);
         let fl2 = self.arena[outbl].flags & block_flags::f_switch_out;
         self.remove_out_edge(bl, 0);
         let szout = self.arena[outbl].size_out();
@@ -2761,6 +2774,25 @@ impl BlockGraph {
         self.arena[id].list = list;
     }
 
+    /// (kuna `condfold auto`) `if (a) { if (b) S }` -> `if (a && b) S`: the
+    /// `if` `outer` takes a new `&&` condition over its own test and the test
+    /// of `inner` (its clause, possibly inside the one-element lists
+    /// `wrappers`), and `inner`'s body.  `inner` and `wrappers` are freed.  A
+    /// print-tree edit only: edges and p-code are untouched.
+    pub fn kuna_join_nested_if(&mut self, outer: BlockId, inner: BlockId, wrappers: &[BlockId]) -> BlockId {
+        let a = self.arena[outer].list[0];
+        let b = self.arena[inner].list[0];
+        let body = self.arena[inner].list[1];
+        let cond = self.arena.insert(FlowBlock::new_kind(BlockKind::Condition { opc: OpCode::CPUI_BOOL_AND }));
+        self.kuna_set_components(cond, vec![a, b]);
+        self.kuna_set_components(outer, vec![cond, body]);
+        self.arena.remove(inner);
+        for &w in wrappers {
+            self.arena.remove(w);
+        }
+        cond
+    }
+
     /// Build a new BlockList collapsing the given components
     /// (C++ `BlockGraph::newBlockList`, `block.cc:1761`).
     pub fn new_block_list(&mut self, graph_id: BlockId, nodes: &[BlockId]) -> KunaResult<BlockId> {
@@ -2919,6 +2951,16 @@ impl BlockGraph {
         self.add_block(graph_id, ret);
         ret
     }
+    /// Preserve a proved lifetime region while its interior is structured.
+    pub(crate) fn new_stack_scope_region(&mut self, graph_id: BlockId, body: &[BlockId]) -> BlockId {
+        let scope = self.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
+        self.identify_internal(graph_id, scope, body);
+        self.add_block(graph_id, scope);
+        self.arena[scope].set_flag(block_flags::f_stack_scope);
+        self.set_start_block(scope, body[0]);
+        scope
+    }
+
 
     /// Build a new BlockSwitch collapsing the switch root + its case components
     /// (C++ `BlockGraph::newBlockSwitch`, `block.cc:1907`).

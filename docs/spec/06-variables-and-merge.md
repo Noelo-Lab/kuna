@@ -204,6 +204,43 @@ as live nowhere and an overlapping merge is accepted. This bites the trim COPYs
 joined a high — the merged variable then holds two values that are live at the
 same instant.
 
+The forward also covers the ordinary data-flow edits. Setting or clearing a
+Varnode's definition and adding or removing one of its reads go through the
+`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank)`, which
+records the member's HighVariable; `funcdata.rs
+(Funcdata::sync_cover_dirty_highs)` marks those variables dirty before every
+intersection test (`merge.rs (MergeIntersect::update_high)`), the effect C++ gets
+from `Varnode::setFlags` notifying the high directly. A piece of a VariableGroup
+is tested with its *extended* Cover, the union of its own members and the members
+of every piece it overlaps, so rebuilding a piece first rebuilds the stale member
+Covers of those overlapping pieces too (`funcdata_merge.rs
+(Funcdata::refresh_high_cover)`), as reading `Varnode::getCover` would upstream.
+Without it a piece created late (a split byte copy, a field store) still held the
+empty Cover it was allocated with. A copy of a 4-byte slot made to keep its old
+value across byte writes into that slot was then merged back into the slot, and
+the printed C read the slot after the bytes had replaced it. The opposite error
+came from Covers left over from an edited function: a loop pointer kept a stale
+range across its own increment and printed through a temporary
+(`v1 = &p[1]; … p = v1;`).
+
+`merge.rs (Merge::inflate_test)`, the arm of `ActionMarkImplied` that asks
+whether an operand is overwritten while an expression waits to be printed at its
+use, reads the Cover of every instance of the operand's variable and of every
+piece overlapping it. It rebuilds each stale one first
+(`MergeContext::vn_refresh_cover`), as `Varnode::getCover` does upstream. A piece written after
+the merge settled still held its old range, so a wider write of a slot between
+an expression over two halfwords of that slot and the expression's use went
+unseen: the C printed `CONCAT22` of halfwords 3 and 1 after the write that
+replaced halfword 1.
+
+Overlapping pieces that hold the same bytes do not collide.
+`funcdata.rs (Funcdata::varnode_partial_copy_shadow)` recognizes a piece copied out
+of a whole and a whole assembled from its pieces. Its COPY-chain walk treats a
+SUBPIECE that keeps every byte of its input as a COPY, and a piece and a whole
+whose COPY chains start at the same Varnode are shadows of each other, so a call
+result stored to a stack struct and also split into its fields, or a revisited
+range rebuilt by `SUB88(CONCAT53(…),0)`, keeps one variable per slot.
+
 The call/store crossing test snapshots operation identities, block indices and
 order positions in `PcodeOpSet`. Those positions are valid only for the IR
 revision at which they were collected. `MergeIntersect::intersection` checks
@@ -497,6 +534,80 @@ marking (below), three passes fuse variables to reduce clutter:
   globals and 35 address-tied, and the pass made 61.4 million pair tests in
   25 s for 6 merges.
 
+  The grouping knows only the type and the covers, so it cannot tell a source
+  variable reused for two live ranges (one `int i` counting two loops) from
+  separate variables that happen to share a type (two block-scoped loop
+  counters, a counter and a later sum, two call results): it joins both, and
+  the second kind prints as one `vN` holding unrelated values, often as
+  `v1 = f(a0, v1);` where the call's argument and its result were different
+  variables. Option `typemerge` decides which of the same-type joins run
+  (`merge.rs (Merge::merge_by_datatype_as)`). ON is upstream. OFF skips them
+  all: each value the required, copy and adjacency merges left alone keeps
+  its own `vN`, the partition Hex-Rays prints (it gives each
+  disjoint value web its own lvar); the prior-name groups of
+  `kuna_stablenames.rs (variable_groups)` still join. EVIDENT, the default,
+  splits each same-type group into the sets of values the binary itself
+  shows are one variable (`kuna_typemerge.rs (evident_groups)`), and hands
+  each such set to `merge_linear` as its own group:
+
+  - In a function `kuna_unoptimized.rs (is_unoptimized)` finds unoptimized,
+    values that occupy one stack frame slot of one size, counting the slot a
+    value was copied out of before simplification removed the copy
+    (`Funcdata::kuna_storage_sources`). At -O0 a source local is one frame
+    slot, so a slot split into several locals, as OFF prints it, is one source
+    variable shown as several. In optimized code a frame slot is a spill slot
+    the register allocator gives to any value, as it gives a register, and
+    joining by slot there joins values the source keeps apart: applied to
+    every function, the rule loses 160 matched source variables on the corpus
+    for 40 gained, so it stays with unoptimized functions.
+  - Anywhere, values each loaded through the same address expression,
+    compared as printed (constants, the variables read and the implied
+    operations between them, six levels deep, no calls), and values each
+    copied out of the same global. A reload of one field, one `argv[i]` or one
+    global is one value read again; OFF gives every reload its own local
+    (`stream = stdout; ... stream_2 = stdout;`).
+
+  What no rule decides is a value that lives only in registers: one register
+  holds several source variables and one variable moves between registers,
+  and the binary does not say which. A function that reuses one `int i` for
+  two loops, or one `r` for two call results, gets two locals under OFF and
+  EVIDENT, so no value is right everywhere. The default is EVIDENT: its
+  mistakes print one variable as two locals, where ON's print one local
+  holding unrelated values, and on the corpus it gives three times as many
+  source variables a right-typed match as it takes one from (below).
+
+  EVIDENT is not ON with some joins removed. `merge_linear` is greedy, so the
+  joins it makes depend on the set it is given: over the smaller sets EVIDENT
+  hands it, it can join two values that ON keeps apart because ON had already
+  joined one of them to a third value. In cronie `crond` -O2 `0x5900` the two
+  loads of `ptr[1]` print as one `v4` under EVIDENT and as two locals under
+  ON; 186 of 13,541 functions in 27 sampled binaries have such a join. None of
+  the three values prints anything false: under every value a join still
+  needs live ranges that do not intersect.
+
+  On the decbench corpus (87,514 functions, x86-64 and ARM, O0 and O2), each
+  against ON: OFF changes 22,952 bodies; 6,838 source variables gain a match
+  with the right type and 2,254 lose one, 1,926 left unmatched and 328 matched
+  to a local of another type while a right-typed piece of the split value
+  prints beside it; casts fall by 1,971, printed lines rise by 4.3% and
+  declarations by 128,023 (245 functions gain 50 or more), and same-typed
+  locals sharing one frame slot rise by 1,080 at O0. EVIDENT changes 21,152
+  bodies; 6,741 gain and 2,149 lose (1,838 unmatched, 311 wrong-typed);
+  casts fall by 1,800, lines rise by 3.5% and declarations by 102,447 (162
+  functions gain 50 or more, 9 of them at O0: large optimized parsers, state
+  machines and unrolled rounds whose temporaries live in registers), and
+  same-typed locals sharing a frame slot rise by 24 at O0.
+
+  Both values also move signatures. `decompile-all` hands each function's
+  recovered prototype to its callers (`callrettype`, `protoorder`), so one
+  function's merges reach its callers' text: OFF changes 34 signatures (13
+  return types), EVIDENT 19 (9). Most read better
+  (`make_array_variable_value` returns `char *`). Three ARM u-boot functions
+  (`ubifs_tnc_remove`, `ubifs_tnc_add`, `autoresize`) instead return a pointer
+  where the source returns `int`: their callees' returns are recovered as
+  pointers under every value, and only a later redo round under ON happens to
+  re-type the callers.
+
 **Explicit vs implied** — which values get a named token at all. Between the
 required and speculative groups, `coreaction_cleanup.rs (ActionMarkExplicit)`
 decides per Varnode via `coreaction_cleanup.rs (base_explicit)`: explicit
@@ -682,6 +793,27 @@ uses upstream STORE guards rather than the bounded guarded-global machinery.
 The native roundtrip and hardware-watchpoint tests in `globalorder_cli.rs`
 check values, final memory, and the actual sequence of volatile accesses.
 
+A value also stays out of an address-tied frame slot that a read through a
+computed frame address may still see. A Cover ends at the slot's last direct
+read, so once nothing names the slot again the adjacent merge lets the output
+of `t = slot & x` take the slot's variable, and the copy merge joins `t` with
+the slot of a later `slot = t`; either way the slot prints as written where
+`t` is computed. A LOAD through a computed frame address reads the
+slot's memory and not its Varnode: chapter 03's LOAD guard keeps the value it
+may read alive, but no Cover reaches the LOAD. `kuna_slotloadorder.rs
+(keeps_apart)` refuses the copy merge and the adjacent merge between such a
+slot and a HighVariable that is not address-tied when `(load_sees_write)`
+finds, on some path forward from a write of the value, a guarded LOAD whose
+range holds one of the slot's bytes before any write of the slot. A write is a
+live operation, not a marker, whose output is an instance; a COPY of the slot
+into the value writes what the slot already holds and is not one. A guard on
+dynamically allocated stack does not count. The walk enters a block once and
+keeps the two apart when it has entered 1024; a function with no LOAD guard is
+not walked. For `st[3] = st[0] & st[1]; x = *(long *)((char *)&st[0] + i * 8);`
+in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
+v2[3] = v2[1]; v1 = v2[v3];`, and the read took the AND for `i = 1`; kept
+apart it prints `v2 = v3[1] & v3[0]; v3[3] = v2; v1 = v3[v4];`.
+
 The alias test compares the two accesses, not only the two pointers. It proves
 a STORE harmless only when both pointers derive from one base through matching
 op shapes (a constant step, or the same op on each side down to a common
@@ -728,6 +860,16 @@ inside it vetoes. Getting that range wrong is directly a wrong-value bug: a
 parameter in one variable, and if the reload that follows a call clobbering the
 same storage is called redundant and silenced, the emitted C returns the call's
 result on a path where the binary returns the parameter.
+
+Upstream looks only at the HighVariable's own instances. A variable that is a
+piece of a larger symbol shares its storage with the pieces laid over it, and a
+write of one of those changes it as well: a two-byte slot copied to, its two
+bytes then written one at a time, and the slot copied to again from the same
+source had the second COPY, which restores the slot, silenced. The writes of
+every variable whose piece intersects the high's piece count as intervening
+(`kuna_overlapwrites.rs (overlapping_writes)`), except those of ops already
+marked non-printing: a PIECE or SUBPIECE view of storage its inputs occupy
+writes nothing.
 
 The copy marker also runs
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_undefinedcopy.rs` for trim
@@ -1390,6 +1532,17 @@ rewrite `LOAD/STORE` through a spacebase-relative pointer into direct
 affine by `ActionStackPtrFlow` (§6.5). Everything below consumes the
 `(stack, offset)` Varnodes those links produce.
 
+A type-locked signed or unsigned integer parameter in the exact stack-pointer
+register storage (same address and width) represents the incoming SP value.
+`Funcdata::spacebase` leaves it out of stack-frame promotion, so arithmetic on
+that value does not become the address of a synthetic local. The whole frame is
+then addressed through that value: a function that also pushes, spills or keeps
+locals through SP gets no frame locals, and those accesses print as memory
+relative to the parameter (`*(int *)(input_sp - 0xc) = 0x2a`). Inferred inputs,
+partial-width or offset declarations, and parameters of any other type (a
+pointer, a float, an undefined word) still use the ordinary stack model. The
+parameter check is limited to the architecture's stack space.
+
 **Keeping non-locals out** (`decompiler/crates/kuna-decomp/src/p4_calls/coreaction_protos.rs
 (ActionRestrictLocal)` → `funcdata_spacebase.rs (Funcdata::restrict_local)`,
 in `mainloop`). Stack storage that belongs to someone else is marked
@@ -1546,7 +1699,11 @@ When several highs carry the same printed name, `decompile_drive.rs
 byte range is contained by the reported variable, and admits an address constant
 only when it names the variable's base. Name plus containment prevents a
 fragment from a neighbouring frame object from acquiring the array's lines while
-preserving aggregate and element uses.
+preserving aggregate and element uses. A frame local the C shows only by address
+on a line (`waitpid(a0,&stat_loc,0)`) adds that line and, when the reference
+sits on the instruction that computes the address, that instruction, as chapter
+09 describes for
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_localrefs.rs (LocalReferences)`.
 
 **Reporting the declarations outside the frame.** The
 sections above report the parameters and the stack frame. At -O0 that is every
@@ -1739,6 +1896,53 @@ escaping address print as two variables, `v1 = …; consume(&Stack00000000000000
 With the spec's ranges the escaping address makes the slot an open range up to
 the end of the home area, the `code *local_res18 [2]` the stock decompiler
 prints, and a spill there that nothing reads is a dead local store.
+
+**An address-taken slot no parameter claims
+(`decompiler/crates/kuna-decomp/src/p6_variables/kuna_paramareaslot.rs`, always
+on).** Clearing the parameter range out of `MapState` leaves every slot there to
+a parameter symbol, so a slot the final prototype does not claim had no symbol
+at all. That is an incoming stack slot past the recovered parameters which the
+function uses as scratch, typically as an out-parameter it hands a callee: the
+`PTRSUB(spacebase, #off)` that takes its address printed as raw storage while
+its reads and writes printed as a separate, never-assigned variable,
+`fill(a0,0,0x10,&Stack0000000000000038); v1 = *(code **)(*v2 + 8);`. Once
+`ActionInputPrototype` has fixed the prototype, `name_local_highs_angr` maps
+each such slot as a local, right after `link_proto_params` and before any high
+is named. A slot qualifies when a stack `PTRSUB` resolves to it and every use of
+every such address hands it on whole, as a call argument or as a stored value
+(an address that feeds arithmetic or a comparison indexes an object whose extent
+the slot's own accesses do not show, such as an `fd_set` walked a word at a
+time). The slot must lie in the parameter range and in the local scope's window,
+no symbol (a parameter's included) may overlap it, and some Varnode starting
+there must be defined or read by an op other than an `INDIRECT`, so the body
+prints it. Every variable holding such a Varnode must take its name from the
+slot: its name representative is stored there, so the naming walk binds it to
+the new symbol rather than to a register it was merged with. It must also keep
+its declared type: a variable with no symbol is declared at its merged type
+representative's type, a mapped one at its first address-tied member's, and a
+slot whose variable would switch between the two (a register-merged value that
+holds a string in one place and a `re_pattern_buffer *` in another) stays
+unmapped. And the slot must be one scalar: no Varnode straddles either end of
+it, and no other Varnode or other referenced address starts inside it. Two
+`int`s initialized by one 8-byte store and passed as `&optval, &optlen`
+therefore stay unmapped rather than becoming one 8-byte local with a reference
+into its middle. The test sees only the body's own accesses, not the callee's:
+a record whose other fields only the callee touches, or that the body writes
+one field at a time with each store ending where the next begins, maps as its
+first field (a `struct timeval` filled by two 8-byte stores before `select`
+maps `tv_sec`, and `tv_usec` keeps its own name). The symbol is as wide as the widest Varnode starting there and
+takes the declared type of the one variable stored there when that type has the
+same width (otherwise it is an `undefined<N>`), so the reference and the
+accesses bind to one name, `&v2` and `*v2`, and `variables` reports the slot. A
+variadic prototype maps nothing: its unclaimed slots are the variadic arguments,
+and `va_start` takes the address of the first one as the start of the overflow
+area (printed from the CFA on System V x86-64), not of a scratch local. The
+decision waits for the final prototype because during `mainloop` the parameter
+list is not yet known, and mapping the slot then would claim a stack parameter's
+storage as a local. A reference to the start of an object whose accesses all lie
+past its first byte (the callee fills a record, the body reads only a later
+field) maps nothing: there the reference keeps its storage name, as an open
+range in the local frame keeps its own.
 
 **RangeHint gathering.** Each `mainloop` pass,
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
@@ -2048,6 +2252,33 @@ elements with one 8-byte move, whose merge raises `highind` at once). Clearing
 the mark there would end the array before that element and print the loop's
 index past it. Merging slots never changes what the C computes, only how many
 declarations it has. `off` is upstream.
+
+An unindexed escape without a known dereference extent does not establish an
+array bound. Adjacent initializations can belong to a larger object, including
+a consumer-owned ABI record; the observed prefix alone does not establish its size.
+
+Runtime-stack recovery can suppress a displaced-SP index before lowering the
+allocation. While its native values are held, and after materialization,
+`Funcdata::restructure_varnode` retains the preceding unlocked byte-array views
+only through `kuna_arrayextent.rs (preserve_stackalloc_bytes)`: a view is capped
+by its current contiguous one-byte writes, its preceding extent and the mapped
+frame. A live non-creation `INDIRECT` carrying a nonconstant byte from different
+storage preserves a propagated write, as in `gather_varnodes`; same-slot and
+creation markers alone do not. Gaps, wider writes, independent preceding symbols, direct reads,
+locked types or guards, and indexed hints stop preservation. Unindexed escaped
+addresses inside that already-existing written interval share the same fixed
+byte array; no preceding view means no new runtime-slot grouping. The preceding
+layout is not evidence of the original source object's size: an inferred
+twelve-byte view with six written bytes becomes six bytes, never padded to
+eight or twelve. This preservation is confined to active or materialized
+runtime-stack recovery and does not change `arrayextent`'s ordinary eligibility.
+Views larger than 257 bytes are left unchanged; this is the bounded scope of
+this preservation proof, not a claim that larger byte arrays are invalid.
+If the first byte without a direct or propagated write still has a live
+`INDIRECT` side effect and a compatible fixed-byte hint, the short prefix
+does not account for all observed storage. No hints are changed: runtime-stack
+recovery is withdrawn and the ordinary analysis restarts without it. This
+does not infer a callee-filled tail or assign a new historical extent.
 
 Unindexed escaped frame storage does not grow merely because an adjacent
 word is initialized.
@@ -2520,10 +2751,22 @@ The local holding a reach's base must also be able to hold it
 integers or unknowns, which ends at the next local and which the store writes by
 byte (`v1[i]`, `((char *)v5)[i]` for the `int4 v5[4]` an ARM word read gives), or,
 for a bounded reach, a float local; in both cases holding all of a bounded
-reach. Any other local is spoiled: a scalar has a fixed size an unbounded index
-can run past, and an array of other elements may not be indexable by byte at
-all (a 16-byte SSE zero-initializer at the base types the buffer `undefined16
-v1[2]`, printed as `v1[0][a0 % 0x18] = a1`, which does not compile). A float
+reach. A 1-, 2-, 4- or 8-byte integer or unknown scalar counts as a one-element
+array of its type. It is what the open range at the base becomes when the next
+local starts one element above it: an ARM handler that saves its second
+argument with `push {r0, r1, r4, lr}` above a 4-byte buffer it zeroes with a
+word store maps the buffer as `uint4 v5` below `uint4 v6`, and the walk writes
+it by byte (`v2 = &v5; ... *(uint1 *)v2 = *a0;`). An unbounded index can run
+past it as past any array that ends at the next local, and the slot check above
+withdraws the guard when anything a guard INDIRECT names lies there. Spoiling
+such a scalar would print the unguarded analysis, which reads the value stored
+before the indexed store in place of the bytes it writes: the zero folds into
+the byte read and deletes the test and call after the walk, and an x86-64
+`((char *)&v1)[a0] = a1` into an `unsigned short v1 = 0x1234` returns
+`0x1234`. Any other local is
+spoiled: an array of other elements may not be indexable by byte at all (a
+16-byte SSE zero-initializer at the base types the buffer `undefined16 v1[2]`,
+printed as `v1[0][a0 % 0x18] = a1`, which does not compile). A float
 piece is spoiled when no single local covers it, or when its local is read as
 an integer while a member of that variable is typed float
 (`kuna_storereach.rs (read_only_as_float)`): such a read prints as a cast,
@@ -3702,6 +3945,11 @@ COPY or arithmetic operations after lifting, so the ordinary STORE-only alias
 check is insufficient. Known frame ranges use byte overlap; unresolved pointers
 may observe locally aliased storage, while literal global addresses cannot name
 this frame. Marker versions are not writes. The check is enabled by stackviews.
+In a recovered body whose policy asks for it (`BodyPolicy::loads_before_frame_writes`,
+chapter [10](10-deobfuscation.md)) it is always on and counts every write of an
+address-tied frame Varnode: a devirtualized body's frame writes are direct
+COPYs, its reads go through computed addresses, and a read with two uses was
+printed inside both, the second after a write of the slot it reads.
 
 The bounded local policy (always on) is
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_localstackviews.rs`.

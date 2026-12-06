@@ -66,9 +66,9 @@
 <stringmatch name="FATALCHAIN #1: off prints reply as a ladder that returns innermost" min="1" max="1">^        return;$</stringmatch>
 <stringmatch name="FATALCHAIN #2: the default prints reply's chain as one condition" min="1" max="1">^  if \(\(\(v1\) \|\| \(v1 = put\(a0,v[0-9] &amp; 0xffffffff\), v1\)\) \|\| \(v1 = put\(a0,v[0-9] &amp; 0xffffffff\), v1\)\)$</stringmatch>
 <stringmatch name="FATALCHAIN #3: the default makes the no-return call the body" min="1" max="1">^    fatal\(v1,"reply"\); // no-return$</stringmatch>
-<stringmatch name="FATALCHAIN #4: off nests twice's second chain inside the first" min="1" max="1">^      fatal\(v1,"second"\); // no-return$</stringmatch>
-<stringmatch name="FATALCHAIN #5: the default prints twice's first chain as one if" min="1" max="1">^  if \(\(v1\) \|\| \(v1 = put\(a0,v3 &amp; 0xffffffff\), v1\)\)$</stringmatch>
-<stringmatch name="FATALCHAIN #6: the default prints twice's second chain as one if" min="1" max="1">^  if \(\(v1\) \|\| \(v1 = put\(a0,\*a0\), v1\)\)$</stringmatch>
+<stringmatch name="FATALCHAIN #4: off nests twice's second chain inside the first" min="1" max="1">^      fatal\(v2,"second"\); // no-return$</stringmatch>
+<stringmatch name="FATALCHAIN #5: the default prints twice's first chain as one if" min="1" max="1">^  if \(\(v1\) \|\| \(v1 = put\(a0,v4 &amp; 0xffffffff\), v1\)\)$</stringmatch>
+<stringmatch name="FATALCHAIN #6: the default prints twice's second chain as one if" min="1" max="1">^  if \(\(v2\) \|\| \(v2 = put\(a0,\*a0\), v2\)\)$</stringmatch>
 <stringmatch name="FATALCHAIN #7: the default prints the rest of twice after the chains" min="1" max="1">^  return \*a0;$</stringmatch>
 <stringmatch name="FATALCHAIN #8: wide's test with four calls in front keeps its ladder" min="1" max="1">^  fatal\(v1,"wide"\); // no-return$</stringmatch>
 <stringmatch name="FATALCHAIN #9: off nests compose's rest inside the -O0 ladder" min="1" max="1">^        sink = \*a0;$</stringmatch>

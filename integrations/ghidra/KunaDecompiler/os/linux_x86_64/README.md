@@ -36,7 +36,13 @@ binary, with the same name, into the matching directory before zipping:
 
 Directory names are Ghidra's `Platform` enum names (`Ghidra/Framework/Generic/src/main/java/ghidra/framework/Platform.java`) — note the underscore before `64` on the arm variants (`linux_arm_64`, `mac_arm_64`).
 
+The two Linux directories may hold a second binary, `kuna_ghidra_static`: a static
+(musl) build that needs nothing of the host's C library. The plugin spawns it when
+`kuna_ghidra --version` does not run, which is what happens to a glibc build on a
+system whose glibc is older than the build machine's, or that has none at the usual
+path. Without it the plugin uses `kuna_ghidra` whatever happens.
+
 A local `build.sh` run only stages the host's platform; the other directories may
 simply not exist. Release CI (the `ghidra-ext` job in
-`.github/workflows/release.yml`) stages all five before zipping, so the published
-extension zip works on every platform.
+`.github/workflows/release.yml`) stages all five, and both Linux builds, before
+zipping, so the published extension zip works on every platform.

@@ -40,7 +40,10 @@
     persistcalls_sem_x86_64's snipsys is the return-register control: a
     void function that ends `syscall; jmp f1`, where f1 only increments
     globals. A body that only reads memory keeps argument registers alive,
-    not RAX, so the syscall's RAX is not snipsys's return value.
+    not RAX, so the syscall's RAX is not snipsys's return value. f1 writes
+    memory and never RAX, but `jmp f1` is a tail call, and a function returns
+    its tail callee's result or nothing (kuna_callkeep.rs (is_tail_call)), so
+    no value is kept across it and f1 itself is given no result.
 
     Stage: P3 heritage call guards and P4 argument recovery
     (kuna_calleepreserves.rs, kuna_calleescratchbody.rs). A strict fix with
@@ -88,4 +91,5 @@ e89bffffff8b7b048903e891ffffff8943045bc3
 <stringmatch name="CALLEEPRESERVESARGS #4: no edx local is read without being assigned" min="0" max="0">// edx</stringmatch>
 <stringmatch name="CALLEEPRESERVESARGS #5: control, a register the next callee never reads is not its argument" min="1" max="1">^  fill\(a0 \+ 1\);$</stringmatch>
 <stringmatch name="CALLEEPRESERVESARGS #6: control, a load-only leaf keeps no RAX for a void caller to return" min="1" max="1">^void snipsys\(</stringmatch>
+<stringmatch name="CALLEEPRESERVESARGS #7: and f1 is given no result" min="0" max="0">= f1\(</stringmatch>
 </decompilertest>

@@ -94,7 +94,7 @@ fn the_default_names_the_locals_and_numbers_them_as_the_option_off_does() {
     let named = decompile(&[], &[]);
     assert_eq!(declared(&named), names(&["buf", "fd", "fd_2", "n", "v5"]), "{named}");
     assert!(named.contains("  fd = open(a0,0);\n"), "{named}");
-    assert!(named.contains("n = read(fd,buf,0x200);"), "{named}");
+    assert!(named.contains("n = read(fd,buf,0x200)"), "{named}");
     let plain = decompile(&["--mode", "reliable", "--option", "libcnames", "off"], &[]);
     assert_eq!(declared(&plain), names(&["v1", "v2", "v3", "v4", "v5"]), "{plain}");
     assert_eq!(lines_renamed(&named, &[("fd", "v1"), ("fd_2", "v2"), ("n", "v3"), ("buf", "v4")]).len(), plain.lines().count());
@@ -188,11 +188,11 @@ fn a_directive_reaches_the_same_local_in_every_mode() {
 fn a_local_a_rename_took_its_library_name_from_prints_its_number() {
     let code = decompile(&[], &["name v5 n"]);
     assert_eq!(declared(&code), names(&["buf", "fd", "fd_2", "n", "v3"]), "{code}");
-    assert!(code.contains("v3 = read(fd,buf,0x200);") && code.contains("n += write(fd_2,buf,v3);"), "{code}");
+    assert!(code.contains("v3 = read(fd,buf,0x200)") && code.contains("n += write(fd_2,buf,v3);"), "{code}");
     let code = decompile(&[], &["name v5 n", "name v3 got"]);
-    assert!(code.contains("got = read(fd,buf,0x200);") && code.contains("n += write(fd_2,buf,got);"), "{code}");
+    assert!(code.contains("got = read(fd,buf,0x200)") && code.contains("n += write(fd_2,buf,got);"), "{code}");
     let code = decompile(&[], &["name v5 n", "name n total"]);
-    assert!(code.contains("n = read(fd,buf,0x200);") && code.contains("total += write(fd_2,buf,n);"), "{code}");
+    assert!(code.contains("n = read(fd,buf,0x200)") && code.contains("total += write(fd_2,buf,n);"), "{code}");
     renames_only(&["name v5 fd_2", "name v2 second"], &[("fd_2", "v5"), ("second", "fd_2")]);
 }
 
@@ -250,14 +250,14 @@ fn a_library_name_never_shadows_a_type_and_the_printed_c_runs() {
             let out = Command::new(cc)
                 .args(["-std=gnu11", "-w", level, "-c", "-o", reference.to_str().unwrap(), source.to_str().unwrap()])
                 .args(["-Dstamp=s_stamp", "-Dmain=fixture_main"])
-                .output()
+                .capped_output()
                 .expect("spawn the C compiler");
             assert!(out.status.success(), "{cc} {level} rejected the fixture source:\n{}", String::from_utf8_lossy(&out.stderr));
             let out = Command::new(cc)
                 .args(["-std=gnu11", "-w", level, "-o", exe.to_str().unwrap(), printed.to_str().unwrap()])
                 .arg(reference.to_str().unwrap())
                 .args(common::CC_GCC15_DEMOTE)
-                .output()
+                .capped_output()
                 .expect("spawn the C compiler");
             assert!(out.status.success(), "{cc} {level} rejected the printed C:\n{}\n{text}", String::from_utf8_lossy(&out.stderr));
             let run = Command::new(&exe).env("TZ", "UTC").capped_output().expect("run the round trip");

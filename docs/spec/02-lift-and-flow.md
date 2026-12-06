@@ -33,6 +33,12 @@ reaches the architecture only through the
 live implementation is
 `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (ArchFlowEnv)`.
 
+Instruction and byte queries over a headerless raw image use the caller's
+SLEIGH language and file mapping without adding function entry points. Their
+walks and mapping checks use byte offsets; input and reported CODE addresses
+use the language's address units. Byte counts and lifted varnode offsets are
+not rescaled.
+
 PPC32 `blr` and its conditional forms are not necessarily ABI returns: LR can
 hold a locally computed code address. Before return processing discards that
 target, `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppc32lrflow.rs (classify)`
@@ -110,7 +116,9 @@ slot, and a store to an unknown offset may reach any slot. Temporaries are
 dropped on edges that leave an instruction; a temporary read after such a drop
 without being written again is unknown. If no LR return can see a fully known
 LR on any path, the round has no site, and the multi-state fixed point does
-not run.
+not run. A build with debug assertions that runs the engine in-process, with no
+remote host, runs it all the same for each such function with an LR return and
+requires it to find no site.
 
 In 64-bit code spaces, SLEIGH display operands marked as code addresses retain
 that interpretation through their nested display subtables. Their evaluated bit patterns
@@ -247,6 +255,42 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
+compare the first register against the doubleword at the base address and
+the second against the doubleword at base plus eight, in both byte orders.
+On a match the replacement pair is stored in that same order. Both outcomes
+write the old words back to the expected pair. When a pair ends in XZR,
+that operand reads as zero and discards writeback.
+
+The AArch64 SVE scalar counts `CNTB`, `CNTH`, `CNTW` and `CNTD` overwrite
+the destination X register. Each element width has its own user operation
+taking the encoded predicate pattern and the decoded multiplier. The active
+vector length stays implicit in that operation. Scalar increments and
+decrements also take the previous value of the destination.
+
+Single-predicate `WHILELO` takes two unsigned W or X bounds and the
+encoded element size (log2 bytes). Its predicate user operation overwrites
+the destination. N is set when the first bound is below the limit, Z is its
+inverse, and V is clear. C is set when the active prefix does not fill the
+vector. The lift compares the unsigned distance between the bounds with
+the current lane count, obtained from `CNTB ALL` and the element size.
+Dead-code removal drops the native AArch64 byte-count query when its
+result is unused. A live count still reads the current vector length.
+
+Contiguous single-register `LD1W {Zd.S}, Pg/Z` defines the full modeled Z
+register. Both word-load user ops take the governing predicate, scalar base
+and displacement separately. `SVE_ld1w_s_vl` scales its sign-extended
+displacement by the current vector length in bytes. `SVE_ld1w_s_index`
+scales its 64-bit index by four. Both add the offset modulo 2^64 and zero
+inactive lanes. `SVE_dup_s` broadcasts one W register or WSP into all
+modeled word lanes. Its result can be discarded when overwritten.
+
+The unpredicated SVE2 `EOR3 Zdn.D, Zdn.D, Zm.D, Zk.D` reads the old
+destination and both other Z registers, even when register numbers coincide.
+It lifts to two bitwise XORs over the full Z register in the language model.
+The model gives each Z register 32 bytes. It does not vary that width with the
+hardware vector length.
+
 The AArch64 sign-extending byte and halfword loads with a `W` destination
 (`ldrsb`, `ldrsh`, `ldursb`, `ldursh`, `ldtrsb` and `ldtrsh`, in every
 addressing form) sign-extend the loaded value to 32 bits and zero bits 63:32
@@ -346,6 +390,12 @@ The non-annulled register branches (`brz`, `brlez`, `brlz`, `brnz`, `brgz`,
 that register keeps its new value without changing the branch. Annulled forms
 already tested the register first. This is a SLEIGH correctness repair,
 without an inference option.
+
+A SPARC direct `call` whose executed delay slot restores the caller's window
+or overwrites `%o7` can return through that link instead of continuing at the
+instruction after the slot. When the slot proves this case, the lift keeps
+the slot effects, the call and the return, but supplies no local continuation
+to listing or decompilation. This does not mark the callee as non-returning.
 
 PowerPC `lwarx` sets the reservation (`RESERVE`, its length and its address)
 before loading the word, as the ISA constructor does. `stwcx.` and `stdcx.`
@@ -960,6 +1010,32 @@ itself
 `__thiscall` or `__stdcall` import pops what its declaration says instead of
 what the push run in front of it suggests.
 
+(kuna `elfgotimports`) A CALLIND through an ELF import's `GLOB_DAT` slot is
+made direct there as well when the FunctionSymbol at the slot is no-return
+(01, `noreturn_known`)
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_msvcimportcall.rs
+(noreturn_import_slot)`). The match is the same one: the target is the word the
+call's own instruction reads from a constant address, and that address is in the
+set the analysis commit recorded after it committed the no-return facts
+(`noreturn_import_slots`) and is painted external. In an x86 shared object or
+PIE, the call's own instruction must not read the slot by an absolute address
+(`kuna_x86gotslot::can_bind_import`): an absolute word with the slot's
+link-time VMA is a different word once the image loads elsewhere. The
+instruction is decoded past its prefixes (`bnd`, `notrack`, REX). A
+RIP-relative operand must resolve to the slot, and a register-based one (i386
+PIC's `call *exit@GOT(%ebx)`, a slot loaded into a register first) moves with
+the image and binds. The later indirect-call resolution applies the same check
+before adopting an external function's no-return prototype. `ActionDeindirect` restarts
+the function for every no-return callee it resolves. A `-fno-plt` x86-64 image
+calls `__stack_chk_fail` through its slot (`call *__stack_chk_fail@GOTPCREL(%rip)`)
+in nearly every function that has a stack protector, so that restart doubled the
+work on such an image. Made direct here, the call ends the flow the way a call to
+the import's PLT stub does, and the function's other calls are decompiled as they
+are without the no-return fact. A call whose slot address is not a constant of its own
+instruction (an AArch64 `ldr` and `blr`, clang's `-O0` `mov` and `call *%rax`,
+an i386 `call *f@GOT(%ebx)`) is not matched and is still resolved at
+`ActionDeindirect`.
+
 (kuna `--assert callee`) The reader can plant the same indirect override. A
 front-end parks `call site -> callee entry` facts on the architecture, keyed
 by the entry of the function that holds the call, and
@@ -1168,6 +1244,27 @@ an indirect GOT jump; jump-table recovery fails on it and the function renders
 a `(*dat_...)(...)` computed call with a `"Treating indirect jump as call"`
 warning. Two datatests (Long double #1/#2) opt out per-test.
 
+**Explicit call resumes.** An unconditional direct branch immediately after
+`CALL` or `CALLIND` in the same instruction's p-code is followed as the call's
+explicit resume edge, even if its destination is also a known function entry.
+`flow.rs (FlowInfo::tail_call_kind)` declines that `CPUI_BRANCH` before the
+extent check, so neither tail-call rule claims it. A conditional branch after a
+call still makes a separate flow decision, and so does a branch after
+`CALLOTHER`. A jump in a different instruction can still be a tail call. A
+no-return call never reaches its branch: the halt planted after the call ends
+the instruction first. No vendored constructor emits a call and then a `goto`:
+SPARC `call` resumes through `if (didrestore==0) goto inst_next`, a
+`CPUI_CBRANCH`. The shape comes from a call-class instruction in a delay slot.
+A SPARC `ta` or `t<cc>` (lifted as `call [sw_trap(..)]`) in the delay slot of
+`ba` or an annulled branch returns to that branch's target. Before this rule, a
+function declared at that target, as discovery declares one after a call,
+printed as a second call. If the target really is another function, the
+follower now walks into its body. No genuine case occurs in 357 Debian
+SPARC32/SPARC64 images. `tests/stages/kuna-sparc-trap-resume.xml` pins the
+SPARC case. `decompiler/crates/kuna-cli/tests/post_call_resume.rs` pins
+direct and indirect resumes, a separate tail `jmp` and a same-instruction
+conditional tail on a test processor.
+
 **Bounded conditional tails.** With an explicit extent, a machine-address
 `CPUI_CBRANCH` to another known function's entry outside that extent is the
 conditional form of the same direct tail. Both `on` and `direct` recover it
@@ -1184,11 +1281,34 @@ An entry inside the asserted extent stays local, and a target that is unknown,
 mid-function, self-directed, or a relative p-code destination is never recovered
 by this rule. It does not infer conditional tails from frame teardown. A
 conditional with remaining p-code in its instruction keeps the original flow,
-as does an unbounded conditional. `off` retains clipping for an out-of-extent
-conditional even when its target is declared. A false edge that itself crosses
-the bound still receives the missing halt and out-of-bounds warning.
+as does an unbounded conditional, except into an import stub (below). `off`
+retains clipping for an out-of-extent conditional even when its target is
+declared. A false edge that itself crosses the bound still receives the missing
+halt and out-of-bounds warning.
 `tests/stages/kuna-conditional-tail.xml` pins argument order, both direct modes,
 backward value-returning tails, no-return callees, inlining, and these refusals.
+
+**Conditional tails into import stubs.** Discovery can name an address-taken
+block inside a function as an entry, so without an extent a conditional jump to
+an entry may stay within the function, which is why an unbounded conditional
+keeps its flow. An import stub is never the function's own code: a known entry
+whose first instruction, after an optional `endbr`, is an indirect jump through
+a slot at a fixed address, read directly or loaded from a constant address, as
+a PLT entry's `jmp *slot(%rip)`, a `.plt.sec` entry's `endbr64; bnd jmp
+*slot(%rip)` or a PE thunk's `jmp [iat]`. A conditional jump to one is
+therefore recovered as a conditional tail even in an unbounded function, under
+`on` and `direct` alike, so `jne free@plt` calls `free` instead of following
+the jump into the stub and printing its jump through the slot as an unnamed
+indirect call. The stub is recognised from the instruction's raw p-code,
+decoded out of band only under `on` and `direct`, so a stub that loads its slot
+through more than one instruction, as an AArch64 PLT entry does, is not
+recognised. The call and the return planted after it share the jump's
+address, as they do for a bounded conditional, so a later pass that asks
+whether a call is a tail call (a live RETURN at the call's address) sees one,
+and a value left in the return register before the jump is never printed as
+surviving the import call. `tests/stages/kuna-conditional-tail-stub.xml` pins
+the call, the flow under `off`, the refusal of a non-stub entry from an
+unbounded function, and a value left in `rax` before the jump.
 
 `option tailcalljump` takes three values. `off` disables the rule, `direct`
 applies it to direct jumps only, and `on` (the default) also applies it to a
@@ -1366,6 +1486,7 @@ a back-edge, as in `tailcalljump`) nor an address this function has already
 decoded (already-decoded blocks are live flow, whatever the stack looks like).
 The rewrite is the one `tailcalljump` already drives in the BRANCH arm of
 `flow.rs (FlowInfo::xref_control_flow)`; `flow.rs (FlowInfo::tail_call_kind)`
+declines an explicit call resume, then
 checks the caller-declared extent before asking either tail-call rule, then asks
 `tailcalljump` first for eligible targets. A known eligible target keeps that
 path and warning text, and a `tailcallframe: recovered tail call` warning
@@ -1802,10 +1923,44 @@ both absent on a table built without
 BRANCHIND is destroyed. After a `__WARN` the instruction falls through, exactly
 as the trap handler resumes it; after a `BUG()` the flow plants the artificial
 no-return halt a call that never returns gets, as `brktrap` does. A trap the
-table does not name (an `__builtin_trap`, a KGDB or kprobes breakpoint) keeps
-its rendering, and an image with no `__bug_table` pays one empty-list test per
-BRANCHIND. The AArch64 `#0x800` the previous paragraph leaves alone is matched
-here only through a table entry. Exercised by `tests/stages/kuna-kernelbug.xml`.
+table does not name (an `__builtin_trap`, a KGDB or kprobes breakpoint) is left
+to `brktrap` on AArch64 and to `udtrap` (next paragraph) on x86, and an image
+with no `__bug_table` pays one empty-list test per BRANCHIND. The AArch64
+`#0x800` the previous paragraph leaves alone is matched here only through a
+table entry. Exercised by `tests/stages/kuna-kernelbug.xml`.
+
+**(kuna) A compiler's x86 `ud2` or `ud1` trap ends the flow — always on,
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_udtrap.rs
+(is_ud_trap_branchind)`.** x86 SLEIGH lowers each undefined instruction as
+AArch64 lowers `brk`: `target = invalidInstructionException(); goto [target];`
+(`ia.sinc`, `:UD0`, `:UD1`, `:UD2`). A trap the `__bug_table` does not name
+therefore took the jump-as-call path, and its function returned whatever the
+call leaves in `rax`: clang -O2's `add edi,esi; jo 1f; mov eax,edi; ret; 1: ud2`
+(an `__builtin_add_overflow` checked add ending in `__builtin_trap`) returned
+`(*v1)()` on its trap path, and `free(p); __builtin_trap();` read as a free
+followed by a call to somewhere unknown. That return is false: the processor
+raises `#UD` at the instruction, and the process dies with `SIGILL`. A compiler
+emits an undefined instruction only where control must not continue: `ud2` is
+`llvm.trap` (clang's `__builtin_trap`, Rust's `abort`) and GCC's
+`__builtin_trap`, and `ud1` is `llvm.ubsantrap` (`-fsanitize-trap`). So the fix
+carries no option. Decision rule, asked in `FlowInfo::xref_control_flow` after
+the `kernelbug` and `brktrap` matches: a BRANCHIND that jumps through exactly
+the storage an `invalidInstructionException` CALLOTHER with no operand wrote in
+the same instruction, with no other write of that storage in between
+(`kuna_brktrap.rs (trap_producer)`). The one exception is a `ud2` followed by
+the bytes `xen` or `kvm`
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_udtrap.rs
+(is_emulation_prefix)`): that is Xen's `XEN_EMULATE_PREFIX` or KVM's
+forced-emulation prefix, after which the hypervisor emulates the next
+instruction and resumes, so it keeps the jump-as-call. The matched BRANCHIND
+becomes the artificial no-return halt a call that never returns gets, as for
+`brktrap`; the CALLOTHER stays and prints as an `invalidInstructionException();`
+statement, and the trap path contributes no return value. A kernel can also
+resume past a `ud1` sanitizer trap (`CONFIG_UBSAN_TRAP`) or a kCFI `ud2` under
+`CONFIG_CFI_PERMISSIVE`, which no `__bug_table` names; those end the flow here
+too. Only the x86 specs define `invalidInstructionException`; elsewhere the
+lookup of its user-op index fails before any op is walked. Exercised by
+`tests/stages/kuna-udtrap.xml`.
 
 **(kuna) The x86-64 `SYSCALL` user-op's ABI effects — `option x64syscall`,
 default `on`, x86-64-gated (DIV-152),
@@ -2154,7 +2309,7 @@ are recorded in
 [`docs/features/ghidra-v850-register-lookup/analysis.md`](../features/ghidra-v850-register-lookup/analysis.md).
 
 **(kuna) Computed return-register jumps — `option returnbranch`, default on,
-`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (computed_target)`.**
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (return_target)`.**
 A SLEIGH spec marks a jump through the return register as RETURN whatever the
 register holds, so MIPS code that loads a constant code address into `$ra` and
 executes `jr $ra` ended the function there and dropped what it reached. At the
@@ -2432,7 +2587,9 @@ that is a return, not a switch (`RecoveryMode::FailReturn`).
 Failure demotes: `flow.rs (FlowInfo::truncate_indirect_jump)` rewrites the
 BRANCHIND to a RETURN (`fail_return`, warning `"Treating indirect jump as
 return"`) or to a CALLIND with an artificial RETURN after it (`fail_normal`,
-warning `"Treating indirect jump as call"`; `fail_thunk` silently; a
+which marks the call's `FuncCallSpecs` a bad jump table so the warning
+`"Treating indirect jump as call"` is published only if that call survives
+simplification, chapter 9; `fail_thunk` silently; a
 CALLOTHER-computed target additionally marks the halt no-return) (unreachable today: nothing produces the CALLOTHER failure, see above). This is the
 failure mode every rescue below is fighting for: one unbounded table turns a
 switch into an opaque computed call.
@@ -2551,13 +2708,41 @@ the case targets.
    proof. Each selector value is then emulated in order with its LOADs
    collected; the first one that reads a byte of the map ends the table, and
    the earlier values keep their rows. A table whose first row already lies
-   in the map is left alone. The `selector_domain.S` fixture places a
-   three-row table directly before its byte map, as MSVC lays out its
-   two-stage tables; with a 70,000-entry or writable map, rows 3 to 255 were
-   read from the map and from the bytes after it, and flow left for the
-   addresses they named. Only the selector's own map ends the table: a map
-   placed before the table, another switch's map after it, or padding between
-   table and map is still read as rows.
+   in the map is left alone. When no guard bounds any upstream index, the
+   map's extent is unknown but its start is not:
+   `kuna_bytemaprows.rs (map_base)` takes the constants in the selector LOAD's
+   address (their sum, when the rest of the address is one term), and the map
+   runs up from there. A row read at or past that base is read from the map,
+   as before, unless the compiler folded the index's normalization into the
+   constant (`map - 2 + tag`, or gcc's `movzbl cls-97(%rdi)`), which puts the
+   table's last real rows past the base. So a row there ends the table only
+   when it lands outside the function's own code (between its entry and the
+   next known entry, in its section, `kuna_bytemaprows.rs (own_code)`) and
+   every byte it reads is a selector value below its own
+   (`kuna_bytemaprows.rs (map_bytes)`), as each map byte names a row already
+   kept. A real row that lands outside the function, such as a case gcc moves
+   to the function's split-off `.cold` part below its entry, holds an address
+   or an offset instead and is kept: with the destination test alone, gcc
+   -O2's `switch (cls[c - 'a'])` with an unreachable default ended at its
+   first cold case and lost the cases after it. A row that comes back below
+   the base after one past it leaves the table alone. The cut also runs after
+   a proven domain: an index whose range only its width bounds (a byte tag
+   read straight from memory) reads a shorter map's following bytes as map
+   values, and their rows lie in the map. Before this, a two-stage table whose
+   bounds check the guard analysis did not find (in the stage fixture the
+   check is repeated on both arms of two branches before the dispatch) kept
+   all 256 values of the map byte. In a 34 MB image the rows read from the map
+   named code all over it, mostly below the function where the run-on cut
+   keeps them, and the flow decoded that code for up to 90 seconds, or until
+   the budget stopped it (#1157). The `kuna-bytemap-noguard.xml` stage pins
+   the plain base, the folded base, the byte tag and a folded table with a row
+   in a split-off part. The `selector_domain.S` fixture places a three-row
+   table directly before its byte map, as MSVC lays out its two-stage tables;
+   with a 70,000-entry or writable map, rows 3 to 255 were read from the map
+   and from the bytes after it, and flow left for the addresses they named.
+   Only the selector's own map ends the table: a map placed before the table,
+   another switch's map after it, or padding between table and map is still
+   read as rows.
    **Stranded rows.** The smallest range can belong to a variable in front of
    a map: in `switch (map[mode])` one guard bounds `mode` and a second bounds
    `map[mode] - 8` to the table, and `mode`'s range is the smaller. A value of
@@ -3101,7 +3286,10 @@ strand phi state:
   `JumpTable` (signed labels recorded from the cascade's controlling comparisons)
   carrying a `JumpModelTrivial`, and sweeps the orphaned compare spine via
   unreachable-block removal. Heritage then rebuilds SSA over the corrected CFG
-  and the ordinary structurer/printer emit the switch.
+  and the ordinary structurer/printer emit the switch. The record also keeps the
+  `kuna_unoptimized` verdict of the pass that read the compare tree, and the
+  install hands it to the restarted pass before heritage (chapter 03), since
+  that pass's own evidence would describe the rewrite.
 
   Label interpretation is recovered with the structure rather than inferred
   later from case bits. `INT_SLESS`/`INT_SLESSEQUAL` range nodes prove signed
@@ -3440,6 +3628,111 @@ decbench corpus's unoptimized functions the polarity separates 841 of 842
 x86-64 switch cascades and every Thumb one from the if-chains. `option loweredswitch on` restores the shape rule everywhere, and
 `linear`, `tree` and `all` widen the shape rule without reading the record.
 
+### A switch lowered to a bit test (part of `loweredswitch auto`)
+
+gcc lowers a switch whose cases share a few bodies to one unsigned range check
+of `x - min` and a test of one bit of a constant mask per body, at `-O0` as
+well as optimized; with two or three bodies `1 << (x - min)` is computed once
+and masked once per body, the last test's clear edge going to the default:
+
+```text
+switch (t) { case 2: case 6: case 10: case 11: return 1; } return 0;
+cmp eax,11 ; seta dl ; test dl,dl ; jne D ; mov edx,0xc44 ; shr rdx,cl ; ... ; je D
+```
+
+Bit `i` of a mask sends `min + i` to its body, so the mask lists the case
+values. An unoptimizing gcc tests a value against a mask only when it lowers a
+switch, so in a function the detector of chapter 03 calls unoptimized the bit
+test is the source's switch, and under `auto` it re-rolls there.
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_bitswitch.rs (recover)` runs
+when detection records no other cascade, and once more on the pass over an
+installed switch of another cascade. A node is a conditional branch whose
+condition is computed from one value `x` and constants alone, through copies,
+extensions, truncations, arithmetic, logic, shifts and compares, which
+`kuna_bitswitch.rs (eval)` computes exactly; a bit node shifts a constant by an
+amount computed from `x`. The tree at a head takes every node over `x` that a
+node of the tree branches to and that computes nothing else, and a tree with a
+bit node is evaluated at every value of `x` that can change an outcome: all
+256 for a one-byte `x`. For a wider one `kuna_bitswitch.rs (breakpoints)`
+reduces each compare to an affine map of `x` (an extension of `x` plus a
+constant, at some width) against a constant, whose outcome can change only where
+the map reaches the constant, its neighbours or a wrap point, and each shift to
+the window of values whose amount is below 64, where the 6-bit mask and a byte
+truncation change nothing. Those values, the windows and `x`'s own wrap points
+are evaluated; a value outside a window that reaches its shift refuses the
+tree, because there the shift repeats every 64 values, and every other value
+goes where the evaluated value below it goes. The default is where the values
+no test singles out go (for a byte, where most values go), and every value sent
+elsewhere is a label of the body it reaches, at most 64 and none with the
+selector's sign bit set. The labels are read off the tree rather than the mask,
+so the equality and range tests of a binary-search tree whose leaf is a bit
+test fold into the same switch.
+
+A case body or default that code before the switch also jumps to stays a case.
+openssh's `channel_still_open` continues its loop when `c == NULL` through the
+block its switch's `continue` arms reach; the structurer leaves a case with a
+predecessor outside the switch to the exit rule (chapter 08, continue cases),
+so the null test prints in front of the switch as `if (!c) continue;`, and the
+fold-entry check there keeps any fold that would move that jump from printing.
+The re-roll refused such a tree while the structurer dropped the jump instead;
+admitting it matched 10 more functions of the decbench unoptimized corpus
+(`channel_still_open` and three others of its kind in `ssh` and `sshd`).
+
+The record installs straight to its bodies
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs (Funcdata::kuna_install_lowered_switch)`),
+where two out-edges suffice (one shared body and the default), the head
+compare's operand is followed back through the subtraction of the minimum
+(`kuna_loweredswitchvalue.rs (head_compare_operand_through_offset)`, which also
+follows copies and passes x86-64's extension of a 32-bit write into its
+register), so the switch reads `x` and its labels are the case values. The
+bit test leaves the mask and the shift in `RDX` and `RCX`, which can return a
+second value or pass a third and fourth argument, so the raw value check
+(`kuna_loweredswitchexact.rs (raw_install_keeps_values_as_seen)`) takes a
+return to read only what the detection graph saw the function return, and a
+call to take a register only when it is among the first `n` parameter
+registers of its class in the prototype model, `n` the arguments the call
+passed on the detection graph; it also follows a value byte by byte, since
+`mov eax,...` writes the low half of `RAX` before extending into the rest.
+After the rewiring `kuna_bitswitch.rs (prune_condition)` deletes the head's ops
+that computed only the replaced branch, the `seta dl ; test dl,dl` an
+unoptimizing gcc materializes for the range check and what reads it, when
+nothing reads what they wrote; left in place, `DL` became a ninth byte of the
+returned value and a third argument of the calls after the switch.
+
+The raw value check reads every call of the raw p-code, and a call the
+detection graph no longer has, one simplification found unreachable, takes
+every parameter register. gnulib's `__strftime_internal`, behind `date`, `ls`,
+`du`, `find`, `tar` and a dozen more programs of the corpus, re-rolls the flag
+loop of its directives, and the shift amount left in `RCX` reaches a `fputc`
+the simplified graph dropped, so the install declines. Its restart computed the
+first pass again, on the program's largest function: 6.8% of gcc -O0 `tar`'s
+instructions. So when detection records a function's only switch, a bit test,
+on a pass that dropped a call and requested no other restart, the driver
+decides the install first
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_installprobe.rs (declines)`):
+it lifts the function again on the side, as a nested drive that publishes
+nothing, on the function's override, with its prototype cleared as the restart
+clears it and the same seeds, runs the decompile root to a start break on the
+install, and installs the record there with the install's own code
+(`kuna_loweredswitch.rs (install_records)`). When that declines, the function
+keeps the pass it has, which is what the restart printed; otherwise it
+restarts as before. The side lift matches the restart's p-code at the install
+slot but for the call-spec ids its annotations count from, on every bit-test
+record of the decbench unoptimized corpus. There exactly the 16 copies of
+`__strftime_internal` are decided this way, all declined, and no switch that
+installs pays for a side lift.
+
+A declined or withdrawn record renders as `option loweredswitch on` renders
+it, and no other cascade stands in for it. The keep pass judges the latest
+record first and counts a switch's own goto block once, as its arms
+(below). `option loweredswitch on` keeps the
+bit tests everywhere. In optimized code gcc also makes bit tests of `||`
+chains and character-class tests; forced on there, the re-roll matched 4 more
+functions on the decbench O2 corpus while changing 212, 180 of them only
+through the `int` a re-rolled callee's selector gives its callers' parameters,
+so optimized functions keep their bit tests. On the unoptimized corpus it
+matches 42 more functions and loses none.
+
 ### Where a cascade starts and what the install must keep (part of `loweredswitch`)
 
 A cascade head may hold code of its own before its compare — the call whose
@@ -3548,6 +3841,19 @@ register selector, on the variable with the most compare-only compares, whose
 install enters every case body directly and keeps every value with each raw read
 of it counted as a use: the cascade the recogniser always took and installed,
 which reads better than its compare tree even with a goto or two.
+
+A bit-test switch is recorded beside a switch already installed, so a function
+can hold two records. The latest is judged first and a withdrawal ends the
+pass, so the bit test goes without taking the earlier switch with it. The
+census leaves out a switch's own goto block: its edges are the switch's arms,
+which print once, as arms (an arm that really jumps is counted as the switch's
+`goto` case). Counted there too, every `case ...: break;` arm read as one more
+`goto`, and a correct switch printed as its compare tree instead: openssh's
+`mac_init`, or a loop whose `if (p == NULL) continue;` stands in front of a
+switch whose arms continue, return or do not return. Counting the arms once
+matched 8 more functions of the decbench unoptimized
+corpus and 4 more of the optimized one, lost none, and added no printed `goto`
+to any of the 116 functions it changed.
 
 The switch also reads its selector the way the compares it replaced did. An
 equality compare reads its operands as `int`, and a chain of equality tests with
@@ -3705,20 +4011,30 @@ last `__` of the stripped name is an exact list entry holding an `_` of its
 own, so `stub___stack_chk_fail` qualifies while `stub__stack_chk_fail_count`,
 `machine__exit` and `ui__abort` (single-word entries never take the prefix) do
 not. The callee's body is a stub (`kuna_noreturn_externmatch.rs
-(is_stub_body)`): its symbol states a size, and those bytes, every one of them
-mapped, decode as exactly one unconditional return or unconditional jump with
-no control transfer before it. And the call is the last instruction of the
-sized function symbol holding it (`kuna_noreturn_externmatch.rs
-(call_ends_function)`): its fall-through is at or past that symbol's end, so
-the compiler emitted nothing after it. The last condition is what makes the
+(is_stub_body)`): where its symbol states a size, those bytes, every one of
+them mapped, decode as exactly one unconditional return or unconditional jump
+with no control transfer before it; where it states none (a hand-written or
+patched-in stub whose `FUNC` symbol has size 0), its first instruction, every
+byte mapped, is an unconditional return, so nothing else runs from the entry
+whatever follows it. An unsized entry whose first instruction jumps does not
+qualify: without a size the jump may lead into the function's own body. And
+the call is the last instruction of the sized function symbol holding it
+(`kuna_noreturn_externmatch.rs (call_ends_function)`): its fall-through is at
+or past that symbol's end, so the compiler emitted nothing after it. Both
+lookups clear the ISA bit a Thumb or MIPS16 function symbol's address carries,
+so a sized Thumb stub is judged by its size and a Thumb caller ends where its
+symbol does. The last condition is what makes the
 rule safe. A one-instruction body is exactly what a compiler emits for an
 empty function or for a tail call to a returning one, so name and body alone
 would read a `hooks__pthread_exit(){}` or a `report__assert_fail` that jumps to
 a logger as no-return and drop the live code after every call to it; with live
 code after the call inside the caller, the call keeps its fall-through. A
-callee whose symbol states no size (an import, a bytechunk image), a body that
-runs on past its first instruction, or an instruction that runs past the
-mapped bytes is judged by the three sources above alone. Because the decision
+callee that has no body in the image or no function symbol (an import, a
+label without a function type), a body that runs on past its first
+instruction, or an instruction that runs past the mapped bytes is judged by
+the three sources above alone. So is a stub whose return also switches the
+ISA mode (`bx lr`, MIPS `jr ra`): the mode-switch user op before the return
+counts as a transfer, and only a plain return (`mov pc,lr`) is taken. Because the decision
 belongs to the call site, `is_no_return` (and with it the `bejoin` and
 `rustabi` callee queries) never reports a proxy stub as no-return.
 
@@ -4388,6 +4704,35 @@ This normalization removes no computation or memory effect. The existing
 
 Explicit BE Octeon/Plus/II/III language variants share the MIPS core while replacing the four CP2 load/store opcode meanings with bit-test branches. Their conditions are sampled before delay-slot execution. Integer extension arithmetic, comparisons, population counts and bitfield operations use ordinary p-code; II/III additionally expose indexed loads with exact width and signedness. Generic MIPS retains its opcode meanings and SPECIAL2 fallback; Octeon has no wildcard SPECIAL2 success.
 
+On the four Octeon profiles, CP0 register 14 selector 0 is EPC and register
+30 selector 0 is ErrorEPC. Both hold 64-bit exception addresses on N32 and
+N64. Both `mtc0` and `dmtc0` write the full GPR to either saved PC.
+A `dmfc0` reads all 64 bits and a `mfc0` sign-extends the low word.
+The profiles mark both saved PCs and Status volatile so successive writes
+and changes across calls remain observable. Both write widths mask Status to
+its implemented word fields. On II and III, Config1 controls the optional
+floating-point and coprocessor 2 bits.
+The register forms of `di` and `ei` use one Status sample for the returned
+value and the interrupt-enable change. On `eret`, the sampled Status selects
+ErrorEPC and clears ERL if ERL was set. Otherwise the instruction samples EPC
+and clears EXL.
+Octeon III also accepts `eretnc` with the same return-address selection.
+
+With `returnbranch` on, the bounded straight-line entry prefix may supply
+one or both saved PCs. The flow follower compares the single architectural
+sample with each candidate that maps to a complete local instruction. An
+unknown ERL can still select a known address. A canonical sign-extended N32
+PC uses its low word for lookup and its original value for comparison. A
+saved PC of zero can name code in an image based at zero. Targets require
+a decodable entry block through its first transfer, including its delay
+slot. The probe is bounded to 64 instructions and 256 p-code operations.
+Each byte must be supplied by an executable load segment when the image
+has one. Allocated sections covering a byte must also permit execution. Decoder padding and
+zero-filled segment tails cannot supply an instruction.
+Outside a declared extent the ordinary singleton-jump distance limit and
+function boundaries apply. Other sampled values keep their indirect transfer,
+including when a later entry to the instruction bypasses the prefix.
+
 On Octeon II and III, CP0 register 31 selectors 2 through 4 name independent
 64-bit kernel scratch registers, `KScratch1` through `KScratch3`. Octeon III
 also exposes selector 5 as `KScratch4`. Both `mtc0`
@@ -4544,6 +4889,17 @@ traps sit behind a `w0` compare and an `x0` bit test and stay, and plain-AArch64
 bytechunks of the real check, the same compare, a `mov x30` forgery in the
 guard block and in an earlier block, an `x30` load from a non-frame address, and
 a guard that traps when the bits agree).
+
+## 2.11 Recovered bodies
+
+Before the `FlowInfo` is built, `decompile_drive.rs (generate_flow_once)` asks
+the deobfuscation plane whether the function is lifted from a recovered body
+instead of its bytes, and after the plain flow `generate_flow` asks it once
+more (chapter [10](10-deobfuscation.md), §10.1). When a body is recovered, the
+flow follower lifts its overlay through the ordinary translator calls, its
+mapped-byte checks accept overlay addresses, and the instruction bound is at
+least 4,000,000. VM devirtualization (the `devirtualize` technique of `option deobfuscate`) is the plane's first
+deobfuscator (§10.2).
 
 ## Darwin AArch64 stack probes
 

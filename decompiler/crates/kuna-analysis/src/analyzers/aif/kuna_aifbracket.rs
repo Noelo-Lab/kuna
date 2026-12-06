@@ -37,8 +37,8 @@
 //!     precedes it. The word allowance admits the function behind a one-word
 //!     literal pool, which A32 code puts right after a return;
 //!  3. the instruction that ends exactly at the candidate is alignment padding
-//!     (`nop`, `int3`, a self-`mov` or self-`lea`), a return or an unconditional
-//!     jump.
+//!     (`nop`, `int3`, a self-`mov` or self-`lea`, or PowerPC's group-ending
+//!     `ori r1,r1,0` or `ori r2,r2,0`), a return or an unconditional jump.
 //!
 //! A refused candidate still consumes its body, as an `aif precise` refusal
 //! does: otherwise the cursor resumes inside the fragment it just refused.
@@ -86,8 +86,7 @@ impl BracketEvidence {
         use object::SectionKind;
         let width = if file.is_64() { 8 } else { 4 };
         let little = file.is_little_endian();
-        let in_exec = |v: u64| exec.iter().any(|&(lo, hi)| lo <= v && v < hi);
-        let mut pointers = HashSet::new();
+        let mut evidence = BracketEvidence::default();
         for sec in file.sections() {
             let allocated = match sec.flags() {
                 object::SectionFlags::Elf { sh_flags } => {
@@ -113,22 +112,60 @@ impl BracketEvidence {
                 continue;
             }
             let Ok(data) = sec.data() else { continue };
-            let skew = ((width - sec.address() % width) % width) as usize;
-            for word in data.get(skew..).unwrap_or(&[]).chunks_exact(width as usize) {
-                let value = match (width, little) {
-                    (8, true) => u64::from_le_bytes(word.try_into().unwrap()),
-                    (8, false) => u64::from_be_bytes(word.try_into().unwrap()),
-                    (_, true) => u64::from(u32::from_le_bytes(word.try_into().unwrap())),
-                    (_, false) => u64::from(u32::from_be_bytes(word.try_into().unwrap())),
-                };
-                for v in [value, value & !1] {
-                    if in_exec(v) {
-                        pointers.insert(v);
-                    }
+            evidence.add_pointers(sec.address(), data, width, little, exec);
+        }
+        evidence
+    }
+
+    /// [`Self::from_object`] over any image: a view with no object file reads
+    /// the words of every region that holds bytes.
+    pub(crate) fn from_view(
+        view: &dyn crate::kuna_imageview::ImageView,
+        exec: &[(u64, u64)],
+        ptr: u32,
+    ) -> Self {
+        if let Some(file) = view.object() {
+            return Self::from_object(file, exec);
+        }
+        let width = u64::from(ptr);
+        let little = view.is_little_endian();
+        let mut evidence = BracketEvidence::default();
+        for region in view.regions() {
+            let data = region.byte_slice();
+            if !data.is_empty() {
+                evidence.add_pointers(region.address, data, width, little, exec);
+            }
+        }
+        evidence
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_for_test(&self, addr: u64) -> bool {
+        self.pointers.contains(&addr)
+    }
+
+    /// Add each aligned `width`-byte word of `data`, mapped at `address`, whose
+    /// value (with or without the Thumb bit) lies in `exec`.
+    fn add_pointers(&mut self, address: u64, data: &[u8], width: u64, little: bool, exec: &[(u64, u64)]) {
+        if !matches!(width, 4 | 8) {
+            return;
+        }
+        let in_exec = |v: u64| exec.iter().any(|&(lo, hi)| lo <= v && v < hi);
+        let skew = ((width - address % width) % width) as usize;
+        for word in data.get(skew..).unwrap_or(&[]).chunks_exact(width as usize) {
+            let value = match (width, little) {
+                (8, true) => u64::from_le_bytes(word.try_into().unwrap()),
+                (8, false) => u64::from_be_bytes(word.try_into().unwrap()),
+                (4, true) => u64::from(u32::from_le_bytes(word.try_into().unwrap())),
+                (4, false) => u64::from(u32::from_be_bytes(word.try_into().unwrap())),
+                _ => return,
+            };
+            for v in [value, value & !1] {
+                if in_exec(v) {
+                    self.pointers.insert(v);
                 }
             }
         }
-        BracketEvidence { pointers }
     }
 }
 
@@ -158,8 +195,7 @@ fn joins_enclosing_interior(
     };
     body.iter().any(|&at| {
         let insn = decoder.recorded(at);
-        let jumps = if insn.is_call { &[][..] } else { &insn.flows[..] };
-        insn.fall_through.iter().chain(jumps).any(|&target| {
+        insn.fall_through.iter().chain(insn.branches()).any(|&target| {
             !body.contains(&target)
                 && listing.is_instruction_start(target)
                 && listing.function_at(target).is_none()
@@ -223,8 +259,10 @@ fn follows_boundary_instruction(decoder: &mut GapDecoder, entry: u64) -> bool {
     })
 }
 
-/// Whether a decoded instruction is alignment padding: `nop`, `int3`, or a move or
-/// address computation that leaves its register unchanged.
+/// Whether a decoded instruction is alignment padding: `nop`, `int3`, a move or address
+/// computation that leaves its register unchanged, or PowerPC's group-ending `ori r1,r1,0`
+/// or `ori r2,r2,0`, which the assembler writes as the last word of a fill. PowerPC's
+/// `nop`, `ori r0,r0,0`, also follows each call, so it is no boundary.
 fn is_padding(mnemonic: &str, operands: &str) -> bool {
     let mnemonic = mnemonic.to_ascii_lowercase();
     if mnemonic == "nop" || mnemonic == "int3" {
@@ -238,6 +276,7 @@ fn is_padding(mnemonic: &str, operands: &str) -> bool {
     let Some((dst, src)) = operands.split_once(',') else { return false };
     match mnemonic.as_str() {
         "mov" | "cpy" | "xchg" => dst == src,
+        "ori" => matches!(operands.as_str(), "r1,r1,0x0" | "r1,r1,0" | "r2,r2,0x0" | "r2,r2,0"),
         "lea" => {
             let inner = src.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or("");
             inner.strip_suffix("+0x0").unwrap_or(inner) == dst
@@ -266,5 +305,21 @@ mod tests {
         assert!(!is_padding("LEA", "ESI,[ESI + 0x8]"));
         assert!(!is_padding("PUSH", "EBP"));
         assert!(!is_padding("movs", "r0,r0"));
+        assert!(is_padding("ori", "r2,r2,0x0"));
+        assert!(is_padding("ori", "r1, r1, 0x0"));
+        assert!(!is_padding("ori", "r0,r0,0x0"));
+        assert!(!is_padding("ori", "r2,r2,0x1"));
+        assert!(!is_padding("ori", "r3,r2,0x0"));
+    }
+
+    #[test]
+    fn ignores_unsupported_pointer_widths() {
+        let data = [0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00];
+        let exec = [(0x1000, 0x2000)];
+        let mut evidence = BracketEvidence::default();
+        for width in [0, 1, 2, 3, 16] {
+            evidence.add_pointers(0x1000, &data, width, true, &exec);
+        }
+        assert!(evidence.pointers.is_empty());
     }
 }

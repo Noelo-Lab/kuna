@@ -189,6 +189,9 @@ impl ConditionalExecution {
     /// The block must have 2 \b in edges, 2 \b out edges and a final CBRANCH op.
     fn test_iblock(&mut self, fd: &Funcdata) -> bool {
         let iblock = self.iblock.expect("testIBlock: no iblock");
+        if fd.bblocks_ref().block(iblock).get_flags() & crate::block::block_flags::f_stack_scope_boundary != 0 {
+            return false;
+        }
         if fd.bblocks_ref().block(iblock).size_in() != 2 {
             return false;
         }
@@ -651,6 +654,12 @@ impl ConditionalExecution {
         }
         if !self.verify_same_condition(fd) {
             return false;
+        }
+        let init_cbranch = self.initblock.and_then(|b| fd.bb_op_tail(b));
+        if let (Some(a), Some(b)) = (init_cbranch, self.cbranch) {
+            if crate::p8_structure::kuna_o0select::apart(fd, a, b) {
+                return false;
+            }
         }
 
         let iblock = self.iblock.expect("verify: no iblock");

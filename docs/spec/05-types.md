@@ -470,6 +470,129 @@ already held, so the `0 > type_order` test rejects it and the lattice settles
 instead of running to the ceiling. Depth 1 and depth 2 over a concrete base are
 untouched, so a genuine `char **argv` keeps its spelling.
 
+**A pointer whose elements are pointers (`ptrptr`).** The LOAD/STORE transfer
+function that types an address from the value moved through it,
+`propagate_to_pointer` (upstream `TypeOp::propagateToPointer`, typeop.cc:187),
+stops at one level: when that value is itself a pointer it passes back
+`unknownN *`, never `T **`. The loaded `char *` keeps its type, the array it
+came from is declared `unsigned long *`, and every element read prints through a
+cast: `strcoll((char *)*a0,(char *)*a1)` for a `qsort` comparator over
+strings, `(char *)argv[1]` for an argument vector, `*out = (unsigned long)p` for
+an out-parameter. With `ptrptr` on (the default),
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_ptrptr.rs (pointer_to_pointer)`
+builds the one level upstream drops, under the depth rule of
+`TypeFactory::getTypePointerNoDepth` (type.cc:1509): the value must point at a
+concrete type that is neither a pointer nor `void`, so the lattice is never asked
+for a third level and a self-referential node (`p = *p`, whose value is
+`unknownN *`) keeps upstream's fixed point. A `void *` element names no pointee
+(it is what `free` and `memcpy` declare), and `void **` would shut out the
+`char **` that a caller's or callee's prototype later gives a word pointer. A
+stored zero gives no type either: one zero register stored to two
+out-parameters carries whichever type the other one gave it.
+
+A record is not an array, and typing a record `T **` makes its integer fields
+pointers in this function and, through the prototype and the synthesized
+record, in every other. So the address family must read as an array of `T *`.
+The family is the base the access address peels to, and every address computed
+from it by copies, constant offsets, indexes and joins (a loop cursor's
+MULTIEQUAL); when the base is itself a join, each input's base is audited too,
+and a base loaded from memory brings every other load of the same place.
+Every LOAD and STORE through the family must be pointer-wide. No element may be
+read as a number: multiplied, divided, shifted, masked, zero- or sign-extended,
+compared signed or with a non-zero literal other than an all-ones sentinel
+(`t[i] == (char *)-1`, `MAP_FAILED`, which a pointer array compares its
+elements with and an equality test alone does not make a number), ordered
+against a value typed as an integer, passed to a declared integer parameter, or
+stepped by a constant that
+is neither a whole number of its pointees nor the start of one of the
+pointee's members (`a0[1] + 1` for a `FILE *` is a count, `p + 8` for a record
+pointer the address of a field); an element stepped by a constant is followed,
+so `a0[1] - 1 <= 1` reads it as a number too. A negation (`INT_2COMP`, or a
+product by -1) is how the IR spells the subtrahend of a pointer difference, and
+is not read as a number. No element may be written with a number: a small literal of
+either sign, the result of arithmetic, a comparison or an extension, a call
+declared to return an integer, a pointer difference in any spelling (`a - b`,
+`a + -b`, `a + b * -1`, `&a[-b]`), a value some other use reads as a number, or
+any of these merged on another path; nor with the slot's own value stepped by
+something that is not a whole number of pointees (`a0[2] = a0[2] + 1` for an
+`int *`). Nor may an element be written with the address of a frame object,
+whose type is the frame's (a Windows x86 handler links its own stack record
+through `fs:0`). When the family is accessed at two or more constant offsets,
+every offset must hold a value already typed `T *`, or the family must also be
+indexed by a computed count of elements (`a0[i]`, a PTRADD of the element size
+or an add of a product or shift by it, but not `a0[i * 7]`, which steps by a
+record of seven) with every offset a whole element: an array's elements are
+one type, while a record keeps counts beside its pointers (a hash table's
+`n_entries`, a database's `mtime`) that are never visibly numbers in a
+function that only copies them, and pointers of different types
+side by side. An out-parameter (offset 0 alone) and an indexed walk need no
+such evidence, but a lone access at a non-zero constant offset is a record's
+field: an array is reached at its first element or through an index. Nor may
+a loaded element flow back into the family through copies and joins: a list
+walk `p = *p` makes the element and the array one variable, and `T = T *` has
+no solution; and no stored element may be read through a loaded one
+(`*q = *v` after `v = *q`, a queue unlinking its head), since that element
+points at an element. Where a member is returned, every value the function
+returns joins the family, as reached through a join, since the returns share
+one return type, and no constant address it returns (not null, not a small
+literal, directly or through a join) may be held as something else: a global
+the function also reads or writes directly at another type, or the same
+address the function uses elsewhere as a pointer to another type
+(`v31 == &dat_179210` beside `return &dat_179210` in bash's
+`parameter_brace_expand`, whose `T **` came from a callee's stated return),
+which `globalref` would refuse to name and print as a hex literal behind a
+cast.
+
+The same audit runs where the type arrives through a prototype.
+`protoorder`'s argument vote, `calleevote`, `callerptr` and `callrettype` offer
+a function the `T **` a callee or caller states for a parameter or a return
+value; `kuna_ptrptr::received_record` audits the receiving function's own
+family of that value as above, with the statement standing for a typed element
+at offset 0, and refuses the statement when the family reads as a record. A
+constant address is refused as well when the function holds it as something
+else, as above (`dat_c040` holding a `char *` as one word of a record). Only a
+statement this module introduced is audited: a `T **` that exists without the
+option is offered as it is with the option off. The stating function marks each
+`T **` it states (`kuna_ptrptr::introduced`) unless the value, or the base it
+is derived from, holds a pointer to a pointer for a reason of its own: a locked
+declaration or `main`'s runtime `argv`, the address of a typed local or global
+(`&v9` for a `char *v9`), an element pointer `elemptr` gave it (a vector whose
+elements reach `strcmp`), a caller's statement it took that was not
+introduced, or a call that declares, or states without the option, a pointer
+to a pointer for the value as argument or result. `main`'s `argv`
+therefore reaches a callee that reads only `p[-1]` or hashes its elements' bits
+as `char **`, as it does with the option off. Where the statement is refused,
+the receiver keeps what it holds without it: a refused argument vote falls back
+to a pointer to a pointer-wide unknown, which is what the callee states without
+the option, so the caller keeps the word pointer and the record's integer
+fields stay integers; a refused `calleevote` or `callerptr` statement leaves the
+callee's parameter, and a refused `callrettype` statement the call's result,
+with the type the function's own uses give it, which is also what it has when
+the caller holds the value only because of this module. In the `ptrptr`
+fixture `r_flush(FILE **a0)` reads only the record's first field, and its
+callers `r_arith(unsigned long *a0,long a1)`, `r_inc` and `r_mix` still compute
+`a0[1] + a1`. The statement is not withdrawn from the callee: decompiling every
+callee whose `T **` a caller refused again without it was measured on the
+corpus below and lost 72 ground-truth variables (66 correct `char **`
+parameters of callees whose callers merely pass the pointer on) for three fewer
+records read at another width, and 465 more casts.
+
+Over the decbench corpus (87,514 functions) the option gives 2,543
+ground-truth variables their source type and takes it from 50, moves 643
+functions onto a perfect score and none off, and removes 15,667 casts
+(535,980 to 520,313); instruction counts rise by 0.39% on tar at -O0
+(cachegrind). Of the 28 parameters whose type moves from an
+integer to a pointer, 21 have a ground-truth variable: 16 are now right, 5
+point at a record whose pointee is still wrong, and none was an integer. Four
+parameters lose a pointer level: bash's `match_pattern` types its own
+`char **` parameters `unsigned char **` from its byte reads, a type
+`calleevote` does not pass on, so `match_wpattern` keeps `unsigned long *`. The
+largest remaining group of losses (12) is a string parameter that register
+allocation merges with a record pointer in one variable (bash's `value`
+beside its `SHELL_VAR *`). An array of records read only at its first field,
+a pointer, still reads as `T **` (u-boot's command table walked by
+`find_cmd_tbl`).
+
 **The `code` pointee.** The generic `code` type is built with
 size 1, so that `code *` arithmetic steps one byte at a time, and
 `propagate_from_pointer` decides what a dereference yields by testing only
@@ -553,18 +676,62 @@ treats each differently.
 * A constant that is **address-like but names nothing** settles nothing, so it is
   neutral, exactly like a variable addend: it neither carries the walk nor
   refuses it. This is the grade a stripped image's `.bss` table falls into (no
-  symbol at all), and also the grade a genuinely large struct falls into — bzip2's
-  `bzFile` is 0x13f0 bytes and its fields are read at `+0x1394` and `+0x13e8`. A
-  parameter with no other use is declined either way; one the function *also*
-  dereferences at an ordinary field offset keeps its candidate from that use.
+  symbol at all). A parameter with no other use is declined; one the function
+  *also* dereferences at an ordinary field offset keeps its candidate from that
+  use.
 * Anything below the bound is an ordinary field offset and the walk carries on.
+  So is a constant inside the bounds when the image has a section table
+  (`ArchContext::section_table`) and the constant lies in none of the sections
+  its data objects live in (the loader's `globalref` ranges,
+  `ArchContext::elem_ptr_ranges`: initialized, read-only and zero-filled data,
+  without code, the GOT, `.dynamic`, unwind data or import slots; possibly
+  none) and outside the image's executable read-only regions
+  (`ArchContext::litpool_const`): it lands on an ELF header, `.hash`,
+  `.gnu.hash`, `.dynsym`, `.dynstr`, a relocation table or nothing at all, and
+  no data object lives there. Two limits keep an absolute address out of this
+  reading. The constant must be below 1 MiB (`FIELD_OFFSET_LIMIT`): past it,
+  a constant outside every section is a microcontroller's peripheral or RAM
+  word (`*(uint32_t *)(0x40020000 + off)`), a data object in a section whose
+  type the loader cannot read as data, the slot a relocatable object gives an
+  extern table, or text decoded as code, while the largest field offset seen
+  in the measured images, Go's `mheap`, is 0x18ec0. And it must not lie
+  within 0x100 bytes below the start of a data section (`TABLE_BIAS_LIMIT`),
+  where `table[c - 'a']` puts the base `&table - 0x61` of a byte table at the
+  start of its section. Code keeps the first two grades, because a table
+  can be linked into it (firmware that places `.rodata` in `.text`, armcc's
+  execute region), with one exception: a function's entry is not the address of
+  a data object, so a constant whose covering symbol is a function is a field
+  offset too. That is the grade a genuinely large struct falls into, bzip2's
+  0x13f0-byte `bzFile` read at `+0x1394` and `+0x13e8`, and a record read only
+  that far in. A shared object loaded at 0 holds its ELF header and dynamic
+  tables in its first pages and often its code from 0x1000, so a field offset
+  there used to land on a mapped address or on a function, the parameter stayed
+  an integer, and a read at offset 0x1000 printed as `*(int *)&near_leaf[a0]`
+  when a function started at 0x1000. A constant that lands inside a data
+  section keeps the first two grades, and an image without a section table (a
+  raw image, the XML corpus, an ELF with no section headers) keeps them for
+  every constant in the bounds.
 
 So the residual exposure is precise: a parameter used *only* to subscript an
 unnamed byte-element table would be declined (nothing tells the walk it is a
-base, but nothing gives it a base either), and a parameter used both as such a
-subscript and as a real memory base is typed on the strength of the second use.
-`tests/stages/kuna-ptrfromuse.xml` pins both grades, as `globalindex` and
-`blindindex`.
+base, but nothing gives it a base either), a parameter used both as such a
+subscript and as a real memory base is typed on the strength of the second use,
+and a field offset that happens to fall inside one of the image's own data
+sections or just below one, or inside its code away from a function's entry,
+or that reaches 1 MiB, is still neutral. A parameter whose field address is
+subtracted from another pointer (`b->next - b->data`) is refused at any
+offset; reaching far fields brings that refusal to Go 386's
+`runtime.wbBufFlush1`, whose parameter was a pointer only because the walk
+stopped at its field at 0x1858.
+`tests/stages/kuna-ptrfromuse.xml` pins the first two grades, as `globalindex`
+and `blindindex`, and `tests/stages/kuna-ptrfromuse-faroffset.xml` the third on
+x86-64 and AArch64 ELF images, with `.data`, `.bss` and `.text` tables, named
+and stripped, as the control, and a peripheral address, a character-biased
+byte table and a relocatable object's extern table as the controls for the
+two limits.
+`charptr`, `castarith` and `floatreg` ask the same question of a literal addend
+(`constant_is_global_base`, `constant_may_be_global_base`) and get the same
+answer.
 
 The candidate is **folded** into `get_local_type`'s result by
 `Datatype::type_order`, not installed as a replacement seed. That is the whole
@@ -955,6 +1122,35 @@ register, at the width, it returns that element in
 `get_next_tab_column` indexes `tab_list` in the `rax` it returns `tab_list[i]` in,
 and typed, its return became `unsigned long *`. A constant is a candidate only
 when every reader indexes through it.
+
+An element the function returns as a float is a float
+(`kuna_elemptr.rs (returned_as_a_float)`). The walk from a loaded element to the
+`RETURN`s it reaches through copies and joins asks, of the value each `RETURN`
+hands back, whether the float-register vote (`kuna_floatreg.rs
+(float_register_vote)`, below) makes it a float of its register, or whether it is
+already locked to a float (a declared return, or the value `armfloatreturn` locks
+to the float of its `s0` or `d0` on hard-float ARM). `float at(float *p, unsigned
+i) { return p[i]; }` loads the element into `xmm0` with `movss xmm0,
+[rdi+rax*4]`, and the index alone typed the base `unsigned int *`: the function
+printed the float in `xmm0` as a reinterpretation of an `unsigned int` element,
+which `voidret` then read as a function converting its return
+(`converts_its_return`), withdrew the float, and the whole-binary run printed
+`unsigned int at(unsigned int *a0,unsigned int a1)`, returning in `eax` where the
+binary returns in `xmm0`. When every access through a parameter or a call's
+return is a load the function does nothing with but return as a float, and no
+other use, store or pointer says what the element is (`kuna_elemptr.rs
+(returned_floats_only)`), the element is that float of the access width, decided
+by evidence: `float at(float *a0,unsigned int a1) { return a0[a1]; }`, and
+`double atd(double *a0,unsigned int a1)` for an eight-byte element, which
+otherwise needs a pointer or number use. Any other use of such an element refuses
+the candidate, as a float op on it does: the base keeps the integer the fold gives
+it and each load its own type (`return *(float *)(a0 + a1 * 4UL);`). So does a
+global or a table: the batch below decides its element over every function that
+indexes it, and a function it blocks from a global goes on printing byte
+arithmetic on the global's name, which another function's float element would
+rescale. The vote's answer does not depend
+on the types an earlier pass gave, so every type pass of a decompile answers it the
+same way.
 
 A pass does not undo what an earlier pass typed: the earlier pass's `T *` has
 already turned the candidate's add into a `PTRADD` with the candidate as its
@@ -1712,9 +1908,9 @@ inference: RISC-V lists the 2-byte `csreg` space, so
 It also keeps the bits of a `double` slot from printing as `(double)table`, and
 an MSP430 enum return of 296 from printing as `(State)&FCTL1` instead of `BUSY`.
 
-An explicit global data declaration is authoritative at an exact address.
-Both `--assert 'data …'` surfaces — the in-process assertion plane and its
-`map address` console lowering — route through
+An explicit global data declaration is authoritative at an exact address in
+its address space. Both `--assert 'data …'` surfaces — the in-process assertion
+plane and its console lowering — route through
 `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs
 (upsert_data_mapped)`. If analysis already planted non-function data there,
 the declaration retypes, resizes, and renames that mapping in place before
@@ -1920,47 +2116,65 @@ all. A one-field record answers only for its own shape in the ledger below, and
 it gives way to the record every caller passes (`points_at_lone_record`).
 
 **A record read past its start (`structheadless`).** "No access at offset 0"
-has a second exception, off by default. Under `closed` a parameter read at two
-or more constant offsets, none of them zero, is a record in the same closed
-functions the lone field is (`kuna_structheadless.rs (admits)`), when nothing
-outside the function gave the parameter its pointee (`pointee_is_given`, as
-above) and the parameter did not take the type its callers state for it: a
-`char **` read only at `argv[1]` and `argv[2]` is the vector its callers pass,
-not a record past its start. Everything else a parameter is held to still applies -- already a
+has a second exception, on by default (`any`). A parameter read at two or more
+constant offsets, none of them zero, is a record (`kuna_structheadless.rs
+(admits)`) when nothing outside the function gave the parameter its pointee
+(`pointee_is_given`, as above) and the parameter did not take the type its
+callers state for it: a `char **` read only at `argv[1]` and `argv[2]` is the
+vector its callers pass, not a record past its start. Everything else a parameter is held to still applies -- already a
 pointer, no named pointee, no index, integer use or phi, inside `0x8000`, not an
 array run -- and so does the condition `locals` adds for a view it knows is
-partial: no address may be formed at or past the end of every access
-(`points_past`). `cp`'s directory-entry code hands `(char *)a1 + 0x100`, the
-name member past everything it reads, to `strrchr` and `memmove`; typed on its
-accesses the record would print that address as `&a1[2].field_0x30`, an element
-of a record array. The bytes before the first access become the same
+partial: no address may be formed at or past the end of every access, nor
+before the pointer itself (`points_past`). `cp`'s directory-entry code hands
+`(char *)a1 + 0x100`, the name member past everything it reads, to `strrchr`
+and `memmove`; typed on its accesses the record would print that address as
+`&a1[2].field_0x30`, an element of a record array. A function that hands on
+`(char *)n - 8`, a header its pointer is past, would print `&a0[-1].field_0xc[4]`
+the same way; the address before the pointer declines a `locals` record too
+while `structheadless` is on, and not under `off`. The bytes before the first access become the same
 `undefined1` filler a hole becomes, so the exported header still puts every
 field at its own offset. It is the common shape of a record a function reads only partly: `ls`
 `-O0`'s `sub_53e7` reads `struct fileinfo`'s `stat.st_mode`, `linkmode` and
 `linkok` at 0x30, 0xac and 0xb9 and nothing at 0, and prints each read as a
 cast of a `void *` (`((unsigned int *)a0)[0x2b]`); `statx_to_stat`
-reads eighteen members of a `struct statx` and not `stx_mask`. Over the 45
-castbench binaries (x86-64 coreutils, grep, gzip, diffutils, tar and findutils at
-`-O0`, `-O2` and `-O2 -fno-inline`) 1,238 parameters were declined for this
-reason alone, against 1,716 accepted. The closed condition is what keeps the
-callbacks out, for the reason it keeps them out of the lone field: joined to DWARF,
-the headless parameters of closed functions are 883 struct pointers, no `void *`,
-two `char **` and three integers (75 more are `-O2` parameters DWARF gives only
-through an abstract origin); the two `char **` are coreutils `tail`'s
-`parse_obsolete_option (argc, argv, ...)`, whose callers state `char **` through
-`calleevote` (chapter [04](04-calls-and-prototypes.md)), and the vote keeps
-them. Those of functions whose address is stored are
-202 struct pointers and 53 `void *` -- the `qsort` comparators and hash callbacks
-whose contracts declare `void *`. What the closed condition cannot see is a
-`void *` in an API the program calls directly: bzip2's `BZ2_bzReadClose` takes a
-`BZFILE *`, which is `void`, and casts it to its own `bzFile *` inside, so the
-record it is given is the truer type and DWARF scores it a miss. A headless
-candidate also asks for the one propagation pass a lone field does
+reads eighteen members of a `struct statx` and not `stx_mask`. On 32-bit ARM,
+where nearly every member is four bytes wide and a driver reads a peripheral's or
+a context's registers from 4 on, it is most of the casts a firmware listing
+prints. Over the decbench corpus (770 binaries, three optimization levels) the
+headless parameters `structsynth` declines carry 60,531 of the 535,980 casts kuna
+prints.
+
+The value `closed` keeps the rule to the functions the lone field acts in, whose
+callers are all known direct calls; `any` applies it to every function. Outside
+the closed set a function may be a callback, and a `qsort` or `bsearch`
+comparator reads the same members of both elements it is handed exactly as a
+record reader does while its contract declares both `const void *`. So a headless
+parameter of a function outside the closed set keeps its pointee when the `(offset, width)` pairs it is read at,
+after pruning, are exactly the pairs another parameter of the same function is
+read at (`kuna_structheadless.rs (mirrors_a_sibling)`). Only a mirror-image
+comparator meets that: one that reads different members of its two elements
+(`a->x < b->y`), or a `bsearch` comparator that reads its key at offset 0 and
+its element past the start, gives the element parameter its record while the
+other keeps its pointee. Joined to DWARF, the headless parameters of x86-64
+functions outside the closed set are 508 struct pointers, 40 `void *` and 43
+pointers to pointers; on 32-bit ARM, which has no closed set, 1,384 struct
+pointers and 29 `void *`. The `void *` left are callback cookies (`gnutls`'s PIN
+callback `userdata`, newlib's `__sread` `cookie`, `rsyslog`'s `pvData`) and opaque
+handles (bzip2's `BZ2_bzReadClose` takes a `BZFILE *`, which is `void`, and
+casts it to its own `bzFile *` inside), which the function reads as a record:
+the record is the truer type there, and DWARF scores it a miss. Against
+`structheadless off` on the corpus, 143 of the 1,936 `void *` parameters kuna
+matched become records, casts fall 535,980 -> 485,613, and no comparator is
+lost. The closed set itself exists only on x86-64 in a whole-binary run; joined
+to DWARF its headless parameters are struct pointers but for 7 `void *` and 27
+pointers to pointers.
+
+A headless candidate also asks for the one propagation pass a lone field does
 (`wants_settle_pass`): a record read at offset 0 gives the pointer-arithmetic
 rules a `*a0` to rewrite, so its function always iterates again and is offered to
-the synthesizer, but a headless record gives them nothing, and 287 of the
-declined parameters sat in functions whose main loop ended on the pass that first
-typed them. A headless record is a partial view: it declares the members its
+the synthesizer, but a headless record gives them nothing, and a short function
+whose main loop ends on the pass that first typed its parameter is otherwise
+never offered. A headless record is a partial view: it declares the members its
 reader measured and nothing before them, so a record another function reads whole
 is not the same `struct_N` unless the ledger's containment rule answers one with
 the other, and one program object can be given several names. At a call site a
@@ -1969,9 +2183,46 @@ declared call gives the caller's value -- a named record, a `char **` (chapter
 [04](04-calls-and-prototypes.md), `kuna_structheadless.rs
 (yields_to_a_declared_pointer)`) -- nor is a headless record taken where it types
 as a word a member the function reads through (`kuna_structheadless.rs
-(types_a_pointer_as_a_word)`), and a headless record the caller's own reads
-refuse falls back to the `void *` the callee states without it
+(types_a_pointer_as_a_word)`) or where the caller reads bytes the record leaves
+as filler (`kuna_structheadless.rs (reads_filler)`): betaflight's
+`SCSI_ProcessCmd` switches on the command byte at offset 0 of the buffer its
+handlers read from 1 on, and taking their record would print `switch(*a2)` as
+`switch(a2->field_0x0[0])`. A headless record the caller's own reads refuse
+falls back to the type the callee's parameter had before the record replaced
+it, which the callee records when it installs the record
+(`funcdata.rs (kuna_note_headless_prior)`) and states beside it
+(`kuna_protoorder.rs (RecoveredTypes)`): `void *` for a pointer known only by
+its dereferences, but `unsigned char *` for the buffer FreeRTOS's
+`xStreamBufferGenericCreate` allocates and hands on, which used to become `void *`
 (`kuna_structheadless.rs (bare_pointer_for)`).
+
+Partial views meet at calls. A function that hands its own record parameter
+whole to a callee whose parameter is another synthesized record, one of the two
+a headless record, casts the argument (`kuna_structheadless.rs (view_cast)`,
+from the default arm of `coreaction_casts.rs`), since C converts neither record
+pointer to the other implicitly. Joining the two into one record was measured
+and not kept: a caller that took its callees' members into its own record
+removed 8 of the 412 such casts in `tar` -O2 -fno-inline, and the records it
+grew superseded the callees' views, so the convergence sweep decompiled 85
+functions again instead of 15 (2,382 lines instead of 1,025), about 2% of the
+binary's instructions, without the callees taking the larger record. The cast notes the type the value had without
+it (`funcdata.rs (kuna_note_view_cast)`), and `calleevote` states that type for
+the callee, not the record the cast names: a `main` handing its `char **argv`
+to a function that reads `argv[1]` and `argv[2]` states `char **`, and the
+callee keeps the vector; before this, `f8(struct_1 *a0)` called
+`g8(a0)` with `g8` declared `long g8(struct_0 *a0)`, which `gcc
+-Werror=incompatible-pointer-types` rejects. A global handed to such a
+parameter is a view too (chapter [09](09-emission.md), §9.9). While
+`structheadless` is on, `elemptr`'s refusal for a base used as another pointer
+(`kuna_elemptr.rs (other_pointer_uses)`) does not count a use as a synthesized
+record, so a global array a callee reads as a record is still an array where it
+is indexed. A member read through two different pointer types keeps the first,
+as it does without the option: declaring it `void *` instead was measured to
+save a few dozen casts over the decbench corpus, and cost the ChibiOS
+semaphore queue its record, `v3 = v1->field_0x0; v3[1] = (int)a0;` for
+`v3->field_0x4 = (unsigned int *)a0;`. A redo the convergence of
+`calleevote` asks for because a caller states a headless record for a function
+is charged to a budget of its own (chapter [04](04-calls-and-prototypes.md)).
 
 At a conflicting offset the **widest** access wins. A field wider than an access
 renders as a cast of the field (`(uint4)w->b`); a field narrower than an access
@@ -2263,17 +2514,25 @@ Varnodes would otherwise swap two structures' numbers.
 Names are program-wide `struct_N`, minted and handed out by the **layout
 ledger** (`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/ledger.rs`),
 which is the set of `struct_N` the program's `TypeFactory` already holds: the
-ledger probes `find_by_name` from `struct_0` up to the first free name, reads
-each one's layout back, and declines any whose members are not all named
+ledger lists every held name starting `struct_` from the factory's name index,
+reads each one's layout back, and declines any whose members are not all named
 `field_0x<hex>` — that name is held by a type from somewhere else (DWARF, a
-parsed header) and is never handed out as the answer to an access pattern.
-A lookup therefore makes up to 1,024 name probes. Each probe is a binary search
-of the factory's name index, which is kept sorted by (name, id) as the C++
-`nametree` set is (`decompiler/crates/kuna-decomp/src/substrate/dtype.rs
-(find_by_id_local)`). The port used to scan the whole index on every probe. A
-lookup then cost the full ledger times every named type the program holds, and
-once a whole-image MSVC run filled the ledger, that cost grew to half of each
-later function's decompile.
+parsed header) and is never handed out as the answer to an access pattern. A
+mint takes the first free number; there is no bound on how many names a
+program holds. The layouts read back are filed by the fields they claim
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/index.rs
+(Index)`): a structure can answer a layout only if it claims every field the
+layout claims, so a lookup reads only the structures filed under the layout's
+rarest field, and the cost of a lookup does not grow with the number of
+records. The index is kept on the factory beside a generation count that every
+bind, release or completion of a `struct_` name advances, and is rebuilt only
+when the count has moved. Every name lookup is a binary search of the factory's
+name index, which is kept sorted by (name, id) as the C++ `nametree` set is
+(`decompiler/crates/kuna-decomp/src/substrate/dtype.rs (find_by_id_local)`).
+The port once probed the names one by one up to a fixed bound of 1,024 and
+compared a layout against every structure held: past the bound a function got
+no record at all (101 functions of `git` and 61 of `python3.10` lost every
+field access to it), and below it a lookup cost the whole ledger.
 Every mint declines on an error rather than propagating one: `find_add` rejects
 a second, different definition of a held name.
 
@@ -2750,7 +3009,12 @@ bytes, not by exact size: an `int` function returns `eax`, the call's result is
 the 8-byte `rax`, and `kmod`'s module loader kept one `rax` variable for a name
 from `strdup`, its length from `strlen` and a `calloc` record, which the record
 type would have declared `struct_N *`. `tar`'s `wordsplit_add_segm` is the same
-shape with the status in `rax`.
+shape with the status in `rax`. The one phi that counts only at the return's
+exact size is a flag web `flagwidth` kept as an `int` (chapter 3): that is the
+condition the tie itself applies, and with the option off the web is a rebuilt
+`bool` that writes no phi in the register at all, so an openssh `-O0`
+`ssh_packet_send2` keeps the record it fills in from `calloc` whether its
+4-byte `need_rekey` flag is an `int` in `eax` or not.
 
 A function also has one return type, and every value it returns is typed by it
 (`kuna_structsynth.rs (returned_beside_others)`). A record returned on one path
@@ -2940,6 +3204,16 @@ member access from pointer types, and `ruleaction_6.rs (RulePtraddUndo,
 RulePtrsubUndo)` in the main pool reverts them when the types they were built
 from degrade — the visible ping that the 7-pass ceiling exists to bound.
 
+A variable-length record (a struct ending in a flexible array member, which
+chapter 00's C grammar declares, and the TEB/PEB layouts) has no multiples:
+`AddTreeState` sizes it 0, so an indexed read `p->data[i]` becomes a PTRSUB to
+`data` plus the scaled index, whatever the element's width. The PTRSUB test
+`decompiler/crates/kuna-decomp/src/substrate/dtype.rs
+(Datatype::is_ptrsub_matching)` therefore takes any multiplier for such a
+record. Refusing one at least as large as the record, as it does for a fixed
+record, let `RulePtrsubUndo` remove each PTRSUB that `RulePtrArith` rebuilt,
+without end: `struct { int n; int data[]; }` read at `data[i]` never finished.
+
 ### A rounding user op takes and returns a float (`kuna_roundingops.rs`)
 
 p-code rounds a float to an integral float only toward minus infinity
@@ -3039,6 +3313,40 @@ and joins take in must spell exactly (`kuna_floatreg.rs (spells_exactly)`): the
 printer spells every NaN `NAN` or `-NAN`, which compile back to the canonical
 quiet NaN, so a NaN with any other payload, a signalling NaN included, refuses,
 which is what keeps a literal-pool `vldr s0` of 0x7fc00123 its bits.
+
+One of `protoorder`'s refusals gives way here: the one for a value loaded
+through a frame address, which refuses every callee vote because the type
+would reach the frame through the load's pointer. A function that returns such
+a value in a float register returns a float whatever its frame holds. GH-1969's
+`float get3(void *s, unsigned i) { double d = *(double *)((char *)s + 0x108);
+return ((float *)&d)[i]; }` spills the double and picks one half of it with
+`movss -0x8(%rsp,%rax,4),%xmm0`, and it printed `unsigned int get3(..)`, which
+returns in `eax`. So the refusal is lifted
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_framereload.rs (reloaded_float)`)
+where the frame load is all that refuses: every member of the value's family is
+a copy, a join or a load through the frame, none in the frame itself, and each
+is read only by copies, joins, float ops and a RETURN in a float-class
+register. The frame memory the load reads must also hold floats
+(`kuna_framereload.rs (frame_holds_floats)`). That memory is the frame Symbol
+the load's base offset falls in (the restructure lays one out before every type
+pass) together with the load's own bytes. Every Varnode over it, and every
+other value a frame pointer loads from or stores into it, must be made and used
+as a float is (`kuna_floatreg.rs (only_moved_as_a_float)`) and be no narrower
+than the load. An integer computed into one element (`unsigned v[2] = {x + 1,
+y * 3}` reloaded as a float, or a second index reading an element as an `int`)
+would print as a union pun, and the array would split into scalars the index
+reads past. A `double` array copied in four-byte pieces would split the same
+way. A frame pointer is any value computed from the stack pointer, whatever
+the arithmetic: AArch64's `bfi` ORs the scaled index into the frame base, and
+an integer stored through such an address counts like any other. And no call
+may be handed a pointer into the memory, since it holds whatever the callee
+writes: `int fd[2]; pipe(fd);` read back as a float would retype the array a
+declared `int *` fills. Where it holds, the float reaches the frame through
+the load's pointer: `float f3(float *p, unsigned i) { float v[2] = {p[0],
+p[1]}; g(); return v[i & 1]; }` prints `float f3(float *a0,..)` over a
+`float v1[2]`, and the spilled double of `get3` keeps its own type and is read
+through a `float *` cast. Nothing in the rule is x86's: AArch64's `ldr s0` from a frame array takes
+it the same way.
 
 The function returns one type in the register, so the candidate for one
 RETURN's value answers for every value a live RETURN hands back in that slot
@@ -3504,6 +3812,25 @@ printed `z32m(..) + 1` would add in 32 over an `unsigned int`, or in `int` over
 an `unsigned char` multiplied by `0x1000001`. So `int z32m(int a0) { return a0
 * 3; }` beside a caller that sign-extended it now reads `unsigned long
 z32m(int a0) { return (unsigned int)(a0 * 3); }`.
+A function that keeps the register only because every RETURN hands back a
+constant (`kuna_wordreturn`, chapter [04](04-calls-and-prototypes.md)) extends
+nothing, and keeps the fold's type: `long f() { .. return 4294967295; }`
+beside a 64-bit caller stays what the fold says
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_wordreturn.rs (constants_only)`).
+
+On x86-64 and AArch64 the sign of a returned word is the fold's, and where
+nothing types it the printer spells the unknown four bytes `unsigned int`,
+which reads `mov $0xffffffff,%eax` as `return 0xffffffff;`.
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_zextreturn.rs (signed_word_vote)`
+offers `int` instead, before the unsigned vote, for a RETURN input of four
+bytes at the low end of an 8-byte general output register whose fold is
+unknown, when a 4-byte constant from -65536 to -1 reaches it through COPYs,
+MULTIEQUALs and INDIRECTs: C's `return -1;` and the error numbers below it.
+`propagateAcrossReturns` hands the type to the other RETURNs, where a value an
+unsigned op computes (a logical shift, a zero extension) or a pointer still
+outranks it. A bit pattern such as `0xdeadbeef` names no sign and stays
+unsigned. MIPS64 and RISC-V take no vote: a zero-extended `0xffffffff` in their
+registers is no 32-bit value at all.
 
 ## 5.3 Ranges & consume bits
 
@@ -3892,6 +4219,30 @@ literal spans exactly the literal. Chapter [01](01-program-prep.md) carries
 the pass's place in the string family; the guards are the engine rule's own
 (read-only backing, `1..=4096`, UTF-8 text, and for the no-relocation direct
 arm the NUL scan's minimum of four bytes).
+
+**Ghidra structure members.** A wire bitfield starting at bit `first` with
+width `size` occupies `(first + size + 7) / 8` bytes at its declared offset.
+Positions count from the least significant bit in the target's byte order.
+Kuna retains the declared member type and bit width even when the field fills
+whole bytes. A neighboring update can share its machine-word load and store,
+and signed fields still require their declared signedness. Structures with
+direct or nested bitfields participate in bitfield recovery.
+
+The decoder checks bit positions in memory order across ordinary members and
+bitfields. Disjoint members may share a byte. A member with invalid geometry,
+an overlap, or a position before the previous accepted member is omitted.
+The next decompile response identifies the first omitted member of each
+structure. Subsequent valid members keep their declared locations. A recovered
+field token carries its enclosing type and component ordinal so Ghidra can
+resolve the member. An older stream without an ordinal keeps the field name
+as plain text. The transform locates nested fields relative to the root
+object and visits intersecting fields from least to most significant in the
+accessed word, including fields whose minimal containers have different sizes.
+Recovery folds a pointer's definition away only when it is the storage
+displacement the recovery removed, or when every reader of the pointer is a
+load absorbed into a recovered field write, so no printed expression names
+it. A named pointer shared by two reads keeps its definition, and a saved
+call result keeps its original evaluation.
 
 **Bitfields** (`decompiler/crates/kuna-decomp/src/p5_types/bitfield.rs`).
 Pattern: a struct with sub-byte fields is accessed through shift/mask soup on

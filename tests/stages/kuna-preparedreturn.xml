@@ -1,0 +1,143 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default:default">
+<!--
+    kuna p4_calls/kuna_preparedreturn.rs: where the first argument register is
+    also the return register, a value placed there for the return before a branch
+    is no argument of a call on the other arm when the callee's own body takes
+    no argument register. No option.
+
+    The compiler's own case is GCC's PPC32 stack-protector epilogue, add
+    r3,r3,r9; (canary) bne fail; ...; blr; fail: bl __stack_chk_fail_local, with
+    the hidden handler defined in the image. It needs the import prototype of
+    __stack_chk_fail the loader's analysis supplies, so kuna-cli's
+    prepared_return.rs pins it over preparedreturn_ppc32.so.
+
+    The authored callers of preparedreturn_ppc32_calls.so share one shape:
+
+        mulli r3,r3,3; cmpwi r4,0; bne 1f; blr
+    1:  (frame) bl CALLEE; AFTER; (frame) blr
+
+    early    calls quiet (blr), then li r3,0: quiet() took a0 * 3.
+    relayed  calls relay, which calls quiet with r3 untouched. The callee's walk
+             ends at that call, and what follows it may read a register quiet
+             left alone (GCC's -fipa-ra keeps values there), so relay may take
+             r3 and the argument stays.
+    reads    calls take (addi r3,r3,1; blr), which reads r3: the argument stays.
+    outside  calls the undeclared external ext_note: no body to read, it stays.
+    used     calls quiet and then adds 1 to r3: quiet handed the value back, so
+             the caller is using an identity function and the argument stays.
+    second   loads r4 with 5 before calling later (mr r3,r4; li r4,0; blr), which
+             reads r4 and not r3: scoring r3 unused would end the list before
+             r4, so both stay.
+    forcall  computes a0 * 3 on the calling arm only (the other arm returns 0),
+             so it was placed for the call and stays.
+    shared   has two checks, each with its own return value in r3 (a0 * 3,
+             a0 + 7), branch to one calling arm: quiet() took their merge.
+
+    preparedreturn_a64.so is the same shape authored for AArch64
+    (preparedreturn_a64.s: add w0,w0,w0,lsl 1; cbnz w1,1f; ret), with counted
+    calling bump, a body that increments a global and reads no argument register.
+    stored does it with a double (fmul d0,d0,d30; cbnz w0,1f; ret) and calls
+    record, which stores d0: record reads no general-purpose argument register,
+    but d0 is not one of those, so the argument stays.
+    copied keeps a0 * 3 in w19 and copies it to w0 on each arm (mov w0,w19): the
+    copy on the calling arm places it for the call, so reset, which overwrites
+    w0, keeps its argument.
+
+    preparedreturn_arm.so (preparedreturn_arm.s, ARM state) returns r0 through
+    a conditional return ahead of a tail call:
+
+        differ:   cmp r0,#0; moveq r0,#7; cmp r1,#0; bxeq lr; b total
+        inverse:  cmp r0,#0; moveq r0,#7; bxne lr; b total
+
+    total loads a global into r0, so it takes nothing, and what reaches it in
+    r0 is what the other path returns. Both printed void with total(a0) and
+    total(7); each returns its value or total's. early is the first shape with
+    a Thumb callee, still (movs r2,#1; adds r2,#1; bx lr). moved is GCC's Thumb
+    code for int r = c; if (d < 0) { still(); return a; } return r;, which
+    copies r into r0 ahead of the branch (mov r4,r0; mov r0,r2; cmp r3,#0;
+    blt 1f): that copy runs on the returning path too, so still() took a2.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">4e800020</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/preparedreturn_ppc32_calls.so</com>
+  <com>read symbols</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function relayed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function reads</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function outside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function used</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function forcall</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shared</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/preparedreturn_a64.so</com>
+  <com>read symbols</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function counted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function reads</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function used</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function copied</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/preparedreturn_arm.so</com>
+  <com>read symbols</com>
+  <com>load function differ</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function inverse</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function moved</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PREPARED-RETURN #1: a callee that only returns takes no argument: PPC32, a merged value, AArch64" min="3" max="3">^  quiet\(\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #2: a callee with a body that reads no argument register takes no argument" min="1" max="1">^  bump\(\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #3: a callee that reads the register keeps its argument, PPC32 and AArch64" min="2" max="2">^  take\(a0 \* 3\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #4: an undeclared external keeps its argument" min="1" max="1">^  ext_note\(a0 \* 3\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #5: a callee whose result the caller reads keeps its argument, PPC32 and AArch64" min="2" max="2">^  return quiet\(a0 \* 3\) \+ 1;$</stringmatch>
+<stringmatch name="PREPARED-RETURN #6: a callee that reads a later argument register keeps both" min="1" max="1">^  later\(a0 \* 3,5\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #7: a value computed on the calling arm stays an argument" min="1" max="1">^    quiet\(a0 \* 3\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #8: a callee that hands the register to one that leaves it alone keeps its argument" min="1" max="1">^  relay\(a0 \* 3\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #9: a function that returns its value or a tail call's result is not void" min="2" max="2">^int4 (differ|inverse)\(</stringmatch>
+<stringmatch name="PREPARED-RETURN #10: the tail call to a callee that overwrites r0 takes no argument" min="2" max="2">^  return total\(\);</stringmatch>
+<stringmatch name="PREPARED-RETURN #11: a floating-point argument the callee stores stays" min="1" max="1">^  record\(a0 \* 3\.0\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #12: a Thumb callee takes no argument, from ARM and from a Thumb caller that copied the value ahead of the branch" min="2" max="2">^  still\(\);$</stringmatch>
+<stringmatch name="PREPARED-RETURN #13: a value copied into the register on the calling arm stays an argument" min="1" max="1">^  reset\(a0 \* 3\);$</stringmatch>
+</decompilertest>

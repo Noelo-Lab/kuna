@@ -325,6 +325,10 @@ pub struct OwnFacts {
     /// An 8-byte `rax` output holding only a zero-extended 32-bit result sets
     /// the low four.
     pub output_set: Option<Range>,
+    /// The output is a word the return pull trimmed from the whole return
+    /// register, every byte above it known zero at every RETURN
+    /// (`Funcdata::kuna_zext_word`).
+    pub zero_above: bool,
     /// When its own recovery returns nothing, the storage the calls every live
     /// RETURN is reached from hand back ([`call_return`]).
     pub call_return: Option<Range>,
@@ -539,6 +543,7 @@ fn pieces_of(sig: &Sig, name: &str, arch: &Architecture) -> Option<PrototypePiec
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     })
 }
 
@@ -625,11 +630,13 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &Funcdata) {
             let addr = proto.get_output().get_address();
             set_part(o, returned_bits(fd), addr.get_space()?.is_big_endian())
         });
+        let zero_above = fd.kuna_zext_word().is_some_and(|(addr, size, _)| output == Some(range_of(addr, *size)));
         Some(OwnFacts {
             returns_a_value: computes,
             inputs,
             output,
             output_set,
+            zero_above,
             call_return: if computes { None } else { call_return(fd, arch) },
             noreturn_calls: noreturn_calls(fd),
             printed: printed_sig(proto),
@@ -1512,8 +1519,10 @@ pub fn park(
         }
     }
     if let Some((declared, value)) = narrower_output(&own, &row.sig, declared_out) {
-        let zero = zero_at_every_return(arch, entry, declared, &own.noreturn_calls);
-        if !rest_is_zero(declared, value, zero) {
+        let trimmed = own.zero_above && declared.2 <= 8;
+        if !trimmed
+            && !rest_is_zero(declared, value, zero_at_every_return(arch, entry, declared, &own.noreturn_calls))
+        {
             return Err(Decline::NarrowerOutputThanDeclared);
         }
     }

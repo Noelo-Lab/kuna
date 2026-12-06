@@ -1,0 +1,99 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option selectarith` value `auto` (the default), P9 condition-form: in
+    an optimized function arithmetic over one comparison's 0/1 result, the
+    compiler's branch-free form of a choice between two constants, prints as
+    the choice: a returned one as two returns, an assigned one as `?:`
+    (p9_emit/kuna_selectarith.rs).
+
+    gcc 11 -O2 -fno-inline (-fno-pic -fno-stack-protector -fcf-protection=none)
+    of
+        int mode;
+        int set_name(const char *k) { if (k == 0) return -10; return 0; }
+        void set_mode(int x) { mode = x == 0 ? 1 : 2; }
+        long width(long x) { if (x == 0) return 16; return 24; }
+        unsigned int below(unsigned int a, unsigned int b) { return a < b ? 0xffffff00u : 0; }
+        int two_flags(int a, int b) { return (a == 0) + (b == 0); }
+    linked at 0x100000 with `mode` at 0x101000 (printed `dat_101000`).
+
+    Pass 1 (default auto): set_name's `cmp; sbb; and` returns -10 or 0 as two
+    returns (#1, #2), set_mode's `sbb` from 1 stores 1 or 2 as a `?:` (#3),
+    the 64-bit width returns 16 or 24 (#4, #5), below's unsigned borrow with
+    its low byte cleared returns 0xffffff00 or 0 (#6), and the sum of two
+    comparisons, which takes three values, keeps its arithmetic (#7).
+    Pass 2 (option selectarith keep): set_name, set_mode and width print the
+    arithmetic (#8, #9, #10).
+
+    The last pass loads globalstore_gcc_O2_x86_64 and prints w_eqc, whose
+    return type the engine narrows to char: a returned select narrower than an
+    int keeps its arithmetic (clang at -O0 returns a char constant in AL alone,
+    and the fixture's caller reads the whole of EAX).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4883ff0119c083e0f6c3660f1f44000083ff01b80100000083d8ff8905df0f00
+00c366662e0f1f8400000000000f1f004883ff014819c04883e0f84883c018c3
+39f719c030c0c3660f1f84000000000031c085ff0f94c083fe0183d000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x101000">
+0000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="set_name"/>
+<symbol space="ram" offset="0x100010" name="set_mode"/>
+<symbol space="ram" offset="0x100030" name="width"/>
+<symbol space="ram" offset="0x100040" name="below"/>
+<symbol space="ram" offset="0x100050" name="two_flags"/>
+<symbol space="ram" offset="0x101000" name="mode"/>
+</binaryimage>
+<script>
+  <com>parse line extern int4 set_name(char *k);</com>
+  <com>parse line extern void set_mode(int4 x);</com>
+  <com>parse line extern int8 width(int8 x);</com>
+  <com>parse line extern uint4 below(uint4 a,uint4 b);</com>
+  <com>parse line extern int4 two_flags(int4 a,int4 b);</com>
+  <com>lo fu set_name</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_mode</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu width</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two_flags</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option selectarith keep</com>
+  <com>lo fu set_name</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_mode</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu width</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalstore_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>option selectarith auto</com>
+  <com>lo fu w_eqc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SELECTARITH #1: set_name's returned select tests its comparison (pass 1)" min="1" max="1">^  if \(!k\)$</stringmatch>
+<stringmatch name="SELECTARITH #2: set_name returns -10 under it (pass 1)" min="1" max="1">^    return -10;$</stringmatch>
+<stringmatch name="SELECTARITH #3: set_mode stores its select as a conditional (pass 1)" min="1" max="1">^  dat_101000 = \(!x\) \? 1 : 2;$</stringmatch>
+<stringmatch name="SELECTARITH #4: width returns 16 under its test (pass 1)" min="1" max="1">^    return 0x10;$</stringmatch>
+<stringmatch name="SELECTARITH #5: width returns 24 after it (pass 1)" min="1" max="1">^  return 0x18;$</stringmatch>
+<stringmatch name="SELECTARITH #6: below returns its borrow mask under the comparison (pass 1)" min="1" max="1">^    return 0xffffff00;$</stringmatch>
+<stringmatch name="SELECTARITH #7: the sum of two comparisons keeps its arithmetic" min="1" max="1">^  return \(uint4\)\(a == 0\) \+ \(uint4\)\(b == 0\);$</stringmatch>
+<stringmatch name="SELECTARITH #8: with selectarith keep set_name prints the arithmetic (pass 2)" min="1" max="1">^  return -\(uint4\)\(k == NULL\) &amp; 0xfffffff6;$</stringmatch>
+<stringmatch name="SELECTARITH #9: with selectarith keep set_mode prints the arithmetic (pass 2)" min="1" max="1">^  dat_101000 = 2 - \(uint4\)\(x == 0\);$</stringmatch>
+<stringmatch name="SELECTARITH #10: with selectarith keep width prints the arithmetic (pass 2)" min="1" max="1">^  return \(-\(uint8\)\(x == 0\) &amp; 0xfffffffffffffff8\) \+ 0x18;$</stringmatch>
+<stringmatch name="SELECTARITH #11: a char-returning select keeps its arithmetic under auto (a narrow constant return may leave the register's high bytes unset)" min="1" max="1">^  return \(a0 != '\\xff'\) \+ '\\x01';$</stringmatch>
+</decompilertest>

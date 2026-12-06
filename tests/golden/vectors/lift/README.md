@@ -39,6 +39,11 @@ unique-space offsets. The refreshed lines are the Rust runtime's output over
 specs compiled by `slacomp`, which reproduces the pinned C++ compiler's
 previous AArch64 digest on the previous sources.
 
+The X-register CASP correction moves eight unique-space offsets in `ccmp.txt`
+down by `0x400`. The pinned C++ SLEIGH runtime reproduced all 269 original
+lift lines from the base spec and supplied the new capture. All 161 changed
+lines preserve the instruction, operands, widths and temporary aliasing.
+
 ## Regeneration
 
 ```bash

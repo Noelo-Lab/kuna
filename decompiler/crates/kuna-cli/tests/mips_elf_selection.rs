@@ -456,7 +456,7 @@ fn check_emitted_c(code: &str, expression: &str) {
         .arg(&source)
         .arg("-o")
         .arg(&executable)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -955,7 +955,7 @@ void _start(void) {{
         .arg(&source)
         .arg("-o")
         .arg(&executable)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -1065,6 +1065,129 @@ fn o32_wide_calls_pass_stack_arguments() {
                 assert!(text.contains("callee(a0,2,3,4,a0)"), "{target}: {text}");
             }
         }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn octeon_exception_pc_needs_a_file_backed_instruction_in_a_load_segment() {
+    let path = common::scratch_file("exception-pc-mapping", "elf");
+    // Write a local address to both EPCs, then return 42 from that address.
+    let words = [
+        0x3408_1020, 0x40a8_7000, 0x40a8_f000, 0x0000_00c0, 0x4200_0018,
+        0, 0, 0, 0x3402_002a, 0x03e0_0008, 0,
+    ];
+    let check = |bytes: &[u8], expected_local: bool| {
+        std::fs::write(&path, bytes).unwrap();
+        let output = run(&path, "decompile", Some("MIPS:BE:64:octeon-32addr:default"));
+        assert!(output.status.success(), "{output:?}");
+        let body = String::from_utf8(output.stdout).unwrap();
+        assert!(!body.contains("halt_"), "{body}");
+        assert_eq!(body.contains("== 0x1020"), expected_local, "{body}");
+        assert_eq!(body.contains("return 0x2a;"), expected_local, "{body}");
+        assert!(body.contains("(*") && body.contains(")();"), "{body}");
+    };
+    for size in [0x20_u32, 0x21, 0x22, 0x23, 0x24, 0x2c] {
+        let mut bytes = elf(false, 0x808b_0020, &words);
+        bytes[68..72].copy_from_slice(&size.to_be_bytes());
+        bytes.truncate(0x100 + size as usize);
+        check(&bytes, size == 0x2c);
+    }
+
+    // The branch at the continuation is complete. The immediate returned by
+    // its delay slot uses the last byte, which a partial read may synthesize.
+    let mut delayed = words;
+    delayed[8] = 0x03e0_0008;
+    delayed[9] = 0x2402_002a;
+    for size in 0x24_u32..=0x28 {
+        let mut bytes = elf(false, 0x808b_0020, &delayed[..10]);
+        bytes[68..72].copy_from_slice(&size.to_be_bytes());
+        bytes.truncate(0x100 + size as usize);
+        check(&bytes, size == 0x28);
+    }
+
+    let complete = elf(false, 0x808b_0020, &delayed[..10]);
+    std::fs::write(&path, complete).unwrap();
+    for bound in ["0x1000-0x1024", "0x1024-0x1028=neighbor"] {
+        let body = asserted_options(&path, &[], &[
+            "--target", "MIPS:BE:64:octeon-32addr:default", "--define-function", bound,
+        ]);
+        assert!(!body.contains("== 0x1020") && !body.contains("return 0x2a;"), "{body}");
+        assert!(body.contains("(*") && body.contains(")();"), "{body}");
+    }
+    // A delayed J can tail-call the function starting immediately after its slot.
+    let mut jump = words.to_vec();
+    jump[8] = 0x0800_040a; // j 0x1028
+    jump[9] = 0;
+    jump[10] = 0x3402_002a;
+    jump.extend([0x03e0_0008, 0]);
+    std::fs::write(&path, elf(false, 0x808b_0020, &jump)).unwrap();
+    let body = asserted_options(&path, &[], &[
+        "--target", "MIPS:BE:64:octeon-32addr:default", "--define-function", "0x1028-0x1034=neighbor",
+    ]);
+    assert!(body.contains("neighbor(") && body.contains("0x1020"), "{body}");
+    // SYNC has a userop and MOVZ has internal control flow. Both machine
+    // instructions still fall through, so a missing successor ends the proof.
+    for opcode in [0x0000_000f, 0x0085_100a] {
+        let mut fallthrough = words[..8].to_vec();
+        fallthrough.push(opcode);
+        check(&elf(false, 0x808b_0020, &fallthrough), false);
+        fallthrough.extend_from_slice(&words[8..]);
+        check(&elf(false, 0x808b_0020, &fallthrough), true);
+    }
+
+    // A data segment maps the missing byte as zero. The executable segment's
+    // p_memsz still covers the instruction, and the following return is present.
+    let mut bytes = elf(false, 0x808b_0020, &words);
+    bytes[44..46].copy_from_slice(&3_u16.to_be_bytes());
+    bytes[68..72].copy_from_slice(&0x23_u32.to_be_bytes());
+    bytes[72..76].copy_from_slice(&0x24_u32.to_be_bytes());
+    for (i, header) in [
+        [1_u32, 0x123, 0x1023, 0x1023, 0, 1, 6, 1],
+        [1, 0x124, 0x1024, 0x1024, 8, 8, 5, 4],
+    ].into_iter().enumerate() {
+        let at = 84 + i * 32;
+        for (word, field) in bytes[at..at + 32].chunks_exact_mut(4).zip(header) {
+            word.copy_from_slice(&field.to_be_bytes());
+        }
+    }
+    check(&bytes, false);
+    // Giving the data segment a file byte still cannot grant it RX. Marking
+    // that same supplier executable makes the complete word a valid target.
+    bytes[100..104].copy_from_slice(&1_u32.to_be_bytes());
+    check(&bytes, false);
+    bytes[108..112].copy_from_slice(&5_u32.to_be_bytes());
+    check(&bytes, true);
+
+    // The section stays executable over both segments. Only the permissions
+    // of the segment supplying the complete continuation change.
+    for flags in [4_u32, 5] {
+        let mut bytes = elf_with_fpr(false, 0x808b_0020, &words, 2, 2);
+        bytes[44..46].copy_from_slice(&2_u16.to_be_bytes());
+        bytes[68..72].copy_from_slice(&0x20_u32.to_be_bytes());
+        bytes[72..76].copy_from_slice(&0x20_u32.to_be_bytes());
+        let header = [1, 0x120, 0x1020, 0x1020, 12, 12, flags, 4];
+        for (word, field) in bytes[84..116].chunks_exact_mut(4).zip(header) {
+            word.copy_from_slice(&field.to_be_bytes());
+        }
+        check(&bytes, flags == 5);
+    }
+
+    // End .text before the target. File-backed bytes outside the remaining
+    // section use segment permissions, even within a partially covered word.
+    for (section_start, flags) in [
+        (0x101f_u32, 2), (0x1020, 2), (0x1021, 2), (0x1022, 2),
+        (0x1023, 2), (0x1021, 6), (0x1028, 2),
+    ] {
+        let mut bytes = elf_with_fpr(false, 0x808b_0020, &words, 2, 2);
+        let sections = u32::from_be_bytes(bytes[32..36].try_into().unwrap()) as usize;
+        let text_size = sections + 3 * 40 + 20;
+        bytes[text_size..text_size + 4].copy_from_slice(&0x20_u32.to_be_bytes());
+        let offset = 0x100 + section_start - 0x1000;
+        let data_section = [0, 1, flags, section_start, offset, 1, 0, 0, 1, 0];
+        bytes.extend(data_section.into_iter().flat_map(u32::to_be_bytes));
+        bytes[48..50].copy_from_slice(&5_u16.to_be_bytes());
+        check(&bytes, section_start < 0x1020 || flags == 6);
     }
     std::fs::remove_file(path).unwrap();
 }

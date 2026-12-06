@@ -1,0 +1,110 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+  GH-1969: a float a function reloads from its own frame and returns in xmm0.
+  clang-14 -O2 -fno-asynchronous-unwind-tables of the functions below, linked
+  with `void g(void) {}` by ld -Ttext=0x1000:
+    float f3(float *p, unsigned i) { float v[2] = {p[0], p[1]}; g(); return v[i & 1]; }
+    double dm(double *p, unsigned i) { double v[2] = {p[0], p[2]}; g(); return v[i & 1]; }
+  f3 and dm return a frame element by index (movss/movsd (%rsp,%rbx,N),%xmm0),
+  a load through the frame, which the float-register vote refused: they printed
+  unsigned int f3(unsigned int *a0,..) and unsigned long dm(..), returning in
+  eax/rax where the binary returns in xmm0.
+  Controls, where the frame holds integers and the vote must stay silent:
+    float pun(unsigned x, unsigned y, unsigned i) { unsigned v[2] = {x + 1, y * 3}; g();
+      float r; __builtin_memcpy(&r, &v[i & 1], 4); return r; }
+    float half(float *p, unsigned y, unsigned i) { float v[2]; v[0] = p[0];
+      unsigned z = y ^ 5; __builtin_memcpy(&v[1], &z, 4); g(); return v[i & 1]; }
+    float twoi(float *p, unsigned i, unsigned j, int *o) { float v[2] = {p[0], p[1]}; g();
+      int k; __builtin_memcpy(&k, &v[j & 1], 4); *o = k + 1; return v[i & 1]; }
+    double pieces(double *p, unsigned i) { double v[2] = {p[0], p[1]}; g(); return v[i & 1]; }
+  pun computes both elements with integer ops, half one of them, twoi reads
+  one through a second index as an integer, and pieces copies the array in
+  four-byte pieces (movups/movaps) narrower than the double it returns. A
+  float there would print union puns or split the array into scalars the
+  index reads past.
+  lfillf hands its frame array to a callee that fills it with integers
+  (clang-14 -O2, linked alone by ld -Ttext=0x1200):
+    __attribute__((noinline)) void lfill(unsigned *o, unsigned x) { o[0] = x * 3; o[1] = x + 9; }
+    float lfillf(unsigned x, unsigned i) { unsigned v[2]; lfill(v, x); float f;
+      __builtin_memcpy(&f, &v[i & 1], 4); return f; }
+  The array holds what the callee writes, so it keeps its integer type.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+534883ec1089f3f30f1007f30f11442408f30f104704f30f1144240ce81f0100
+0083e301f30f10449c084883c4105bc3534883ec1089f3f20f1007f20f110424
+f20f104710f20f11442408e8f000000083e301f20f1004dc4883c4105bc36690
+534883ec1089d383c701897c24088d04768944240ce8c600000083e301f30f10
+449c084883c4105bc30f1f8000000000534883ec1089d3f30f1007f30f114424
+0883f6058974240ce89300000083e301f30f10449c084883c4105bc30f1f4000
+41574156534883ec104989ce89d34189f7f30f1007f30f11442408f30f104704
+f30f1144240ce85500000083e3018b449c0883c0014189064183e701f3420f10
+44bc084883c4105b415e415fc30f1f00534883ec1089f30f10070f290424e81d
+00000083e301f20f1004dc4883c4105bc3662e0f1f8400000000000f1f440000
+c3
+</bytechunk>
+<bytechunk space="ram" offset="0x1200" readonly="true">
+8d0476890783c609897704c30f1f4000534883ec1089f389fe488d7c2408e8dd
+ffffff83e301f30f10449c084883c4105bc3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="f3"/>
+<symbol space="ram" offset="0x1030" name="dm"/>
+<symbol space="ram" offset="0x1060" name="pun"/>
+<symbol space="ram" offset="0x1090" name="half"/>
+<symbol space="ram" offset="0x10c0" name="twoi"/>
+<symbol space="ram" offset="0x1110" name="pieces"/>
+<symbol space="ram" offset="0x1140" name="g"/>
+<symbol space="ram" offset="0x1200" name="lfill"/>
+<symbol space="ram" offset="0x1210" name="lfillf"/>
+</binaryimage>
+<script>
+  <com>read symbols</com>
+  <com>lo fu f3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu dm</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pun</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twoi</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pieces</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lfillf</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FRAME-RELOAD #1: f3 returns the float its frame array holds" min="1" max="1">
+^float4 f3\(float4 \*a0,uint4 a1\)$
+^\{$
+^  float4 v1 \[2\];.*$
+^  $
+^  v1\[0\] = \*a0;$
+^  v1\[1\] = a0\[1\];$
+^  g\(\);$
+^  return v1\[a1 &amp; 1\];$
+</stringmatch>
+<stringmatch name="FRAME-RELOAD #2: dm returns the double its frame array holds" min="1" max="1">
+^float8 dm\(float8 \*a0,uint4 a1\)$
+^\{$
+^  float8 v1 \[2\];.*$
+^  $
+^  v1\[0\] = \*a0;$
+^  v1\[1\] = a0\[2\];$
+^  g\(\);$
+^  return v1\[a1 &amp; 1\];$
+</stringmatch>
+<stringmatch name="FRAME-RELOAD #3: no integer in the frame is printed through a union" min="0" max="0">union</stringmatch>
+<stringmatch name="FRAME-RELOAD #4: every frame array stays whole" min="7" max="7">^  [a-z0-9 ]+ v1 \[2\];.*$</stringmatch>
+<stringmatch name="FRAME-RELOAD #5: no index reads past a scalar" min="0" max="0">\(&amp;v[0-9]+\)\[</stringmatch>
+<stringmatch name="FRAME-RELOAD #6: the integer computed into the frame stays an integer" min="1" max="1">^  v1\[1\] = a1 \^ 5;$</stringmatch>
+<stringmatch name="FRAME-RELOAD #7: an array a callee fills keeps its integer type" min="0" max="0">^float4 lfillf\(</stringmatch>
+</decompilertest>
