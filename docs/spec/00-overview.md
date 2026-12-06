@@ -177,6 +177,10 @@ from the real CLI, reject empty or repeated entries, and exercise both help
 spellings for every advertised command. Version/help aliases remain separate;
 missing or unknown commands retain exit status 2 and diagnostics on stderr.
 
+Catalog search selects options by a case-insensitive substring of their name, aliases,
+summary or symptoms. Text output gives one line per match. JSON returns the same
+full rows as an unfiltered catalog query.
+
 The CLI shares flag-value and option-pair consumption in
 `decompiler/crates/kuna-cli/src/args.rs`. Command-specific parsers retain their
 flag sets and diagnostics; option names are validated before loading, and pairs
@@ -3503,7 +3507,7 @@ overlap in memory, none of them ending on the last byte of a 64-bit space
 (region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
 though an entry the caller places in one is still decoded, reading zeros);
-at least one executable region is present; and at least one entry seeds discovery. All regions attach
+at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
 to the default code space (unified-space targets; Harvard architectures with
 separate data spaces are not modeled). Addresses arrive in target address units
 and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
@@ -3513,6 +3517,24 @@ regions without write access, so zero-filled RAM or ROM regions never fold to
 zero, while volatile regions mark their address ranges with `volatil` so every
 peripheral access survives. Entries carry optional names that win over
 generated `sub_<hex>` names at `read symbols`.
+A map may also declare hardware vector tables through
+`decompiler/crates/kuna-console/src/kuna_loadmap.rs (VectorTable)` (`VectorTable::CortexM`),
+accepted only on 32-bit ARM in Thumb mode (omitting `Bootstrap::arm_isa` implies
+Thumb when every declared table is `VectorTable::CortexM`, while explicit
+`ArmIsa::Arm` is refused), decoded in the language's data byte order at unique
+4-byte-aligned start addresses inside byte-backed regions, with any stated slot
+count in `2..=512` fitting within its region and slot 1 holding a valid Thumb
+handler pointer into an executable region. Targets falling inside the table
+itself (`[address, address + slots * 4)` when `slots` is stated, or
+`[address, vma + 4)` on an unstated scan) are rejected in every slot. Each
+table's harvested handlers join the discovery entries, and each declared table's
+byte span is excluded from raw linear call-target sweeps so pointer words are
+not decoded as instructions. Slot 1 takes `Reset_Handler` and other system
+exceptions (slots 2–7, 11–12, 14–15, where slot 7 is ARMv8-M
+`SecureFault_Handler`) take their CMSIS names only when no other slot number
+across any table points at the same handler; explicit `LoadEntry` names win over
+table names even after symbol-name sanitization, and the first table keeps any
+CMSIS name two tables would both claim.
 A memory-map program exposes its regions through
 `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
 the view-based reference and string queries, including

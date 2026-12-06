@@ -1894,15 +1894,12 @@ fn load_program_with_rust_profiles(
             prog.request_rust_profiles(request);
         }
     }
-    prog.commit_pending_analysis()
-        .map_err(|e| format!("read symbols (analysis commit) failed: {}", e.explain()))?;
-    // AFTER the commit: a caller-declared boundary is an assertion that outranks
-    // whatever discovery decided about the same address.
+    prog.commit_pending_analysis_with_raw_extent_roots(
+        &mut args.func_decls.iter().map(|decl| (decl.start, decl.end)),
+    )
+    .map_err(|e| format!("read symbols (analysis commit) failed: {}", e.explain()))?;
+    // Declarations still override discovery and run before the ordered assertions.
     crate::funcdecl::apply(&mut prog, &args.func_decls)?;
-    // The `--assert` plane, same slot and for the same reason: a caller-declared
-    // fact outranks whatever discovery decided about it. The program-scoped
-    // directives take effect here; the function- and symbol-scoped ones are
-    // dispatched by the decompile loop (`kuna_console::assertions`).
     if !args.assertions.is_empty() {
         kuna_console::assertions::apply_program_scoped(&mut prog);
     }

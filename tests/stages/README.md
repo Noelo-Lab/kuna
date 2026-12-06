@@ -1339,3 +1339,6 @@ unallocated encoding still stops its function.
 for, while a `qsort` comparator that reads the same two members of both
 parameters keeps `void *` for both. Under `off` every read is an element of a
 cast `void *`.
+
+`elf-export-jumps.xml` checks the separate names of an exported x86-64 GOT
+jump and a PLT entry using the same slot, with and without ELF sections.
