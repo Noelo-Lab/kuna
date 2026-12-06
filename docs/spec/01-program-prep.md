@@ -4184,11 +4184,17 @@ moves.
   pointer. A libc aggregate is often the first member of a larger object, whose
   address is then the one the call reads; the vote is declined for a call whose
   argument the caller reads past the aggregate's end (chapter 05, `kuna_libcfit`),
-  and for a frame address the aggregate would run past the frame from. A laid-out
-  record is also held to its members where it shares bytes: a stack slot takes it
-  only when what else the slot holds sits on its members (chapter 06,
-  `kuna_libcslot`), and propagation carries a record pointer onto a loop pointer
-  only when each step meets a member of the access's width (chapter 05).
+  and for a frame address the aggregate would run past the frame from, unless
+  the address is a parameter passed by value. A record the table laid out also
+  gives up bytes it shares: a stack slot where something else does not sit on
+  its members, or that a call takes as another struct, keeps the record's width
+  without its members (chapter 06, `kuna_libcslot`), and propagation carries a
+  record pointer onto a loop pointer only when each step meets a member of the
+  access's width (chapter 05), and an access from inside an array member spans
+  one element (chapter 05). A record of an older name that the image's DWARF or
+  the program defined keeps the rules it had, except that it too gives up a slot
+  a call takes as a libc record under a name new to the tables; a record under a
+  new name is asked about whoever defined it.
 
   *The shells stay incomplete, and the names are bare.* `type_incomplete` stays
   set on the sized shell so the project exporter declares it

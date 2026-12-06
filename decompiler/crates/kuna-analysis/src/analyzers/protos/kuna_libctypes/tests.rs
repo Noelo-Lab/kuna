@@ -905,6 +905,21 @@ fn the_fit_rule_knows_every_aggregate_this_table_names() {
     assert_eq!(ours, theirs);
 }
 
+/// The slot rule (`kuna_decomp::kuna_libcslot`) asks about a record of an
+/// older name where one of these parameters hands it over; each is a pointer to
+/// such a record here and `void *`, or undeclared, in the table it restates.
+#[test]
+fn the_older_records_gained_with_layouts_were_void_pointers() {
+    for &(func, at) in kuna_decomp::kuna_libctypes::OLDER_RECORDS_GAINED_WITH_LAYOUTS {
+        let named = LIBC_EXT_NAMED.iter().find(|(n, _)| *n == func).map(|(_, s)| s).expect(func);
+        let Ty::NamedPtr(name) = named.params[at] else { panic!("{func}: parameter {at}") };
+        assert!(kuna_decomp::kuna_libctypes::NAMED_BEFORE_LAYOUTS.contains(&name), "{func}: {name}");
+        // `ppoll` had no prototype at all.
+        let before = super::super::kuna_libcsigs::LIBC_EXT.iter().find(|(n, _)| *n == func);
+        assert!(before.is_none_or(|(_, s)| matches!(s.params[at], Ty::VoidPtr)), "{func}: parameter {at}");
+    }
+}
+
 /// `pthread_mutex_destroy` was added off the measured pool and bought nothing:
 /// its one argument is recovered with or without a declaration, and it scored
 /// +0/-0. (`pthread_mutex_init` stays for its arity.)

@@ -1885,7 +1885,10 @@ fn propagate_ref(data: &mut Funcdata, vn: VarnodeId, addr: &Address) {
             Some(t) => t,
             None => continue,
         };
-        if 0 > lct.type_order(&cur_temp).unwrap_or(0) && !crate::kuna_libcfit::refuses(data, curvn, &lct) {
+        if 0 > lct.type_order(&cur_temp).unwrap_or(0)
+            && !crate::kuna_libcfit::refuses(data, curvn, &lct)
+            && !crate::kuna_libcfit::refuses_piece(data, &ct, curoff as i64, cursize as i64)
+        {
             if let Some(v) = data.vbank_mut().get_mut(curvn) {
                 v.set_temp_type(Rc::clone(&lct));
             }

@@ -2026,37 +2026,81 @@ failure mode is tolerance, not an abort — the layout keeps the conceded
 unknowns (upstream additionally emits a "Could not reconcile some variable
 overlaps" warning header; kuna stubs that diagnostic).
 
-**A laid-out libc record shares a slot only with its members (`libctypes`).**
-The line-up test asks about width and alignment, never kind. A fieldless shell
-has no components, so it never lines up with anything; a record `libctypes
-glibc` lays out has a component at almost every word. A compiler that reuses
-the frame of a `struct stat` for an array of `char *` then has every pointer
-line up with `st_ino` or `st_nlink`, the record wins the slot on the preference
-order, and the pointers print as subscripts of integer members: man2html
-`scan_request` stored its words as `buf[0].st_ino = (unsigned long)(char *)&...`,
-and sort's `main` declared `rlimit v56[18]`. With `libctypes` on (`MapState::libc_records`, set from
-`ArchContext::libctypes` in `funcdata_spacebase.rs`), `RangeHint::reconcile_with`
-first asks `decompiler/crates/kuna-decomp/src/p6_variables/kuna_libcslot.rs
-(fits)`. Beside a laid-out record, or an array of one, a hint must start where a
-member starts: a pointer on a pointer member of its own width, a float on a
-float, a record on a member of the same name. An integer or an unknown may start
-on any member, because a copy or a zeroing store spans several, an integer may
-read part of an integer member (`st.st_ino >> 32` loads its high four bytes),
-and an untyped hint proves nothing. Two different libc records share a slot
-only where one is the other's member (`act.sa_mask`, a `sigset_t`). A
-hint that fails does not line up, so the merge concedes exactly as it would for
-the fieldless shell, and two fixed hints at one offset concede rather than let
-the record win on type order alone (`RangeHint::merge_with`). When that
-concession leaves an unknown type, it holds for the rest of the merged range
-(`restructure` passes `refuse_records`): a later record hint inside the unknown's
-extent, typically the open hint the record's own address leaves, concedes too,
-where the unknown alone would prove nothing and let it win. A record reaching
-past the extent merges as before, so a call is never handed a slot smaller than
-what it fills (a `struct sigaction` and a `struct stat` sharing a frame at `-O0`
-keep the larger of the two). A `pollfd` and a `double` whose address
-goes to a parser share one word at `-O2`, and the record's open hint used to
-take the slot from the double. With the option off, or between hints neither of
-which is a laid-out libc record, nothing changes.
+**A libc record gives up a slot it shares (`libctypes`).** The line-up test
+asks about width and alignment, never kind, and lets a struct take any integer
+inside it as a partial view. A fieldless shell has no components, so before
+`libctypes glibc` laid records out a shell took nothing that did not line up. A
+record the table lays out has a component at almost every word, so a compiler
+that reuses one frame slot for two objects of disjoint lifetimes hands the
+slot to the record. man2html `scan_request` stored an array of `char *` as
+`buf[0].st_ino = ...`, coreutils `dd` read the `struct stat` that `ifstat`
+fills as `v103.sa_mask.__val[2]`, and the new prototype slots did the same to
+records the image's DWARF defined: kmod `do_modinfo` and e2fsck
+`ext2fs_get_device_size2` hand one buffer to `uname` and to `stat` or
+`ext2fs_fstat`, and it was declared `utsname`. With `libctypes` on
+(`MapState::libc_records`, set from `ArchContext::libctypes` in
+`funcdata_spacebase.rs`), `MapState::initialize` calls
+`decompiler/crates/kuna-decomp/src/p6_variables/kuna_libcslot.rs
+(release_shared)` once, after the sort and before `reconcileDatatypes` settles
+the hints at one offset on one type, and never picks between two readings.
+
+A hint of a record the table laid out (the record or an array of it,
+`TypeFactory::kuna_libc_layout`), or of any libc record under a name the tables
+gained with their layouts (not in `NAMED_BEFORE_LAYOUTS`, whoever defined it),
+is released when a hint overlapping it does not sit on its members (`fits_by`), or
+when a call takes an address inside it as a struct that is not one of its
+members (`claims`, gathered per alias base in `gather_open`: the declared
+parameter's pointee, or the pointee the callee's own decompile states through
+`protoorder`). A hint sits on the members when it starts where a member
+starts: a pointer on a pointer member of its own width, a float on a float, a
+struct on a struct member of its width whatever the two spellings
+(`act.sa_mask`, the table's `sigset_t`, is DWARF's `__sigset_t`). An unknown
+may start anywhere inside. An integer may start on any member but a later
+element of an array, because a copy or a zeroing store spans several, or read
+part of an integer member (`st.st_ino >> 32` loads its high four bytes); four
+bytes read at `sysname[0x18]` are no part of the string. A record of an older
+name handed to the slot only through a parameter the tables gained with their
+layouts (`OLDER_RECORDS_GAINED_WITH_LAYOUTS`: `select`'s `timeval *`,
+`pselect`'s and `ppoll`'s `timespec *`, `strptime`'s `tm *`, all `void *`
+before) is asked about in the same way, since no slot held it there before:
+sysvinit's `segv_handler` hands one frame word pair to `setrlimit` and to
+`select`, and keeps the two `unsigned long` words it had. Any other record of
+an older name that the image's DWARF or the program defined held its slots
+before the layouts and keeps them, and what shares one with it is left to the
+upstream merge as before: cp's DWARF `struct stat` keeps `copy_internal`'s
+slot, tail's keeps the buffer that `poll` also takes, bash's `timeval` keeps
+the one `getrusage` fills, and shadow's `newusers` keeps the `spwd` it shared
+with `passwd`.
+
+A released hint, and every such hint overlapping it, takes what its slot had
+before the layouts (`release`). A name the tables carried, handed over where
+they declared it then, was a fieldless shell, and the hint takes such a shell again
+(`TypeFactory::kuna_record_shell`: the record's name, width and alignment, no
+members, an id above the ids the name's own types take so a lookup by name
+still finds the record). It merges as the shell did, the frame words inside a
+symbol of it are typed as partial pieces as before, and it prints under the
+record's name: gzip's `treat_file` keeps `sigset_t v51` for the buffer that
+`sigprocmask` and `fdutimens` share, where an array of unknown bytes had read
+a neighbour's `v50[len_3 - 1]` as `v51[len_3 + 0x7f]`, and coreutils
+`pathchk` keeps `stat buf` beside the `mbstate_t` that `mbrlen` takes at its
+address. `ActionSetCasts` passes the shell's address uncast where the record's
+pointer is asked for (`passes_as_its_record`), since C spells both
+`struct stat *`, so the export reads `lstat(arg,&buf)` as before. Any other
+was `void *` in the prototype, so an open hint becomes the
+unknown byte an untyped address leaves (e2fsck's buffer is the `char name[24]`
+and the separate `st_mode` and `st_size` locals it was), and a fixed hint
+keeps its width as unknown bytes. A type-locked hint is never touched. With
+the option off, or in a slot holding no libc record, nothing changes.
+
+The slot's address keeps the type one call gave it, and the other call reads
+it without a cast when its parameter is not locked. Where the callee's own
+decompile states a pointer to a record the tables named only once they had
+layouts (`stat64`, `utsname`, ...), the callee declared `void *` there before,
+which any object pointer converts to; a pointer to another type does not
+convert to the record's in C. `ActionSetCasts` asks
+`kuna_libcslot::stated_record_cast` for such an argument and casts it to the
+stated pointer, so e2fsck prints `ext2fs_fstat(fd,(struct stat64 *)(utsname
+*)name)` and the export compiles where it did before.
 
 **Mixed-width indexed integer storage.** A fixed integer read can name only
 part of an indexed element: a loop may write six eight-byte cells and then

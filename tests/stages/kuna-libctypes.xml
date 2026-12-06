@@ -145,6 +145,20 @@
     union pun of the record; a record held by value now goes only onto a value
     that is never compared, added or converted, so in both passes the word is
     the double and the record's stores go through its address (#56, #57).
+    `kind` keeps a `struct utsname` and a `struct stat` in one frame slot (kmod
+    `do_modinfo`). The laid-out `utsname` took the slot, so `st_mode` was read
+    through its `sysname` member; a slot two calls take as two different
+    records now takes back the fieldless `stat` the tables declared before
+    their layouts, `stat` takes it as before and `uname` under its cast (#70,
+    #71, #72). `dev_size` shares a slot
+    between a `utsname` and the `struct stat64` it hands `my_fstat`, a function
+    of the program, as e2fsck's `ext2fs_get_device_size2` does. Typing the
+    slot's address `utsname *` read `st_size` as a byte of the `sysname`
+    string and the function returned a `char`; an access that starts inside an
+    array member of a laid-out record and spans more than one element now
+    keeps the record off the address and the frame word, so in both passes
+    the word is returned whole and no utsname string is subscripted (#73,
+    #74, #75).
 
     Passes 15, 16 and 19 (`opaque`) also load `port_of` and `scope_of`, which
     read a `sockaddr_in` and a `sockaddr_in6` through `ai_addr`. The table names
@@ -429,6 +443,12 @@ c3
   <com>load function pace</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function kind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function dev_size</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option libctypes glibc</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_slots_x86_64</com>
@@ -441,6 +461,12 @@ c3
   <com>decompile</com>
   <com>print C</com>
   <com>load function pace</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function dev_size</com>
   <com>decompile</com>
   <com>print C</com>
   <com>option libctypes opaque</com>
@@ -552,4 +578,10 @@ c3
 <stringmatch name="LIBCTYPES #67: in both passes a store through the void * member msg_control is cast to the pointer it stores through" min="2" max="2">^      \*\(uint8 \*\)m\.msg_control = v1;$</stringmatch>
 <stringmatch name="LIBCTYPES #68: and so is a read through it" min="2" max="2">v2 \+= \*\(uint8 \*\)m\.msg_control - 0x10 &gt;&gt; 2;</stringmatch>
 <stringmatch name="LIBCTYPES #69: and no void * member is dereferenced bare anywhere in this file" min="0" max="0">\*m\.msg_control</stringmatch>
+<stringmatch name="LIBCTYPES #70: glibc, kind declares its shared frame buffer as the fieldless stat it was before the layouts" min="1" max="1">^  struct stat name; // </stringmatch>
+<stringmatch name="LIBCTYPES #71: glibc, uname takes the same buffer under the utsname cast" min="1" max="1">if \(uname\(\(utsname \*\)&amp;name\)\)</stringmatch>
+<stringmatch name="LIBCTYPES #72: glibc, stat takes it uncast and st_mode is read at its byte offset, not through a member of the utsname sharing it" min="1" max="1">if \(\(\(\(unsigned int \*\)&amp;name\)\[6\] &amp; 0xf000\) == 0x8000\)</stringmatch>
+<stringmatch name="LIBCTYPES #73: in both passes dev_size returns the eight-byte st_size whole" min="2" max="2">^unsigned long dev_size\(unsigned int a0\)</stringmatch>
+<stringmatch name="LIBCTYPES #74: glibc, dev_size hands uname its buffer under the utsname cast and reads the release bytes as plain locals" min="1" max="1">\(\(\(!uname\(\(utsname \*\)name\)\) &amp;&amp; \(v4 == '2'\)\) &amp;&amp; \(v5 == '\.'\)\)</stringmatch>
+<stringmatch name="LIBCTYPES #75: and no utsname string is subscripted anywhere in this file" min="0" max="0">\.(sysname|nodename|release|version)\[</stringmatch>
 </decompilertest>

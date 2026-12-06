@@ -1,5 +1,6 @@
 /* Fixture for the frame-slot rules of `libctypes glibc`
- * (tests/stages/kuna-libctypes.xml, passes 17 and 18).
+ * (tests/stages/kuna-libctypes.xml, passes 17 and 18, and kuna-cli's
+ * `decompile_project_cli.rs`).
  *
  * Built: gcc -O0 -o libctypes_slots_x86_64 libctypes_slots_x86_64.c
  *        (no `-g`, so every aggregate is MINTED by the table)
@@ -18,7 +19,15 @@
  *     constant and handed to `poll`, the double is filled by `parse_interval`
  *     and read back whole (coreutils `tail`'s `check_output_alive` and
  *     `sleep_interval`). Every value in the word used to take the type
- *     `pollfd`, and the double was read as a union pun of the record.
+ *     `pollfd`, and the double was read as a union pun of the record;
+ *   - `kind` (also `O2`) keeps a `struct utsname` and a `struct stat` in
+ *     disjoint scopes, and gcc gives both one frame slot (kmod `do_modinfo`).
+ *     The laid-out `utsname` used to take the slot, so `st_mode` was read
+ *     through its `sysname` member;
+ *   - `dev_size` (also `O2`) does the same with a `struct stat64` it hands
+ *     `my_fstat`, a function of the program (e2fsck `ext2fs_get_device_size2`
+ *     and `ext2fs_fstat`). A whole-binary export declares `my_fstat` with
+ *     `struct stat64 *`, and the call has to compile against that.
  *
  * `noinline` keeps both out of `main`, so each one is a function the stage
  * script can load by name out of `.symtab`.
@@ -30,6 +39,7 @@
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 __attribute__((noinline)) void sink(long v)
@@ -101,6 +111,38 @@ __attribute__((noinline, optimize("O2"))) long pace(int fd, const char *arg)
     return r;
 }
 
+__attribute__((noinline, optimize("O2"))) int kind(const char *path, int which)
+{
+    if (which) {
+        struct utsname u;
+        if (uname(&u) != 0)
+            return -1;
+        return (int)strlen(u.machine);
+    }
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return -1;
+    return (st.st_mode & S_IFMT) == S_IFREG ? (int)st.st_nlink : 0;
+}
+
+__attribute__((noinline)) int my_fstat(int fd, struct stat64 *st)
+{
+    return fstat64(fd, st);
+}
+
+__attribute__((noinline, optimize("O2"))) long dev_size(int fd)
+{
+    {
+        struct utsname u;
+        if (uname(&u) == 0 && u.release[0] == '2' && u.release[1] == '.')
+            return -2;
+    }
+    struct stat64 st;
+    if (my_fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+        return st.st_size;
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     int fds[2];
@@ -111,5 +153,6 @@ int main(int argc, char **argv)
     printf("%d %d\n", small_mask(fds[0], 5), small_mask(fds[1], 2));
     printf("%d %d\n", child(argc > 1 ? argv[1] : NULL, 1), child("ls", 0));
     printf("%ld %ld\n", pace(fds[0], NULL), pace(-1, argc > 1 ? argv[1] : "0.25"));
+    printf("%d %d %ld\n", kind("/etc/passwd", 0), kind(NULL, argc), dev_size(fds[0]));
     return 0;
 }

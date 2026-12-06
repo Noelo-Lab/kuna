@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6458,
-    6458
+    6464,
+    6464
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2133,6 +2133,12 @@
     "data:LIBCTYPES #68: and so is a read through it",
     "data:LIBCTYPES #69: and no void * member is dereferenced bare anywhere in this file",
     "data:LIBCTYPES #6: and neither aggregate a DWARF definition already described fell back to an offset-named field",
+    "data:LIBCTYPES #70: glibc, kind declares its shared frame buffer as the fieldless stat it was before the layouts",
+    "data:LIBCTYPES #71: glibc, uname takes the same buffer under the utsname cast",
+    "data:LIBCTYPES #72: glibc, stat takes it uncast and st_mode is read at its byte offset, not through a member of the utsname sharing it",
+    "data:LIBCTYPES #73: in both passes dev_size returns the eight-byte st_size whole",
+    "data:LIBCTYPES #74: glibc, dev_size hands uname its buffer under the utsname cast and reads the release bytes as plain locals",
+    "data:LIBCTYPES #75: and no utsname string is subscripted anywhere in this file",
     "data:LIBCTYPES #7: on a binary whose DWARF DOES define the stream type, that definition is what the table points at",
     "data:LIBCTYPES #8: including the parameter the whole option exists for",
     "data:LIBCTYPES #9: with its real field layout, not a shell",

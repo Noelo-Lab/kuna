@@ -32,22 +32,22 @@ fn sized_ptr(f: &TypeFactoryImpl, name: &str, size: i32) -> Rc<Datatype> {
 #[test]
 fn a_libc_aggregate_pointer_is_measured_against_its_width() {
     let f = factory();
-    assert_eq!(libc_pointee_size(&sized_ptr(&f, "obstack", 88)), Some(88));
-    assert_eq!(libc_pointee_size(&sized_ptr(&f, "_IO_FILE", 216)), Some(216));
+    assert_eq!(libc_pointee_size(&sized_ptr(&f, "obstack", 88), Some(&f)), Some(88));
+    assert_eq!(libc_pointee_size(&sized_ptr(&f, "_IO_FILE", 216), Some(&f)), Some(216));
 }
 
 #[test]
 fn a_program_struct_or_a_primitive_is_not_this_rules_business() {
     let f = factory();
-    assert_eq!(libc_pointee_size(&sized_ptr(&f, "struct_3", 40)), None);
+    assert_eq!(libc_pointee_size(&sized_ptr(&f, "struct_3", 40), Some(&f)), None);
     let int4 = f.get_base(4, type_metatype::TYPE_INT).unwrap();
-    assert_eq!(libc_pointee_size(&f.get_type_pointer(8, int4, 1).unwrap()), None);
+    assert_eq!(libc_pointee_size(&f.get_type_pointer(8, int4, 1).unwrap(), Some(&f)), None);
 }
 
 #[test]
 fn a_zero_width_declaration_has_no_end_to_read_past() {
     let f = factory();
-    assert_eq!(libc_pointee_size(&sized_ptr(&f, "stat", 0)), None);
+    assert_eq!(libc_pointee_size(&sized_ptr(&f, "stat", 0), Some(&f)), None);
 }
 
 #[test]
@@ -86,6 +86,7 @@ fn sigaction_head(f: &TypeFactoryImpl) -> Rc<Datatype> {
     let word = f.get_base(8, type_metatype::TYPE_UINT).unwrap();
     let mask = f.get_type_array(2, Rc::clone(&word)).unwrap();
     let int4 = f.get_base(4, type_metatype::TYPE_INT).unwrap();
+    f.kuna_mark_libc_layout("sigaction");
     let shell = f.get_type_struct("sigaction").unwrap();
     let fields = vec![
         crate::dtype::TypeField::new(0, 0, "sa_handler", word),
@@ -99,13 +100,14 @@ fn sigaction_head(f: &TypeFactoryImpl) -> Rc<Datatype> {
 fn a_member_is_found_only_where_it_starts() {
     let f = factory();
     let sa = sigaction_head(&f);
-    assert!(laid_out(&sa));
+    assert!(laid_out(&sa, &f));
     assert_eq!(member_width_at(&sa, 0), Some(8));
     assert_eq!(member_width_at(&sa, 16), Some(8), "the second word of the mask array");
     assert_eq!(member_width_at(&sa, 24), Some(4), "cronie: sa_flags, where a word loop meets a narrower member");
     assert_eq!(member_width_at(&sa, 28), None, "padding");
     assert_eq!(member_width_at(&sa, 4), None, "inside sa_handler");
-    assert!(!laid_out(&f.get_type_struct("stat").unwrap()), "a fieldless shell has no members to meet");
+    f.kuna_mark_libc_layout("stat");
+    assert!(!laid_out(&f.get_type_struct("stat").unwrap(), &f), "a fieldless shell has no members to meet");
 }
 
 #[test]
@@ -130,4 +132,96 @@ fn only_the_ctype_tables_are_pointer_pairs() {
     assert!(is_pointer_pair(&pair(4, type_metatype::TYPE_INT)), "__ctype_tolower_loc");
     assert!(!is_pointer_pair(&pair(1, type_metatype::TYPE_INT)), "char **");
     assert!(!is_pointer_pair(&pair(8, type_metatype::TYPE_UINT)));
+}
+
+#[test]
+fn a_program_record_under_a_name_new_to_the_tables_is_not_measured() {
+    let f = factory();
+    let word = f.get_base(8, type_metatype::TYPE_UINT).unwrap();
+    let laid = |name: &str| {
+        let shell = f.get_type_struct(name).unwrap();
+        let fields = vec![crate::dtype::TypeField::new(0, 0, "first", Rc::clone(&word))];
+        let rec = f.set_fields_struct_raw(&shell, fields, Vec::new(), 48, 8, 0).unwrap();
+        f.get_type_pointer(8, rec, 1).unwrap()
+    };
+    let addrinfo = laid("addrinfo");
+    assert_eq!(libc_pointee_size(&addrinfo, Some(&f)), None, "ssh connect_to_helper: DWARF's struct addrinfo");
+    assert_eq!(libc_pointee_size(&laid("stat"), Some(&f)), Some(48), "a name the tables carried before");
+    f.kuna_mark_libc_layout("addrinfo");
+    assert_eq!(libc_pointee_size(&addrinfo, Some(&f)), Some(48), "the table's own layout");
+}
+
+#[test]
+fn a_record_the_image_defined_is_not_the_tables() {
+    let f = factory();
+    let word = f.get_base(8, type_metatype::TYPE_UINT).unwrap();
+    let shell = f.get_type_struct("addrinfo").unwrap();
+    let fields = vec![crate::dtype::TypeField::new(0, 0, "ai_flags", word)];
+    let dwarf = f.set_fields_struct_raw(&shell, fields, Vec::new(), 48, 8, 0).unwrap();
+    assert!(!laid_out(&dwarf, &f), "ssh connect_to_helper: DWARF's struct addrinfo keeps `v3->ai_flags`");
+    f.kuna_mark_libc_layout("addrinfo");
+    assert!(laid_out(&dwarf, &f));
+}
+
+#[test]
+fn a_record_passed_by_value_fits_the_parameters() {
+    use kuna_base::address::RangeList;
+    use kuna_base::space::{addrspace_flags, spacetype, AddrSpace};
+    let space = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "stack", false, 8, 1, 4, addrspace_flags::hasphysical, 1, 1));
+    let mut local = RangeList::new();
+    local.insert_range(Rc::clone(&space), 0xffff_ffff_ffff_f000, 0xffff_ffff_ffff_ffff);
+    local.insert_range(Rc::clone(&space), 0, 0x1000);
+    let mut params = RangeList::new();
+    params.insert_range(Rc::clone(&space), 8, 0x1000);
+    let neg = |off: u64| 0u64.wrapping_sub(off);
+    assert!(!outside_the_frame(&space, neg(0x98), 0x80, &local, &params), "a fd_set inside the locals");
+    assert!(outside_the_frame(&space, neg(0x18), 0x80, &local, &params), "select's fd_set running past the frame's top");
+    assert!(!outside_the_frame(&space, 8, 0x180, &local, &params), "utmpdump newtoold: `struct utmp src` on the stack");
+    assert!(outside_the_frame(&space, neg(8), 0x10, &local, &params), "an extent crossing into the parameters");
+}
+
+/// A `struct utsname` cut to 24 bytes: two eight-byte strings, then a word.
+fn utsname(f: &TypeFactoryImpl) -> Rc<Datatype> {
+    let string = f.get_type_array(8, f.get_base(1, type_metatype::TYPE_INT).unwrap()).unwrap();
+    let shell = f.get_type_struct("utsname").unwrap();
+    let fields = vec![
+        crate::dtype::TypeField::new(0, 0, "sysname", Rc::clone(&string)),
+        crate::dtype::TypeField::new(1, 8, "release", string),
+        crate::dtype::TypeField::new(2, 16, "machine", f.get_base(8, type_metatype::TYPE_UINT).unwrap()),
+    ];
+    f.set_fields_struct_raw(&shell, fields, Vec::new(), 24, 8, 0).unwrap()
+}
+
+fn access(at: i64, size: i32) -> crate::kuna_protoorder::Access {
+    crate::kuna_protoorder::Access {
+        op: OpId::default(),
+        value: VarnodeId::default(),
+        at,
+        stride: 0,
+        size,
+        store: false,
+        loose: false,
+    }
+}
+
+#[test]
+fn an_access_from_inside_a_string_spanning_its_elements_is_another_objects() {
+    let f = factory();
+    let uts = utsname(&f);
+    assert!(across_elements(&[access(4, 4)], &uts), "e2fsck: st_mode read four bytes into sysname");
+    assert!(across_elements(&[access(1, 8)], &uts), "a word spanning sysname and release");
+    assert!(!across_elements(&[access(8, 1), access(9, 1)], &uts), "release[0] and release[1]");
+    assert!(!across_elements(&[access(8, 8)], &uts), "a word at the start of release, an inlined compare");
+    assert!(!across_elements(&[access(16, 4)], &uts), "the low half of a word member");
+    assert!(!across_elements(&[access(20, 8)], &uts), "past the end is the overrun rule's");
+    let p = f.get_type_pointer(8, Rc::clone(&uts), 1).unwrap();
+    assert!(asked_record(&p, Some(&f)).is_some(), "a utsname the image defined is asked: the tables gained the name");
+    assert!(asked_record(&sized_ptr(&f, "stat", 16), Some(&f)).is_none(), "a fieldless shell has no elements");
+    let shell = f.get_type_struct("termios").unwrap();
+    let fields = vec![crate::dtype::TypeField::new(0, 0, "c_cc", f.get_type_array(8, f.get_base(1, type_metatype::TYPE_INT).unwrap()).unwrap())];
+    let dwarf = f.set_fields_struct_raw(&shell, fields, Vec::new(), 8, 8, 0).unwrap();
+    let dp = f.get_type_pointer(8, Rc::clone(&dwarf), 1).unwrap();
+    assert!(asked_record(&dp, Some(&f)).is_none(), "libedit: DWARF's termios, a name the tables carried before");
+    f.kuna_mark_libc_layout("termios");
+    assert!(asked_record(&dp, Some(&f)).is_some(), "the table's own termios");
 }

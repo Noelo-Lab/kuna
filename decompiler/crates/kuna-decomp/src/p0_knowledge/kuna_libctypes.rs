@@ -101,6 +101,26 @@ pub const AGGREGATE_NAMES: &[&str] = &[
     "termios", "timespec", "timeval", "tm", "utimbuf", "utmp", "utmpx", "utsname",
 ];
 
+/// The [`AGGREGATE_NAMES`] the tables carried before `glibc` laid records out.
+/// A record the image's DWARF or the program defines under one of the others
+/// (`addrinfo`, `utsname`, ...) is the program's own type, and `kuna_libcfit`
+/// does not measure a pointer to it against the record's width.
+pub const NAMED_BEFORE_LAYOUTS: &[&str] = &[
+    "DIR", "FILE", "_IO_FILE", "dirent", "group", "lconv", "mbstate_t", "obstack",
+    "option", "passwd", "pthread_mutex_t", "re_pattern_buffer", "sigaction", "sigset_t",
+    "sockaddr", "spwd", "stat", "statfs", "termios", "timespec", "timeval", "tm", "utmp",
+    "utmpx",
+];
+
+/// The prototype parameters that point at a record of a name in
+/// [`NAMED_BEFORE_LAYOUTS`] but came with the layouts, `void *` before:
+/// (function, parameter index). `select` took its `timeval *` as `void *`
+/// until `fd_set` had a layout, so no slot held a `timeval` for it, and
+/// `kuna_libcslot` asks about such a record like one under a new name. Kept in
+/// step with `kuna_analysis`'s tables by a test there.
+pub const OLDER_RECORDS_GAINED_WITH_LAYOUTS: &[(&str, usize)] =
+    &[("ppoll", 2), ("pselect", 4), ("select", 4), ("strptime", 2)];
+
 /// Export a `set_kuna_option("libctypes", val)` choice to [`LIBCTYPES_ENV`] so a
 /// later `load file` in the *same* process sees it (the interactive
 /// `option libctypes glibc` before `load file` path; the CLI sets the env var on
@@ -119,6 +139,13 @@ pub fn set_libctypes_env_layout(layout: LibcTypesLayout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_names_before_layouts_are_aggregate_names() {
+        for name in NAMED_BEFORE_LAYOUTS {
+            assert!(AGGREGATE_NAMES.contains(name), "{name}");
+        }
+    }
 
     /// The gate defaults to `glibc` (unset env), only the off-tokens disable
     /// it, and the on-words ask for the fieldless shells. Serialized by being a

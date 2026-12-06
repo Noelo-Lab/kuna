@@ -820,7 +820,6 @@ touches a type that arrives by another road: a call's OUTPUT (`getpwnam`'s
 variable, which is how bash's `glob_vector` still prints one `DIR *` local that
 also holds an unrelated `sh_malloc` result. `tests/stages/kuna-libctypes.xml`
 pass 13 pins the obstack and mutex shapes and a control that keeps its name.
-pass 13 pins the obstack and mutex shapes and a control that keeps its name.
 
 Three more questions ride the same walk. **A frame address cannot point at a
 record the frame cannot hold** (`kuna_libcfit::outgrows_frame`). `select(n,
@@ -835,7 +834,25 @@ address plus the record's width wraps or leaves the range the restructure maps
 locals in (the local scope's, less the parameters'), the vote and the
 propagation both decline, and the slot prints as itself under the call's cast:
 `select(a0 + 1,(fd_set *)&readfds,...)`, and the same for a short `sigset_t`
-mask handed to `sigprocmask`. **A pointer that steps through a laid-out record
+mask handed to `sigprocmask`. An extent inside the parameter range is a record
+passed by value and fits (`outside_the_frame`): sysvinit `utmpdump`'s
+`newtoold(struct utmp src)` keeps `src.ut_type`. Both size questions measure a
+pointee only when the table laid it out, when it has no size yet, or under a
+name the tables carried before layouts (`NAMED_BEFORE_LAYOUTS`), which is the
+set the rule measured before; a DWARF `addrinfo` the new names now reach is not
+measured, so ssh's `connect_to_helper` keeps `addrinfo *v3`. **An access
+from inside an array member spans one element** (`reaches_across_elements`,
+asked by the vote and by propagation, and `refuses_piece`, asked by the
+spacebase reference before it types a frame Varnode with a piece of the
+record). A constant-offset access through a pointer to a record the table
+laid out, or to one under a name the tables gained, must start where a member
+starts other than at a later element of an array, or lie inside one innermost
+member. e2fsck's `ext2fs_get_device_size2` hands one frame buffer to `uname`
+and to `ext2fs_fstat`, then reads `st_mode` four bytes into `sysname` and
+returns `st_size` from eight bytes at `sysname[0x30]`; typed `utsname *`, the
+address gave that word the piece `char` and the function returned a `char`.
+The vote declines, `uname` takes the buffer under its cast, and the word is
+returned whole, as with the option off. **A pointer that steps through a laid-out record
 meets a member at every step** (`steps_through_members`, propagation only). An
 access stepping by less than the record must land on a member exactly as wide
 as itself at each step from where it starts. cronie's `child_process` zeroes
@@ -854,7 +871,12 @@ At `-O2` coreutils `tail` passes one frame word to `poll` as an inlined
 `n_units`. `propagate_ref` gave every value in that word the `pollfd` piece of
 the typed address, and the record rode the phis into fourteen locals, held in
 `xmm` registers among others, one of them tested as a condition. The double and
-the count now keep `double`, as with the option off. **A ctype
+the count now keep `double`, as with the option off. These two record rules ask
+only about a record whose members the table installed (`laid_out`, which reads
+`TypeFactory::kuna_libc_layout`); a record of the same name that the image's
+DWARF or the program defined is propagated exactly as before, so ssh's
+`connect_to_helper` keeps `v3->ai_flags` and libedit's `tty_bind_char` keeps
+`t_ed.c_cc[v2]`. **A ctype
 table pointer goes only where it is read as one** (`reads_the_table_pointer`).
 `__ctype_b_loc()` returns an `unsigned short **` the program loads a pointer at
 offset 0 from and never writes through. At `-O2` tar's `from_header` keeps that

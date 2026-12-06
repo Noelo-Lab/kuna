@@ -392,13 +392,21 @@ fn get_input_cast_op(
             let curtype = data.vn_high_type_read_facing(invn, op);
             let care_ptr_uint = declared_storage || reqtype.get_metatype() != type_metatype::TYPE_UNKNOWN
                 || crate::p9_emit::kuna_unknowncasts::declared_argument(data, op, slot);
-            let cast = strat.cast_standard(&reqtype, &curtype, false, care_ptr_uint);
+            let call = matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND);
+            let cast = strat
+                .cast_standard(&reqtype, &curtype, false, care_ptr_uint)
+                .filter(|_| !(call && crate::p6_variables::kuna_libcslot::passes_as_its_record(&reqtype, &curtype)));
             crate::kuna_calltargettype::callable_cast(data, op, slot, cast)
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
                 .or_else(|| {
                     matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
                         .then(|| crate::kuna_structheadless::view_cast(data, op, slot, &curtype))
+                        .flatten()
+                })
+                .or_else(|| {
+                    matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+                        .then(|| crate::p6_variables::kuna_libcslot::stated_record_cast(data, op, slot, &curtype))
                         .flatten()
                 })
         }
@@ -1799,7 +1807,9 @@ impl Funcdata {
                 && test_struct_offset0(&outct, &tokenct, strat)
             {
                 opc = OpCode::CPUI_PTRSUB;
-            } else if strat.cast_standard(&outct, &tokenct, false, true).is_none() {
+            } else if strat.cast_standard(&outct, &tokenct, false, true).is_none()
+                || crate::p6_variables::kuna_libcslot::passes_as_its_record(&outct, &tokenct)
+            {
                 return 0;
             }
             if self.cast_try_resolution_adjustment(&tokenct, op, -1) {

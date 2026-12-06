@@ -77,16 +77,29 @@
 //! ([`shares_a_ctype_result`]); a program's own `int **` is not this rule's
 //! business.
 //!
+//! An access from inside an array member spans one element
+//! ([`reaches_across_elements`] for the vote and propagation, [`refuses_piece`]
+//! for the spacebase reference). e2fsck's `ext2fs_get_device_size2` hands one
+//! frame buffer to `uname` and to `ext2fs_fstat`, then reads `st_mode` four
+//! bytes into `sysname` and returns the eight bytes at `sysname[0x30]`; typed
+//! `utsname *`, the address made that word a `char` and the return a `char`.
+//!
 //! The rules apply to the names `libctypes` owns
 //! ([`crate::kuna_libctypes::AGGREGATE_NAMES`]) and the pointer pairs it
 //! declares, and only while that option is on, so `libctypes off` is untouched.
+//! The two record rules ask more: the members must be the table's own
+//! ([`laid_out`]). A `struct stat` or `struct addrinfo` the image's DWARF
+//! defined reads exactly as it did before the table had layouts (ssh's
+//! `connect_to_helper` keeps `v3->ai_flags`). The element rule also asks about
+//! a record under a name the tables gained (`utsname`, `addrinfo`), whoever
+//! defined it: no prototype typed a frame address with one before.
 
 use std::rc::Rc;
 
 use kuna_base::address::Address;
 
 use crate::context::{OpId, VarnodeId};
-use crate::dtype::{type_metatype, Datatype};
+use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use kuna_base::types::int4;
 
@@ -96,9 +109,92 @@ pub(crate) fn overruns(data: &Funcdata, op: OpId, slot: int4, ct: &Datatype) -> 
     if !data.get_arch().libctypes {
         return false;
     }
-    let Some(size) = libc_pointee_size(ct) else { return false };
+    let Some(size) = libc_pointee_size(ct, data.get_arch().types()) else { return false };
     let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
-    outgrows_frame(data, vn, size) || reached_outside(data, vn, size)
+    outgrows_frame(data, vn, size) || reached_outside(data, vn, size) || reaches_across_elements(data, vn, ct)
+}
+
+/// Does a constant-offset access through `vn` start inside an array member of
+/// the record `ct` points at and span more than one of its elements? Only a
+/// record the table laid out or one under a name new to the tables is asked:
+/// four bytes read at `sysname[0x18]` belong to another object sharing the
+/// buffer (a `struct stat64` e2fsck's `ext2fs_get_device_size2` hands
+/// `ext2fs_fstat` after `uname`), and typing the address `utsname *` reads the
+/// other object's `st_size` as a `char`.
+fn reaches_across_elements(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
+    let Some(record) = asked_record(ct, data.get_arch().types()) else { return false };
+    let Some((accesses, _, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return false };
+    across_elements(&accesses, &record)
+}
+
+/// The record `ct` points at, when the element rule asks about it.
+fn asked_record(ct: &Datatype, types: Option<&dyn TypeFactory>) -> Option<Rc<Datatype>> {
+    if ct.get_metatype() != type_metatype::TYPE_PTR {
+        return None;
+    }
+    ct.get_ptr_to().filter(|record| asked(record, types))
+}
+
+/// Is `record` a libc record with members that the table laid out, or one
+/// under a name the tables gained with their layouts?
+fn asked(record: &Datatype, types: Option<&dyn TypeFactory>) -> bool {
+    let name = record.get_name();
+    record.get_metatype() == type_metatype::TYPE_STRUCT
+        && record.num_depend() > 0
+        && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&name)
+        && (types.is_some_and(|t| laid_out(record, t)) || !crate::kuna_libctypes::NAMED_BEFORE_LAYOUTS.contains(&name))
+}
+
+/// Should the spacebase reference leave unpieced the `size` bytes `at` into
+/// the frame object `record`, a pointer to which reaches the frame? The
+/// element question [`reaches_across_elements`] asks of an access, asked of a
+/// frame Varnode: an 8-byte word at `sysname[0x30]` is another object's.
+pub(crate) fn refuses_piece(data: &Funcdata, record: &Rc<Datatype>, at: i64, size: i64) -> bool {
+    data.get_arch().libctypes
+        && asked(record, data.get_arch().types())
+        && !starts_a_field(record, at)
+        && !within_one_member(record, at, size)
+}
+
+fn across_elements(accesses: &[crate::kuna_protoorder::Access], record: &Rc<Datatype>) -> bool {
+    let size = record.get_size() as i64;
+    accesses.iter().any(|a| {
+        let width = a.size as i64;
+        a.stride == 0
+            && (0..size).contains(&a.at)
+            && a.at + width <= size
+            && !starts_a_field(record, a.at)
+            && !within_one_member(record, a.at, width)
+    })
+}
+
+/// Does a member of `record` start at `at`, other than a later element of an
+/// array member? An integer read at `sysname[0x18]` is no part of the string.
+pub(crate) fn starts_a_field(record: &Rc<Datatype>, mut at: i64) -> bool {
+    let mut cur = Rc::clone(record);
+    while cur.get_metatype() == type_metatype::TYPE_STRUCT {
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        cur = next;
+        at = rest;
+    }
+    at == 0
+}
+
+/// Do `width` bytes at `at` lie inside one innermost member of `record`?
+fn within_one_member(record: &Rc<Datatype>, mut at: i64, width: i64) -> bool {
+    let mut cur = Rc::clone(record);
+    loop {
+        let meta = cur.get_metatype();
+        if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
+            return at >= 0 && at + width <= cur.get_size() as i64;
+        }
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        if rest + width > next.get_size() as i64 {
+            return false;
+        }
+        cur = next;
+        at = rest;
+    }
 }
 
 /// Should type propagation refuse to carry `ct` onto `vn`? The same question
@@ -110,28 +206,36 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     if is_pointer_pair(ct) {
         return shares_a_ctype_result(data, vn) && !reads_the_table_pointer(data, vn, ct.get_size());
     }
-    if record_value(ct) {
+    let types = data.get_arch().types();
+    if types.is_some_and(|t| record_value(ct, t)) {
         return holds_a_scalar(data, vn);
     }
-    let Some(size) = libc_pointee_size(ct) else { return false };
-    if outgrows_frame(data, vn, size) {
+    let size = libc_pointee_size(ct, types);
+    let asked = asked_record(ct, types);
+    if size.is_none() && asked.is_none() {
+        return false;
+    }
+    if size.is_some_and(|size| outgrows_frame(data, vn, size)) {
         return true;
     }
     let Some((accesses, places, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return false };
-    if outside(&accesses, &places, size) {
+    if size.is_some_and(|size| outside(&accesses, &places, size)) {
+        return true;
+    }
+    if asked.is_some_and(|record| across_elements(&accesses, &record)) {
         return true;
     }
     match ct.get_ptr_to() {
-        Some(record) if laid_out(&record) => !steps_through_members(&accesses, &record),
+        Some(record) if types.is_some_and(|t| laid_out(&record, t)) => !steps_through_members(&accesses, &record),
         _ => false,
     }
 }
 
 /// Is `ct` a laid-out libc record, or an array of them, held by value?
-fn record_value(ct: &Datatype) -> bool {
+fn record_value(ct: &Datatype, types: &dyn TypeFactory) -> bool {
     match ct.get_array_base() {
-        Some(base) => record_value(&base),
-        None => laid_out(ct),
+        Some(base) => record_value(&base, types),
+        None => laid_out(ct, types),
     }
 }
 
@@ -225,27 +329,46 @@ fn scalar(code: kuna_num::opcodes::OpCode) -> bool {
 
 /// Is `vn` a constant frame address the `size`-byte aggregate would run past
 /// the function's local range from? The range is the one the restructure maps
-/// locals in: the local scope's, less the parameters'. `RangeList::in_range`
-/// compares the last byte without carrying, so an extent that wraps past the
-/// top of the space is ruled out here first.
+/// locals in: the local scope's, less the parameters'. An extent wholly inside
+/// the parameters' range is a record the caller passed by value (utmpdump's
+/// `newtoold(struct utmp src)`), and fits.
 fn outgrows_frame(data: &Funcdata, vn: VarnodeId, size: i64) -> bool {
     let Some(frame) = crate::p6_variables::kuna_stackranges::frame_address(data, vn) else { return false };
     if !frame.terms.is_empty() || frame.first != frame.last || size <= 0 {
         return false;
     }
     let Some(local) = data.get_scope_local() else { return false };
-    let Ok(width) = int4::try_from(size) else { return true };
     let space = local.get_space_id();
+    let params = crate::p6_variables::funcdata_spacebase::local_param_range(data, space);
+    outside_the_frame(space, frame.offset as u64, size, &local.range_tree_clone(), &params)
+}
+
+/// Does `size` bytes at `start` leave both the locals (`local` less `params`)
+/// and the parameters? `RangeList::in_range` compares the last byte without
+/// carrying, so an extent that wraps past the top of the space is ruled out
+/// first, and one that crosses from the locals into the parameters fits neither.
+fn outside_the_frame(
+    space: &Rc<kuna_base::space::AddrSpace>,
+    start: u64,
+    size: i64,
+    local: &kuna_base::address::RangeList,
+    params: &kuna_base::address::RangeList,
+) -> bool {
+    let Ok(width) = int4::try_from(size) else { return true };
     let mask = kuna_base::address::calc_mask(space.get_addr_size() as i32);
-    let start = frame.offset as u64 & mask;
+    let start = start & mask;
     if start.checked_add(size as u64 - 1).is_none_or(|last| last > mask) {
         return true;
     }
-    let mut range = local.range_tree_clone();
-    for r in crate::p6_variables::funcdata_spacebase::local_param_range(data, space).iter() {
-        range.remove_range(Rc::clone(r.get_space()), r.get_first(), r.get_last());
+    let at = Address::new(Rc::clone(space), start);
+    if params.in_range(&at, width) {
+        return false;
     }
-    !range.in_range(&Address::new(Rc::clone(space), start), width)
+    let mut locals = local.clone();
+    for r in params.iter() {
+        locals.remove_range(Rc::clone(r.get_space()), r.get_first(), r.get_last());
+    }
+    !locals.in_range(&at, width)
 }
 
 /// Does every access through `vn` that steps by less than `record` meet one
@@ -283,11 +406,14 @@ pub(crate) fn member_width_at(record: &Rc<Datatype>, mut at: i64) -> Option<i64>
     }
 }
 
-/// Is `t` a libc record `libctypes` names and has given members?
-pub(crate) fn laid_out(t: &Datatype) -> bool {
+/// Is `t` a libc record whose members `libctypes glibc` installed from its own
+/// table? A record of the same name that the image's DWARF or the program
+/// defined is not: the rules that ask this leave such a record as it was.
+pub(crate) fn laid_out(t: &Datatype, types: &dyn TypeFactory) -> bool {
     t.get_metatype() == type_metatype::TYPE_STRUCT
         && t.num_depend() > 0
         && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
+        && types.kuna_libc_layout(t.get_name())
 }
 
 /// Is `t` a libc record `libctypes` names but gives no members (an incomplete type)?
@@ -372,7 +498,13 @@ pub(crate) fn width_stable_vote(data: &Funcdata, ct: &Datatype) -> Option<Rc<Dat
     tlst.get_type_pointer(ct.get_size(), void, ws).ok()
 }
 
-fn libc_pointee_size(ct: &Datatype) -> Option<i64> {
+/// The width of the libc record `ct` points at, when a pointer to it is
+/// measured: the table's own shell or layout, or a record the image's DWARF or
+/// the program defined under a name the tables carried before they had layouts
+/// ([`crate::kuna_libctypes::NAMED_BEFORE_LAYOUTS`]). ssh's own
+/// `struct addrinfo`, allocated with a `sockaddr_un` behind it, keeps
+/// `v3->ai_flags`.
+fn libc_pointee_size(ct: &Datatype, types: Option<&dyn TypeFactory>) -> Option<i64> {
     if ct.get_metatype() != type_metatype::TYPE_PTR {
         return None;
     }
@@ -380,6 +512,12 @@ fn libc_pointee_size(ct: &Datatype) -> Option<i64> {
     if pointee.get_metatype() != type_metatype::TYPE_STRUCT
         || !crate::kuna_libctypes::AGGREGATE_NAMES.contains(&pointee.get_name())
     {
+        return None;
+    }
+    let tables = incomplete(&pointee)
+        || types.is_some_and(|t| laid_out(&pointee, t))
+        || crate::kuna_libctypes::NAMED_BEFORE_LAYOUTS.contains(&pointee.get_name());
+    if !tables {
         return None;
     }
     Some(pointee.get_size() as i64).filter(|&s| s > 0)

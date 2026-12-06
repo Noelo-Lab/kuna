@@ -449,6 +449,50 @@ fn a_libc_record_named_like_a_function_compiles_beside_the_call() {
 }
 
 #[test]
+fn a_frame_buffer_two_libc_records_share_compiles_at_each_call() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_frame_buffer_two_libc_records_share_compiles_at_each_call: skipping (no `cc`)");
+        return;
+    }
+    let dir = project("libctypes_slots_x86_64", "slots");
+    let (c, h, _asm, _r) = artifacts(&dir, "libctypes_slots_x86_64");
+    let body = std::fs::read_to_string(&c).unwrap();
+    for name in ["kind", "dev_size"] {
+        let Some(text) = body.split("// Function: ").find(|chunk| chunk.starts_with(&format!("{name} @"))) else {
+            panic!("the export has no `{name}`:\n{body}");
+        };
+        if name == "dev_size" {
+            assert!(
+                text.contains("my_fstat(a0,(struct stat64 *)name)"),
+                "e2fsck: a function of the program stated `struct stat64 *`, so the utsname buffer is cast to it:\n{text}"
+            );
+        }
+        let stub = dir.join(format!("fn_{name}.c"));
+        std::fs::write(
+            &stub,
+            format!("#include \"{}\"\n// Function: {text}\n", common::linux_host::c_path(&h)),
+        )
+        .unwrap();
+        // gcc 14 makes this an error by default.
+        let out = Command::new("cc")
+            .args([
+                "-std=gnu11",
+                "-fsyntax-only",
+                "-Werror=incompatible-pointer-types",
+                "-DNULL=((void *)0)",
+                stub.to_str().unwrap(),
+            ])
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "`{name}` passes a pointer its callee does not take:\n{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
 fn arm_thumb_project_smoke() {
     let dir = project("arm_thumb_linked_le32", "arm");
     let (_c, _h, asm, _r) = artifacts(&dir, "arm_thumb_linked_le32");

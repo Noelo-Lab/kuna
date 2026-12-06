@@ -647,13 +647,20 @@ run: 70 of 80 builds give the original's output under `glibc`, 31 under
 
 What still goes wrong, all of it outside the tables:
 
-- **A slot the compiler reuses takes the record's type.** One stack slot or
-  register holding the libc record at one time and something else at another
-  becomes one variable typed after the record: coreutils `dd` reads its
-  `stat` through `sigaction` members, `tail` a `double` as a `pollfd`,
-  `e2fsck` a `mallinfo` as `rusage`. The same merge carries the
-  `unsigned short **` that `__ctype_b_loc()` returns into a spilled `char *`
-  in `tar`'s `from_header` and `decode_header` (+142 casts over twelve
+- **A slot the compiler reuses keeps what it had before the layouts.** One
+  stack slot holding the libc record at one time and something else at another
+  used to become one variable typed after the record: coreutils `dd` read its
+  `stat` through `sigaction` members, `tail` a `double` as a `pollfd`, `kmod`
+  and `e2fsck` a `stat` as `utsname`. `kuna_libcslot` now releases a record
+  whose slot is shared (chapter 06), and the slot takes what it had under
+  `opaque`: a fieldless shell, an untyped address, or the record the image's
+  DWARF defined. What is left is upstream of the frame: a vector copy into a
+  laid-out record is split into its member words before the slot is laid out,
+  so where the compiler reuses the record's bytes the words stay separate
+  locals (`dd` declares `void *v103` where `opaque` declared `void *v103[3]`,
+  `sort` `unsigned long cond` where it declared `cond[11]`). The same merge
+  carries the `unsigned short **` that `__ctype_b_loc()` returns into a spilled
+  `char *` in `tar`'s `from_header` and `decode_header` (+142 casts over twelve
   functions, against −2,932 in the 977 functions that call a ctype accessor).
 - **`calleevote` carries a caller's merged slot into a callee.** Laid-out
   records are commitments the vote accepts, so a callee now takes the libc

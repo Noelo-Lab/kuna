@@ -370,33 +370,6 @@ fn merge_contained_prefers_this_when_locked() {
     assert_eq!(a.size, 8);
 }
 
-#[test]
-fn a_conceded_libc_slot_refuses_a_later_record_hint() {
-    let space = stack_space();
-    let f = factory();
-    let short = base(2, type_metatype::TYPE_INT);
-    let shell = f.get_type_struct("pollfd").unwrap();
-    let fields = vec![
-        crate::dtype::TypeField::new(0, 0, "fd", base(4, type_metatype::TYPE_INT)),
-        crate::dtype::TypeField::new(1, 4, "events", Rc::clone(&short)),
-        crate::dtype::TypeField::new(2, 6, "revents", short),
-    ];
-    let pollfd = f.set_fields_struct_raw(&shell, fields, Vec::new(), 8, 4, 0).unwrap();
-    let conceded = RangeHint::new(0x10, 8, 0x10, base(8, type_metatype::TYPE_UNKNOWN), 0, RangeType::Fixed, -1);
-    let open = RangeHint::new(0x10, 8, 0x10, pollfd, 0, RangeType::Open, -1);
-    let mut first = conceded.clone();
-    first.merge_with(&open, &space, &f, true, false).unwrap();
-    assert_eq!(first.type_.get_name(), "pollfd", "an unknown hint alone proves nothing");
-    let mut after = conceded.clone();
-    after.merge_with(&open, &space, &f, true, true).unwrap();
-    assert_eq!(after.type_.get_metatype(), type_metatype::TYPE_UNKNOWN, "tail: the double's word stays conceded");
-    let pair = f.get_type_array(2, Rc::clone(&open.type_)).unwrap();
-    let wider = RangeHint::new(0x10, 16, 0x10, pair, 0, RangeType::Open, -1);
-    let mut past = conceded;
-    past.merge_with(&wider, &space, &f, true, true).unwrap();
-    assert_ne!(past.type_.get_metatype(), type_metatype::TYPE_UNKNOWN, "a record past the extent is not cut down to it");
-}
-
 // --- MapState: sort + reconcileDatatypes ----------------------------------
 
 /// Build a one-range analysis window [first,last] over the stack space.

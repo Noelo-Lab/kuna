@@ -630,7 +630,9 @@ impl Funcdata {
         };
 
         let mut state = MapState::new(Rc::clone(&space), &local_range, &param_range, default_unknown);
-        state.libc_records = self.get_arch().libctypes;
+        if self.get_arch().libctypes {
+            state.libc_records = self.get_arch().types_rc();
+        }
 
         // gatherVarnodes(*fd): a data-type hint per live (stack, off) Varnode.
         self.gather_varnodes(&space, &mut state);
@@ -1151,6 +1153,11 @@ impl Funcdata {
         };
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
         for (offset, index, base) in addbase {
+            if state.libc_records.is_some() && index.is_none() {
+                for (pointee, gained) in super::kuna_libcslot::claims(self, base) {
+                    state.add_libc_claim(offset, pointee, gained);
+                }
+            }
             // ct = base->getType(); if PTR -> getPtrTo, strip arrays; else None.
             let mut ct: Option<Rc<crate::dtype::Datatype>> =
                 self.vbank().get(base).map(|v| Rc::clone(v.get_type()));

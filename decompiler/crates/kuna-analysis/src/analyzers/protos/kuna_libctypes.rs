@@ -312,6 +312,11 @@ fn resolve_named_aggregate(
             // A layout that points at itself (`addrinfo::ai_next`) needs the
             // shell first. A DECLARED record carries a completion link, so the
             // pointer built to it reads the completed layout once it is set.
+            // Marked as the table's own, so the rules for a slot or a pointer
+            // that share a record's bytes with something else
+            // (`kuna_libcslot`, `kuna_libcfit`) leave a record the image or
+            // the program defined as it was.
+            types.kuna_mark_libc_layout(name);
             if glibc::refers_to_itself(rows) {
                 let shell = types.kuna_declare_record(name, false)?;
                 let fields = glibc::build_fields(rows, types, word_size, Some(&shell))?;
