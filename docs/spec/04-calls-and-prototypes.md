@@ -5276,6 +5276,29 @@ ran into an indirect jump (a return through a popped return address included),
 keeps the declaration's pop, and a model that states its own extrapop is left
 alone as before.
 
+A declaration that names no convention, for a callee that reads EAX, ECX or
+EDX before writing them, keeps its declared pop
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepurge.rs
+(of_declared_call)`). It lays the register parameters out on the stack: GCC
+passes a local function's arguments in registers (`regparm`), and with the
+callee's true pop those phantom slots line up with another call's outgoing
+arguments.
+
+A pop taken over a declaration then stays only where it leaves the caller's
+stack model exact
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(settle_declared_pops)`): every other call has a locked prototype that does
+not return, or whose pop its model, an import's or a pointer's declaration, an
+`extrapop` option, or its callee's agreeing returns state. Otherwise every
+call that took its callee's pop gets the declared one back. The solver's
+guesses for the other calls, and the arguments an undeclared callee reads,
+were made against the declared pops: a GCC frame writes outgoing arguments at
+fixed offsets, so one corrected pop among guessed ones moves where their
+arguments are read. In a MinGW function that calls `lstrcpyA` and `htons`
+through registers, `lstrcpyA` lost both its arguments, and a callee without
+debug information read the last two of its three as one. This is the rule
+`calleepurge` already applies to its own proven pops (`every_pop_settled`).
+
 The same park is read a second time, at de-indirection. `ActionDefaultParams`
 runs once at the head of the function, when a `call dword ptr [IAT slot]` is
 still a CALLIND with no callee to ask about, so a parked signature reached such a

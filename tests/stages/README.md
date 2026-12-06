@@ -492,6 +492,14 @@ and a local struct cleared by `fill` and handed to `query` is read back
 as the fields `query` wrote, with no outgoing argument stored into it. Before
 the fix the declaration's arity was taken as bytes the callee pops.
 
+`kuna-dwarfpopsettle.xml` checks the same kind of PE where a corrected pop
+would sit among guessed ones. `smtp_send` calls `lstrcpyA` and `htons`
+through registers and two GCC-local functions that take their arguments in
+registers, and keeps `lstrcpyA(rcpt_domain,&rcpt[1])`. `setfuncs` calls
+`checkstack`, written in assembly without debug information, between
+declared callees, and keeps its three arguments. Before the fix `lstrcpyA`
+lost both arguments and `checkstack` read its last two as one.
+
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
 register-save prologue folds: they print `...` after their named parameters

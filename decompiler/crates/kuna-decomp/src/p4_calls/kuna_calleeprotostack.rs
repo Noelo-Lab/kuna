@@ -55,7 +55,11 @@
 //!   For such an unnamed declaration a callee whose pop is not proven (it
 //!   calls an import, so its stack pointer at `ret` is a range) takes the pop
 //!   every return it reaches adds ([`PopEvidence::ReturnImmediate`]); a
-//!   declaration that names its convention takes only a proven pop.
+//!   declaration that names its convention takes only a proven pop. A callee
+//!   that takes arguments in registers its declaration lays out on the stack
+//!   takes neither ([`PopEvidence::of_declared_call`]), and a pop taken over
+//!   a declaration stays only where every other pop in the function is then
+//!   exact ([`settle_declared_pops`]).
 //! * **The reach.** Only for an input-locked, non-variadic prototype whose
 //!   extrapop is known by the rule above; only for a stack range wholly at or
 //!   above that extrapop in the CALLEE's frame (the return-address slot and the
@@ -100,6 +104,92 @@ pub fn resolve_declared_extra_pop(fp: &mut FuncProto, evidence: PopEvidence, nam
         }
     }
     evidence
+}
+
+/// The extrapop a fixed parameter list implies under a model that leaves it
+/// unknown: the return address and every stack parameter, each end rounded up
+/// to 4, as [`FuncProto::resolve_extra_pop`] computes it.
+fn declared_extra_pop(fp: &FuncProto) -> int4 {
+    (0..fp.num_params())
+        .filter_map(|i| fp.get_param(i))
+        .filter(|p| p.get_address().get_space().map(|s| s.get_type()) == Some(kuna_base::space::spacetype::IPTR_SPACEBASE))
+        .fold(4, |ep, p| ep.max(((p.get_address().get_offset() as i32).wrapping_add(p.get_size()) + 3) & 0xffffffc))
+}
+
+/// The pop call spec `i`'s declaration implies, when the call took its
+/// callee's own pop over it.
+fn evidence_replaced(data: &crate::funcdata::Funcdata, i: int4) -> Option<int4> {
+    let fc = data.get_call_specs(i);
+    let ep = fc.get_extra_pop();
+    if !fc.proto().is_input_locked()
+        || fc.proto().is_dotdotdot()
+        || !fc.proto().has_model()
+        || fc.get_model_extra_pop() != EXTRAPOP_UNKNOWN
+    {
+        return None;
+    }
+    if PopEvidence::of_call(fc).extra_pop() != Some(ep)
+        || data.get_arch().query_function_extra_pop(fc.get_entry_address()).is_some()
+    {
+        return None;
+    }
+    let declared = declared_extra_pop(fc.proto());
+    (declared != ep).then_some(declared)
+}
+
+/// Is call spec `i`'s pop exact without the solver: stated by its model, an
+/// import's or a pointer's declaration, an `extrapop` option, or its callee's
+/// returns (agreeing with its declaration, or proven for an undeclared callee,
+/// which `ActionExtraPopSetup` then applies)?
+fn pop_exact(data: &crate::funcdata::Funcdata, i: int4) -> bool {
+    let fc = data.get_call_specs(i);
+    let ep = fc.get_extra_pop();
+    if !fc.proto().is_input_locked() {
+        return false;
+    }
+    // A call that does not return pops nothing the caller reads afterwards.
+    let halts = |o: &crate::op::PcodeOp| {
+        o.code() == kuna_num::opcodes::OpCode::CPUI_RETURN && o.get_halt_type() & crate::op::pcodeop_flags::noreturn != 0
+    };
+    if fc.proto().is_no_return()
+        || data.obank().get(fc.get_op()).is_some_and(|call| {
+            data.obank().iter_at(call.get_addr()).any(|(_, id)| data.obank().get(id).is_some_and(halts))
+        })
+    {
+        return true;
+    }
+    if ep == EXTRAPOP_UNKNOWN {
+        return false;
+    }
+    let entry = fc.get_entry_address();
+    data.obank().get(fc.get_op()).is_some_and(|op| op.code() != kuna_num::opcodes::OpCode::CPUI_CALL)
+        || crate::p6_variables::kuna_calleepop::is_imported(data, entry)
+        || (fc.proto().has_model() && fc.get_model_extra_pop() != EXTRAPOP_UNKNOWN)
+        || data.get_arch().query_function_extra_pop(entry).is_some()
+        || PopEvidence::of_call(fc).extra_pop() == Some(ep)
+}
+
+/// Give back the declared pops of the calls that took their callee's own pop
+/// over it ([`resolve_declared_extra_pop`]) unless every other call's pop in
+/// the function is exact too ([`pop_exact`]). Where the solver still guesses
+/// one, or a declared pop the callee's code does not confirm stays, its answer
+/// was made against the declared pops: a GCC frame writes outgoing arguments
+/// at fixed offsets, so one corrected pop among them moves where a guessed
+/// call's arguments are read, and an undeclared callee loses the one its
+/// neighbour's slot now shares.
+pub fn settle_declared_pops(data: &mut crate::funcdata::Funcdata) {
+    let taken: Vec<(int4, int4)> =
+        (0..data.num_calls()).filter_map(|i| evidence_replaced(data, i).map(|declared| (i, declared))).collect();
+    if taken.is_empty() {
+        return;
+    }
+    let exact = (0..data.num_calls()).all(|i| taken.iter().any(|&(t, _)| t == i) || pop_exact(data, i));
+    if exact {
+        return;
+    }
+    for (i, declared) in taken {
+        data.get_call_specs_mut(i).proto_mut().set_extra_pop(declared);
+    }
 }
 
 /// The callee-frame offset at and above which a declared callee's stack contract

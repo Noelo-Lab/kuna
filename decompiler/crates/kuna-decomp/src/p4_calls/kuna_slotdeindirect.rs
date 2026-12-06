@@ -57,7 +57,8 @@ pub(crate) fn seed(
     let void_ty = types.get_type_void().ok()?;
     let dfp = arch.default_fp()?.clone();
     let named = callee_model.is_some();
-    let evidence = crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(data.get_call_specs(i));
+    let evidence =
+        crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared_call(data.get_call_specs(i), named);
     let seed_model = callee_model
         .or_else(|| {
             crate::kuna_armfloatreturn::declared_helper_model(arch, &pieces.name)

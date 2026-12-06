@@ -656,6 +656,9 @@ impl Action for ActionDefaultParams {
                 return 0;
             }
         }
+        // (kuna) `calleeprotostack`: a pop callee evidence gave a declared
+        // callee stays only where every pop in the function is then exact.
+        crate::p4_calls::kuna_calleeprotostack::settle_declared_pops(data);
         // (kuna) `msvcbyval`: size an MSVC `__cdecl` import's by-value class at
         // each call, now that every call's pop is known.  See
         // [`crate::p4_calls::kuna_msvcbyval`].

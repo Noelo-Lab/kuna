@@ -2432,7 +2432,8 @@ mod tests {
         // and kuna-stackalloc / a runtime stack reservation lowers to __builtin_alloca under stackalloc on
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
         // and kuna-dwarfpop / a MinGW DWARF-declared callee pops what its returns prove
-        assert_eq!(count, 1046, "corpus file count drifted");
+        // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
+        assert_eq!(count, 1047, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
