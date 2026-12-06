@@ -17,7 +17,7 @@ PYTHON  ?= python3
 # (inside target/, which is gitignored, so a failed run leaves no repo litter).
 GHIDRA_SIM_LOG := $(ENGINE)/target/ghidra-sim.log
 
-.PHONY: all binaries specs test test-stages test-cli test-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
+.PHONY: all binaries specs test test-stages test-jvm test-cli test-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
 
 all: binaries specs
 
@@ -54,6 +54,11 @@ test-stages: $(BINDIR)/kuna
 	cd $(ROOT) && $(BINDIR)/kuna test --datatests \
 	  --datatests-dir tests/stages --baseline docs/baseline-stages.json
 
+# The JVM engine's regression corpus (decompiler/managed/kuna-jvm/corpus/README.md): every case must print its
+# pinned text. Needs no SLEIGH specs and no JDK (the corpus pins its own options).
+test-jvm: $(BINDIR)/kuna
+	cd $(ROOT) && $(BINDIR)/kuna test --jvm
+
 $(BINDIR)/kuna:
 	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-cli
 
@@ -78,7 +83,7 @@ test-ghidra:
 # Spec honesty gate: docs/spec/ anchors resolve, every phase folder is owned by
 # exactly one chapter, and (strict) every settable option is mentioned.
 check-spec:
-	python3 tools/check_spec.py
+	$(PYTHON) -m scripts.spec
 
 # The RE-friction loop's regression corpus: every gap it closes leaves the acceptance probe
 # that proved the fix in tests/cli/ (docs/re-pipeline.md sec.3). Without a runner they are
@@ -119,7 +124,7 @@ rust-test:
 # One invocation: a crate an earlier `--no-deps` run checked only as a dependency
 # is fresh to a later run, which then passes without linting it.
 lint:
-	cd $(ENGINE) && cargo clippy --release -p kuna-cli -p kuna-base -p kuna-num --no-deps -- -D warnings
+	cd $(ENGINE) && cargo clippy --release -p kuna-cli -p kuna-base -p kuna-num -p kuna-jvm -p kuna-managed --no-deps -- -D warnings
 
 clean:
 	cd $(ENGINE) && cargo clean

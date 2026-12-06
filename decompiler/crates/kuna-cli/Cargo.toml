@@ -15,19 +15,27 @@ kuna-console.workspace = true
 kuna-analysis.workspace = true
 kuna-sleigh.workspace = true
 kuna-slacomp.workspace = true
+kuna-jvm = { workspace = true, optional = true }
+kuna-managed.workspace = true
 kuna-num.workspace = true
 # FID and FLIRT construction also read archive members.
 object = { workspace = true, features = ["archive"] }
 regex.workspace = true
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+md-5 = "0.11"
 sha2 = "0.11"
+similar = "2.7"
 tempfile = "3.27"
 
 [features]
+default = ["jvm"]
 # Carry the compiled SLEIGH tree inside the binary (build.rs reads `specs/`, so
 # `make specs` must run first). Release builds enable it.
 embed-specs = []
+# The non-native JVM engine: class files, jars and directories of classes.
+jvm = ["dep:kuna-jvm"]
 
 [dev-dependencies]
 flirt-sig.workspace = true

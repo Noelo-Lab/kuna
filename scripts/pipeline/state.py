@@ -24,11 +24,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
+import errno
 import json
 import os
 import sys
 import time
+
+try:
+    import fcntl
+except ImportError:      # Windows has no fcntl; _locked and _pid_alive branch on that
+    fcntl = None
 
 from . import config
 from ..atomic import atomic_text_writer
@@ -60,11 +65,36 @@ def _locked():
     lp = _lock_path()
     fh = open(lp, "w")
     try:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        _lock(fh)
         yield
     finally:
-        fcntl.flock(fh, fcntl.LOCK_UN)
+        _unlock(fh)
         fh.close()
+
+
+def _lock(fh):
+    if fcntl is not None:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return
+    import msvcrt
+    # A byte-range lock on the first byte stands in for flock. The blocking form gives
+    # up after ten seconds, so poll the non-blocking one until the holder lets go.
+    while True:
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                raise
+            time.sleep(0.01)
+
+
+def _unlock(fh):
+    if fcntl is not None:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return
+    import msvcrt
+    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _empty():
@@ -267,9 +297,47 @@ def claim_approved(worker, opportunity):
 UNTRUSTED_STALE_SECONDS = int(os.environ.get("KUNA_PIPELINE_UNTRUSTED_STALE", "14400"))
 
 
+def windows_process_alive(pid):
+    """Whether ``pid`` names a running process on Windows: True, False, or None when
+    the host will not say.
+
+    Windows has no null signal. ``os.kill(pid, 0)`` there calls TerminateProcess, so the
+    POSIX liveness probe would kill the very process it asks about.
+    """
+    import ctypes
+    from ctypes import wintypes
+    if not 0 < pid < 2 ** 32:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 87:      # ERROR_INVALID_PARAMETER: no process has this id
+            return False
+        if error == 5:       # ERROR_ACCESS_DENIED: it exists, under another account
+            return True
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return None
+        return code.value == 259     # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_alive(pid):
     if not pid:
         return False
+    if os.name == "nt":
+        try:
+            return windows_process_alive(int(pid)) is not False
+        except ValueError:
+            return False
     try:
         os.kill(int(pid), 0)
     except (ProcessLookupError, ValueError):

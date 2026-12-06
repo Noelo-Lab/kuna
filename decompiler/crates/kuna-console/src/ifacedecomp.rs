@@ -954,6 +954,7 @@ pub(crate) fn bind_prototype(
     let model = crate::assertions::declared_model(prog, &model);
     crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref());
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model, kuna_decomp::kuna_callwide::DeclarationSource::Parsed);
+    prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Command(format!("map prototype {func} {decl}")));
     crate::kuna_qualifiedstorage::remember(&mut dcp.pending_prototypes, &mut dcp.pending_prototype_entries, &target, pieces);
     Ok(())
 }
@@ -1300,7 +1301,7 @@ decomp_command!(
         // The kuna path resolves the entry from the binaryimage's own symbol
         // records (the readLoaderSymbols hook), where C++ uses
         // resolveScopeFromSymbolName + queryFunction + followFlow.
-        let mut flow_overrides =
+        let flow_overrides =
             dcp.pending_flow_overrides.get(&funcname).cloned().unwrap_or_default();
         let prog = dcp.conf.as_mut().expect("conf checked non-None above");
         // (kuna) Safety commit: if a session loads a function without an explicit
@@ -1329,21 +1330,6 @@ decomp_command!(
         } else {
             selected.name
         };
-        // (kuna, Ghidra-gap) Apply the analysis's `call error(nonzero,…)` no-return facts
-        // as CALL_RETURN flow overrides — the SAME prune `decompile-all` does — so the
-        // single-function console decompile does NOT overrun past a no-returning
-        // `call error` into the following function. `error_noreturn_callsites` is empty
-        // unless the Listing + `noreturn_error` are on (so a listing-less session is
-        // unchanged). The whole binary's list is passed; only sites this function's flow
-        // visits are applied.
-        if let Some(space) = entry.get_space() {
-            for &off in &prog.arch().error_noreturn_callsites {
-                flow_overrides.push((
-                    kuna_base::address::Address::new(std::rc::Rc::clone(space), off),
-                    kuna_decomp::overrides::flow_type::CALL_RETURN,
-                ));
-            }
-        }
         // Build the Funcdata + follow flow (C++ Funcdata + followFlow), seeding any
         // `override flow` facts stashed for this function before flow follows.
         // A `function bounds` declaration for this entry bounds the follow;
@@ -1430,20 +1416,6 @@ decomp_command!(
                 .function_display_name_across_scopes(&offset)
                 .unwrap_or_else(|| prog.arch().name_function(&offset))
         };
-        // (kuna, Ghidra-gap) error(nonzero) no-return prune, mirroring decompile-all and
-        // IfcFuncload: apply the analysis's `call error(nonzero,…)` facts as CALL_RETURN
-        // flow overrides so `load addr` does NOT overrun past a no-returning `call error`
-        // into the next function. Empty unless the Listing + noreturn_error are on.
-        let mut flow_overrides: Vec<(kuna_base::address::Address, kuna_base::types::uint4)> =
-            Vec::new();
-        if let Some(space) = offset.get_space() {
-            for &off in &prog.arch().error_noreturn_callsites {
-                flow_overrides.push((
-                    kuna_base::address::Address::new(std::rc::Rc::clone(space), off),
-                    kuna_decomp::overrides::flow_type::CALL_RETURN,
-                ));
-            }
-        }
         // The symbol-table addFunction is a later boundary; build the Funcdata
         // + follow flow directly (C++ addFunction + followFlow).
         // `load addr [ram,<start>,<size>]` states the extent inline (C++
@@ -1462,7 +1434,7 @@ decomp_command!(
         let entry_stamp = offset.clone();
         let name_stamp = name.clone();
         let fd =
-            build_and_follow_flow_within_budget(prog.arch_mut(), &name, offset, declared, &flow_overrides)
+            build_and_follow_flow_within_budget(prog.arch_mut(), &name, offset, declared, &[])
                 .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         // (kuna) Same follow stamp as `load function` (see `PristineFlow`).
         dcp.stopped_flow = None;
@@ -1471,7 +1443,7 @@ decomp_command!(
             name: name_stamp,
             entry: entry_stamp,
             size: declared,
-            flow_overrides,
+            flow_overrides: Vec::new(),
         });
         dcp.select_loaded_function(fd);
         dcp.pending_local_checks.clear();
@@ -1532,12 +1504,22 @@ decomp_command!(
 
 decomp_command!(
     /// C++ `IfcMapaddress`: `map address <addr> <typedeclaration>`.
+    /// `map address data [space,addr] <typedeclaration>` maps a processor global.
     IfcMapaddress,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
         {
             let dcp = dcp_mut(status)?;
             if dcp.conf.is_none() {
                 return Err(IfaceError::execution("No load image present"));
+            }
+        }
+        if s.skip_ws().peek() == Some(b'd') {
+            let text = s.rest();
+            if let Some(spec) = text.strip_prefix("data ") {
+                let prog = dcp_mut(status)?.conf.as_mut().expect("conf checked above");
+                let (space, addr, decl) = crate::assertsyntax::parse_data(spec).map_err(IfaceError::parse)?;
+                return crate::assertions::apply_data(prog, space, addr, decl)
+                    .map_err(IfaceError::execution);
             }
         }
         let fd_present = dcp_mut(status)?.fd.is_some();
@@ -2239,25 +2221,11 @@ decomp_command!(
         }
         // The `override flow` facts stashed for this function (re-seeded on the
         // rebuilt IR, like `pending_proto`/`mapped_symbols`).
-        let mut flow_overrides = dcp_mut(status)?
+        let flow_overrides = dcp_mut(status)?
             .pending_flow_overrides
             .get(&name)
             .cloned()
             .unwrap_or_default();
-        // (kuna, Ghidra-gap) Apply the analysis's `call error(nonzero,…)` no-return facts
-        // as CALL_RETURN flow overrides on the rebuilt IR — the SAME prune `decompile-all`
-        // does — so the single-function console decompile does NOT overrun a no-returning
-        // `call error` into the following function. `error_noreturn_callsites` is empty
-        // unless the Listing + noreturn_error are on, so a listing-less session (datatest
-        // path) is byte-identical. Only sites this function's flow visits are applied.
-        if let Some(space) = entry.get_space() {
-            for &off in &prog.arch().error_noreturn_callsites {
-                flow_overrides.push((
-                    kuna_base::address::Address::new(std::rc::Rc::clone(space), off),
-                    kuna_decomp::overrides::flow_type::CALL_RETURN,
-                ));
-            }
-        }
         // The `map param <i> <addr> <decl>` storage locks stashed for this
         // function (re-seeded on the rebuilt IR, like `pending_proto`).
         let mapped_params = {
@@ -2386,24 +2354,34 @@ decomp_command!(
         // re-decompile loop, which used to live only here.
         prog.arch_mut().kuna_prior_names = prior_names;
         prog.arch_mut().kuna_record_names = true;
-        let step = crate::decompile_step::decompile_one_prefollowed(
-            prog.arch_mut(),
-            &name,
-            entry,
-            size,
-            &crate::decompile_step::DecompileSeed {
-                purpose: kuna_decomp::decompile_drive::DrivePurpose::SingleFunction,
-                mapped_symbols: &mapped_symbols,
-                usepoint_symbols: &usepoint_symbols,
-                dynamic_symbols: &dynamic_symbols,
-                object_assertions: &object_assertions,
-                pending_proto: pending_proto.as_ref(),
-                flow_overrides: &flow_overrides,
-                mapped_params: &mapped_params,
-            },
-            &proto_overrides,
-            prefollowed,
-        );
+        let step = {
+            let dcp = dcp_mut(status)?;
+            let (arch, extent) = prog.arch_and_declared_extents();
+            crate::decompile_step::decompile_one_prefollowed(
+                arch,
+                &name,
+                entry,
+                size,
+                &crate::decompile_step::DecompileSeed {
+                    purpose: kuna_decomp::decompile_drive::DrivePurpose::SingleFunction,
+                    mapped_symbols: &mapped_symbols,
+                    usepoint_symbols: &usepoint_symbols,
+                    dynamic_symbols: &dynamic_symbols,
+                    object_assertions: &object_assertions,
+                    pending_proto: pending_proto.as_ref(),
+                    flow_overrides: &flow_overrides,
+                    mapped_params: &mapped_params,
+                },
+                &proto_overrides,
+                prefollowed,
+                &|vma, callee| {
+                    (!dcp.pending_flow_overrides.contains_key(callee)
+                        && !dcp.pending_proto_overrides.contains_key(callee)
+                        && !dcp.pending_param_maps.contains_key(callee))
+                    .then(|| extent(vma))
+                },
+            )
+        };
         prog.arch_mut().kuna_prior_names = Default::default();
         prog.arch_mut().kuna_record_names = false;
         let result = step.result;
@@ -2628,7 +2606,7 @@ decomp_command!(
             if let Some(err) = spent {
                 return Err(IfaceError::execution(err.explain()));
             }
-            let refusals: Vec<String> = match (dcp.printed_checks.take(), dcp.conf.as_ref(), dcp.fd.as_ref()) {
+            let mut refusals: Vec<String> = match (dcp.printed_checks.take(), dcp.conf.as_ref(), dcp.fd.as_ref()) {
                 (Some((lines, expected)), Some(prog), Some(fd)) => {
                     crate::assertions::check_printed(prog.arch(), fd, &text, &expected)
                         .into_iter()
@@ -2640,6 +2618,13 @@ decomp_command!(
                 }
                 _ => Vec::new(),
             };
+            if let (Some(prog), Some(fd)) = (&dcp.conf, &dcp.fd) {
+                if let Some((crate::kuna_prototype_inputs::Source::Command(line), reason)) =
+                    prog.prototype_checks.check(prog.arch(), fd)
+                {
+                    refusals.push(format!("Prototype input warning for {line}\t{reason}\n"));
+                }
+            }
             (text, refusals)
         };
         status.file_out(&c);
@@ -4108,6 +4093,42 @@ decomp_command!(
         line.push('\n');
         status.out(&line);
         Ok(())
+    }
+);
+
+decomp_command!(
+    /// (kuna) `map import <slot> <name>`: the pointer word at `<slot>` holds the
+    /// address of the external function `<name>`
+    /// ([`ConsoleProgram::declare_import`]). Not a C++ command, so
+    /// [`crate::kuna_console::register_kuna_commands`] registers it.
+    IfcMapImport,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        let dcp = dcp_mut(status)?;
+        let Some(prog) = dcp.conf.as_mut() else {
+            return Err(IfaceError::execution("No binary loaded"));
+        };
+        let (slot, _size) = parse_machaddr(prog, s, false).map_err(IfaceError::parse)?;
+        s.skip_ws();
+        let name = s.read_token();
+        if name.is_empty() {
+            return Err(IfaceError::parse("Missing import name"));
+        }
+        prog.declare_import(slot, &name).map_err(|e| IfaceError::execution(e.explain().to_string()))?;
+        status.out(&format!("Successfully mapped import {name}\n"));
+        Ok(())
+    }
+);
+
+decomp_command!(
+    /// Import a symbolic mask for one memory-mapped register.
+    IfcMmioMask,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        let directive = crate::assertsyntax::parse_directive(&format!("mmio-mask {}", s.rest()))
+            .map_err(IfaceError::parse)?;
+        let prog = dcp_mut(status)?.conf.as_mut()
+            .ok_or_else(|| IfaceError::execution("No load image present"))?;
+        crate::assertions::apply_one_program_scoped(prog, 0, &directive.body)
+            .map_err(IfaceError::execution)
     }
 );
 

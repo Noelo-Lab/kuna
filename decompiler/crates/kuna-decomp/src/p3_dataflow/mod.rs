@@ -57,6 +57,8 @@ pub(crate) mod kuna_stackstoreguard;
 pub(crate) mod kuna_stackbytecopy;
 pub(crate) mod kuna_repframecopy;
 pub mod kuna_unoptimized;
+pub(crate) mod kuna_spillstate;
+pub(crate) mod kuna_stackalloc;
 pub(crate) mod kuna_spillstoreguard;
 pub mod kuna_tiedstorekeep;
 pub mod kuna_loopcounterstore;
@@ -76,6 +78,7 @@ pub mod kuna_strlenscan;
 pub mod kuna_repstring;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width
 pub mod kuna_regnarrow;
+pub mod kuna_flagwidth;
 pub(crate) mod kuna_volatileload;
 pub(crate) mod kuna_floatnegation;
 pub(crate) mod kuna_floatnegpiece;

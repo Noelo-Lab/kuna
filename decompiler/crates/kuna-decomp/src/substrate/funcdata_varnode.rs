@@ -2194,6 +2194,20 @@ impl Funcdata {
             }
             if curtrial.is_checked() {
                 if curtrial.is_active() {
+                    // (kuna) `argkeep`: the value survives this call to reach
+                    // `opmatch`, whose callee reads it, so both calls take it.
+                    if crate::p4_calls::kuna_argkeep::carried(
+                        self,
+                        op,
+                        vn,
+                        curtrial.get_address(),
+                        curtrial.get_size(),
+                        Some(opmatch),
+                    )
+                    .is_some()
+                    {
+                        return true;
+                    }
                     // (kuna) `varargsharedfloat`: see
                     // [`crate::p4_calls::kuna_varargsharedfloat`].
                     return op == opmatch && self.kuna_shared_float_call() == Some(op);

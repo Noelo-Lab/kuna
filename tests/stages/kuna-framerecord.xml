@@ -1,0 +1,135 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    kuna p3_dataflow/kuna_unoptimized.rs on AArch64, where optimized code keeps the
+    frame record (stp x29,x30,[sp,#-N]!; mov x29,sp) in every function that calls
+    another. The record alone no longer makes a function without parameter evidence
+    unoptimized; it needs a value homed in the frame: a slot loaded back while the
+    register it was stored from still holds the value, with no call and no store
+    through a pointer in between on any path. No option.
+
+    framerecord_a64.so is GCC 15.2 (framerecord_a64_o2.c at -O2,
+    framerecord_a64_o0.c at -O0 and the authored framerecord_a64_exit.s, linked
+    together):
+
+        void *sample(void)                                    -O2
+        { void *p = alloc(64); if (p) ext_fill4(p, 64, 0, 64); return p; }
+
+    stores p to a frame slot before ext_fill4 and reloads it once after the call.
+    It was called unoptimized: copiedconst left the call at three arguments and
+    returndup auto gave the null test its own return 0.
+
+        void *pass(void *p)                                   -O2
+        { ext_fill4(p, 64, 0, 64); return p; }
+
+    does the same with its parameter (str x0,[sp,#24]; bl ext_fill4;
+    ldr x0,[sp,#24]) and lost the argument the same way.
+
+        int escaped(void)                                     -O2
+        { int x; ext_fill4(&x, 64, 0, 64); x++; *counter = 0; return x; }
+
+    stores x back (str w0,[sp,#28]), writes through counter (str wzr,[x0]) and
+    loads x again, since the write may have changed it: no homed value.
+
+        int logwrap(const char *fmt, ...)                     -O2
+        { va_list ap; va_start(ap, fmt); int r = vlog(fmt, ap); va_end(ap);
+          if (r) ext_fill4(shared, 64, 0, 64); return r; }
+
+    builds its va_list with stp x1,x1,[sp,#64] and copies it with
+    ldr q31,[sp,#64]: a 16-byte load of two 8-byte stores, no reload of either.
+    logcopy is the same function built with -mgeneral-regs-only, which copies
+    with ldp x2,x3,[sp,#64]; stp x2,x3,[sp,#32]: loads of the stores' own width
+    whose values are only stored on, a copy from memory to memory.
+
+        int pick(void)                                        Clang 21 -O2
+        { int n = 0; fill(shared, &n); if (n == 0) return 0;
+          if (state == 0) return 0; fill(shared, &n); return n; }
+
+    addresses n through x29 (str wzr,[x29,#28]), as Clang's optimized code does
+    on AArch64, so returndup auto joins its two guards as it would for a frame
+    addressed through sp.
+
+        int local(void)                                       -O0
+        { int s = state; if (s == 1 || s == 3) return 0; stop(); return level; }
+
+    stores s (str w0,[sp,#28]) and loads it back for each test with no call in
+    between, so it stays unoptimized and keeps its guard clause.
+
+        int kept(long a)                                      -O0
+        { stop(); if (state == 1 || state == 3) return 0; use(a); return level; }
+
+    stores a in its entry block and reloads it only after the call to stop, as
+    pass does, so it prints as optimized code does.
+
+        int plain(void)                                       -O0
+        { if (state == 1 || state == 3) return 0; stop(); return level; }
+
+    touches no frame slot but the record. Nothing in it tells -O0 from optimized
+    code, so it prints as optimized code does.
+
+        early:  stp x29,x30,[sp,#-16]!; mov x29,sp; (state) cbz w0,1f
+                mov x3,#64; mov w2,#0; mov x1,x3; (gp) bl ext_fill4; mov w0,#1
+                ldp x29,x30,[sp],#16; ret
+        1:      ldp x29,x30,[sp],#16; ret
+
+    has an early exit with its own copy of the epilogue, as optimized code does.
+    That exit loads x29 and x30 back with no call since the prologue saved them,
+    which is a restore, not a homed value.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c0035fd61f2003d5</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/framerecord_a64.so</com>
+  <com>read symbols</com>
+  <com>load function sample</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pass</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function escaped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function logwrap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function logcopy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function local</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="kuna-framerecord #1: optimized sample, which only keeps the frame record, takes its constant in both registers" min="1" max="1">^    ext_fill4\(v\d+,0x40,0,0x40\);</stringmatch>
+<stringmatch name="kuna-framerecord #2: sample keeps the one return its null test shares" min="1" max="1">^  if \(v\d+\)
+^    ext_fill4\(v\d+,</stringmatch>
+<stringmatch name="kuna-framerecord #3: sample has no return of its own for the null test" min="0" max="0">^  v\d+ = alloc\(0x40\);
+^  if \(!v\d+\)
+^    return 0;</stringmatch>
+<stringmatch name="kuna-framerecord #4: unoptimized local, which homes a value in its frame, keeps its guard clause" min="1" max="1">^  if \(\([a-z_0-9]+ == 1\) \|\| \([a-z_0-9]+ == 3\)\)
+^    return 0;
+^  stop\(\);</stringmatch>
+<stringmatch name="kuna-framerecord #5: kept, which reloads its parameter only after a call, and plain, with no frame use, print as optimized code does" min="2" max="2">^  if \(\([a-z_0-9]+ != 1\) &amp;&amp; \([a-z_0-9]+ != 3\)\) \{</stringmatch>
+<stringmatch name="kuna-framerecord #6: optimized pass, which keeps its parameter in the frame across the call, takes its constant in both registers" min="1" max="1">^  ext_fill4\(a0,0x40,0,0x40\);</stringmatch>
+<stringmatch name="kuna-framerecord #7: early, whose early exit restores the frame record with no call before it, is optimized and takes its constant in both registers" min="1" max="1">^    ext_fill4\(gp,0x40,0,0x40\);
+^    return 1;</stringmatch>
+<stringmatch name="kuna-framerecord #8: optimized escaped, which reloads a local after a store through a pointer, takes its constant in both registers" min="1" max="1">^  ext_fill4\(&amp;\w+,0x40,0,0x40\);</stringmatch>
+<stringmatch name="kuna-framerecord #9: optimized logwrap and logcopy, which copy their va_list through the frame, take their constant in both registers" min="2" max="2">^ +ext_fill4\(shared,0x40,0,0x40\);</stringmatch>
+<stringmatch name="kuna-framerecord #10: optimized pick, which addresses a local through x29, joins its two guards" min="1" max="1">^  if \(\(!\w+\) \|\| \(!\w+\)\)
+^    return 0;</stringmatch>
+</decompilertest>

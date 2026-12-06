@@ -1,0 +1,65 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    An import's address read from its own ELF GOT slot (`option importdata`,
+    the `elfgotimports` arm).
+
+    Issue: `-fPIC` code that stores an imported function's or object's address
+    (`g_read = read`, `g_counter = &imported_counter`) loads it from the import's
+    `R_*_GLOB_DAT` slot. `importdata` already rendered a read THROUGH an ELF slot
+    as the import, and the slot's own value as `&import` for a Mach-O data slot,
+    but an ELF slot's own value printed as the anonymous slot: `g_read =
+    dat_2530`.
+
+    Stage / sub-stage: P9 emission. `elfgotimports` now records whether each
+    slot's undefined symbol is typed a function or a data object
+    (`function_import_slots`, `data_import_slots`), and `printc.rs`
+    (`import_slot_address`) renders a read of the slot's own value as `import`
+    or `&import`. An untyped symbol (`hook`, weak and defined by no library the
+    fixture links) may be either, so its slot keeps its name.
+
+    Fixtures: `elf_slotvalues_x86_64.so` and `elf_slotvalues_aarch64.so`
+    (`decompiler/crates/kuna-analysis/tests/fixtures/README.md`), whose `setup`
+    stores `read`, `memcpy`, `&imported_counter` and `hook`. Pass 1 (`option
+    importdata off`) and pass 2 (the default) on each.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elf_slotvalues_x86_64.so</com>
+  <com>option importdata off</com>
+  <com>read symbols</com>
+  <com>load addr 0x1420</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elf_slotvalues_x86_64.so</com>
+  <com>read symbols</com>
+  <com>load addr 0x1420</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elf_slotvalues_aarch64.so</com>
+  <com>option importdata off</com>
+  <com>read symbols</com>
+  <com>load addr 0x10404</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/elf_slotvalues_aarch64.so</com>
+  <com>read symbols</com>
+  <com>load addr 0x10404</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="IMPORTSLOTVALUES #1: off, both architectures print each typed slot's value as the slot" min="6" max="6">[ ]{2}g_(read|copy|counter) = dat_[0-9a-f]+;</stringmatch>
+<stringmatch name="IMPORTSLOTVALUES #2: on, a function import's slot value is the function" min="2" max="2">[ ]{2}g_read = read;</stringmatch>
+<stringmatch name="IMPORTSLOTVALUES #3: on, the other function import too" min="2" max="2">[ ]{2}g_copy = memcpy;</stringmatch>
+<stringmatch name="IMPORTSLOTVALUES #4: on, a data import's slot value is its address" min="2" max="2">[ ]{2}g_counter = &amp;imported_counter;</stringmatch>
+<stringmatch name="IMPORTSLOTVALUES #5: an untyped import's slot keeps its name in every pass" min="4" max="4">[ ]{2}g_hook = dat_[0-9a-f]+;</stringmatch>
+</decompilertest>

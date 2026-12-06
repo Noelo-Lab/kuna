@@ -377,6 +377,8 @@ fn short_circuit_plt_calls() -> Vec<u8> {
     words.iter().flat_map(|w| w.to_be_bytes()).collect()
 }
 
+/// `condfold noreturn`: the default `auto` folds the `on` chain too, because the
+/// store it keeps after each call does not print.
 #[test]
 fn elfv1_calls_keep_their_short_circuit_condition() {
     for (code, address) in [(short_circuit_local_calls(), "0x1040"), (short_circuit_plt_calls(), "0x1060")] {
@@ -385,7 +387,7 @@ fn elfv1_calls_keep_their_short_circuit_condition() {
         let [default, on, off] = [None, Some("on"), Some("off")].map(|option| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kuna"));
             command.env("KUNA_SPECS", common::repo_root().join("specs"))
-                .args(["decompile", path.to_str().unwrap(), address, "--addr"]);
+                .args(["decompile", path.to_str().unwrap(), address, "--addr", "--option", "condfold", "noreturn"]);
             if let Some(value) = option { command.args(["--option", "callmechanisms", value]); }
             let out = command.output().unwrap();
             let text = String::from_utf8(out.stdout).unwrap();
@@ -399,9 +401,10 @@ fn elfv1_calls_keep_their_short_circuit_condition() {
     }
 }
 
-/// The gap walk names no start inside `sample`, which a dynamic symbol sizes through
-/// its descriptor. It keeps the routine behind it (0xed4), a symbol (0xef0) and a call
-/// target (0xf0c) inside other functions, and the routine behind `dotted` (0xf24).
+/// The gap walk names no start inside `sample` or `exact24`, which dynamic symbols size
+/// through their descriptors. It keeps the routines behind `sample` and `dotted`, a symbol,
+/// two call targets (one called only by an uncalled export) and a descriptor's code inside
+/// other functions.
 #[test]
 fn a_gap_walk_start_is_outside_the_code_a_descriptor_symbol_sizes() {
     for name in ["elfv1_symbol_extent_be.so", "elfv1_symbol_extent_le.so"] {
@@ -411,14 +414,60 @@ fn a_gap_walk_start_is_outside_the_code_a_descriptor_symbol_sizes() {
         let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
         let sizes: std::collections::BTreeMap<u64, u64> = listed["functions"].as_array().unwrap().iter()
             .map(|f| (f["address"].as_u64().unwrap(), f["size"].as_u64().unwrap())).collect();
-        assert_eq!(sizes.len(), 34, "{name}: {out}");
-        assert_eq!(sizes.get(&0xeb8), Some(&28), "{name}");
-        assert!(!sizes.contains_key(&0xec4), "{name}");
-        for kept in [0xed4, 0xef0, 0xf0c, 0xf24] {
+        assert_eq!(sizes.len(), 40, "{name}: {out}");
+        assert_eq!((sizes.get(&0x1068), sizes.get(&0x10e4)), (Some(&28), Some(&24)), "{name}");
+        for guess in [0x1074, 0x10ec] {
+            assert!(!sizes.contains_key(&guess), "{name}: {guess:#x}");
+        }
+        for kept in [0x1084, 0x10a0, 0x10bc, 0x10d4, 0x1128, 0x1144] {
             assert!(sizes.contains_key(&kept), "{name}: {kept:#x}");
         }
-        let (out, err, rc) = common::run_kuna(&["decompile", &image, "sample"]);
+        for function in ["sample", "exact24"] {
+            let (out, err, rc) = common::run_kuna(&["decompile", &image, function]);
+            assert_eq!(rc, 0, "{err}");
+            assert!(out.contains("return a0") && !out.contains("funcboundflow"), "{name} {function}: {out}");
+        }
+    }
+}
+
+/// `elfv1_export_roots.S`: the walk starts at the code behind each descriptor, so the routine
+/// only the uncalled export `caller` calls is found, `caller` keeps the 32 bytes its symbol
+/// states, and a stripped image's local function named only by its descriptor is found too.
+/// Callee first, `caller` returns what the routine returns.
+#[test]
+fn code_only_an_export_reaches_is_walked_from_its_descriptor() {
+    for name in [
+        "elfv1_export_roots_be.so",
+        "elfv1_export_roots_le.so",
+        "elfv1_export_roots_be_stripped.so",
+        "elfv1_export_roots_le_stripped.so",
+    ] {
+        let image = common::fixture(name);
+        let (out, err, rc) = common::run_kuna(&["functions", &image, "--json"]);
         assert_eq!(rc, 0, "{err}");
-        assert!(out.contains("0x10007") && out.contains("return a0"), "{name}: {out}");
+        let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let sizes: std::collections::BTreeMap<u64, u64> = listed["functions"].as_array().unwrap().iter()
+            .map(|f| (f["address"].as_u64().unwrap(), f["size"].as_u64().unwrap())).collect();
+        assert_eq!(sizes, [(0x268, 32), (0x288, 16), (0x298, 12)].into(), "{name}: {out}");
+        let (out, err, rc) = common::run_kuna(&["decompile-all", &image]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(out.contains("caller(long a0)\n{\n  return sub_288(a0);\n}"), "{name}: {out}");
+    }
+}
+
+/// `elfv1_fill.S`: fill between functions is no start, whether it ends in the group-ending
+/// `ori 2,2,0` of POWER7 and later or in POWER6's `ori 1,1,0`, though every leaf opens with two
+/// `nop`s and so shares the fill's fingerprint.
+#[test]
+fn fill_between_functions_is_not_a_start() {
+    let leaves = (0..24).map(|i| 0xc38 + 16 * i);
+    let starts: Vec<u64> = [0xbb0].into_iter().chain(leaves).chain([0xdb8, 0xdc8, 0xddc]).collect();
+    for name in ["elfv1_fill_be.so", "elfv1_fill_le.so", "elfv1_fill_be_stripped.so", "elfv1_fill_le_stripped.so"] {
+        let image = common::fixture(name);
+        let (out, err, rc) = common::run_kuna(&["functions", &image, "--json"]);
+        assert_eq!(rc, 0, "{err}");
+        let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let found: Vec<u64> = listed["functions"].as_array().unwrap().iter().map(|f| f["address"].as_u64().unwrap()).collect();
+        assert_eq!(found, starts, "{name}: {out}");
     }
 }

@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_245() {
-    assert_eq!(kuna_num_settables(), 245);
-    assert_eq!(SETTABLE_TABLE.len(), 245);
+fn settable_count_is_261() {
+    assert_eq!(kuna_num_settables(), 261);
+    assert_eq!(SETTABLE_TABLE.len(), 261);
 }
 
 #[test]
-fn tier_counts_are_50_core_132_transform_63_analysis() {
+fn tier_counts_are_52_core_143_transform_66_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_50_core_132_transform_63_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (50, 132, 63));
+    assert_eq!((core, transform, analysis), (52, 143, 66));
 }
 
 #[test]
@@ -469,6 +469,9 @@ fn option_values_live_value_present_for_78() {
         // read at the analysis COMMIT boundary (console-side via kuna_live_value),
         // like the analysis-pass gates above. Default-on, ELF-only.
         "itaniumrtti",
+        "jniregister",
+        "jnicalls",
+        "ndkbinder",
         // (kuna `lazyfuncs`) The deferred entry commit -- read console-side at
         // `read symbols` (the commit either creates a Function per entry or parks
         // the starts), so it has no codegen live reader. Default-off.
@@ -527,6 +530,9 @@ fn option_values_live_value_present_for_78() {
                             | "iteboolean"
                             | "returndup"
                             | "rettriangle"
+                            // (kuna) `guardfold` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.guard_fold`.
+                            | "guardfold"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
@@ -612,6 +618,14 @@ fn option_values_live_value_present_for_78() {
                             // (`merged|split|auto`) over an enum field; its
                             // live value is `Architecture::range_test`.
                             | "rangetest"
+                            // (kuna) `chainassoc` takes a MODE (`tree|flat`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::chain_assoc`.
+                            | "chainassoc"
+                            // (kuna) `loopexitcond` takes a MODE (`off|on`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::loop_exit_cond`.
+                            | "loopexitcond"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -696,6 +710,10 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `gowritebarrier`: the same MODE shape;
                             // its live value is `Architecture::go_write_barrier`.
                             | "gowritebarrier"
+                            // (kuna) `deobfuscate` takes `auto`, `off` or a
+                            // LIST of technique names; its live value is
+                            // `Architecture::deobfuscate`.
+                            | "deobfuscate"
                             // (kuna) `impliedrefs`/`termdup` take an INTEGER
                             // (`2|3|4|<n>`), which the codegen live reader (a
                             // bool `live_true`/`live_false` pair) cannot
@@ -720,6 +738,18 @@ fn option_values_live_value_present_for_78() {
                             // over two fields; its live value is read from
                             // `Architecture::bool_ret` and `bool_branch_keep`.
                             | "boolbranch"
+                            // (kuna) `selectarith` takes `keep|ternary|auto`
+                            // over an enum field; its live value is
+                            // `Architecture::select_arith`.
+                            | "selectarith"
+                            // (kuna) `typemerge` takes `on|off|evident` over
+                            // an enum field; its live value is
+                            // `Architecture::type_merge`.
+                            | "typemerge"
+                            // (kuna) `passthrough` takes `on|off|bodies` over
+                            // two fields; its live value is read from
+                            // `Architecture::pass_through` and `pass_through_imports`.
+                            | "passthrough"
                     ) || PASS_GATES.contains(&st.option),
                     "unexpected option with no live reader: {}",
                     st.option
@@ -903,7 +933,15 @@ fn option_values_live_value_present_for_78() {
     // +1 for `varargsave` (live_field = vararg_save).
     // +1 for `boolbranch` (live_field = bool_branch_keep).
     // -1: `boolbranch` became three-valued (fold|keep|return) with no `live_field`.
-    assert_eq!(with_live, 89);
+    // -1: `passthrough` became three-valued (on|off|bodies) with no `live_field`.
+    // +1 for `copiedconst` (live_field = copied_const).
+    // +1 for `flagwidth` (live_field = flag_width).
+    // +1 for `ptrptr` (live_field = ptr_ptr).
+    // +1 for `vcallthis` (live_field = vcall_this).
+    // +1 for `nullelse` (live_field = null_else).
+    // +1 for `stackalloc` (live_field = stack_alloc).
+    // +1 for `storesink` (live_field = store_sink).
+    assert_eq!(with_live, 95);
 }
 
 #[test]
@@ -1169,8 +1207,15 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 each for `swifthelpers` and `valuewitness`.
     // +1 for `bytestorewidth`; its P3 row sits after `globalarrayanchor`.
     // +1 for `boolbranch`; its P3 row sits after `bytestorewidth`.
-    assert_eq!(json.matches("},\n").count(), 244);
+    // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
+    // +1 for `selectarith`; its P9 row sits after `boolbranch`.
+    // +1 for `vcallthis`; its P4 row sits after `passthrough`.
+    // +1 for `guardfold`; its P8 row sits after `rettriangle`.
+    // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
+    // +1 for `storesink`; its P8 row sits before `iteboolean`.
+    assert_eq!(json.matches("},\n").count(), 260);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
+    // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
 
 #[test]

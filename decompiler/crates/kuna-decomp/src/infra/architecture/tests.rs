@@ -118,7 +118,7 @@ fn kuna_anchor_flags_default_to_div_values() {
     assert!(arch.tail_call_tables);
     assert!(arch.switch_multi_pred);
     assert!(arch.region_loop_refine);
-    assert_eq!(arch.goto_reduce, crate::p8_structure::kuna_gotoreduce::GotoReduceMode::On);
+    assert_eq!(arch.goto_reduce, crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Auto);
     assert!(arch.flatten_ifelse);
     assert!(arch.revert_cross_jumps);
     assert!(arch.dedup_ite_tail);
@@ -153,13 +153,8 @@ fn reset_defaults_is_idempotent_after_mutation() {
     assert_eq!(arch.signedness, crate::kuna_typeround::SignPolicy::Auto);
 }
 
-/// The tests that write the process-wide load-option environment and restore it
-/// run one at a time: a restore in one would otherwise erase what the other just
-/// set before it reads it back.
-static LOAD_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
-fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
+fn aggressive_program_overrides_flip_offdefault_flags_but_not_dwarf_lines() {
     let mut arch = Architecture::new("test:LE:32", bare_sleigh());
     // Off-by-default under the shipped defaults.
     assert!(!arch.analysis_listing);
@@ -168,10 +163,10 @@ fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
     assert!(!arch.switch_guard_bound);
     assert!(!arch.analysis_dwarf_lines);
 
-    let _env = LOAD_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let environment = crate::kuna_loadoptions::EnvSnapshot::capture();
-    arch.apply_mode("aggressive").expect("aggressive mode applies");
-    environment.restore();
+    let overrides = crate::modes::mode_overrides("aggressive").unwrap();
+    for (name, value) in crate::modes::loaded_program_overrides(overrides) {
+        arch.set_kuna_option(name, value).expect("aggressive preset option");
+    }
 
     // Representative aggressive members turned on.
     assert!(arch.analysis_listing);
@@ -187,20 +182,6 @@ fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
     // The exclusion: annotates every statement of a `-g` binary with a
     // `/* src.c:NNN */` comment — noise, not recovery.
     assert!(!arch.analysis_dwarf_lines);
-}
-
-#[test]
-fn apply_mode_aggressive_sets_ppc32picimports_abi_for_the_next_load_only() {
-    use crate::kuna_ppc32picimports::Mode;
-    let _env = LOAD_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let environment = crate::kuna_loadoptions::EnvSnapshot::capture();
-    let mut arch = Architecture::new("test:LE:32", bare_sleigh());
-    arch.set_kuna_option("ppc32picimports", "on").expect("on applies");
-    arch.apply_mode("aggressive").expect("aggressive mode applies");
-    let (live, next, env) = (arch.analysis_ppc32picimports, arch.load_options().ppc32picimports, Mode::from_env());
-    environment.restore();
-    assert_eq!(live, Mode::On);
-    assert_eq!((next, env), (Mode::Abi, Mode::Abi));
 }
 
 #[test]
@@ -334,6 +315,26 @@ fn build_arch_from_sla(sla_rel: &str) -> Option<Architecture> {
     let mut sleigh = Sleigh::new(Box::new(DummyImg), Box::new(ContextInternal::new()));
     sleigh.initialize_from_sla(&sla).expect("initialize from sla");
     Some(Architecture::new("ARM:LE:32:v7", sleigh))
+}
+
+#[test]
+fn sve_word_broadcast_uses_processor_evidence_with_a_numeric_session_id() {
+    let mut arch = build_arch_from_sla("Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
+        .expect("compiled AArch64 spec");
+    arch.archid = String::from("0");
+    arch.init_post_engine().expect("initialize native user ops");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
+
+    let pspec = repo_root().join("specs/Ghidra/Processors/AARCH64/data/languages/AARCH64.pspec");
+    arch.set_pspec_xml(std::fs::read(pspec).expect("read AArch64 processor spec"));
+    arch.parse_processor_config().expect("decode AArch64 processor spec");
+    let handle = arch.build_arch_handle();
+    assert!(handle.sve_dup_s_userop.is_some());
+    assert!(handle.sve_cntb_userop.is_some());
+
+    arch.set_pspec_xml(b"<processor_spec/>".to_vec());
+    arch.parse_processor_config().expect("replace processor spec");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
 }
 
 #[test]

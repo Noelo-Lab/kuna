@@ -312,6 +312,8 @@ pub struct RelocLayout {
     /// fills and which therefore does not fold. Disjoint from the extern slots
     /// and from [`Self::common_range`].
     pub import_slots: Vec<(u64, u64)>,
+    /// MIPS weak import words whose symbol has no evidence of being a callee.
+    pub data_slots: Vec<(SymbolIndex, u64)>,
     pub nullable_relocations: Vec<kuna_decomp::kuna_nullable_reloc::NullableRelocation>,
     /// Additional addresses of the same logical import, `(alias, canonical)`:
     /// its import slot, beside the synthetic extern address it is entered at.
@@ -765,22 +767,19 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
     let weak_storage_start = extern_cursor;
     let mut nullable_slots: HashMap<_, _> = gp.as_ref()
         .map(|g| g.imports().collect()).unwrap_or_default();
-    let mut function_slots: Vec<(SymbolIndex, u64)> = Vec::new();
-    if let Some(g) = &gp {
-        for (idx, slot) in g.imports() {
-            import_slots.push((slot, slot + g.entry()));
-            function_slots.push((idx, slot));
-        }
-    }
+    let mut data_slots = Vec::new();
     let (nullable_relocations, allocated) = super::kuna_nullable_reloc::references(
         file, &vma_of, &extern_of, &mut nullable_slots, &mut extern_cursor, weak_limit);
-    for (idx, slot) in allocated {
-        import_slots.push((slot, slot + if file.is_64() { 8 } else { 4 }));
-        function_slots.push((idx, slot));
-    }
-    for (idx, slot) in function_slots {
+    let pointer_size = if file.is_64() { 8 } else { 4 };
+    for (idx, slot) in gp.iter().flat_map(|g| g.imports()).chain(allocated) {
+        import_slots.push((slot, slot + pointer_size));
         let Ok(sym) = file.symbol_by_index(idx) else { continue };
         if !code_externs.contains(&idx) && sym.kind() != SymbolKind::Text {
+            // SymbolKind::Unknown also covers processor-specific ELF types.
+            if mips && matches!(sym.flags(), object::SymbolFlags::Elf { st_info, .. }
+                if matches!(st_info & 0xf, object::elf::STT_OBJECT | object::elf::STT_NOTYPE)) {
+                data_slots.push((idx, slot));
+            }
             continue;
         }
         let Ok(name) = sym.name_bytes() else { continue };
@@ -879,6 +878,7 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         got_range,
         gp: gp.as_ref().map(kuna_mipsreloc::Gp::gp),
         import_slots,
+        data_slots,
         nullable_relocations,
         function_address_aliases,
         opd: {
@@ -1060,6 +1060,33 @@ mod tests {
         Architecture, BinaryFormat, Endianness, RelocationFlags, SectionKind, SymbolFlags,
         SymbolKind, SymbolScope,
     };
+
+    #[test]
+    fn arm_thumb_relocations_match_gnu_linked_text() {
+        let object = include_bytes!("../../tests/fixtures/arm_thumb_abi_fixture.o");
+        let linked = include_bytes!("../../tests/fixtures/arm_thumb_abi_linked.elf");
+        let object = object::File::parse(&object[..]).unwrap();
+        let linked = object::File::parse(&linked[..]).unwrap();
+        let loaded = layout_relocatable(&object, &ElfFormat);
+        let diagnostics = loaded.diagnostics.report_lines();
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+        for section in object
+            .sections()
+            .filter(|section| section.kind() == SectionKind::Text && section.size() != 0)
+        {
+            let name = section.name().unwrap();
+            let expected = linked.section_by_name(name).unwrap();
+            let vma = loaded.section_vma[&section.index()];
+            assert_eq!(vma, expected.address(), "{name}");
+            let (_, bytes) = loaded
+                .segments
+                .iter()
+                .find(|(base, _)| *base == vma)
+                .unwrap();
+            assert_eq!(bytes.as_slice(), expected.data().unwrap(), "{name}");
+        }
+    }
 
     /// Hand-assemble a minimal little-endian ELF64 **ET_REL** (no program
     /// headers) with one `.text` (ALLOC|EXEC), one `.data` (ALLOC|WRITE), a
@@ -1370,6 +1397,37 @@ mod tests {
                 },
             )
             .expect("add synthetic ELF relocation");
+    }
+
+    #[test]
+    fn arm_thumb_invalid_relocations_preserve_the_section() {
+        let mut object =
+            write::Object::new(BinaryFormat::Elf, Architecture::Arm, Endianness::Little);
+        let text = object.section_id(write::StandardSection::Text);
+        let original = [
+            0, 0x40, 0xf2, 0, 0, 0, 0xfe, 0xe7, 0, 0xbf, 0x70, 0x47, 0x1e, 0xff, 0x2f, 0xe1,
+        ];
+        object.append_section_data(text, &original, 4);
+        let arm = add_symbol(
+            &mut object, b"arm_target", write::SymbolSection::Section(text), 12, SymbolKind::Text,
+        );
+        add_elf_relocation(&mut object, text, 1, arm, object::elf::R_ARM_THM_MOVW_ABS_NC);
+        add_elf_relocation(&mut object, text, 6, arm, object::elf::R_ARM_THM_PC11);
+        add_elf_relocation(&mut object, text, 8, arm, object::elf::R_ARM_THM_PC11);
+
+        let bytes = object.write().unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let layout = layout_relocatable(&file, &ElfFormat);
+        assert_eq!(layout.diagnostics.total(), 3);
+        let diagnostics = layout.diagnostics.report_lines();
+        for reason in [
+            RelocationFailure::MisalignedSite,
+            RelocationFailure::RequiresVeneer,
+            RelocationFailure::InvalidEncoding,
+        ] {
+            assert!(diagnostics.iter().any(|line| line.contains(reason.label())), "{diagnostics:?}");
+        }
+        assert_eq!(layout.segments[0].1, original);
     }
 
     #[test]

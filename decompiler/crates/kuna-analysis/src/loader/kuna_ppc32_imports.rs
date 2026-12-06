@@ -113,7 +113,7 @@ fn resolve_impl(file: &object::File<'_>, prove_pic: bool) -> Vec<PltSym> {
     if bss {
         return slots
             .into_iter()
-            .map(|(addr, name)| PltSym { addr, name, slot: None })
+            .map(|(addr, name)| PltSym { addr, name, slot: Some(addr) })
             .collect();
     }
     if slots.is_empty() {
@@ -125,7 +125,7 @@ fn resolve_impl(file: &object::File<'_>, prove_pic: bool) -> Vec<PltSym> {
             Stub::Absolute(slot) => slots.get(&u64::from(slot)).map(|name| PltSym {
                 addr,
                 name: name.clone(),
-                slot: None,
+                slot: Some(u64::from(slot)),
             }),
             Stub::Pic(_) => None,
         })

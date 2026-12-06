@@ -127,7 +127,8 @@ def assert_rederived(repo=None, kuna=None):
     for d in counters.check(derived=derived, repo=repo):
         out.append(Finding(
             "B", "rederive", REJECT, d.site,
-            os.path.relpath(d.path, derived["repo"]) if os.path.isabs(d.path) else d.path,
+            (os.path.relpath(d.path, derived["repo"]) if os.path.isabs(d.path)
+             else d.path).replace(os.sep, "/"),
             d.line,
             "{} says {}, the tree says {}".format(d.counter, d.found, d.expected),
             d.detail or ("run `python -m scripts.repipe.counters --fix`" if d.fixable
@@ -290,7 +291,9 @@ def assert_keepboth(path, base_ref="origin/main", repo=None):
     p = Path(path)
     if not p.is_absolute():
         p = root / path
-    rel = os.path.relpath(str(p), str(root))
+    # Repo-relative and "/"-separated on every host: it is compared with the REL_*
+    # constants and handed to `git show REF:PATH`, neither of which takes "\\".
+    rel = os.path.relpath(str(p), str(root)).replace(os.sep, "/")
     if not p.exists():
         return []
     head_text = p.read_text(encoding="utf-8", errors="replace")

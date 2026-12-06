@@ -132,11 +132,9 @@ fn unsupported_fields_and_invalid_ranges_keep_the_existing_path() {
         Rc::clone(&integer),
         crate::kuna_typequal::VOLATILE,
     )));
-    for flag in [flags::has_bitfields, flags::type_incomplete] {
-        let mut whole = structure(Rc::clone(&integer));
-        whole.flags |= flag;
-        excluded.push(whole);
-    }
+    let mut incomplete = structure(Rc::clone(&integer));
+    incomplete.flags |= flags::type_incomplete;
+    excluded.push(incomplete);
     let mut volatile = structure(Rc::clone(&integer));
     volatile.qualifiers = crate::kuna_typequal::VOLATILE;
     excluded.push(volatile);
@@ -148,5 +146,22 @@ fn unsupported_fields_and_invalid_ranges_keep_the_existing_path() {
     let (fd, op) = slice(false, &whole, target, 8);
     for offset in [-1, 5, i64::MAX] {
         assert!(plan(&fd, op, &whole, 1, offset).is_none());
+    }
+}
+
+#[test]
+fn narrow_an_integer_member_next_to_a_bitfield() {
+    let integer = Rc::new(Datatype::new(8, type_metatype::TYPE_UINT));
+    let target = Rc::new(Datatype::new(2, type_metatype::TYPE_INT));
+    for big in [false, true] {
+        let mut whole = structure(Rc::clone(&integer));
+        let DatatypeKind::Struct { field, bitfield } = &mut whole.kind else { unreachable!() };
+        field.remove(0);
+        bitfield.push(crate::dtype::TypeBitField::new(0, 1, big, "flag", Rc::clone(&integer)));
+        whole.flags |= flags::has_bitfields;
+        let (fd, op) = slice(big, &whole, Rc::clone(&target), 8);
+        let extraction = plan(&fd, op, &whole, 0, 0).expect("ordinary integer next to a bitfield");
+        assert_eq!(extraction.shift, if big { 48 } else { 0 });
+        assert_eq!(extraction.target.get_metatype(), type_metatype::TYPE_INT);
     }
 }

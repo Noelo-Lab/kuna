@@ -1,0 +1,75 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option iteregion` value `auto` (the default), P8 goto-quality: in a
+    function the per-function detector (p3_dataflow/kuna_unoptimized.rs) calls
+    unoptimized, a conditional value whose test is a short-circuit chain, and two
+    conditional values on the same test, print as the selects they were
+    written as (p8_structure/kuna_o0select.rs).
+
+    gcc 11 -O0 (-fno-pic -fno-stack-protector -fcf-protection=none) of
+        extern void use(int);
+        extern void use2(int, int);
+        int chain(int a, int b) { int x = (a AND b) ? 4 : 5; return x + 1; }
+        int chain_if(int a, int b) { int x; if (a AND b) x = 4; else x = 5; return x + 1; }
+        void either(int a, int b) { use((a > 2 OR b) ? a : 6); }
+        void pair(int c) { use2(c ? 10 : 20, c ? 1 : 2); }
+        void pair_if(int c) { int x, y; if (c) x = 10; else x = 20;
+                              if (c) y = 1; else y = 2; use2(x, y); }
+    (AND and OR stand for the C short-circuit operators.)
+    chain's, either's and pair's arms each load a register that is stored or
+    passed once after the join; chain_if's and pair_if's arms each store.
+
+    Pass 1 (default auto): chain and either print their selects over the
+    whole chain (#1, #2), chain_if keeps its if/else (#3), pair prints two
+    selects (#4, #5) and pair_if keeps one if/else (#6). Pass 2 (option
+    iteregion on, the old default): chain and either print their branches
+    (#7, #8) and pair's two selects merge into one if/else (#9).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dec8975e8837dec00740d837de8007407b804000000eb05b8050000008945fc8b45fc83c0015dc3554889e5897dec8975e8837dec00740f837de8007409c745fc04000000eb07c745fc050000008b45fc83c0015dc3554889e54883ec10897dfc8975f8837dfc027f06837df80074058b45fceb05b80600000089c7e88700000090c9c3554889e54883ec10897dfc837dfc007407ba01000000eb05ba02000000837dfc007407b80a000000eb05b81400000089d689c7e85600000090c9c3554889e54883ec20897dec837dec007409c745fc0a000000eb07c745fc14000000837dec007409c745f801000000eb07c745f8020000008b55f88b45fc89d689c7e80d00000090c9c3554889e5897dfc905dc3554889e5897dfc8975f8905dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="chain"/>
+<symbol space="ram" offset="0x10002d" name="chain_if"/>
+<symbol space="ram" offset="0x10005b" name="either"/>
+<symbol space="ram" offset="0x100089" name="pair"/>
+<symbol space="ram" offset="0x1000c4" name="pair_if"/>
+<symbol space="ram" offset="0x10010d" name="use"/>
+<symbol space="ram" offset="0x100117" name="use2"/>
+</binaryimage>
+<script>
+  <com>lo fu chain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu chain_if</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu either</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair_if</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option iteregion on</com>
+  <com>lo fu chain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu either</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ITEREGION CHAIN #1: chain prints its select over the whole test (pass 1)" min="1" max="1">^  v1 = \(\(a0\) &amp;&amp; \(a1\)\) \? 4 : 5;$</stringmatch>
+<stringmatch name="ITEREGION CHAIN #2: either passes the select it was written with (pass 1)" min="1" max="1">^  a0 = \(\(a0 &lt;= 2\) &amp;&amp; \(!a1\)\) \? 6 : a0;$</stringmatch>
+<stringmatch name="ITEREGION CHAIN #3: chain_if keeps its if/else (pass 1), as chain does with iteregion on (pass 2)" min="2" max="2">^  if \(\(a0\) &amp;&amp; \(a1\)\)$</stringmatch>
+<stringmatch name="ITEREGION CHAIN #4: pair prints its first select (pass 1)" min="1" max="1">^  v2 = \(a0\) \? 1 : 2;</stringmatch>
+<stringmatch name="ITEREGION CHAIN #5: pair prints its second select (pass 1)" min="1" max="1">^  v1 = \(a0\) \? 10 : 0x14;</stringmatch>
+<stringmatch name="ITEREGION CHAIN #6: pair_if keeps its branches (pass 1)" min="1" max="1">^    v2 = 0x14;$</stringmatch>
+<stringmatch name="ITEREGION CHAIN #7: with iteregion on either keeps its if (pass 2)" min="1" max="1">^    a0 = 6;$</stringmatch>
+<stringmatch name="ITEREGION CHAIN #8: with iteregion on pair merges its two selects into one if/else (pass 2)" min="1" max="1">^    v1 = 10;$</stringmatch>
+<stringmatch name="ITEREGION CHAIN #9: one if/else for pair_if (pass 1) and for pair with iteregion on (pass 2)" min="2" max="2">^  if \(a0\) \{</stringmatch>
+</decompilertest>

@@ -1,0 +1,77 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    An import called through a register loaded from its IAT slot takes the
+    import's library declaration.
+
+    Issue: none filed. upx_packed_pe_x86_64_lzma.exe's second VirtualProtect
+    lost its fourth argument once #2087 removed an unrelated restart. A compiler that calls
+    one import more than once loads its slot into a register and calls through
+    that (`mov rbx,[__imp_VirtualProtect]; call rbx`, `mov esi,[__imp_X];
+    call esi`, gcc -O0's `mov eax,[__imp_X]; call eax`). The early slot query
+    sees only the register, ActionDeindirect resolved the call with the
+    import's unlocked prototype, and the win32sigs / libc declaration reached
+    the call only when some other change restarted the function.
+
+    Stage / sub-stage: P9 ActionDeindirect handing FuncCallSpecs::deindirect
+    the declaration (`p4_calls/kuna_slotdeindirect.rs`), with the argument
+    slots the caller wrote recorded before heritage by P4
+    ActionDefaultParams (`kuna_slotargs::backing`). A strict fix: no option.
+
+    Fixtures `slotreg_pe_x86_64.exe` and `slotreg_pe_i386.exe` are assembled
+    from the adjacent .asm files (see the fixtures README).
+
+    x86-64: 0x140001000 is zig cc -O2's code for two VirtualProtect calls
+    through RBX, 0x140001050 calls WriteFile through RBX twice with its fifth
+    argument stored at [rsp+0x20], and 0x1400010b0 calls an import no table
+    declares. i386: 0x401000 calls VirtualProtect through ESI twice
+    (0x2000 bytes, so its lines differ from the x86-64 ones),
+    0x401040 calls CloseHandle through EDI in a loop, 0x401070 calls msvcrt's
+    __cdecl free through ESI twice with one `add esp,8` after both, and
+    0x4010b0 pushes only two of VirtualProtect's four arguments, so the
+    declaration is not the call's and it keeps its two.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/slotreg_pe_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/slotreg_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401040</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401070</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SLOTDEINDIRECT #1: x86-64 VirtualProtect through RBX takes its declaration" min="2" max="2">VirtualProtect\(a0,0x1000,(4|flOldProtect),&amp;flOldProtect\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #2: x86-64 WriteFile through RBX keeps its stack argument" min="2" max="2">WriteFile\(a0,a1,a2,NumberOfBytesWritten,NULL\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #3: an undeclared import through RBX keeps its recovered argument" min="1" max="1">Note\(a0\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #4: i386 VirtualProtect through ESI takes its declaration" min="2" max="2">VirtualProtect\((a0|lpAddress),0x2000,(0x40|flOldProtect),&amp;flOldProtect\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #5: i386 CloseHandle through EDI takes its HANDLE parameter" min="1" max="1">CloseHandle\(\(void \*\)\*v2\+\+\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #6: i386 __cdecl free through ESI takes one argument per call" min="1" max="1">^void sub_401070\(void \*a0,void \*a1\)$</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #7: the second free reads the second parameter" min="1" max="1">free\(a1\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #8: a call that pushes two of four declared arguments keeps its two" min="1" max="1">VirtualProtect\(0x1000,4\);</stringmatch>
+</decompilertest>

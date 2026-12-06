@@ -37,7 +37,7 @@ fn a_mutating_struct_method_takes_the_struct_address() {
 fn a_throwing_call_keeps_its_error_test() {
     let on = decompile("swift_call_syms_elf", "0x3490", &[]);
     assert!(on.contains("callfix.Counter.advance(by:times:)(a1,a2,3);"), "{on}");
-    assert!(on.contains("swift_release(v5);"), "{on}");
+    assert!(on.contains("swift_release(v4);"), "{on}");
     assert!(on.contains("callfix.Counter.peek(_:)(a2,a1->field_0x0,a1->field_0x8)"), "{on}");
     let off = decompile("swift_call_syms_elf", "0x3490", &["--option", "swiftcall", "off"]);
     assert!(!off.contains("swift_release"), "{off}");
@@ -52,8 +52,8 @@ fn an_arm64_caller_keeps_its_error_test() {
     assert!(debug.contains("altv(a0);"), "{debug}");
     assert!(debug.contains("swift_release("), "{debug}");
     let select = decompile("swift_call_arm64_elf", "0x112d4", &[]);
-    assert!(select.contains(" = 7;"), "{select}");
-    assert!(select.contains("if (!v"), "{select}");
+    assert!(select.contains(" = (!v"), "{select}");
+    assert!(select.contains(" : 7;"), "{select}");
 }
 
 #[test]

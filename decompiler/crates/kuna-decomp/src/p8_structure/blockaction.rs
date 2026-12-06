@@ -3697,9 +3697,8 @@ impl Action for ActionStructureTransform {
     }
 }
 
-/// Compatibility action for branch normalization.
-///
-/// Retains its registered slot and initialized-root check without rewriting IR.
+/// Prefer canonical comparisons by complementing the predicate and swapping
+/// its successors (C++ `ActionNormalizeBranches`).
 pub struct ActionNormalizeBranches {
     base: ActionBase,
 }
@@ -3724,10 +3723,44 @@ impl Action for ActionNormalizeBranches {
         }
         Some(Box::new(ActionNormalizeBranches { base: self.base.clone() }))
     }
-    fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+    fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         let graph = data.bblocks_ref();
         let root = graph.root.expect("ActionNormalizeBranches: bblocks root");
-        graph.block(root);
+        let blocks = graph.block(root).get_size();
+        let mut flips = Vec::new();
+        for i in 0..blocks {
+            let bb = data.bblocks_ref().block(root).get_block(i);
+            if data.bblocks_ref().block(bb).size_out() != 2 {
+                continue;
+            }
+            let Some(branch) = data.bb_op_tail(bb) else { continue };
+            let op = data.obank().get(branch).expect("normalizebranches: stale op");
+            if op.code() != OpCode::CPUI_CBRANCH {
+                continue;
+            }
+            let Some(cond) = op.get_in(1) else { continue };
+            if data.lone_descend(cond) != Some(branch) {
+                continue;
+            }
+            let Some(def) = data.vbank().get(cond).and_then(|vn| vn.get_def()) else { continue };
+
+            // Normalize the predicate itself, independent of the branch's boolean_flip.
+            flips.clear();
+            if data.op_flip_in_place_test(def, &mut flips, true) != 0 {
+                continue;
+            }
+            if let Err(error) = data.op_flip_in_place_execute(&flips) {
+                ctx.error = Some(error);
+                return -1;
+            }
+            data.obank_mut()
+                .get_mut(branch)
+                .expect("normalizebranches: stale branch")
+                .flip_flag(crate::op::pcodeop_flags::fallthru_true);
+            data.bblocks_mut().swap_edges(bb);
+            self.base.count += 1;
+        }
+        data.clear_dead_ops();
         0
     }
 }
@@ -3854,12 +3887,17 @@ impl Action for ActionBranchFlip {
 /// `ActionBlockStructure`).  Drives [`CollapseStructure`].
 pub struct ActionBlockStructure {
     base: ActionBase,
+    /// Per `o0jumps` gate state (off, on): the region structurer failed on this
+    /// apply's graph, so a re-structuring of the same graph skips it.
+    region_failed: [bool; 2],
+    /// The structure in place dropped a test from the complex set (`condfold`).
+    relaxed: bool,
 }
 
 impl ActionBlockStructure {
     /// Construct in group `g`.
     pub fn boxed(g: impl Into<String>) -> Box<dyn Action> {
-        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g) })
+        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 2], relaxed: false })
     }
 }
 
@@ -3872,20 +3910,52 @@ type CollapseInputs = (
     std::collections::BTreeMap<(BlockId, BlockId), (int4, bool)>,
 );
 
+/// The `sblocks` copy each basic block maps to.  Two seedings that map every
+/// block alike built the same graph with the same ids, so the structuring of one
+/// stands for a structuring of the other.
+fn copy_maps(data: &Funcdata) -> Vec<Option<BlockId>> {
+    (0..data.bblocks_get_size()).map(|i| data.bblocks_ref().block(data.bblocks_get_block(i)).get_copy_map()).collect()
+}
+
 /// Run `CollapseStructure` once over the seeded `sblocks`, returning its result,
 /// change count, the deferred condition flips and whether the loop-condition
-/// rule changed a choice.
+/// rule changed a choice.  (kuna `stackalloc`) Each proved native stack
+/// lifetime is pinned as its own region and structured first; failing to do
+/// so is the outer error, which fails the function.
 fn collapse_once(
     data: &mut Funcdata,
     loop_cond: Option<crate::p8_structure::kuna_loopcond::Rule>,
     inputs: CollapseInputs,
     guard_arm: bool,
     apply_index: u32,
-) -> (KunaResult<()>, int4, Vec<BlockId>, bool) {
+) -> KunaResult<(KunaResult<()>, int4, Vec<BlockId>, bool)> {
     let (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges) = inputs;
     let sroot = data.sblocks_root();
     if data.get_arch().loop_continue {
         crate::p8_structure::kuna_loopcontinue::refine_latches(data.sblocks_mut(), sroot);
+    }
+    let mut cc = 0;
+    let mut flips = Vec::new();
+    let mut rule_changed = false;
+    for region in seed_stack_scope_regions(data)? {
+        let inner_complex = region.complex_blocks(&complex_blocks);
+        let inner_condfold = region.condition_sets(&condfold_sets);
+        let mut inner_facts = crate::p8_structure::kuna_ifnoexit::ExitLeafFacts::default();
+        inner_facts.halt.extend(exitleaf_facts.halt.iter().filter(|(block, _)| region.contains(block))
+            .map(|(&block, &halt)| (block, halt)));
+        inner_facts.addr.extend(exitleaf_facts.addr.iter().filter(|(block, _)| region.contains(block))
+            .map(|(&block, &address)| (block, address)));
+        let mut inner = CollapseStructure::new(data.sblocks_mut(), region.graph)
+            .with_exitleaf_facts(inner_facts, apply_index)
+            .with_guard_arm(guard_arm)
+            .with_loop_cond(loop_cond)
+            .with_complex_blocks(inner_complex)
+            .with_condfold_sets(inner_condfold);
+        let result = inner.collapse_all();
+        cc += inner.get_change_count() + 1;
+        flips.extend(inner.take_pending_flips());
+        rule_changed |= inner.rule_changed;
+        result?;
     }
     let mut collapse = CollapseStructure::new(data.sblocks_mut(), sroot)
         .with_exitleaf_facts(exitleaf_facts, apply_index)
@@ -3896,9 +3966,13 @@ fn collapse_once(
         .with_switch_blocks(switch_blocks)
         .with_switch_case_edges(switch_case_edges);
     let res = collapse.collapse_all();
-    let cc = collapse.get_change_count();
-    let flips = collapse.take_pending_flips();
-    (res, cc, flips, collapse.rule_changed)
+    cc += collapse.get_change_count();
+    if flips.is_empty() {
+        flips = collapse.take_pending_flips();
+    } else {
+        flips.extend(collapse.take_pending_flips());
+    }
+    Ok((res, cc, flips, rule_changed || collapse.rule_changed))
 }
 
 impl Action for ActionBlockStructure {
@@ -3912,28 +3986,30 @@ impl Action for ActionBlockStructure {
         if !grouplist.contains(self.get_group()) {
             return None;
         }
-        Some(Box::new(ActionBlockStructure { base: self.base.clone() }))
+        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 2], relaxed: false }))
     }
     fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // (kuna `loopcontinue auto`) when keeping the recorded jump statements'
         // tests apart left gotos, structure once more without that and keep
         // the form with fewer.
         use crate::p8_structure::kuna_o0jumps as o0j;
+        crate::kuna_body::begin_structure(data);
         let saved = data.kuna_o0jumps.is_some().then(|| o0j::orientation(data));
+        self.region_failed = [false; 2];
         o0j::set_gate(true);
-        let res = self.structure_once(data, ctx);
+        let res = self.structure_granted(data, ctx);
         if let Some(saved) = saved {
             let gated = if o0j::refused() && !ctx.deadline_expired() { o0j::gotos(data) } else { 0 };
             if gated > 0 {
                 data.sblocks_clear();
                 o0j::restore_orientation(data, &saved);
                 o0j::set_gate(false);
-                self.structure_once(data, ctx);
+                self.structure_granted(data, ctx);
                 if o0j::gotos(data) >= gated {
                     data.sblocks_clear();
                     o0j::restore_orientation(data, &saved);
                     o0j::set_gate(true);
-                    self.structure_once(data, ctx);
+                    self.structure_granted(data, ctx);
                 }
             }
         }
@@ -3943,12 +4019,88 @@ impl Action for ActionBlockStructure {
 }
 
 impl ActionBlockStructure {
+    /// (kuna `condfold auto`) An unoptimized function folds a chain into an
+    /// ordinary block only where that removes a goto the source did not write
+    /// ([`crate::p8_structure::kuna_o0fold`]).  Such a fold has already paid for
+    /// itself, so it does not ask the drive for a decompile without it.
+    fn structure_granted(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
+        use crate::p8_structure::kuna_o0fold as o0f;
+        data.set_chainfold_granted(false);
+        let drops = if data.sblocks_get_size() == 0 { crate::p8_structure::kuna_fatalchain::may_grant(data) } else { None };
+        let Some(drops) = drops else {
+            return self.structure_held(data, ctx);
+        };
+        let start = o0f::Start::save(data);
+        let count = self.base.count;
+        let res = self.structure_held(data, ctx);
+        let unrelaxed = !self.relaxed;
+        let (written, unwritten) = o0f::gotos(data);
+        if unwritten == 0 || (written > 0 && unrelaxed && start.fresh(&drops)) || ctx.deadline_expired() {
+            return res;
+        }
+        let plain = o0f::Structured::take(data, self.base.count - count);
+        let region_failed = self.region_failed;
+        start.restore(data, true);
+        if let Some(granted) = self.structure_relaxed(data, ctx, !unrelaxed) {
+            let (kept, left) = o0f::gotos(data);
+            if left < unwritten && kept >= written {
+                data.set_chainfold_any(start.any());
+                return granted;
+            }
+        }
+        self.region_failed = region_failed;
+        self.base.count += plain.restore(data);
+        res
+    }
+
+    /// (kuna `condfold noreturn`) A structuring that relaxed a chain into a
+    /// no-return call is kept only when it prints no goto; otherwise the function
+    /// is structured again without the relaxation.
+    fn structure_held(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
+        self.structure_relaxed(data, ctx, true).unwrap_or(0)
+    }
+
+    /// [`Self::structure_held`]; unless `hold`, `None` where it would structure
+    /// again without the relaxation, leaving the relaxed structure in place.
+    fn structure_relaxed(&mut self, data: &mut Funcdata, ctx: &mut ActionContext, hold: bool) -> Option<ApplyResult> {
+        use crate::p8_structure::kuna_o0jumps as o0j;
+        if data.sblocks_get_size() != 0 || !crate::p8_structure::kuna_fatalchain::pending(data) {
+            return Some(self.structure_once(data, ctx));
+        }
+        let saved = o0j::orientation(data);
+        let relaxed = data.fatalchain_relaxed().clone();
+        let any = data.chainfold_any();
+        let res = self.structure_once(data, ctx);
+        if data.fatalchain_relaxed().len() == relaxed.len()
+            || ctx.deadline_expired()
+            || o0j::gotos(data) == 0
+            || !crate::p8_structure::kuna_fatalchain::folded_any(data, &relaxed)
+        {
+            return Some(res);
+        }
+        if !hold {
+            return None;
+        }
+        if data.chainfold_any() && data.bblocks_get_size() >= crate::p8_structure::kuna_fatalchain::GIVE_UP_BLOCKS {
+            data.set_chainfold_given_up();
+        }
+        data.sblocks_clear();
+        o0j::restore_orientation(data, &saved);
+        data.set_fatalchain_relaxed(relaxed);
+        data.set_chainfold_any(any);
+        data.set_fatalchain_hold(true);
+        let held = self.structure_once(data, ctx);
+        data.set_fatalchain_hold(false);
+        Some(held)
+    }
+
     fn structure_once(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // C++ blockaction.cc:2170.
         if data.sblocks_get_size() != 0 {
             crate::p8_structure::kuna_condstmts::record_hits(data);
             return 0; // Already structured
         }
+        self.relaxed = false;
         data.install_switch_defaults();
         // Cross-arena copy: mirror every bblocks BlockBasic into sblocks as a
         // BlockCopy leaf (the copy's `copy` field points back at the bblocks block
@@ -3965,7 +4117,13 @@ impl ActionBlockStructure {
         // unchanged `CollapseStructure` path.  OFF (default) skips this entirely and
         // output is byte-identical.
         let loop_cond = crate::p8_structure::kuna_loopcond::rule_for(data);
-        if data.get_arch().region_structure {
+        let gate = crate::p8_structure::kuna_o0jumps::gate_on() as usize;
+        if data.get_arch().region_structure && self.region_failed[gate] {
+            if ctx.deadline_expired() {
+                return 0;
+            }
+            data.reseed_sblocks_copy();
+        } else if data.get_arch().region_structure {
             let mut rs = crate::p8_structure::region_structurer::run_region_structurer(data, ctx.deadline, loop_cond);
             if matches!(rs, Ok((true, _, true))) {
                 let with = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
@@ -3988,9 +4146,10 @@ impl ActionBlockStructure {
                     // `negateCondition`s the region structurer recorded (the same
                     // CBRANCH `boolean_flip`/`fallthru_true` toggle the
                     // CollapseStructure path applies via `take_pending_flips`).
-                    for bb in flips {
+                    for &bb in &flips {
                         data.block_basic_negate_lastop(bb);
                     }
+                    crate::kuna_body::record_structure_flips(data, &flips);
                     // Structured by the region structurer; report a single change so
                     // the ActionPool sees progress (spirit of `getChangeCount() > 0`).
                     self.base_mut().count += 1;
@@ -4000,6 +4159,7 @@ impl ActionBlockStructure {
                     if ctx.deadline_expired() {
                         return 0;
                     }
+                    self.region_failed[gate] = true;
                     // Could not converge: discard the partially-structured sblocks
                     // and re-seed a clean BlockCopy mirror for the CollapseStructure
                     // fallback (never abort — honest-partial parity).
@@ -4069,6 +4229,9 @@ impl ActionBlockStructure {
                 switch_case_edges.entry((sbb, target)).or_insert((j, isdef));
             }
         }
+        let unrelaxed = complex_blocks.len();
+        crate::p8_structure::kuna_fatalchain::relax(data, &mut complex_blocks);
+        self.relaxed = complex_blocks.len() < unrelaxed;
         // (kuna, `option condfold`) the condfold-admissible subset of the *complex*
         // blocks under either admission rule: a bounded, branch-free, comment-free
         // printed-statement prefix in front of the trailing CBRANCH (Rule A), or the
@@ -4097,24 +4260,64 @@ impl ActionBlockStructure {
         let retry = loop_cond.map(|_| {
             (exitleaf_facts.clone(), complex_blocks.clone(), condfold_sets.clone(), switch_blocks.clone(), switch_case_edges.clone())
         });
-        let (mut collapse_res, mut cc, mut flips, changed) = collapse_once(
+        let once = collapse_once(
             data,
             loop_cond,
             (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges),
             guard_arm,
             apply_index,
         );
+        let (mut collapse_res, mut cc, mut flips, changed) = match once {
+            Ok(once) => once,
+            Err(error) => {
+                ctx.error = Some(error);
+                return -1;
+            }
+        };
         if let Some(inputs) = retry {
             let with = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
             if collapse_res.is_ok() && with > 0 && changed {
+                let first = std::mem::take(data.sblocks_mut());
+                let seeded = copy_maps(data);
                 data.reseed_sblocks_copy();
-                let plain = collapse_once(data, None, inputs.clone(), guard_arm, apply_index);
+                let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
+                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index) {
+                    Ok(plain) => plain,
+                    Err(error) => {
+                        ctx.error = Some(error);
+                        return -1;
+                    }
+                };
                 let without = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
                 if plain.0.is_ok() && without < with {
                     (collapse_res, cc, flips, _) = plain;
+                } else if same_seed {
+                    *data.sblocks_mut() = first;
                 } else {
                     data.reseed_sblocks_copy();
-                    (collapse_res, cc, flips, _) = collapse_once(data, loop_cond, inputs, guard_arm, apply_index);
+                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index) {
+                        Ok(again) => (collapse_res, cc, flips, _) = again,
+                        Err(error) => {
+                            ctx.error = Some(error);
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
+        // (kuna `foldentry`) A structuring that moved a jump is replaced by the one
+        // that prints every jump as written.
+        if collapse_res.is_ok() && !crate::p8_structure::kuna_foldentry::kept(data, "CollapseStructure") {
+            data.reseed_sblocks_copy();
+            let sroot = data.sblocks_root();
+            crate::p8_structure::kuna_foldentry::mark_every_jump(data.sblocks_mut(), sroot);
+            let (switch_blocks, switch_case_edges) = crate::p8_structure::region_structurer::compute_switch_maps(data);
+            let inputs = (Default::default(), Default::default(), Default::default(), switch_blocks, switch_case_edges);
+            match collapse_once(data, None, inputs, false, apply_index) {
+                Ok(again) => (collapse_res, cc, flips, _) = again,
+                Err(error) => {
+                    ctx.error = Some(error);
+                    return -1;
                 }
             }
         }
@@ -4123,9 +4326,10 @@ impl ActionBlockStructure {
         // `fallthru_true` toggled (XOR-reduced — even flips cancel).  This must run
         // whether or not `collapse_all` Err'd, because the flips that were already
         // recorded reflect topology changes the collapse committed before aborting.
-        for bb in flips {
+        for &bb in &flips {
             data.block_basic_negate_lastop(bb);
         }
+        crate::kuna_body::record_structure_flips(data, &flips);
         if let Err(e) = collapse_res {
             // A still-un-ported collapse sub-stub (switch/node-creation) aborts;
             // surface it as "no change made" rather than taking down the run, the
@@ -4329,6 +4533,73 @@ impl Action for ActionReturnSplit {
         self.base_mut().count += changes;
         0
     }
+}
+
+pub(crate) struct StackScopeRegion {
+    pub graph: BlockId,
+    // Entry first; the remaining native block ids are sorted.
+    blocks: Vec<BlockId>,
+}
+
+impl StackScopeRegion {
+    pub(crate) fn contains(&self, block: &BlockId) -> bool {
+        *block == self.blocks[0] || self.blocks[1..].binary_search(block).is_ok()
+    }
+
+    pub(crate) fn complex_blocks(&self, all: &std::collections::BTreeSet<BlockId>) -> std::collections::BTreeSet<BlockId> {
+        let mut result: std::collections::BTreeSet<_> = all.iter().copied().filter(|block| self.contains(block)).collect();
+        result.insert(self.blocks[0]); // A declaration is not a comma expression.
+        result
+    }
+
+    pub(crate) fn condition_sets(&self, all: &crate::p8_structure::kuna_condfold::CondFoldSets)
+        -> crate::p8_structure::kuna_condfold::CondFoldSets
+    {
+        crate::p8_structure::kuna_condfold::CondFoldSets {
+            prefix: all.prefix.iter().copied().filter(|block| self.contains(block) && *block != self.blocks[0]).collect(),
+            shape: all.shape.iter().filter(|(block, _)| self.contains(block) && **block != self.blocks[0])
+                .map(|(&block, &shape)| (block, shape)).collect(),
+        }
+    }
+}
+
+/// Pin proved native lifetimes before either structurer folds their interiors.
+pub(crate) fn seed_stack_scope_regions(data: &mut Funcdata) -> KunaResult<Vec<StackScopeRegion>> {
+    let sroot = data.sblocks_root();
+    let mut regions = Vec::with_capacity(data.kuna_stack_scopes.len());
+    for index in 0..data.kuna_stack_scopes.len() {
+        let (allocation, end) = data.kuna_stack_scopes[index];
+        if data.obank().get(allocation).is_none_or(|op| op.is_dead()) {
+            continue;
+        }
+        let body = crate::p3_dataflow::kuna_stackalloc::scoped_region(data, allocation, end)
+            .map_err(KunaError::lowlevel)?;
+        // There is one continuing exit target, not necessarily one edge:
+        // native block cleanup can leave several paths to the same boundary.
+        // identify_internal deduplicates those edges when it groups the body.
+        if body[0] == end {
+            return Err(KunaError::lowlevel("Native stack lifetime boundary merged into its body"));
+        }
+        let mut region = StackScopeRegion { graph: sroot, blocks: body };
+        let mut nodes = Vec::with_capacity(region.blocks.len());
+        let mut first = 0;
+        for &copy in data.sblocks_ref().block(sroot).get_list() {
+            let Some(native) = data.sblocks_ref().block(copy).get_copy() else { continue };
+            if region.contains(&native) {
+                if native == region.blocks[0] {
+                    first = nodes.len();
+                }
+                nodes.push(copy);
+            }
+        }
+        if nodes.len() != region.blocks.len() {
+            return Err(KunaError::lowlevel("Native stack lifetime region has no intact block mirror"));
+        }
+        nodes.swap(0, first);
+        region.graph = data.sblocks_mut().new_stack_scope_region(sroot, &nodes);
+        regions.push(region);
+    }
+    Ok(regions)
 }
 
 #[cfg(test)]

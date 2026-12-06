@@ -1,15 +1,16 @@
 upx_packed_x86_64 -- the UPX-packed fixture for `kuna unpack` / `kuna_analysis::upx`.
 
 What it is
-  An x86-64 PIE ncurses "snake" game packed with UPX 3.96 (the banner string is
-  in the file). 11,364 bytes packed; 31,640 bytes unpacked. Its trailing UPX!
-  PackHeader is at 0x2c40 and reads version=13, format=22 (linux/amd64 ELF64),
+  An x86-64 PIE ncurses "snake" game packed with UPX 4.2.4 (the banner string is
+  in the file). 11,320 bytes packed; 31,640 bytes unpacked. Its trailing UPX!
+  PackHeader is at 0x2c14 and reads version=14, format=22 (linux/amd64 ELF64),
   method=2 (NRV2B_LE32), level=8, filter=0x49 (ctok32_e8e9_bswap_le).
 
   Nine compressed blocks: four PT_LOAD extents (one of them filtered) and four
-  "gap" extents, with the loader stub at 0x1958..0x22a8 between them. It is the
-  smallest input that exercises every part of the unpacker at once -- multi-block
-  extents, a filtered code segment, the loader skip, and the gap walk.
+  "gap" extents, with the loader stub between the fifth block (0x16d4) and the
+  sixth (0x22f0). It is the smallest input that exercises every part of the
+  unpacker at once -- multi-block extents, a filtered code segment, the loader
+  skip, and the gap walk.
 
 Why it is vendored rather than built
   `upx` is not a build dependency of this repo and is not installed on CI, so a
@@ -18,10 +19,28 @@ Why it is vendored rather than built
   dataset and no external tool.
 
 Where it came from
-  The RE-friction loop's round-20 witness: challenge 64f1f7afd931496abf909525 in
-  the kuna-re-dataset crackme corpus, `bin/snake`, byte-identical. That is the
-  binary on which a tester found `kuna functions` returning zero functions and
-  filed docs/re-needs/unpack-upx-packed-executable.md.
+  The program is the RE-friction loop's round-20 witness: challenge
+  64f1f7afd931496abf909525 in the kuna-re-dataset crackme corpus, `bin/snake`.
+  That is the binary on which a tester found `kuna functions` returning zero
+  functions and filed docs/re-needs/unpack-upx-packed-executable.md.
 
-  sha256(packed)   see `sha256sum upx_packed_x86_64`
-  It is a third-party CTF-style crackme, included unmodified as test data only.
+  The crackme itself was packed with UPX 3.96, and that file was vendored
+  byte-identical until Windows Defender began to report it as
+  Trojan:Linux/Multiverze and to remove it from a checkout. This is the same
+  program repacked, which Defender does not report:
+
+      kuna unpack upx_packed_x86_64 -o snake      (the UPX 3.96 file)
+      upx --nrv2b -8 -o upx_packed_x86_64 snake   (UPX 4.2.4)
+
+  `upx` here is the official 4.2.4 release binary from
+  https://github.com/upx/upx/releases/tag/v4.2.4 (`upx-4.2.4-amd64_linux.tar.xz`,
+  sha256 75cab4e5...db474193; `upx --version` names "NRV data compression
+  library 0.84"). The build matters: a distribution's `upx-ucl` 4.2.4 package
+  compresses with the UCL library instead and writes a different, larger file
+  from the same command.
+
+  The repack keeps the method, level, filter and the nine blocks, and unpacks to
+  the same 31,640 bytes (sha256 747e8dfc...65387acb), as `upx -d` confirms.
+
+  sha256(packed)   9e40de6b3e731eb49855dc4f95589d56730283112ea0da6be73e9e607f3be147
+  The program is a third-party CTF-style crackme, included as test data only.

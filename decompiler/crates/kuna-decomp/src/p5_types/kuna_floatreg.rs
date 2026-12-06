@@ -16,8 +16,10 @@
 //! an integer op computes with the value, it is stored, pieced or handed on
 //! outside a float register, it is read from or written to a global, or it is
 //! loaded through a pointer the function also moves integers through at that
-//! width. It is refused where the value is one of the function's own inputs,
-//! whose type its callers decide: `float pass(float x) { return x; }` called as
+//! width. A value only reloaded from frame memory that holds floats is the one
+//! frame load not refused (`kuna_framereload`). It is refused where the value
+//! is one of the function's own inputs, whose type its callers decide:
+//! `float pass(float x) { return x; }` called as
 //! `pass(p[1])` of an `int *` would print a conversion by value where the binary
 //! hands the bits on. It is refused where the value is handed to a call whose
 //! parameter no declaration or recovery makes a float, or is the result of a call
@@ -96,7 +98,7 @@ pub(crate) fn float_input_vote(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datatype>
 /// return, a store through a pointer the function also moves integers through,
 /// a global that is not declared a float of its width -- is evidence the vote
 /// loses to.
-fn only_moved_as_a_float(data: &Funcdata, vn: VarnodeId) -> bool {
+pub(crate) fn only_moved_as_a_float(data: &Funcdata, vn: VarnodeId) -> bool {
     let family = crate::kuna_protoorder::value_family(data, vn);
     if family.len() >= 128 {
         return false;
@@ -724,7 +726,8 @@ fn refuses(data: &Funcdata, vn: VarnodeId, float: &Rc<Datatype>, jump: Option<cr
     }
     let family = crate::kuna_protoorder::value_family(data, vn);
     family.iter().any(|&v| data.vbank().get(v).is_some_and(|n| n.is_input()))
-        || crate::kuna_protoorder::input_refuses(data, vn, float)
+        || (crate::kuna_protoorder::input_refuses(data, vn, float)
+            && !crate::kuna_framereload::reloaded_float(data, &family))
         || family.iter().any(|&v| crosses_a_call_as_other_than_a_float(data, v, jump))
         || family.iter().any(|&v| loaded_beside_integers(data, v))
         || !spells_exactly(data, vn)

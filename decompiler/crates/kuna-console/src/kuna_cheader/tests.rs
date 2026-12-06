@@ -30,12 +30,35 @@ fn declarations_keep_their_line_and_kind() {
             (4, prototype("curl_easy_init", "CURL *curl_easy_init(void)")),
             (5, prototype("curl_easy_setopt", "int curl_easy_setopt(CURL *h, int opt, ...)")),
             (8, typedef("struct pt{int x;int y;}")),
+            (9, typedef("struct opaque")),
         ]
     );
 }
 
 #[test]
-fn bodies_linkage_blocks_and_decorations_are_dropped() {
+fn a_tag_is_stated_whatever_variables_the_declaration_adds() {
+    let got = bodies(
+        "union cell;\nenum mode;\nstruct s { int a; } first, *rest;\nstruct t { int b; } t0 = { 1 };\n\
+         struct s second;\nstruct s *third;\nstruct { int c; } anonymous;\nstruct s fourth = { 1, 2 };\n\
+         static const struct w { int c; } dflt = { 3 };\nstruct x { int d; } y, (*fp)(void);\n\
+         enum e : unsigned char { A, B } current;\nunsigned int (*handler)(int);\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (1, typedef("union cell")),
+            (2, typedef("enum mode")),
+            (3, typedef("struct s{int a;}")),
+            (4, typedef("struct t{int b;}")),
+            (9, typedef("struct w{int c;}")),
+            (10, typedef("struct x{int d;}")),
+            (11, typedef("enum e:unsigned char{A, B}")),
+        ]
+    );
+}
+
+#[test]
+fn bodies_linkage_blocks_and_decorations_are_dropped_but_layout() {
     let got = bodies(
         "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\
          static inline int twice(int v) { if (v) { return v * 2; } return 0; }\n\
@@ -50,7 +73,7 @@ fn bodies_linkage_blocks_and_decorations_are_dropped() {
             (4, prototype("twice", "int twice(int v)")),
             (5, prototype("dup", "char *dup(const char *s)")),
             (6, prototype("run", "int run(char *const *argv, void *ap)")),
-            (7, typedef("struct hdr{char tag;int len;}")),
+            (7, typedef("struct __attribute__((packed))hdr{char tag;int len;}")),
         ]
     );
 }
@@ -118,8 +141,47 @@ fn a_body_is_found_after_a_record_in_the_same_declaration() {
     assert_eq!(
         got,
         vec![
-            (1, prototype("make", "struct s{int a;}make(void)")),
-            (2, typedef("struct t{char c;}")),
+            (1, prototype("make", "struct s __attribute__((packed)){int a;}make(void)")),
+            (2, typedef("struct __attribute__((packed))t{char c;}__attribute__((aligned(2)))")),
+        ]
+    );
+}
+
+#[test]
+fn only_the_layout_entries_of_a_decoration_are_kept() {
+    let got = bodies(
+        "struct a { int x __attribute__((deprecated, __aligned__(8), unused, packed)); };
+         struct __declspec(align(16)) b { char c; } __declspec(dllimport);
+         struct c { char t; _Alignas(16) int v; } first;
+         struct d { int y __attribute__((unused)); };
+",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (1, typedef("struct a{int x __attribute__((__aligned__(8), packed));}")),
+            (2, typedef("struct __attribute__((aligned(16)))b{char c;}")),
+            (3, typedef("struct c{char t;_Alignas(16)int v;}")),
+            (4, typedef("struct d{int y;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_record_keeps_only_its_own_decorations() {
+    let got = bodies(
+        "_Alignas(16) struct s { int a; } v;\nstruct t { int b; } _Alignas(16) w;\n\
+         __declspec(align(32)) struct u { int c; };\nstruct x { int d __attribute__((aligned((1 << (4))))); };\n\
+         static __attribute__((aligned(64))) struct y { int e; } z;\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (1, typedef("struct s{int a;}")),
+            (2, typedef("struct t{int b;}")),
+            (3, typedef("struct __attribute__((aligned(32)))u{int c;}")),
+            (4, typedef("struct x{int d __attribute__((aligned(16)));}")),
+            (5, typedef("struct y{int e;}")),
         ]
     );
 }
@@ -146,4 +208,16 @@ fn constants_compilers_disagree_on_are_not_folded() {
 fn a_line_marker_at_the_top_of_the_range_does_not_overflow() {
     let chunks = split_declarations("t.h", "# 18446744073709551615 \"x.h\"\ntypedef int a;\ntypedef int b;\n");
     assert_eq!(chunks.len(), 2);
+}
+
+#[test]
+fn flexible_array_members_survive_header_split() {
+    let got = bodies("struct MyThing { char data[]; };\ntypedef struct { int len; char data[]; } Packet;\n");
+    assert_eq!(
+        got,
+        vec![
+            (1, typedef("struct MyThing{char data[];}")),
+            (2, typedef("typedef struct{int len;char data[];}Packet")),
+        ]
+    );
 }
