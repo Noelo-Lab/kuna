@@ -226,10 +226,29 @@ fn pick_unique_name(recs: &[FidRecord]) -> Option<&str> {
     recs.iter().all(|r| r.name == first.name).then_some(first.name.as_ref())
 }
 
-/// A Ghidra name must be unique and have a row whose policy Kuna can satisfy.
-/// Relation evidence and unknown flags cannot license a name, but such rows can
-/// still make a competing name uncertain. Strict evidence must come from one
-/// eligible record, never from a record with restrictions we cannot satisfy.
+/// Ghidra's `FidService.SCORE_THRESHOLD`, in code units.
+const GHIDRA_SCORE_THRESHOLD: f32 = 14.6;
+/// Ghidra's `FidService.MEDIUM_HASH_CODE_UNIT_LENGTH`, the least an
+/// `AUTO_PASS` record scores.
+const GHIDRA_MEDIUM_CODE_UNITS: i32 = 24;
+
+/// Ghidra's `FidProgramSeeker.scoreMatch` function score: the record's code
+/// units plus 0.67 per specific constant when the specific hash matches. Kuna
+/// computes no caller or callee relation scores, so this is the whole score.
+fn ghidra_function_score(record: &FidRecord, specific_matches: bool) -> f32 {
+    let mut units = i32::from(record.code_unit_size);
+    if record.flags & ghidrafid::AUTO_PASS != 0 {
+        units = units.max(GHIDRA_MEDIUM_CODE_UNITS);
+    }
+    let specific = if specific_matches { f64::from(record.specific_addl as i8) } else { 0.0 };
+    (f64::from(units as f32) + 0.67 * specific) as f32
+}
+
+/// A Ghidra name must be unique and have a row whose policy Kuna can satisfy
+/// and whose score reaches Ghidra's threshold. Relation evidence, unknown
+/// flags and a short score cannot license a name, but such rows can still make
+/// a competing name uncertain. Strict evidence must come from one eligible
+/// record, never from a record with restrictions we cannot satisfy.
 fn pick_ghidra_name<'a>(records: &'a [FidRecord], query: &FidHashQuad) -> Option<(&'a str, bool)> {
     use ghidrafid::{AUTO_FAIL, FORCE_RELATION, FORCE_SPECIFIC, KNOWN_FLAGS};
 
@@ -246,7 +265,9 @@ fn pick_ghidra_name<'a>(records: &'a [FidRecord], query: &FidHashQuad) -> Option
         if name.replace(candidate).is_some_and(|prior| prior != candidate) {
             return None;
         }
-        if flags & (FORCE_RELATION | !KNOWN_FLAGS) == 0 {
+        if flags & (FORCE_RELATION | !KNOWN_FLAGS) == 0
+            && ghidra_function_score(record, specific_matches) >= GHIDRA_SCORE_THRESHOLD
+        {
             supported = true;
             strict |= specific_matches && record.code_unit_size == query.code_unit_size;
         }
@@ -328,6 +349,7 @@ mod tests {
 
         let mut allowed = rec(0x1234, "fixture");
         allowed.specific_hash = 1;
+        allowed.code_unit_size = 15;
         let mut blocked = rec(0x1234, "fixture");
         blocked.flags = FORCE_RELATION;
         assert_eq!(
@@ -338,5 +360,34 @@ mod tests {
         assert_eq!(pick_ghidra_name(&[allowed.clone(), blocked.clone()], &quad()), None);
         blocked.flags = AUTO_FAIL;
         assert_eq!(pick_ghidra_name(&[allowed, blocked], &quad()), Some(("fixture", false)));
+    }
+
+    #[test]
+    fn ghidra_names_need_ghidras_score_threshold() {
+        use ghidrafid::{AUTO_PASS, HAS_TERMINATOR};
+
+        let names = |code_unit_size, specific_hash, specific_addl, flags| {
+            let record = FidRecord { code_unit_size, specific_hash, specific_addl, flags,
+                ..rec(0x1234, "fixture") };
+            pick_ghidra_name(&[record], &quad()).is_some()
+        };
+        // A 4-instruction getter (one call) scores 3: Ghidra never names it from
+        // its own hash, and a stock database holds many such twins.
+        assert!(!names(3, 0, 0, HAS_TERMINATOR));
+        assert!(!names(14, 0, 0, 0));
+        assert!(names(15, 0, 0, 0));
+        // Matching specific constants add 0.67 code units each; mismatched ones nothing.
+        assert!(names(14, 0, 1, 0));
+        assert!(!names(14, 1, 1, 0));
+        assert!(!names(13, 0, 2, 0));
+        assert!(names(13, 0, 3, 0));
+        // AUTO_PASS scores at least the medium hash length.
+        assert!(names(3, 0, 0, AUTO_PASS | HAS_TERMINATOR));
+
+        // A short row cannot license its name, but still blocks a competing one.
+        let long = FidRecord { code_unit_size: 20, ..rec(0x1234, "long") };
+        let short = FidRecord { code_unit_size: 5, ..rec(0x1234, "short") };
+        assert_eq!(pick_ghidra_name(&[long.clone(), short], &quad()), None);
+        assert_eq!(pick_ghidra_name(&[long], &quad()), Some(("long", false)));
     }
 }

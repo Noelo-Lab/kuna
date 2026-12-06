@@ -7122,7 +7122,16 @@ every other binary's pass list is byte-identical to before the pass existed):
   compatibility filter. Query reports the original flags; naming excludes
   `AUTO_FAIL`, requires the specific hash for `FORCE_SPECIFIC`, and declines
   `FORCE_RELATION` without relationship evidence. `AUTO_PASS` does not bypass
-  those restrictions.
+  those restrictions. A naming record must also reach Ghidra's
+  `FidService.SCORE_THRESHOLD` (14.6) on its own function score from
+  `FidProgramSeeker.scoreMatch`: its code-unit count, raised to 24 for
+  `AUTO_PASS`, plus 0.67 per specific constant when the specific hash matches.
+  Relation scores are not computed, so this is stricter than Ghidra. A stock
+  database holds many short functions with identical masked bodies; without
+  the threshold, `vs2012_x86` named a three-unit `___get_sigabrt` getter in a
+  Visual Studio 2005 program `Platform::Details::Cleanup`. A record below the
+  threshold cannot license its name, but its name still makes a competing one
+  ambiguous.
 
   A `.fidbf` is a raw Ghidra buffer file: a master table lists schemas and
   B-tree roots, and large records can continue through chained buffers.

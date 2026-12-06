@@ -5399,7 +5399,11 @@ address.
 
 For Ghidra `.fidbf` and `.fidb` databases, Kuna honors mandatory record
 restrictions before proposing a name. A record that requires call relationships
-is not used for naming when that evidence is unavailable.
+is not used for naming when that evidence is unavailable. A name also needs
+Ghidra's minimum score of 14.6 code units: the record's instruction count
+(24 for `AUTO_PASS`) plus 0.67 for each constant when the specific hash
+matches. Kuna does not add Ghidra's caller and callee scores, so functions
+shorter than about 15 instructions are not renamed from a Ghidra database.
 
 ### Which database applies, and what a run says about it
 
