@@ -438,10 +438,15 @@ fn arg0_scan_result(insn: &Insn) -> Option<bool> {
     ]
     .iter()
     .any(|m| mnemonic.eq_ignore_ascii_case(m));
-    // An x87 instruction writes no general register but AX, and a vector
-    // instruction none but its explicit destination, which is checked above.
+    // An x87 instruction writes no general register but AX. A vector instruction
+    // writes none when its destination is a vector register or memory. A general
+    // destination is not trusted: the EVEX VPEXTRB/VPEXTRW decoders display the
+    // wrong register.
+    let dest_head = dest.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+    let vector_operand = ops.split(|c: char| !c.is_ascii_alphanumeric()).any(is_vector_reg);
     let floating = mnemonic.get(..1).is_some_and(|c| c.eq_ignore_ascii_case("F"))
-        || ops.split(|c: char| !c.is_ascii_alphanumeric()).any(is_vector_reg);
+        || is_vector_reg(dest_head)
+        || (dest.contains('[') && vector_operand);
     (!(preserves || floating) || insn.flow.is_call).then_some(false)
 }
 
@@ -1073,6 +1078,7 @@ mod tests {
             ("CVTSI2SD", "XMM0, EDI"),
             ("MOVQ", "MM0, RAX"),
             ("FCMOVB", "ST0, ST1"),
+            ("MOVAPS", "xmmword ptr [RSP], XMM0"),
         ] {
             let between = insn(mnemonic, operands, false, false);
             let insns = [(0, &status), (1, &between), (2, &call)];
@@ -1085,6 +1091,9 @@ mod tests {
             ("MOVSD", "RDI,RSI", false),
             ("SHL", "EDI,0x1", false),
             ("CALL", "qword ptr [XMM0]", true),
+            // EVEX `vpextrb $0,%xmm16,%edi` as the x86 spec decodes it.
+            ("VPEXTRB", "EAX, XMM16, 0x0", false),
+            ("ADC", "dword ptr [RSP], EAX", false),
         ] {
             let between = insn(mnemonic, operands, is_call, false);
             let insns = [(0, &status), (1, &between), (2, &call)];

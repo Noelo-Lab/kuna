@@ -12208,10 +12208,12 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   function, with no other incoming control-flow edge. The scan stops at
   partial writes, calls, branches, and instructions whose writes it cannot
   account for, including secondary and implicit register destinations.
-  It passes x87 and vector-register instructions, which write no general
-  register other than an explicit destination, so a floating argument stored
-  after the status does not hide it. A qualifying tail call can conclude a wrapper no-return. At a qualifying
-  call site, flow inserts the same no-return halt used for a known terminal
+  It passes x87 instructions and vector instructions whose destination is a
+  vector register or memory, so a floating argument stored after the status
+  does not hide it. A vector instruction with a general destination stops the
+  scan, because the EVEX `VPEXTRB`/`VPEXTRW` decoders display the wrong general
+  register. A qualifying tail call can conclude a wrapper no-return. At a
+  qualifying call site, flow inserts the same no-return halt used for a known terminal
   callee. Only this call's prototype receives the site fact. The enclosing
   function derives its return value from its reachable returns.
 
