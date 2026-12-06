@@ -4546,6 +4546,22 @@ the same operand (`vMem32z`), so the qword-index gathers still decode in
 VSIB operand. Exercised by
 `tests/stages/gh1627-x86-senduipi-gatherpf.xml`.
 
+The x86 element extracts `VPEXTRB`, `VPEXTRW`, `VPEXTRD` and `VPEXTRQ` lift
+alike in their VEX and EVEX encodings, as the SSE forms already did. The
+`0F3A 14`, `15` and `16` encodings name the vector in `ModRM.reg` and the
+general register or memory destination in `ModRM.r/m`; only the `0F C5` word
+extract names its general register in `ModRM.reg`. The element index is the
+immediate's low four bits for a byte, three for a word, two for a doubleword
+and one for a quadword, and the remaining bits are ignored. The lift shifts
+the 128-bit source right by the index times the element width and writes the
+low element, zero-extended, to a register destination; in 64-bit mode a
+32-bit destination clears the upper half of its 64-bit register. A memory
+destination receives exactly the element; in the EVEX encoding an 8-bit
+displacement is scaled by the element size (Tuple1 Scalar), not by 16. None of
+these is a user-op.
+`EXTRACTPS` is still one in every encoding. Exercised by
+`tests/stages/kuna-x86-vector-extract.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op

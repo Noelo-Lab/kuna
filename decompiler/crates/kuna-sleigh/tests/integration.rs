@@ -90,6 +90,8 @@ mod x86_bound;
 mod x86_uintr_gatherpf;
 #[path = "x86_vmx_status.rs"]
 mod x86_vmx_status;
+#[path = "x86_vector_extract.rs"]
+mod x86_vector_extract;
 
 #[path = "octeon_core.rs"]
 mod octeon_core;
