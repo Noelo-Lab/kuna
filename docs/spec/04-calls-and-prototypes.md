@@ -2508,49 +2508,6 @@ classified:
   The rule is one-directional, promoting no trial by itself and admitting no
   storage the upstream walk would not have admitted.
 
-  The walk also follows a value into the flags its own instruction sets. x86's
-  SLEIGH computes an arithmetic instruction's zero and sign flags from the
-  destination register (`resultflags(rdx)` is `ZF = rdx == 0; SF = rdx s< 0`),
-  so when the subtraction that computes a call's length also guards the call —
-  `mov rdx,r15; sub rdx,rbx; jbe out; ...; call r14`, the loop of
-  `read(fd, buf + got, n - got)` — the walk passes from `rdx` into `ZF`, the
-  `BOOL_OR` with `CF` and the `CBRANCH`, and rejects. No later argument is
-  active to fill the hole, and the call renders without its length. AArch64's
-  SLEIGH computes `subs x2,x19,x20` into a temporary, sets the flags from the
-  temporary and copies it into `x2`, so the same source keeps its length there.
-
-  (kuna) The result-flag test
-  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_resultflags.rs`, always on)
-  applies while a `CALL` or `CALLIND`'s argument is scored and the value the
-  walk starts from is the result of an `add`, `sub`, `inc` or `dec` (an
-  `INT_ADD` or `INT_SUB`, through the `PIECE`, `SUBPIECE` and zero-extension
-  heritage builds a 32-bit destination's register from, at the same address).
-  Their flags-only form is `cmp`, so a written register is a wanted value; x86
-  has no flags-only `or` or `xor`, and clang tests a bit with `mov ecx,eax; and
-  ecx,0x100000; jne` as well as with `test`, so a logical op's register is no
-  such evidence. It skips an `INT_EQUAL`, `INT_NOTEQUAL` or ordered comparison
-  against a constant, neither a rejection nor a step the walk continues through,
-  when it is made at the address of the instruction that defines the value the
-  walk starts from, of that value or of a view of it defined at the same address
-  (`sub edx,ecx` writes `rdx = zext(edx)` and the flags read `edx` back as a
-  `SUBPIECE`), and the flag it produces reaches only `CBRANCH` conditions
-  through `COPY`, `BOOL_*`, `INT_EQUAL`/`INT_NOTEQUAL`, `MULTIEQUAL` and
-  `INDIRECT`, within sixteen ops. The value must be wider than a byte and
-  outside the unique space: `cmp` and `test` compute into a temporary and write
-  no register, so a value they test is used by them, and a flag that becomes
-  data (`sete`) or is stored still counts. If the walk then reaches the defining
-  instruction again, the value is a loop's, such as a counter `sub rdx,1; jne
-  loop` left in rdx at a call after the loop, and the trial is rejected, as
-  AArch64's walk rejects it on the next iteration's temporary. A later
-  instruction's flags, and a RETURN's trials, are judged as upstream judges
-  them. The rule cannot tell a `sub` whose register result is dead from one
-  whose result is the call's argument; in that shape, which compilers do not
-  emit because `cmp` writes no register, the call gains the register as an
-  argument, as AArch64 already gives it for `subs`. Nothing ties the rule to
-  x86: ARM32's SLEIGH also sets the flags of `adds` and `subs` from the
-  destination register, though clang's ARM32 code compares with `cmp` and
-  subtracts separately.
-
   The LOAD/STORE rejection asks the right question of the wrong set of ops. It
   is asking whether the value is used for something other than this call *on the
   execution that reaches this call*, and the walk has no notion of execution at
