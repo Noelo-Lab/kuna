@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6385,
-    6385
+    6396,
+    6396
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -348,6 +348,17 @@
     "data:Boolean returns retain identity casts",
     "data:Boolean store retains identity cast",
     "data:Both passes keep the reachable return",
+    "data:Byte tail result #10: a function whose producing call follows another call is as before",
+    "data:Byte tail result #11: with passthrough off the slot is the whole register",
+    "data:Byte tail result #1: the forwarded parameter is as wide as x0 in both byte orders",
+    "data:Byte tail result #2: on ARM and PPC32 it is as wide as the 4-byte register",
+    "data:Byte tail result #3: so is the one forwarded to an unsigned char callee",
+    "data:Byte tail result #4: none takes the callee's return width",
+    "data:Byte tail result #5: every call keeps its result, the big-endian one too",
+    "data:Byte tail result #6: the unsigned char result is returned as well",
+    "data:Byte tail result #7: an AArch64 callee that reads w0 keeps the forwarded parameter 4 bytes",
+    "data:Byte tail result #8: an ARM callee that reads its first parameter one byte wide keeps it so",
+    "data:Byte tail result #9: a function that returns its own value on another path is as before",
     "data:C and Rust field casts respect diagnostic suppression",
     "data:C equality still shows both machine NaN checks",
     "data:C keeps its Boolean bitwise return",
