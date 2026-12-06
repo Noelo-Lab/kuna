@@ -1,0 +1,75 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option nullelse` (default on), P8 goto-quality: in an optimized
+    function a null pointer the compiler set before a test, overwritten by the
+    test's one-statement clause, prints as the else arm of that test
+    (p8_structure/kuna_nullelse.rs).
+
+    gcc 11 -O2 -fno-inline (-fno-pic -fno-stack-protector -fcf-protection=none)
+    of
+        struct kp { char *pattern; char *value; struct kp *next; };
+        extern void *mk(unsigned long);
+        extern char *dup(const char *);
+        extern long len(const char *);
+        void add(struct kp **root, const char *kw, const char *value, int f)
+        {
+          struct kp *kp = mk(sizeof *kp);
+          kp->pattern = dup(kw);
+          kp->value = f ? dup(value) : 0;
+          kp->next = *root;
+          *root = kp;
+        }
+        void addl(long *out, const char *kw, const char *value, int f)
+        {
+          long *p = mk(16);
+          p[0] = len(kw);
+          p[1] = f ? len(value) : 0;
+          *out = (long)p;
+        }
+    linked at 0x100000 with mk, dup and len storing their argument to a global.
+
+    Pass 1 (default): add's test assigns the call (#1) and its null default
+    prints as the else arm (#2, #5); addl's integer default keeps its
+    assignment before the test (#4).
+    Pass 2 (option nullelse off): add assigns the null before the test (#3),
+    then the call under the test (#1), with no else arm (#5).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+41564989f641554989d541544189cc554889fdbf1800000053e8a20000004c89
+f74889c3e8a700000048890331c04585e4751d48894308488b45004889431048
+895d005b5d415c415d415ec30f1f40004c89efe878000000ebd9660f1f440000
+41564989f641554989d541544189cc554889fdbf1000000053e8420000004c89
+f74889c3e85700000048890331c04585e475154889430848895d005b5d415c41
+5d415ec30f1f40004c89efe830000000ebe1662e0f1f8400000000000f1f4000
+48893d792f0000b800301000c30f1f0048893d712f00004889f8c30f1f440000
+48893d592f00004889f8c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="add"/>
+<symbol space="ram" offset="0x100060" name="addl"/>
+<symbol space="ram" offset="0x1000c0" name="mk"/>
+<symbol space="ram" offset="0x1000d0" name="dup"/>
+<symbol space="ram" offset="0x1000e0" name="len"/>
+</binaryimage>
+<script>
+  <com>parse line extern void *mk(uint8 n);</com>
+  <com>parse line extern char *dup(char *s);</com>
+  <com>parse line extern int8 len(char *s);</com>
+  <com>lo fu add</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu addl</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option nullelse off</com>
+  <com>lo fu add</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="NULLELSE #1: add's test assigns the call in both passes" min="2" max="2">^    v2 = dup\(a2\);$</stringmatch>
+<stringmatch name="NULLELSE #2: add's null default is the else arm (pass 1)" min="1" max="1">^    v2 = NULL;$</stringmatch>
+<stringmatch name="NULLELSE #3: with nullelse off add assigns the null before the test (pass 2)" min="1" max="1">^  v2 = NULL;$</stringmatch>
+<stringmatch name="NULLELSE #4: addl's integer default stays before the test (pass 1)" min="1" max="1">^  v2 = 0;$</stringmatch>
+<stringmatch name="NULLELSE #5: only the default pass prints an else arm" min="1" max="1">^  else \{$</stringmatch>
+</decompilertest>

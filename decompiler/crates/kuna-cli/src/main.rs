@@ -4,6 +4,7 @@ mod args;
 mod android_calls;
 mod armember;
 mod blobs;
+mod bsim;
 mod callgraph;
 mod catalog;
 mod crypto;
@@ -69,10 +70,11 @@ const COMMANDS: &[(&str, CommandHandler)] = &[
     ("docs", docs::run),
     ("install-skill", |args| args::report(skill::run(args))),
     ("test", |args| args::report(cmd_test(args))),
-    ("catalog", |args| args::report(cmd_catalog(args))),
+    ("catalog", |args| args::report(catalog::run(args))),
     ("modes", cmd_modes),
     ("specs", specs::run),
     ("fid", fid::run),
+    ("bsim", bsim::run),
     ("flirt", flirt::run),
     ("rust-signatures", rust_signatures::run),
 ];
@@ -172,11 +174,13 @@ fn usage() {
          kuna docs [<topic>] [--json] [--all]\n\
          kuna install-skill [--agent claude|codex|opencode|all] [--project | --dir DIR] [--force] [--print]\n\
          kuna test [--all|--unittests|--datatests|--jvm] [--name N]... [--baseline F] [--save-baseline F] [--json]\n\
-         kuna catalog [--json|--markdown|--check] [--option NAME] [--tier transform|analysis|core] [--engine native|jvm|all]\n\
+         kuna catalog [--search TEXT] [--json|--markdown|--check] [--option NAME] [--tier transform|analysis|core] [--engine native|jvm|all]\n\
          kuna modes [--json]\n\
          kuna specs [-a <dir>] [<slaspec>...] [--diff]\n\
+         kuna bsim <build|query|compare|info> ...\n\
          kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>\n\
-         kuna fid query <binary> --db <file.fid> --addr <address|@FILE> [--addr <address|@FILE> ...] --json\n\
+         kuna fid query <binary> --db <database> --addr <address|@FILE> [--addr <address|@FILE> ...] --json\n\
+                   [--raw-image --target T --base VMA [--isa arm|thumb]]\n\
          kuna flirt make <lib.a|*.o ...> -o <out.pat> [--sig <out.sig>] [--libname NAME]\n\
          kuna rust-signatures check [--manifest PATH] [--json]\n\
          kuna --version\n\
@@ -360,110 +364,6 @@ fn usage_test() {
          writes each run's text as D/<id>.java|.kt; --save-digests re-records the `kuna`\n\
          digests of the runs it made. With --json:\n\
          {{jvm_footer,passing,returncode,failures,selection}}."
-    );
-}
-
-// --- catalog -----------------------------------------------------------------
-
-fn cmd_catalog(argv: &[String]) -> Result<i32, String> {
-    let mut option: Option<String> = None;
-    let mut tier: Option<String> = None;
-    let mut json = false;
-    let mut markdown = false;
-    let mut check = false;
-    let mut engine: Option<String> = None;
-    let mut decomp_dbg_flag = false;
-    // --decomp-dbg / --sleighpath are accepted (Python had them); they map to the
-    // env overrides paths.rs already honors, so just set them.
-    let mut i = 0;
-    while i < argv.len() {
-        let a = argv[i].as_str();
-        match a {
-            "--option" => option = Some(take_value(argv, &mut i, "--option")?),
-            "--tier" => tier = Some(take_value(argv, &mut i, "--tier")?),
-            "--json" => json = true,
-            "--markdown" => markdown = true,
-            "--check" => check = true,
-            "--engine" => engine = Some(take_value(argv, &mut i, "--engine")?),
-            "--decomp-dbg" => {
-                std::env::set_var("KUNA_DECOMP_DBG", take_value(argv, &mut i, "--decomp-dbg")?);
-                decomp_dbg_flag = true;
-            }
-            "--sleighpath" => {
-                std::env::set_var("KUNA_SPECS", take_value(argv, &mut i, "--sleighpath")?);
-            }
-            "-h" | "--help" => {
-                usage_catalog();
-                return Ok(0);
-            }
-            s if s.starts_with("--") => {
-                return Err(format!("unknown option {s}"));
-            }
-            other => {
-                return Err(format!("unexpected argument {other:?}"));
-            }
-        }
-        i += 1;
-    }
-    // argparse mutually-exclusive group: at most one of json/markdown/check.
-    if (json as u8) + (markdown as u8) + (check as u8) > 1 {
-        return Err("--json, --markdown, --check are mutually exclusive".into());
-    }
-    let selected = catalog::Engine::parse(engine.as_deref())?;
-    if matches!(selected, catalog::Engine::Default) {
-        apply_engine(engine.as_deref());
-    }
-    let pinned_by = if decomp_dbg_flag {
-        Some("--decomp-dbg")
-    } else {
-        paths::pinned_by("KUNA_DECOMP_DBG")
-    };
-
-    Ok(if check {
-        catalog::cmd_check(pinned_by)
-    } else if json {
-        catalog::cmd_json(option.as_deref(), tier.as_deref(), pinned_by, selected)
-    } else if markdown {
-        catalog::cmd_markdown(option.as_deref(), selected)
-    } else {
-        catalog::cmd_text(option.as_deref(), tier.as_deref(), pinned_by, selected)
-    })
-}
-
-fn usage_catalog() {
-    eprintln!(
-        "usage: kuna catalog [--json|--markdown|--check] [--option NAME] \\\n\
-         \x20                   [--tier transform|analysis|core] [--decomp-dbg P] \\\n\
-         \x20                   [--sleighpath D] [--engine native|jvm|all]\n\
-         \n\
-         List the settable phase-model assertions -- the decisions `--option NAME VALUE`\n\
-         flips on every decompiling surface.  Each row carries its phase, tier, values,\n\
-         default, the symptoms it addresses and when to flip it.\n\
-         By default the catalog comes from this binary, without a console or specs.\n\
-         --decomp-dbg P or a non-empty KUNA_DECOMP_DBG selects an external console\n\
-         instead (the flag wins); a missing selected console is an error.\n\
-         --sleighpath and --engine remain accepted but do not select that route.\n\
-         --markdown always renders this binary's catalog.\n\
-         \n\
-         --json is the machine-readable form an agent selects options from: an\n\
-         ARRAY, one object per option, [{{option,values,default,phase,subphase,tier,\n\
-         summary,use_when,symptoms,..}}] (one element with --option NAME).  It and\n\
-         `kuna docs --json` are the two array-rooted documents; every other --json\n\
-         is an object.\n\
-         --markdown regenerates docs/options.md (tier-grouped, symptom-indexed).\n\
-         --check cross-checks the selected catalog against this binary's registered\n\
-         option names and exits nonzero on drift; this is the CI gate.\n\
-         --option NAME reports one row; --tier keeps one tier, in the table and\n\
-         in --json.\n\
-         \n\
-         --engine jvm lists the JVM engine's options (class files, jars), --engine all\n\
-         both, each row tagged `engine` and `aliases`; --markdown --engine jvm\n\
-         regenerates docs/options-jvm.md. Without --engine the catalog is the native\n\
-         one (cpp|rust are accepted as before); --option still finds a JVM name.\n\
-         \n\
-         Upstream OptionDatabase names (maxinstruction, errortoomanyinstructions, ..)\n\
-         are reachable through --option but are NOT catalog rows, so they do not\n\
-         appear here.  Mode presets are `kuna modes`."
     );
 }
 

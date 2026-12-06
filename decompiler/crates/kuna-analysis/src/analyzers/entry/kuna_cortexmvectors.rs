@@ -429,6 +429,26 @@ mod tests {
         assert_eq!(vector_table(&file, true).map(|t| t.0), Some(0x2000_0000));
     }
 
+    /// A table that mixes a handler below its base (e.g. shared bootloader/ROM)
+    /// with a handler immediately after the table must still stop at the code
+    /// following the table rather than letting the low target disable the stop.
+    #[test]
+    fn relocated_table_mixing_below_and_above_handlers_still_stops_at_code() {
+        let words = [
+            0x2000_4000u32,
+            0x0800_0101,
+            0x0800_1011,
+            0,
+            0x0800_1021,
+        ];
+        let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let in_exec = |vma: u64| (0x0800_0000..0x0800_2000).contains(&vma);
+        assert_eq!(
+            harvest_vector_slots(0x0800_1000, &data, true, &in_exec, true),
+            vec![0x0800_0100, 0x0800_1010]
+        );
+    }
+
     /// crazyflie / nuttx: the table sits in an ordinary executable section with an
     /// ordinary SRAM stack word, and is rejected ONLY because the link script
     /// points `e_entry` somewhere other than the reset vector.

@@ -104,7 +104,8 @@ impl AnalysisPass for NoReturnDiscoveredPass {
         let Some(listing) = ctx.listing else {
             return out;
         };
-        for fact in discover_noreturn(listing) {
+        let interposable = crate::loader::kuna_elfgotimports::interposable_function_entries(ctx.file);
+        for fact in discover_noreturn(listing, &interposable) {
             out.noreturn.push(fact);
         }
         out
@@ -221,7 +222,7 @@ fn last_act_is_terminal_call(listing: &Listing, entry: u64, terminal: &BTreeSet<
 /// The result is keyed by entry VMA (a `BTreeMap` so the emitted facts are
 /// address-ordered and deduped). The `terminal` set seeds with the Known-list
 /// no-return functions so a tail-call to (e.g.) `exit` already counts.
-fn discover_noreturn(listing: &Listing) -> Vec<NoReturnFact> {
+fn discover_noreturn(listing: &Listing, interposable: &BTreeSet<u64>) -> Vec<NoReturnFact> {
     let mut discovered: BTreeMap<u64, NoReturnFact> = BTreeMap::new();
     // The "already no-return" anchor set: the Known-seeded functions plus
     // everything discovered so far. A call to one of these is a no-fall-through
@@ -235,7 +236,11 @@ fn discover_noreturn(listing: &Listing) -> Vec<NoReturnFact> {
     // Candidate functions: every discovered function entry (rule 1 needs a callee
     // with Call edges; rule 2 needs any function with a terminal call). Collected
     // once; the worklist re-scans them each sweep.
-    let candidates: Vec<u64> = listing.functions().map(|(&entry, _)| entry).collect();
+    // A fact inferred about the local body would also reach callers through
+    // its dynamically bound slot. Only an explicit prototype applies there.
+    let candidates: Vec<u64> = listing.functions().map(|(&entry, _)| entry)
+        .filter(|entry| !interposable.contains(entry))
+        .collect();
 
     // Fixpoint: keep sweeping while a sweep concludes a new no-return function. The
     // `terminal` set growing each round is what lets rule 2 converge. Bounded by

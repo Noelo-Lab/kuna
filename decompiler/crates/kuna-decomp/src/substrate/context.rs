@@ -816,6 +816,10 @@ pub struct ArchContext {
     pub x86_dynamic_elf: bool,
     /// (kuna) `option typevote`; read by [`crate::p5_types::kuna_typevote`].
     pub type_vote: bool,
+    /// (kuna) `option tailmerge`; read by [`crate::p8_structure::kuna_tailmerge`].
+    pub tail_merge: bool,
+    /// (kuna) `option tailmerge on` (not `all`); read by [`crate::p8_structure::kuna_tailmerge`].
+    pub tail_merge_split: bool,
     /// (kuna) `option gobool` mode; read by [`crate::p4_calls::kuna_gobool`].
     /// Copied from the engine `Architecture` in `build_arch_handle`.
     pub go_bool: u8,
@@ -1171,6 +1175,14 @@ pub struct ArchContext {
     pub stack_alias_deadstore: bool,
     /// Operation-specific typed views over shared physical frame storage.
     pub stack_views: bool,
+    /// Opt-in dynamic stack allocation.
+    pub stack_alloc: bool,
+    /// C output can represent proved native restoration with a lexical VLA scope.
+    pub stack_alloc_scopes: bool,
+    /// The target passes every variadic argument on the stack (Apple arm64),
+    /// so a variadic tail stored through a lowered allocation starts at the
+    /// call's stack pointer. Read by `stackalloc`.
+    pub stack_alloc_stacked_varargs: bool,
     /// (kuna `libcnames`) Name locals from the library calls they meet.
     /// See [`crate::kuna_libcnames`].
     pub libc_names: bool,
@@ -1376,6 +1388,9 @@ pub struct ArchContext {
     /// (kuna) `iteregion auto` -- the recorded conditional values decide an
     /// unoptimized function ([`crate::p8_structure::kuna_o0select`]).
     pub iteregion_record: bool,
+    /// (kuna) `nullelse`: a null default set before a test prints as the
+    /// test's `else` arm ([`crate::p8_structure::kuna_nullelse`]).
+    pub null_else: bool,
     /// (kuna) `iteexpr`: extend iteregion to computed-expression diamond arms (see
     /// `Architecture::iteexpr`).  Per-function snapshot copy.
     pub iteexpr: bool,
@@ -1383,6 +1398,10 @@ pub struct ArchContext {
     /// single boolean assignment (`x = a && b;`) — see `Architecture::iteboolean`.
     /// Read by [`crate::p8_structure::kuna_iteboolean`]'s `ActionIteBoolean`.
     pub iteboolean: bool,
+    /// (kuna) `storesink`: a select whose only reader is a store the function
+    /// returns after prints as that store in both arms
+    /// ([`crate::p8_structure::kuna_storesink`]).
+    pub store_sink: bool,
     /// (kuna) `rettriangle`: decline a `returndup` split at the join of a
     /// one-block `if` -- see `Architecture::returndup_triangle`.  Read by
     /// `Funcdata::returndup_apply`.
@@ -1753,6 +1772,8 @@ impl ArchContext {
             x86_dynamic_elf: false,
             chkstk_darwin: false,
             type_vote: false,
+            tail_merge: false,
+            tail_merge_split: false,
             // (kuna) `option gobool` default auto; copied the same way.
             go_bool: 1,
             // (kuna) `option gowritebarrier` default auto; the real value is
@@ -1873,6 +1894,9 @@ impl ArchContext {
             array_size: 0,               // arraysize (Architecture::reset_defaults sets the shipped default)
             stack_alias_deadstore: false,
             stack_views: false, // stackviews (opt-in)
+            stack_alloc: false, // stackalloc (opt-in)
+            stack_alloc_scopes: false,
+            stack_alloc_stacked_varargs: false,
             libc_names: false, // libcnames; set from the Architecture
             devectorize_reduction: false, // devectorize (opt-in default-off)
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
@@ -1919,8 +1943,10 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
+            null_else: false,             // nullelse
             iteexpr: false,               // iteexpr (computed-arm ?: extension, default-off)
             iteboolean: false,            // iteboolean (0/1 select -> boolean assignment)
+            store_sink: false,            // storesink
             param_copy_hoist: false,      // paramcopyhoist (parameter copy-shadow -> entry block)
             returndup_triangle: false,    // rettriangle (one-block-if join, copied from the Architecture)
             tail_form: None,              // tailform (copied from the Architecture)

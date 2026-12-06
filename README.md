@@ -1,7 +1,10 @@
 # Kuna
 
 <p align="center">
-   <img src="./assets/kuna_transparent.png" style="width: 30%;" alt="Kuna Logo"/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./integrations/web/assets/img/kuna-mark-dark.svg">
+    <img src="./integrations/web/assets/img/kuna-mark.svg" width="240" alt="Kuna Logo">
+  </picture>
 </p>
 
 An agent-first decompiler designed to be refined by other agents.
@@ -34,6 +37,8 @@ kuna decompile ./a.out main --option compareform canonical
 # JVM class files, jars and directories decompile to Java (Kotlin classes to Kotlin)
 kuna decompile app.jar com.ex.Main
 ```
+
+Find options by name or symptom with `kuna catalog --engine all --search "jump table"`. Read a match with `kuna catalog --option NAME --json`. Both commands use the catalog shipped in the binary.
 
 When using it with an agent, install the built-in [skill](skills/kuna/SKILL.md) to inform your agent on its efficient usage.
 It ships inside the binary, so `kuna install-skill` sets it up for Claude Code, Codex and OpenCode offline (`--dir DIR` for other agents, `--print` to just read it).

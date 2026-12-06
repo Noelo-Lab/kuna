@@ -168,7 +168,7 @@ define pcodeop special2;
 }
 :di RT                          is $(AMODE) & prime=0x10 & mfmc0=0x0B & rd=0x0C & fct2=0x0 & bit5=0x0 & zero3=0x0 & RT {
     RT = Status;
-    Status = Status & -2;   # clearing last bit (ffff..fffe == -2 signed)
+    Status = $(INTERRUPT_STATUS_SAMPLE) & -2;
 }
 
 # 0000 0000 0000 0000 0000 0000 1100 0000
@@ -181,7 +181,7 @@ define pcodeop special2;
 }
 :ei RT                          is $(AMODE) & prime=0x10 & mfmc0=0x0B & rd=0x0C & fct2=0x0 & bit5=0x01 & zero3=0x0 & RT {
     RT = Status;
-    Status = Status | 1;
+    Status = $(INTERRUPT_STATUS_SAMPLE) | 1;
 }
 
 # MIPS R3000 and prior only, replaced with ERET in R4000 and later
@@ -190,7 +190,7 @@ define pcodeop special2;
     local currentStatus = Status;
     Status = (currentStatus & 0xfffffff0) | ((currentStatus & 0x3c) >> 2);
 }
-
+@ifndef OCTEON
 # 0100 0010 0000 0000 0000 0000 0001 1000
 :eret                           is $(AMODE) & prime=0x10 & fct=0x18 & bit25=1 & copfill=0  {
 	JXWritePC(EPC);
@@ -201,7 +201,7 @@ define pcodeop special2;
 	JXWritePC(EPC);
 	return[EPC];
 }
-
+@endif
 # 0111 11ss ssst tttt mmmm mLLL LL00 0000 
 :ext RT, RSsrc, lsb, ExtSize    is $(AMODE) & prime=0x1F & fct=0x0 & RT & RSsrc & lsb & msbd & ExtSize {
     # Extract Bit Field

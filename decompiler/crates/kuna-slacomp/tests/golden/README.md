@@ -43,6 +43,11 @@ pinned C++ compiler reproduces the prior hashes on the base and yields the
 same six updated element streams as the Rust compiler. The generic MIPS32
 and MIPS64 XML outputs differ only in constructor source line numbers.
 
+The four Octeon digests include the saved-PC transfers, the Status word write,
+exception-level selection and the Octeon III ERETNC constructor. The native
+Ghidra SLEIGH compiler reproduces the previous digests on the base sources
+and agrees with Rust `slacomp` on all four updated streams.
+
 The SPARC entries include kuna's destination corrections for `fdtoi`, `fqtoi`,
 `fstox` and `fqtox`. The first three were regenerated with Ghidra's C++
 compiler on the corrected sources, which reproduces the previous hashes on the

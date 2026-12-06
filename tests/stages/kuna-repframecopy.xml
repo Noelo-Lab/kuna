@@ -58,7 +58,9 @@
     (#20); unsettled (0x4012c0) calls the __stdcall guess first (ret 4, but
     it calls through a pointer, so the walk cannot settle it): stating take's
     pop would leave guess's pop to the solver, whose guess moves the block,
-    so it stays a loop (#21).
+    so it stays a loop (#21). With `option retpop on` guess's own `ret 4`
+    states its pop, so no call's pop is left to the solver, and take reads
+    r's eight dwords and the caller adds k (#22).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -132,6 +134,10 @@ c3
   <com>load addr 0x4012c0</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option retpop on</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option retpop off</com>
   <com>map function r0x401230 exit</com>
   <com>load addr 0x401240</com>
   <com>decompile</com>
@@ -164,4 +170,5 @@ c3
 <stringmatch name="REPFRAMECOPY #19: a pop proven by a no-return name holds only while noreturn_known is on" min="1" max="1">sub_401260\(\*a0,a0\[1\],a0\[2\],a0\[3\],a0\[4\],a0\[5\],a0\[6\],a0\[7\]\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #20: once a stated pop settles every call, an earlier call's proven pop is stated too" min="1" max="1">sub_401040\(\*a0,a0\[1\],a0\[2\],a0\[3\],a0\[4\],a0\[5\],a0\[6\],a0\[7\]\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #21: a block whose stated pop would leave an earlier call's pop a guess is not expanded through the misplaced frame" min="0" max="0">sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\) \+ a0;</stringmatch>
+<stringmatch name="REPFRAMECOPY #22: with retpop on, an earlier call whose ret 4 states its pop leaves the block where the copy put it, and the caller adds its own k" min="1" max="1">^  return sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\) \+ a1;</stringmatch>
 </decompilertest>
