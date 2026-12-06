@@ -2424,7 +2424,8 @@ mod tests {
         // and kuna-passthrough-byteret / the same behind a one-byte result, in both byte orders and in a four-byte register
         // and kuna-gotslotnoreturn / a wrapper of a no-return import called through its GOT slot is no-return
         // and kuna-preparedreturn / a value prepared for the return is no argument of a callee that takes none
-        assert_eq!(count, 1037, "corpus file count drifted");
+        // and kuna-guardfold / a computed limit test joins the identical-return guard before it (option guardfold)
+        assert_eq!(count, 1038, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

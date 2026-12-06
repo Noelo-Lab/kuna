@@ -2349,6 +2349,31 @@ result per guard: across the corpus sources such joins were written as `||` 30%
 of the time for void and 41% for constants, against 49-78% when at most one
 test calls).
 
+**Guards that compute their test.** With `option guardfold on` (the
+default), the second guard may print statements in front of its test:
+`if (a) return K; v = p->n + b; if (32 < v) return K;` folds into
+`if ((a) || (v = p->n + b, 32 < v)) return K;`, the statements printing as a
+comma expression in the right operand (`kuna_retshape.rs (pure_lead)`). The
+statements ran only when `a` failed, and on the fall-through path they have
+run, so the folded guard runs the same statements on the same paths. The
+second guard's condition must be one leaf, which qualifies when it prints at
+most the `condstmts` cap of statements, has no call, store, `CALLOTHER` or
+volatile read, each statement is the only write of a local (`sole_write`: no other instance of its high is written, and it is not
+a parameter or a global), and its test compares one value against a constant
+or tests one value's truth (`limit_test`). The last two are the judgement: a
+test of two computed values, or a variable assigned again elsewhere, is a value
+the source named first (`iface = &cfg->interface[i]; if (iface->num <= alt)`),
+and across the corpus folding those lost more exact functions than it gained.
+A guard that the guard after it joins is declined too (`foldable_at` looks one
+guard ahead): it heads a check of its own, typically an inlined validity check
+`if (s == NULL || s->strm != strm) return 1;`, and the fold loop then joins it
+with its follower first, after which it is no longer a single leaf. Measured on
+the decbench corpus (770 binaries) against `guardfold off` in the same build,
+the option changes 97 functions, 12 to a structurally exact match and 2 off it
+(one u-boot function whose source names its ops table before testing the
+callback); summed GED moves -37 at O2-noinline and +51 at O2, where inlined
+helpers and switch cases leave guards the sources wrote apart.
+
 **Merged returns.** `kuna_retshape.rs (arm_returns)` adds candidates to
 `returndup` (`Funcdata::returndup_apply`, before the short-circuit gate): a
 RETURN block whose returned value is a phi of its in-edges, perhaps through

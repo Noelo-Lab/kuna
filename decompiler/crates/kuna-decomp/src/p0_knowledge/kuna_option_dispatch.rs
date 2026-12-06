@@ -603,6 +603,11 @@ kuna_options! { self, p1;
         self.ret_shape.on = shapes;
         Ok(msg)
     },
+    "guardfold" => {
+        let (val, msg) = crate::p8_structure::kuna_retshape::OptionGuardFold.apply(p1)?;
+        self.ret_shape.guard_fold = val;
+        Ok(msg)
+    },
     "rettriangle" => {
         let (val, msg) = crate::p8_structure::kuna_rettriangle::OptionRetTriangle.apply(p1)?;
         self.returndup_triangle = val;

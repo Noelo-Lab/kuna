@@ -3436,6 +3436,25 @@ tier = "transform"
 symptoms = "if (!c) return 0; f(); return 0; where the source has if (c) f(); return 0;|a duplicated constant return right after a one-statement body|// return-dupe on a function whose only split is a short if before its return"
 
 [[settable]]
+option = "guardfold"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "kuna-guardfold"
+summary = "In an optimized function, fold a guard whose limit test first computes its operand into the guard before it that returns the same value: `if (a) return K; v = p->n + b; if (32 < v) return K;` prints as `if ((a) || (v = p->n + b, 32 < v)) return K;`. `returndup auto` (p8_structure/kuna_retshape.rs) already folds adjacent guards whose arms print the same bare return when the later test prints nothing in front of it; with this option the later test may print up to the `condstmts` cap of statements first, when its leaf compares one value against a constant (or tests one value's truth), calls nothing, stores nothing, reads no volatile memory, and each statement is the only write of a local variable (`kuna_retshape::pure_lead`). The statements ran only when the first test failed and have run on the fall-through path, so the folded guard is the same program. A test of two computed values, a reassigned variable or a call keeps its own guard: sources name such a value first (`iface = &cfg->interface[i]; if (iface->num <= alt) ...`). Nor does a guard that the guard after it joins, which is the head of a check of its own (an inlined validity check `if (s == NULL || s->strm != strm) return 1;`). Inert with `returndup record` or `on`, and in functions `kuna_unoptimized` calls unoptimized. Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline) against `guardfold off` in the same build, it changes 97 functions, 12 to a structurally exact match and 2 off it (one u-boot function whose source names the ops table before testing its callback); summed GED moves -37 at O2-noinline and +51 at O2, where inlined helpers and switch cases leave guards the sources wrote apart."
+use_when = "On by default. Turn it off when an optimized function's source checks a limit in a guard of its own after computing the value (`len = ...; if (len > 32) return -1;`) and the folded `||` guard with a comma expression reads worse than the two guards."
+example = "option guardfold off"
+source_decompiler = "kuna"
+inspiration = "zlib inflatePrime: `if (bits > 16 || state->bits + (uInt)bits > 32) return Z_STREAM_ERROR;` printed as two guards with the load and the sum between them at -O2"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard|two guards with the same return separated by a load and an add|a limit check split from the guard before it by the statements computing its operand"
+
+[[settable]]
 option = "tailform"
 values = "off|on|wrap|guard|model|<n>|<void>,<value>"
 default = "model"
