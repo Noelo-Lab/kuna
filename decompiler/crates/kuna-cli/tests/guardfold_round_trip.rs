@@ -21,7 +21,10 @@ typedef struct { unsigned long field_0x0; int field_0x8; } struct_0;\n\
 typedef struct { unsigned char field_0x0; long field_0x8; } struct_1;\n";
 
 /// Calls each printed function and its source twin from the same state and
-/// compares what each returns and leaves behind.
+/// compares what each returns and leaves behind.  The printed functions read
+/// the source's `struct state` and `struct config` as `struct_0` and
+/// `struct_1`, so the harness builds with `-fno-strict-aliasing`: gcc 13+
+/// inlines `prime` at -O2 and otherwise drops its stores and reads 0.
 const MAIN: &str = r#"
 #define F(ret, f) ((ret (*)())(void (*)())f)
 static int bad;
@@ -99,7 +102,7 @@ fn a_folded_limit_guard_round_trips_through_the_printed_c() {
                 let exe = src.with_extension("exe");
                 std::fs::write(&src, &program).unwrap();
                 let out = Command::new(cc)
-                    .args(["-std=gnu11", "-w", "-fwrapv", level, "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
+                    .args(["-std=gnu11", "-w", "-fwrapv", "-fno-strict-aliasing", level, "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                     .args(common::CC_GCC15_DEMOTE)
                     .capped_output()
                     .expect("spawn the C compiler");
