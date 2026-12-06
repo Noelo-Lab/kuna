@@ -427,6 +427,9 @@ a typedef of void. An assembler-renamed reference and a discarded caller
 leave unrelated imported results intact. Other controls cover legacy MIPS
 linkage names, an unterminated parameter list, floating and multiword inputs,
 versioned imports, a class member and two GOT slots sharing a destination.
+A Debian N64 C library calls `memcpy` and `strlen` through GCC's builtin
+declarations, filed under `<built-in>` at line 0. They keep their library
+arguments, while prototyped declarations on real lines in the same image bind.
 The source and build recipes are in `tests/fixtures/mips-import-flow`.
 
 `kuna-mips-octeon-elf32-o64.xml` loads big-endian Octeon ELF32 images without a

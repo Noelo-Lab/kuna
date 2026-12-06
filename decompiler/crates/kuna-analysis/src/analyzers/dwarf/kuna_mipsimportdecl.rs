@@ -208,7 +208,7 @@ pub(super) fn record(
         return;
     }
     // GCC declares the builtins and ABI helpers it calls implicitly
-    // (`__builtin_memcpy` as `memcpy`, `__cxa_atexit`) with no source position,
+    // (`__builtin_memcpy` as `memcpy`, `__cxa_atexit`) with no source line,
     // parameters or result type. Such a DIE states no signature to bind or veto.
     if !sub.source_position && sub.children.is_empty() && !sub.has_type_attribute {
         return;
