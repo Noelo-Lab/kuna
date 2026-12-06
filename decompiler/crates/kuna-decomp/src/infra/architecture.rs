@@ -1192,6 +1192,10 @@ pub struct Architecture {
     /// A runtime choice like [`iteregion`](Self::iteregion): the source may have
     /// written the explicit `if/else`, which compiles identically.  Print-only.
     pub iteboolean: bool,
+    /// (kuna `storesink`) In an optimized function, print the store a select
+    /// feeds in both arms when the function returns right after the store.
+    /// See [`crate::p8_structure::kuna_storesink`].
+    pub store_sink: bool,
     /// (kuna) `paramcopyhoist`: anchor the trim COPY of an **unmodified incoming
     /// parameter** in the function's entry block instead of at the tail of the
     /// MULTIEQUAL slot's predecessor, so a guarded parameter's copy-shadow
@@ -2745,6 +2749,7 @@ impl Architecture {
             iteregion_record: false,
             iteexpr: false,
             iteboolean: false,
+            store_sink: false, // (kuna) option storesink; reset_defaults sets the shipped default
             param_copy_hoist: false,
             duplicate_shared_returns: false,
             duplicate_call_returns: false,
@@ -3103,6 +3108,7 @@ impl Architecture {
         self.iteregion_record = true; // (kuna) `iteregion auto` default: the recorded conditional values decide unoptimized functions
         self.iteregion = true; // (kuna) DIV-17 default-on (angr ITERegionConverter: assignment-diamond -> `?:` ternary, decbench F5). Per-test opt-out (`option iteregion off`) on the datatests it changes keeps the corpus byte-identical.
         self.iteexpr = false; // (kuna) computed-arm ?: extension: runtime choice, default-off (corpus byte-identical).
+        self.store_sink = true; // (kuna) option storesink default-on: a select whose only reader is a store the function returns after prints as that store in both arms
         self.iteboolean = true; // (kuna) DIV-51 default-on (short-circuit 0/1 select -> boolean assignment; 0/675 ablation). Per-test opt-out (`option iteboolean off`) on the one stage test it changes keeps the corpus byte-identical.
         self.tail_form = Some(crate::p8_structure::kuna_tailform::TailFormPolicy::shipped()); // (kuna) option tailform default `model`
         self.loop_cond_hoist = crate::p8_structure::kuna_loopcond::LoopCondHoist::On; // (kuna) option loopcondhoist default `on`: the loop's condition is its exit, read from the layout in functions `kuna_unoptimized` calls unoptimized; `auto` keeps the structurer's choice in optimized ones
@@ -4036,6 +4042,7 @@ impl Architecture {
         ctx.null_else = self.null_else; // nullelse
         ctx.iteexpr = self.iteexpr; // iteexpr (computed-arm ?: extension, runtime-choice)
         ctx.iteboolean = self.iteboolean; // iteboolean (0/1 select -> boolean assignment)
+        ctx.store_sink = self.store_sink && self.print.out_lang() == crate::kuna_lang::OutLang::C; // storesink: only C prints the stores
         ctx.param_copy_hoist = self.param_copy_hoist; // paramcopyhoist (parameter copy-shadow -> entry block)
         ctx.duplicate_shared_returns = self.duplicate_shared_returns; // returndup
         ctx.duplicate_call_returns = self.duplicate_call_returns; // returndup calls

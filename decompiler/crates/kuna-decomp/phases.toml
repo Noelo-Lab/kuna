@@ -3398,6 +3398,28 @@ tier = "transform"
 symptoms = "if (c) v = <expr1>; else v = <expr2>; where a ternary v = c ? expr1 : expr2 is expected|kuna emits far fewer ?: ternaries than angr/ida on format/flag/size code|computed-arm assignment diamond (v = *p / v = b + k) not folded to a ternary"
 
 [[settable]]
+option = "storesink"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "kuna-storesink"
+summary = "In an optimized function, print a store the compiler sank below an `if`/`else` in both arms when the function returns right after it. An optimizing compiler merges the two stores of `if (c) *p = a; else *p = b;` into one store where the arms meet (`ite eq; biceq r3,..; orrne r3,..; str r3,[r0,#0xc]; bx lr`), which prints as a select and one store: `v1 = (c) ? A : B; *p = v1;`. When on, `p8_structure/kuna_storesink.rs` prints `if (c) *p = A; else *p = B;` when the two arms fall into a block that only they reach and that holds only the store and a return without a value, the stored variable is a register that only the store reads and only the two arms assign (not a parameter or a variable that held a value before the `if`), and the store's address reads nothing that block computes and no call (an address that loads from memory or reads a global also needs arms that do neither and make no call). Nothing runs between an arm's assignment and the store, so storing at the end of each arm computes what the two statements did. A store followed by more of the function keeps the select. Unoptimized functions keep the select. Print-only: no p-code changes. Measured on the decbench corpus (O0, O2, O2-noinline) against off: 26 more functions structurally exact and none fewer, 34 scores changed (31 better, 3 worse: the last of a run of `x = c ? a : b;` stores at the end of a function), all ARM firmware, where gcc keeps one shared store before the return; 0/675 datatest assertions moved. Sinking every select that feeds a store, not only one the function returns after, makes 51 functions exact and 61 not."
+use_when = "On by default: `if (a1 != 8) a0[3] = a0[3] | 0x1000; else a0[3] = a0[3] & 0xffffefff;` rather than `v1 = (a1 != 8) ? a0[3] | 0x1000 : a0[3] & 0xffffefff; a0[3] = v1;` at the end of a function. Set it off when the source likely wrote one assignment of a conditional (`s->f = c ? a : b;`); the compiler emits the same code for both."
+example = "option storesink off"
+source_decompiler = "kuna"
+inspiration = "decbench:O2-libopencm3-cryptobasic-usart_set_databits (`if (bits == 8) *CR1 &= ~(1 << 12); else *CR1 |= (1 << 12);`)"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "v = c ? a : b; *p = v; at the end of a function where the source wrote if (c) *p = a; else *p = b;|a register write chosen between two values prints as a select and one store|a local declared only to carry a select into a store"
+live_field = "store_sink"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
 option = "iteboolean"
 values = "on|off"
 default = "on"

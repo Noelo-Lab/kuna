@@ -324,6 +324,9 @@ Three tiers:
 | if (c) v = <expr1>; else v = <expr2>; where a ternary v = c ? expr1 : expr2 is expected | [`iteexpr`](#iteexpr----on--off-default-off) |
 | kuna emits far fewer ?: ternaries than angr/ida on format/flag/size code | [`iteexpr`](#iteexpr----on--off-default-off) |
 | computed-arm assignment diamond (v = *p / v = b + k) not folded to a ternary | [`iteexpr`](#iteexpr----on--off-default-off) |
+| v = c ? a : b; *p = v; at the end of a function where the source wrote if (c) *p = a; else *p = b; | [`storesink`](#storesink----on--off-default-on) |
+| a register write chosen between two values prints as a select and one store | [`storesink`](#storesink----on--off-default-on) |
+| a local declared only to carry a select into a store | [`storesink`](#storesink----on--off-default-on) |
 | if (a && b) v = 1; else v = 0; where the source has a single boolean assignment v = a && b | [`iteboolean`](#iteboolean----on--off-default-on) |
 | -O0 boolean materialization printed as an explicit 0/1 constant diamond | [`iteboolean`](#iteboolean----on--off-default-on) |
 | extra CFG blocks/edges vs Hex-Rays around a short-circuit boolean assignment | [`iteboolean`](#iteboolean----on--off-default-on) |
@@ -1665,6 +1668,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Turn ON to recover `?:` over computed arms like angr/IDA do, when the source used ternaries (common in format/print/flag/size code). A RUNTIME CHOICE, default-off: it diverges when the source used an explicit if/else (the same object code is emitted either way). Requires `option iteregion on` (default) — it broadens iteregion's arm match. Print-only; on, each rewrite is logged (`iteregion:`).
 - **Where / provenance:** P8/goto-quality · angr · structure-recovery · angr-ITE-region-converter-expr
 - **Example:** `option iteexpr on`
+
+### `storesink` -- on | off, default `on`
+
+- **Symptoms:** v = c ? a : b; *p = v; at the end of a function where the source wrote if (c) *p = a; else *p = b;; a register write chosen between two values prints as a select and one store; a local declared only to carry a select into a store.
+- **What it does:** In an optimized function, print a store the compiler sank below an `if`/`else` in both arms when the function returns right after it. An optimizing compiler merges the two stores of `if (c) *p = a; else *p = b;` into one store where the arms meet (`ite eq; biceq r3,..; orrne r3,..; str r3,[r0,#0xc]; bx lr`), which prints as a select and one store: `v1 = (c) ? A : B; *p = v1;`. When on, `p8_structure/kuna_storesink.rs` prints `if (c) *p = A; else *p = B;` when the two arms fall into a block that only they reach and that holds only the store and a return without a value, the stored variable is a register that only the store reads and only the two arms assign (not a parameter or a variable that held a value before the `if`), and the store's address reads nothing that block computes and no call (an address that loads from memory or reads a global also needs arms that do neither and make no call). Nothing runs between an arm's assignment and the store, so storing at the end of each arm computes what the two statements did. A store followed by more of the function keeps the select. Unoptimized functions keep the select. Print-only: no p-code changes. Measured on the decbench corpus (O0, O2, O2-noinline) against off: 26 more functions structurally exact and none fewer, 34 scores changed (31 better, 3 worse: the last of a run of `x = c ? a : b;` stores at the end of a function), all ARM firmware, where gcc keeps one shared store before the return; 0/675 datatest assertions moved. Sinking every select that feeds a store, not only one the function returns after, makes 51 functions exact and 61 not.
+- **When to flip:** On by default: `if (a1 != 8) a0[3] = a0[3] | 0x1000; else a0[3] = a0[3] & 0xffffefff;` rather than `v1 = (a1 != 8) ? a0[3] | 0x1000 : a0[3] & 0xffffefff; a0[3] = v1;` at the end of a function. Set it off when the source likely wrote one assignment of a conditional (`s->f = c ? a : b;`); the compiler emits the same code for both.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-storesink
+- **Example:** `option storesink off`
 
 ### `iteboolean` -- on | off, default `on`
 
