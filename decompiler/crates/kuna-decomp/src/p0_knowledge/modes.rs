@@ -590,7 +590,13 @@ mod tests {
               // source's control flow in 9 fewer O2 and 82 fewer O0 functions
               // than the default ordering, and in none more.
               "regionedgeorder",
-              "jnicalls"];
+              "jnicalls",
+              // `retpop` states pops that are right, but over 604 i386 crackmes
+              // PEs the right offsets dropped arguments the guessed ones print
+              // at 449 call sites (a GCC SjLj function's stored stack pointer
+              // makes the outgoing slots aliases; an MSVC double's 8-byte slots
+              // absorb other calls' arguments), against 1,638 it gained.
+              "retpop"];
 
         /// Default-off options that predate this test and are **not** in the preset,
         /// i.e. are currently unreachable on the default path. Each is a genuine open
