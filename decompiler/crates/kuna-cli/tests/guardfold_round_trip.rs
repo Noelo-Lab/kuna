@@ -4,7 +4,8 @@
 //! form each value gives and `pick` its two guards either way, and the printed
 //! C is compiled beside the fixture source (functions renamed `s_<name>`)
 //! under gcc and clang at -O0 and -O2: every printed function must return what
-//! the source returns and leave its structure as the source does.
+//! the source returns and leave its structure as the source does.  Rust and Go
+//! output, which have no comma operand, must be what `guardfold off` prints.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -115,5 +116,21 @@ fn a_folded_limit_guard_round_trips_through_the_printed_c() {
                 );
             }
         }
+    }
+}
+
+/// Rust and Go have no comma operand, so their output keeps the two guards:
+/// the same bytes `guardfold off` prints.
+#[test]
+fn output_without_a_comma_operand_keeps_the_two_guards() {
+    let path = common::fixture("guardfold_gcc_O2_x86_64");
+    for lang in ["rust", "go"] {
+        let on = ["decompile-all", path.as_str(), "--functions", "prime,pick", "--language", lang];
+        let off = [&on[..], &["--option", "guardfold", "off"]].concat();
+        let (text, err, rc) = common::run_kuna(&on);
+        assert_eq!(rc, 0, "--language {lang}: {err}");
+        let (want, err, rc) = common::run_kuna(&off);
+        assert_eq!(rc, 0, "--language {lang} guardfold off: {err}");
+        assert_eq!(text, want, "--language {lang} must print what guardfold off prints");
     }
 }

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6432,
-    6432
+    6434,
+    6434
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4905,6 +4905,8 @@
     "data:guardfold #2: a test of two values keeps its own guard",
     "data:guardfold #3: off, the two guards as structured",
     "data:guardfold #4: the sum is stored in both passes",
+    "data:guardfold #5: Rust output keeps the two guards",
+    "data:guardfold #6: Rust output has no comma operand",
     "data:guardrunjoin #1: the tail call returns its result",
     "data:guardrunjoin #2: no call drops its result for an unassigned return",
     "data:guardrunjoin #3: the other tail call is unchanged",

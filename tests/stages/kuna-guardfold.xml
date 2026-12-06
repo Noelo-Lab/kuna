@@ -16,6 +16,8 @@
 
     Pass 1 runs with the default: prime's one `||` guard, pick's two guards.
     Pass 2 (`option guardfold off`) prints prime's two guards.
+    Pass 3 turns the option back on and prints Rust, which has no comma
+    operand: prime keeps its two guards, as with `off`.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -34,6 +36,11 @@
   <com>load function prime</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option guardfold on</com>
+  <com>option setlanguage rust-language</com>
+  <com>load function prime</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="guardfold #1: default, the computed limit test joins the guard before it" min="1" max="1">^  if \(\(0x11 &lt;= a1\) \|\| \(v2 = a0->field_0x8, v1 = a1 \+ v2, 0x21 &lt;= v1\)\)$
 ^    return -2;$</stringmatch>
@@ -49,4 +56,12 @@
 ^  if \(0x21 &lt;= v1\)$
 ^    return -2;$</stringmatch>
 <stringmatch name="guardfold #4: the sum is stored in both passes" min="2" max="2">^  a0->field_0x8 = v1;$</stringmatch>
+<stringmatch name="guardfold #5: Rust output keeps the two guards" min="1" max="1">^  if 0x11 &lt;= a1 \{$
+^    return -2;$
+^  \}$
+^  v2 = \(\*a0\)\.field_0x8;$
+^  v1 = u32::wrapping_add\(a1 as u32,v2 as u32\);$
+^  if 0x21 &lt;= v1 \{$
+^    return -2;$</stringmatch>
+<stringmatch name="guardfold #6: Rust output has no comma operand" min="0" max="0">v2 = \(\*a0\)\.field_0x8,</stringmatch>
 </decompilertest>

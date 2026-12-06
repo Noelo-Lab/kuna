@@ -2373,6 +2373,10 @@ the option changes 97 functions, 12 to a structurally exact match and 2 off it
 (one u-boot function whose source names its ops table before testing the
 callback); summed GED moves -37 at O2-noinline and +51 at O2, where inlined
 helpers and switch cases leave guards the sources wrote apart.
+The fold needs a comma operand, so it applies only when the output language has
+one (`LangCaps::comma_expression`, C): Rust and Go output print the two guards
+as with `off` (`Architecture` clears `guard_fold` in the context it hands the
+function).
 
 **Merged returns.** `kuna_retshape.rs (arm_returns)` adds candidates to
 `returndup` (`Funcdata::returndup_apply`, before the short-circuit gate): a

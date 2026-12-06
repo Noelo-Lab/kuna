@@ -14,7 +14,8 @@
 //! leaves the tree.  With `guardfold`, the later test may first compute its
 //! operand ([`pure_lead`]: `if (a) return K; v = p->n + b; if (32 < v) return K;`
 //! is `if (a || (v = p->n + b, 32 < v)) return K;`); the statements run exactly
-//! when `a` fails either way.
+//! when `a` fails either way.  Only for an output language with a comma operand
+//! (C): Rust and Go keep the two guards.
 //!
 //! **Merged returns.** `if (c) v = f(); else v = g(); return v;` is how a
 //! shared return block of a value the arms compute prints; authors return in
