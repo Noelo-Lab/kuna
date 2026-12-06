@@ -23,6 +23,11 @@ Three tiers:
 | a chain of or-tests printed right-nested where the source writes them one after another | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | and/or chain printed right-nested instead of left to right | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+| while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| do { if (!a) break; } while (b); where the source writes while (a && b); | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| loop condition split into if (...) break; statements at the top of the body | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| assignment in a loop condition printed as a separate statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| need each exit test of the loop as its own if-break statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
 | a string or buffer loop prints v = *p; p = &p[1]; instead of v = *p++; | [`postinc`](#postinc----on--off-default-on) |
 | the signature says FILE * or struct_0 * and nothing says what the fields are | [`structdefs`](#structdefs----on--off-default-off) |
 | a field access like f->_flags with no layout anywhere in the output | [`structdefs`](#structdefs----on--off-default-off) |
@@ -698,6 +703,7 @@ Three tiers:
 | function reachable through a callback or vtable pointer is absent while explicit --addr decompiles it | [`fast_funcdisc`](#fast_funcdisc----on--off-default-off) |
 | stripped static-linked library function stays sub_<addr> although its fingerprint is known | [`fid`](#fid----on--off--strict-default-off) |
 | no .fid database renames applied in a stripped binary | [`fid`](#fid----on--off--strict-default-off) |
+| kuna cannot use a Ghidra .fidb or .fidbf FunctionID database | [`fid`](#fid----on--off--strict-default-off) |
 | a stripped static binary lists libc functions as sub_<addr> | [`flirt`](#flirt----on--off-default-off) |
 | kuna cannot use flirt .sig signatures | [`flirt`](#flirt----on--off-default-off) |
 | memcpy and printf in a static binary have no names | [`flirt`](#flirt----on--off-default-off) |
@@ -1053,6 +1059,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** FLAT by default: authors write `a && b && c`, which C groups as `(a && b) && c`, and almost never `a && (b && c)`; a graph built from the C text (the decbench CFG extractor) differs for the two because the right-nested operand's exit is its own merge point. Flip to tree to see the nesting of the recovered condition blocks.
 - **Where / provenance:** P9/condition-form · kuna · presentation-default · flatchain
 - **Example:** `option chainassoc tree`
+
+### `loopexitcond` -- off | on, default `on`
+
+- **Symptoms:** while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition; do { if (!a) break; } while (b); where the source writes while (a && b);; loop condition split into if (...) break; statements at the top of the body; assignment in a loop condition printed as a separate statement; need each exit test of the loop as its own if-break statement.
+- **What it does:** Print the exit tests that open a loop as the loop's condition. A `while( true )` loop whose head prints only its exit test, or one statement `x = call(...)` and an exit test that reads `x` before anything else, prints `while ((x = call(...)) != k && !t) { body }`, folding in each `if (t) break;` that opens the body and prints only its test; a `do { if (t) break; } while (b);` whose two blocks print only their tests prints `while (!t && b) {}`. The rewrite is exact: the call still runs once before each evaluation of the test and before everything else the test reads (beside it in an operator that does not order its operands there may only be constants), `&&` evaluates each folded test on exactly the paths that reached it, and `continue` evaluates the whole condition as it ran the head. Only the `!` of each exit test is added, absorbed into a comparison where it can be. C output only.
+- **When to flip:** ON by default: an unoptimized compiler lays out `while ((c = f()) != EOF && !g(c))` and `while (a && b);` as a head call and separate exit tests, which kuna structured as `while( true ) { c = f(); if (c == -1) break; if (g(c)) break; ... }` and `do { if (!a) break; } while (b);`. Flip to off to see the loop as the binary's blocks structure it, one test and one `break` per exit.
+- **Where / provenance:** P9/condition-form · kuna · presentation-default · loopexitcond
+- **Example:** `option loopexitcond off`
 
 ### `postinc` -- on | off, default `on`
 
@@ -2404,9 +2418,9 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 
 ### `fid` -- on | off | strict, default `off`
 
-- **Symptoms:** stripped static-linked library function stays sub_<addr> although its fingerprint is known; no .fid database renames applied in a stripped binary.
-- **What it does:** Run the FID fingerprint matcher (a Listing/xref consumer): the kuna analog of Ghidra's FID (Function-ID) identification analyzer. Over the built Listing, fingerprint each function with the byte-exact operand-masked FNV-1a64 hash (the MessageDigestFidHasher port, driving Sleigh::instruction_mask) and look the full hash up in a kuna `.fid` fingerprint database (named by the `kuna_fid_db` environment variable). When the full-hash bucket collapses to exactly one name (conservative — never guess on a tie), RENAME the matched function — but only when it still carries an engine FUN_*/sub_* placeholder (the label gate; a real .symtab/DWARF name is never overwritten). This re-identifies a function in a STRIPPED binary purely by its instruction-stream fingerprint (e.g. sub_4017c0 -> kuna_crc32). The optional strict mode also requires a specific-hash and code-unit-count match for the same record; matching evidence is not identity proof. Requires the Listing (option listing on) and a configured `.fid` DB — a no-op when either is absent. DISABLED by default (real-ELF path only, so every parity gate is byte-identical).
-- **When to flip:** Off (default; no Listing consumer runs and there is zero behavior change). Flip on (with option listing on, and `kuna_fid_db` pointing at a `.fid` database built by `kuna fid build`) to re-identify library functions in a STRIPPED real-ELF target by full-hash fingerprint — renaming a FUN_*/sub_* placeholder back to its known library name. Use strict to require matching specific hash and code-unit count when the database comes from the same link as the target: the specific hash folds in operand values that differ between links, so against a libc.a database strict keeps about 3% of the correct names.
+- **Symptoms:** stripped static-linked library function stays sub_<addr> although its fingerprint is known; no .fid database renames applied in a stripped binary; kuna cannot use a Ghidra .fidb or .fidbf FunctionID database.
+- **What it does:** Run the FID fingerprint matcher (a Listing/xref consumer): the kuna analog of Ghidra's FID (Function-ID) identification analyzer. Over the built Listing, fingerprint each function with the byte-exact operand-masked FNV-1a64 hash (the MessageDigestFidHasher port, driving Sleigh::instruction_mask) and look the full hash up in a kuna `.fid` fingerprint database or a Ghidra `.fidbf`/`.fidb` FunctionID database (named by the `kuna_fid_db` environment variable). A Ghidra record names a function only when its flags allow it and it reaches Ghidra's score threshold of 14.6 code units on its own, without caller/callee scores. When the full-hash bucket collapses to exactly one name (conservative — never guess on a tie), RENAME the matched function — but only when it still carries an engine FUN_*/sub_* placeholder (the label gate; a real .symtab/DWARF name is never overwritten). This re-identifies a function in a STRIPPED binary purely by its instruction-stream fingerprint (e.g. sub_4017c0 -> kuna_crc32). The optional strict mode also requires a specific-hash and code-unit-count match for the same record; matching evidence is not identity proof. Requires the Listing (option listing on) and a configured `.fid` DB — a no-op when either is absent. DISABLED by default, so every parity gate is byte-identical. On a raw image the raw discovery partition supplies the Listing.
+- **When to flip:** Off (default; no Listing consumer runs and there is zero behavior change). Flip on (with option listing on, and `kuna_fid_db` pointing at a `.fid` database built by `kuna fid build`, or at a Ghidra `.fidbf`/`.fidb` such as the stock vs2019_x64.fidbf) to re-identify library functions in a STRIPPED target by full-hash fingerprint — renaming a FUN_*/sub_* placeholder back to its known library name. Use strict to require matching specific hash and code-unit count when the database comes from the same link as the target: the specific hash folds in operand values that differ between links, so against a libc.a database strict keeps about 3% of the correct names.
 - **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-analysis-fid
 - **Example:** `option listing on --option fid on`
 

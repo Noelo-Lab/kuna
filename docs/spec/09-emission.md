@@ -696,6 +696,69 @@ by `tests/stages/kuna-chainassoc.xml`, and
 values under gcc and clang and compares the order of the operands' calls and
 the result with the source for every combination of operand values.
 
+**Loop exit tests as the condition (P9/`condition-form`, `option
+loopexitcond`).** An unoptimized compiler lays `while ((c = f(x)) != -1 &&
+!g(c)) body` out as a head block holding the call and the first exit test, a
+block holding the second test, and the body. The call makes the head complex,
+so `ruleBlockWhileDo` gives the loop overflow syntax and the second test
+prints as the first statement of the body: `while( true ) { c = f(x); if (c
+== -1) break; if (g(c)) break; body }`. Likewise `while (a && b);` is a test of
+`a` that leaves the loop and a bottom test of `b`, which structures as
+`do { if (!a) break; } while (b);`. Under `option loopexitcond`, whose
+default is `on`, `printc.rs (PrintC::emit_block_while_do_c)` and
+`printc.rs (PrintC::emit_block_do_while_c)` print such loops through
+`kuna_loopexitcond.rs (PrintC::emit_exit_fold_loop)` as `while ((c = f(x)) !=
+-1 && !g(c)) { body }` and `while (a && b) {}`; `off` prints them as
+structured. C output only.
+
+`kuna_loopexitcond.rs (PrintC::while_exit_fold)` takes an overflow
+`BlockWhileDo` whose head leaf prints only its test, or one statement and its
+test. The statement must be `x = call(...)`, possibly through a cast or an
+extension, that prints as a plain assignment, and the test's first evaluation
+must read `x` (`kuna_loopexitcond.rs (PrintC::embedded_variable)`): the path
+from the test's root to that read passes only through `!`, casts and
+extensions, the left operand of `&&`/`||`, and comparisons whose other
+operand is a constant. Arithmetic on `x` keeps the loop as it was, since
+`*(int *)((x = f()) + 0x50)` reads worse than the head statement. Then
+the call still runs once before each evaluation of the test, before
+everything else the test reads, because nothing beside it is evaluated in an
+order C leaves open. The leaf's own walk is `printc.rs
+(PrintC::leaf_printed_ops)`, the ops `emit_basic_block_ops` prints. Each
+`if (t) break;` that opens the body, a one-arm `if` whose arm prints as
+`break` and whose test leaf prints only its test (`kuna_loopexitcond.rs
+(PrintC::break_test)`), joins the condition as `&& !t`: `&&` evaluates it on
+exactly the paths that reached it, and a `continue` in the rest of the body
+evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
+(PrintC::do_while_exit_fold)` takes a `BlockDoWhile` whose body is exactly
+such an `if (t) break;` followed by the latch leaf, which prints only its
+test. A loop the `looptest` plan turns keeps that form.
+
+The tests print as `chainassoc` clauses under `COMMA_SEPARATE` and
+`LOOP_CONDITION` (`kuna_loopexitcond.rs (PrintC::emit_exit_tests)`). An exit
+test prints negated under the `FALSEBRANCH` modifier, which
+`printc.rs (PrintC::op_push_ir_inner)` reads at a `CBRANCH` as upstream's
+`opCbranch` does: it flips the branch's boolean sense, so the negation is
+absorbed into a comparison where `check_print_negation` allows and is a `!`
+otherwise. The head statement is not printed on its own line
+(`printc.rs (PrintC::emit_basic_block_ops)` skips `PrintC.exit_embed`'s op);
+the first push of `x` in the head test, in `printc.rs
+(PrintC::push_vn_ir_body)`, prints the statement through
+`printc.rs (PrintC::push_assignment_ir)`, the generic `out = expression` push
+of `emit_expression_ir`, and the operator precedence parenthesizes it:
+`(c = f(x)) != -1`. A test that is the assignment alone keeps its own
+parentheses, `while ((x = f(y)))`, the spelling that says the `=` is meant.
+No p-code changes.
+
+The values are exercised by `tests/stages/kuna-loopexitcond.xml`, and
+`kuna-cli/tests/loopexitcond_round_trip.rs` compiles the printed C of both
+values under gcc and clang at -O0 and -O2 beside the fixture source and
+compares results, buffers, globals and the order of every call on a range of
+inputs. On the decbench corpus `on` makes five more functions GED-perfect and
+none fewer; of the 37 functions whose distance moves, 33 move closer. The four
+that move away each print the condition the source wrote over an empty body,
+`while (...) {}`, which the scorer's graph counts differently from the source's
+`;` or `continue;` body.
+
 `auto` splits everywhere except in two places, which the decbench corpus
 measured as the merged form's own (`kuna_rangetest.rs (PrintC::range_split_site)`).
 One is a loop's condition, where the printer has set `LOOP_CONDITION`. The
