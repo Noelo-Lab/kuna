@@ -126,3 +126,15 @@ regression uses the checked-in library.
 | GNU as | `088a029a6c3c3678b3d11ba33a1379485eff0bc5a673cb5c76ba8677a2feaf9e` |
 | GNU ld | `910b8ebd35ebf7cd10082a1c4ee9222570df1c886561fdc4648059cfe98ac386` |
 | `libforward.so` | `3c321a02fbea26a49c2fda13f65a0a7193819928cf4f0675c27e77a8525ffabe` |
+
+`n64/libbuiltins.so` is built from `n64/builtins.cc` with the same compiler,
+flags and command, replacing the source and output names. GCC declares
+`__builtin_memcpy` and `__builtin_strlen` with linkage names `memcpy` and
+`strlen` but no source position, parameters or result type. The call sites
+reference these declarations, so `copy` checks that they leave the library
+prototypes of `memcpy` and `strlen` in place while `api::record` still binds.
+
+| Input or output | SHA-256 |
+| --- | --- |
+| `builtins.cc` | `b781c1856ebf738f15b5fb18d2a60d4d185394f4423b78adce0b5ba3c2590890` |
+| `libbuiltins.so` | `ca3370ac624e106b9ed49d5b31141a537eaf93be50c7af8786b140c5e4002cc1` |

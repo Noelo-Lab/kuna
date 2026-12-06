@@ -207,6 +207,12 @@ pub(super) fn record(
     if sub.external != Some(true) || sub.low_pc.is_some() || !sub.has_linkage_name {
         return;
     }
+    // GCC declares the builtins and ABI helpers it calls implicitly
+    // (`__builtin_memcpy` as `memcpy`, `__cxa_atexit`) with no source position,
+    // parameters or result type. Such a DIE states no signature to bind or veto.
+    if !sub.source_position && sub.children.is_empty() && !sub.has_type_attribute {
+        return;
+    }
     let name = &sub.linkage_name;
     let Some(entries) = imports.get(name) else {
         return;

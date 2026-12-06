@@ -1,0 +1,24 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": ["{{KUNA}}", "decompile", "{{BIN}}", "copy"],
+  "cwd": "{{WORK}}",
+  "env": {"SLEIGHHOME": "{{SPECS}}"},
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "tests/fixtures/mips-import-flow/n64/libbuiltins.so",
+    "binary_sha256": "ca3370ac624e106b9ed49d5b31141a537eaf93be50c7af8786b140c5e4002cc1",
+    "binary_size": 11080,
+    "binary_source": "in-repo",
+    "in_repo_path": "tests/fixtures/mips-import-flow/n64/libbuiltins.so",
+    "selector": "copy",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {"eq": 0},
+    "stdout_matches": ["\\bmemcpy\\(d,\\s*s,\\s*n\\);", "\\bapi::record\\(\\*d,\\s*1\\);", "return strlen\\(d\\) \\+ n;"]
+  },
+  "notes": "GCC declares __builtin_memcpy and __builtin_strlen without a source position, parameters or result type. Those DIEs state no signature, so the library prototypes of memcpy and strlen keep their arguments while the declared import still binds."
+}
