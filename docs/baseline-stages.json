@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6519,
-    6519
+    6535,
+    6535
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3704,6 +3704,22 @@
     "data:TAILCALLSAVED #2: no tail call is recovered from the argument cleanup",
     "data:TAILCALLSAVED #3: the join block's own arithmetic stays inside the function",
     "data:TAILCALLSAVED #4: the cdecl call whose arguments the add esp,8 discards is kept",
+    "data:TAILMERGE #10: on, wide's eighteen copies behind one wide join keep a call each (pass 1)",
+    "data:TAILMERGE #11: on, two keeps the argument only its first path passes (pass 1)",
+    "data:TAILMERGE #12: on, bump's two done copies stay one call behind sixteen globals (pass 1)",
+    "data:TAILMERGE #13: on, extra keeps a call per path behind its returned rax (pass 1)",
+    "data:TAILMERGE #14: on, unl's two unlocks are one call after tick (pass 1)",
+    "data:TAILMERGE #15: on, f_fp's first path passes the x it was given (pass 1)",
+    "data:TAILMERGE #16: on, f_flt's first path passes the double d it was given (pass 1)",
+    "data:TAILMERGE #1: on, janitor's copies are one unlock after an else if (pass 1)",
+    "data:TAILMERGE #2: off, janitor's early paths print their own unlock (pass 2)",
+    "data:TAILMERGE #3: check's paths keep their own report under on and off (passes 1 and 2)",
+    "data:TAILMERGE #4: all, check's two calls are one (pass 3)",
+    "data:TAILMERGE #5: on, save calls add once with table (pass 1)",
+    "data:TAILMERGE #6: off, save keeps a call per path (pass 2)",
+    "data:TAILMERGE #7: all, save's argument is a local holding table (pass 3)",
+    "data:TAILMERGE #8: on, fan's ten callees each keep a call per path (pass 1)",
+    "data:TAILMERGE #9: on, keeping fan's callees apart takes one restart (pass 1)",
     "data:TERMDUP #4: at the shipped bound 2 a three-term expression is forced explicit and gets its own statement",
     "data:TERMDUP #5: the explicit sum is then read at both multiplicand positions by name",
     "data:TERMDUP #6: `option termdup 3` drops the statement and duplicates the three-term sum at both uses",

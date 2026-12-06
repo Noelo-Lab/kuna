@@ -2969,6 +2969,9 @@ pub(crate) struct AncestorRealistic {
     trial_killed_by_call: bool,
     /// The op whose input the walk scores (a CALL or a RETURN).
     reader: Option<OpId>,
+    /// (kuna `tailmerge`) The reader to score for when the walk starts at
+    /// another op's input: one path's value into a merged call's join.
+    reader_for: Option<OpId>,
     /// Accumulated trial mutations (the C++ mutates `trial` in place during the
     /// walk; collected here and applied by the caller after `execute`).
     set_ind_create_formed: bool,
@@ -2997,6 +3000,7 @@ impl AncestorRealistic {
             trial_size: 0,
             trial_killed_by_call: false,
             reader: None,
+            reader_for: None,
             set_ind_create_formed: false,
             set_cond_exe_effect: false,
             input_fail_reader: None,
@@ -3011,6 +3015,12 @@ impl AncestorRealistic {
     /// movement, read by [`crate::p4_calls::kuna_reloadarg`].
     pub(crate) fn solid_loads(&self) -> &[OpId] {
         &self.solid_loads
+    }
+
+    /// (kuna `tailmerge`) From now on, score the walk's start as an input of
+    /// `reader`.
+    pub(crate) fn read_for(&mut self, reader: OpId) {
+        self.reader_for = Some(reader);
     }
 
     fn solid_at(&mut self, fd: &Funcdata, op: Option<OpId>) -> AncestorCmd {
@@ -3330,8 +3340,10 @@ impl AncestorRealistic {
     /// node.
     fn upon_pop(&mut self, fd: &Funcdata, mut pop_command: AncestorCmd) -> AncestorCmd {
         let top = self.state_stack.len() - 1;
-        let is_multi = fd.obank().get(self.state_stack[top].op).map(|o| o.code())
-            == Some(OpCode::CPUI_MULTIEQUAL);
+        // (kuna `tailmerge`) A walk may start at one input of a MULTIEQUAL
+        // (`read_for`); that first state is the reader, not a branch point.
+        let is_multi = top > 0
+            && fd.obank().get(self.state_stack[top].op).map(|o| o.code()) == Some(OpCode::CPUI_MULTIEQUAL);
         if is_multi {
             let prev = top - 1;
             if pop_command == AncestorCmd::PopFail {
@@ -3400,7 +3412,7 @@ impl AncestorRealistic {
         self.allow_failing_path = allow_fail;
         self.trial_size = trial_size;
         self.trial_killed_by_call = trial_killed_by_call;
-        self.reader = Some(op);
+        self.reader = Some(self.reader_for.unwrap_or(op));
         self.marked_vn.clear();
         self.state_stack.clear();
         self.multi_depth = 0;

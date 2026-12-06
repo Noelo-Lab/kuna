@@ -1416,6 +1416,24 @@ cast `void *`.
 `elf-export-jumps.xml` checks the separate names of an exported x86-64 GOT
 jump and a PLT entry using the same slot, with and without ELF sections.
 
+`kuna-tailmerge.xml` checks option `tailmerge` (default `on`) on gcc -O2
+x86-64, where gcc copies each function's final call into every path. Three
+`jmp unlock` copies print as one `unlock(a0);` after an `if` / `else if`; two
+`report` calls with different arguments keep a call per path; and
+`if (!table) table = make(8); add(v, table);` prints as written, its merged
+argument read from `table`. Under `off` every copy is its own call and
+return; under `all` the two `report` calls merge too, over a local that each
+path sets. Ten callees that each pass different arguments per path are kept
+apart in one restart, within the function's restart budget, and eighteen
+copies of a variadic call behind a join too wide to check keep a call each.
+Two `__printf_chk` copies, only one of which passes a third value, stay
+apart so that path keeps it, and a no-argument call after sixteen global
+updates stays one call. `extra`, declared to return `int8` over a void tail
+callee, still has its two copies with different arguments kept apart.
+`unl`'s two `unlock(p)` copies, one reached with `p` untouched in `rdi`,
+stay one call, and `f_fp` and `f_flt` keep the declared `x` and double `d`
+that only their first path passes on to a variadic callee.
+
 `kuna-mips-exception-pc.xml` checks Octeon EPC readback, the sign-extended
 word and full doubleword stores, consecutive writes, and a write from zero.
 The exception-return paths check both saved PCs, the two Status write widths,

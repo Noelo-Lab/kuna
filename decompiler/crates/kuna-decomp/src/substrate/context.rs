@@ -823,6 +823,10 @@ pub struct ArchContext {
     pub x86_dynamic_elf: bool,
     /// (kuna) `option typevote`; read by [`crate::p5_types::kuna_typevote`].
     pub type_vote: bool,
+    /// (kuna) `option tailmerge`; read by [`crate::p8_structure::kuna_tailmerge`].
+    pub tail_merge: bool,
+    /// (kuna) `option tailmerge on` (not `all`); read by [`crate::p8_structure::kuna_tailmerge`].
+    pub tail_merge_split: bool,
     /// (kuna) `option gobool` mode; read by [`crate::p4_calls::kuna_gobool`].
     /// Copied from the engine `Architecture` in `build_arch_handle`.
     pub go_bool: u8,
@@ -1777,6 +1781,8 @@ impl ArchContext {
             stack_abi_align: 0,
             stack_frame_register: "",
             type_vote: false,
+            tail_merge: false,
+            tail_merge_split: false,
             // (kuna) `option gobool` default auto; copied the same way.
             go_bool: 1,
             // (kuna) `option gowritebarrier` default auto; the real value is

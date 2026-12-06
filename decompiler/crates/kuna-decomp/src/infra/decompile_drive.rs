@@ -1686,6 +1686,14 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
+    if !fd.kuna_tailmerge_dropped.is_empty() {
+        let dropped = &fd.kuna_tailmerge_dropped;
+        arch.commentdb.retain_comments(|c| {
+            c.func_addr != func_addr
+                || !dropped.iter().any(|ad| crate::funcdata::is_tail_call_warning(c.tp, &c.addr, &c.text, ad))
+        });
+    }
     for call in fd.call_specs().iter().filter(|call| call.is_bad_jump_table()) {
         let Some(op) = fd.obank().get(call.get_op()) else { continue; };
         if !op.is_dead() && matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
