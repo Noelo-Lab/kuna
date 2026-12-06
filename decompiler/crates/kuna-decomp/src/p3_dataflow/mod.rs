@@ -36,6 +36,7 @@ pub mod kuna_globalcallstore;
 pub mod kuna_intfloatround;
 pub mod kuna_floatquiet;
 pub mod kuna_mulblob; // (kuna) keep a widened multiply operand a value, not an aggregate
+pub mod kuna_gostringpiece; // (kuna) a Go string argument built from two words stays one value
 pub mod kuna_booleanmask;
 pub mod kuna_ovlesssimplify;
 pub mod kuna_flagcompare;

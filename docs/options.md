@@ -839,6 +839,9 @@ Three tiers:
 | go functions lose source parameters despite dwarf | [`godwarfsig`](#godwarfsig----on--off-default-on) |
 | go identity function decompiles as void | [`godwarfsig`](#godwarfsig----on--off-default-on) |
 | go result parameters appear as inputs | [`godwarfsig`](#godwarfsig----on--off-default-on) |
+| Go string parameter splits into data and length words | [`gostringargs`](#gostringargs----on--off-default-off) |
+| Go call passes a string as two arguments | [`gostringargs`](#gostringargs----on--off-default-off) |
+| Go string literal call shows a raw address and a length | [`gostringargs`](#gostringargs----on--off-default-off) |
 | a CVF Fortran PE32 image keeps a .trace section but its routines print as sub_<addr> | [`cvftrace`](#cvftrace----on--lines--off-default-on) |
 | CVF source file and line comments are missing | [`cvftrace`](#cvftrace----on--lines--off-default-on) |
 | a rust panic call passes a bare address as its last argument | [`panicloc`](#panicloc----on--off-default-on) |
@@ -2734,6 +2737,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** On by default: a Go binary with DWARF keeps its parameter names, pointer types and an identity function's return value. Uses the abi-internal compiler model on little-endian amd64 and the verified AArch64 subset. Stripped or unsupported contracts retain existing inference. Flip off to leave the Go prototypes to inference.
 - **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-angr-go-dwarf-signatures
 - **Example:** `option godwarfsig on`
+
+### `gostringargs` -- on | off, default `off`
+
+- **Symptoms:** Go string parameter splits into data and length words; Go call passes a string as two arguments; Go string literal call shows a raw address and a length.
+- **What it does:** Little-endian amd64 Go ELF only, with godwarfsig on: give each string input that godwarfsig verified (a Go kind-24 descriptor with a byte pointer at offset zero and a signed machine-word length at eight, passed in two consecutive ABIInternal integer registers) one `string` parameter instead of its two words. The parameter is stored as a join of its two registers and carries a reserved `__kuna_go_string` layout with a validated language facet; the whole prototype must reassign to the same registers or the words stay separate. Calls that forward a string pass it whole. In Go output the length word prints as `int64(len(s))` and the data word as `unsafe.StringData(s)`; a header built from separate words is reinterpreted in place through an equivalent `struct { data *byte; len int64 }` view, and a constant header in read-only data prints as its exact literal, so no conversion can panic and byte loops stay byte loops. C and Rust print the struct and its fields. String results, slices, interfaces, stack-placed strings, hidden-context functions and other architectures are unchanged.
+- **When to flip:** Turn on to read a Go function with DWARF as `func Length(s string) uint64` with `len(s)` and string-literal calls, instead of separate `s_data`/`s_len` words. Requires godwarfsig (on by default) and the abi-internal model on amd64; inert elsewhere. Off (the default) keeps the two-word declarations.
+- **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-angr-go-string-args
+- **Example:** `option gostringargs on`
 
 ### `cvftrace` -- on | lines | off, default `on`
 

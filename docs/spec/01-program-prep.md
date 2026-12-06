@@ -4607,8 +4607,24 @@ moves.
   declaration clears that record even when all displayed physical types and
   names agree. P9 may use it for a guarded byte read after checking the
   effective definition. The imported definition and all calls keep their
-  physical words. Slice layouts, string results, and grouping these inputs
-  into a source-level parameter remain outside this arm.
+  physical words. Slice layouts and string results remain outside this arm.
+
+  With `gostringargs` on (default off), an accepted contract with string
+  inputs is regrouped before it is committed
+  (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_godwarfsig/kuna_gostringargs.rs`).
+  Each string becomes one parameter named for its source formal, typed by the
+  reserved 16-byte struct `__kuna_go_string` (`str` at zero with the data
+  word's type, `len` at eight with the length word's type) and stored as the
+  join of its length and data registers, high piece first. The struct is
+  interned once with a `GoStringArgument` language facet; an existing type of
+  that name is reused only with that facet and the exact layout, and a facet
+  without its type refuses. The grouped prototype must then reassign through
+  the ordinary model to the same result storage, the same register for every
+  scalar input, and, for each string, a join of exactly the two eight-byte
+  processor registers the verified words occupied. Any difference, explicit
+  storage already present, or varargs keeps the two-word contract. A grouped
+  function records no single-string entry for `gostringindex`, so P9's guarded
+  `unsafe.String` index form does not apply to it.
 
   Paired results are part of this importer (formerly the separate
   `gopairreturns` option) and follow the target-gated `godwarfsig` default.

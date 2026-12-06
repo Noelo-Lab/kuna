@@ -3207,6 +3207,17 @@ site and survives a flow restart. An existing caller or callee contract that
 conflicts with this proof, or an explicit call-site override, takes precedence.
 Callers without the owned boolean result keep their ordinary recovery.
 
+### Go string arguments
+
+With `gostringargs` on, a verified amd64 Go string input is one locked
+parameter in joined storage (§1). P4 adds nothing for it: heritage splits
+the join into its length and data registers at the function entry and at
+every call to the function, so a caller passes one 16-byte argument built as
+`PIECE(len, data)`, and a function that forwards its own string passes the
+same joined value on. A call whose callee has no grouped prototype keeps its
+two words. An explicit function or call-site prototype keeps precedence and
+the arity it declares.
+
 ### Caller-proved big-endian pair returns
 
 The `callwide` option (`off|on`, default **off**) adds positive caller evidence

@@ -1337,6 +1337,10 @@ impl Rule for RulePieceStructure {
             Err(_) => return 0,
         };
 
+        // (kuna `gostringargs`) A Go string argument built from two words stays one value.
+        if crate::p3_dataflow::kuna_gostringpiece::declines_piece(data, op, &ct) {
+            return 0;
+        }
         if code(data, op) == OpCode::CPUI_INT_ZEXT {
             // (kuna `mulblob`) A widened multiply operand is a value, not an
             // aggregate: leave the extension alone so it prints as ZEXT816(x).

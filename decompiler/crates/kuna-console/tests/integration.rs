@@ -566,6 +566,8 @@ mod verify_outlang_go;
 mod verify_godwarfsig;
 #[path = "verify_gopairreturns.rs"]
 mod verify_gopairreturns;
+#[path = "verify_gostringargs.rs"]
+mod verify_gostringargs;
 #[path = "verify_gointerror.rs"]
 mod verify_gointerror;
 
