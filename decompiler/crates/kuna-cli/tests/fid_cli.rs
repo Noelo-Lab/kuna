@@ -292,6 +292,41 @@ fn query_keeps_the_cli_contract_for_addresses_usage_errors_and_closed_pipes() {
 }
 
 #[test]
+fn raw_arm_fid_hashes_a_thumb_callee_in_the_mode_discovery_paints() {
+    use object::{Object, ObjectSection};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let specs = common::repo_root().join("specs");
+    let object = common::fixture("fid_thumb_probe.o");
+    let db = scratch.path().join("arm.fid");
+    let build = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["fid", "build", &object, "-o"]).arg(&db)
+        .args(["--lang", "ARM:LE:32:v8", "--cspec", "default"])
+        .env("SLEIGHHOME", &specs).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+
+    let object_bytes = std::fs::read(object).unwrap();
+    let file = object::File::parse(&*object_bytes).unwrap();
+    // An A32 caller at 0x4000 enters the Thumb probe at 0x4008 with BLX.
+    let mut image = vec![0x00, 0x00, 0x00, 0xfa, 0x1e, 0xff, 0x2f, 0xe1];
+    image.extend_from_slice(file.section_by_name(".text").unwrap().data().unwrap());
+    let binary = scratch.path().join("mixed.bin");
+    std::fs::write(&binary, &image).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .arg("functions").arg(&binary)
+        .args(["--raw-image", "--target", "ARM:LE:32:v8", "--base", "0x4000", "--isa", "arm"])
+        .args(["--entry", "0x4000", "--option", "listing", "on", "--option", "fid", "on", "--json"])
+        .env("SLEIGHHOME", &specs).env("kuna_fid_db", &db).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let probe = listed["functions"].as_array().unwrap().iter()
+        .find(|function| function["address_hex"] == "0x4008")
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(probe["name"], "thumb_probe", "{listed}");
+}
+
+#[test]
 fn raw_thumb_fid_uses_explicit_mapping_for_query_and_naming() {
     use object::{Object, ObjectSection};
 

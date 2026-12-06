@@ -244,6 +244,9 @@ mod dos_exit_cli;
 #[path = "dos_extent_cli.rs"]
 mod dos_extent_cli;
 
+#[path = "raw_arm_discovery.rs"]
+mod raw_arm_discovery;
+
 #[path = "raw_thumb_extent.rs"]
 mod raw_thumb_extent;
 

@@ -39,10 +39,11 @@ use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
 use kuna_decomp::kuna_fasthash::FxHashSet;
-use kuna_sleigh::translate::Translate;
+use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
+use kuna_sleigh::translate::{PcodeEmit, Translate};
 
 use crate::listing::classify::classify;
-use crate::listing::decode::decode_one;
+use crate::listing::decode::decode_ops;
 use crate::listing::kuna_dosexit::{self, DosExits};
 use crate::listing::kuna_mzsweep::{self, MzEvidence, SweepRun};
 use crate::listing::kuna_rawextent;
@@ -58,8 +59,11 @@ pub struct RawDiscovery {
     pub flow_ends: Option<BTreeMap<u64, u64>>,
     /// Evidence for reads of direct Thumb call results.
     pub call_returns: kuna_decomp::kuna_callerreads::RawThumbCallReturns,
+    /// Bounded mode changes reached through the raw ARM32 seeds' control flow.
+    pub mode_paints: Vec<crate::pass::ContextPaint>,
     /// The instruction/function partition, when there was anything to walk
-    /// and no entry-only ARM32 declaration resumed (consumed) it.
+    /// and no entry-only ARM32 declaration resumed (consumed) it. A raw ARM32
+    /// input's partition is decoded in the modes `mode_paints` gives.
     pub listing: Option<Listing>,
 }
 
@@ -79,6 +83,9 @@ pub struct RawDiscovery {
 ///
 /// Mapped ARM32 `assertion_roots` can supply private extent evidence after
 /// the ordinary partition; they cannot publish entries or affect its decode.
+/// Every `declared` function start (sorted) bounds the raw ARM32 mode spans
+/// as an entry does, without being published.
+#[allow(clippy::too_many_arguments)]
 pub fn discover(
     arch: &Architecture,
     translate: &dyn Translate,
@@ -86,6 +93,7 @@ pub fn discover(
     exec_ranges: &[(u64, u64)],
     seeds: &[u64],
     mut assertion_roots: BTreeSet<u64>,
+    declared: &[u64],
     mz: Option<&MzEvidence>,
 ) -> RawDiscovery {
     if seeds.is_empty() || exec_ranges.is_empty() {
@@ -94,8 +102,17 @@ pub fn discover(
             dos_exits: DosExits::default(),
             flow_ends: None,
             call_returns: Default::default(),
+            mode_paints: Vec::new(),
             listing: None,
         };
+    }
+    if mz.is_none() {
+        let arm = super::kuna_rawarmdiscover::discover(
+            arch, translate, code_space, exec_ranges, seeds, &mut assertion_roots, declared,
+        );
+        if let Some(arm) = arm {
+            return arm;
+        }
     }
     let arm32 = crate::loadimage_object::is_arm32_language(&arch.archid);
     let thumb = arm32 && arch.input_arm_isa_override && arch.with_context_db(|db| {
@@ -103,7 +120,7 @@ pub fn discover(
     }) == Some(1);
     let mut roots: Vec<u64> = seeds.to_vec();
     roots.extend(crate::loader::kuna_realmodecs::without_commits(arch, translate, || {
-        let swept = sweep_call_targets(translate, code_space, exec_ranges, mz);
+        let swept = sweep_call_targets(translate, code_space, exec_ranges, mz, || {});
         match mz {
             Some(mz) => swept
                 .into_iter()
@@ -141,42 +158,63 @@ pub fn discover(
         Default::default()
     };
     let mut partition = Some(listing);
-    if arm32 && !assertion_roots.is_empty() {
-        let listing = partition.as_ref().expect("raw partition listing");
-        assertion_roots.retain(|entry| roots.binary_search(entry).is_err());
-        remove_discovered_roots(listing, &roots, &mut assertion_roots);
-        if !assertion_roots.is_empty() {
-            // Continue instead of redecoding the ordinary bodies, and discard
-            // the extra roots' context commits when done with their extents.
-            // The resumed walk consumes the partition, so none is returned.
-            if let Some(_scope) = translate.decode_context_scope() {
-                let listing = partition.take().expect("raw partition listing");
-                let declared: Vec<_> = assertion_roots.iter().copied().collect();
-                let resumed = super::walk::WalkState {
-                    insns: listing.insns,
-                    refs: Vec::new(),
-                    funcs: listing.funcs,
-                    stack_callback_refs: BTreeMap::new(),
-                    mode_runs: Vec::new(),
-                };
-                let evidence = Listing::build_raw_resuming(
-                    arch, translate, code_space, exec_ranges, &declared,
-                    ListingDetail::PARTITION_ONLY, Some(resumed),
-                );
-                let mut bounds = out.clone();
-                bounds.extend(&declared);
-                bounds.sort_unstable();
-                bounds.dedup();
-                let ends = kuna_rawextent::measure_arm(
-                    arch, translate, code_space, &evidence, &bounds, Some(&assertion_roots),
-                );
-                if !ends.is_empty() {
-                    flow_ends.get_or_insert_with(BTreeMap::new).extend(ends);
-                }
-            }
-        }
+    if arm32 {
+        measure_declared_roots(
+            arch, translate, code_space, exec_ranges, &mut partition, &roots, &out, assertion_roots,
+            &mut flow_ends,
+        );
     }
-    RawDiscovery { entries: out, dos_exits, flow_ends, call_returns, listing: partition }
+    RawDiscovery { entries: out, dos_exits, flow_ends, call_returns, mode_paints: Vec::new(), listing: partition }
+}
+
+/// Measure the extents of mapped ARM32 `assertion_roots` that the partition
+/// built from `roots` neither starts nor calls, and add them to `flow_ends`.
+/// `entries` is the inventory, ascending. Measuring resumes (consumes) the
+/// partition, leaving `None`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn measure_declared_roots(
+    arch: &Architecture,
+    translate: &dyn Translate,
+    code_space: &Rc<AddrSpace>,
+    exec_ranges: &[(u64, u64)],
+    partition: &mut Option<Listing>,
+    roots: &[u64],
+    entries: &[u64],
+    mut assertion_roots: BTreeSet<u64>,
+    flow_ends: &mut Option<BTreeMap<u64, u64>>,
+) {
+    let Some(listing) = partition.as_ref() else { return };
+    assertion_roots.retain(|entry| roots.binary_search(entry).is_err());
+    remove_discovered_roots(listing, roots, &mut assertion_roots);
+    if assertion_roots.is_empty() {
+        return;
+    }
+    // Continue instead of redecoding the ordinary bodies, and discard
+    // the extra roots' context commits when done with their extents.
+    let Some(_scope) = translate.decode_context_scope() else { return };
+    let listing = partition.take().expect("raw partition listing");
+    let declared: Vec<_> = assertion_roots.iter().copied().collect();
+    let resumed = super::walk::WalkState {
+        insns: listing.insns,
+        refs: Vec::new(),
+        funcs: listing.funcs,
+        stack_callback_refs: BTreeMap::new(),
+        mode_runs: Vec::new(),
+    };
+    let evidence = Listing::build_raw_resuming(
+        arch, translate, code_space, exec_ranges, &declared,
+        ListingDetail::PARTITION_ONLY, Some(resumed),
+    );
+    let mut bounds = entries.to_vec();
+    bounds.extend(&declared);
+    bounds.sort_unstable();
+    bounds.dedup();
+    let ends = kuna_rawextent::measure_arm(
+        arch, translate, code_space, &evidence, &bounds, Some(&assertion_roots),
+    );
+    if !ends.is_empty() {
+        flow_ends.get_or_insert_with(BTreeMap::new).extend(ends);
+    }
 }
 
 /// Remove declaration-only candidates already called by the ordinary
@@ -221,11 +259,12 @@ fn remove_discovered_roots(listing: &Listing, roots: &[u64], deferred: &mut BTre
 /// [`discover`] runs it with x86 real-mode segment commits masked off
 /// ([`crate::loader::kuna_realmodecs::without_commits`]): a branch decoded from
 /// data must not move the segment the code after its target decodes in.
-fn sweep_call_targets(
+pub(super) fn sweep_call_targets(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
     exec_ranges: &[(u64, u64)],
     mz: Option<&MzEvidence>,
+    mut observe_decode: impl FnMut(),
 ) -> Vec<u64> {
     // An instruction can never start off the language's alignment, so that is
     // both the smallest honest resynchronization step and the one that keeps a
@@ -233,36 +272,59 @@ fn sweep_call_targets(
     // requirement, which is what `get_alignment` documents.
     let step = translate.translate_base().get_alignment().max(1) as u64;
     let mut out: Vec<u64> = Vec::new();
+    let mut ops = Vec::new();
     for &(lo, hi) in exec_ranges {
         let mut vma = lo;
         let mut run = SweepRun::default();
         while vma < hi {
-            let Ok(decoded) = decode_one(translate, vma, code_space, false, false) else {
+            let before = out.len();
+            let len = match mz {
+                Some(_) => decode_ops(translate, vma, code_space, &mut ops),
+                None => translate.one_instruction(
+                    &mut CallTargets { entries: &mut out, ranges: exec_ranges },
+                    &Address::new(Rc::clone(code_space), vma),
+                ).map(|len| len.max(0) as u32),
+            };
+            observe_decode();
+            let Ok(len @ 1..) = len else {
+                out.truncate(before);
                 run.undecodable();
                 vma = next_aligned(vma, step);
                 continue;
             };
-            if decoded.len == 0 {
-                run.undecodable();
-                vma = next_aligned(vma, step);
-                continue;
+            if let Some(mz) = mz {
+                let c = classify(&ops, vma, len);
+                if run.step(mz, vma, len, &c.flow) {
+                    out.extend(c.calls().iter().copied().filter(|t| in_ranges(exec_ranges, *t)));
+                }
             }
-            let c = classify(&decoded.ops, vma, decoded.len);
-            let counts = match mz {
-                Some(mz) => run.step(mz, vma, decoded.len, &c.flow),
-                None => c.flow.is_call,
-            };
-            if counts {
-                out.extend(
-                    c.calls().iter().copied().filter(|t| in_ranges(exec_ranges, *t)),
-                );
-            }
-            vma = vma.saturating_add(u64::from(decoded.len));
+            vma = vma.saturating_add(u64::from(len));
         }
     }
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The plain sweep consumes only direct call targets; avoid copying and
+/// classifying the other p-code the translator emits for each instruction.
+struct CallTargets<'a> {
+    entries: &'a mut Vec<u64>,
+    ranges: &'a [(u64, u64)],
+}
+
+impl PcodeEmit for CallTargets<'_> {
+    fn dump(&mut self, _addr: &Address, op: OpCode, _out: Option<&VarnodeData>, inputs: &[VarnodeData]) {
+        if op != OpCode::CPUI_CALL {
+            return;
+        }
+        if let Some(addr) = inputs.first().map(VarnodeData::get_addr) {
+            let target = addr.get_offset();
+            if !addr.is_constant() && in_ranges(self.ranges, target) {
+                self.entries.push(target);
+            }
+        }
+    }
 }
 
 /// The next address strictly after `vma` that is a multiple of `step`.
