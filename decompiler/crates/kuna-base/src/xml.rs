@@ -2433,7 +2433,8 @@ mod tests {
         // and kuna-stackalloc / a runtime stack reservation lowers to __builtin_alloca under stackalloc on
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
         // and kuna-smodpow2-thumb / gcc's Thumb conditional-negate signed remainder by a power of two
-        assert_eq!(count, 1047, "corpus file count drifted");
+        // and kuna-x86-vector-extract / the VEX and EVEX element extracts write the register and element they name
+        assert_eq!(count, 1048, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
