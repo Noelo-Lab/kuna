@@ -2425,8 +2425,13 @@ mod tests {
         // and kuna-gotslotnoreturn / a wrapper of a no-return import called through its GOT slot is no-return
         // and kuna-preparedreturn / a value prepared for the return is no argument of a callee that takes none
         // and kuna-mipsimportdecl / a linked MIPS call site identifies its import's declaration
+        // and kuna-loopexitcond / the exit tests that open a loop print as its condition (option loopexitcond)
+        // and kuna-nullelse / a null default set before a test prints as its else arm (option nullelse)
+        // and the N64 and N32 Octeon exception PC regressions
+        // and kuna-guardfold / a computed limit test joins the identical-return guard before it (option guardfold)
+        // and kuna-stackalloc / a runtime stack reservation lowers to __builtin_alloca under stackalloc on
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
-        assert_eq!(count, 1039, "corpus file count drifted");
+        assert_eq!(count, 1045, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -356,26 +356,31 @@ fn function_bounds(
     Ok((addr, size))
 }
 
-/// Resolve only the final entry-only declarations for private ARM extent
-/// measurement. Flags precede assertions, just as in the ordinary replay.
+/// Resolve the final entry-only declarations for private ARM extent
+/// measurement, and every declared start (sorted), which bounds the raw ARM
+/// mode spans. Flags precede assertions, just as in the ordinary replay.
 pub(crate) fn raw_extent_roots(
     prog: &ConsoleProgram,
     flags: impl Iterator<Item = (u64, Option<u64>)>,
-) -> BTreeSet<u64> {
+) -> (BTreeSet<u64>, Vec<u64>) {
     let mut roots = BTreeSet::new();
+    let mut starts = Vec::new();
     let assertions = prog.assertions().iter().filter_map(|directive| match &directive.body {
         Body::Function { start, end, .. } => Some((*start, *end)),
         _ => None,
     });
     for (start, end) in flags.chain(assertions) {
         let Ok((addr, size)) = function_bounds(prog, start, end) else { continue };
+        starts.push(addr.get_offset());
         if size == 0 {
             roots.insert(addr.get_offset());
         } else {
             roots.remove(&addr.get_offset());
         }
     }
-    roots
+    starts.sort_unstable();
+    starts.dedup();
+    (roots, starts)
 }
 
 /// Scale a user address without treating its low bit as a function state bit.

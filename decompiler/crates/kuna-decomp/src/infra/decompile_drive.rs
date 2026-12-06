@@ -78,6 +78,51 @@ impl FlowEnvironment for ArchFlowEnv {
         self.ppc32_lr.is_some_and(|lr| crate::kuna_ppc32lrflow::is_lr_return(fd, op, lr))
     }
 
+    fn octeon_saved_pcs(&self, site: &Address) -> Option<[kuna_base::space::VarnodeStorage; 2]> {
+        // The remote front end identifies its language by a session number.
+        self.arch().userops.get_op_by_name(b"octeon_sync")?;
+        let translate = self.arch().translate();
+        let loader = translate.loader_rc();
+        let mut image = loader.try_borrow_mut().ok()?;
+        let mut word = [0; 4];
+        let saved = image.read_window();
+        let read = image.load_fill(&mut word, site);
+        if let Some(window) = saved { image.restore_read_window(window); }
+        read.ok()?;
+        if !matches!(u32::from_be_bytes(word), 0x4200_0018 | 0x4200_0058) {
+            return None;
+        }
+        drop(image);
+        Some([translate.get_register("EPC").ok()?, translate.get_register("ErrorEPC").ok()?])
+    }
+
+    fn octeon_resume_span(&self, entry: &Address) -> Option<u32> {
+        let translate = self.arch().translate();
+        let loader = translate.loader_rc();
+        let window = loader.try_borrow().ok()?.read_window();
+        let _context = translate.decode_context_scope();
+        let mut collector = RawOpCollector { ops: Vec::new(), ended: false };
+        let space = entry.get_space()?;
+        let span = octeon_block_span(entry.get_offset(), |offset| {
+            collector.ops.clear();
+            let at = Address::new(space.clone(), offset);
+            let step = translate.one_instruction(&mut collector, &at).ok()?;
+            let transfer = collector.ops.iter().any(|op| match op.code {
+                OpCode::CPUI_RETURN | OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND | OpCode::CPUI_CALL => true,
+                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => op.ins.first().is_some_and(|to| {
+                    // A delayed jump may target the instruction just after its slot.
+                    // A four-byte MOVZ can only skip to its own fall-through here.
+                    to.space.as_ref().is_some_and(|dest| dest.get_index() == space.get_index())
+                        && (step == 8 || Some(to.offset) != offset.checked_add(step as u64))
+                }),
+                _ => false,
+            });
+            Some((step, collector.ops.len(), transfer))
+        });
+        if let Some(saved) = window { loader.borrow_mut().restore_read_window(saved); }
+        span
+    }
+
     fn is_isa_mode_switch(&self, index: u64) -> bool {
         self.arch()
             .userops
@@ -808,6 +853,38 @@ impl ArchFlowEnv {
             self.return_discard_memo.borrow_mut().insert(k, verdict);
         }
         verdict
+    }
+}
+
+/// Count complete fixed-width Octeon instructions and folded delay slots.
+fn octeon_block_span(entry: u64, mut decode: impl FnMut(u64) -> Option<(i32, usize, bool)>) -> Option<u32> {
+    let mut bytes = 0;
+    let mut remaining_ops = 256_usize;
+    for _ in 0..64 {
+        let (step, ops, transfer) = decode(entry.checked_add(u64::from(bytes))?)?;
+        if !matches!(step, 4 | 8) { return None; }
+        remaining_ops = remaining_ops.checked_sub(ops)?;
+        bytes += step as u32;
+        if transfer { return Some(bytes); }
+    }
+    None
+}
+
+#[cfg(test)]
+mod octeon_span_tests {
+    use super::octeon_block_span;
+
+    #[test]
+    fn validates_the_final_instruction_before_accepting_a_transfer() {
+        for (step, ops, expected) in [(4, 255, Some(8)), (8, 255, Some(12)), (8, 256, None), (0, 1, None), (12, 1, None)] {
+            assert_eq!(octeon_block_span(0x1000, |at| Some(if at == 0x1000 {
+                (4, 1, false)
+            } else {
+                (step, ops, true)
+            })), expected);
+        }
+        assert_eq!(octeon_block_span(0, |at| Some((4, 1, at == 63 * 4))), Some(256));
+        assert_eq!(octeon_block_span(0, |_| Some((4, 1, false))), None);
     }
 }
 
@@ -1603,6 +1680,8 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
 /// It is published ahead of the pipeline's own comments, as flow published it,
 /// so a pipeline warning at the same address keeps printing after it.
 fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
+    // (kuna `stackalloc`) Only the final pass's recovery notes are stated.
+    fd.publish_stack_alloc_notes();
     if !arch.kuna_drive_publishes() {
         return;
     }
@@ -2365,6 +2444,7 @@ fn decompile_func_full_with_objects_inner(
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
+                       withdrawn: Option<&Option<String>>,
                        condstmts_seed: &std::collections::BTreeSet<Address>,
                        elfmain: Option<&crate::kuna_elfmaindecl::Runtime>,
                        latch_join: bool,
@@ -2389,6 +2469,9 @@ fn decompile_func_full_with_objects_inner(
         fd.set_kuna_record_names(record_names);
         if unguarded {
             fd.withdraw_stack_store_guard();
+        }
+        if withdrawn.is_some() {
+            fd.withdraw_stack_alloc();
         }
         fd.set_condstmts_seed(condstmts_seed.clone());
         fd.kuna_latch_join_withdrawn = !latch_join;
@@ -2597,6 +2680,9 @@ fn decompile_func_full_with_objects_inner(
         match res {
             Ok(r) => {
                 r?;
+                if let Some(Some(note)) = withdrawn {
+                    fd.warning_header(note);
+                }
                 Ok(fd)
             }
             Err(payload) => {
@@ -2626,25 +2712,45 @@ fn decompile_func_full_with_objects_inner(
             let result = loop {
                 let latch_join = joined.is_none();
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
-                // guard needs is analyzed again from scratch without it.
+                // guard needs is analyzed again from scratch without it. (kuna
+                // `stackalloc`) So is one whose allocation recovery changed the analysis
+                // but declined, keeping only the reason. (kuna `condstmts`) A function
+                // whose final structure folded a block over the cap is analyzed again
+                // with that block complex from the first structuring on. Every analysis
+                // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
                 let mut unguarded = false;
-                let mut result = match attempt(prefollowed.take(), false, &seed, elfmain, latch_join, chain_any) {
-                    Ok(fd) if fd.stack_store_guard_spoiled() => {
-                        unguarded = true;
-                        attempt(None, true, &seed, elfmain, latch_join, chain_any)
-                    }
-                    other => other,
-                };
-                // (kuna `condstmts`) A function whose final structure folded a block over the
-                // cap is analyzed again with that block complex from the first structuring on.
-                for _ in 0..crate::p8_structure::kuna_condstmts::MAX_REATTEMPTS {
+                let mut withdrawn: Option<Option<String>> = None;
+                let mut reattempts = 0;
+                let mut result =
+                    attempt(prefollowed.take(), false, None, &seed, elfmain, latch_join, chain_any);
+                loop {
                     let Ok(fd) = &result else { break };
-                    let Some(next) = crate::p8_structure::kuna_condstmts::next_seed(fd) else { break };
-                    seed = next;
-                    match attempt(None, unguarded, &seed, elfmain, latch_join, chain_any) {
-                        Ok(fd) => result = Ok(fd),
-                        Err(_) => break,
+                    // A failed guard or withdrawal reattempt replaces the analysis (a
+                    // declined one stopped early); a failed structuring retry keeps it.
+                    // The guard is judged on the first analysis only, as before.
+                    let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
+                    let replace_on_error =
+                        if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
+                            unguarded = true;
+                            true
+                        } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
+                            withdrawn = fd.stack_alloc_spoiled().map(|note| note.map(str::to_owned));
+                            true
+                        } else if let Some(next) = (reattempts
+                            < crate::p8_structure::kuna_condstmts::MAX_REATTEMPTS)
+                            .then(next_seed)
+                            .flatten()
+                        {
+                            seed = next;
+                            reattempts += 1;
+                            false
+                        } else {
+                            break;
+                        };
+                    match attempt(None, unguarded, withdrawn.as_ref(), &seed, elfmain, latch_join, chain_any) {
+                        Err(_) if !replace_on_error => break,
+                        next => result = next,
                     }
                 }
                 match joined.take() {

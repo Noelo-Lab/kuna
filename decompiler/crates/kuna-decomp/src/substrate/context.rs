@@ -1171,6 +1171,14 @@ pub struct ArchContext {
     pub stack_alias_deadstore: bool,
     /// Operation-specific typed views over shared physical frame storage.
     pub stack_views: bool,
+    /// Opt-in dynamic stack allocation.
+    pub stack_alloc: bool,
+    /// C output can represent proved native restoration with a lexical VLA scope.
+    pub stack_alloc_scopes: bool,
+    /// The target passes every variadic argument on the stack (Apple arm64),
+    /// so a variadic tail stored through a lowered allocation starts at the
+    /// call's stack pointer. Read by `stackalloc`.
+    pub stack_alloc_stacked_varargs: bool,
     /// (kuna `libcnames`) Name locals from the library calls they meet.
     /// See [`crate::kuna_libcnames`].
     pub libc_names: bool,
@@ -1376,6 +1384,9 @@ pub struct ArchContext {
     /// (kuna) `iteregion auto` -- the recorded conditional values decide an
     /// unoptimized function ([`crate::p8_structure::kuna_o0select`]).
     pub iteregion_record: bool,
+    /// (kuna) `nullelse`: a null default set before a test prints as the
+    /// test's `else` arm ([`crate::p8_structure::kuna_nullelse`]).
+    pub null_else: bool,
     /// (kuna) `iteexpr`: extend iteregion to computed-expression diamond arms (see
     /// `Architecture::iteexpr`).  Per-function snapshot copy.
     pub iteexpr: bool,
@@ -1877,6 +1888,9 @@ impl ArchContext {
             array_size: 0,               // arraysize (Architecture::reset_defaults sets the shipped default)
             stack_alias_deadstore: false,
             stack_views: false, // stackviews (opt-in)
+            stack_alloc: false, // stackalloc (opt-in)
+            stack_alloc_scopes: false,
+            stack_alloc_stacked_varargs: false,
             libc_names: false, // libcnames; set from the Architecture
             devectorize_reduction: false, // devectorize (opt-in default-off)
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
@@ -1923,6 +1937,7 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
+            null_else: false,             // nullelse
             iteexpr: false,               // iteexpr (computed-arm ?: extension, default-off)
             iteboolean: false,            // iteboolean (0/1 select -> boolean assignment)
             store_sink: false,            // storesink

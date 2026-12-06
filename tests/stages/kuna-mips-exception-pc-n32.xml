@@ -1,0 +1,26 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:64:octeon-32addr:default">
+<!-- Both saved PCs receive the sign-extended result of LUI followed by ORI. -->
+<bytechunk space="ram" offset="0x80001000" readonly="true">
+3c088000 35081020 40a87000 40a8f000 000000c0 42000018 00000000 00000000
+3402002a 03e00008 00000000
+</bytechunk>
+<symbol space="ram" offset="0x80001000" name="resume_shared"/>
+<!-- ORI / DSLL / ORI constructs a zero-extended high address. -->
+<bytechunk space="ram" offset="0x80002000" readonly="true">
+34088000 00084438 35082020 40a87000 40a8f000 000000c0 42000018 00000000
+3402002b 03e00008 00000000
+</bytechunk>
+<symbol space="ram" offset="0x80002000" name="resume_noncanonical"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>lo fu resume_shared</com><com>decompile</com><com>print C</com>
+<com>lo fu resume_noncanonical</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="An unknown exception level can resume at a common canonical N32 PC" min="1" max="1">return 0x2a;</stringmatch>
+<stringmatch name="The N32 guard compares the full sign-extended saved PC" min="1" max="1">if \(v[0-9]+ == (-0x7fffefe0|0xffffffff80001020)\)</stringmatch>
+<stringmatch name="A zero-extended high N32 PC cannot reach its low-word alias" min="0" max="0">return 0x2b;</stringmatch>
+<stringmatch name="A noncanonical N32 PC still transfers to the sampled value" min="1" max="1">\(\*\(void \(\*\)\(void\)\)v2\)\(\);</stringmatch>
+</decompilertest>
