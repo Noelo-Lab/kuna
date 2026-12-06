@@ -10,8 +10,18 @@
 //! is cast to the variable's type, as the truncating read of a member
 //! already is (`PrintC::pushPartialSymbol`, the `finalcast` of
 //! `printc.cc:2094`).
+//!
+//! A member declared `void *` (`msghdr::msg_control`) that the op
+//! dereferences or steps through is cast too: `*message.msg_control` is not C.
+//! The cast is to a pointer to what the op reads or writes through it, or to
+//! the variable's own pointer type where the op steps through it.
 
-use crate::dtype::{type_metatype, Datatype};
+use std::rc::Rc;
+
+use crate::context::{OpId, VarnodeId};
+use crate::dtype::{type_metatype, Datatype, TypeFactory};
+use crate::funcdata::Funcdata;
+use kuna_num::opcodes::OpCode;
 
 /// Does a read of a member declared `member` yield the other signedness than
 /// the integer type `value` of the variable printed through it?
@@ -19,6 +29,41 @@ pub(crate) fn changes_sign(value: &Datatype, member: &Datatype) -> bool {
     use type_metatype::{TYPE_INT, TYPE_UINT};
     let (v, m) = (value.get_metatype(), member.get_metatype());
     value.get_size() == member.get_size() && matches!((v, m), (TYPE_INT, TYPE_UINT) | (TYPE_UINT, TYPE_INT))
+}
+
+/// The pointer type a read of a member declared `member` must be cast to, as
+/// input `slot` of `op`: a pointer to the value a LOAD reads or a STORE writes
+/// through it, and the variable's own pointer type where a PTRADD or PTRSUB
+/// steps through it. `None` unless the member is `void *`, and for every other
+/// read, which C converts from `void *` implicitly.
+pub(crate) fn void_member_access(
+    fd: &Funcdata,
+    types: &dyn TypeFactory,
+    member: &Datatype,
+    vn: VarnodeId,
+    op: OpId,
+    slot: i32,
+) -> Option<Rc<Datatype>> {
+    let points_at = |t: &Datatype| (t.get_metatype() == type_metatype::TYPE_PTR).then(|| t.get_ptr_to()).flatten();
+    let sized = |t: &Datatype| t.get_metatype() != type_metatype::TYPE_VOID && t.get_size() > 0;
+    if !points_at(member).is_some_and(|m| m.get_metatype() == type_metatype::TYPE_VOID) {
+        return None;
+    }
+    let o = fd.obank().get(op)?;
+    let type_of = |v: Option<VarnodeId>| v.and_then(|v| fd.vbank().get(v)).map(|v| Rc::clone(v.get_type()));
+    let accessed = match (o.code(), slot) {
+        (OpCode::CPUI_LOAD, 1) => type_of(o.get_out())?,
+        (OpCode::CPUI_STORE, 1) => type_of(o.get_in(2))?,
+        (OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB, 0) => {
+            let own = type_of(Some(vn))?;
+            return (own.get_size() == member.get_size() && points_at(&own).is_some_and(|p| sized(&p))).then_some(own);
+        }
+        _ => return None,
+    };
+    if !sized(&accessed) {
+        return None;
+    }
+    types.get_type_pointer(member.get_size(), accessed, member.get_word_size().unwrap_or(1)).ok()
 }
 
 #[cfg(test)]

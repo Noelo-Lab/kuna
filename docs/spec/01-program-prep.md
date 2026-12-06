@@ -4149,15 +4149,20 @@ moves.
   *The shells stay incomplete, and the names are bare.* `type_incomplete` stays
   set on the sized shell so the project exporter declares it
   `typedef struct FILE FILE; /* opaque */` rather than as a struct with a width
-  and no members. The names are the bare DWARF spelling (`stat`, not
-  `struct stat`) because that is what the printer spells for a named base and
-  what that same `typedef` makes valid C. What that buys in the header it spends
+  and no members. The names are the bare DWARF spelling (`FILE`, `tm`, not
+  `struct tm`) because that is what the printer spells for a named base and
+  what that same `typedef` makes valid C. The exception is a record whose name
+  a libc function also has (`stat`, `stat64`, `statfs`, `statvfs`, `statvfs64`,
+  `sigaction`): a typedef of it would take the function's name, so the table
+  marks it and the C printer spells it `struct stat64` everywhere, in the body
+  and in the header (§9.7). What that buys in the header it spends
   in the body: the exported `.c` declares objects of a type its own `.h` calls
   incomplete, so `cc -fsyntax-only` over an exported `ls.c` gains 58 errors with
   the option on (911 to 969) — 51 of them `invalid use of incomplete typedef`,
   `storage size … isn't known` and `return type is an incomplete type`, the rest
   the type-name/function-name clash of §9.7 arriving in the body, which
-  `build_header`'s fix does not reach. The exported body has never compiled; the
+  `build_header`'s fix does not reach (the keyword spelling above now removes
+  it for the records the tables name). The exported body has never compiled; the
   header does, in both arms, and it is the header that carries the declarations
   the rest of the export depends on.
 

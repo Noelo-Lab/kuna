@@ -58,6 +58,9 @@ pub struct SpellCtx {
     pub(crate) c_type_definition: bool,
     pub(crate) go_package: Option<Rc<str>>,
     pub(crate) go_pair_types: Option<Rc<crate::dtype::TypeFactoryImpl>>,
+    /// (kuna `libctypes`) The struct names C spells with their `struct` keyword
+    /// ([`crate::dtype::TypeFactory::kuna_mark_tag_spelled`]).
+    pub(crate) tag_spelled: Option<Rc<std::collections::BTreeSet<String>>>,
 }
 
 impl SpellCtx {
@@ -72,11 +75,21 @@ impl SpellCtx {
         c_type_definition: false,
         go_package: None,
         go_pair_types: None,
+        tag_spelled: None,
     };
 
     pub(crate) fn for_type_definition(mut self) -> Self {
         self.c_type_definition = self.lang == OutLang::C;
         self
+    }
+
+    /// (kuna `libctypes`) Is `t` a struct this context spells with its `struct`
+    /// keyword (`struct stat64`)? Only C has the clash it avoids.
+    pub(crate) fn spells_tag(&self, t: &crate::dtype::Datatype) -> bool {
+        self.lang == OutLang::C
+            && matches!(t.kind, crate::dtype::DatatypeKind::Struct { .. })
+            && t.get_typedef().is_none()
+            && self.tag_spelled.as_ref().is_some_and(|names| names.contains(t.get_name()))
     }
 
     /// The speller for this context's output language.

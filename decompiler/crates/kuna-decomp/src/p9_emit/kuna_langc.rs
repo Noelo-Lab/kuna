@@ -171,6 +171,9 @@ impl TypeSpeller for CSpeller {
         } else {
             base.get_display_name().to_string()
         };
+        // (kuna `libctypes`) A record named like a libc function keeps its
+        // keyword: `struct stat64 *`, beside the function `stat64`.
+        let base_name = if cx.spells_tag(base) { format!("struct {base_name}") } else { base_name };
 
         let qualifier_text = crate::kuna_typequal::spelling(*qualifiers);
         let base_name = if qualifier_text.is_empty() {
@@ -247,6 +250,9 @@ impl TypeSpeller for CSpeller {
         }
         let name = t.get_name();
         if !name.is_empty() {
+            if cx.spells_tag(t) {
+                return (format!("struct {name}"), String::new());
+            }
             return (name.to_string(), String::new());
         }
         match t.get_metatype() {

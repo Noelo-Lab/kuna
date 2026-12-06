@@ -46,11 +46,11 @@
     (#12, #13) and takes the field's SIGNED type with it, so the `-1` sentinel
     stops printing as `0xffffffffffffffff` (#14).
 
-    The script ends on the default (`glibc`, pass 16): the gate is a process
+    The script ends on the default (`glibc`, pass 21): the gate is a process
     environment variable, and the corpus runs in one process, so a stale `off`
     would silently disable the table for every later test in the file.
 
-    Assertions span the combined output of all ten passes. `FILE \*` is a
+    Assertions span the combined output of every pass. `FILE \*` is a
     substring of `_IO_FILE \*`, so every stream assertion pins the text from the
     return type or the `(` onwards.
 
@@ -154,6 +154,20 @@
     `pai->field_0x18`), which no C compiler accepts; it now prints at its byte
     offset in every pass (#58, #59, #61), including the `sin6_scope_id` read 24
     bytes in, past the 16 bytes of a `struct sockaddr` (#60).
+
+    Passes 20 (`off`) and 21 (`glibc`) load `libctypes_tags_x86_64` (built with
+    `-g`, so its DWARF defines every record it uses). `stat64`, `statvfs` and
+    `statvfs64` are each a libc record and the libc function that fills it, and
+    C keeps a typedef name and a function in one namespace: a body that
+    declares `stat64 st;` and calls `stat64(path,&amp;st)` does not compile. A
+    record the table names prints with its keyword instead, in the body and in
+    the header, so the call keeps the function's name (#62, #63, #66); `off`
+    is the control and keeps the bare name of the DWARF record (#65). Pass 16's
+    `install` takes the same spelling for `sigaction` (#64). `ctl_len` stores
+    through and reads through `msghdr::msg_control`, a `void *` member: in both
+    passes each access is cast to the pointer it dereferences (#67, #68), and no
+    `void *` member is dereferenced bare anywhere in the file (#69). Pass 21
+    leaves the option at its default for the tests after this file.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -440,6 +454,34 @@ c3
   <com>load function scope_of</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option libctypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_tags_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function file_size</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ctl_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option libctypes glibc</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_tags_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function file_size</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function free_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function free_bytes64</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ctl_len</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="LIBCTYPES #1: off, the stream parameter is an opaque void *" min="1" max="1">int4 fclose\(void \*a0\)</stringmatch>
@@ -502,4 +544,12 @@ c3
 <stringmatch name="LIBCTYPES #59: off and opaque, the whole read is at byte offsets, opaque naming no member of the addrinfo it does not lay out" min="2" max="2">v1 = \*\(uint2 \*\)\(\(\(int8 \*\)pai\)\[3\] \+ 2\);</stringmatch>
 <stringmatch name="LIBCTYPES #60: in every pass the sin6_scope_id read 24 bytes in, past a struct sockaddr, is at its byte offset" min="3" max="3">\(uint8\)\*\(uint4 \*\)\(v1 \+ 0x18\) &lt;&lt; 0x20</stringmatch>
 <stringmatch name="LIBCTYPES #61: and no read through ai_addr or an addrinfo names a member at an offset" min="0" max="0">(ai_addr|pai|req)(-&gt;|\.)field_0x</stringmatch>
+<stringmatch name="LIBCTYPES #62: glibc, a stat64 record is declared with its keyword, so it does not take the name of the function that fills it" min="1" max="1">^  struct stat64 st; // </stringmatch>
+<stringmatch name="LIBCTYPES #63: glibc, and so are statvfs and statvfs64" min="2" max="2">^  struct statvfs(64)? v; // </stringmatch>
+<stringmatch name="LIBCTYPES #64: glibc, and the sigaction record of pass 16" min="1" max="1">^  struct sigaction act; // </stringmatch>
+<stringmatch name="LIBCTYPES #65: off, the DWARF record keeps its bare name" min="1" max="1">^  stat64 st; // </stringmatch>
+<stringmatch name="LIBCTYPES #66: in both passes the call keeps the function's name" min="2" max="2">if \(stat64\(path,&amp;st\)\)</stringmatch>
+<stringmatch name="LIBCTYPES #67: in both passes a store through the void * member msg_control is cast to the pointer it stores through" min="2" max="2">^      \*\(uint8 \*\)m\.msg_control = v1;$</stringmatch>
+<stringmatch name="LIBCTYPES #68: and so is a read through it" min="2" max="2">v2 \+= \*\(uint8 \*\)m\.msg_control - 0x10 &gt;&gt; 2;</stringmatch>
+<stringmatch name="LIBCTYPES #69: and no void * member is dereferenced bare anywhere in this file" min="0" max="0">\*m\.msg_control</stringmatch>
 </decompilertest>

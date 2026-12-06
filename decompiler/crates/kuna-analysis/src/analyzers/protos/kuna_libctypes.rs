@@ -241,7 +241,32 @@ pub(super) const NAMED_AGGREGATES: &[NamedAggregate] = &[
 /// Idempotent by construction: the second call finds the interned type by name
 /// and hands back the same `Rc`, so every `FILE *` in the table is the same
 /// pointee object.
+///
+/// A record whose name a libc function also has (`stat64`, `statvfs`,
+/// `sigaction`, ...) is marked to print as `struct stat64`: C keeps a typedef
+/// name and a function in one namespace, so the bare `stat64` the type would
+/// otherwise print as cannot sit beside a call to `stat64(...)`.
 pub(super) fn named_aggregate(
+    name: &str,
+    types: &dyn TypeFactory,
+    word_size: uint4,
+    layout: Layout,
+) -> KunaResult<Rc<Datatype>> {
+    let held = resolve_named_aggregate(name, types, word_size, layout)?;
+    if held.get_metatype() == type_metatype::TYPE_STRUCT && names_a_libc_function(held.get_name()) {
+        types.kuna_mark_tag_spelled(held.get_name());
+    }
+    Ok(held)
+}
+
+/// Is `name` also the name of a function in the libc prototype tables?
+pub(super) fn names_a_libc_function(name: &str) -> bool {
+    declared_named_prototype(name).is_some()
+        || super::LIBC.iter().chain(super::kuna_libcsigs::LIBC_EXT.iter()).any(|(n, _)| *n == name)
+}
+
+/// [`named_aggregate`] without the spelling mark.
+fn resolve_named_aggregate(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
