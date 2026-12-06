@@ -201,6 +201,10 @@ real ELF parser.
 | `gotxref_thumb_le32` | 73 KB static Thumb-2 ARM ELF built from `gotxref_thumb_le32.c` (GCC 14.2 `arm-linux-musleabihf-gcc -O2 -mthumb -march=armv7-a+fp -fPIC -no-pie`, command in the source; SHA-256 `1c40aee5537ecf6b073a3278ca0bf5ba27eba51afd4a7188b95b3fbd5bf56047`), a fixed-address executable mapped at 0x10000 | The Thumb counterpart of `gotxref_arm_le32` for `picpool` (e2e `kuna-console/tests/verify_gotxref_thumb.rs`). Thumb's literal loads (16-bit and `ldr.w`) lift as copies out of the image, not loads. `arm_timers`@`0x100f8` makes the GOT base in r6 and reads the slots of `on_expire` and `on_rearm` across a call and a join; `pick_timer`@`0x10164` dispatches through a `tbb` table whose cases each read a callback slot through the dispatch's base; `far_timer`@`0x10218` makes its base and a string with `ldr.w`; the slot words carry the Thumb bit |
 | `picodd_thumb_le32` | 67 KB static Thumb-2 ARM ELF built from `picodd_thumb_le32.c` and `picodd_thumb_le32.ld` (GCC 10.3.1 `arm-none-eabi-gcc -Os -mcpu=cortex-m4 -mthumb -fPIC -nostdlib`, command in the source; SHA-256 `57b53ac8260b2286f2f5de5d4986f97a35c59c42bbd35a6ed647054af8048fb4`), `.rodata` linked into `.text` at 0x10000 | **The Thumb bit of a PC-composed address** in `picpool` (e2e `kuna-console/tests/verify_gotxref_thumb.rs`). The strings `"ab"`@`0x100a9` and `"ij"`@`0x100af` sit at odd addresses inside the executable section under a `$d` mapping symbol and must be filed at those addresses, not one byte low; `local_cb`'s PC-composed pointer and `f3`'s GOT slot word carry bit 0 and must name the even entries |
 | `gotslot_arm_clang.so`, `gotslot_thumb_clang.so` | 3 KB ARM32 shared objects, A32 and Thumb-2, built from `gotslot.c` with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=armv7-linux-gnueabihf` [`-mthumb`] `-O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`; SHA-256 `55fbda645e35a63df355b9832a81c060b39783c8f499e8f4a3a2f0d695edd519`, `928b6d3583d97132d674beafce145fa179f4c0e7cd83bd9d22b8982110511abd`) | **A GOT slot read through an address computed from the PC with no base register** (`listing/kuna_picpool.rs`; e2e `kuna-cli/tests/xrefs_got_slots.rs`). `read_shared`, `write_shared` and `twice` load the slot of the undefined `shared_count`, `read_own` and `twice` that of `own_count`, `through_handler` that of `handler`. A32 reads with `ldr r0,[pc,#a]; ldr r0,[pc,r0]`, Thumb with `add r0,pc; ldr r0,[r0]` |
+| `gotslot_ppc_clang.so` | 3 KB PPC32 shared object built from `gotslot.c` with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=powerpc-linux-gnu` `-O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`; SHA-256 `55e41042c46a65fbb5321dd0b5dce5bfd72a161c77edfe96b974732733b94230`) | **A GOT slot read through the pointer a PPC32 function derives from its own address** (`listing/kuna_ppcgotbase.rs`; e2e `kuna-cli/tests/xrefs_got_slots.rs`). The same accesses as `gotslot_arm_clang.so`, through r30 after `bcl 20,31,$+4; mflr r30; lwz r3,-24(r30); add r30,r3,r30`; `twice` uses the base again after a call |
+| `gotslot_ppc_gcc_bigpic.so`, `gotslot_ppc_gcc_smallpic.so`, `gotslot_ppc_gcc_bssplt.so` | 6 KB PPC32 shared objects built from `gotslot.c` with GCC 15.2.0 and binutils 2.46 (`powerpc-linux-gnu-gcc -O2 -fPIC`, `-fpic` or `-fpic -mbss-plt`, `-fno-stack-protector -fno-asynchronous-unwind-tables -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`; SHA-256 `179fc53c1f431d4365adbc139a62cffc26c2e7bb0d7e81594dc6ca0474b886f5`, `1c2b2e84b7cdcb9b1015f87764e312a2ce58059697010426f2a9143d3c06a8a0`, `aff786d654a63d23b1b889f934dbf2a69048dd27403cf4e709e4e2c439f99fd8`) | The GCC forms of the same accesses. The first two take r30 from `bcl 20,31,$+4; mflr r30; addis; addi`, pointing 0x8000 past `.got2` under `-fPIC` (`lwz r9,-0x8000(r30)`) and at `.got` under `-fpic` (`lwz r9,-0xc(r30)`); the third calls the `blrl` in the word before the GOT (`bl _GLOBAL_OFFSET_TABLE_@local-4; mflr r30; lwz r9,-16(r30)`) |
+| `gotslot_ppc_gcc_bigpic_stripped.so` | `gotslot_ppc_gcc_bigpic.so` after `powerpc-linux-gnu-strip` (binutils 2.46; SHA-256 `22ee807071931dca119ad08eba1cf4f10877fe20c6570974f4f2729cf43b8c1c`) | **A function sized only by a dynamic symbol**. With no `.symtab`, `.dynsym` alone states the extent of `twice`, whose read of `own_count`'s slot follows a call |
+| `gotslot_ppc_rules.so` | 5 KB PPC32 shared object assembled from `gotslot_ppc_rules.s` (GCC 15.2.0 and binutils 2.46, commands in the source; SHA-256 `63eccccfb72e2eea569e2dfcfea4aeef19ce602a1b0217f52b23970d42153d1b`) | **Where a PPC32 base is believed** (`listing/kuna_ppcgotbase.rs`). Each case reads or writes its own word of `slots`. Filed: a read before the register is rewritten, a store, a read behind an early exit that precedes the prologue, one on each of two return paths that restore r30, one after an idiom reached by a jump, both loads of a pair whose second overwrites the base, and one through a copy of the base made with `mr`. Not filed: a read with no idiom, at a join one path reaches without it, after the rewrite, through a base in r9, in a cold part under its own symbol and in the parent's tail it jumps back into, in code with no symbol past the end of a function whose last call does not return, past a `trap` or a conditional branch in a function no symbol sizes, and at a join in a called function that follows a call that does not return, where the value left by the function before agrees with the one its own path derives |
 | `gotslot_arm_rules.so` | 2 KB A32 shared object assembled from `gotslot_arm_rules.s` (Clang 21.1.8 and LLD 21.1.8, commands in the source; SHA-256 `3e9f2afebdd4ee62f997a8c0fc0652761c94627165274e4c0ede7800628c32aa`) | **Where an A32 PC-relative load is believed** (`listing/kuna_picpool.rs`). `direct` reads a `.data` word with `ldr r0,[pc,r0]`; `overwritten` writes the register between the pool load and that load, and `joined` hands it a different pool word on each path: neither files a read |
 | `xreffp_arm_le32` | 77 KB dynamic ARM ELF (A32, one Thumb-2 function) built from `xreffp_arm_le32.c` (GCC 14.2 `arm-linux-musleabihf-gcc -O2 -marm -march=armv7-a+fp -fPIC -no-pie`, command in the source; SHA-256 `33c2504a9e043837b83c7668ab36b4e602bff2bb198728af6980a96839ff8e92`), a fixed-address executable mapped at 0x10000 that links musl's `libc.so` | **Reference-walk false positives on ARM** (`listing/kuna_pltstub.rs`, `listing/xrefs.rs`; e2e `kuna-console/tests/verify_xreffp.rs`). Each import is called through a GNU ld PLT stub (`printf@plt`@`0x10310`: `add ip,pc,#0,12; add ip,ip,#0x12000; ldr pc,[ip,#0xcf4]!`, slot `0x2300c`); `table` sits between the stubs and the GOT, so the stub's `0x12000` lands in it. `clamp`@`0x1054c` and `pick`@`0x10560` hold predicated A32 instructions (`movlt`, `ldrne`), `pick_t`@`0x10570` a Thumb-2 `it ne; ldrne`, and `main` two `movle`/`movgt` pairs; `next_branch`@`0x1057c` holds a real `bne` whose label is the next instruction |
 | `xreffp_strip_arm_le32` | 420 B stripped static ARM ELF (A32, three Thumb-2 functions) built from `xreffp_strip_arm_le32.S` (GCC 14.2 `arm-linux-musleabihf-gcc -march=armv7-a+fp -nostdlib -static -Wl,--build-id=none -s`, command in the source; SHA-256 `ca57e3366b1d95b19b80690d4c2b1a73e1d5da0afe895955fe1a26f4ca2e727a`), mapped at 0x10000; `_start`@`0x10054` is its only seed | **Condition skips on a stripped ARM image** (`listing/xrefs.rs`; e2e `kuna-console/tests/verify_xreffp.rs`). Every function but `_start` is found from a call. `falls_in`@`0x10070` ends in `moveq` whose skip runs into `found_by_call`@`0x10078`; `dispatch_last`@`0x10080` is an A32 table dispatch (`addls pc,pc,r0,lsl #2`@`0x10084`) whose skip runs into `after_dispatch`@`0x10088`; `it_branch`@`0x100a4` (Thumb) holds `it eq; beq.w`@`0x100a8` whose label is the next instruction, and calls `it_return`@`0x100ba` (Thumb), whose `it ne; bxne lr`@`0x100be` has no fall-through, so its skip is the one way into `thumb_next`@`0x100c0` |
@@ -230,6 +234,7 @@ real ELF parser.
 | `repstring_x86_64`, `repstring_i386` | 2 KB static ELFs built from `repstring.c` with gcc 15.3 and lld 22 (`-Os -minline-all-stringops -fno-pic -fcf-protection=none`, linked `ld.lld -e fill32` and stripped to the function symbols; x86-64 SHA-256 `e64b59c1811d1f95e215f3b843658829768e8a0dcca39d1462458bd97f6ce353`, `-m32` `22b4c901720a588375904b93996bcf38c720a409db25e7f1a799ba4ea46152ad`): fills (`rep stosd` of a mixed word and of zero, `rep stosb`), copies (`rep movsd`, one returning the final destination) and compares (`repz cmpsb` for equality, order, a run-time length, with no flags set up first, and one whose final pointer is returned). `tests/stages/kuna-repstring.xml` and `kuna-repstring-i386.xml` hold their `.rodata` and `.text`; `kuna-cli/tests/repstring_round_trip.rs` compiles the printed x86-64 functions. |
 | `rettriangle_gcc_O0_x86_64`, `rettriangle_gcc_O2_x86_64`, `rettriangle_clang_O0_x86_64` | 16 KB dynamic x86-64 ELFs built from `rettriangle.c` with `-fstack-protector-strong` (`gcc -O0`, SHA-256 `f20b3d88dd1c1ae31d2e244621d877e55ce927940906fd9885e7cca5f6658f75`; `gcc -O2`, `677603bae644385255b198f86f0f6280fd9b82a6a18490bcf95a5b02feba126f`; `clang -O0`, `b6d7cfb4e50065224449d3560429ba2bcfecb85aab20f721e60dc4e2f0f2ff4c`): `if (ok) celebrate(); return 0;`, the same `if` behind a stack-protected buffer, a source guard clause that compiles to the same shape, and two conditions before one return | `rettriangle` keeps one return at the join of a one-block `if`. `kuna-cli/tests/rettriangle_round_trip.rs` checks the returns printed with the option off and on and compiles the printed functions beside the source with gcc and clang at -O0 and -O2, checking each returns and calls what the source does |
 | `retshape_gcc_O2_x86_64` | 16 KB dynamic x86-64 ELF built from `retshape.c` with gcc 11.4 (`gcc -O2`, stack protector on by default, SHA-256 `96cd2264afe3f66e3effe4acc608be6e3f93b83ae2b38bc926ca6bac746d0c93`): a three-test `\|\|` guard whose shared `return 0` the splitters give each test, two guards each checking a call's result with their own `return;`, an error arm and a call arm joined by the stack-protector check before one exit, and a one-armed update of the returned value | `returndup auto` folds the three guards into one `\|\|` guard, keeps the two calling guards apart, returns in each arm of `describe` and keeps `wrap_add`'s update; `returndup record` prints the binary's guards and merged return. `tests/stages/kuna-retshape-guards.xml` and `kuna-retshape-arms.xml` load it whole; `kuna-cli/tests/retshape_round_trip.rs` checks the forms printed with `record` and `auto` and compiles the printed functions beside the source with gcc and clang at -O0 and -O2, checking each returns and stores what the source does |
+| `guardfold_gcc_O2_x86_64` | 16 KB dynamic x86-64 ELF built from `guardfold.c` with gcc 11.4 (`gcc -O2`, SHA-256 `b0d2a560817b9b22675132bf29efff06a910e5773f3e96bc20aab96281527cd4`): a guard `if (bits > 16 \|\| s->bits + (unsigned)bits > 32) return -2;` whose second test loads and adds before it compares, and a function that names an array entry and compares it with a parameter in a guard of its own | `guardfold` (the default) prints `prime`'s one `\|\|` guard with the load and the sum in front of the second test, and `pick`'s two guards; `guardfold off` prints `prime`'s two guards. `tests/stages/kuna-guardfold.xml` loads it whole; `kuna-cli/tests/guardfold_round_trip.rs` compiles both printings beside the source with gcc and clang at -O0 and -O2 and checks each returns and stores what the source does |
 | `boolret_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELF built from `boolret.c` with gcc 11.4 (`gcc -O0`, SHA-256 `6dbbaf8d8cdfc5fc051ce461462876e40d0e75f97fe1aa7fed6c5ce717fc4be1`): four functions whose whole body is a short-circuit test gcc materializes as a jump to a block that sets 1 and a block that sets 0 (one written as an `if` returning 0), and three that keep their `if`: a simple condition, two guards, and a guard after a store | `boolbranch return` prints the first four as one return of the condition (`return !(...)` where the guard returns 0); `boolbranch keep` prints a guard and two returns. `kuna-cli/tests/boolret_round_trip.rs` checks both forms and compiles the printed functions beside the source with gcc and clang at -O0 and -O2, checking each returns and stores what the source does |
 | `bitswitch_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELF built from `bitswitch.c` with gcc 11.4 (`gcc -O0`, SHA-256 `42efd2e57b4e9297ae439daa0117c01937eb876265328ad969f61242301bf191`): seven switches whose cases share bodies, which gcc lowers to a range check on `x - min` and a test of one bit of a constant mask per body: one mask (`one_mask`), two masks (`two_masks`), two masks over an `unsigned char` from `'a'` (`offset_char`), three masks from 100 (`three_masks`), two masks from 40 whose arms update a global (`counted`), and two loops over pointers whose null test `continue`s (`still_open`, openssh's `channel_still_open`) or `break`s (`first_open`) in front of a switch with `continue`, `return` and `abort()` arms | `loweredswitch auto` prints each as its switch, the loops' null tests in front of it; `loweredswitch on` prints the bit tests. `kuna-cli/tests/bitswitch_round_trip.rs` checks both forms and compiles the printed functions beside the source with gcc (and clang when installed) at -O0, checking every input from the lowest case value minus 2 to 66 above it, and the loops on arrays with null entries first, in the middle and last, `abort` turned into a `longjmp` |
 | `tailform_gcc_O2_x86_64`, `tailform_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELFs built from `tailform.c` with gcc 11.4 (`gcc -O2`, SHA-256 `0dfccde1d7bb217f6c90c331008a9bfe00b5ebabab40e5c0e9bf7eb2189ab76c`; `gcc -O0`, `8f82b34192b106a6483d78be64044d6b076578961b88c7659dcf33c99d3fd9cf`): a one-statement void tail that becomes a tail jump, two calls before `return 0`, a compound condition whose arm repeats the final `return 0`, a condition before a sibling call, an argument returned on both paths, a six-statement void body behind a NULL check, a list walk with a long body and one behind a guard clause, and `return -1` against `return 0` | `tailform` prints the short tails wrapped (`if (!a0) note();`, `if ((int)a0) { record(a0); record(a1); } return 0;`), drops the repeated return and puts the long body behind `if (!a0) return;`; the list walks' guards stay `looptest`'s (`while (a0)`). `tests/stages/kuna-tailform.xml` holds the -O2 `.text`; `kuna-cli/tests/tailform_round_trip.rs` checks the form printed with the option off and on and compiles the printed functions beside the source with gcc and clang at -O0 and -O2, checking each returns and stores what the source does |
@@ -3012,6 +3017,94 @@ early exit that has its own copy of the epilogue. All ten set up the frame recor
 `tests/stages/kuna-framerecord.xml` pins which of them the unoptimized-code detector
 calls unoptimized.
 
+### `fwdwidth_a64.so`, `fwdwidth_arm.so` — an argument forwarded to a call whose result is returned
+
+`fwdwidth_a64.so` (6288 bytes, SHA-256
+`c7948092f3f1a1c11441462feffb4e1c2f88c5b73c8abdc29f6211ff3b7b0b27`) is `fwdwidth_a64.c`
+built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro fwdwidth_a64.c -o fwdwidth_a64.so
+```
+
+`enabled`, `keyed` and `mixed` are `mov w2,w1; mov w1,#1; b <callee>`: each leaves its
+first argument in `x0` for the callee and returns the callee's result. `flag_of` returns
+`unsigned int` and `key_of` `unsigned long`, and both hand `x0` on to the undefined `find`;
+`mix` adds its first parameter as `w0`. `called` is `enabled` with the tail call turned
+off, so it calls `flag_of` with `bl` and returns. `pick` tail-calls `mix` on one path and
+`count`, which reads none of its first parameter, on the other. `fthird` leaves a `double`
+in `d0` for `third`, which returns `float`. `relay` calls the static `lock`, which GCC
+knows leaves `x0` alone, and then tail-calls `flag_at` with `x0` still untouched
+(`bl lock; ldp x29,x30,[sp],#16; b flag_at`). `keep` hands its pointer to `setk` beside a
+`double` and then tail-calls `get`, which takes nothing (`fadd d0,d0,d0; bl setk; b get`).
+`both_ways` is `enabled` on one path and `keep` on the other (`cbnz w1` to `mov w2,w1;
+mov w1,#1; b flag_of`, else `fadd d0,d0,d0; bl setk; b get`). `guarded` is `enabled`
+behind a test whose other arm ends in the undefined `fail`, declared `noreturn`
+(`cbz w1` to `fadd d0,d0,d0; bl fail`).
+Two functions are assembly in the source, for an instruction order GCC does not emit:
+`handed` passes `get`'s result on (`bl get; mov w1,#1; mov w2,#7; b fwd_u`), and `last`
+calls the undefined `tick` before `twice` (`mov w1,#3; bl tick; b twice`).
+
+`fwdwidth_arm.so` (1876 bytes, SHA-256
+`dc20e5ffd052635180a527b4bb426ad31175aee7db5b0035d449c93486794e9f`) is `fwdwidth_arm.c`
+built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+arm-linux-gnueabi-gcc -O2 -marm -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro fwdwidth_arm.c -o fwdwidth_arm.so
+```
+
+`enabled_s` and `mixed_s` are `mov r2,r1; mov r1,#1; b <callee>` around callees that
+return `unsigned short` in `r0`: `flag_s` hands `r0` on to the undefined `find`, and
+`mix_s` adds its first parameter and cuts the sum to 16 bits.
+
+Used by `tests/stages/kuna-passthrough-narrowret.xml`,
+`tests/cli/forwarded-parameter-keeps-the-register-width.json`,
+`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
+`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
+
+### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
+
+All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+F="-O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-z,norelro"
+aarch64-linux-gnu-gcc $F fwdbyte.c -o fwdbyte_a64.so
+aarch64-linux-gnu-gcc $F -mbig-endian fwdbyte.c -o fwdbyte_a64be.so
+arm-linux-gnueabi-gcc $F -marm fwdbyte.c -o fwdbyte_arm.so
+powerpc-linux-gnu-gcc $F fwdbyte.c -o fwdbyte_ppc.so
+powerpc64le-linux-gnu-gcc $F -DEXPORTED fwdbyte.c -o fwdbyte_ppc64le.so
+```
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `fwdbyte_a64.so` | 4440 | `02a5f0637f9068a26772395b42a8a3255960fdbe1fcf731aaf6913d6034adfec` |
+| `fwdbyte_a64be.so` | 4440 | `c6ad7d3fa3d3da306a038e30d29adba9f99c79be039f285a8ff98dbd00605dd2` |
+| `fwdbyte_arm.so` | 2504 | `1cb44e17ade032a37dc42574e6bc24920d53e50dc61261de3982b6ae0373eabc` |
+| `fwdbyte_ppc.so` | 3880 | `146f2c511e2a0ffa068e31fb2e237e3bf31b7efd5eb821512b3709542bd0cb51` |
+| `fwdbyte_ppc64le.so` | 6320 | `c12a452a00b25ea3c9c6be5d15cbb66ab3f761b3ef546c982622c89c9899f90a` |
+
+`has_one`, `kind_one`, `skind_one`, `flag_one`, `sflag_one` and `mixed_b` each load two
+arguments and jump to their callee (`mov w2,w1; mov w1,#1; b has` on AArch64, `mov r2,r1;
+mov r1,#1; b has` on ARM, `mr r5,r4; li r4,1; b has` on PPC32), leaving the first argument
+in its register and returning the callee's result. `has` returns `_Bool`, `kind_b`
+`unsigned char`, `skind_b` `signed char`, `flag_h` `unsigned short` and `sflag_h` `short`,
+and each hands its first parameter on to the undefined `find`; `mix_b` adds its
+`unsigned char` first parameter. `has_locked` calls the undefined `lock` before `has`,
+`has_if` returns 0 itself on one path and tail-calls `has` on the other, and `has_called`
+calls `has`, then `lock`, and returns the saved result. The callees are hidden so that
+the ARM and PPC32 wrappers reach them with a plain branch. `fwdbyte_ppc64le.so` is built
+with `-DEXPORTED`, which leaves them exported: each wrapper there calls its callee through
+the linker's stub and returns (`bl`, `ld r2,24(r1)`, epilogue, `blr`), and a whole-image run
+states the callees' results at one and two bytes of the 8-byte `r3`.
+
+Used by `tests/stages/kuna-passthrough-byteret.xml`,
+`tests/cli/forwarded-parameter-keeps-the-register-width-behind-a-one-byte-result.json`,
+`tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
+`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json` and
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`.
+
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
 `copiedconst_a64_le.so` (4880 bytes, SHA-256
@@ -3049,3 +3142,38 @@ copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
 (`llvm-mc -triple=x86_64`, `ld.lld -shared`), is GCC 15.2's `-O0 -fomit-frame-pointer` code for
 `open("f", h)`, which stages the literal's address through rdx: x86-64 is not a target the rule
 serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.
+
+### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
+
+Four shared objects, not stripped, built by Ubuntu GCC 15.2.0 and GNU Binutils 2.46:
+
+```sh
+F="-shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000"
+powerpc-linux-gnu-gcc -O2 -fPIC -fstack-protector-all $F preparedreturn_ppc32.c -o preparedreturn_ppc32.so
+powerpc-linux-gnu-gcc $F preparedreturn_ppc32_calls.s -o preparedreturn_ppc32_calls.so
+aarch64-linux-gnu-gcc $F preparedreturn_a64.s -o preparedreturn_a64.so
+arm-linux-gnueabihf-gcc $F preparedreturn_arm.s -o preparedreturn_arm.so
+```
+
+`preparedreturn_ppc32.so` (5504 bytes, SHA-256
+`449e332ea7b52ed7278ff9834702f6f15eb8ef62e60ad877ccfff15540c5ca71`) holds `sum` and `twice`, whose
+stack-protector epilogues set `r3` to the return value, test the canary and call the hidden
+`__stack_chk_fail_local` the image defines after them (it calls `__stack_chk_fail` through a
+secure-PLT stub; `after` keeps that stub from directly following the handler). `preparedreturn_ppc32_calls.so` (5308 bytes, SHA-256
+`d6261a382b6fb73da9558d366d517baa38d0ce6dc374db8b1fac66d6595defaf`) is authored: each caller runs
+`mulli r3,r3,3; cmpwi r4,0; bne 1f; blr` and calls on the other arm. `early` calls `quiet` (`blr`),
+`relayed` calls `relay` (which calls `quiet`), `reads` calls `take` (`addi r3,r3,1`), `outside`
+the undefined `ext_note`, `used` calls `quiet` and adds 1 to what it hands back, `second` loads
+`r4` and calls `later` (`mr r3,r4; li r4,0`), `forcall` computes the value on the calling arm only,
+and in `shared` two checks with their own return values branch to one calling arm.
+`preparedreturn_a64.so` (5768 bytes, SHA-256
+`52d95b5bddb65473206c0000e728cd00a19281f5530fce247b7198765f2f6e0c`) is the same shape authored for
+AArch64 (`add w0,w0,w0,lsl 1; cbnz w1,1f; ret`): `early`, `reads` and `used` as above, and
+`counted` calling `bump`, which increments a global, `stored`, which does it with a double in
+`d0` and calls `record` (`str d0,[x1]`), and `copied`, which holds the value in `w19` and copies it to
+`w0` on each arm before calling `reset` (`mov w0,0`). `preparedreturn_arm.so` (5320 bytes, SHA-256
+`87447750ea53ff9e6ff6bcde0ae115f896aec54456a9fbd0d98b896e89535252`) is authored ARM-state code: `differ`
+(`cmp r0,#0; moveq r0,#7; cmp r1,#0; bxeq lr; b total`) and `inverse` (`bxne lr`) return `r0`
+conditionally ahead of a tail call to `total`, which loads a global into `r0`, `early` calls
+the Thumb `still`, and the Thumb `moved` copies its value into `r0` ahead of the branch (`mov r0,r2`). Each `.s` names itself with `.file`, so two builds give the same bytes. Used by `tests/stages/kuna-preparedreturn.xml`
+and `kuna-cli/tests/prepared_return.rs`.

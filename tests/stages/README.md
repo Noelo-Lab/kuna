@@ -58,6 +58,16 @@ if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
 conditional and the computed arm keeps its `if`.
 
+`kuna-storesink.xml` checks option `storesink` (default `on`) on Thumb-2 in
+the shape gcc -O2 gives an `if`/`else` that stores a computed value in each
+arm: when the function returns right after the one store the arms meet at,
+both arms print the store and the select's variable is not declared, also
+through an address read from memory when the arms read none. A store followed
+by a call, a store whose address and arms both read memory (through a load
+or a global), and a parameter updated in each arm keep their single store.
+Under `option storesink off` the arms assign the variable and one store
+follows them, and Rust output keeps the select as an `if` expression.
+
 `kuna-iteregion-chain.xml` checks option `iteregion` (default `auto`) on gcc
 -O0 x86-64: a conditional value whose test is a `&&` or `||` chain prints as
 one `?:` over the whole test, as an assignment and as a call argument, and the
@@ -73,6 +83,12 @@ numbers whose test compares against one of them, a clamp `if (x > max) x =
 max;` and a lone conditional update keep their `if`. Under `option iteregion
 on` the two selects print as the copy of one value and the `if` that replaces
 it.
+
+`kuna-nullelse.xml` checks option `nullelse` (default on) on gcc -O2 x86-64: a
+pointer the compiler set to null before a test and the test's one clause
+overwrote with a call prints the null as the `else` arm, and an integer zero
+set the same way stays before the test. Under `option nullelse off` the null
+is assigned before the test again.
 
 `kuna-loopcontinue-auto.xml` checks option `loopcontinue` (default `auto`) on
 gcc -O0 x86-64, and `kuna-loopcontinue-auto-thumb.xml` on gcc -O0 Thumb: in a
@@ -239,6 +255,16 @@ outer chain, where it prints with no parentheses of its own, and it takes
 them under both values (they were missing, so C read it as
 `c == ':' || (c == ' ' && k != 3)`).
 
+`kuna-loopexitcond.xml` checks option `loopexitcond` (default `on`) on gcc -O0
+x86-64. A loop whose head calls `next` and tests its result, then tests it
+again with `stop`, prints `while ((c = next(k)) != -1 && !stop(c))`, a loop of
+one such test prints `while ((c = next(k)) > 0)`, and an empty loop of a call
+test and a parameter test prints as one top-tested condition. A head of two
+statements, and a test that compares the call's result with a variable, keep
+`while( true )` and their `if (...) break;` under both values, and a head kuna
+already prints as a comma condition keeps it. Under `option loopexitcond off`
+the first three print as structured.
+
 `kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
 -O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
 printed before the inner test, prints as `if (a && b) S` when the second test
@@ -321,6 +347,19 @@ importdata off`: there no symbol sits at a slot, so its facts park nowhere. A
 strict fix with one pass. The fixtures and their recipe are in
 `tests/fixtures/got-slot-imports/`.
 
+`kuna-gotslotnoreturn.xml` loads two GCC x86-64 builds of one source, with
+`-fno-plt` and with the PLT, and turns on the listing so that no-return
+propagation runs. Through GOT slots:
+- `die` (`exit(1)`), `die2` (`exit` on both paths) and the exported `vanish`
+  are no-return to their callers;
+- `g`'s `error(1, …)` ends its path, as does an `error(8, …)` whose floating
+  arguments are set up after the status.
+
+Main left all of them returning, so callers ran on into the next function.
+The PLT build and two returning wrappers stay as they were: `maybe`, which
+exits on one path only, and `drop`, a tail jump to `free`. A strict fix with
+one pass. The fixtures and their recipe are in `tests/fixtures/got-slot-noreturn/`.
+
 `kuna-ppc64-plt-stubs.xml` checks PowerPC64 ELFv2 shared objects whose
 wrappers call `free` and `strlen` through each linker stub form: GNU ld's
 TOC stub with and without the `r2` save, its pc-relative stub for Power10
@@ -357,6 +396,15 @@ undeclared sinks. The declared callees read the same positions. Main
 read `a0`, `a1` or an unset slot for each of these. An N64 build of the N32
 source and two controls already right on main stay unchanged. A strict fix with
 one pass. The fixtures and their recipe are in `tests/fixtures/mips-float-arguments/`.
+
+`kuna-mipsimportdecl.xml` loads original GCC O32 PIC callers and DWARF call
+sites with retained ELF relocations. It checks forwarding through a linked
+C declaration, a nested C++ namespace, lvalue and rvalue references and
+a typedef of void. An assembler-renamed reference and a discarded caller
+leave unrelated imported results intact. Other controls cover legacy MIPS
+linkage names, an unterminated parameter list, floating and multiword inputs,
+versioned imports, a class member and two GOT slots sharing a destination.
+The source and build recipes are in `tests/fixtures/mips-import-flow`.
 
 `kuna-mips-octeon-elf32-o64.xml` loads big-endian Octeon ELF32 images without a
 target: one declaring O64, one declaring no ABI with GCC's `.mdebug.abiO64`
@@ -619,6 +667,19 @@ union, a function that leaves a float dead in `xmm0`) keeps its element
 pointer. `kuna-indexedfloat-a64.xml` checks the same on AArch64
 (`ldr s0,[x0,w1,uxtw #2]`).
 
+`kuna-preparedreturn.xml` checks calls on the other arm of a branch a return
+value was placed before, where the first argument register is the return
+register. GCC's PPC32 stack-protector epilogue printed
+`__stack_chk_fail_local(v3)` for the hidden handler the image defines; a call
+takes nothing once the callee's body shows it takes no argument register.
+The authored PPC32 and AArch64 callers pin that and its limits: a callee that reads
+the register, an undeclared external, a callee whose result the caller reads,
+one that reads a later argument register, one that hands the register on to a
+local function, a value computed or copied into the register on the calling arm, and a double
+the callee stores from `d0` all keep theirs. Two
+ARM functions that return `r0` conditionally ahead of a tail call to a callee
+that overwrites it printed `void`; each returns its value or the callee's.
+
 `kuna-argkeep.xml` checks argument registers gcc -O2 loads once and keeps
 across a call to a local function it knows never writes them (`-fipa-ra`).
 The later call lost the register and every argument after it, and the earlier
@@ -730,6 +791,11 @@ an address that is not a call.
 for scalar arguments and results inside e500's wide registers, and decompiles a
 conditional tail-call wrapper with `exclusivecallret` off and on. The CLI tests
 cover both byte orders and execute the recovered wrappers.
+
+`kuna-stackalloc.xml` contrasts the raw dynamic-frame reference with allocated
+backing storage. Its CLI companion covers 32- and 64-bit Windows compilation,
+conditional and repeated allocation, scoped VLAs, and page-probe loops, with
+native Linux comparisons of recompiled C at O0 and O2.
 
 `kuna-callwide.xml` loads the committed sealed MIPS32-BE ELF and checks the
 four-byte OFF result against the proved eight-byte result and high-piece callers.
@@ -913,6 +979,7 @@ writeup, not here.
 | `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
 | `kuna-floatlane.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 4 (a float returned in the low lane of `xmm0` above a converted double's high half or gcc's cleared register printed as an 8-byte integer: `unsigned long narrow(double *a0) { return CONCAT44(..,(float)*a0); }`) | P4 return recovery, the float output entry's low lane (`kuna_floatlane.rs`) | default correctness fix (no option), single pass |
 | `kuna-indexedfloat.xml`, `kuna-indexedfloat-a64.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 3 (a float loaded by index through a parameter and returned in `xmm0`/`s0` printed as an `unsigned int` element, and a whole-binary run returned it in `eax`/`w0`) | P5 type recovery, the element pointer rule (an element returned as a float is a float use, `kuna_elemptr.rs`) | default correctness fix (no option), single pass |
+| `kuna-preparedreturn.xml` | kuna-owned (a return value placed in the first argument register before a branch printed as the argument of a call on the other arm: GCC PPC32 `__stack_chk_fail_local(v3)`) | P4 active-input trial scoring, callee-body evidence (a callee that takes no argument register, `kuna_preparedreturn.rs`) | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 
@@ -965,6 +1032,7 @@ writeup, not here.
 | `kuna-opaquepredicate.xml` | a branch on a comparison that is constant for every input (`x * (x + 1) & 1`, `x * x & 3`, `(x \| y) - (x & y) != (x ^ y)`) kept its dead arm (authored C, clang -O0) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on\|off` |
 | `kuna-rettriangle.xml` | `returndup` split the shared return after a one-block `if`, printing `if (c) f(); return 0;` as `if (!c) return 0; f(); return 0;` (authored C, gcc -O0, stack-protected) | P8 goto-quality, return duplication | `option rettriangle on\|off` |
 | `kuna-retshape-guards.xml` | an optimized function printed its source's `if (a \|\| b \|\| c) return 0;` as three guards with the same `return 0` (authored C, gcc -O2, the fixture loaded whole); two guards each checking a call's result stay two | P8 goto-quality, print-tree edit after final structuring | `option returndup auto\|record` |
+| `kuna-guardfold.xml` | an optimized function printed its source's `if (bits > 16 \|\| s->bits + bits > 32) return -2;` as two guards with the load and the sum between them (authored C, gcc -O2, the fixture loaded whole); a test comparing a named entry with a parameter keeps its own guard, and Rust output (no comma operand) keeps both guards | P8 goto-quality, print-tree edit after final structuring | `option guardfold on\|off` |
 | `kuna-retshape-arms.xml` | an optimized function printed `if (c) v = f(); else { ...; v = -1; } return v;` where the source returns in each arm, the arms joined by the stack-protector check (authored C, gcc -O2, the fixture loaded whole); a one-armed update keeps its one return | P8 goto-quality, return-block split before the final structuring | `option returndup auto\|record` |
 | `kuna-tailform.xml` | the function-tail `if` printed in the form the return layout picked: `if (a0) return; note();` for `if (a == 0) note();`, a guard and a second `return 0` for a wrapped two-call body, the arm repeating the final `return 0`, a six-statement void body wrapped, and a list walk whose guard `looptest` owns (authored C, gcc -O2) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on\|<n>\|<void>,<value>` |
 | `kuna-tailform-noreturn.xml` | a function ending in a call that does not return printed with that call last and the other side's return inside the `if`: `if (v2) return v2 + 7; __fprintf_chk(..); exit(2);`, a merged two-test `abort` and the test after a loop the same way, and a void store-and-return arm before `abort();` (authored C, gcc -O2, the fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on` |
@@ -1331,3 +1399,36 @@ unallocated encoding still stops its function.
 for, while a `qsort` comparator that reads the same two members of both
 parameters keeps `void *` for both. Under `off` every read is an element of a
 cast `void *`.
+
+`elf-export-jumps.xml` checks the separate names of an exported x86-64 GOT
+jump and a PLT entry using the same slot, with and without ELF sections.
+
+`kuna-tailmerge.xml` checks option `tailmerge` (default `on`) on gcc -O2
+x86-64, where gcc copies each function's final call into every path. Three
+`jmp unlock` copies print as one `unlock(a0);` after an `if` / `else if`; two
+`report` calls with different arguments keep a call per path; and
+`if (!table) table = make(8); add(v, table);` prints as written, its merged
+argument read from `table`. Under `off` every copy is its own call and
+return; under `all` the two `report` calls merge too, over a local that each
+path sets. Ten callees that each pass different arguments per path are kept
+apart in one restart, within the function's restart budget, and eighteen
+copies of a variadic call behind a join too wide to check keep a call each.
+Two `__printf_chk` copies, only one of which passes a third value, stay
+apart so that path keeps it, and a no-argument call after sixteen global
+updates stays one call. `extra`, declared to return `int8` over a void tail
+callee, still has its two copies with different arguments kept apart.
+`unl`'s two `unlock(p)` copies, one reached with `p` untouched in `rdi`,
+stay one call, and `f_fp` and `f_flt` keep the declared `x` and double `d`
+that only their first path passes on to a variadic callee.
+
+`kuna-mips-exception-pc.xml` checks Octeon EPC readback, the sign-extended
+word and full doubleword stores, consecutive writes, and a write from zero.
+The exception-return paths check both saved PCs, the two Status write widths,
+an intervening store and a local continuation. A second dispatch bypasses the
+initial EPC write and can resume at a different address. Address zero is a
+valid continuation when backed by code. XML decoder padding keeps its
+indirect transfer.
+
+`kuna-mips-exception-pc-n32.xml` recovers a local continuation when both
+saved PCs contain its canonical sign-extended N32 address and the exception
+level is unknown. A zero-extended PC with the same low word stays indirect.

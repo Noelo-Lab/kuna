@@ -152,12 +152,23 @@ impl<'a> GotImage<'a> {
         })
     }
 
+    /// Every pointer-sized word of the section.
+    pub(super) fn words(&self) -> impl Iterator<Item = u64> + '_ {
+        (self.lo..self.hi).step_by(self.ptr as usize).filter_map(|at| self.word_at(at))
+    }
+
+    /// A GOT of `data` at `lo`, for a test that has no image.
+    #[cfg(test)]
+    pub(super) fn of(lo: u64, data: &'a [u8], little_endian: bool) -> Self {
+        GotImage { lo, hi: lo + data.len() as u64, data, ptr: 4, little_endian }
+    }
+
     fn contains(&self, vma: u64) -> bool {
         vma >= self.lo && vma < self.hi
     }
 
     /// The pointer-sized, pointer-aligned slot word at `vma`.
-    fn word_at(&self, vma: u64) -> Option<u64> {
+    pub(super) fn word_at(&self, vma: u64) -> Option<u64> {
         if !self.contains(vma) || vma % u64::from(self.ptr) != 0 {
             return None;
         }

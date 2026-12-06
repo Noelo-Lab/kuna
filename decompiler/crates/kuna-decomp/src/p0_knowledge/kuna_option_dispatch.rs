@@ -74,6 +74,11 @@ kuna_options! { self, p1;
         self.print_mut().options.chain_assoc = mode;
         Ok(msg)
     },
+    "loopexitcond" => {
+        let (mode, msg) = crate::kuna_loopexitcond::OptionLoopExitCond.apply(p1)?;
+        self.print_mut().options.loop_exit_cond = mode;
+        Ok(msg)
+    },
     "braceelide" => {
         let (val, msg) = crate::kuna_braceelide::OptionBraceElide.apply(p1)?;
         self.print_mut().options.set_brace_elide(val);
@@ -189,6 +194,12 @@ kuna_options! { self, p1;
     },
     "chkstkdarwin" => on_off!(chkstk_darwin, "Darwin stack-probe call removal"),
     "typevote" => on_off!(type_vote, "Type vote for leftover undefined variables"),
+    "tailmerge" => {
+        let (merge, split, msg) = crate::p8_structure::kuna_tailmerge::mode(p1)?;
+        self.tail_merge = merge;
+        self.tail_merge_split = split;
+        Ok(msg.to_string())
+    },
     "tailcalljump" => {
         let (jumps, tables, msg) = crate::kuna_tailcalljump::tail_call_mode(p1)?;
         self.tail_call_jumps = jumps;
@@ -320,6 +331,7 @@ kuna_options! { self, p1;
         self.persist_calls = val;
         Ok(msg)
     },
+    "stackalloc" => on_off!(stack_alloc, "Dynamic stack allocation"),
     "stackviews" => {
         let (value, message) = crate::kuna_stackviews::OptionStackViews.apply(p1)?;
         self.stack_views = value;
@@ -582,6 +594,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "iteexpr" => on_off!(iteexpr, "Computed-expression arm ?: recovery (iteregion extension)"),
+    "storesink" => on_off!(store_sink, "store printed in both arms of a select"),
     "iteboolean" => {
         let (val, msg) =
             crate::p8_structure::kuna_iteboolean::OptionIteBoolean.apply(p1)?;
@@ -601,6 +614,11 @@ kuna_options! { self, p1;
         self.duplicate_call_returns = calls;
         self.returndup_record = record;
         self.ret_shape.on = shapes;
+        Ok(msg)
+    },
+    "guardfold" => {
+        let (val, msg) = crate::p8_structure::kuna_retshape::OptionGuardFold.apply(p1)?;
+        self.ret_shape.guard_fold = val;
         Ok(msg)
     },
     "rettriangle" => {
@@ -699,6 +717,7 @@ kuna_options! { self, p1;
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
     "castternary" => on_off!(cast_ternary, "conditional-arm cast elision"),
+    "nullelse" => on_off!(null_else, "null default printed as the else arm"),
     "callrettype" => on_off!(call_ret_type, "callee-stated call return types"),
     "castnarrow" => on_off!(cast_narrow, "implied narrowing-cast elision"),
     "libcnames" => on_off!(libc_names, "library-call local names"),

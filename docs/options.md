@@ -23,6 +23,11 @@ Three tiers:
 | a chain of or-tests printed right-nested where the source writes them one after another | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | and/or chain printed right-nested instead of left to right | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+| while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| do { if (!a) break; } while (b); where the source writes while (a && b); | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| loop condition split into if (...) break; statements at the top of the body | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| assignment in a loop condition printed as a separate statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| need each exit test of the loop as its own if-break statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
 | a string or buffer loop prints v = *p; p = &p[1]; instead of v = *p++; | [`postinc`](#postinc----on--off-default-on) |
 | the signature says FILE * or struct_0 * and nothing says what the fields are | [`structdefs`](#structdefs----on--off-default-off) |
 | a field access like f->_flags with no layout anywhere in the output | [`structdefs`](#structdefs----on--off-default-off) |
@@ -295,6 +300,9 @@ Three tiers:
 | goto into the middle of a sibling branch's arm (compiler cross-jumping) | [`crossjumprevert`](#crossjumprevert----on--off-default-on) |
 | shared non-return tail reached by goto from an else-if chain | [`crossjumprevert`](#crossjumprevert----on--off-default-on) |
 | label planted inside an else block targeted from another branch | [`crossjumprevert`](#crossjumprevert----on--off-default-on) |
+| the same call followed by `return;` ends several branches of an -O2 function | [`tailmerge`](#tailmerge----on--all--off-default-on) |
+| an if/else that ends in one call prints as early returns, each repeating the call | [`tailmerge`](#tailmerge----on--all--off-default-on) |
+| `// tail-call` on several identical calls in one function | [`tailmerge`](#tailmerge----on--all--off-default-on) |
 | the same run of dat_<addr> = ... statements is emitted two or three times in one function | [`retsplitglobal`](#retsplitglobal----on--off-default-on) |
 | a long global-filling epilogue is duplicated once per path that reaches the return | [`retsplitglobal`](#retsplitglobal----on--off-default-on) |
 | option returndup off does not stop a shared epilogue from being cloned | [`retsplitglobal`](#retsplitglobal----on--off-default-on) |
@@ -319,9 +327,15 @@ Three tiers:
 | if (c) v = <expr1>; else v = <expr2>; where a ternary v = c ? expr1 : expr2 is expected | [`iteexpr`](#iteexpr----on--off-default-off) |
 | kuna emits far fewer ?: ternaries than angr/ida on format/flag/size code | [`iteexpr`](#iteexpr----on--off-default-off) |
 | computed-arm assignment diamond (v = *p / v = b + k) not folded to a ternary | [`iteexpr`](#iteexpr----on--off-default-off) |
+| v = c ? a : b; *p = v; at the end of a function where the source wrote if (c) *p = a; else *p = b; | [`storesink`](#storesink----on--off-default-on) |
+| a register write chosen between two values prints as a select and one store | [`storesink`](#storesink----on--off-default-on) |
+| a local declared only to carry a select into a store | [`storesink`](#storesink----on--off-default-on) |
 | if (a && b) v = 1; else v = 0; where the source has a single boolean assignment v = a && b | [`iteboolean`](#iteboolean----on--off-default-on) |
 | -O0 boolean materialization printed as an explicit 0/1 constant diamond | [`iteboolean`](#iteboolean----on--off-default-on) |
 | extra CFG blocks/edges vs Hex-Rays around a short-circuit boolean assignment | [`iteboolean`](#iteboolean----on--off-default-on) |
+| v = NULL; if (c) v = f(x); where the source wrote v = c ? f(x) : NULL; | [`nullelse`](#nullelse----on--off-default-on) |
+| a null default assigned before an if without an else that the source wrote as the else arm | [`nullelse`](#nullelse----on--off-default-on) |
+| a pointer chosen between a call result and NULL prints as an assignment and an if | [`nullelse`](#nullelse----on--off-default-on) |
 | giant short-circuit if with comma-expression side effects merging several source early-return guards | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
 | one trailing return shared by many guard paths where the source used per-guard early returns | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
 | merged guard condition containing v = f(...) assignments inline | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
@@ -336,6 +350,9 @@ Three tiers:
 | if (!c) return 0; f(); return 0; where the source has if (c) f(); return 0; | [`rettriangle`](#rettriangle----on--off-default-off) |
 | a duplicated constant return right after a one-statement body | [`rettriangle`](#rettriangle----on--off-default-off) |
 | // return-dupe on a function whose only split is a short if before its return | [`rettriangle`](#rettriangle----on--off-default-off) |
+| if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard | [`guardfold`](#guardfold----on--off-default-on) |
+| two guards with the same return separated by a load and an add | [`guardfold`](#guardfold----on--off-default-on) |
+| a limit check split from the guard before it by the statements computing its operand | [`guardfold`](#guardfold----on--off-default-on) |
 | if (ok) return v; fatal(); where the source has if (!ok) fatal(); return v; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return; f(); where the source has if (c) f(); | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return 0; f(); g(); return 0; where the source has if (c) { f(); g(); } return 0; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
@@ -695,6 +712,7 @@ Three tiers:
 | function reachable through a callback or vtable pointer is absent while explicit --addr decompiles it | [`fast_funcdisc`](#fast_funcdisc----on--off-default-off) |
 | stripped static-linked library function stays sub_<addr> although its fingerprint is known | [`fid`](#fid----on--off--strict-default-off) |
 | no .fid database renames applied in a stripped binary | [`fid`](#fid----on--off--strict-default-off) |
+| kuna cannot use a Ghidra .fidb or .fidbf FunctionID database | [`fid`](#fid----on--off--strict-default-off) |
 | a stripped static binary lists libc functions as sub_<addr> | [`flirt`](#flirt----on--off-default-off) |
 | kuna cannot use flirt .sig signatures | [`flirt`](#flirt----on--off-default-off) |
 | memcpy and printf in a static binary have no names | [`flirt`](#flirt----on--off-default-off) |
@@ -1030,6 +1048,9 @@ Three tiers:
 | many case labels that only goto the code default: runs | [`switchmerge`](#switchmerge----on--off-default-on) |
 | one source switch printed as several nested switches | [`switchmerge`](#switchmerge----on--off-default-on) |
 | case N: goto label_X; next to default: label_X: | [`switchmerge`](#switchmerge----on--off-default-on) |
+| runtime-sized buffer accesses below a fixed local array | [`stackalloc`](#stackalloc----on--off-default-off) |
+| dynamic stack memory is overwritten by a generated call | [`stackalloc`](#stackalloc----on--off-default-off) |
+| undeclared Stack location after variable stack subtraction | [`stackalloc`](#stackalloc----on--off-default-off) |
 
 ## Toggleable transforms
 
@@ -1050,6 +1071,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** FLAT by default: authors write `a && b && c`, which C groups as `(a && b) && c`, and almost never `a && (b && c)`; a graph built from the C text (the decbench CFG extractor) differs for the two because the right-nested operand's exit is its own merge point. Flip to tree to see the nesting of the recovered condition blocks.
 - **Where / provenance:** P9/condition-form · kuna · presentation-default · flatchain
 - **Example:** `option chainassoc tree`
+
+### `loopexitcond` -- off | on, default `on`
+
+- **Symptoms:** while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition; do { if (!a) break; } while (b); where the source writes while (a && b);; loop condition split into if (...) break; statements at the top of the body; assignment in a loop condition printed as a separate statement; need each exit test of the loop as its own if-break statement.
+- **What it does:** Print the exit tests that open a loop as the loop's condition. A `while( true )` loop whose head prints only its exit test, or one statement `x = call(...)` and an exit test that reads `x` before anything else, prints `while ((x = call(...)) != k && !t) { body }`, folding in each `if (t) break;` that opens the body and prints only its test; a `do { if (t) break; } while (b);` whose two blocks print only their tests prints `while (!t && b) {}`. The rewrite is exact: the call still runs once before each evaluation of the test and before everything else the test reads (beside it in an operator that does not order its operands there may only be constants), `&&` evaluates each folded test on exactly the paths that reached it, and `continue` evaluates the whole condition as it ran the head. Only the `!` of each exit test is added, absorbed into a comparison where it can be. C output only.
+- **When to flip:** ON by default: an unoptimized compiler lays out `while ((c = f()) != EOF && !g(c))` and `while (a && b);` as a head call and separate exit tests, which kuna structured as `while( true ) { c = f(); if (c == -1) break; if (g(c)) break; ... }` and `do { if (!a) break; } while (b);`. Flip to off to see the loop as the binary's blocks structure it, one test and one `break` per exit.
+- **Where / provenance:** P9/condition-form · kuna · presentation-default · loopexitcond
+- **Example:** `option loopexitcond off`
 
 ### `postinc` -- on | off, default `on`
 
@@ -1150,7 +1179,7 @@ The control surface: each of these can make output worse on the wrong source sha
 ### `returnbranch` -- on | off, default `on`
 
 - **Symptoms:** a function ends at jr $ra right after loading $ra with a constant address; stores and calls after a computed jump through the return register are missing; a MIPS function that reuses $ra as a jump register decompiles to an empty body.
-- **What it does:** Keep a computed jump that the instruction spec classified as a return. SLEIGH marks `jr $ra` (and similar return-register jumps) as RETURN whatever the register holds, so a function that loads a constant code address into the return register and jumps through it ends at that jump: the code it reaches, and every store there, is dropped. On, a RETURN whose target a bounded straight-line prefix from the function entry proves constant (at most 256 raw operations, stopping at any call, branch or unknown user operation; an unproven write invalidates the storage it overlaps, a store forgets the values in the space it writes, and the incoming return address is never treated as known) becomes an indirect branch; ordinary jump recovery then follows it. A proven zero is not a target: `move ra, zero` ends a backtrace, so a function start placed on such a delay slot keeps its real return. Instructions that emit no p-code, such as a MIPS `nop`, may precede the prefix. An ISA-mode marker selecting the ordinary ISA does not stop it, recognized by the user-op name the language declares rather than by the architecture id, so the standalone and Ghidra front ends decide alike. A flow override at the return keeps its classification. Off restores the spec's RETURN.
+- **What it does:** Keep a computed jump that the instruction spec classified as a return. SLEIGH marks `jr $ra` (and similar return-register jumps) as RETURN whatever the register holds, so a function that loads a constant code address into the return register and jumps through it ends at that jump: the code it reaches, and every store there, is dropped. On, a RETURN whose target a bounded straight-line prefix from the function entry proves constant (at most 256 raw operations, stopping at any call, branch or unknown user operation; an unproven write invalidates the storage it overlaps, a store forgets the values in the space it writes, and the incoming return address is never treated as known) becomes an indirect branch; ordinary jump recovery then follows it. A proven zero is not a target: `move ra, zero` ends a backtrace, so a function start placed on such a delay slot keeps its real return. Instructions that emit no p-code, such as a MIPS `nop`, may precede the prefix. An ISA-mode marker selecting the ordinary ISA does not stop it, recognized by the user-op name the language declares rather than by the architecture id, so the standalone and Ghidra front ends decide alike. A flow override at the return keeps its classification. On Octeon, saved exception PCs written in the entry prefix are candidates for a local continuation. Each eligible address is checked against the actual EPC or ErrorEPC sample before following it. Other sampled addresses retain their indirect transfer. Off restores the spec's RETURN.
 - **When to flip:** On by default: 0/675 datatest assertions move. Flip off to compare with upstream's return classification, or when the proven constant is not code this function continues at: a target that is another function's entry shows that function's body inside this one, and a target in a segment's zero fill can fail the whole function.
 - **Where / provenance:** P2/flow-classification · kuna · correctness-fix · mips-ra-jump
 - **Example:** `option returnbranch off`
@@ -1603,6 +1632,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P8/goto-quality · angr · structure-recovery · angr-CrossJumpReverter
 - **Example:** `option crossjumprevert on`
 
+### `tailmerge` -- on | all | off, default `on`
+
+- **Symptoms:** the same call followed by `return;` ends several branches of an -O2 function; an if/else that ends in one call prints as early returns, each repeating the call; `// tail-call` on several identical calls in one function.
+- **What it does:** Merge the copies of a tail call that an optimizing compiler made for each path reaching it. gcc -O2 duplicates a function's final call into every block that ends there, so `lock(p); if (a) f(p); else g(p); unlock(p);` compiles to blocks that each `jmp unlock`, and the structurer printed `if (a) { f(p); unlock(p); return; } g(p); unlock(p);`. On the raw p-code, before SSA and before call recovery gives a call its parameter trials, the pass finds every direct tail call (a CALL that ends its block, followed by the RETURN block the flow planted at the same address) and groups them by callee. Each group of two or more becomes one CALL and RETURN in the RETURN block of the lowest-addressed site, reached from every former site, so the paths join before the call and heritage merges the argument registers with MULTIEQUALs. The same instructions run on whatever machine state reaches them, so the program is unchanged. Under `on`, once prototype recovery has settled the call (the returnsplit group, after `returndup calls`), a merged call whose arguments still read a MULTIEQUAL of the join restarts the function with that callee's copies left apart, so they print exactly as under `off`, because a source that passes different arguments usually wrote a call in each branch; an argument that is, on every path, the value of a global whose own MULTIEQUAL sits in the join (`if (!g) g = make(); use(g);`) reads that global and stays merged. A join the check cannot read is kept apart the same way, and so is a callee one of whose parameter trials some path fills with an argument while another path leaves it unrealistic, scored path by path before ActionActiveParam would drop it for every path. `all` keeps every merge. The surviving call keeps its call spec and its `tail-call` warning; the merged sites lose theirs.
+- **When to flip:** On by default: an -O2 function whose branches each end in the same call with the same arguments (a release, an unlock, a final `add(v, table)`) prints one call after the if/else, as the source wrote it, instead of the call and a `return;` per branch. Set `all` to merge copies whose arguments differ too, printing one call after an if/else that sets them (`if (c) x = a; else x = b; f(x);`), though a variadic call there can lose an argument only some paths pass; set `off` for the binary's layout, one call per path. The source may have written the same call in each branch (`if (c) f(p); else f(p);`), which compiles to the same code, so `off` is right there.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-tailmerge
+- **Example:** `option tailmerge off`
+
 ### `retsplitglobal` -- on | off, default `on`
 
 - **Symptoms:** the same run of dat_<addr> = ... statements is emitted two or three times in one function; a long global-filling epilogue is duplicated once per path that reaches the return; option returndup off does not stop a shared epilogue from being cloned; 46% of a function's text is three copies of one exit block.
@@ -1643,6 +1680,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P8/goto-quality · angr · structure-recovery · angr-ITE-region-converter-expr
 - **Example:** `option iteexpr on`
 
+### `storesink` -- on | off, default `on`
+
+- **Symptoms:** v = c ? a : b; *p = v; at the end of a function where the source wrote if (c) *p = a; else *p = b;; a register write chosen between two values prints as a select and one store; a local declared only to carry a select into a store.
+- **What it does:** In an optimized function, print a store the compiler sank below an `if`/`else` in both arms when the function returns right after it. An optimizing compiler merges the two stores of `if (c) *p = a; else *p = b;` into one store where the arms meet (`ite eq; biceq r3,..; orrne r3,..; str r3,[r0,#0xc]; bx lr`), which prints as a select and one store: `v1 = (c) ? A : B; *p = v1;`. When on, `p8_structure/kuna_storesink.rs` prints `if (c) *p = A; else *p = B;` when the two arms fall into a block that only they reach and that holds only the store and a return without a value, the stored variable is a register that only the store reads and only the two arms assign (not a parameter or a variable that held a value before the `if`), and the store's address reads nothing that block computes and no call (an address that loads from memory or reads a global also needs arms that do neither and make no call). Nothing runs between an arm's assignment and the store, so storing at the end of each arm computes what the two statements did. A store followed by more of the function keeps the select. Unoptimized functions keep the select. Print-only: no p-code changes. Measured on the decbench corpus (O0, O2, O2-noinline) against off: 26 more functions structurally exact and none fewer, 34 scores changed (31 better, 3 worse: the last of a run of `x = c ? a : b;` stores at the end of a function), all ARM firmware, where gcc keeps one shared store before the return; 0/675 datatest assertions moved. Sinking every select that feeds a store, not only one the function returns after, makes 51 functions exact and 61 not.
+- **When to flip:** On by default: `if (a1 != 8) a0[3] = a0[3] | 0x1000; else a0[3] = a0[3] & 0xffffefff;` rather than `v1 = (a1 != 8) ? a0[3] | 0x1000 : a0[3] & 0xffffefff; a0[3] = v1;` at the end of a function. Set it off when the source likely wrote one assignment of a conditional (`s->f = c ? a : b;`); the compiler emits the same code for both.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-storesink
+- **Example:** `option storesink off`
+
 ### `iteboolean` -- on | off, default `on`
 
 - **Symptoms:** if (a && b) v = 1; else v = 0; where the source has a single boolean assignment v = a && b; -O0 boolean materialization printed as an explicit 0/1 constant diamond; extra CFG blocks/edges vs Hex-Rays around a short-circuit boolean assignment.
@@ -1650,6 +1695,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Turn ON to recover the source shape of `-O0` boolean assignments (`x = a && b;`, `x = p && (p->flags & F);`), which gcc materializes as an explicit constant diamond that kuna otherwise prints as `if (...) v = 1; else v = 0;`. `-O0` C materializes booleans everywhere, so this is broad: it is the whole residual structural gap vs Hex-Rays on bash `time_command` (two diamonds = 6 CFG blocks / 8 edges of a 28-node function; GED 26 -> 6). On by default (DIV-51): the flip changes 0/675 datatest assertions and is inside the speed budget. Still a RUNTIME CHOICE an agent can flip OFF (`option iteboolean off`, byte-identical to the pre-DIV-51 render) for the same reason as `iteregion` (DIV-17): an explicit `if (c) x = 1; else x = 0;` in the source compiles to the SAME object code, so the re-roll diverges from a source that really did write the if/else. Print-only; on, each re-roll is logged (`iteboolean:`).
 - **Where / provenance:** P8/goto-quality · ida · structure-recovery · decbench-shortcircuit-boolean-materialization
 - **Example:** `option iteboolean on`
+
+### `nullelse` -- on | off, default `on`
+
+- **Symptoms:** v = NULL; if (c) v = f(x); where the source wrote v = c ? f(x) : NULL;; a null default assigned before an if without an else that the source wrote as the else arm; a pointer chosen between a call result and NULL prints as an assignment and an if.
+- **What it does:** In an optimized function, print a null pointer the compiler set before a test as the else arm of that test. An optimizing compiler lowers `p = c ? f(x) : NULL;` and `if (c) p = f(x); else p = NULL;` to a load of the null before the test and a clause that overwrites it (`xor ebp,ebp; test rdx,rdx; je L; call f; mov rbp,rax; L:`), which prints as `v = NULL; if (c) v = f(x);`. When on, `p8_structure/kuna_nullelse.rs` prints `if (c) v = f(x); else { v = NULL; }` when the condition leaf's last statement copies a zero of pointer type to a register variable, the `if` has one clause whose one statement computes the same variable from a call or an expression (a bare variable, constant or address is the select `iteregion auto` reads), and neither the test nor that statement reads the variable. The variable is a register local, so nothing in the test can observe it and assigning the null after the test computes what the two statements did. Unoptimized functions keep the order the binary records. Print-only: no p-code changes. Measured on the decbench corpus (O0, O2, O2-noinline) against off: 8 more functions structurally exact and 1 fewer (the source spelled the null `0`), 126 scores changed (O2-noinline 46 better and 13 worse, O2 25 better and 42 worse, mostly a pointer the source set to NULL before an `if`), no O0 body changed. Moving an integer zero the same way makes about 18 functions exact and 75 not, so it stays before the test; 0/675 datatest assertions moved.
+- **When to flip:** On by default: `if (a2) v3 = f(a2); else { v3 = NULL; }` rather than `v3 = NULL; if (a2) v3 = f(a2);`. Set it off when the source likely initialized the pointer before an `if` (`char *user = NULL; ... if (*s) user = strdup(s);`); the compiler emits the same code for both. An integer zero default never moves.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-nullelse
+- **Example:** `option nullelse off`
 
 ### `returndup` -- off | on | record | auto | calls, default `auto`
 
@@ -1666,6 +1719,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Turn ON when a short `if` before a constant return comes out as an early return plus a duplicated return, `if (!c) return 0; f(); return 0;`, where IDA prints `if (c) f(); return 0;`. The `aggressive` preset (what `--mode auto` picks under 500 KiB) already turns it on. Leave it off to keep `returndup`'s guard-clause form for every shared constant return.
 - **Where / provenance:** P8/goto-quality · ida · structure-recovery · kuna-rettriangle
 - **Example:** `option rettriangle on`
+
+### `guardfold` -- on | off, default `on`
+
+- **Symptoms:** if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard; two guards with the same return separated by a load and an add; a limit check split from the guard before it by the statements computing its operand.
+- **What it does:** In an optimized function, fold a guard whose limit test first computes its operand into the guard before it that returns the same value: `if (a) return K; v = p->n + b; if (32 < v) return K;` prints as `if ((a) || (v = p->n + b, 32 < v)) return K;`. `returndup auto` (p8_structure/kuna_retshape.rs) already folds adjacent guards whose arms print the same bare return when the later test prints nothing in front of it; with this option the later test may print up to the `condstmts` cap of statements first, when its leaf compares one value against a constant (or tests one value's truth), calls nothing, stores nothing, reads no volatile memory, and each statement is the only write of a local variable (`kuna_retshape::pure_lead`). The statements ran only when the first test failed and have run on the fall-through path, so the folded guard is the same program. A test of two computed values, a reassigned variable or a call keeps its own guard: sources name such a value first (`iface = &cfg->interface[i]; if (iface->num <= alt) ...`). Nor does a guard that the guard after it joins, which is the head of a check of its own (an inlined validity check `if (s == NULL || s->strm != strm) return 1;`). Inert with `returndup record` or `on`, in functions `kuna_unoptimized` calls unoptimized, and for an output language without a comma operand (`--language rust` or `go` print the two guards as with `off`). Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline) against `guardfold off` in the same build, it changes 97 functions, 12 to a structurally exact match and 2 off it (one u-boot function whose source names the ops table before testing its callback); summed GED moves -37 at O2-noinline and +51 at O2, where inlined helpers and switch cases leave guards the sources wrote apart.
+- **When to flip:** On by default. Turn it off when an optimized function's source checks a limit in a guard of its own after computing the value (`len = ...; if (len > 32) return -1;`) and the folded `||` guard with a comma expression reads worse than the two guards.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-guardfold
+- **Example:** `option guardfold off`
 
 ### `tailform` -- off | on | wrap | guard | model | <n> | <void>,<value>, default `model`
 
@@ -2393,9 +2454,9 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 
 ### `fid` -- on | off | strict, default `off`
 
-- **Symptoms:** stripped static-linked library function stays sub_<addr> although its fingerprint is known; no .fid database renames applied in a stripped binary.
-- **What it does:** Run the FID fingerprint matcher (a Listing/xref consumer): the kuna analog of Ghidra's FID (Function-ID) identification analyzer. Over the built Listing, fingerprint each function with the byte-exact operand-masked FNV-1a64 hash (the MessageDigestFidHasher port, driving Sleigh::instruction_mask) and look the full hash up in a kuna `.fid` fingerprint database (named by the `kuna_fid_db` environment variable). When the full-hash bucket collapses to exactly one name (conservative — never guess on a tie), RENAME the matched function — but only when it still carries an engine FUN_*/sub_* placeholder (the label gate; a real .symtab/DWARF name is never overwritten). This re-identifies a function in a STRIPPED binary purely by its instruction-stream fingerprint (e.g. sub_4017c0 -> kuna_crc32). The optional strict mode also requires a specific-hash and code-unit-count match for the same record; matching evidence is not identity proof. Requires the Listing (option listing on) and a configured `.fid` DB — a no-op when either is absent. DISABLED by default (real-ELF path only, so every parity gate is byte-identical).
-- **When to flip:** Off (default; no Listing consumer runs and there is zero behavior change). Flip on (with option listing on, and `kuna_fid_db` pointing at a `.fid` database built by `kuna fid build`) to re-identify library functions in a STRIPPED real-ELF target by full-hash fingerprint — renaming a FUN_*/sub_* placeholder back to its known library name. Use strict to require matching specific hash and code-unit count when the database comes from the same link as the target: the specific hash folds in operand values that differ between links, so against a libc.a database strict keeps about 3% of the correct names.
+- **Symptoms:** stripped static-linked library function stays sub_<addr> although its fingerprint is known; no .fid database renames applied in a stripped binary; kuna cannot use a Ghidra .fidb or .fidbf FunctionID database.
+- **What it does:** Run the FID fingerprint matcher (a Listing/xref consumer): the kuna analog of Ghidra's FID (Function-ID) identification analyzer. Over the built Listing, fingerprint each function with the byte-exact operand-masked FNV-1a64 hash (the MessageDigestFidHasher port, driving Sleigh::instruction_mask) and look the full hash up in a kuna `.fid` fingerprint database or a Ghidra `.fidbf`/`.fidb` FunctionID database (named by the `kuna_fid_db` environment variable). A Ghidra record names a function only when its flags allow it and it reaches Ghidra's score threshold of 14.6 code units on its own, without caller/callee scores. When the full-hash bucket collapses to exactly one name (conservative — never guess on a tie), RENAME the matched function — but only when it still carries an engine FUN_*/sub_* placeholder (the label gate; a real .symtab/DWARF name is never overwritten). This re-identifies a function in a STRIPPED binary purely by its instruction-stream fingerprint (e.g. sub_4017c0 -> kuna_crc32). The optional strict mode also requires a specific-hash and code-unit-count match for the same record; matching evidence is not identity proof. Requires the Listing (option listing on) and a configured `.fid` DB — a no-op when either is absent. DISABLED by default, so every parity gate is byte-identical. On a raw image the raw discovery partition supplies the Listing.
+- **When to flip:** Off (default; no Listing consumer runs and there is zero behavior change). Flip on (with option listing on, and `kuna_fid_db` pointing at a `.fid` database built by `kuna fid build`, or at a Ghidra `.fidbf`/`.fidb` such as the stock vs2019_x64.fidbf) to re-identify library functions in a STRIPPED target by full-hash fingerprint — renaming a FUN_*/sub_* placeholder back to its known library name. Use strict to require matching specific hash and code-unit count when the database comes from the same link as the target: the specific hash folds in operand values that differ between links, so against a libc.a database strict keeps about 3% of the correct names.
 - **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-analysis-fid
 - **Example:** `option listing on --option fid on`
 
@@ -3090,6 +3151,14 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** On by default: 0/675 datatest assertions move. Flip off to print each jump table as its own switch and every hole as a `case` label, for example to read the table layout the compiler emitted.
 - **Where / provenance:** P8/goto-quality · kuna · presentation-default · kuna-switchmerge
 - **Example:** `option switchmerge off`
+
+### `stackalloc` -- on | off, default `off`
+
+- **Symptoms:** runtime-sized buffer accesses below a fixed local array; dynamic stack memory is overwritten by a generated call; undeclared Stack location after variable stack subtraction.
+- **What it does:** Recover runtime-sized 16-, 32- and 64-bit stack storage across control flow. Emit function-lifetime compiler alloca or a proved shorter lexical VLA, retain native reservation and restoration witnesses, and bound outgoing accesses by SSA analysis.
+- **When to flip:** Enable for ordinary runtime stack buffers printed below a fixed local array or as undeclared Stack locations. Handles conditional/repeated allocations, paired pointer/counter probes and proved saved-stack relationships. Proved shorter lifetimes become nested aligned VLAs; missing lifetime proofs decline recovery, not expired alloca storage. Uses the ABI stack pointer on x86, AMD64, ARM/Thumb, AArch64, RISC-V32/64, SPARC32/64, PPC32/64 and MIPS32/64, in both supported endians. Bounds both sides of each allocation and preserves the SPARC V9 stack bias. Unknown stack effects, unbounded outgoing-area cycles and exhausted proof budgets decline recovery; a declined function prints as with the option off, sometimes with a header note. GCC stack-clash probes (-fstack-clash-protection, the Ubuntu, Debian and Fedora default) are declined, so those builds mostly print as off. Saved-context switching is outside this model. No --mode turns it on; when on it costs roughly 3-10% more decompile CPU.
+- **Where / provenance:** P3/stack-pointer-flow · kuna · correctness-fix · kuna-stackalloc
+- **Example:** `option stackalloc on`
 
 ## Programmatic use
 

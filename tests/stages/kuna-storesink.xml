@@ -1,0 +1,106 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    kuna `option storesink` (default on), P8 goto-quality: in an optimized
+    function a store the compiler sank below an if/else prints in both arms
+    when the function returns right after it (p8_structure/kuna_storesink.rs).
+
+    Hand-written Thumb-2 in the shape gcc -O2 gives an if/else that stores
+    a computed value in each arm (`ite eq` with one register per arm and one
+    store after the arms), assembled with clang for thumbv7m and loaded at
+    0x10000:
+        set_bits:  ldr r3,[r0,#12]; cmp r1,#8; ite eq; biceq r3,r3,#4096;
+                   orrne r3,r3,#4096; str r3,[r0,#12]; bx lr
+          (if (bits == 8) d->cr &= ~(1u << 12); else d->cr |= 1u << 12;)
+        set_next:  ldr r2,[r0]; cmp r1,#0; ite eq; moveq r3,#3;
+                   movne r3,#7; str r3,[r2,#4]; bx lr
+          (if (v == 0) d->next->x = 3; else d->next->x = 7;)
+        copy_next: ldr r2,[r0]; cmp r1,#0; ite eq; ldreq r3,[r0,#8];
+                   ldrne r3,[r0,#12]; str r3,[r2,#4]; bx lr
+          (d->next->x = v ? d->b : d->a;)
+        set_both:  lsls r3,r1,#31; ite eq; lsleq r3,r1,#4; lsrne r3,r1,#4;
+                   str r3,[r0,#8]; mov r0,r3; b probe
+          (d->brr = (v & 1) ? v >> 4 : v << 4; probe(d->brr);)
+        set_addr:  cmp r2,#0; ite ne; orrne r1,r1,#1; andeq r1,r1,#254;
+                   strh r1,[r0,#16]; bx lr
+          (if (dir) addr |= 1; else addr &= ~1; d->dr = addr;)
+        probe:     ldr r3,[r0]; bx lr
+        set_glob:  movw r3,#0; movt r3,#0x2000; cmp r0,#0; ite ne;
+                   ldrne r2,[r3,#4]; ldreq r2,[r3,#8]; ldr r3,[r3,#12];
+                   str r2,[r3,#16]; bx lr
+          (gdev->x = c ? ga : gb; with gdev, ga and gb globals)
+
+    Pass 1 (default): set_bits and set_next store in both arms (#1, #2) and
+    declare no variable for the value (#3). copy_next's address is read from
+    memory and its arms read memory too, and set_both's store is followed by
+    a call, so both keep one store after the arms (#4, #5). set_addr updates
+    its parameter in each arm and keeps that variable and its store (#8).
+    set_glob's address reads the global gdev and its arms read the globals
+    ga and gb, so it keeps one store after the arms too (#9).
+    Pass 2 (option storesink off): set_bits assigns a variable in each arm
+    and stores it once (#3, #6), and set_next stores its select once (#7).
+    Pass 3 (options storesink, iteregion and iteexpr on, Rust output):
+    set_bits keeps its select, printed as an if expression, since only C
+    prints the stores (#10).
+-->
+<bytechunk space="ram" offset="0x10000" readonly="true">
+c36808290cbf23f4805343f48053c3607047026800290cbf0323072353607047
+026800290cbf8368c36853607047cb070cbf0b010b098360184607e0002a14bf
+41f0010101f0fe01018270470368704740f20003c2f20003002814bf5a689a68
+db681a617047
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="set_bits"/>
+<symbol space="ram" offset="0x10012" name="set_next"/>
+<symbol space="ram" offset="0x10020" name="copy_next"/>
+<symbol space="ram" offset="0x1002e" name="set_both"/>
+<symbol space="ram" offset="0x1003c" name="set_addr"/>
+<symbol space="ram" offset="0x1004c" name="probe"/>
+<symbol space="ram" offset="0x10050" name="set_glob"/>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x10000] [ram,0x10070]</com>
+  <com>lo fu set_bits</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_next</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu copy_next</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_both</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_addr</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_glob</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option storesink off</com>
+  <com>lo fu set_bits</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_next</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option storesink on</com>
+  <com>option iteregion on</com>
+  <com>option iteexpr on</com>
+  <com>option setlanguage rust-language</com>
+  <com>lo fu set_bits</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STORESINK #1: set_bits stores the computed value in its arm (pass 1)" min="1" max="1">^    \(\(uint4 \*\)a0\)\[3\] = \(\(uint4 \*\)a0\)\[3\] \| 0x1000;$</stringmatch>
+<stringmatch name="STORESINK #2: set_next stores through an address read from memory in its arm (pass 1)" min="1" max="1">^    \*\(unsigned int \*\)\(\*a0 \+ 4\) = 7;$</stringmatch>
+<stringmatch name="STORESINK #3: only the storesink off pass declares set_bits' variable" min="1" max="1">^  uint4 v1; // r3$</stringmatch>
+<stringmatch name="STORESINK #4: copy_next keeps one store after its arms" min="1" max="1">^  \*\(int4 \*\)\(a0-&gt;field_0x0 \+ 4\) = v1;$</stringmatch>
+<stringmatch name="STORESINK #5: set_both's store followed by a call stays after its arms" min="1" max="1">^  \(\(uint4 \*\)a0\)\[2\] = a1;$</stringmatch>
+<stringmatch name="STORESINK #6: with storesink off set_bits stores once after its arms (pass 2)" min="1" max="1">^  \(\(uint4 \*\)a0\)\[3\] = v1;$</stringmatch>
+<stringmatch name="STORESINK #7: with storesink off set_next stores its select once (pass 2)" min="1" max="1">^  \*\(unsigned int \*\)\(\*a0 \+ 4\) = v1;$</stringmatch>
+<stringmatch name="STORESINK #8: set_addr's parameter updated in each arm keeps its one store (pass 1)" min="1" max="1">^  \(\(uint2 \*\)a0\)\[8\] = a1;$</stringmatch>
+<stringmatch name="STORESINK #9: set_glob's address and arms read globals, so it keeps one store after its arms (pass 1)" min="1" max="1">^  \*\(unsigned int \*\)\(dat_2000000c \+ 0x10\) = v1;$</stringmatch>
+<stringmatch name="STORESINK #10: Rust output keeps set_bits' select as an if expression (pass 3)" min="1" max="1">^  v1 = if a1 != 8 \{ </stringmatch>
+</decompilertest>

@@ -89,6 +89,7 @@
 //! `<func>::<symbol>`.  Rejecting is the point: a directive that is accepted and
 //! does nothing is worse than an error.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -332,6 +333,56 @@ fn code_addr(prog: &ConsoleProgram, vma: u64) -> Result<Address, String> {
     Ok(Address::new(space, vma))
 }
 
+fn function_bounds(
+    prog: &ConsoleProgram,
+    start: u64,
+    end: Option<u64>,
+) -> Result<(Address, int4), String> {
+    let addr = code_addr(prog, start)?;
+    let size = match end {
+        None => 0,
+        Some(end) => {
+            let end = prog.input_code_offset(end).map_err(|e| e.explain().to_string())?;
+            let size = end
+                .checked_sub(addr.get_offset())
+                .filter(|size| *size > 0)
+                .ok_or_else(|| {
+                    "function end must be above start after target address conversion".to_string()
+                })?;
+            int4::try_from(size)
+                .map_err(|_| "function byte extent exceeds the supported range".to_string())?
+        }
+    };
+    Ok((addr, size))
+}
+
+/// Resolve the final entry-only declarations for private ARM extent
+/// measurement, and every declared start (sorted), which bounds the raw ARM
+/// mode spans. Flags precede assertions, just as in the ordinary replay.
+pub(crate) fn raw_extent_roots(
+    prog: &ConsoleProgram,
+    flags: impl Iterator<Item = (u64, Option<u64>)>,
+) -> (BTreeSet<u64>, Vec<u64>) {
+    let mut roots = BTreeSet::new();
+    let mut starts = Vec::new();
+    let assertions = prog.assertions().iter().filter_map(|directive| match &directive.body {
+        Body::Function { start, end, .. } => Some((*start, *end)),
+        _ => None,
+    });
+    for (start, end) in flags.chain(assertions) {
+        let Ok((addr, size)) = function_bounds(prog, start, end) else { continue };
+        starts.push(addr.get_offset());
+        if size == 0 {
+            roots.insert(addr.get_offset());
+        } else {
+            roots.remove(&addr.get_offset());
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    (roots, starts)
+}
+
 /// Scale a user address without treating its low bit as a function state bit.
 pub(crate) fn data_addr(prog: &ConsoleProgram, vma: u64) -> Result<Address, String> {
     let vma = prog.input_address_offset(vma).map_err(|e| e.explain().to_string())?;
@@ -488,24 +539,7 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
 pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
     match body {
         Body::Function { start, end, name } => {
-            let addr = code_addr(prog, *start)?;
-            let size = match end {
-                None => 0,
-                Some(end) => {
-                    let end = prog
-                        .input_code_offset(*end)
-                        .map_err(|e| e.explain().to_string())?;
-                    let size = end
-                        .checked_sub(addr.get_offset())
-                        .filter(|size| *size > 0)
-                        .ok_or_else(|| {
-                            "function end must be above start after target address conversion"
-                                .to_string()
-                        })?;
-                    int4::try_from(size)
-                        .map_err(|_| "function byte extent exceeds the supported range".to_string())?
-                }
-            };
+            let (addr, size) = function_bounds(prog, *start, *end)?;
             prog.declare_function(addr, name.as_deref(), size)
                 .map(|_| ())
                 .map_err(|e| e.explain().to_string())
