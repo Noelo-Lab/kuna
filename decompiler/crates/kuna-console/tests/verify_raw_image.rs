@@ -110,6 +110,55 @@ fn raw_thumb_maps_base_zero_and_nonzero() {
 }
 
 #[test]
+fn raw_thumb_extent_counts_the_pool_but_not_the_bytes_after_it() {
+    // ldr r0,[pc,#4]; bx lr; four padding bytes; the word at 0x6008.
+    let mut bytes = [0xa5; 64];
+    bytes[..4].copy_from_slice(&[0x01, 0x48, 0x70, 0x47]);
+    bytes[8..12].copy_from_slice(&[0x78, 0x56, 0x34, 0x12]);
+    let fixture = RawFixture::new("raw-thumb-pool", &bytes);
+    let mut program = bootstrap_from_raw(
+        &fixture.0.to_string_lossy(),
+        "ARM:LE:32:Cortex:default",
+        0x6000,
+        &[0x6001],
+        Some(ArmIsa::Thumb),
+        &specs(),
+    ).expect("bootstrap raw ARM fixture with built specs");
+    program.commit_pending_analysis().unwrap();
+    assert_eq!(program.extent_cut_by_flow(0x6000), Some((12, 64)));
+    assert_eq!(program.function_extent_at(0x6008), 4);
+    assert_eq!(program.function_extent_at(0x600c), 0);
+}
+
+#[test]
+fn raw_thumb_console_recovers_the_value_its_caller_reads() {
+    // The public GH-1897 witness: a caller compares the wrapper's r0, and
+    // the wrapper's callee supplies either a forwarded result or its own.
+    let words = [
+        0xb510u16, 0xf000, 0xf80d, 0xbd10, 0xbf00, 0xbf00, 0xbf00, 0xbf00,
+        0xb510, 0xf000, 0xf815, 0xbf00, 0xbd10, 0xbf00, 0xbf00, 0xbf00,
+        0xb510, 0xf7ff, 0xfff5, 0x2807, 0xd001, 0x201f, 0xbd10, 0x2025,
+        0xbd10, 0xbf00, 0xbf00, 0xbf00, 0xbf00, 0xbf00, 0xbf00, 0xbf00,
+        0xb510, 0x2900, 0xd002, 0xf000, 0xf80b, 0xe002, 0xf000, 0xf810,
+        0x2011, 0xbd10, 0xbf00, 0xbf00, 0xbf00, 0xbf00, 0xbf00, 0xbf00,
+        0x3003, 0x4770, 0xbf00, 0xbf00, 0xbf00, 0xbf00, 0xbf00, 0xbf00,
+        0x6001, 0x4770,
+    ];
+    let bytes: Vec<_> = words.into_iter().flat_map(u16::to_le_bytes).collect();
+    let fixture = RawFixture::new("raw-thumb-wrapper", &bytes);
+    let script = format!(
+        "load raw ARM:LE:32:v7:default 0x6100 0x6100 \"{}\"\n\
+         option protoorder cycles\noption callrettype on\nread symbols\n\
+         load function sub_6110\ndecompile\nprint C\nquit\n",
+        fixture.0.display(),
+    );
+    let out = run_console(&script, Some("thumb"));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("return sub_6140(") && !stdout.contains("void sub_6110("), "{stdout}");
+}
+
+#[test]
 fn raw_arm_data_addresses_preserve_their_low_bit() {
     let fixture = RawFixture::thumb_return_7();
     let path = fixture.0.to_string_lossy();

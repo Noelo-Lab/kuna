@@ -579,6 +579,21 @@ impl Listing {
         seeds: &[u64],
         detail: ListingDetail,
     ) -> Listing {
+        Self::build_raw_resuming(arch, translate, code_space, exec_ranges, seeds, detail, None)
+    }
+
+    /// Continue a raw partition for private evidence. Previously decoded
+    /// instructions keep their ordinary partition records.
+    #[allow(clippy::too_many_arguments)]
+    fn build_raw_resuming(
+        arch: &Architecture,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        exec_ranges: &[(u64, u64)],
+        seeds: &[u64],
+        detail: ListingDetail,
+        resumed: Option<walk::WalkState>,
+    ) -> Listing {
         let coverage = ExecutableCoverage::from_ranges(exec_ranges.to_vec());
         let seed_funcs: BTreeMap<u64, DiscoveredFunction> = seeds
             .iter()
@@ -612,7 +627,7 @@ impl Listing {
             /* want_stack_callbacks = */ false,
             &WalkPlan::serial(),
             None,
-            None,
+            resumed,
             None,
             None,
             None,
