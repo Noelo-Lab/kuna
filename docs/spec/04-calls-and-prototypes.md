@@ -5393,7 +5393,12 @@ first one as a format printed `s` and `NULL` as one 64-bit argument. A format
 that may name a long double (`%Lf`) is not read, since its size depends on the
 C library. Without a format to read, only consecutive pieces of one value
 (SUBPIECEs of it at consecutive offsets, of any size) join, and they do not
-split; a `%Lf` long double arrives as a 4-byte and a 6-byte piece.
+split; a `%Lf` long double arrives as a 4-byte and a 6-byte piece. The slot
+rules (`stale`, the heritage guard, the split and the join) run only on x86-32
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs (lined_up)`),
+where callee pops decide whether the slots line up. On x86-64 every pop is known
+already, and joining a stack-passed long double's 8- and 2-byte pieces changed
+coreutils `human_readable` (`sprintf(buf,"%.1Lf",v14,v16)` at -O0).
 `mylog(0,"%f %d\n",s[k].d,k)` after `takes_d(k,s->d)` printed the `double` as
 `SUB84(s[k].d,0)` and its shifted high half, and `sprintf(buf,"%I64d|%d",x +
 1,a)` printed `x + 1` as two words.

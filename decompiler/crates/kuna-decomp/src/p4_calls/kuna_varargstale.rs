@@ -30,7 +30,10 @@
 //! the rules apply only in a function whose every call has an exact pop
 //! ([`crate::p4_calls::kuna_calleeprotostack::every_pop_exact`]). Elsewhere a
 //! guessed pop shifts one path's slots against another's, and a slot the
-//! caller wrote would read as an earlier call's.
+//! caller wrote would read as an earlier call's. They also apply only to
+//! x86-32 ([`lined_up`]), where callee pops make the slots line up only once
+//! the pops are right; on x86-64 every pop is known already, and a
+//! stack-passed long double's 8- and 2-byte pieces are not this case.
 
 use kuna_base::space::spacetype;
 use kuna_base::types::int4;
@@ -51,6 +54,17 @@ pub(crate) fn signed(space: &kuna_base::space::AddrSpace, value: u64) -> i64 {
     let mask = (1u64 << bits) - 1;
     let v = value & mask;
     if v & (1u64 << (bits - 1)) != 0 { (v | !mask) as i64 } else { v as i64 }
+}
+
+/// Do the rules apply in `data`: an x86-32 function whose every call has an
+/// exact pop?
+pub fn lined_up(data: &Funcdata) -> bool {
+    x86_32(data) && crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data)
+}
+
+/// Is `data` x86-32 code, the only target the rules run on?
+fn x86_32(data: &Funcdata) -> bool {
+    data.get_arch().x86_32_slots
 }
 
 /// The callee-relative end of `fc`'s named stack parameters.
@@ -149,11 +163,11 @@ fn owned_by_call(data: &Funcdata, indop: OpId, at: i64, size: int4) -> bool {
 }
 
 /// Does the value `vn` reaching a variadic call's tail trial come, on some
-/// path, from an earlier call's own argument? Only asked in a function whose
-/// every pop is exact.
+/// path, from an earlier call's own argument? Only asked where the slots line
+/// up ([`lined_up`]).
 pub fn stale(data: &Funcdata, vn: VarnodeId) -> bool {
     let Some((at, size)) = stack_offset(data, vn) else { return false };
-    if !crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data) {
+    if !lined_up(data) {
         return false;
     }
     let mut work = vec![vn];
@@ -255,10 +269,13 @@ fn is_value(data: &Funcdata, vn: VarnodeId) -> bool {
 /// pointers wine's `TRACE("%p, %p\n",iface,stream)` passes print as one
 /// `CONCAT44`. The split stays out of an argument the call's format reads as
 /// 8 bytes ([`format_layout`]), and, without a format to read, out of the two
-/// halves of one value. Only in a function whose every pop is exact.
+/// halves of one value. Only where the slots line up ([`lined_up`]).
 pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
     let mut count = 0;
     let mut exact: Option<bool> = None;
+    if !x86_32(data) {
+        return 0;
+    }
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
         if !fc.is_input_active() || !fc.is_dotdotdot() || !fc.proto().is_input_locked() {
@@ -302,7 +319,7 @@ pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
             if whole {
                 continue;
             }
-            if !*exact.get_or_insert_with(|| crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data)) {
+            if !*exact.get_or_insert_with(|| lined_up(data)) {
                 return count;
             }
             if data.get_call_specs_mut(i).get_active_input().split_trial(j - 1, split).is_err() {
@@ -382,10 +399,13 @@ fn halves_pair(
 /// after `takes_d(k,s->d)` would print the `double` as two 32-bit halves. The
 /// format decides where it can be read ([`format_layout`]); otherwise only
 /// consecutive pieces of one value join, which also rejoins a `%Lf` long
-/// double. Only in a function whose every pop is exact.
+/// double. Only where the slots line up ([`lined_up`]).
 pub fn join_tail_halves(data: &mut Funcdata) -> int4 {
     let mut count = 0;
     let mut exact: Option<bool> = None;
+    if !x86_32(data) {
+        return 0;
+    }
     let Some(width) = data.get_arch().manage().get_stack_space().map(|s| s.get_addr_size() as int4) else {
         return 0;
     };
@@ -401,7 +421,7 @@ pub fn join_tail_halves(data: &mut Funcdata) -> int4 {
         let op = fc.get_op();
         let layout = format_layout(data, fc, width);
         while let Some((slot, addr, size, pieces, lo, hi)) = halves_pair(data, i, end, width, layout.as_deref()) {
-            if !*exact.get_or_insert_with(|| crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data)) {
+            if !*exact.get_or_insert_with(|| lined_up(data)) {
                 return count;
             }
             if data.get_call_specs_mut(i).get_active_input().join_trial(slot, &addr, size).is_err() {

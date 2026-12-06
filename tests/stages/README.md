@@ -533,8 +533,11 @@ their pops, and passes it `locale`, not the earlier call's last argument.
 `wide_ld` passes `trace` a `long double` (`%Lf`) after a `double` call, and it
 stays one argument instead of a 4-byte and a 6-byte piece. `strlist` passes
 `vjoin`, which walks a NULL-terminated list of strings and has no format, the
-strings `"%lld"`, `s` and `NULL`; `s` and `NULL` stay two arguments. Every
-assertion but the eighth, which pins the `double`, fails without the guards.
+strings `"%lld"`, `s` and `NULL`; `s` and `NULL` stay two arguments. The last
+assertion loads an x86-64 ELF, `varargstale_ld_x86_64`, whose `human` passes
+`sprintf` a stack `long double` like coreutils `human_readable`, and pins main's
+output there: the rules are x86-32 only. Every assertion but the eighth, which
+pins the `double`, fails without the guards.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the

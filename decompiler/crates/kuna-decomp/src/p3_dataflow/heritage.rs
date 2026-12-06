@@ -1877,11 +1877,11 @@ impl Heritage {
         // overlap guards.  See [`crate::p3_dataflow::kuna_calloverlap`].
         let overlap_level = fd.get_arch().call_overlap;
         // (kuna) `varargstale`: a variadic call's tail slots are split out of a
-        // wider range only where every pop is exact, so the slots line up.
+        // wider range only where the slots line up (x86-32, every pop exact).
         let vararg_exact = addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE)
             && *self
                 .vararg_exact
-                .get_or_insert_with(|| crate::p4_calls::kuna_calleeprotostack::every_pop_exact(fd));
+                .get_or_insert_with(|| crate::p4_calls::kuna_varargstale::lined_up(fd));
         // Lift the call specs out so each trial-registering mutation can also take
         // `&mut Funcdata` (the C++ mutates `fd` through the `FuncCallSpecs *`).
         let mut qlst = fd.take_call_specs();
