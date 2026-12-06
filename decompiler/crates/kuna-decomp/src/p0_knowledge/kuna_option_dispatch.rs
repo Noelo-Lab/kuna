@@ -74,6 +74,11 @@ kuna_options! { self, p1;
         self.print_mut().options.chain_assoc = mode;
         Ok(msg)
     },
+    "loopexitcond" => {
+        let (mode, msg) = crate::kuna_loopexitcond::OptionLoopExitCond.apply(p1)?;
+        self.print_mut().options.loop_exit_cond = mode;
+        Ok(msg)
+    },
     "braceelide" => {
         let (val, msg) = crate::kuna_braceelide::OptionBraceElide.apply(p1)?;
         self.print_mut().options.set_brace_elide(val);

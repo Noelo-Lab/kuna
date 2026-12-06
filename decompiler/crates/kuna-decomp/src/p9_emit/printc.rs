@@ -480,6 +480,9 @@ pub struct PrintCOptions {
     /// (kuna `chainassoc`) Whether a same-operator right operand of `&&`/`||`
     /// keeps its parentheses. See [`crate::kuna_chainassoc`].
     pub chain_assoc: crate::kuna_chainassoc::ChainAssoc,
+    /// (kuna `loopexitcond`) Whether the exit tests that open a loop print as
+    /// its condition. See [`crate::kuna_loopexitcond`].
+    pub loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond,
     /// How function-declaration braces are formatted (C++ `option_brace_func`).
     pub brace_func: BraceStyle,
     /// How if/else-block braces are formatted (C++ `option_brace_ifelse`).
@@ -528,6 +531,7 @@ impl PrintCOptions {
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
             global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
+            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::On, // (kuna) option loopexitcond
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
             brace_loop: BraceStyle::SameLine,   // Emit::same_line
@@ -1601,10 +1605,10 @@ pub struct PrintC {
     /// (kuna `gotonext`) The gotos left out or printed as `break;`, and the labels
     /// only they reached.  Computed per function at the top of
     /// [`emit_function_body`](PrintC::emit_function_body).
-    goto_rewrites: crate::p8_structure::kuna_gotonext::GotoRewrites,
+    pub(crate) goto_rewrites: crate::p8_structure::kuna_gotonext::GotoRewrites,
     /// (kuna `switchmerge`) The printed arms of each C `switch` whose arms differ
     /// from its own cases.  Computed per function with `goto_rewrites`.
-    switch_plans: crate::p8_structure::kuna_switchmerge::SwitchPlans,
+    pub(crate) switch_plans: crate::p8_structure::kuna_switchmerge::SwitchPlans,
     /// (kuna `looptest`) The loops printed top-tested and the guards dropped.
     pub(crate) loop_tests: crate::p8_structure::kuna_looptest::LoopTests,
     /// (kuna) Resolved `realtypes` rendering context for the function currently
@@ -1696,6 +1700,9 @@ pub struct PrintC {
     /// (kuna `chainassoc`) The slot of the chain clause printing, armed at its
     /// branch.
     pub(crate) chain_clause: Option<crate::kuna_chainassoc::ChainSlot>,
+    /// (kuna `loopexitcond`) The head statement printing as an assignment in
+    /// place of the next read of its variable, and that variable.
+    pub(crate) exit_embed: Option<(OpId, VarnodeId)>,
 }
 
 impl Default for PrintC {
@@ -1758,6 +1765,7 @@ impl PrintC {
             range_chain_head: None,
             chain_slot: None,
             chain_clause: None,
+            exit_embed: None,
         }
     }
 
@@ -4963,7 +4971,7 @@ impl PrintC {
         self.emit_block_list(fd, arch, &list);
     }
 
-    fn emit_block_list(&mut self, fd: &Funcdata, arch: &Architecture, list: &[BlockId]) {
+    pub(crate) fn emit_block_list(&mut self, fd: &Funcdata, arch: &Architecture, list: &[BlockId]) {
         if self.context.is_set(modifiers::ONLY_BRANCH) {
             if let Some(&last) = list.last() {
                 self.emit_block(fd, arch, last);
@@ -6371,6 +6379,13 @@ impl PrintC {
             self.emit_for_loop(fd, arch, blk);
             return;
         }
+        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+            .then(|| self.while_exit_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_exit_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
+            return;
+        }
         // whiledo block NEVER prints the final branch.
         self.context.push_mod();
         self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH);
@@ -6442,6 +6457,13 @@ impl PrintC {
     fn emit_block_do_while_c(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
         if self.loop_tests.top.contains(&blk) {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
+            return;
+        }
+        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+            .then(|| self.do_while_exit_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_exit_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
             return;
         }
         // dowhile block NEVER prints the final branch.
@@ -6594,6 +6616,42 @@ impl PrintC {
         branch
     }
 
+    /// (kuna `loopexitcond`) The ops leaf `blk` prints, in order, when the last
+    /// is its CBRANCH: the walk of [`chain_leaf_branch`](Self::chain_leaf_branch).
+    pub(crate) fn leaf_printed_ops(&self, fd: &Funcdata, blk: BlockId) -> Option<Vec<OpId>> {
+        let node = fd.sblocks_ref().block(blk);
+        if node.get_type() != crate::block::BlockType::Copy || self.loop_tests.hidden.contains(&blk) {
+            return None;
+        }
+        let mut ops = Vec::new();
+        let mut cur = fd.bb_op_head(node.get_copy()?);
+        while let Some(inst) = cur {
+            cur = fd.bb_op_next(inst);
+            let Some(o) = fd.obank().get(inst) else { continue };
+            if self.is_suppressed_statement(fd, inst)
+                || Some(inst) == self.void_tail_return
+                || Some(inst) == self.tailform_skip
+                || self.select_skip.contains(&inst)
+                || o.code() == OpCode::CPUI_BRANCH
+            {
+                continue;
+            }
+            if o.get_out().is_some_and(|out| {
+                fd.vbank().get(out).is_some_and(|v| v.is_implied())
+                    && !(self.out_lang == crate::kuna_lang::OutLang::C
+                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+            }) {
+                continue;
+            }
+            if ops.last().is_some_and(|&l| fd.obank().get(l).is_some_and(|p| p.code() == OpCode::CPUI_CBRANCH)) {
+                return None;
+            }
+            ops.push(inst);
+        }
+        ops.last().and_then(|&l| fd.obank().get(l)).filter(|o| o.code() == OpCode::CPUI_CBRANCH)?;
+        Some(ops)
+    }
+
     fn emit_basic_block_ops(
         &mut self,
         fd: &Funcdata,
@@ -6649,6 +6707,9 @@ impl PrintC {
             // function reached on exactly one structured path.
             if Some(inst) == self.void_tail_return || Some(inst) == self.tailform_skip || self.select_skip.contains(&inst) {
                 continue;
+            }
+            if self.exit_embed.is_some_and(|(stmt, _)| stmt == inst) {
+                continue; // (kuna loopexitcond) printed inside the test
             }
             if o.is_branch() {
                 if self.context.is_set(modifiers::NO_BRANCH) {
@@ -6969,7 +7030,6 @@ impl PrintC {
                 _ => {}
             }
         }
-        let outvn = fd.obank().get(op).and_then(|o| o.get_out());
         if let Some((Some(out), sel, _)) = self.select_site(fd, arch, op) {
             let cast = !self.options.nocasts
                 && crate::p9_emit::kuna_pointerstorecast::target(fd, op, || self.partial_piece_type(fd, arch, out, op, -1))
@@ -6978,6 +7038,13 @@ impl PrintC {
                 return;
             }
         }
+        self.push_assignment_ir(fd, arch, op);
+    }
+
+    /// The generic `out = expression` push of `op` (`expression` alone for an
+    /// op with no output).
+    pub(crate) fn push_assignment_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
+        let outvn = fd.obank().get(op).and_then(|o| o.get_out());
         if let Some(out) = outvn {
             self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
             self.push_vn_explicit_ir(fd, arch, out, op);
@@ -7005,9 +7072,9 @@ impl PrintC {
                 }
             }
         }
-        self.stmt_op = outvn.map(|_| op);
+        let saved_stmt = std::mem::replace(&mut self.stmt_op, outvn.map(|_| op));
         self.op_push_ir(fd, arch, op, None);
-        self.stmt_op = None;
+        self.stmt_op = saved_stmt;
         if let Some(target) = &storage_cast { self.push_cast_close(target); }
     }
 
@@ -7110,6 +7177,10 @@ impl PrintC {
                     self.chain_slot = self.chain_clause.take();
                 }
                 let mut booleanflip = fd.obank().get(op).map(|o| o.is_boolean_flip()).unwrap_or(false);
+                // C++ opCbranch: `falsebranch` prints the condition of the false edge.
+                if self.context.is_set(modifiers::FALSEBRANCH) {
+                    booleanflip = !booleanflip;
+                }
                 let in1 = fd.obank().get(op).and_then(|o| o.get_in(1));
                 let id = if yesparen {
                     self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0)
@@ -9975,6 +10046,13 @@ impl PrintC {
                 if leaves_index {
                     self.context.set_mod(modifiers::ABSOLUTE_INDEX);
                 }
+                return;
+            }
+        }
+        if let Some((stmt, x)) = self.exit_embed {
+            if x == vn {
+                self.exit_embed = None;
+                self.push_embedded_assignment(fd, arch, stmt); // (kuna loopexitcond)
                 return;
             }
         }

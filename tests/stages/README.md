@@ -245,6 +245,16 @@ outer chain, where it prints with no parentheses of its own, and it takes
 them under both values (they were missing, so C read it as
 `c == ':' || (c == ' ' && k != 3)`).
 
+`kuna-loopexitcond.xml` checks option `loopexitcond` (default `on`) on gcc -O0
+x86-64. A loop whose head calls `next` and tests its result, then tests it
+again with `stop`, prints `while ((c = next(k)) != -1 && !stop(c))`, a loop of
+one such test prints `while ((c = next(k)) > 0)`, and an empty loop of a call
+test and a parameter test prints as one top-tested condition. A head of two
+statements, and a test that compares the call's result with a variable, keep
+`while( true )` and their `if (...) break;` under both values, and a head kuna
+already prints as a comma condition keeps it. Under `option loopexitcond off`
+the first three print as structured.
+
 `kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
 -O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
 printed before the inner test, prints as `if (a && b) S` when the second test

@@ -23,6 +23,11 @@ Three tiers:
 | a chain of or-tests printed right-nested where the source writes them one after another | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | and/or chain printed right-nested instead of left to right | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+| while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| do { if (!a) break; } while (b); where the source writes while (a && b); | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| loop condition split into if (...) break; statements at the top of the body | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| assignment in a loop condition printed as a separate statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| need each exit test of the loop as its own if-break statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
 | a string or buffer loop prints v = *p; p = &p[1]; instead of v = *p++; | [`postinc`](#postinc----on--off-default-on) |
 | the signature says FILE * or struct_0 * and nothing says what the fields are | [`structdefs`](#structdefs----on--off-default-off) |
 | a field access like f->_flags with no layout anywhere in the output | [`structdefs`](#structdefs----on--off-default-off) |
@@ -1054,6 +1059,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** FLAT by default: authors write `a && b && c`, which C groups as `(a && b) && c`, and almost never `a && (b && c)`; a graph built from the C text (the decbench CFG extractor) differs for the two because the right-nested operand's exit is its own merge point. Flip to tree to see the nesting of the recovered condition blocks.
 - **Where / provenance:** P9/condition-form · kuna · presentation-default · flatchain
 - **Example:** `option chainassoc tree`
+
+### `loopexitcond` -- off | on, default `on`
+
+- **Symptoms:** while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition; do { if (!a) break; } while (b); where the source writes while (a && b);; loop condition split into if (...) break; statements at the top of the body; assignment in a loop condition printed as a separate statement; need each exit test of the loop as its own if-break statement.
+- **What it does:** Print the exit tests that open a loop as the loop's condition. A `while( true )` loop whose head prints only its exit test, or one statement `x = call(...)` and an exit test that reads `x` before anything else, prints `while ((x = call(...)) != k && !t) { body }`, folding in each `if (t) break;` that opens the body and prints only its test; a `do { if (t) break; } while (b);` whose two blocks print only their tests prints `while (!t && b) {}`. The rewrite is exact: the call still runs once before each evaluation of the test and before everything else the test reads (beside it in an operator that does not order its operands there may only be constants), `&&` evaluates each folded test on exactly the paths that reached it, and `continue` evaluates the whole condition as it ran the head. Only the `!` of each exit test is added, absorbed into a comparison where it can be. C output only.
+- **When to flip:** ON by default: an unoptimized compiler lays out `while ((c = f()) != EOF && !g(c))` and `while (a && b);` as a head call and separate exit tests, which kuna structured as `while( true ) { c = f(); if (c == -1) break; if (g(c)) break; ... }` and `do { if (!a) break; } while (b);`. Flip to off to see the loop as the binary's blocks structure it, one test and one `break` per exit.
+- **Where / provenance:** P9/condition-form · kuna · presentation-default · loopexitcond
+- **Example:** `option loopexitcond off`
 
 ### `postinc` -- on | off, default `on`
 

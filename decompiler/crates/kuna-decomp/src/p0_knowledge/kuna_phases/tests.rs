@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_257() {
-    assert_eq!(kuna_num_settables(), 257);
-    assert_eq!(SETTABLE_TABLE.len(), 257);
+fn settable_count_is_258() {
+    assert_eq!(kuna_num_settables(), 258);
+    assert_eq!(SETTABLE_TABLE.len(), 258);
 }
 
 #[test]
-fn tier_counts_are_51_core_140_transform_66_analysis() {
+fn tier_counts_are_51_core_141_transform_66_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_51_core_140_transform_66_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (51, 140, 66));
+    assert_eq!((core, transform, analysis), (51, 141, 66));
 }
 
 #[test]
@@ -619,6 +619,10 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::chain_assoc`.
                             | "chainassoc"
+                            // (kuna) `loopexitcond` takes a MODE (`off|on`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::loop_exit_cond`.
+                            | "loopexitcond"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -1201,7 +1205,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
     // +1 for `selectarith`; its P9 row sits after `boolbranch`.
     // +1 for `vcallthis`; its P4 row sits after `passthrough`.
-    assert_eq!(json.matches("},\n").count(), 256);
+    assert_eq!(json.matches("},\n").count(), 257);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

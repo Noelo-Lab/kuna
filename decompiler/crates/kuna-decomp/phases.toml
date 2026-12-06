@@ -1446,6 +1446,25 @@ tier = "transform"
 symptoms = "a short-circuit condition whose right half is wrapped in its own parentheses: a && (b && c)|a chain of or-tests printed right-nested where the source writes them one after another|and/or chain printed right-nested instead of left to right|need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain"
 
 [[settable]]
+option = "loopexitcond"
+values = "off|on"
+default = "on"
+destructive = false
+phase = "P9"
+subphase = "condition-form"
+strength = "HARD"
+rewind = "P9"
+issue = "loopexitcond"
+summary = "Print the exit tests that open a loop as the loop's condition. A `while( true )` loop whose head prints only its exit test, or one statement `x = call(...)` and an exit test that reads `x` before anything else, prints `while ((x = call(...)) != k && !t) { body }`, folding in each `if (t) break;` that opens the body and prints only its test; a `do { if (t) break; } while (b);` whose two blocks print only their tests prints `while (!t && b) {}`. The rewrite is exact: the call still runs once before each evaluation of the test and before everything else the test reads (beside it in an operator that does not order its operands there may only be constants), `&&` evaluates each folded test on exactly the paths that reached it, and `continue` evaluates the whole condition as it ran the head. Only the `!` of each exit test is added, absorbed into a comparison where it can be. C output only."
+use_when = "ON by default: an unoptimized compiler lays out `while ((c = f()) != EOF && !g(c))` and `while (a && b);` as a head call and separate exit tests, which kuna structured as `while( true ) { c = f(); if (c == -1) break; if (g(c)) break; ... }` and `do { if (!a) break; } while (b);`. Flip to off to see the loop as the binary's blocks structure it, one test and one `break` per exit."
+example = "option loopexitcond off"
+source_decompiler = "kuna"
+inspiration = "decbench corpus: cronie's get_string prints `while( true ) { c = sub_d30a(a2); if (c == -1) break; if (strchr(a3,c)) break; ...}` for the source's `while ((ch = get_char(file)) != EOF && !strchr(terms, ch))`, and sysvinit's do_msleep `do { if (0 <= select(...)) break; } while (errno == EINTR);` for `while (select(...) < 0 && errno == EINTR);`"
+change_kind = "presentation-default"
+tier = "transform"
+symptoms = "while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition|do { if (!a) break; } while (b); where the source writes while (a && b);|loop condition split into if (...) break; statements at the top of the body|assignment in a loop condition printed as a separate statement|need each exit test of the loop as its own if-break statement"
+
+[[settable]]
 option = "braceelide"
 values = "on|off"
 default = "on"
