@@ -28,7 +28,10 @@
     the functions a call enters; coldpart has none.
 
     salloca (as in kuna-stackalignbuf.xml) has a symbol, and its rounding
-    lands where the call puts it, entry - 0x38.
+    lands where the call puts it, entry - 0x38. sallocb is salloca with no
+    symbol and no direct call, starting push rbp; mov rbp,rsp as a function
+    a tail call or a pointer enters does. Opening a frame shows a call
+    entered it, so it lands at entry - 0x38 too.
 -->
 <bytechunk space="ram" offset="0x100000">
 558d047f4889e5415541544189f44883ec108945ec81fee80300007f2389
@@ -51,6 +54,9 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 5c240f4883e3f048890348897b084889dfe8ccffffff488b4308480fbe00
 480303488b5df8c9c3
 </bytechunk>
+<bytechunk space="ram" offset="0x100680" readonly="true">
+554889e54863c6534883ec28488d5c240f4883e3f048890348897b084889dfe85cffffff488b4308480fbe00480303488b5df8c9c3
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="coldf"/>
 <symbol space="ram" offset="0x1000c0" name="coldv"/>
 <symbol space="ram" offset="0x100180" name="use"/>
@@ -69,9 +75,18 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   <com>lo fu salloca</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map function r0x100680 sallocb</com>
+  <com>lo fu sallocb</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align jump #1: a block a jump enters rounds from the body's stack pointer" min="3" max="3">&amp;Stack0000000000000000[),]</stringmatch>
 <stringmatch name="Stack align jump #2: its buffer is not above the stack pointer" min="0" max="0">__builtin_dwarf_cfa</stringmatch>
-<stringmatch name="Stack align jump #3: a function a symbol names rounds from the call's residue" min="1" max="1">^  int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align jump #3: a function a symbol names rounds from the call's residue" min="1" max="1">^int8 salloca\(char \*a0,int4 a1\)
+\{
+  int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align jump #4: a function that opens a frame rounds from the call's residue" min="1" max="1">^int8 sallocb\(char \*a0,int4 a1\)
+\{
+  int8 v1; // rax \| stack - 0x38$</stringmatch>
 </decompilertest>

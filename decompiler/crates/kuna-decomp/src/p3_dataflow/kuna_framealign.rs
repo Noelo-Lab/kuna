@@ -119,21 +119,61 @@ pub(crate) fn input_alignment(data: &Funcdata, size: int4) -> uintb {
 
 /// Does a call enter the function, leaving the stack as [`entry_push`] says?
 /// It does when a symbol of the image's own table starts it, other than the
-/// `f.cold` part gcc's hot part jumps into, or when a direct call in the
-/// image's code targets it. A block only a jump enters (glibc's lock slow
-/// paths, a label given to `--define-function`) has the stack its body keeps,
-/// which is 16-aligned at the body's calls, not at its entry. An image that
-/// states neither symbols nor code ranges (an XML test image) says nothing,
-/// and its functions read as called.
+/// `f.cold` part gcc's hot part jumps into, when a direct call in the image's
+/// code targets it, or when it starts by opening a frame ([`opens_frame`]),
+/// as a function a tail call or a pointer enters does. A block only a jump
+/// enters (glibc's lock slow paths, a label given to `--define-function`) has
+/// the stack its body keeps, which is 16-aligned at the body's calls, not at
+/// its entry. An image that states neither symbols nor code ranges (an XML
+/// test image) says nothing, and its functions read as called.
 fn call_entered(data: &Funcdata) -> bool {
+    if let Some(entered) = data.kuna_call_entered.get() {
+        return entered;
+    }
     let arch = data.get_arch();
     let facts = arch.kuna_call_entries.get_or_init(|| CallEntries::read(arch));
-    if facts.symbols.is_empty() && facts.calls.is_none() {
-        return true;
-    }
     let entry = data.get_address().get_offset();
-    facts.symbols.binary_search(&entry).is_ok()
+    let entered = (facts.symbols.is_empty() && facts.calls.is_none())
+        || facts.symbols.binary_search(&entry).is_ok()
         || facts.calls.as_ref().is_some_and(|calls| calls.binary_search(&entry).is_ok())
+        || opens_frame(data);
+    data.kuna_call_entered.set(Some(entered));
+    entered
+}
+
+/// Does the function's first instruction (after an `endbr`) save a register
+/// for a frame: `push rbp; mov rbp,rsp`, or on x86-64 two pushes of registers
+/// the callee saves? Only an entry does that, a shrink-wrapped one included,
+/// so nothing is pushed below the stack a call left. On i386 a register push
+/// is as likely an argument, so only the frame pointer counts.
+fn opens_frame(data: &Funcdata) -> bool {
+    let arch = data.get_arch();
+    let Some(loader) = arch.loader.as_ref() else {
+        return false;
+    };
+    let mut buf = [0u8; 8];
+    let Ok(mut image) = loader.try_borrow_mut() else {
+        return false;
+    };
+    if image.load_fill(&mut buf, data.get_address()).is_err() {
+        return false;
+    }
+    drop(image);
+    let code = match buf {
+        [0xf3, 0x0f, 0x1e, 0xfa | 0xfb, ..] => &buf[4..],
+        _ => &buf[..],
+    };
+    if arch.stack_entry_push != 8 {
+        return matches!(code, [0x55, 0x89, 0xe5, ..] | [0x55, 0x8b, 0xec, ..]);
+    }
+    // One push of rbx, rbp or r12-r15, and its length.
+    let saved = |b: &[u8]| match b {
+        [0x53 | 0x55, ..] => Some(1),
+        [0x41, 0x54..=0x57, ..] => Some(2),
+        _ => None,
+    };
+    matches!(code, [0x55, 0x48, 0x89, 0xe5, ..] | [0x55, 0x48, 0x8b, 0xec, ..])
+        || saved(code).is_some_and(|n| saved(&code[n..]).is_some())
 }
 
 /// The entries an image says a call reaches ([`call_entered`]), read once.

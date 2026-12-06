@@ -188,7 +188,8 @@ to `entry - 0x44`.
 `coldpart` is the block of gcc's `coldf` that only a jump enters. Its
 buffer is the body's 16-aligned `rsp`, `&Stack0000000000000000`, not
 `__builtin_dwarf_cfa()`, 8 bytes above it. `salloca`, which a symbol names,
-still rounds from the call's residue to `stack - 0x38`. The Thumb file's `big` is gcc's `_Alignas(32)` array
+still rounds from the call's residue to `stack - 0x38`, as does `sallocb`,
+the same code with no symbol, which starts `push rbp; mov rbp,rsp`. The Thumb file's `big` is gcc's `_Alignas(32)` array
 at a constant offset, rounded inside 31 spare bytes: it stays one `int4 [68]`
 local, not a smaller one read through `& 0xffffffe0`.
 

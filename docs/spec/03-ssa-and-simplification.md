@@ -2313,8 +2313,11 @@ gcc's constant `alloca(16)` as `lea rbx,[rsp+0xf]; and rbx,-16` lands on
 `lea eax,[esp+0x1f]; and eax,-16` 0x2c below entry lands on `entry - 0x1c`.
 The residue holds only where a call enters the function (`call_entered`):
 a symbol of the image's own table starts it, other than gcc's `f.cold`
-part, or a direct call (`E8 rel32`) in the image's code targets it, both
-read once per image. A block only a jump enters (glibc's lock slow paths,
+part, a direct call (`E8 rel32`) in the image's code targets it, both
+read once per image, or it opens a frame (`opens_frame`). Opening a frame
+means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or on
+x86-64 two pushes of registers the callee saves, as the entry of a function
+a tail call or a pointer reaches does. A block only a jump enters (glibc's lock slow paths,
 gcc's cold block given to `--define-function`) has the stack its body keeps,
 16-aligned at the body's calls, and reads as upstream did up to 16 bytes,
 in its stack pointer's mask too (`input_alignment`). An image that names no
