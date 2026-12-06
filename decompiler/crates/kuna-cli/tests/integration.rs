@@ -244,6 +244,9 @@ mod dos_exit_cli;
 #[path = "dos_extent_cli.rs"]
 mod dos_extent_cli;
 
+#[path = "raw_arm_discovery.rs"]
+mod raw_arm_discovery;
+
 #[path = "raw_thumb_extent.rs"]
 mod raw_thumb_extent;
 
@@ -365,6 +368,8 @@ mod rettriangle_round_trip;
 
 #[path = "retshape_round_trip.rs"]
 mod retshape_round_trip;
+#[path = "guardfold_round_trip.rs"]
+mod guardfold_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
@@ -908,6 +913,18 @@ mod usepoint_pointer_constants;
 
 #[path = "pe_data_exports.rs"]
 mod pe_data_exports;
+
+#[path = "stack_allocations.rs"]
+mod stack_allocations;
+
+#[path = "stack_allocations_isa.rs"]
+mod stack_allocations_isa;
+
+#[path = "stack_allocations_ia16.rs"]
+mod stack_allocations_ia16;
+
+#[path = "stack_allocations_abi.rs"]
+mod stack_allocations_abi;
 
 #[path = "float_nan_quieting.rs"]
 mod float_nan_quieting;

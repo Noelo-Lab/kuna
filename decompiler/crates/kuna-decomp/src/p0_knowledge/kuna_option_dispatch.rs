@@ -331,6 +331,7 @@ kuna_options! { self, p1;
         self.persist_calls = val;
         Ok(msg)
     },
+    "stackalloc" => on_off!(stack_alloc, "Dynamic stack allocation"),
     "stackviews" => {
         let (value, message) = crate::kuna_stackviews::OptionStackViews.apply(p1)?;
         self.stack_views = value;
@@ -612,6 +613,11 @@ kuna_options! { self, p1;
         self.duplicate_call_returns = calls;
         self.returndup_record = record;
         self.ret_shape.on = shapes;
+        Ok(msg)
+    },
+    "guardfold" => {
+        let (val, msg) = crate::p8_structure::kuna_retshape::OptionGuardFold.apply(p1)?;
+        self.ret_shape.guard_fold = val;
         Ok(msg)
     },
     "rettriangle" => {

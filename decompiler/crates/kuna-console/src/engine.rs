@@ -3153,6 +3153,7 @@ impl ConsoleProgram {
         code_space: &Rc<AddrSpace>,
         for_fid: bool,
         mut assertion_roots: BTreeSet<u64>,
+        declared: &[u64],
     ) -> RawDiscovery {
         let exec = subtract_spans(
             self.sections()
@@ -3167,23 +3168,52 @@ impl ConsoleProgram {
         let seeds: Vec<u64> =
             self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
         assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
+        let declared: Vec<u64> = declared.iter().copied()
+            .filter(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)))
+            .collect();
         let arch = self.arch();
         let translate = arch.translate();
         // Keep speculative discovery from changing the context used to hash an
-        // entry, including an explicit ARM ISA selected by the caller.
-        let scope = if for_fid { translate.decode_context_scope() } else { None };
-        if arch.input_arm_isa_override {
-            if let Some(scope) = &scope {
-                let _ = scope.protect_variable(b"TMode");
-            }
-        }
+        // entry. An explicit ARM ISA selects the raw ARM32 path, which decodes
+        // in discarded scopes and returns its modes as paints, so TMode stays
+        // writable for its candidate walk.
+        let _scope = if for_fid { translate.decode_context_scope() } else { None };
         kuna_analysis::listing::kuna_rawdiscover::discover(
-            arch, translate, code_space, &exec, &seeds, assertion_roots, self.mz_evidence.as_ref(),
+            arch, translate, code_space, &exec, &seeds, assertion_roots, &declared,
+            self.mz_evidence.as_ref(),
         )
     }
 
-    /// Obtain the raw discovery partition for read-only FID lookup before commit.
-    pub fn pending_raw_listing_for_fid(&self) -> KunaResult<Listing> {
+    /// Apply raw ARM32 discovery's mode paints in a context scope that drops
+    /// them again, so a read such as FID decodes as the decompiler will.
+    pub fn raw_mode_scope(
+        &self,
+        mode_paints: &[kuna_analysis::pass::ContextPaint],
+    ) -> Option<kuna_sleigh::kuna_contextscope::ContextScope<'_>> {
+        if mode_paints.is_empty() {
+            return None;
+        }
+        let code_space = self.analysis_code_space.as_ref()?;
+        let arch = self.arch();
+        let scope = arch.translate().context_scope()?;
+        for paint in mode_paints {
+            let begin = Address::new(Rc::clone(code_space), paint.addr);
+            let _ = arch.with_context_db_mut(|db| match paint.end {
+                Some(end) => {
+                    let end = Address::new(Rc::clone(code_space), end);
+                    db.set_variable_region(paint.var.as_bytes(), &begin, &end, paint.value)
+                }
+                None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
+            });
+        }
+        Some(scope)
+    }
+
+    /// Obtain the raw discovery partition for read-only FID lookup before commit,
+    /// with the mode paints to hash it under ([`Self::raw_mode_scope`]).
+    pub fn pending_raw_listing_for_fid(
+        &self,
+    ) -> KunaResult<(Listing, Vec<kuna_analysis::pass::ContextPaint>)> {
         if self.container != ProgramContainer::Raw || self.mz_evidence.is_some()
             || self.memory_map.is_some()
         {
@@ -3191,8 +3221,10 @@ impl ConsoleProgram {
         }
         let code_space = self.analysis_code_space.as_ref()
             .ok_or_else(|| KunaError::lowlevel("no pending raw code space"))?;
-        self.raw_discovery(code_space, true, BTreeSet::new()).listing
-            .ok_or_else(|| KunaError::lowlevel("no pending raw entries to discover"))
+        let found = self.raw_discovery(code_space, true, BTreeSet::new(), &[]);
+        let listing = found.listing
+            .ok_or_else(|| KunaError::lowlevel("no pending raw entries to discover"))?;
+        Ok((listing, found.mode_paints))
     }
 
     /// (kuna `rawdiscover`) Extend [`Self::pending_synthetic_entries`] with every
@@ -3211,6 +3243,7 @@ impl ConsoleProgram {
     fn discover_raw_entries(
         &mut self,
         flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
+        mode_paints: &mut Vec<kuna_analysis::pass::ContextPaint>,
     ) -> Vec<kuna_analysis::pass::NoReturnFact> {
         let Some(code_space) = self.analysis_code_space.clone() else {
             return Vec::new();
@@ -3223,21 +3256,24 @@ impl ConsoleProgram {
         } else {
             None
         };
-        let assertion_roots = if is_arm32_language(&self.arch().archid) {
+        let (assertion_roots, declared) = if is_arm32_language(&self.arch().archid) {
             crate::assertions::raw_extent_roots(self, flags)
         } else {
-            BTreeSet::new()
+            (BTreeSet::new(), Vec::new())
         };
-        let found = self.raw_discovery(&code_space, fid_db.is_some(), assertion_roots);
+        let mut found = self.raw_discovery(&code_space, fid_db.is_some(), assertion_roots, &declared);
         if let Some(path) = fid_db {
             // Entry-only ARM32 declarations consume the partition for their
             // extents; FID then hashes the ordinary partition, as `fid query` does.
-            let listing = match found.listing {
+            let listing = match found.listing.take() {
                 Some(listing) => Some(listing),
-                None => self.raw_discovery(&code_space, true, BTreeSet::new()).listing,
+                None => self.raw_discovery(&code_space, true, BTreeSet::new(), &declared).listing,
             };
             if let Some(listing) = listing {
-                let mut out = kuna_analysis::fid::FidPass::run_raw(self.arch(), &listing, &path);
+                let mut out = {
+                    let _modes = self.raw_mode_scope(&found.mode_paints);
+                    kuna_analysis::fid::FidPass::run_raw(self.arch(), &listing, &path)
+                };
                 out.sanitize_names(kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode());
                 self.pending_analysis.push(("fid", out));
             }
@@ -3252,6 +3288,7 @@ impl ConsoleProgram {
             self.pending_synthetic_entries.push(Address::new(Rc::clone(&code_space), vma));
         }
         self.flow_ends = found.flow_ends;
+        *mode_paints = found.mode_paints;
         let arch = self.arch_mut();
         arch.dos_exit_sites = found.dos_exits.sites;
         arch.kuna_raw_thumb_call_returns = found.call_returns;
@@ -3299,6 +3336,7 @@ impl ConsoleProgram {
         if apply_rust_names && (self.rust_profile_image_modified || self.analysis_image.is_none()) {
             return Err(KunaError::lowlevel("Rust signature application requires an unmodified object image before its analysis commit"));
         }
+        let mut raw_mode_paints = Vec::new();
         if !self.pending_synthetic_entries.is_empty() {
             // (kuna `rawdiscover`) A headerless image reaches this point holding
             // only the `--entry` addresses the caller typed, because the
@@ -3306,7 +3344,7 @@ impl ConsoleProgram {
             // `object::File`. Discover the rest first, so the entries it finds
             // are named and installed by the same loop.
             let dos_noreturn = if self.container == ProgramContainer::Raw {
-                self.discover_raw_entries(flags)
+                self.discover_raw_entries(flags, &mut raw_mode_paints)
             } else {
                 Vec::new()
             };
@@ -3662,6 +3700,7 @@ impl ConsoleProgram {
         // terms: see `suppress_pdb_interior_entries`.
         suppress_pdb_interior_entries(self.arch(), &code_space, &mut merged);
         merged.context_paints.extend(input_context_paints);
+        merged.context_paints.extend(raw_mode_paints);
         self.fid_databases = std::mem::take(&mut merged.fid_databases);
         let committed = commit_analysis_output(self, &code_space, merged, zero_size_data_names);
         self.stash_float_scan();
