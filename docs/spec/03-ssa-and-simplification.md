@@ -2318,11 +2318,11 @@ Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to
 the rounded pointer starts inside the spare bytes, so the object is a frame
 variable of its own size. Keeping the mask there printed a smaller local at
 the unrounded address that the object ran past. The low bits that round
-such an address, `-(sp + c) & 0xf` to pad it up or `(sp + c) & 0x3f` to
-subtract down to an alignment beyond the entry's (`frame_pad`), fold the same
-way, also when MSVC computes them in a 32-bit register. The low bits of an
-address the ABI already aligns, such as MIPS `swl`/`swr` byte lanes, stay as
-upstream left them. A buffer
+such an address, `-(sp + c) & 0xf` to pad it up or, on x86 past the call
+alignment, `(sp + c) & 0x3f` to subtract down (`frame_pad`), fold the same
+way, also when MSVC computes them in a 32-bit register. Other low bits of a
+stack address, such as MIPS `swl`/`swr` byte lanes or i386 `aaa` junk code,
+stay as upstream left them. A buffer
 rounded up inside the frame by a runtime size while the stack pointer stays
 unaligned, as U-Boot's `ALLOC_CACHE_ALIGN_BUFFER` does with
 `(sp - n + 0x3f) & ~0x3f` into a general register, keeps its mask: it used to

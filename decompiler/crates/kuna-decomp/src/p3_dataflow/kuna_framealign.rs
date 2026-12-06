@@ -161,7 +161,7 @@ pub(crate) fn fold_frame_and(
 const MAX_OBJECT_ALIGN: uintb = 128;
 
 /// The low bits of a frame address that round it, `-(sp + c) & (A - 1)` to
-/// round up or, to an alignment beyond the entry stack pointer's,
+/// round up or, on x86 to an alignment beyond the call's,
 /// `(sp + c) & (A - 1)` to round down, with `vn` the address or its negation
 /// and `low` the mask, as [`fold_frame_and`] reads the frame at a constant
 /// offset: exact where the ABI fixes the bits, else with `sp` read as upstream
@@ -172,9 +172,11 @@ pub(crate) fn frame_pad(data: &Funcdata, vn: VarnodeId, low: uintb) -> Option<ui
     let size = data.vbank().get(vn)?.get_size();
     let push = data.get_arch().stack_entry_push;
     let known = if push != 0 { CALL_ALIGN } else { entry_alignment(data, size) };
-    if coef > 0 && align <= known {
-        // Not a rounding: the low bits of an address the ABI aligns pick a
-        // byte lane (MIPS `swl`/`swr`), which upstream left alone.
+    if coef > 0 && (push == 0 || align <= known) {
+        // Taken to subtract them, `x - (x & 0x3f)`, only past x86's call
+        // alignment. Elsewhere the low bits of a stack address pick a byte
+        // lane (MIPS `swl`/`swr`) or are data (i386 `aaa` junk code), which
+        // upstream left alone.
         return None;
     }
     // sp = -push modulo `known`, or 0 under the upstream reading.
