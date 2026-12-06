@@ -1599,6 +1599,12 @@ pub struct PrintC {
     /// (kuna `iteregion auto`) The condition leaves' assignments the selects
     /// being emitted print as their `:` values.
     select_skip: Vec<OpId>,
+    /// (kuna `storesink`) The stores printed in both arms of the select they
+    /// follow, planned per function before its declarations.
+    store_sinks: Vec<crate::p8_structure::kuna_storesink::StoreSink>,
+    /// (kuna `storesink`) The store being printed in place of an arm's
+    /// assignment, and that assignment, whose value the store prints.
+    sink_value: Option<(OpId, OpId)>,
     /// (kuna `voidtailreturn`) The `default:` arm (switch, case index) of the
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
@@ -1730,6 +1736,8 @@ impl PrintC {
             void_tail_return: None,
             tailform_skip: None,
             select_skip: Vec::new(),
+            store_sinks: Vec::new(),
+            sink_value: None,
             void_tail_default: None,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
@@ -2136,6 +2144,8 @@ impl PrintC {
         self.warnings.clear();
         self.void_tail_return = None;
         self.void_tail_default = None;
+        self.store_sinks.clear();
+        self.sink_value = None;
         self.stmt_op = None;
         self.label_names.clear();
         self.local_name_overrides.clear();
@@ -2944,6 +2954,7 @@ impl PrintC {
             self.emit_go_atomic_return(fd, arch, &plan);
             self.emit_comment_group(fd, None);
         } else {
+            self.store_sinks = self.plan_store_sinks(fd, arch);
             let _emitted_decls = self.emit_local_var_decls(fd, arch);
             self.emit_indirect_input_aliases(fd);
             for (name, value) in &mmio_definitions {
@@ -2968,6 +2979,7 @@ impl PrintC {
                 self.emit.print(&text, SyntaxHighlight::CommentColor);
                 self.record_warning(crate::kuna_functionwarnings::Warning::new(None, &warning), &text);
             }
+            self.store_sinks.clear();
         }
         // (kuna warnstyle, DIV-39) drain any slug still pending from a
         // construct with no closer flush point onto the last body line, so no
@@ -3576,6 +3588,10 @@ impl PrintC {
                 None => continue,
             };
             seen.insert(high);
+            // (kuna storesink) A select printed as stores in its arms is no longer read.
+            if self.store_sinks.iter().any(|sink| sink.high == high) {
+                continue;
+            }
             // A `&symbol` reference's offset is a CONSTANT operand of the PTRSUB
             // markup, not a scope Symbol.  When a constant-only reference high
             // SHADOWS a real local that is already declared from its own storage —
@@ -6710,7 +6726,11 @@ impl PrintC {
             // and a structural divergence.  Elided only when
             // `elidable_void_tail_return` proved it is the LAST statement of a void
             // function reached on exactly one structured path.
-            if Some(inst) == self.void_tail_return || Some(inst) == self.tailform_skip || self.select_skip.contains(&inst) {
+            if Some(inst) == self.void_tail_return
+                || Some(inst) == self.tailform_skip
+                || self.select_skip.contains(&inst)
+                || self.store_sinks.iter().any(|sink| sink.store == inst)
+            {
                 continue;
             }
             if self.exit_embed.is_some_and(|(stmt, _)| stmt == inst) {
@@ -6755,6 +6775,11 @@ impl PrintC {
             }
             if let Some(last) = self.emit_rust_array_init(fd, arch, inst) {
                 cur = fd.bb_op_next(last);
+            } else if let Some(store) = self.store_sinks.iter().find(|sink| sink.arms.contains(&inst)).map(|sink| sink.store) {
+                // (kuna storesink) The arm stores its own value.
+                self.sink_value = Some((store, inst));
+                self.emit_statement(fd, arch, store);
+                self.sink_value = None;
             } else {
                 self.emit_statement(fd, arch, inst);
             }
@@ -10384,7 +10409,7 @@ impl PrintC {
         let val = fd.obank().get(op).and_then(|o| o.get_in(2));
         if self.push_post_increment(fd, arch, op, ptr) {
             if let Some(val) = val {
-                self.push_vn_ir_m(fd, arch, val, op, mods);
+                self.push_store_value(fd, arch, val, op, mods);
             }
             return;
         }
@@ -10413,8 +10438,48 @@ impl PrintC {
             {
                 return;
             }
-            self.push_vn_ir_m(fd, arch, val, op, mods);
+            self.push_store_value(fd, arch, val, op, mods);
         }
+    }
+
+    /// The value a store writes: its variable, or under `storesink` the value
+    /// the arm being printed assigns it.
+    fn push_store_value(&mut self, fd: &Funcdata, arch: &Architecture, val: VarnodeId, op: OpId, mods: uint4) {
+        let Some((_, arm)) = self.sink_value.filter(|&(store, _)| store == op) else {
+            self.push_vn_ir_m(fd, arch, val, op, mods);
+            return;
+        };
+        let save = self.context.mods();
+        self.context.set_mods(mods);
+        self.op_push_ir(fd, arch, arm, Some(op));
+        self.context.set_mods(save);
+    }
+
+    /// (kuna `storesink`) The stores of this function printed in both arms of
+    /// the `if` they follow ([`crate::p8_structure::kuna_storesink`]): C
+    /// output, arms that print as plain assignments, and not a `0`/`1` select
+    /// printed as a boolean.
+    fn plan_store_sinks(&self, fd: &Funcdata, arch: &Architecture) -> Vec<crate::p8_structure::kuna_storesink::StoreSink> {
+        if self.out_lang != crate::kuna_lang::OutLang::C || !arch.store_sink || fd.sblocks_get_size() == 0 {
+            return Vec::new();
+        }
+        let mut sinks = Vec::new();
+        let mut stack = vec![fd.sblocks_root()];
+        while let Some(id) = stack.pop() {
+            let node = fd.sblocks_ref().block(id);
+            stack.extend((0..node.get_size()).map(|i| node.get_block(i)));
+            if node.get_type() != crate::block::BlockType::If || node.get_size() != 3 {
+                continue;
+            }
+            let Some(sink) = crate::p8_structure::kuna_storesink::matched(fd, id) else { continue };
+            if self.ite_boolean_match(fd, id).is_some()
+                || sink.arms.iter().any(|&op| self.needs_storage_assignment(fd, op) || self.converts_storage_load(fd, arch, op))
+            {
+                continue;
+            }
+            sinks.push(sink);
+        }
+        sinks
     }
 
     /// Converts a pointer compound initializer whose rendered operand is not

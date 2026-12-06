@@ -58,6 +58,16 @@ if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
 conditional and the computed arm keeps its `if`.
 
+`kuna-storesink.xml` checks option `storesink` (default `on`) on Thumb-2 in
+the shape gcc -O2 gives an `if`/`else` that stores a computed value in each
+arm: when the function returns right after the one store the arms meet at,
+both arms print the store and the select's variable is not declared, also
+through an address read from memory when the arms read none. A store followed
+by a call, a store whose address and arms both read memory (through a load
+or a global), and a parameter updated in each arm keep their single store.
+Under `option storesink off` the arms assign the variable and one store
+follows them, and Rust output keeps the select as an `if` expression.
+
 `kuna-iteregion-chain.xml` checks option `iteregion` (default `auto`) on gcc
 -O0 x86-64: a conditional value whose test is a `&&` or `||` chain prints as
 one `?:` over the whole test, as an assignment and as a call argument, and the

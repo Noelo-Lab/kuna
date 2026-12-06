@@ -44,6 +44,7 @@ pub mod kuna_returndup;
 pub mod kuna_returndupcalls;
 pub mod kuna_retsplitglobal;
 pub mod kuna_retsplitlimit;
+pub mod kuna_storesink;
 pub mod kuna_switchreturn;
 pub mod kuna_retshape;
 pub mod kuna_tailform;
