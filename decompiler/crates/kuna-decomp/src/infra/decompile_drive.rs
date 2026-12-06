@@ -1680,6 +1680,8 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
 /// It is published ahead of the pipeline's own comments, as flow published it,
 /// so a pipeline warning at the same address keeps printing after it.
 fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
+    // (kuna `stackalloc`) Only the final pass's recovery notes are stated.
+    fd.publish_stack_alloc_notes();
     if !arch.kuna_drive_publishes() {
         return;
     }
@@ -2442,6 +2444,7 @@ fn decompile_func_full_with_objects_inner(
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
+                       withdrawn: Option<&Option<String>>,
                        condstmts_seed: &std::collections::BTreeSet<Address>,
                        elfmain: Option<&crate::kuna_elfmaindecl::Runtime>,
                        latch_join: bool,
@@ -2466,6 +2469,9 @@ fn decompile_func_full_with_objects_inner(
         fd.set_kuna_record_names(record_names);
         if unguarded {
             fd.withdraw_stack_store_guard();
+        }
+        if withdrawn.is_some() {
+            fd.withdraw_stack_alloc();
         }
         fd.set_condstmts_seed(condstmts_seed.clone());
         fd.kuna_latch_join_withdrawn = !latch_join;
@@ -2674,6 +2680,9 @@ fn decompile_func_full_with_objects_inner(
         match res {
             Ok(r) => {
                 r?;
+                if let Some(Some(note)) = withdrawn {
+                    fd.warning_header(note);
+                }
                 Ok(fd)
             }
             Err(payload) => {
@@ -2703,25 +2712,45 @@ fn decompile_func_full_with_objects_inner(
             let result = loop {
                 let latch_join = joined.is_none();
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
-                // guard needs is analyzed again from scratch without it.
+                // guard needs is analyzed again from scratch without it. (kuna
+                // `stackalloc`) So is one whose allocation recovery changed the analysis
+                // but declined, keeping only the reason. (kuna `condstmts`) A function
+                // whose final structure folded a block over the cap is analyzed again
+                // with that block complex from the first structuring on. Every analysis
+                // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
                 let mut unguarded = false;
-                let mut result = match attempt(prefollowed.take(), false, &seed, elfmain, latch_join, chain_any) {
-                    Ok(fd) if fd.stack_store_guard_spoiled() => {
-                        unguarded = true;
-                        attempt(None, true, &seed, elfmain, latch_join, chain_any)
-                    }
-                    other => other,
-                };
-                // (kuna `condstmts`) A function whose final structure folded a block over the
-                // cap is analyzed again with that block complex from the first structuring on.
-                for _ in 0..crate::p8_structure::kuna_condstmts::MAX_REATTEMPTS {
+                let mut withdrawn: Option<Option<String>> = None;
+                let mut reattempts = 0;
+                let mut result =
+                    attempt(prefollowed.take(), false, None, &seed, elfmain, latch_join, chain_any);
+                loop {
                     let Ok(fd) = &result else { break };
-                    let Some(next) = crate::p8_structure::kuna_condstmts::next_seed(fd) else { break };
-                    seed = next;
-                    match attempt(None, unguarded, &seed, elfmain, latch_join, chain_any) {
-                        Ok(fd) => result = Ok(fd),
-                        Err(_) => break,
+                    // A failed guard or withdrawal reattempt replaces the analysis (a
+                    // declined one stopped early); a failed structuring retry keeps it.
+                    // The guard is judged on the first analysis only, as before.
+                    let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
+                    let replace_on_error =
+                        if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
+                            unguarded = true;
+                            true
+                        } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
+                            withdrawn = fd.stack_alloc_spoiled().map(|note| note.map(str::to_owned));
+                            true
+                        } else if let Some(next) = (reattempts
+                            < crate::p8_structure::kuna_condstmts::MAX_REATTEMPTS)
+                            .then(next_seed)
+                            .flatten()
+                        {
+                            seed = next;
+                            reattempts += 1;
+                            false
+                        } else {
+                            break;
+                        };
+                    match attempt(None, unguarded, withdrawn.as_ref(), &seed, elfmain, latch_join, chain_any) {
+                        Err(_) if !replace_on_error => break,
+                        next => result = next,
                     }
                 }
                 match joined.take() {
