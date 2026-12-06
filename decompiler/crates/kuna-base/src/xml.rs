@@ -2428,7 +2428,8 @@ mod tests {
         // and kuna-loopexitcond / the exit tests that open a loop print as its condition (option loopexitcond)
         // and kuna-nullelse / a null default set before a test prints as its else arm (option nullelse)
         // and the N64 and N32 Octeon exception PC regressions
-        assert_eq!(count, 1042, "corpus file count drifted");
+        // and kuna-guardfold / a computed limit test joins the identical-return guard before it (option guardfold)
+        assert_eq!(count, 1043, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

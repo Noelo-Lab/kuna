@@ -11,7 +11,11 @@
 //! tests that both call something stay apart when the return is void or a
 //! constant: sources check one call's result per guard.  A print-tree edit: the
 //! condition leaves keep their own polarity and the folded guard's return leaf
-//! leaves the tree.
+//! leaves the tree.  With `guardfold`, the later test may first compute its
+//! operand ([`pure_lead`]: `if (a) return K; v = p->n + b; if (32 < v) return K;`
+//! is `if (a || (v = p->n + b, 32 < v)) return K;`); the statements run exactly
+//! when `a` fails either way.  Only for an output language with a comma operand
+//! (C): Rust and Go keep the two guards.
 //!
 //! **Merged returns.** `if (c) v = f(); else v = g(); return v;` is how a
 //! shared return block of a value the arms compute prints; authors return in
@@ -49,11 +53,14 @@ pub struct RetShapePolicy {
     pub on: bool,
     /// The `looptest` mode, whose plan owns the guard `if`s it drops.
     pub loop_test: LoopTestMode,
+    /// (`guardfold`) Also fold a guard whose limit test first computes its
+    /// operand ([`pure_lead`]).
+    pub guard_fold: bool,
 }
 
 impl RetShapePolicy {
     pub fn off() -> Self {
-        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary }
+        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false }
     }
 }
 
@@ -177,9 +184,21 @@ fn containers(data: &Funcdata) -> Vec<BlockId> {
 }
 
 /// `list[i]` and `list[i + 1]` are guards that return the same value, the
-/// second one's test is all it prints, and not both tests call something
-/// when the value is void or a constant.
+/// second one's test is all it prints (or, with `guardfold`, a lone limit
+/// check that does not itself join the guard after it), and not both tests
+/// call something when the value is void or a constant.
 fn foldable(data: &Funcdata, list: &[BlockId], i: usize, conds: &[(BlockId, BlockId)], claimed: &[BlockId]) -> bool {
+    foldable_at(data, list, i, conds, claimed, true)
+}
+
+fn foldable_at(
+    data: &Funcdata,
+    list: &[BlockId],
+    i: usize,
+    conds: &[(BlockId, BlockId)],
+    claimed: &[BlockId],
+    ahead: bool,
+) -> bool {
     let (x, y) = (list[i], list[i + 1]);
     let Some(k) = guard_ret(data, x) else { return false };
     if guard_ret(data, y) != Some(k) || claimed.contains(&x) || claimed.contains(&y) {
@@ -200,7 +219,107 @@ fn foldable(data: &Funcdata, list: &[BlockId], i: usize, conds: &[(BlockId, Bloc
     if refs.contains(&y) || refs.contains(&ry) {
         return false;
     }
-    quiet(data, cy)
+    if quiet(data, cy) {
+        return true;
+    }
+    // A guard the next one joins is the head of a check of its own.
+    pure_lead(data, cy) && !(ahead && i + 2 < list.len() && foldable_at(data, list, i + 1, conds, claimed, false))
+}
+
+/// Whether condition `c` is one limit check that first computes its operand:
+/// a single leaf testing one value against a constant, behind at most the
+/// `condstmts` cap of statements, each the only write of a local, with no
+/// call, store or volatile read anywhere in the leaf.  Folded behind the guard
+/// before it, the statements still run exactly when that guard's test fails.
+fn pure_lead(data: &Funcdata, c: BlockId) -> bool {
+    if !data.get_arch().ret_shape.guard_fold {
+        return false;
+    }
+    let cap = data.get_arch().cond_stmts;
+    let g = data.sblocks_ref();
+    if g.block(c).get_type() != BlockType::Copy {
+        return false;
+    }
+    let Some(bb) = g.block(c).get_copy() else { return false };
+    let Some(tail) = data.bb_op_tail(bb) else { return false };
+    let Some(top) = data.obank().get(tail) else { return false };
+    if top.code() != OpCode::CPUI_CBRANCH || !limit_test(data, top.get_in(1)) {
+        return false;
+    }
+    let mut stmts = 0;
+    let mut cur = data.bb_op_head(bb);
+    while let Some(o) = cur {
+        cur = data.bb_op_next(o);
+        if o == tail {
+            continue;
+        }
+        let Some(op) = data.obank().get(o) else { return false };
+        if op.is_branch()
+            || op.is_call()
+            || matches!(op.code(), OpCode::CPUI_STORE | OpCode::CPUI_CALLOTHER | OpCode::CPUI_NEW)
+        {
+            return false;
+        }
+        if op.is_marker() {
+            continue;
+        }
+        if (0..op.num_input()).filter_map(|i| op.get_in(i)).any(|v| data.vbank().get(v).is_none_or(|v| v.is_volatile())) {
+            return false;
+        }
+        if !tf::op_prints(data, o) {
+            continue;
+        }
+        let Some(out) = op.get_out() else { return false };
+        if !sole_write(data, out) {
+            return false;
+        }
+        stmts += 1;
+    }
+    stmts > 0
+        && (cap < 0 || stmts <= cap)
+        && !crate::p8_structure::kuna_condfold::block_carries_comment(data, &data.bb_ops(bb))
+}
+
+/// `v` is a local whose variable nothing else writes: not a global, not a
+/// parameter, and no other instance of its high has a definition.
+fn sole_write(data: &Funcdata, v: VarnodeId) -> bool {
+    let Some(vn) = data.vbank().get(v) else { return false };
+    if vn.is_persist() || vn.is_volatile() {
+        return false;
+    }
+    let Some(h) = vn.get_high().and_then(|h| data.high_bank().get(h)) else { return false };
+    (0..h.num_instances()).all(|i| {
+        let x = h.get_instance(i);
+        x == v || data.vbank().get(x).is_some_and(|x| !x.is_written() && !x.is_input())
+    })
+}
+
+/// Whether the branch condition `v` compares one value against a constant
+/// (perhaps negated), or tests one value's truth.
+fn limit_test(data: &Funcdata, v: Option<VarnodeId>) -> bool {
+    let mut v = v;
+    for _ in 0..4 {
+        let Some(vn) = v.and_then(|v| data.vbank().get(v)) else { return false };
+        let Some(def) = vn.get_def().and_then(|d| data.obank().get(d)) else { return true };
+        match def.code() {
+            OpCode::CPUI_BOOL_NEGATE => v = def.get_in(0),
+            OpCode::CPUI_INT_EQUAL
+            | OpCode::CPUI_INT_NOTEQUAL
+            | OpCode::CPUI_INT_SLESS
+            | OpCode::CPUI_INT_SLESSEQUAL
+            | OpCode::CPUI_INT_LESS
+            | OpCode::CPUI_INT_LESSEQUAL
+            | OpCode::CPUI_FLOAT_EQUAL
+            | OpCode::CPUI_FLOAT_NOTEQUAL
+            | OpCode::CPUI_FLOAT_LESS
+            | OpCode::CPUI_FLOAT_LESSEQUAL => {
+                return (0..2).any(|i| def.get_in(i).and_then(|x| data.vbank().get(x)).is_some_and(|x| x.is_constant()))
+            }
+            OpCode::CPUI_BOOL_AND | OpCode::CPUI_BOOL_OR | OpCode::CPUI_BOOL_XOR => return false,
+            _ => return !def.is_call(),
+        }
+    }
+    false
 }
 
 fn first_leaf(data: &Funcdata, c: BlockId) -> BlockId {
@@ -485,4 +604,17 @@ fn merged_value(fd: &Funcdata, b: BlockId, join: BlockId) -> bool {
         }
     }
     false
+}
+
+/// The `guardfold on|off` option.
+pub struct OptionGuardFold;
+
+impl OptionGuardFold {
+    pub const NAME: &'static str = "guardfold";
+
+    pub fn apply(&self, p1: &str) -> kuna_base::error::KunaResult<(bool, String)> {
+        let val = crate::options::on_or_off(p1)?;
+        let prop = if val { "on" } else { "off" };
+        Ok((val, format!("Folding a computed limit test into the guard before it turned {prop}")))
+    }
 }

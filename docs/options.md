@@ -344,6 +344,9 @@ Three tiers:
 | if (!c) return 0; f(); return 0; where the source has if (c) f(); return 0; | [`rettriangle`](#rettriangle----on--off-default-off) |
 | a duplicated constant return right after a one-statement body | [`rettriangle`](#rettriangle----on--off-default-off) |
 | // return-dupe on a function whose only split is a short if before its return | [`rettriangle`](#rettriangle----on--off-default-off) |
+| if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard | [`guardfold`](#guardfold----on--off-default-on) |
+| two guards with the same return separated by a load and an add | [`guardfold`](#guardfold----on--off-default-on) |
+| a limit check split from the guard before it by the statements computing its operand | [`guardfold`](#guardfold----on--off-default-on) |
 | if (ok) return v; fatal(); where the source has if (!ok) fatal(); return v; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return; f(); where the source has if (c) f(); | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return 0; f(); g(); return 0; where the source has if (c) { f(); g(); } return 0; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
@@ -1691,6 +1694,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Turn ON when a short `if` before a constant return comes out as an early return plus a duplicated return, `if (!c) return 0; f(); return 0;`, where IDA prints `if (c) f(); return 0;`. The `aggressive` preset (what `--mode auto` picks under 500 KiB) already turns it on. Leave it off to keep `returndup`'s guard-clause form for every shared constant return.
 - **Where / provenance:** P8/goto-quality · ida · structure-recovery · kuna-rettriangle
 - **Example:** `option rettriangle on`
+
+### `guardfold` -- on | off, default `on`
+
+- **Symptoms:** if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard; two guards with the same return separated by a load and an add; a limit check split from the guard before it by the statements computing its operand.
+- **What it does:** In an optimized function, fold a guard whose limit test first computes its operand into the guard before it that returns the same value: `if (a) return K; v = p->n + b; if (32 < v) return K;` prints as `if ((a) || (v = p->n + b, 32 < v)) return K;`. `returndup auto` (p8_structure/kuna_retshape.rs) already folds adjacent guards whose arms print the same bare return when the later test prints nothing in front of it; with this option the later test may print up to the `condstmts` cap of statements first, when its leaf compares one value against a constant (or tests one value's truth), calls nothing, stores nothing, reads no volatile memory, and each statement is the only write of a local variable (`kuna_retshape::pure_lead`). The statements ran only when the first test failed and have run on the fall-through path, so the folded guard is the same program. A test of two computed values, a reassigned variable or a call keeps its own guard: sources name such a value first (`iface = &cfg->interface[i]; if (iface->num <= alt) ...`). Nor does a guard that the guard after it joins, which is the head of a check of its own (an inlined validity check `if (s == NULL || s->strm != strm) return 1;`). Inert with `returndup record` or `on`, in functions `kuna_unoptimized` calls unoptimized, and for an output language without a comma operand (`--language rust` or `go` print the two guards as with `off`). Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline) against `guardfold off` in the same build, it changes 97 functions, 12 to a structurally exact match and 2 off it (one u-boot function whose source names the ops table before testing its callback); summed GED moves -37 at O2-noinline and +51 at O2, where inlined helpers and switch cases leave guards the sources wrote apart.
+- **When to flip:** On by default. Turn it off when an optimized function's source checks a limit in a guard of its own after computing the value (`len = ...; if (len > 32) return -1;`) and the folded `||` guard with a comma expression reads worse than the two guards.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-guardfold
+- **Example:** `option guardfold off`
 
 ### `tailform` -- off | on | wrap | guard | model | <n> | <void>,<value>, default `model`
 
