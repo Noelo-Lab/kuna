@@ -73,10 +73,13 @@ pub(crate) fn abi_stack_align(archid: &str) -> uintb {
 /// 16-aligned at every call ([`CALL_ALIGN`]), so the entry stack pointer plus
 /// this is a multiple of 16: 8 on x86-64 (SysV and Win64), 4 on i386 under
 /// gcc's model (the Linux psABI since gcc 4.5), 0 elsewhere, such as i386
-/// Windows code, whose stack is only 4-aligned, where [`entry_alignment`] says
-/// all that is known.
-pub(crate) fn entry_push(archid: &str) -> uintb {
-    if archid.starts_with("x86:LE:64:") {
+/// Windows code, whose stack is only 4-aligned, and Go code, whose internal
+/// ABI keeps it only pointer-aligned, where [`entry_alignment`] says all that
+/// is known.
+pub(crate) fn entry_push(archid: &str, lang: crate::kuna_sourcelang::SourceLang) -> uintb {
+    if lang.is_go() {
+        0
+    } else if archid.starts_with("x86:LE:64:") {
         8
     } else if archid == "x86:LE:32:default:gcc" {
         4

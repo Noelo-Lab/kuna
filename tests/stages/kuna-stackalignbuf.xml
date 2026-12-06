@@ -73,6 +73,15 @@
     The ABI calls with rsp 16-aligned, so rsp + 8 is at entry and the
     rounding lands exactly on entry - 0x38. Keeping its mask lost the types
     of q's fields and of s.
+
+    goalign is the same rounding in Go's shape for runtime.preemptM's
+    16-aligned context buffer:
+
+        0x100700  sub rsp,0x48; lea rdi,[rsp+0x17]; and rdi,-0x10; call use
+
+    Go's internal ABI keeps rsp only 8-aligned, so with sourcelang go the
+    rounding reads as upstream did (entry - 0x40), and as the C ABI puts it
+    (entry - 0x38) otherwise.
 -->
 <bytechunk space="ram" offset="0x100000">
 554889e55350b8ff010000480347184883c840482540feffff4889e14889
@@ -109,6 +118,9 @@ ffffd5ffffffb1ffffffc4ffffffceffffffd5ffffff
 c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 5c240f4883e3f048890348897b084889dfe8ccffffff488b4308480fbe00
 480303488b5df8c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100700">
+4883ec48488d7c24174883e7f0e88ef9ffff4883c448c3
 </bytechunk>
 </binaryimage>
 <script>
@@ -152,6 +164,14 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   <com>lo fu salloca</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map function r0x100700 goalign</com>
+  <com>lo fu goalign</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option sourcelang go</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option sourcelang auto</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
@@ -168,6 +188,8 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 <stringmatch name="Stack align buffer #13: an alloca rounded to 16 keeps its pointer's type" min="1" max="1">^[a-z0-9 ]+ salloca\(char \*[a-z0-9]+,</stringmatch>
 <stringmatch name="Stack align buffer #14: the ABI's rounding to 16 is folded" min="0" max="0">0xfffffffffffffff0</stringmatch>
 <stringmatch name="Stack align buffer #15: the rounded alloca lands where the machine puts it" min="1" max="1">^  int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align buffer #16: a C function's rounding lands where the C ABI puts it" min="1" max="1">^  char v1 \[56\]; // stack - 0x38$</stringmatch>
+<stringmatch name="Stack align buffer #17: Go's 8-aligned stack reads as upstream" min="1" max="1">^  char v1 \[64\]; // stack - 0x40$</stringmatch>
 <stringmatch name="Stack align buffer #4: the realigned frame keeps its local" min="1" max="1">^  char v1 \[5\]; // stack - 0xc0$</stringmatch>
 <stringmatch name="Stack align buffer #5: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
 </decompilertest>

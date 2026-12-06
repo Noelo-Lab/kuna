@@ -174,7 +174,9 @@ whose index register held a stack address before `xor eax,eax`: its table
 keeps all 12 cases rather than the multiples of the stack's alignment.
 The x86-64 file's `salloca` rounds a constant `alloca(16)` with
 `and rbx,-16`, which x86-64's 16-aligned calls make exact: the struct stays
-typed at `stack - 0x38`. The Thumb file's `big` is gcc's `_Alignas(32)` array
+typed at `stack - 0x38`. Its `goalign` makes the same rounding twice: as
+C it lands at `stack - 0x38`, and under `option sourcelang go`, whose stack is
+only 8-aligned, at upstream's `stack - 0x40`. The Thumb file's `big` is gcc's `_Alignas(32)` array
 at a constant offset, rounded inside 31 spare bytes: it stays one `int4 [68]`
 local, not a smaller one read through `& 0xffffffe0`.
 

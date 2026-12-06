@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6554,
-    6554
+    6556,
+    6556
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3674,6 +3674,8 @@
     "data:Stack align buffer #13: an alloca rounded to 16 keeps its pointer's type",
     "data:Stack align buffer #14: the ABI's rounding to 16 is folded",
     "data:Stack align buffer #15: the rounded alloca lands where the machine puts it",
+    "data:Stack align buffer #16: a C function's rounding lands where the C ABI puts it",
+    "data:Stack align buffer #17: Go's 8-aligned stack reads as upstream",
     "data:Stack align buffer #1: the rounded buffer is the call argument and the load base",
     "data:Stack align buffer #2: the entry stack pointer is not taken as 64-aligned",
     "data:Stack align buffer #3: only the buffer is masked, not the realigned frame",

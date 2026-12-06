@@ -2309,7 +2309,8 @@ any other function, a rounding of a stack address goes through
 16-aligned and pushes 8 bytes, and gcc's i386 model 4 (`entry_push`), so a
 rounding to 16 or less folds exactly: gcc's constant `alloca(16)` as
 `lea rbx,[rsp+0xf]; and rbx,-16` lands on `entry - 0x38` where upstream said
-`entry - 0x30`. i386 Windows code keeps only 4-byte alignment. An
+`entry - 0x30`. i386 Windows code keeps only 4-byte alignment, and Go code
+only pointer alignment, so neither has a residue. An
 over-aligned object at a constant frame offset (`_Alignas(32)` on AArch64 or
 Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to
 128 bytes) folds as upstream read it: wherever the entry stack pointer lies,
