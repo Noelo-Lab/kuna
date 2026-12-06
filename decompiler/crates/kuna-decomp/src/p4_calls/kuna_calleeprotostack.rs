@@ -170,6 +170,12 @@ fn pop_exact(data: &crate::funcdata::Funcdata, i: int4) -> bool {
         || PopEvidence::of_declared(fc).extra_pop() == Some(ep)
 }
 
+/// Is every call's pop in the function exact ([`pop_exact`]), so the stack
+/// pointer is known after each of them?
+pub fn every_pop_exact(data: &crate::funcdata::Funcdata) -> bool {
+    (0..data.num_calls()).all(|i| pop_exact(data, i))
+}
+
 /// Give back the declared pops of the calls that took their callee's own pop
 /// over it ([`resolve_declared_extra_pop`]) unless every other call's pop in
 /// the function is exact too ([`pop_exact`]). Where the solver still guesses

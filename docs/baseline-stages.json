@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6529,
-    6529
+    6535,
+    6535
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3838,6 +3838,12 @@
     "data:UNSIGNEDREAD #8: a cast that reads the product converts it once",
     "data:Unversioned, other-library, GLIBC_PRIVATE and caller-declared zero-argument imports pass nothing",
     "data:Uppercase hash user call survives default and off",
+    "data:VARARGSTALE #1: error keeps the argument written over the earlier double",
+    "data:VARARGSTALE #2: a format with no conversion takes no argument",
+    "data:VARARGSTALE #3: the first call's argument is its own",
+    "data:VARARGSTALE #4: the second call does not take the first call's msg",
+    "data:VARARGSTALE #5: the popped argument is not a returned half",
+    "data:VARARGSTALE #6: conv returns its pointer",
     "data:VARIANTNAMES #1: no bare discriminant is stored",
     "data:VARIANTNAMES #2: the store names the variant",
     "data:VARIANTNAMES #3: the latch local is typed as the discriminant enum",

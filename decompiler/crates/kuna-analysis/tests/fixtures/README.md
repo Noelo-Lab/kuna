@@ -2989,6 +2989,18 @@ its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
 `tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
 
+### `dwarfpop_vararg_pe_i386.exe` — variadic slots and a cleanup pop once every pop is right
+
+`dwarfpop_vararg_pe_i386.exe` (13,476 bytes, PE32/i386 with DWARF, SHA-256
+`95ffd630e1868d978b1741a8e18d0fbd6de0731a575ad8a0f7a27d570168a328`) is built from
+`dwarfpop_vararg_pe_i386.c` with MinGW-w64 GCC 15.2.0 (build line in the source).
+`setfuncs`@`0x4012d0` passes `checkversion` a `double` across two outgoing slots and then
+the variadic `error` an argument in the upper one. `errorfb`@`0x401000` and
+`lexerror`@`0x4010d0` (both `-O0`) leave an earlier call's argument in a slot a later
+`pushfstring` does not use. `conv`@`0x40116a` is assembly without debug information that
+calls `ctor`, frees its argument with `pop edx` and returns its own in EAX. Used by
+`tests/stages/kuna-varargstale.xml`.
+
 ### `dwarfpop_settle_pe_i386.exe` — declared MinGW callees among guessed pops
 
 `dwarfpop_settle_pe_i386.exe` (15,963 bytes, PE32/i386 with DWARF, SHA-256

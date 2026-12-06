@@ -2435,7 +2435,8 @@ mod tests {
         // and kuna-smodpow2-thumb / gcc's Thumb conditional-negate signed remainder by a power of two
         // and kuna-dwarfpop / a MinGW DWARF-declared callee pops what its returns prove
         // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
-        assert_eq!(count, 1049, "corpus file count drifted");
+        // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
+        assert_eq!(count, 1050, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

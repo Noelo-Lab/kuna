@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna review testcase: once every pop in a MinGW i386 function is right, a
+    variadic call's slots past its named parameters line up with an earlier
+    call's arguments, and a register popped to free a call's argument holds
+    that argument (kuna_varargstale, kuna_retpushedhalf; always on).
+
+    Issue:      kuna PR 1928 review - with the declared callees' pops taken
+                from their returns, lua's luaL_error lost "too many upvalues"
+                (checkversion's double had been written across that slot),
+                luaO_pushfstring and lua_pushfstring read an earlier call's
+                argument as an extra one, and an old-MinGW C++ function that
+                frees its call's argument with `pop edx` returned
+                CONCAT44(this,this).
+    Stage:      P3 heritage (`p3_dataflow/heritage.rs`
+                guard_vararg_tail_input), P4 ActionActiveParam
+                (`p4_calls/kuna_varargstale.rs` stale), P4 output prototype
+                (`p4_calls/kuna_retpushedhalf.rs` is_cleanup_pop).
+    P0 assert:  none (a correctness fix).
+
+    dwarfpop_vararg_pe_i386.exe (MinGW GCC 15.2.0 -O2 -g, source and build
+    line in dwarfpop_vararg_pe_i386.c): setfuncs (0x4012d0), errorfb
+    (0x401000) and lexerror (0x4010d0), both -O0, and conv (0x40116a),
+    assembly without debug information.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/dwarfpop_vararg_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x4012d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x40116a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="VARARGSTALE #1: error keeps the argument written over the earlier double" min="1" max="1">_error\(L,"stack overflow \(%s\)","too many upvalues"\);</stringmatch>
+<stringmatch name="VARARGSTALE #2: a format with no conversion takes no argument" min="1" max="1">_pushfstring\(L," in main chunk"\);</stringmatch>
+<stringmatch name="VARARGSTALE #3: the first call's argument is its own" min="1" max="1">_pushfstring\(L,"%s:",ar-&gt;short_src\);</stringmatch>
+<stringmatch name="VARARGSTALE #4: the second call does not take the first call's msg" min="1" max="1">_pushfstring\(ls,"%s near %s",v1,_txttoken\(ls,token\)\);</stringmatch>
+<stringmatch name="VARARGSTALE #5: the popped argument is not a returned half" min="0" max="0">CONCAT44</stringmatch>
+<stringmatch name="VARARGSTALE #6: conv returns its pointer" min="1" max="1">str \* _conv\(str \*a0\)</stringmatch>
+</decompilertest>

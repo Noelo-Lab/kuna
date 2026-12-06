@@ -259,6 +259,12 @@ fn computes_from(data: &Funcdata, vn: VarnodeId, depth: u32, placed_at: Option<&
     inputs.into_iter().any(|i| computes_from(data, i, depth + 1, placed_at))
 }
 
+/// Is the half at `slot` a register the function writes only with the pop
+/// that frees a call's argument ([`crate::kuna_retpushedhalf`])?
+fn cleanup(data: &Funcdata, slot: &Address, size: i32) -> bool {
+    data.kuna_pushed_registers().is_cleanup_pop(slot, size)
+}
+
 /// Does every live RETURN of `data` hand back a value the function computed?
 ///
 /// The same walk the pair repair runs, asked of the whole function and of a
@@ -407,7 +413,9 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
             else {
                 continue;
             };
-            if !computes_from(data, hi, 0, Some(&hi_slot)) && !moved(data, hi, &hi_slot, hi_size) {
+            if (cleanup(data, &hi_slot, hi_size) || !computes_from(data, hi, 0, Some(&hi_slot)))
+                && !moved(data, hi, &hi_slot, hi_size)
+            {
                 zeros.push((retop, lo_size, def));
             }
             continue;
@@ -431,8 +439,8 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
         };
         let hi_slot = slot_storage(data, whole, lo_size, hi_size).unwrap_or(hi_addr);
         let lo_slot = slot_storage(data, whole, 0, lo_size).unwrap_or(lo_addr);
-        let hi_placed = computes_from(data, hi, 0, Some(&hi_slot));
-        let lo_placed = computes_from(data, lo, 0, Some(&lo_slot));
+        let hi_placed = !cleanup(data, &hi_slot, hi_size) && computes_from(data, hi, 0, Some(&hi_slot));
+        let lo_placed = !cleanup(data, &lo_slot, lo_size) && computes_from(data, lo, 0, Some(&lo_slot));
         let hi_moved = !hi_placed && moved(data, hi, &hi_slot, hi_size);
         let lo_moved = !lo_placed && moved(data, lo, &lo_slot, lo_size);
         let keep = match (hi_placed || hi_moved, lo_placed || lo_moved) {

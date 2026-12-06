@@ -5336,6 +5336,32 @@ through registers, `lstrcpyA` lost both its arguments, and a callee without
 debug information read the last two of its three as one. This is the rule
 `calleepurge` already applies to its own proven pops (`every_pop_settled`).
 
+With every pop right, a GCC frame's outgoing slots line up from one call to
+the next, and two readings of a variadic call depend on that. A stack slot
+past a locked variadic call's named parameters is not this call's argument
+when, on some path back from the call, its value reaches the call through an
+earlier call's INDIRECT and that call owns the slot: it is one of the earlier
+call's named stack parameters, or the earlier call is variadic too and the
+caller wrote the slot for it after the call before it
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs (stale)`). A
+call without a locked prototype owns nothing here. The walk reads the slot at
+its own offset through the wider ranges heritage joins it into, and both
+readings apply only in a function whose every pop is exact
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(every_pop_exact)`); where one pop is guessed, one path's slots can sit against
+another's and a slot the caller wrote would read as stale. lua's
+`luaO_pushfstring(L,"%s near %s",msg,tok)` after
+`luaO_pushfstring(L,"%s:%d: %s",buff,line,msg)` no longer reads the first
+call's fifth argument as its own, nor `lua_pushfstring(L," in main chunk")`
+an earlier call's third argument. And where heritage joins a
+slot past the named parameters with a named one into one range (an earlier
+call's `double` was written across both), the range yields a trial for each
+whole slot past the named ones, the SUBPIECE of the range
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/heritage.rs
+(guard_vararg_tail_input)`). Without it `luaL_error(L,"stack overflow
+(%s)",msg)` after `luaL_checkversion_(L,502.0)` lost `msg`, which overlaps the
+`double`'s upper half.
+
 The same park is read a second time, at de-indirection. `ActionDefaultParams`
 runs once at the head of the function, when a `call dword ptr [IAT slot]` is
 still a CALLIND with no callee to ask about, so a parked signature reached such a
@@ -6515,6 +6541,19 @@ it pushed. What it cannot separate is a function that pushes an argument registe
 purely to preserve it across a call and pops it into a *different* register that
 it then returns; nothing local distinguishes that from the alignment idiom, and
 this rule reads it as maintenance.
+
+The same record holds the registers the function writes only with a pop that
+directly follows a call and never pushes
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_retpushedhalf.rs
+(is_cleanup_pop)`). GCC frees a four-byte argument with `call f; pop edx`, so
+the register holds that argument; a returned half in such a register is not
+placed (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_returnuncomputed.rs
+(strip_uncomputed_return_piece)`). An old MinGW
+`std::messages::_M_convert_from_char` calls `std::string::string(this)`, pops
+`edx` and returns `this` in `eax`; once the constructor's pop is right, the
+popped `edx` is `this` as well and the function returned `CONCAT44(this,this)`
+as an `unsigned long long`. MSVC's `push 1; pop eax` follows no call and keeps
+its value.
 
 #### (kuna) The register an epilogue pops to release the frame (`kuna_epiloguepop.rs`)
 

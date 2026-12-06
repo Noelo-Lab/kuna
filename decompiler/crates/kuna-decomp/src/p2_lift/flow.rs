@@ -2249,6 +2249,12 @@ truncating the fall-through here"
                 insn_ops.push(next);
             }
             crate::kuna_retpushedhalf::observe_instruction(&mut self.data, &insn_ops);
+            if insn_ops.iter().any(|&op| {
+                self.data.obank().get(op).is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+            }) {
+                let fallthrough = (curaddr + step as i64).get_offset();
+                self.data.kuna_pushed_registers_mut().note_call_fallthrough(fallthrough);
+            }
             if flowoverride == crate::overrides::flow_type::NONE {
                 super::kuna_atomicxadd::observe(&mut self.data, &insn_ops);
             }

@@ -505,6 +505,14 @@ registers, and keeps `lstrcpyA(rcpt_domain,&rcpt[1])`. `setfuncs` calls
 declared callees, and keeps its three arguments. Before the fix `lstrcpyA`
 lost both arguments and `checkstack` read its last two as one.
 
+`kuna-varargstale.xml` checks a MinGW i386 PE whose calls line up only once
+every pop is right. `setfuncs` keeps `error`'s argument written over the
+`double` an earlier call took, `errorfb` and `lexerror` (both -O0) give each
+variadic call only the arguments their formats take instead of an earlier
+call's, and `conv`, which frees its call's argument with `pop edx`, returns
+its pointer instead of `CONCAT44`. All six assertions fail without the three
+guards.
+
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
 register-save prologue folds: they print `...` after their named parameters

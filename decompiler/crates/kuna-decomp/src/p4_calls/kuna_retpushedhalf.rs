@@ -87,6 +87,13 @@ pub struct PushedRegisters {
     saved: Vec<RegLoc>,
     /// Every register any lifted op in the function writes.
     written: Vec<RegLoc>,
+    /// Registers a stack-adjusting load writes (the pop), with the address of
+    /// the instruction.
+    popped: Vec<(RegLoc, u64)>,
+    /// Registers an instruction that is not a pop writes.
+    written_plain: Vec<RegLoc>,
+    /// The fall-through addresses of the call instructions.
+    after_calls: Vec<u64>,
 }
 
 /// Do two register locations overlap?
@@ -101,6 +108,25 @@ impl PushedRegisters {
         let probe: RegLoc = (sp.get_index(), addr.get_offset(), size);
         self.saved.iter().any(|s| overlaps(s, &probe))
             && !self.written.iter().any(|w| overlaps(w, &probe))
+    }
+
+    /// Is `addr`/`size` a register the function writes only with pops that
+    /// directly follow a call, and never pushes? Such a pop (`call f; pop edx`)
+    /// frees the call's outgoing argument, so the register holds that argument,
+    /// not a value the function returns in it.
+    pub fn is_cleanup_pop(&self, addr: &Address, size: i32) -> bool {
+        let Some(sp) = addr.get_space() else { return false };
+        let probe: RegLoc = (sp.get_index(), addr.get_offset(), size);
+        let mut pops = self.popped.iter().filter(|(p, _)| overlaps(p, &probe)).peekable();
+        pops.peek().is_some()
+            && pops.all(|(_, at)| self.after_calls.contains(at))
+            && !self.written_plain.iter().any(|w| overlaps(w, &probe))
+            && !self.saved.iter().any(|s| overlaps(s, &probe))
+    }
+
+    /// Record that a call instruction falls through to `at`.
+    pub fn note_call_fallthrough(&mut self, at: u64) {
+        self.after_calls.push(at);
     }
 }
 
@@ -156,6 +182,36 @@ fn reg_loc(data: &Funcdata, vn: VarnodeId) -> Option<RegLoc> {
     Some((addr.get_space()?.get_index(), addr.get_offset(), v.get_size()))
 }
 
+/// The register a single-register pop writes: the ops LOAD through the stack
+/// pointer, add the loaded width to it, and put the loaded value in one
+/// register, directly or through the instruction's temporary.
+fn popped_register(data: &Funcdata, ops: &[OpId], sploc: &RegLoc) -> Option<RegLoc> {
+    let get = |o: &OpId| data.obank().get(*o);
+    let load = ops.iter().filter_map(get).find(|o| {
+        o.code() == OpCode::CPUI_LOAD && o.get_in(1).and_then(|p| reg_loc(data, p)).is_some_and(|p| p == *sploc)
+    })?;
+    let out = load.get_out()?;
+    let width = data.vbank().get(out)?.get_size();
+    let advances = ops.iter().filter_map(get).any(|o| {
+        o.code() == OpCode::CPUI_INT_ADD
+            && o.get_out().and_then(|v| reg_loc(data, v)) == Some(*sploc)
+            && o.get_in(0).and_then(|v| reg_loc(data, v)) == Some(*sploc)
+            && o.get_in(1).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.is_constant() && c.get_offset() == width as u64)
+    });
+    if !advances {
+        return None;
+    }
+    if let Some(loc) = reg_loc(data, out) {
+        return Some(loc);
+    }
+    let tmp = vn_loc(data, out)?;
+    ops.iter().filter_map(get).find_map(|o| {
+        (o.code() == OpCode::CPUI_COPY && o.get_in(0).and_then(|v| vn_loc(data, v)) == Some(tmp))
+            .then(|| o.get_out().and_then(|v| reg_loc(data, v)))
+            .flatten()
+    })
+}
+
 /// Record what the ops just emitted for one machine instruction say about
 /// saved-only registers (see the module docs).
 ///
@@ -177,6 +233,15 @@ pub fn observe_instruction(data: &mut Funcdata, ops: &[OpId]) {
             adjusts_sp = true;
         }
         written.push(loc);
+    }
+    let popped = popped_register(data, ops, &sploc);
+    let at = ops.first().and_then(|&o| data.obank().get(o)).map(|o| o.get_addr().get_offset());
+    let regs = data.kuna_pushed_registers_mut();
+    for w in written.iter().filter(|w| !overlaps(w, &sploc)) {
+        match (popped, at) {
+            (Some(p), Some(at)) if p == *w => regs.popped.push((p, at)),
+            _ => regs.written_plain.push(*w),
+        }
     }
 
     let mut saved: Vec<RegLoc> = Vec::new();
