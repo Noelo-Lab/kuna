@@ -62,6 +62,7 @@ pub mod kuna_stackbytes;
 pub mod kuna_stacklayout;
 pub mod kuna_truthycond;
 pub mod kuna_rangetest; // (kuna) a merged unsigned range test printed as its two comparisons
+pub mod kuna_loopexitcond; // (kuna) the exit tests that open a loop print as its condition
 pub mod kuna_chainassoc; // (kuna) a same-operator right operand of && / || prints without its parentheses
 pub mod kuna_braceelide;
 pub mod kuna_labelstmt; // (kuna) every printed C label labels a statement

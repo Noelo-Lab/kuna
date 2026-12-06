@@ -1,0 +1,96 @@
+<decompilertest>
+<!-- P9 emission, option loopexitcond (default on). gcc 11 -O0 -fno-inline,
+     x86-64; the functions of decompiler/crates/kuna-analysis/tests/fixtures/loopexitcond.c:
+
+       int gets_until(char *buf, int n, int k)
+       { int c; while ((c = next(k)) != -1 && !stop(c)) { (store c while room is left) } ... return c; }
+       int total(int k) { int c, n = 0; while ((c = next(k)) > 0) n += c; return n * 3 + c; }
+       int skip(int k)  { ... while ((c = next(k)) != -1 && c != '.') { if (c == ' ') continue; n++; } ... }
+       int retry(int k, int e) { while (poll1(k) < 0 && e == 4) ; return errs; }
+       int two(int k)   { ... for (;;) { seen = n; c = next(k); if (c == -1) break; n += c; } ... }
+       int upto(int k, int end) { ... while ((c = next(k)) != end) n++; return n * 256 + c; }
+
+     By default gets_until's head call and its two exit tests print as the
+     loop condition, total's single test with the assignment in it, and
+     retry's empty loop as one top-tested condition. skip's head already
+     prints as a comma condition and keeps it. two's head prints two
+     statements and upto's test reads a variable beside the call's result,
+     so both keep while( true ) and its if-break. Under loopexitcond off
+     gets_until, total and retry print as structured. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1169" readonly="true">f30f1efa554889e5897dfc8b05c62f000083f83f7f268b05bb2f00008d50018915b22f00004898488d0c8500000000488d15a12e00008b45fc890411488b059c2f00000fb60084c07507b8ffffffffeb18488b05872f0000488d50014889157c2f00000fb6000fbec05dc3f30f1efa554889e5897dfc8b055b2f000083f83f7f298b05502f00008d50018915472f00008b55fc8d4a644898488d148500000000488d05302e0000890c02837dfc3a7406837dfc3b7507b801000000eb05b8000000005dc3f30f1efa554889e5897dfc8b05022f000083f83f7f2c8b05f72e00008d50018915ee2e00008b55fc8d8ac80000004898488d148500000000488d05d42d0000890c028b05db2e00008d50ff8915d22e000085c07e07b8ffffffffeb05b8000000005dc3f30f1efa554889e54883ec2048897de88975e48955e0eb1b837de4017e15488b45e8488d5001488955e88b55fc8810836de4018b45e089c7e89cfeffff8945fc837dfcff740e8b45fc89c7e8f4feffff85c074c4837de4007e07488b45e8c600008b45fcc9c3f30f1efa554889e54883ec18897decc745f800000000eb068b45fc0145f88b45ec89c7e84bfeffff8945fc837dfc007fe78b55f889d001c001c28b45fc01d0c9c3f30f1efa554889e54883ec18897decc745f800000000eb0c837dfc207502eb048345f8018b45ec89c7e804feffff8945fc837dfcff7406837dfc2e75db8b45f8c1e00889c28b45fc01d0c9c3f30f1efa554889e54883ec08897dfc8975f8908b45fc89c7e88dfeffff85c07906837df80474ec8b05a02d0000c9c3f30f1efa554889e54883ec18897decc745f8000000008b45f88905832d00008b45ec89c7e88efdffff8945fc837dfcff74088b45fc0145f8ebdc908b45f8c9c3f30f1efa554889e54883ec18897dec8975e8c745f800000000eb048345f8018b45ec89c7e84efdffff8945fc8b45fc3b45e875e78b45f8c1e00889c28b45fc01d0c9c3</bytechunk>
+<bytechunk space="ram" offset="0x4040">00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1169" name="next"/>
+<symbol space="ram" offset="0x11d4" name="stop"/>
+<symbol space="ram" offset="0x122d" name="poll1"/>
+<symbol space="ram" offset="0x1290" name="gets_until"/>
+<symbol space="ram" offset="0x12f6" name="total"/>
+<symbol space="ram" offset="0x1337" name="skip"/>
+<symbol space="ram" offset="0x1383" name="retry"/>
+<symbol space="ram" offset="0x13b2" name="two"/>
+<symbol space="ram" offset="0x13f2" name="upto"/>
+<symbol space="ram" offset="0x4040" name="order"/>
+<symbol space="ram" offset="0x4140" name="norder"/>
+<symbol space="ram" offset="0x4148" name="feed"/>
+<symbol space="ram" offset="0x4150" name="errs"/>
+<symbol space="ram" offset="0x4154" name="seen"/>
+</binaryimage>
+<script>
+<com>parse line extern int next(int k);</com>
+<com>parse line extern int stop(int c);</com>
+<com>parse line extern int poll1(int k);</com>
+<com>parse line extern int gets_until(char *buf, int n, int k);</com>
+<com>parse line extern int total(int k);</com>
+<com>parse line extern int skip(int k);</com>
+<com>parse line extern int retry(int k, int e);</com>
+<com>parse line extern int two(int k);</com>
+<com>parse line extern int upto(int k, int end);</com>
+<com>lo fu gets_until</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu total</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu retry</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu skip</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu two</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option loopexitcond off</com>
+<com>lo fu gets_until</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu total</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu retry</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu skip</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu two</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="LOOPEXITCOND #1: the head call and both exit tests print as the condition by default" min="1" max="1">^  while \(\(.* = next\(k\)\) != -1 &amp;&amp; !stop\(.*\)\) \{$</stringmatch>
+<stringmatch name="LOOPEXITCOND #2: off keeps the second exit test in the body" min="1" max="1">^    if \(stop\(.*\)\) break;$</stringmatch>
+<stringmatch name="LOOPEXITCOND #3: one exit test prints with the assignment in it" min="1" max="1">^  while \(\(.* = next\(k\)\) &gt; 0\) \{$</stringmatch>
+<stringmatch name="LOOPEXITCOND #4: an empty loop of two tests prints top-tested" min="1" max="1">^  while \(0 &gt; .*poll1\(k\) &amp;&amp; e == 4\) \{$</stringmatch>
+<stringmatch name="LOOPEXITCOND #5: off keeps the do-while" min="1" max="1">^    if \(0 &lt;= .*poll1\(k\)\) break;$</stringmatch>
+<stringmatch name="LOOPEXITCOND #6: a head of two statements keeps while( true ) under both values" min="2" max="2">^    (seen|dat_4154) = .*;$</stringmatch>
+<stringmatch name="LOOPEXITCOND #7: a test reading a variable beside the call keeps its if-break under both values" min="2" max="2">^    if \(.* == end\) break;$</stringmatch>
+<stringmatch name="LOOPEXITCOND #8: a comma condition keeps its form under both values" min="2" max="2">^  while \(\(.* = next\(k\), .* != -1 &amp;&amp; \(.* != 0x2e\)\)\) \{$</stringmatch>
+<stringmatch name="LOOPEXITCOND #9: while( true ) prints only where nothing folds by default, everywhere it did under off" min="6" max="6">^  while\( true \) \{$</stringmatch>
+</decompilertest>
