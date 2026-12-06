@@ -198,7 +198,7 @@ pub(crate) fn is_arm(data: &Funcdata, op: OpId) -> bool {
     let mut cur = data.bblocks_ref().block(bb).get_copy_map();
     while let Some(n) = cur {
         if g.block(n).get_type() == BlockType::If {
-            return match_ite_assignment(data, n).is_some_and(|m| m.true_op == op || m.else_op == Some(op));
+            return match_ite_select(data, n).is_some_and(|m| m.true_op == op || m.else_op == Some(op));
         }
         cur = g.block(n).get_parent();
     }
@@ -220,7 +220,20 @@ pub(crate) fn is_arm(data: &Funcdata, op: OpId) -> bool {
 /// matches, and a recorded conditional value matches with computed arms, with
 /// arms that write the same variable through different storage, as an `if`
 /// without an `else` (`v = c ? A : v`), and over a folded `&&`/`||` condition.
+///
+/// A select whose only reader is a store the function returns after prints as
+/// that store in both arms instead ([`crate::p8_structure::kuna_storesink`]).
 pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
+    let m = match_ite_select(data, n)?;
+    if m.else_op.is_some() && !m.hoisted && crate::p8_structure::kuna_storesink::matched(data, n).is_some() {
+        return None;
+    }
+    Some(m)
+}
+
+/// [`match_ite_assignment`] with the stores
+/// [`crate::p8_structure::kuna_storesink`] prints in both arms still matched.
+fn match_ite_select(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
     let g = data.sblocks_ref();
     let blk = g.block(n);
     // 2- or 3-component if (cond / true / else) with no own unstructured goto.

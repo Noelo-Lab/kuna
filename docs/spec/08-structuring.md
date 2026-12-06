@@ -1519,6 +1519,61 @@ carrying its own goto, and a condition component that is anything other than a
 **runtime choice** — a source that really wrote `if (c) x = 1; else x = 0;`
 compiles to the same bytes — flipped on by DIV-51.
 
+### storesink — a store the compiler sank below an `if`/`else` (decbench)
+
+An optimizing compiler merges the two stores of `if (c) *p = a; else *p = b;`
+into one store where the arms meet: each arm computes its value into one
+register, and the join stores it (a Thumb `ite eq; biceq r3,..; orrne r3,..;
+str r3,[r0,#0xc]; bx lr`). Lifted, that is an `if`/`else` whose arms assign
+one variable and a store of that variable after it, which `iteregion` prints
+as a select:
+
+```c
+v1 = (a1 != 8) ? ((unsigned int *)a0)[3] | 0x1000 : ((unsigned int *)a0)[3] & 0xffffefff;
+((unsigned int *)a0)[3] = v1;  /* source: if (bits == 8) *CR1 &= ~(1 << 12); else *CR1 |= 1 << 12; */
+```
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_storesink.rs (matched)`
+prints the store in each arm instead, `if (a1 != 8) ((unsigned int *)a0)[3] =
+((unsigned int *)a0)[3] | 0x1000; else ...`, and the variable is not
+declared. The source writes `s->f = c ? a : b;` as often as the `if`/`else`
+when more of the function follows the store, so the match takes only a store
+the function returns right after. It requires, in a function the detector does
+not call unoptimized:
+
+- a 3-component `if` with no goto of its own whose arms are each one printed
+  statement assigning a value (an expression or a call's result);
+- both arms fall into one block that only they reach, which holds only the
+  store and a return without a value, and that block is the next component of
+  the `if`'s list;
+- the stored value is the `MULTIEQUAL` of the two assignments in that block,
+  in a register, read only by the store, and the two assignments are read only
+  by the `MULTIEQUAL`;
+- only the two arms assign the variable: a parameter or a variable that held a
+  value before the `if` is the source's own, updated in each arm and then
+  stored (`if (dir) addr |= 1; else addr &= ~1; reg->dr = addr;`), and keeps
+  its statements;
+- the store's address reads nothing the join computes and no call, and an
+  address read from memory needs arms that neither read memory nor call (C
+  leaves the order of a store's address and value open).
+
+Nothing runs between an arm's assignment and the store, so storing at the end
+of each arm computes what the assignment and the store did. The transform is
+print-only: `kuna_iteregion.rs (match_ite_assignment)` declines the `if` so no
+select is marked, `printc.rs (plan_store_sinks)` collects the stores before the
+function's declarations (leaving out an `if` printed as a boolean, an arm that
+needs a byte-copy form, and any output language but C), and
+`printc.rs (emit_basic_block_ops)` prints each arm as the store with the arm's
+value (`printc.rs (push_store_value)`) and skips the store in the join.
+Measured on the decbench corpus (O0, O2, O2-noinline) against off: 26
+functions gain an exact control-flow match and none lose one; 34 scores change
+(31 better, 3 worse, the last of a run of `x = c ? a : b;` stores that ends a
+function), all in ARM firmware, where gcc keeps the one store in the block
+before the return (on x86-64 it copies that short block into both arms
+itself). Sinking every select that feeds a store, wherever it is, would make
+51 functions exact and 61 not: in the middle of a function the source wrote
+`s->f = c ? a : b;` as often as the `if`/`else`.
+
 ### itecondlist — matching a diamond whose condition was concatenated (decbench)
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_itecondlist.rs
