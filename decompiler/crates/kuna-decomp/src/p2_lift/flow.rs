@@ -586,8 +586,8 @@ pub trait FlowEnvironment {
     }
 
     /// The extrapop every return of the function at the direct-call `entry`
-    /// takes, read for a call whose callee is declared whether or not
-    /// `option retpop` hands it to the solver. See
+    /// takes, whether or not `option retpop` hands it to the solver; read only
+    /// where the callee is declared. See
     /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared`].
     fn query_declared_return_immediate_pop(&self, _entry: &Address) -> Option<int4> {
         None

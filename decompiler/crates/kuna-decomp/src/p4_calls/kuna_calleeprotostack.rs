@@ -137,10 +137,11 @@ fn evidence_replaced(data: &crate::funcdata::Funcdata, i: int4) -> Option<int4> 
     (declared != ep).then_some(declared)
 }
 
-/// Is call spec `i`'s pop exact without the solver: stated by its model, an
-/// import's or a pointer's declaration, an `extrapop` option, or its callee's
-/// returns (agreeing with its declaration, or proven for an undeclared callee,
-/// which `ActionExtraPopSetup` then applies)?
+/// Is call spec `i`'s pop exact without the solver: a locked prototype that
+/// does not return, or whose pop its model, an import's or a pointer's
+/// declaration, an `extrapop` option, or its callee's agreeing returns state?
+/// An undeclared callee's arguments are read off the stack at the offsets the
+/// pops give, so it is never exact.
 fn pop_exact(data: &crate::funcdata::Funcdata, i: int4) -> bool {
     let fc = data.get_call_specs(i);
     let ep = fc.get_extra_pop();

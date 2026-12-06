@@ -2989,6 +2989,16 @@ its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
 `tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
 
+### `dwarfpop_settle_pe_i386.exe` — declared MinGW callees among guessed pops
+
+`dwarfpop_settle_pe_i386.exe` (15,963 bytes, PE32/i386 with DWARF, SHA-256
+`18a3dcf4c194c7a2dc2417673d161635dd7dd5329fa0b83e6d4d381533225529`) is built from `dwarfpop_settle_pe_i386.c` with
+MinGW-w64 GCC 15.2.0 (build line in the source). `smtp_send`@`0x401060` calls `lstrcpyA`
+and `htons` through registers and the GCC-local `resolve` and `send_server`, which take
+their arguments in EAX/EDX/ECX. `setfuncs`@`0x401220` calls `checkstack`@`0x401000`,
+assembly without debug information that reads three arguments and pops none, between
+declared callees. Used by `tests/stages/kuna-dwarfpopsettle.xml`.
+
 ### `vcmp_carry_a32.o` — ARM conditions on the carry after `vcmp`
 
 `vcmp_carry_a32.o` (620 bytes, ELF32 little-endian ARM relocatable, SHA-256

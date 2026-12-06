@@ -7162,8 +7162,8 @@ pub struct FuncCallSpecs {
     /// [`crate::p4_calls::kuna_calleepurge`].
     callee_purge: Option<int4>,
     callee_return_immediate: Option<int4>,
-    /// (kuna) The same pop, recorded whatever `option retpop` says, for a
-    /// declared callee. See
+    /// (kuna) The same pop, recorded whatever `option retpop` says and read
+    /// only for a declared callee. See
     /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared`].
     declared_return_immediate: Option<int4>,
     /// (kuna) The stack bytes the caller removes right after the direct call,
@@ -7692,14 +7692,14 @@ impl FuncCallSpecs {
         self.callee_return_immediate = extrapop;
     }
 
-    /// The extrapop every reached return of the direct callee takes, for a
-    /// declared callee.
+    /// The extrapop every reached return of the direct callee takes, whatever
+    /// `option retpop` says.
     pub fn declared_return_immediate(&self) -> Option<int4> {
         self.declared_return_immediate
     }
 
     /// Record the extrapop every reached return of the direct callee takes,
-    /// for a declared callee.
+    /// whatever `option retpop` says.
     pub fn set_declared_return_immediate(&mut self, extrapop: Option<int4>) {
         self.declared_return_immediate = extrapop;
     }
