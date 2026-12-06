@@ -35,6 +35,8 @@ kuna decompile ./a.out main --option compareform canonical
 kuna decompile app.jar com.ex.Main
 ```
 
+Find options by name or symptom with `kuna catalog --engine all --search "jump table"`. Read a match with `kuna catalog --option NAME --json`. Both commands use the catalog shipped in the binary.
+
 When using it with an agent, install the built-in [skill](skills/kuna/SKILL.md) to inform your agent on its efficient usage.
 It ships inside the binary, so `kuna install-skill` sets it up for Claude Code, Codex and OpenCode offline (`--dir DIR` for other agents, `--print` to just read it).
 
