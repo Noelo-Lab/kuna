@@ -1703,6 +1703,44 @@ copy out). Measured on the decbench O2-noinline corpus: 68 functions gain an
 exact control-flow match and 2 lose one, both the two-constant select of a
 bitfield the source set under an `if`.
 
+### nullelse — a null default set before a test in an optimized function
+
+The same lowering covers a value the clause computes. `p = c ? f(x) : NULL;`
+and `if (c) p = f(x); else p = NULL;` both compile to a load of the null
+before the test and a clause that overwrites it (`xor ebp,ebp; test rdx,rdx;
+je L; call f; mov rbp,rax; L:`), which the shape rule prints as
+`v = NULL; if (c) v = f(x);`. The select of the previous section does not
+apply, because the clause computes its value.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_nullelse.rs (matched)`
+prints the null as the `else` arm instead, `if (c) v = f(x); else { v = NULL; }`,
+under `option nullelse on` (the default) and only in a function the detector
+does not call unoptimized. The match requires:
+
+- an `if` with one clause and no goto, whose condition leaf's last printed
+  statement before its CBRANCH copies a zero of pointer type (printed `NULL`);
+- one printed statement in the clause that assigns the same high variable a
+  value other than a constant, a variable or a global read by address (a
+  call or an expression; those bare values are the select of the previous
+  section);
+- both assignments write a register or a temporary and the variable is not a
+  global, as in the previous section;
+- neither the test nor the clause's statement reads the variable.
+
+The variable is a register local, so nothing the test evaluates (calls
+included) can observe it, and the null is a constant: assigning it after the
+test on the path that does not take the clause computes what the two
+statements did. An integer zero default stays before the test: moving it the
+same way makes about 18 functions of the decbench corpus structurally exact
+and 75 not. The printer skips the copy while it emits the condition leaf
+(`select_skip`, as for the select) and emits it as the one statement of the
+`else` arm (`printc.rs (emit_null_else)`); no p-code changes. Measured on the
+decbench corpus (O0, O2, O2-noinline) against `option nullelse off`: 8
+functions gain an exact control-flow match and 1 loses one (`*string = value ?
+xstrdup (value) : 0;`, the null spelled as an integer), 126 scores change
+(O2-noinline 46 better and 13 worse, O2 25 better and 42 worse, mostly a
+pointer the source set to NULL before an `if`, and the inlined bodies of
+zlib's `deflate`), and no O0 body changes.
+
 ### earlyreturn — per-edge const-guard peeling (angr `ReturnDuplicatorHigh`, narrowed)
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_earlyreturn.rs

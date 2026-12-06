@@ -3417,6 +3417,28 @@ tier = "transform"
 symptoms = "if (a && b) v = 1; else v = 0; where the source has a single boolean assignment v = a && b|-O0 boolean materialization printed as an explicit 0/1 constant diamond|extra CFG blocks/edges vs Hex-Rays around a short-circuit boolean assignment"
 
 [[settable]]
+option = "nullelse"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "kuna-nullelse"
+summary = "In an optimized function, print a null pointer the compiler set before a test as the else arm of that test. An optimizing compiler lowers `p = c ? f(x) : NULL;` and `if (c) p = f(x); else p = NULL;` to a load of the null before the test and a clause that overwrites it (`xor ebp,ebp; test rdx,rdx; je L; call f; mov rbp,rax; L:`), which prints as `v = NULL; if (c) v = f(x);`. When on, `p8_structure/kuna_nullelse.rs` prints `if (c) v = f(x); else { v = NULL; }` when the condition leaf's last statement copies a zero of pointer type to a register variable, the `if` has one clause whose one statement computes the same variable from a call or an expression (a bare variable, constant or address is the select `iteregion auto` reads), and neither the test nor that statement reads the variable. The variable is a register local, so nothing in the test can observe it and assigning the null after the test computes what the two statements did. Unoptimized functions keep the order the binary records. Print-only: no p-code changes. Measured on the decbench corpus (O0, O2, O2-noinline) against off: 8 more functions structurally exact and 1 fewer (the source spelled the null `0`), 126 scores changed (O2-noinline 46 better and 13 worse, O2 25 better and 42 worse, mostly a pointer the source set to NULL before an `if`), no O0 body changed. Moving an integer zero the same way makes about 18 functions exact and 75 not, so it stays before the test; 0/675 datatest assertions moved."
+use_when = "On by default: `if (a2) v3 = f(a2); else { v3 = NULL; }` rather than `v3 = NULL; if (a2) v3 = f(a2);`. Set it off when the source likely initialized the pointer before an `if` (`char *user = NULL; ... if (*s) user = strdup(s);`); the compiler emits the same code for both. An integer zero default never moves."
+example = "option nullelse off"
+source_decompiler = "kuna"
+inspiration = "decbench:O2-noinline-tar-tar-xheader_list_append (`kp->value = value ? xstrdup (value) : NULL;`)"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "v = NULL; if (c) v = f(x); where the source wrote v = c ? f(x) : NULL;|a null default assigned before an if without an else that the source wrote as the else arm|a pointer chosen between a call result and NULL prints as an assignment and an if"
+live_field = "null_else"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
 option = "returndup"
 values = "off|on|record|auto|calls"
 default = "auto"

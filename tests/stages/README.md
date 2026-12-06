@@ -74,6 +74,12 @@ max;` and a lone conditional update keep their `if`. Under `option iteregion
 on` the two selects print as the copy of one value and the `if` that replaces
 it.
 
+`kuna-nullelse.xml` checks option `nullelse` (default on) on gcc -O2 x86-64: a
+pointer the compiler set to null before a test and the test's one clause
+overwrote with a call prints the null as the `else` arm, and an integer zero
+set the same way stays before the test. Under `option nullelse off` the null
+is assigned before the test again.
+
 `kuna-loopcontinue-auto.xml` checks option `loopcontinue` (default `auto`) on
 gcc -O0 x86-64, and `kuna-loopcontinue-auto-thumb.xml` on gcc -O0 Thumb: in a
 `for` loop whose first two tests share one bare `continue;` and whose third

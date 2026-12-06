@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6457,
-    6457
+    6462,
+    6462
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2517,6 +2517,11 @@
     "data:NORMALIZEBRANCHES #7: case three returns 40",
     "data:NORMALIZEBRANCHES #8: out-of-range selectors return zero",
     "data:NORMALIZEBRANCHES #9: no out-of-range case or unresolved jump appears",
+    "data:NULLELSE #1: add's test assigns the call in both passes",
+    "data:NULLELSE #2: add's null default is the else arm (pass 1)",
+    "data:NULLELSE #3: with nullelse off add assigns the null before the test (pass 2)",
+    "data:NULLELSE #4: addl's integer default stays before the test (pass 1)",
+    "data:NULLELSE #5: only the default pass prints an else arm",
     "data:NULTERMINATOR #10: no array grows over the padding or the locals after its terminator",
     "data:NULTERMINATOR #11: gap_zero off declares [20]",
     "data:NULTERMINATOR #12: gap_zero on declares [21]",

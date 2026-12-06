@@ -2426,7 +2426,8 @@ mod tests {
         // and kuna-preparedreturn / a value prepared for the return is no argument of a callee that takes none
         // and kuna-mipsimportdecl / a linked MIPS call site identifies its import's declaration
         // and kuna-loopexitcond / the exit tests that open a loop print as its condition (option loopexitcond)
-        assert_eq!(count, 1039, "corpus file count drifted");
+        // and kuna-nullelse / a null default set before a test prints as its else arm (option nullelse)
+        assert_eq!(count, 1040, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
