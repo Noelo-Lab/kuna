@@ -6,10 +6,10 @@
 //! runtime size, `(sp - n + 0x3f) & -0x40`, while the stack pointer keeps its
 //! own value. The input now has the alignment the call guarantees
 //! ([`entry_alignment`]), and a rounding of a stack address folds by
-//! [`fold_frame_and`]: exactly where the ABI fixes the bits (x86-64's
-//! [`entry_push`]), as upstream did for an AND that realigns the frame
-//! ([`record`]) or an over-aligned object at a constant offset, and not at all
-//! for a runtime-sized buffer. The realigned reading keeps loads and stores
+//! [`fold_frame_and`]: exactly where the ABI fixes the bits (x86's
+//! [`entry_push`]), as upstream did in a function that realigns its frame
+//! ([`record`], [`frame_realigned`]) or for an over-aligned object at a
+//! constant offset, and not at all for a runtime-sized buffer. The realigned reading keeps loads and stores
 //! consistent but gives a false constant to the difference of the entry and
 //! the realigned stack pointer (`rbp - rsp`), so a function that computes it
 //! keeps the mask.
@@ -140,7 +140,7 @@ pub(crate) fn fold_frame_and(
     if recorded(data, andop) && data.kuna_frame_bases_subtracted {
         return FrameAnd::Keep;
     }
-    if realigns_frame(data, andop) || (constant && align > known && align <= MAX_OBJECT_ALIGN) {
+    if frame_realigned(data) || (constant && align > known && align <= MAX_OBJECT_ALIGN) {
         if align > FRAME_ALIGN_BITS + 1 {
             return FrameAnd::Keep;
         }
@@ -169,8 +169,10 @@ pub(crate) fn frame_pad(data: &Funcdata, vn: VarnodeId, low: uintb) -> Option<ui
     let size = data.vbank().get(vn)?.get_size();
     let push = data.get_arch().stack_entry_push;
     let known = if push != 0 { CALL_ALIGN } else { entry_alignment(data, size) };
-    // -(sp + c) with sp = -push modulo `known`, or 0 under the upstream reading.
-    let sp_low = if align <= known {
+    // -sp + c with sp = -push modulo `known`, or 0 under the upstream reading.
+    let sp_low = if frame_realigned(data) {
+        0
+    } else if align <= known {
         push.wrapping_neg()
     } else if align <= MAX_OBJECT_ALIGN {
         0
@@ -250,6 +252,15 @@ pub(crate) fn and_operand_nz_mask(data: &Funcdata, vn: VarnodeId, andop: OpId) -
 /// Did [`record`] find that the instruction of `andop` realigns the frame?
 fn realigns_frame(data: &Funcdata, andop: OpId) -> bool {
     recorded(data, andop) && !data.kuna_frame_bases_subtracted
+}
+
+/// Does the function realign its frame ([`record`]) without subtracting one
+/// stack pointer from the other? Its frame is then measured from the
+/// realigned pointer, and the stack-pointer input reads as 256-aligned
+/// throughout, as upstream read it, so every rounding agrees with the
+/// realignment's.
+pub(crate) fn frame_realigned(data: &Funcdata) -> bool {
+    !data.kuna_frame_realigns.is_empty() && !data.kuna_frame_bases_subtracted
 }
 
 /// Did [`record`] find `andop`'s instruction among the frame's realignments,

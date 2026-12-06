@@ -2301,11 +2301,15 @@ an i386 `main`, `bfc sp,#0,#6` on ARM) or through copies and constant offsets
 and edi,-16; mov esp,edi`), or on x86 becomes the frame pointer
 (`frame_register`), through which MSVC addresses an over-aligned frame
 (`lea rbp,[rsp+0x40]; and rbp,-0x20`). Later passes no longer see those
-copies. Every other rounding of a stack address goes through
+copies. A function that realigns its frame reads the stack pointer at
+entry as 256-aligned throughout (`frame_realigned`), so an `alloca` or a
+bit-field index off the realigned pointer agrees with the realignment. In
+any other function, a rounding of a stack address goes through
 `kuna_framealign.rs (fold_frame_and)`. x86-64 calls with the stack pointer
-16-aligned and pushes 8 bytes (`entry_push`), so a rounding to 16 or less
-folds exactly: gcc's constant `alloca(16)` as `lea rbx,[rsp+0xf]; and
-rbx,-16` lands on `entry - 0x38` where upstream said `entry - 0x30`. An
+16-aligned and pushes 8 bytes, and gcc's i386 model 4 (`entry_push`), so a
+rounding to 16 or less folds exactly: gcc's constant `alloca(16)` as
+`lea rbx,[rsp+0xf]; and rbx,-16` lands on `entry - 0x38` where upstream said
+`entry - 0x30`. i386 Windows code keeps only 4-byte alignment. An
 over-aligned object at a constant frame offset (`_Alignas(32)` on AArch64 or
 Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to
 128 bytes) folds as upstream read it: wherever the entry stack pointer lies,
