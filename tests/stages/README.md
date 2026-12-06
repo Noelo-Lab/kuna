@@ -627,6 +627,19 @@ union, a function that leaves a float dead in `xmm0`) keeps its element
 pointer. `kuna-indexedfloat-a64.xml` checks the same on AArch64
 (`ldr s0,[x0,w1,uxtw #2]`).
 
+`kuna-preparedreturn.xml` checks calls on the other arm of a branch a return
+value was placed before, where the first argument register is the return
+register. GCC's PPC32 stack-protector epilogue printed
+`__stack_chk_fail_local(v3)` for the hidden handler the image defines; a call
+takes nothing once the callee's body shows it takes no argument register.
+The authored PPC32 and AArch64 callers pin that and its limits: a callee that reads
+the register, an undeclared external, a callee whose result the caller reads,
+one that reads a later argument register, one that hands the register on to a
+local function, a value computed or copied into the register on the calling arm, and a double
+the callee stores from `d0` all keep theirs. Two
+ARM functions that return `r0` conditionally ahead of a tail call to a callee
+that overwrites it printed `void`; each returns its value or the callee's.
+
 `kuna-argkeep.xml` checks argument registers gcc -O2 loads once and keeps
 across a call to a local function it knows never writes them (`-fipa-ra`).
 The later call lost the register and every argument after it, and the earlier
@@ -921,6 +934,7 @@ writeup, not here.
 | `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
 | `kuna-floatlane.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 4 (a float returned in the low lane of `xmm0` above a converted double's high half or gcc's cleared register printed as an 8-byte integer: `unsigned long narrow(double *a0) { return CONCAT44(..,(float)*a0); }`) | P4 return recovery, the float output entry's low lane (`kuna_floatlane.rs`) | default correctness fix (no option), single pass |
 | `kuna-indexedfloat.xml`, `kuna-indexedfloat-a64.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 3 (a float loaded by index through a parameter and returned in `xmm0`/`s0` printed as an `unsigned int` element, and a whole-binary run returned it in `eax`/`w0`) | P5 type recovery, the element pointer rule (an element returned as a float is a float use, `kuna_elemptr.rs`) | default correctness fix (no option), single pass |
+| `kuna-preparedreturn.xml` | kuna-owned (a return value placed in the first argument register before a branch printed as the argument of a call on the other arm: GCC PPC32 `__stack_chk_fail_local(v3)`) | P4 active-input trial scoring, callee-body evidence (a callee that takes no argument register, `kuna_preparedreturn.rs`) | default correctness fix (no option), single pass |
 
 | `gh8017-stackprobeloop.xml` | [GH-8017](https://github.com/NationalSecurityAgency/ghidra/issues/8017) | S2 stack-pointer normalization (stack-probe loop) | always on (P2 `stack-pointer-normalization`, `kuna_stackprobeloop.rs`) |
 
