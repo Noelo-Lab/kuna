@@ -632,6 +632,7 @@ impl Funcdata {
         let mut state = MapState::new(Rc::clone(&space), &local_range, &param_range, default_unknown);
         if self.get_arch().libctypes {
             state.libc_records = self.get_arch().types_rc();
+            state.libc_released = self.libc_released();
         }
 
         // gatherVarnodes(*fd): a data-type hint per live (stack, off) Varnode.
@@ -678,6 +679,9 @@ impl Funcdata {
         }
         let rebased = crate::kuna_endptrbound::rebase_bounds(self, &space, &endptr_walks);
         self.note_store_reach_checks(reach_checks);
+        if self.get_arch().libctypes {
+            self.note_libc_released(std::mem::take(&mut state.libc_released));
+        }
 
         // C++ `restructureVarnode` tail (varmap.cc:1272-1285).  The unlocked-category
         // cleanup / fake-input-symbol synthesis / `markUnaliased` are W4 ScopeLocal

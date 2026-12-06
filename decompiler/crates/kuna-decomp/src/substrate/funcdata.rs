@@ -304,6 +304,10 @@ pub struct Funcdata {
     /// re-declared, as `(offset, size, type)`; read by
     /// [`crate::kuna_castobject::reconcile`] once the variables are merged.
     cast_objects: std::cell::RefCell<Vec<(kuna_base::types::uintb, int4, std::rc::Rc<crate::dtype::Datatype>)>>,
+    /// (kuna `libctypes`) The frame slots a `restructure_varnode` pass gave back
+    /// a libc record, as (signed offset, record name); later passes give them
+    /// back too ([`crate::p6_variables::kuna_libcslot::release_shared`]).
+    libc_released: std::cell::RefCell<Vec<(i64, String)>>,
     /// (kuna `stackstruct`) Every frame record a `restructure_varnode` pass laid
     /// out; later passes keep it while no access contradicts its bounds.
     stack_records: std::cell::RefCell<Vec<crate::p6_variables::kuna_stackstruct::StackRecord>>,
@@ -941,6 +945,7 @@ impl Funcdata {
             frame_slots: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             slot_evidence: std::cell::RefCell::new(Default::default()),
             cast_objects: std::cell::RefCell::new(Vec::new()),
+            libc_released: std::cell::RefCell::new(Vec::new()),
             stack_records: std::cell::RefCell::new(Vec::new()),
             store_reach_committed: std::cell::Cell::new(false),
             store_reach_checks: std::cell::RefCell::new(Default::default()),
@@ -2820,6 +2825,16 @@ impl Funcdata {
         let mut all = self.stack_records.borrow_mut();
         all.retain(|o| o.start != r.start);
         all.push(r);
+    }
+
+    /// (kuna `libctypes`) The frame slots earlier passes gave back a libc record.
+    pub(crate) fn libc_released(&self) -> Vec<(i64, String)> {
+        self.libc_released.borrow().clone()
+    }
+
+    /// (kuna `libctypes`) Remember the frame slots this pass gave back a record.
+    pub(crate) fn note_libc_released(&self, released: Vec<(i64, String)>) {
+        *self.libc_released.borrow_mut() = released;
     }
 
     /// (kuna `castobject`) Remember the stack objects one pass re-declared.
@@ -4917,6 +4932,7 @@ impl Funcdata {
         self.frame_slots.borrow_mut().clear();
         self.stack_records.borrow_mut().clear();
         self.cast_objects.borrow_mut().clear();
+        self.libc_released.borrow_mut().clear();
 
         // localmap->clearUnlocked(); localmap->resetLocalWindow() (funcdata.cc:95):
         // a restart re-derives every symbol the analysis recovered, as a fresh

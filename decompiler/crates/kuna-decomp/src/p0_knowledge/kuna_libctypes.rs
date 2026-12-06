@@ -121,6 +121,22 @@ pub const NAMED_BEFORE_LAYOUTS: &[&str] = &[
 pub const OLDER_RECORDS_GAINED_WITH_LAYOUTS: &[(&str, usize)] =
     &[("ppoll", 2), ("pselect", 4), ("select", 4), ("strptime", 2)];
 
+/// The parameters that take a pair of records but stay `void *` in the
+/// prototypes, since naming one element would shrink the caller's array to it:
+/// (function, parameter index, record). `kuna_libcslot` reads one as a claim
+/// on the frame slot it is handed, so a `struct stat` sharing the slot with
+/// the `timespec` pair `utimensat` takes is given back (coreutils `install`'s
+/// `install_file_in_file`). Kept in step with `kuna_analysis`'s tables by a
+/// test there.
+pub const RECORD_PAIR_PARAMS: &[(&str, usize, &str)] = &[
+    ("futimens", 1, "timespec"),
+    ("futimes", 1, "timeval"),
+    ("futimesat", 2, "timeval"),
+    ("lutimes", 1, "timeval"),
+    ("utimensat", 2, "timespec"),
+    ("utimes", 1, "timeval"),
+];
+
 /// Export a `set_kuna_option("libctypes", val)` choice to [`LIBCTYPES_ENV`] so a
 /// later `load file` in the *same* process sees it (the interactive
 /// `option libctypes glibc` before `load file` path; the CLI sets the env var on

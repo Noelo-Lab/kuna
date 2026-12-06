@@ -21,10 +21,15 @@
 //! the table laid out ([`crate::kuna_libcfit::laid_out`]), or of any libc
 //! record under a name new to the tables
 //! ([`crate::kuna_libctypes::NAMED_BEFORE_LAYOUTS`]), is released when a hint
-//! overlapping it does not sit on its members ([`fits_by`]) or a call takes an
-//! address inside it as a struct that is not one of its members ([`claims`]:
-//! the declared parameter's pointee, or the one the callee's own decompile
-//! states). A record of an older name that the image's DWARF or the program
+//! overlapping it does not sit on its members ([`fits_by`]), or a call takes an
+//! address inside it as something no member there is ([`claims`]: the declared
+//! parameter's pointee, the struct the callee's own decompile states, or the
+//! record a `void *` takes a pair of,
+//! [`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]): another struct, unless each
+//! of a program struct's members sits on the record's ([`takes`]), or a
+//! declared scalar where no member of that kind and width starts (`pipe`'s
+//! `int *`). A slot one pass released stays released in the passes after it.
+//! A record of an older name that the image's DWARF or the program
 //! defined held its slots before the layouts and keeps them, so what shares one
 //! with it is released and the upstream merge settles the slot as before
 //! (tail's `struct stat` that `poll` also takes, bash's `timeval` that
@@ -39,11 +44,13 @@
 //! A hint sits on a record's members when it starts where a member starts. A
 //! pointer must land on a pointer member of its width, a float on a float, and
 //! a struct on a struct member of its width, whatever the two spellings (the
-//! table's `sigset_t` is DWARF's `__sigset_t`). An unknown may start anywhere
-//! inside. An integer may start on any member but a later element of an array,
-//! because it is the shape of a copy or a zeroing store that spans several, or
-//! read part of an integer member (`st.st_ino >> 32`); four bytes read at
-//! `sysname[0x18]` are no part of a string.
+//! table's `sigset_t` is DWARF's `__sigset_t`). An integer may start on any
+//! member but a pointer, because it is the shape of a copy or a zeroing store
+//! that spans several, and on a later element of an array only within that
+//! element. Inside a scalar member only a byte test fits, typed or not. Four
+//! bytes read at `sysname[0x18]` are no part of a string, the high half of
+//! `st_ino` is no part of a `stat` (e2fsck's inode in its slot), and an `int`
+//! read at `gr_name` is no `char *`.
 
 use std::rc::Rc;
 
@@ -89,15 +96,22 @@ fn fits_by(
 /// laid out, any libc record under a name new to the tables, and a record of an
 /// older name that only a parameter the tables gained with their layouts hands
 /// the slot (`select`'s `timeval *`), is released when a hint overlapping it
-/// does not sit on its members or a call takes an address inside it as a
-/// different struct (`claims`: signed offset, pointee, and whether the
-/// parameter came with the layouts). Every such record overlapping a released
-/// one goes too, so neither is picked over the other. A record the image's
-/// DWARF or the program defined under an older name held its slots before the
-/// layouts and keeps them. A type-locked hint is never touched.
+/// does not sit on its members or a call takes an address inside it as
+/// something no member there is (`claims`: signed offset, pointee, and whether
+/// the parameter came with the layouts). Every such record overlapping a
+/// released one goes too, so neither is picked over the other. A record the
+/// image's DWARF or the program defined under an older name held its slots
+/// before the layouts and keeps them. A type-locked hint is never touched.
+///
+/// `released` lists the slots earlier passes gave back, (signed offset, record
+/// name), and gains this pass's: once mapped, the bytes of another object read
+/// as pieces of the record and stop saying so, and the slot would go back and
+/// forth between the record and what it had before (e2fsck's
+/// `ext2fs_add_journal_inode3`).
 pub(crate) fn release_shared(
     hints: &mut [RangeHint],
     claims: &[(i64, Rc<Datatype>, bool)],
+    released_before: &mut Vec<(i64, String)>,
     unknown: &Rc<Datatype>,
     types: &dyn TypeFactory,
 ) {
@@ -136,10 +150,11 @@ pub(crate) fn release_shared(
         // overlapping is the upstream merge's business, as in `fits_by`).
         let claimed = || {
             claims.iter().any(|(at, pointee, _)| {
-                pointee.get_name() != rec.get_name() && lo <= *at && *at < hi && !holds(&h.type_, rec, *at - lo, pointee)
+                pointee.get_name() != rec.get_name() && lo <= *at && *at < hi && !takes(&h.type_, rec, *at - lo, pointee)
             })
         };
-        if misfit() || claimed() {
+        let before = || released_before.iter().any(|(at, name)| *at == h.sstart && name == rec.get_name());
+        if before() || misfit() || claimed() {
             released.push(i);
         }
     }
@@ -150,6 +165,10 @@ pub(crate) fn release_shared(
     for (h, held) in hints.iter_mut().zip(held) {
         if let Some((rec, untyped)) = held {
             if ranges.iter().any(|&r| overlaps(extent(h), r)) {
+                let key = (h.sstart, rec.get_name().to_string());
+                if !released_before.contains(&key) {
+                    released_before.push(key);
+                }
                 release(h, &rec, untyped, unknown, types);
             }
         }
@@ -226,8 +245,8 @@ pub(crate) fn passes_as_its_record(req: &Datatype, cur: &Datatype) -> bool {
         && r.get_size() == c.get_size()
 }
 
-/// The structs the calls `base`, a frame address, is handed to take it as:
-/// a declared parameter's pointee, or the pointee the callee's own decompile
+/// What the calls `base`, a frame address, is handed to take it as: a
+/// declared parameter's pointee, or the struct the callee's own decompile
 /// states (`protoorder`). Copies and casts of the address are followed.
 pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<(Rc<Datatype>, bool)> {
     use kuna_num::opcodes::OpCode;
@@ -288,9 +307,12 @@ fn bare(mut t: Rc<Datatype>) -> Rc<Datatype> {
     t
 }
 
-/// The struct the call `op` takes its argument `slot` as a pointer to, and
-/// whether the declared parameter is one the tables gained with their layouts
-/// ([`crate::kuna_libctypes::OLDER_RECORDS_GAINED_WITH_LAYOUTS`]).
+/// The struct, or the declared scalar, the call `op` takes its argument
+/// `slot` as a pointer to, and whether the declared parameter is one the
+/// tables gained with their layouts
+/// ([`crate::kuna_libctypes::OLDER_RECORDS_GAINED_WITH_LAYOUTS`]). A `void *`
+/// that takes a pair of records claims their record
+/// ([`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]).
 fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<(Rc<Datatype>, bool)> {
     let fc = data.get_call_specs(data.get_call_specs_index(op)?);
     let declared = fc.proto().get_param(slot - 1).filter(|p| p.is_type_locked()).and_then(|p| p.get_type().map(Rc::clone));
@@ -298,12 +320,34 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<(Rc<Datatype
         && crate::kuna_libctypes::OLDER_RECORDS_GAINED_WITH_LAYOUTS
             .iter()
             .any(|&(name, at)| name == fc.get_name() && at as int4 == slot - 1);
+    let locked = declared.is_some();
+    let pair = crate::kuna_libctypes::RECORD_PAIR_PARAMS
+        .iter()
+        .find(|&&(name, at, _)| name == fc.get_name() && at as int4 == slot - 1);
+    if let Some(&(_, _, record)) = pair {
+        let rec = data.get_arch().types()?.find_by_name(record).ok()??;
+        return (rec.get_metatype() == type_metatype::TYPE_STRUCT && rec.get_size() > 0).then_some((rec, false));
+    }
     let ct = declared.or_else(|| crate::kuna_protoorder::stated_type_at(data, op, slot))?;
     if ct.get_metatype() != type_metatype::TYPE_PTR {
         return None;
     }
     let pointee = bare(ct.get_ptr_to()?);
-    (pointee.get_metatype() == type_metatype::TYPE_STRUCT && pointee.get_size() > 0).then_some((pointee, gained))
+    match pointee.get_metatype() {
+        type_metatype::TYPE_STRUCT => (pointee.get_size() > 0).then_some((pointee, gained)),
+        // A declared pointer to a scalar wider than a byte (`pipe`'s `int *`)
+        // says what the object there is; a byte pointer views any object.
+        type_metatype::TYPE_INT
+        | type_metatype::TYPE_UINT
+        | type_metatype::TYPE_BOOL
+        | type_metatype::TYPE_FLOAT
+        | type_metatype::TYPE_PTR
+            if locked && pointee.get_size() > 1 =>
+        {
+            Some((pointee, false))
+        }
+        _ => None,
+    }
 }
 
 /// The laid-out libc record `t` is, or is an array of.
@@ -337,9 +381,23 @@ fn holds(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, other: &Rc<Data
         Rc::clone(other)
     };
     match lead.get_metatype() {
-        type_metatype::TYPE_UNKNOWN => true,
+        // Two or more bytes from inside a scalar member are another object's,
+        // typed or not (e2fsck's inode words in a `stat`'s `st_ino`); a byte
+        // test of one is the member's (`testb $0x8, st_mode+1`).
+        type_metatype::TYPE_UNKNOWN => {
+            width < 2 || !leaf_at(rec, at).is_some_and(|(leaf, off)| off > 0 && is_scalar(&leaf))
+        }
+        // An integer that starts a member is that member or its low bytes,
+        // unless the member is a pointer (rsyslog's `int` in a `group`'s
+        // `gr_name`); one on a later element of an array stays inside it.
         type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_BOOL => {
-            starts_a_field(rec, at) || within_integer_member(rec, at, width)
+            if starts_a_field(rec, at) {
+                leaf_at(rec, at).is_none_or(|(leaf, _)| leaf.get_metatype() != type_metatype::TYPE_PTR)
+            } else {
+                leaf_at(rec, at).is_some_and(|(leaf, off)| {
+                    is_integer(&leaf) && (if off == 0 { width <= leaf.get_size() as i64 } else { width == 1 })
+                })
+            }
         }
         type_metatype::TYPE_PTR | type_metatype::TYPE_FLOAT => {
             member_at(rec, at, lead.get_size() as i64).is_some_and(|m| m.get_metatype() == lead.get_metatype())
@@ -353,20 +411,64 @@ fn holds(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, other: &Rc<Data
     }
 }
 
-/// Do `width` bytes at `at` lie wholly inside one integer member of `record`, a
-/// partial read of it (`st.st_ino >> 32` loads the high four bytes)?
-fn within_integer_member(record: &Rc<Datatype>, mut at: i64, width: i64) -> bool {
+/// Can a call that takes the address `rel` bytes into the hint typed
+/// `container` (the record `rec` or an array of it) as a pointer to `pointee`
+/// be handed the record's own member there? A struct as in [`holds`], or a
+/// struct of the program's whose every member sits on the record's: a callee's
+/// own decompile states the record it was handed under a name of its own
+/// (diffutils' `save_abbr` takes `mktime_z`'s `tm` as `struct_6 *`), and
+/// e2fsck's inode, a `uint16_t` two bytes into `st_dev`, is no such struct. A
+/// scalar only where a member of its kind and width starts, since a declared
+/// `int *` is no partial view of a wider member (`pipe(&st)` is a pair of
+/// `int`s, not `st_dev`).
+fn takes(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, pointee: &Rc<Datatype>) -> bool {
+    if pointee.get_metatype() == type_metatype::TYPE_STRUCT {
+        return holds(container, rec, rel, pointee) || lays_on(container, rec, rel, pointee);
+    }
+    let (size, width) = (rec.get_size() as i64, pointee.get_size() as i64);
+    if rel < 0 || (container.get_metatype() != type_metatype::TYPE_ARRAY && rel + width > size) {
+        return false;
+    }
+    let kind = |t: &Datatype| match t.get_metatype() {
+        type_metatype::TYPE_UINT | type_metatype::TYPE_BOOL => type_metatype::TYPE_INT,
+        m => m,
+    };
+    member_at(rec, rel.rem_euclid(size), width).is_some_and(|m| kind(&m) == kind(pointee))
+}
+
+/// Does every member of the program's struct `other`, `rel` bytes into the
+/// hint typed `container`, sit on the record `rec`'s members?
+fn lays_on(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, other: &Rc<Datatype>) -> bool {
+    let n = other.num_depend();
+    if rel < 0 || n == 0 || is_libc_name(other) {
+        return false;
+    }
+    if container.get_metatype() != type_metatype::TYPE_ARRAY && rel + other.get_size() as i64 > rec.get_size() as i64 {
+        return false;
+    }
+    (0..n).all(|i| {
+        other.get_field(i).is_some_and(|f| holds(container, rec, rel + f.offset as i64, &f.field_type))
+    })
+}
+
+/// The innermost member of `record` that byte `at` falls in, and how far into
+/// it that byte is; `None` in padding.
+fn leaf_at(record: &Rc<Datatype>, mut at: i64) -> Option<(Rc<Datatype>, i64)> {
     let mut cur = Rc::clone(record);
-    loop {
-        let meta = cur.get_metatype();
-        if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
-            let integer = matches!(meta, type_metatype::TYPE_INT | type_metatype::TYPE_UINT);
-            return integer && at >= 0 && at + width <= cur.get_size() as i64;
-        }
-        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+    while matches!(cur.get_metatype(), type_metatype::TYPE_STRUCT | type_metatype::TYPE_ARRAY) {
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return None };
         cur = next;
         at = rest;
     }
+    Some((cur, at))
+}
+
+fn is_integer(t: &Datatype) -> bool {
+    matches!(t.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_BOOL)
+}
+
+fn is_scalar(t: &Datatype) -> bool {
+    is_integer(t) || matches!(t.get_metatype(), type_metatype::TYPE_PTR | type_metatype::TYPE_FLOAT)
 }
 
 /// Does the aggregate `outer` hold a struct as wide as `rec` as a member `at`

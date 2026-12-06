@@ -2050,15 +2050,27 @@ gained with their layouts (not in `NAMED_BEFORE_LAYOUTS`, whoever defined it),
 is released when a hint overlapping it does not sit on its members (`fits_by`), or
 when a call takes an address inside it as a struct that is not one of its
 members (`claims`, gathered per alias base in `gather_open`: the declared
-parameter's pointee, or the pointee the callee's own decompile states through
-`protoorder`). A hint sits on the members when it starts where a member
+parameter's pointee, the pointee the callee's own decompile states through
+`protoorder`, or the record a parameter that stays `void *` takes as a pair,
+`RECORD_PAIR_PARAMS`: `utimensat`'s and `futimens`'s `timespec[2]`, `utimes`'s
+`timeval[2]`, so coreutils `install`'s `install_file_in_file` does not store
+the times it hands `utimensat` into `buf.st_dev`), or a declared parameter takes it as a scalar wider than a byte
+where no member of that kind and width starts (`takes`: dash's `redirect`
+hands the `stat64` buffer to `pipe`, whose `int *` is two descriptors, not
+`st_dev`). A struct of the program's that a callee states is the record seen
+through the callee when each of its members sits on the record's (`lays_on`:
+gnulib's `mktime_z` hands its `tm` to `save_abbr`, which the callee's decompile
+types as a struct of its own), and claims nothing. A hint sits on the members when it starts where a member
 starts: a pointer on a pointer member of its own width, a float on a float, a
 struct on a struct member of its width whatever the two spellings
-(`act.sa_mask`, the table's `sigset_t`, is DWARF's `__sigset_t`). An unknown
-may start anywhere inside. An integer may start on any member but a later
-element of an array, because a copy or a zeroing store spans several, or read
-part of an integer member (`st.st_ino >> 32` loads its high four bytes); four
-bytes read at `sysname[0x18]` are no part of the string. A record of an older
+(`act.sa_mask`, the table's `sigset_t`, is DWARF's `__sigset_t`). An integer
+may start on any member but a pointer, because a copy or a zeroing store
+spans several, and on a later element of an array only within that element.
+Inside a scalar member only a byte test fits, typed or not (`testb $0x8,
+st_mode+1`). Four bytes read at `sysname[0x18]` are no part of the string,
+the high half of `st_ino` is no part of a `stat` (e2fsck's
+`ext2fs_add_journal_inode3` writes an inode into its `stat`'s slot), and an
+`int` read where `gr_name` is is no `char *` (rsyslog's `nvlstGetParams`). A record of an older
 name handed to the slot only through a parameter the tables gained with their
 layouts (`OLDER_RECORDS_GAINED_WITH_LAYOUTS`: `select`'s `timeval *`,
 `pselect`'s and `ppoll`'s `timespec *`, `strptime`'s `tm *`, all `void *`
@@ -2085,7 +2097,13 @@ a neighbour's `v50[len_3 - 1]` as `v51[len_3 + 0x7f]`, and coreutils
 `pathchk` keeps `stat buf` beside the `mbstate_t` that `mbrlen` takes at its
 address. `ActionSetCasts` passes the shell's address uncast where the record's
 pointer is asked for (`passes_as_its_record`), since C spells both
-`struct stat *`, so the export reads `lstat(arg,&buf)` as before. Any other
+`struct stat *`, so the export reads `lstat(arg,&buf)` as before. A slot one
+`restructure_varnode` pass gave back stays given back in the passes after it
+(`Funcdata::libc_released`, keyed by offset and record name): once the slot
+is the shell, the other object's words are mapped as its pieces and no longer
+show as hints, and the next pass would lay the record out again (e2fsck's
+`ext2fs_add_journal_inode3` wrote its inode into the halves of `st_dev` and
+`st_ino`). Any other
 was `void *` in the prototype, so an open hint becomes the
 unknown byte an untyped address leaves (e2fsck's buffer is the `char name[24]`
 and the separate `st_mode` and `st_size` locals it was), and a fixed hint

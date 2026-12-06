@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6464,
-    6464
+    6470,
+    6470
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2139,7 +2139,13 @@
     "data:LIBCTYPES #73: in both passes dev_size returns the eight-byte st_size whole",
     "data:LIBCTYPES #74: glibc, dev_size hands uname its buffer under the utsname cast and reads the release bytes as plain locals",
     "data:LIBCTYPES #75: and no utsname string is subscripted anywhere in this file",
+    "data:LIBCTYPES #76: in both passes redirect_to hands pipe a plain int local",
+    "data:LIBCTYPES #77: glibc, stat64 takes the same buffer under its cast",
+    "data:LIBCTYPES #78: and no descriptor is read through st_dev anywhere in this file",
+    "data:LIBCTYPES #79: glibc, stamp hands utimensat the slot of the fieldless stat it shares and keeps the result out of st_gid",
     "data:LIBCTYPES #7: on a binary whose DWARF DOES define the stream type, that definition is what the table points at",
+    "data:LIBCTYPES #80: glibc, journal writes the inode at byte offsets, not into st_dev",
+    "data:LIBCTYPES #81: and no timespec or inode word is stored into a stat member anywhere in this file",
     "data:LIBCTYPES #8: including the parameter the whole option exists for",
     "data:LIBCTYPES #9: with its real field layout, not a shell",
     "data:LINUXSYSCALL #1: both int 0x80 sites render as an indirect call through swi() only in the linuxsyscall-off pass",

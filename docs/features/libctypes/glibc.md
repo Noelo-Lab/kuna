@@ -489,7 +489,11 @@ wrong under `opaque` — but `opaque` reads the inode half as neutral offsets an
 ```
 
 It is the same failure as the index hazard with a different cause: a claim about
-an object, made from one call site, applied past what the claim covers.
+an object, made from one call site, applied past what the claim covers. The
+slot rule of chapter 06 now gives such a slot back what it had before the
+layouts: two bytes from inside `st_dev` are another object's, so the stripped
+build prints the inode's words at byte offsets of a fieldless `stat`, as
+`opaque` does (fixture `journal`, stage #80).
 
 ### Three printer respellings
 
@@ -667,10 +671,23 @@ What still goes wrong, all of it outside the tables:
   pointer every caller passes: 171 debug-info parameters right, 22 wrong, the
   wrong ones fed by the merge above (coreutils `copy_attr`'s path parameters
   become `stat *`).
+- **A slot the record shares with an object only the program describes.**
+  `tar`'s `set_stat` and `dump_file0` (stripped of debug info) hand the
+  `timespec` pair in their `stat`'s slot to gnulib's `fdutimensat` and
+  `set_file_atime`, functions of the program whose parameter kuna cannot type,
+  so nothing claims the slot and the times are stored as `buf.st_dev` and
+  `buf.st_ino`, where `opaque` printed offsets. A libc call that takes the pair
+  directly claims it (`RECORD_PAIR_PARAMS`).
 - **A byte test of `_flags` votes against `FILE *`.** `join`'s `get_line` and
   `getseq` inline `ferror_unlocked`, a one-byte read inside the `int` at offset
   0, and `protoorder` takes a read inside a member as evidence against the
-  record, so the stream stays `unsigned char *`.
+  record, so the stream stays `unsigned char *`. Stripped of debug info,
+  `get_line` then passes it to `readlinebuffer_delim`, which the export
+  declares with `FILE *`, and no longer compiles.
+- **`shadow`'s `commonio_update` loses its record pointer.** Stripped of debug
+  info, `gpasswd`'s `commonio_update` takes `unsigned long` where `opaque` gave
+  it the `char **` its callers pass, so `gr_update` and `sgr_update` no longer
+  compile (`-Wint-conversion`).
 - **gcc -O2 vector zeroing still splits a record.** `struct msghdr m = {0}` and
   a memset `addrinfo` hints record stored with 16-byte moves split at offset
   0x10, and the `addrinfo` case prints a `._4_12_` piece on a `char[16]`.

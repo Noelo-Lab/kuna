@@ -2997,6 +2997,9 @@ pub struct MapState {
     /// (kuna `libctypes`) Per signed offset, the struct a call takes that frame
     /// address as, and whether that parameter came with the layouts.
     libc_claims: Vec<(intb, Rc<Datatype>, bool)>,
+    /// (kuna `libctypes`) The slots given back a record, by this pass and the
+    /// ones before it: (signed offset, record name).
+    pub(crate) libc_released: Vec<(intb, String)>,
 }
 
 impl MapState {
@@ -3029,6 +3032,7 @@ impl MapState {
             reaches: Vec::new(),
             libc_records: None,
             libc_claims: Vec::new(),
+            libc_released: Vec::new(),
         }
     }
 
@@ -3188,6 +3192,7 @@ impl MapState {
             crate::p6_variables::kuna_libcslot::release_shared(
                 &mut self.maplist,
                 &self.libc_claims,
+                &mut self.libc_released,
                 &self.default_type,
                 types.as_ref(),
             );

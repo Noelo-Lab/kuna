@@ -920,6 +920,16 @@ fn the_older_records_gained_with_layouts_were_void_pointers() {
     }
 }
 
+#[test]
+fn the_record_pair_parameters_stay_void_pointers() {
+    for &(func, at, record) in kuna_decomp::kuna_libctypes::RECORD_PAIR_PARAMS {
+        let sig = super::super::kuna_libcsigs::LIBC_EXT.iter().find(|(n, _)| *n == func).map(|(_, s)| s).expect(func);
+        assert!(matches!(sig.params[at], Ty::VoidPtr), "{func}: parameter {at}");
+        assert!(!LIBC_EXT_NAMED.iter().any(|(n, _)| *n == func), "{func} stays void *");
+        assert!(kuna_decomp::kuna_libctypes::NAMED_BEFORE_LAYOUTS.contains(&record), "{func}: {record}");
+    }
+}
+
 /// `pthread_mutex_destroy` was added off the measured pool and bought nothing:
 /// its one argument is recovered with or without a declaration, and it scored
 /// +0/-0. (`pthread_mutex_init` stays for its arity.)

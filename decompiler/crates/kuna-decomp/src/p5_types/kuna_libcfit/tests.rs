@@ -214,6 +214,15 @@ fn an_access_from_inside_a_string_spanning_its_elements_is_another_objects() {
     assert!(!across_elements(&[access(8, 8)], &uts), "a word at the start of release, an inlined compare");
     assert!(!across_elements(&[access(16, 4)], &uts), "the low half of a word member");
     assert!(!across_elements(&[access(20, 8)], &uts), "past the end is the overrun rule's");
+    let int = f.get_base(4, type_metatype::TYPE_INT).unwrap();
+    let shell = f.get_type_struct("tm").unwrap();
+    let fields = vec![
+        crate::dtype::TypeField::new(0, 0, "tm_isdst", int),
+        crate::dtype::TypeField::new(1, 8, "tm_gmtoff", f.get_base(8, type_metatype::TYPE_INT).unwrap()),
+    ];
+    let tm = f.set_fields_struct_raw(&shell, fields, Vec::new(), 16, 8, 0).unwrap();
+    assert!(!across_elements(&[access(4, 4)], &tm), "diffutils mktime_z: a copy through the padding after tm_isdst");
+    assert!(!across_elements(&[access(0, 8)], &tm), "tm_isdst and the padding as one word");
     let p = f.get_type_pointer(8, Rc::clone(&uts), 1).unwrap();
     assert!(asked_record(&p, Some(&f)).is_some(), "a utsname the image defined is asked: the tables gained the name");
     assert!(asked_record(&sized_ptr(&f, "stat", 16), Some(&f)).is_none(), "a fieldless shell has no elements");

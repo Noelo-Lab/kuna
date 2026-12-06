@@ -27,7 +27,17 @@
  *   - `dev_size` (also `O2`) does the same with a `struct stat64` it hands
  *     `my_fstat`, a function of the program (e2fsck `ext2fs_get_device_size2`
  *     and `ext2fs_fstat`). A whole-binary export declares `my_fstat` with
- *     `struct stat64 *`, and the call has to compile against that.
+ *     `struct stat64 *`, and the call has to compile against that;
+ *   - `redirect_to` (also `O2`) gives a `struct stat64` and the `int[2]` it
+ *     hands `pipe` one slot (dash `redirect`). The record used to take the
+ *     slot, so the descriptors were read as `((int *)&buf.st_dev)[1]`;
+ *   - `stamp` (also `O2`) gives a `struct stat` and the `timespec` pair it
+ *     hands `utimensat` one slot (coreutils `install`'s
+ *     `install_file_in_file`). The record kept the slot, so the times were
+ *     stored into `buf.st_dev` and `buf.st_ino`;
+ *   - `journal` (also `O2`) gives a `struct stat` and an inode of its own one
+ *     slot (e2fsck `ext2fs_add_journal_inode3`). The record kept the slot, so
+ *     the inode's words were written into the halves of `st_dev` and `st_ino`.
  *
  * `noinline` keeps both out of `main`, so each one is a function the stage
  * script can load by name out of `.symtab`.
@@ -36,10 +46,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
 
 __attribute__((noinline)) void sink(long v)
@@ -143,6 +155,74 @@ __attribute__((noinline, optimize("O2"))) long dev_size(int fd)
     return -1;
 }
 
+__attribute__((noinline, optimize("O2"))) int redirect_to(const char *path, const char *s, int len)
+{
+    if (path) {
+        struct stat64 st;
+        if (stat64(path, &st) != 0)
+            return -3;
+        return S_ISREG(st.st_mode) ? -2 : (int)st.st_nlink;
+    }
+    int fds[2];
+    if (pipe(fds) < 0)
+        return -3;
+    if (write(fds[1], s, len) != len)
+        return -3;
+    close(fds[1]);
+    return fds[0];
+}
+
+__attribute__((noinline, optimize("O2"))) int stamp(const char *from, const char *to, long when)
+{
+    {
+        struct stat st;
+        if (stat(to, &st) != 0)
+            return -4;
+        if (st.st_uid != 0)
+            return (int)st.st_gid;
+    }
+    struct timespec ts[2];
+    ts[0].tv_sec = when;
+    ts[0].tv_nsec = 0;
+    ts[1].tv_sec = when + 1;
+    ts[1].tv_nsec = 0;
+    return utimensat(AT_FDCWD, from, ts, 0);
+}
+
+struct inode {
+    unsigned short mode;
+    unsigned short uid;
+    unsigned int size;
+    unsigned int atime;
+    unsigned int ctime;
+    unsigned int block[28];
+};
+
+__attribute__((noinline)) int write_inode(struct inode *ino)
+{
+    sink(ino->size + ino->atime + ino->ctime);
+    return ino->mode + ino->uid;
+}
+
+__attribute__((noinline, optimize("O2"))) int journal(const char *path, int which)
+{
+    {
+        struct inode ino;
+        if (!which) {
+            ino.mode = 0x8180;
+            ino.uid = 7;
+            ino.size = (unsigned int)strlen(path);
+            ino.atime = ino.ctime = (unsigned int)time(NULL);
+            memset(ino.block, 0, sizeof ino.block);
+            return write_inode(&ino);
+        }
+    }
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return -5;
+    return (int)st.st_nlink;
+}
+
 int main(int argc, char **argv)
 {
     int fds[2];
@@ -154,5 +234,7 @@ int main(int argc, char **argv)
     printf("%d %d\n", child(argc > 1 ? argv[1] : NULL, 1), child("ls", 0));
     printf("%ld %ld\n", pace(fds[0], NULL), pace(-1, argc > 1 ? argv[1] : "0.25"));
     printf("%d %d %ld\n", kind("/etc/passwd", 0), kind(NULL, argc), dev_size(fds[0]));
+    printf("%d %d\n", redirect_to("/etc/passwd", NULL, 0), redirect_to(NULL, "x", 1));
+    printf("%d %d %d\n", stamp("/nonexistent", "/nonexistent", 5), journal("/etc", 1), journal("x", 0) > 0);
     return 0;
 }

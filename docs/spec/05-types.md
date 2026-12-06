@@ -845,9 +845,11 @@ from inside an array member spans one element** (`reaches_across_elements`,
 asked by the vote and by propagation, and `refuses_piece`, asked by the
 spacebase reference before it types a frame Varnode with a piece of the
 record). A constant-offset access through a pointer to a record the table
-laid out, or to one under a name the tables gained, must start where a member
-starts other than at a later element of an array, or lie inside one innermost
-member. e2fsck's `ext2fs_get_device_size2` hands one frame buffer to `uname`
+laid out, or to one under a name the tables gained, must not start past the
+first byte of an array member and run beyond the element it starts in. Bytes
+in padding or across two scalar members are a copy's (diffutils' `mktime_z`
+copies a `tm` through `tm_isdst` and the padding after it, and keeps `tm tp`).
+e2fsck's `ext2fs_get_device_size2` hands one frame buffer to `uname`
 and to `ext2fs_fstat`, then reads `st_mode` four bytes into `sysname` and
 returns `st_size` from eight bytes at `sysname[0x30]`; typed `utsname *`, the
 address gave that word the piece `char` and the function returned a `char`.

@@ -158,7 +158,21 @@
     array member of a laid-out record and spans more than one element now
     keeps the record off the address and the frame word, so in both passes
     the word is returned whole and no utsname string is subscripted (#73,
-    #74, #75).
+    #74, #75). `redirect_to` gives a `struct stat64` and the two descriptors
+    it hands `pipe` one slot, as dash's `redirect` does. The record took the
+    slot, so the descriptors were read as `((int *)&amp;buf.st_dev)[1]`; a
+    declared `int *` takes a slot only where an `int`-sized member starts, so
+    in both passes `pipe` gets a plain `int` local and `stat64` takes it under
+    its cast in `glibc` (#76, #77, #78). `stamp` gives a `struct stat` and the
+    `timespec` pair it hands `utimensat` one slot, as coreutils `install`'s
+    `install_file_in_file` does, and `journal` gives one to a `struct stat` and
+    an inode of the program's, as e2fsck's `ext2fs_add_journal_inode3` does.
+    The record kept both slots, so the times were stored into `buf.st_dev` and
+    the inode's words into halves of `st_dev` and `st_ino`. A pair parameter
+    claims its record (`RECORD_PAIR_PARAMS`), two bytes from inside a scalar
+    member are another object's, and a slot a pass gave back stays given back,
+    so both slots are the fieldless `stat` they were before the layouts and
+    no member of it is named (#79, #80, #81).
 
     Passes 15, 16 and 19 (`opaque`) also load `port_of` and `scope_of`, which
     read a `sockaddr_in` and a `sockaddr_in6` through `ai_addr`. The table names
@@ -449,6 +463,15 @@ c3
   <com>load function dev_size</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function redirect_to</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stamp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function journal</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option libctypes glibc</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_slots_x86_64</com>
@@ -467,6 +490,15 @@ c3
   <com>decompile</com>
   <com>print C</com>
   <com>load function dev_size</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function redirect_to</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stamp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function journal</com>
   <com>decompile</com>
   <com>print C</com>
   <com>option libctypes opaque</com>
@@ -584,4 +616,10 @@ c3
 <stringmatch name="LIBCTYPES #73: in both passes dev_size returns the eight-byte st_size whole" min="2" max="2">^unsigned long dev_size\(unsigned int a0\)</stringmatch>
 <stringmatch name="LIBCTYPES #74: glibc, dev_size hands uname its buffer under the utsname cast and reads the release bytes as plain locals" min="1" max="1">\(\(\(!uname\(\(utsname \*\)name\)\) &amp;&amp; \(v4 == '2'\)\) &amp;&amp; \(v5 == '\.'\)\)</stringmatch>
 <stringmatch name="LIBCTYPES #75: and no utsname string is subscripted anywhere in this file" min="0" max="0">\.(sysname|nodename|release|version)\[</stringmatch>
+<stringmatch name="LIBCTYPES #76: in both passes redirect_to hands pipe a plain int local" min="2" max="2">\(pipe\(&amp;v1\) &lt; 0\)</stringmatch>
+<stringmatch name="LIBCTYPES #77: glibc, stat64 takes the same buffer under its cast" min="1" max="1">if \(stat64\(a0,\(struct stat64 \*\)&amp;v1\)\)</stringmatch>
+<stringmatch name="LIBCTYPES #78: and no descriptor is read through st_dev anywhere in this file" min="0" max="0">&amp;\w+\.st_dev\)\[</stringmatch>
+<stringmatch name="LIBCTYPES #79: glibc, stamp hands utimensat the slot of the fieldless stat it shares and keeps the result out of st_gid" min="1" max="1">\(\(uint4 \*\)&amp;buf\)\[8\] = utimensat\(-100,a0,&amp;buf,0\);</stringmatch>
+<stringmatch name="LIBCTYPES #80: glibc, journal writes the inode at byte offsets, not into st_dev" min="1" max="1">\(\(unsigned int \*\)&amp;buf\)\[1\] = SUB84\(strlen\(a0\),0\);</stringmatch>
+<stringmatch name="LIBCTYPES #81: and no timespec or inode word is stored into a stat member anywhere in this file" min="0" max="0">buf\.st_(dev|ino|nlink|mode|uid|gid)\)?(\[1\])? = </stringmatch>
 </decompilertest>

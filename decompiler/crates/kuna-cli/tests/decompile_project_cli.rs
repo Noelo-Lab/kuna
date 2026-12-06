@@ -457,7 +457,14 @@ fn a_frame_buffer_two_libc_records_share_compiles_at_each_call() {
     let dir = project("libctypes_slots_x86_64", "slots");
     let (c, h, _asm, _r) = artifacts(&dir, "libctypes_slots_x86_64");
     let body = std::fs::read_to_string(&c).unwrap();
-    for name in ["kind", "dev_size"] {
+    // `journal` hands the slot to a function of the program that states its own
+    // inode struct, uncast, as `opaque` did; only its member names are checked.
+    let journal = body.split("// Function: ").find(|chunk| chunk.starts_with("journal @")).expect("journal");
+    assert!(
+        !journal.contains("buf.st_"),
+        "e2fsck: an inode in a `stat`'s slot names no `stat` member:\n{journal}"
+    );
+    for name in ["kind", "dev_size", "redirect_to", "stamp"] {
         let Some(text) = body.split("// Function: ").find(|chunk| chunk.starts_with(&format!("{name} @"))) else {
             panic!("the export has no `{name}`:\n{body}");
         };
@@ -465,6 +472,12 @@ fn a_frame_buffer_two_libc_records_share_compiles_at_each_call() {
             assert!(
                 text.contains("my_fstat(a0,(struct stat64 *)name)"),
                 "e2fsck: a function of the program stated `struct stat64 *`, so the utsname buffer is cast to it:\n{text}"
+            );
+        }
+        if name == "stamp" {
+            assert!(
+                !text.contains("buf.st_"),
+                "install: the times `utimensat` takes in a `stat`'s slot name no `stat` member:\n{text}"
             );
         }
         let stub = dir.join(format!("fn_{name}.c"));

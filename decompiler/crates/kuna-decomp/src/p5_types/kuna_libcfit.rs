@@ -150,22 +150,40 @@ fn asked(record: &Datatype, types: Option<&dyn TypeFactory>) -> bool {
 /// element question [`reaches_across_elements`] asks of an access, asked of a
 /// frame Varnode: an 8-byte word at `sysname[0x30]` is another object's.
 pub(crate) fn refuses_piece(data: &Funcdata, record: &Rc<Datatype>, at: i64, size: i64) -> bool {
-    data.get_arch().libctypes
-        && asked(record, data.get_arch().types())
-        && !starts_a_field(record, at)
-        && !within_one_member(record, at, size)
+    data.get_arch().libctypes && asked(record, data.get_arch().types()) && spans_elements(record, at, size)
 }
 
 fn across_elements(accesses: &[crate::kuna_protoorder::Access], record: &Rc<Datatype>) -> bool {
     let size = record.get_size() as i64;
     accesses.iter().any(|a| {
         let width = a.size as i64;
-        a.stride == 0
-            && (0..size).contains(&a.at)
-            && a.at + width <= size
-            && !starts_a_field(record, a.at)
-            && !within_one_member(record, a.at, width)
+        a.stride == 0 && (0..size).contains(&a.at) && a.at + width <= size && spans_elements(record, a.at, width)
     })
+}
+
+/// Do `width` bytes at `at` start past the first byte of an array member of
+/// `record` and run beyond the element they start in? A copy or a compare of
+/// the array from its start, an element read whole, and bytes in padding or
+/// across two scalar members (diffutils' `mktime_z` copies a `tm` through its
+/// `tm_isdst` and the padding after it) are no such access.
+fn spans_elements(record: &Rc<Datatype>, mut at: i64, width: i64) -> bool {
+    let mut cur = Rc::clone(record);
+    loop {
+        let array = match cur.get_metatype() {
+            type_metatype::TYPE_STRUCT => false,
+            type_metatype::TYPE_ARRAY => true,
+            _ => return false,
+        };
+        if array && at == 0 {
+            return false;
+        }
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        if array && rest + width > next.get_size() as i64 {
+            return true;
+        }
+        cur = next;
+        at = rest;
+    }
 }
 
 /// Does a member of `record` start at `at`, other than a later element of an
@@ -178,23 +196,6 @@ pub(crate) fn starts_a_field(record: &Rc<Datatype>, mut at: i64) -> bool {
         at = rest;
     }
     at == 0
-}
-
-/// Do `width` bytes at `at` lie inside one innermost member of `record`?
-fn within_one_member(record: &Rc<Datatype>, mut at: i64, width: i64) -> bool {
-    let mut cur = Rc::clone(record);
-    loop {
-        let meta = cur.get_metatype();
-        if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
-            return at >= 0 && at + width <= cur.get_size() as i64;
-        }
-        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
-        if rest + width > next.get_size() as i64 {
-            return false;
-        }
-        cur = next;
-        at = rest;
-    }
 }
 
 /// Should type propagation refuse to carry `ct` onto `vn`? The same question
