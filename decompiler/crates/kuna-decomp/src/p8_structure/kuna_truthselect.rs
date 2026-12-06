@@ -34,7 +34,7 @@ const TEST_DEPTH: u32 = 16;
 
 /// What a value of the select is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Value {
+pub(crate) enum Value {
     /// A number, character, string or data address, and its size.
     Constant(u64, int4),
     /// A variable read by name.
@@ -111,7 +111,7 @@ fn single(fd: &Funcdata, id: BlockId) -> Option<OpId> {
 }
 
 /// `op` as an assignment of a constant or a variable to a variable.
-fn assignment(fd: &Funcdata, op: OpId) -> Option<(OpId, Value)> {
+pub(crate) fn assignment(fd: &Funcdata, op: OpId) -> Option<(OpId, Value)> {
     let o = fd.obank().get(op)?;
     let out = fd.vbank().get(o.get_out()?)?;
     if out.is_implied() {
@@ -168,7 +168,7 @@ fn global(fd: &Funcdata, op: OpId) -> Option<VarnodeId> {
 
 /// Whether `vn` is a register or a temporary, as a conditional move writes:
 /// two stores to a variable in memory are the source's own statements.
-fn register(fd: &Funcdata, vn: VarnodeId) -> bool {
+pub(crate) fn register(fd: &Funcdata, vn: VarnodeId) -> bool {
     let Some(v) = fd.vbank().get(vn) else { return false };
     let s = v.get_space();
     match s.get_type() {
@@ -180,7 +180,7 @@ fn register(fd: &Funcdata, vn: VarnodeId) -> bool {
 
 /// Whether the variable `h` is a global: the compiler kept its value in a
 /// register and stored it once, after the source's statements.
-fn global_variable(fd: &Funcdata, h: &crate::variable::HighVariable) -> bool {
+pub(crate) fn global_variable(fd: &Funcdata, h: &crate::variable::HighVariable) -> bool {
     h.kuna_global() || (0..h.num_instances()).any(|i| fd.vbank().get(h.get_instance(i)).is_some_and(|v| v.is_persist()))
 }
 
