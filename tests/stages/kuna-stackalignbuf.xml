@@ -24,9 +24,38 @@
         0x100100  push rbp; mov rbp,rsp; and rsp,-0x20; sub rsp,0x20
         0x10010c  mov rax,rbp; sub rax,rsp; leave; ret
 
-    It is 0x28 or 0x38 by the entry rsp. Reading the realigned rsp as
-    entry rsp - 0x20 printed return 0x38; a function that mixes the two
-    bases keeps the mask.
+    It is 0x20 or 0x30 by the entry rsp. Reading the realigned rsp as
+    entry rsp - 0x20 printed return 0x38; a function that subtracts one
+    stack pointer from the other keeps the mask.
+
+    vsum is gcc -O2's va_arg over a realigned frame (sink has no declared
+    prototype):
+
+        int vsum(int n, ...) {
+            _Alignas(32) char b[8];
+            va_list ap; va_start(ap, n);
+            int s = 0;
+            for (int i = 0; i < n; i++) s += va_arg(ap, int);
+            va_end(ap);
+            sink(b, s);
+            return s + b[2];
+        }
+
+    Its argument pointer merges the register save area in the realigned
+    frame with the caller's frame (rbp + 0x10). That merge keeps its meaning
+    under the realigned reading; refusing the reading for it printed the
+    stores of a1..a5 into the save area after the loop that reads them.
+
+    fpalign is MSVC's shape for an over-aligned frame, which realigns rbp
+    while rsp keeps its own value:
+
+        0x1002d0  push rbp; sub rsp,0x60
+        0x1002d5  lea rbp,[rsp+0x20]; and rbp,-0x20
+        0x1002dd  mov [rbp+0x10],edi; lea rdi,[rbp]; ... call use
+
+    statemachine is the same state loop in x86-64, its table relative:
+    eax held a stack address (lea rax,[rsp+0x8]) before xor eax,eax, and
+    reading the xor's mask as the address's kept every eighth case.
 -->
 <bytechunk space="ram" offset="0x100000">
 554889e55350b8ff010000480347184883c840482540feffff4889e14889
@@ -38,6 +67,26 @@ e8230000000fbe44240501d8488d65f85b5dc3cccccccccc31c0c3666666
 </bytechunk>
 <bytechunk space="ram" offset="0x100100">
 554889e54883e4e04883ec204889e84829e0c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200">
+f30f1efa554889e5534883ec304883e4e04883ec40488974244848895424
+5048894c24584c894424604c894c246864488b0425280000004889442438
+31c0488d4510c7442408080000004889442410488d442440488944241885
+ff7e634989c0b908000000488d751031c031dbeb129089ca83c00183c108
+4c01c2031a39c7741583f92f76ea4889f283c0014883c608031a39c775eb
+488d7c242089dee86e0000000fbe44242201d8488b54243864482b142528
+000000750b488b5df8c9c39031dbebd2e8370000000f1f80000000005548
+83ec60488d6c24204883e5e0897d10488d7d008b7510e8b3fdffff8b4508
+0345104883c4605dc30f1f8000000000c366662e0f1f8400000000000f1f
+4000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100400" readonly="true">
+534883ec40488d442408488944243031c08a1f48ffc783f80b774d89c248
+8d0d58000000486314914801caffe280fb317c07b803000000ebd8b80500
+0000ebd1b80100000048ffcfebc7b802000000ebc080fb397f07b80b0000
+00ebb485f6740eb807000000eba983f80a7402eba2488b4424304883c440
+5bc36690b1ffffffc4ffffffceffffffd5ffffffb1ffffffc4ffffffceff
+ffffd5ffffffb1ffffffc4ffffffceffffffd5ffffff
 </bytechunk>
 </binaryimage>
 <script>
@@ -51,6 +100,13 @@ e8230000000fbe44240501d8488d65f85b5dc3cccccccccc31c0c3666666
   <com>map function r0x100090 blk_dread</com>
   <com>map function r0x1000a0 use</com>
   <com>map function r0x100100 distance</com>
+  <com>parse line extern int4 fpalign(int4 n);</com>
+  <com>map function r0x100200 vsum</com>
+  <com>map function r0x1002d0 fpalign</com>
+  <com>map function r0x100300 __stack_chk_fail</com>
+  <com>map function r0x100310 sink</com>
+  <com>option noreturn __stack_chk_fail true</com>
+  <com>map function r0x100400 statemachine</com>
   <com>lo fu part_test</com>
   <com>decompile</com>
   <com>print C</com>
@@ -60,6 +116,15 @@ e8230000000fbe44240501d8488d65f85b5dc3cccccccccc31c0c3666666
   <com>lo fu distance</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu vsum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fpalign</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu statemachine</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
@@ -67,6 +132,12 @@ e8230000000fbe44240501d8488d65f85b5dc3cccccccccc31c0c3666666
 <stringmatch name="Stack align buffer #3: only the buffer is masked, not the realigned frame" min="2" max="2">0xffffffffffffffc0</stringmatch>
 <stringmatch name="Stack align buffer #6: a difference across the realignment is not a constant" min="0" max="0">return 0x38;</stringmatch>
 <stringmatch name="Stack align buffer #7: the realignment that difference reads keeps its mask" min="1" max="1">&amp; 0xffffffffffffffe0</stringmatch>
+<stringmatch name="Stack align buffer #8: a va_arg merge of the two frames keeps the save area stored before the loop" min="1" max="1">^  v13 = a5;$
+^  v3 = 8;</stringmatch>
+<stringmatch name="Stack align buffer #9: a frame realigned through rbp keeps its locals" min="1" max="1">^  use\(v1,n\);$</stringmatch>
+<stringmatch name="Stack align buffer #10: the rbp frame's buffer is a local" min="1" max="1">^  char v1 \[8\]; // stack - 0x60$</stringmatch>
+<stringmatch name="Stack align buffer #11: a state loop keeps every case of its table" min="12" max="12">^ *case (0x)?[0-9a-f]+:$</stringmatch>
+<stringmatch name="Stack align buffer #12: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
 <stringmatch name="Stack align buffer #4: the realigned frame keeps its local" min="1" max="1">^  char v1 \[5\]; // stack - 0xc0$</stringmatch>
 <stringmatch name="Stack align buffer #5: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
 </decompilertest>

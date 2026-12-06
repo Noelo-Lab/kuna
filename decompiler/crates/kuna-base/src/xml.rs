@@ -2432,7 +2432,8 @@ mod tests {
         // and kuna-stackalloc / a runtime stack reservation lowers to __builtin_alloca under stackalloc on
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
         // and kuna-stackalignbuf / a buffer rounded up inside the frame keeps its rounding
-        assert_eq!(count, 1046, "corpus file count drifted");
+        // and kuna-stackalignbuf-i386, kuna-stackalignbuf-thumb / a frame realigned through a register or mixed with the caller's frame keeps its locals
+        assert_eq!(count, 1048, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

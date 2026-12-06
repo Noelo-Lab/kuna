@@ -1,0 +1,40 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v8:default">
+<!--
+    A Thumb-2 frame realigned through a register keeps its locals. Thumb-2
+    cannot clear bits of sp, so clang realigns a copy and moves it back
+    (clang -target thumbv7-linux-gnueabihf -O2):
+
+        int rc(int n) {
+            _Alignas(64) char buf[64];
+            buf[5] = (char)n;
+            use(buf, n * 3);
+            return buf[5] + n;
+        }
+
+        0x10002  push {r4, r6, r7, lr}; add r7, sp, #8; sub sp, #112
+        0x10008  mov r4, sp; bfc r4, #0, #6; mov sp, r4
+
+    The copy into sp is gone once copies propagate, before the AND rules
+    run, so the AND has to be known to realign the frame from the first
+    heritage pass on. Without that, buf was read through (sp & 0xffffffc0).
+-->
+<bytechunk space="ram" offset="0x10000" readonly="true">
+7047d0b502af9cb06c466ff30504a54600eb400104468df805006846fff7
+f0ff9df805002044a7f10804a546d0bd
+</bytechunk>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x10000] [ram,0x1003f]</com>
+  <com>parse line extern void use(void *p,int4 n);</com>
+  <com>parse line extern int4 rc(int4 n);</com>
+  <com>map function r0x10000 use</com>
+  <com>map function r0x10002 rc</com>
+  <com>lo fu rc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Stack align Thumb #1: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
+<stringmatch name="Stack align Thumb #2: the frame is not read through a masked sp" min="0" max="0">0xffffffc0</stringmatch>
+</decompilertest>

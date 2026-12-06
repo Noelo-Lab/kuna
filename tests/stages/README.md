@@ -160,8 +160,18 @@ frame (`(sp + 63) & ~63`, U-Boot's `ALLOC_CACHE_ALIGN_BUFFER`): the call
 argument and the load keep the `& 0xffffffffffffffc0`, and no address is
 printed as if the entry stack pointer were 64-aligned. Its control realigns
 `rsp` itself in the prologue and keeps its 64-byte local a frame variable. A
-third function returns `rbp - rsp` across a realignment, which is 0x28 or
-0x38 by the entry stack pointer; it keeps the mask instead of `return 0x38;`.
+third function returns `rbp - rsp` across a realignment, which is 0x20 or
+0x30 by the entry stack pointer; it keeps the mask instead of `return 0x38;`.
+A gcc `va_arg` loop over a realigned frame keeps the register save area's
+stores before the loop, and an MSVC-shaped frame realigned through `rbp`
+(`lea rbp,[rsp+0x20]; and rbp,-0x20`) keeps its locals.
+`kuna-stackalignbuf-i386.xml` keeps the realigned frame's locals when a
+function chooses between an argument's address and a local's, compares them,
+or subtracts them, and when clang-cl realigns a copy of `esp` in `edi`.
+`kuna-stackalignbuf-thumb.xml` does the same for Thumb-2's
+`mov r4,sp; bfc r4,#0,#6; mov sp,r4`. Both x86 files also pin a state loop
+whose index register held a stack address before `xor eax,eax`: its table
+keeps all 12 cases rather than the multiples of the stack's alignment.
 
 `kuna-o0detect.xml` checks the unoptimized-function detector
 (`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on four x86-64

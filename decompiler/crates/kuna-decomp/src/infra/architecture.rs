@@ -3840,6 +3840,7 @@ impl Architecture {
         ctx.x86_dynamic_elf = self.x86_dynamic_elf;
         ctx.chkstk_darwin = self.chkstk_darwin && self.image_apple && crate::kuna_chkstkdarwin::applies_to(&self.archid);
         ctx.stack_abi_align = crate::kuna_framealign::abi_stack_align(&self.archid);
+        ctx.stack_frame_register = crate::kuna_framealign::frame_register(&self.archid);
         ctx.type_vote = self.type_vote;
         ctx.go_bool = self.go_bool;
         ctx.go_write_barrier = self.go_write_barrier;

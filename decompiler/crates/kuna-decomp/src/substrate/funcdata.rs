@@ -193,6 +193,9 @@ pub struct Funcdata {
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna) The instructions whose `INT_AND` realigns the frame, recorded at
+    /// the first heritage pass (`p3_dataflow/kuna_framealign.rs`).
+    pub(crate) kuna_frame_realigns: Vec<Address>,
     /// (kuna `coverage`) The bytes of every instruction the flow decoded
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
@@ -933,6 +936,7 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
+            kuna_frame_realigns: Vec::new(),
             kuna_flow_ranges: Vec::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
@@ -5016,6 +5020,7 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
+        self.kuna_frame_realigns.clear();
         self.kuna_flow_ranges.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;

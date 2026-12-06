@@ -817,6 +817,9 @@ pub struct ArchContext {
     /// model's stack slots misstate it, 0 to take the slots; read by
     /// [`crate::p3_dataflow::kuna_framealign`].
     pub stack_abi_align: u64,
+    /// (kuna) The register an x86 frame realigns through besides the stack
+    /// pointer, `""` for none; read by [`crate::p3_dataflow::kuna_framealign`].
+    pub stack_frame_register: &'static str,
     pub x86_dynamic_elf: bool,
     /// (kuna) `option typevote`; read by [`crate::p5_types::kuna_typevote`].
     pub type_vote: bool,
@@ -1772,6 +1775,7 @@ impl ArchContext {
             x86_dynamic_elf: false,
             chkstk_darwin: false,
             stack_abi_align: 0,
+            stack_frame_register: "",
             type_vote: false,
             // (kuna) `option gobool` default auto; copied the same way.
             go_bool: 1,

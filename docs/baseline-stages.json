@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6503,
-    6503
+    6519,
+    6519
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3650,6 +3650,11 @@
     "data:SYSCALLREGS-RISCV #9: with option syscallregs off retry tests its own fd",
     "data:Second aggregate field is published",
     "data:Second array field is published",
+    "data:Stack align Thumb #1: the realigned local is passed by name",
+    "data:Stack align Thumb #2: the frame is not read through a masked sp",
+    "data:Stack align buffer #10: the rbp frame's buffer is a local",
+    "data:Stack align buffer #11: a state loop keeps every case of its table",
+    "data:Stack align buffer #12: the odd states are cases",
     "data:Stack align buffer #1: the rounded buffer is the call argument and the load base",
     "data:Stack align buffer #2: the entry stack pointer is not taken as 64-aligned",
     "data:Stack align buffer #3: only the buffer is masked, not the realigned frame",
@@ -3657,6 +3662,17 @@
     "data:Stack align buffer #5: the realigned local is passed by name",
     "data:Stack align buffer #6: a difference across the realignment is not a constant",
     "data:Stack align buffer #7: the realignment that difference reads keeps its mask",
+    "data:Stack align buffer #8: a va_arg merge of the two frames keeps the save area stored before the loop",
+    "data:Stack align buffer #9: a frame realigned through rbp keeps its locals",
+    "data:Stack align i386 #1: a choice between an argument and a local passes the local",
+    "data:Stack align i386 #2: the chosen pointer is passed",
+    "data:Stack align i386 #3: a difference of an argument and a local keeps both objects",
+    "data:Stack align i386 #4: a comparison of an argument and a local keeps both objects",
+    "data:Stack align i386 #5: diff and cmp pass their local",
+    "data:Stack align i386 #6: a frame realigned through edi keeps its local",
+    "data:Stack align i386 #7: no frame is read through a masked stack pointer",
+    "data:Stack align i386 #8: a state loop keeps every case of its table",
+    "data:Stack align i386 #9: the odd states are cases",
     "data:Stack pointer retype #1",
     "data:Stack pointer retype #10",
     "data:Stack pointer retype #2",

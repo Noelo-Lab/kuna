@@ -6,13 +6,15 @@
 //! `(sp + 0x3f) & -0x40`, while the stack pointer keeps its own value. The input
 //! now has the alignment the call guarantees ([`entry_alignment`]), and the AND
 //! rules take the 256-byte reading ([`and_operand_nz_mask`]) only for an AND
-//! that writes the stack pointer itself: a prologue's `and rsp,-0x40`, after
+//! that realigns the frame ([`record`]): a prologue's `and rsp,-0x40`, after
 //! which every frame offset is measured from the realigned pointer. That reading
-//! keeps loads and stores consistent but gives a false constant to arithmetic
-//! that mixes the two bases (`rbp - rsp`), so such a function keeps the mask.
+//! keeps loads and stores consistent but gives a false constant to the
+//! difference of the entry and the realigned stack pointer (`rbp - rsp`), so a
+//! function that computes it keeps the mask.
 
 use std::rc::Rc;
 
+use kuna_base::address::Address;
 use kuna_base::types::{int4, uintb};
 
 use crate::context::{OpId, VarnodeId};
@@ -26,11 +28,11 @@ const FRAME_ALIGN_BITS: uintb = 0xff;
 /// The alignment of the stack pointer at entry: the ABI's where the stack slots
 /// misstate it ([`abi_stack_align`]), else the widest stack-slot alignment of
 /// the default model's inputs (8 on x86-64, 4 on i386 and SuperH, 1 on AVR,
-/// none on 6502); never more than 8 or twice the pointer width.
+/// none on 6502), then never more than 8 or twice the pointer width.
 pub(crate) fn entry_alignment(data: &Funcdata, size: int4) -> uintb {
     let arch = data.get_arch();
     let align = if arch.stack_abi_align != 0 {
-        arch.stack_abi_align
+        arch.stack_abi_align.min(16)
     } else {
         match (arch.default_fp(), arch.manage().get_stack_space()) {
             (Some(model), Some(stack)) => model.input_opt().map_or(1, |input| {
@@ -44,21 +46,36 @@ pub(crate) fn entry_alignment(data: &Funcdata, size: int4) -> uintb {
             }),
             _ => 1,
         }
+        .min(8)
+        .min(2 * size.max(1) as uintb)
     };
-    let align = align.min(8).min(2 * size.max(1) as uintb);
     if align.is_power_of_two() { align } else { 1 << align.ilog2() }
 }
 
 /// The stack alignment an ABI keeps at every entry where its 4-byte stack slots
-/// misstate it, or 0 to take the slots: 8 on AArch64, MIPS, PowerPC, RISC-V,
-/// SPARC and LoongArch, whose ABIs keep at least 8 at every call; 2 on the
-/// 68000, whose slots say 4 while its stack is word-aligned. ARM keeps its
-/// slots' 4: AAPCS promises 8 only at public interfaces.
+/// misstate it, or 0 to take the slots: 16 on AArch64, PowerPC, RISC-V,
+/// LoongArch and 64-bit MIPS, 8 on ARM, 32-bit MIPS and SPARC, whose compilers
+/// keep that alignment at every call; 2 on the 68000, whose slots say 4 while
+/// its stack is word-aligned.
 pub(crate) fn abi_stack_align(archid: &str) -> uintb {
-    match archid.split(':').next().unwrap_or("") {
-        "AARCH64" | "MIPS" | "PowerPC" | "RISCV" | "sparc" | "Loongarch" => 8,
-        "68000" => 2,
+    let mut parts = archid.split(':');
+    match (parts.next().unwrap_or(""), parts.nth(1).unwrap_or("")) {
+        ("AARCH64" | "PowerPC" | "RISCV" | "Loongarch", _) | ("MIPS", "64") => 16,
+        ("ARM" | "MIPS" | "sparc", _) => 8,
+        ("68000", _) => 2,
         _ => 0,
+    }
+}
+
+/// The register x86 code addresses a realigned frame through while the stack
+/// pointer keeps its own value (MSVC's `lea rbp,[rsp+0x40]; and rbp,-0x20`), or
+/// `""` where a frame realigns only through the stack pointer.
+pub(crate) fn frame_register(archid: &str) -> &'static str {
+    let mut parts = archid.split(':');
+    match (parts.next().unwrap_or(""), parts.nth(1).unwrap_or("")) {
+        ("x86", "64") => "RBP",
+        ("x86", "32") => "EBP",
+        _ => "",
     }
 }
 
@@ -69,130 +86,196 @@ pub(crate) fn and_operand_nz_mask(data: &Funcdata, vn: VarnodeId, andop: OpId) -
         return 0;
     };
     let nzm = v.get_nz_mask();
-    if v.is_input()
-        && v.is_spacebase()
-        && realigns_frame(data, vn, andop)
-        && !mixes_bases(data, vn, andop)
-    {
+    if v.is_input() && v.is_spacebase() && realigns_frame(data, andop) {
         nzm & !FRAME_ALIGN_BITS
     } else {
         nzm
     }
 }
 
-/// Does `andop` write the stack pointer `spin` is the input of, directly or
-/// through a `COPY`?
-fn realigns_frame(data: &Funcdata, spin: VarnodeId, andop: OpId) -> bool {
-    let Some(sp) = data.vbank().get(spin) else {
-        return false;
-    };
-    let is_sp = |vn: VarnodeId| {
-        data.vbank()
-            .get(vn)
-            .is_some_and(|v| v.get_size() == sp.get_size() && v.get_addr() == sp.get_addr())
-    };
-    let Some(out) = data.obank().get(andop).and_then(|o| o.get_out()) else {
-        return false;
-    };
-    if is_sp(out) {
-        return true;
+/// Did [`record`] find that the instruction of `andop` realigns the frame?
+fn realigns_frame(data: &Funcdata, andop: OpId) -> bool {
+    data.obank()
+        .get(andop)
+        .is_some_and(|op| data.kuna_frame_realigns.contains(op.get_addr()))
+}
+
+/// The most copies and constant offsets [`record`] follows from an AND's result.
+const MAX_FORWARD: usize = 16;
+
+/// Right after the first heritage pass, while every register write is still
+/// its own Varnode, record the instructions whose `INT_AND` realigns the frame:
+/// its result becomes the stack pointer, directly (`and rsp,-0x40`, ARM's
+/// `bfc sp,#0,#6`) or through copies and constant offsets (Thumb-2's
+/// `mov r4,sp; bfc r4,#0,#6; mov sp,r4`, clang-cl's `mov edi,esp;
+/// and edi,-16; mov esp,edi`), or on x86 the frame pointer
+/// ([`frame_register`]), through which MSVC addresses an over-aligned frame.
+/// Later passes see the copy propagated away, so this is decided once. A
+/// function that subtracts one stack pointer from the other
+/// ([`subtracts_bases`]) records none and keeps every mask.
+pub(crate) fn record(data: &mut Funcdata) {
+    if data.get_heritage_pass() != 1 {
+        return;
     }
-    data.vbank().get(out).is_some_and(|o| {
-        o.descend_iter().any(|d| {
-            data.obank().get(d).is_some_and(|op| {
-                op.code() == OpCode::CPUI_COPY && op.get_out().is_some_and(is_sp)
-            })
-        })
-    })
+    let mut found = realigning_ands(data);
+    if !found.is_empty() && subtracts_bases(data, &found) {
+        found.clear();
+    }
+    data.kuna_frame_realigns = found;
 }
 
-/// The most stack-derived Varnodes [`mixes_bases`] walks before it gives up and
-/// keeps the mask.
-const MAX_DERIVED: usize = 4096;
+/// The stack-pointer input, its storage, and the frame register's, if any.
+struct Bases {
+    sp_in: VarnodeId,
+    sp: (Address, int4),
+    fp: Option<(Address, int4)>,
+}
 
-/// Does arithmetic, a comparison or a merge take one operand derived from the
-/// realigned stack pointer `andop` writes and another derived from the entry
-/// stack pointer `spin` without it?
-fn mixes_bases(data: &Funcdata, spin: VarnodeId, andop: OpId) -> bool {
-    let Some(aligned) = data.obank().get(andop).and_then(|o| o.get_out()) else {
-        return true;
-    };
-    let (Some(entry), Some(realigned)) =
-        (derived(data, spin, Some(andop)), derived(data, aligned, None))
-    else {
-        return true;
-    };
-    realigned.iter().any(|&vn| {
+impl Bases {
+    fn new(data: &Funcdata) -> Option<Bases> {
+        let stack = data.get_arch().manage().get_stack_space().cloned()?;
+        let sp_in = data.find_spacebase_input(&stack)?;
+        let v = data.vbank().get(sp_in)?;
+        let sp = (v.get_addr().clone(), v.get_size());
+        let fp_name = data.get_arch().stack_frame_register;
+        let fp = (!fp_name.is_empty())
+            .then(|| data.get_arch().manage().register_lookup()?.probe_register(fp_name))
+            .flatten()
+            .and_then(|r| Some((Address::new(r.space?, r.offset), r.size as int4)));
+        Some(Bases { sp_in, sp, fp })
+    }
+
+    /// Is `vn` held in the stack-pointer or the frame register?
+    fn holds(&self, data: &Funcdata, vn: VarnodeId) -> bool {
         data.vbank().get(vn).is_some_and(|v| {
-            v.descend_iter().any(|d| {
-                data.obank().get(d).is_some_and(|op| {
-                    mixing_op(op.code())
-                        && (0..op.num_input()).any(|i| {
-                            op.get_in(i)
-                                .is_some_and(|x| entry.contains(&x) && !realigned.contains(&x))
-                        })
-                })
-            })
+            let at = (v.get_addr().clone(), v.get_size());
+            at == self.sp || self.fp.as_ref().is_some_and(|fp| at == *fp)
         })
-    })
+    }
 }
 
-/// The Varnodes computed from `root` by address arithmetic and copies, not
-/// through `stop`; `None` past [`MAX_DERIVED`].
-fn derived(data: &Funcdata, root: VarnodeId, stop: Option<OpId>) -> Option<FxHashSet<VarnodeId>> {
+fn realigning_ands(data: &Funcdata) -> Vec<Address> {
+    let Some(bases) = Bases::new(data) else {
+        return Vec::new();
+    };
+    let mut found: Vec<Address> = data
+        .obank()
+        .iter_alive()
+        .filter_map(|id| {
+            let op = data.obank().get(id)?;
+            if op.code() != OpCode::CPUI_INT_AND {
+                return None;
+            }
+            reaches_frame_base(data, op.get_out()?, &bases).then(|| op.get_addr().clone())
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Does `out` reach the stack-pointer or the frame register through copies and
+/// constant offsets?
+fn reaches_frame_base(data: &Funcdata, out: VarnodeId, bases: &Bases) -> bool {
+    let mut work = vec![out];
     let mut seen = FxHashSet::default();
-    let mut work = vec![root];
-    seen.insert(root);
+    seen.insert(out);
     while let Some(vn) = work.pop() {
-        let v = data.vbank().get(vn)?;
+        if bases.holds(data, vn) {
+            return true;
+        }
+        let Some(v) = data.vbank().get(vn) else { continue };
         for d in v.descend_iter() {
-            if Some(d) == stop {
-                continue;
-            }
             let Some(op) = data.obank().get(d) else { continue };
-            if !carries_address(op.code()) {
-                continue;
-            }
-            if let Some(out) = op.get_out() {
-                if seen.insert(out) {
-                    if seen.len() > MAX_DERIVED {
-                        return None;
-                    }
-                    work.push(out);
+            let offset = match op.code() {
+                OpCode::CPUI_COPY => true,
+                OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {
+                    op.get_in(0) == Some(vn) && constant(data, op.get_in(1))
+                }
+                _ => false,
+            };
+            if let Some(next) = op.get_out().filter(|_| offset) {
+                if seen.len() < MAX_FORWARD && seen.insert(next) {
+                    work.push(next);
                 }
             }
         }
     }
-    Some(seen)
+    false
 }
 
-fn carries_address(code: OpCode) -> bool {
-    matches!(
-        code,
-        OpCode::CPUI_COPY
-            | OpCode::CPUI_INT_ADD
-            | OpCode::CPUI_INT_SUB
-            | OpCode::CPUI_INT_2COMP
-            | OpCode::CPUI_INT_MULT
-            | OpCode::CPUI_MULTIEQUAL
-            | OpCode::CPUI_INDIRECT
-            | OpCode::CPUI_PTRADD
-            | OpCode::CPUI_PTRSUB
-            | OpCode::CPUI_CAST
-    )
+fn constant(data: &Funcdata, vn: Option<VarnodeId>) -> bool {
+    vn.and_then(|vn| data.vbank().get(vn)).is_some_and(|v| v.is_constant())
 }
 
-fn mixing_op(code: OpCode) -> bool {
-    matches!(
-        code,
-        OpCode::CPUI_INT_ADD
-            | OpCode::CPUI_INT_SUB
-            | OpCode::CPUI_MULTIEQUAL
-            | OpCode::CPUI_INT_EQUAL
-            | OpCode::CPUI_INT_NOTEQUAL
-            | OpCode::CPUI_INT_LESS
-            | OpCode::CPUI_INT_LESSEQUAL
-            | OpCode::CPUI_INT_SLESS
-            | OpCode::CPUI_INT_SLESSEQUAL
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Entry,
+    Realigned,
+}
+
+/// The most definitions [`side`] follows back from a value.
+const MAX_BACK: u32 = 32;
+
+/// Does an `INT_SUB` take the stack pointer the function entered with and the
+/// one a recorded AND realigned, each as the value of the stack-pointer or the
+/// frame register (`push rbp; mov rbp,rsp; and rsp,-32; ...; mov rax,rbp;
+/// sub rax,rsp`)? Their real difference depends on the entry pointer's low
+/// bits, which the realigned reading takes as clear. A difference of two
+/// addresses inside the frames, such as `(char *)&arg - local`, prints as one
+/// and stays as upstream read it.
+fn subtracts_bases(data: &Funcdata, realigns: &[Address]) -> bool {
+    let Some(bases) = Bases::new(data) else {
+        return false;
+    };
+    let based = |vn: Option<VarnodeId>| -> Option<Side> {
+        let vn = vn?;
+        copies(data, vn).iter().any(|&c| bases.holds(data, c)).then_some(())?;
+        side(data, vn, bases.sp_in, realigns, MAX_BACK)
+    };
+    data.obank().iter_alive().any(|id| {
+        data.obank().get(id).is_some_and(|op| {
+            op.code() == OpCode::CPUI_INT_SUB
+                && matches!(
+                    (based(op.get_in(0)), based(op.get_in(1))),
+                    (Some(Side::Entry), Some(Side::Realigned)) | (Some(Side::Realigned), Some(Side::Entry))
+                )
+        })
+    })
+}
+
+/// `vn` and the values it copies, back to the first that is not a copy.
+fn copies(data: &Funcdata, mut vn: VarnodeId) -> Vec<VarnodeId> {
+    let mut chain = vec![vn];
+    while let Some(op) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) {
+        match op.get_in(0) {
+            Some(src) if op.code() == OpCode::CPUI_COPY && !chain.contains(&src) => {
+                chain.push(src);
+                vn = src;
+            }
+            _ => break,
+        }
+    }
+    chain
+}
+
+/// Which stack pointer `vn` is offset from by copies, constant offsets and the
+/// stack effect of calls: the entry input `sp_in`, or a recorded realignment.
+fn side(data: &Funcdata, vn: VarnodeId, sp_in: VarnodeId, realigns: &[Address], depth: u32) -> Option<Side> {
+    if vn == sp_in {
+        return Some(Side::Entry);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
+    match op.code() {
+        OpCode::CPUI_INT_AND if realigns.contains(op.get_addr()) => Some(Side::Realigned),
+        OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => side(data, op.get_in(0)?, sp_in, realigns, depth - 1),
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if constant(data, op.get_in(1)) => {
+            side(data, op.get_in(0)?, sp_in, realigns, depth - 1)
+        }
+        OpCode::CPUI_INT_ADD if constant(data, op.get_in(0)) => side(data, op.get_in(1)?, sp_in, realigns, depth - 1),
+        _ => None,
+    }
 }
