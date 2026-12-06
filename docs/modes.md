@@ -17,6 +17,11 @@ Modes are override batches, not resets: applying a second mode in one console
 session changes only the options that second mode names. Discover them with
 `kuna modes` (or `kuna modes --json`).
 
+On JVM inputs (class files, jars, directories; `docs/jvm.md`), `--mode` is accepted and
+validated like everywhere else, but every mode, `auto` included, means the JVM engine's
+defaults, which are Vineflower's: the presets name native options only, and the JVM
+engine has no size-dependent policy. Change its behavior with `--option jvm_*` instead.
+
 | Mode | What it does |
 |---|---|
 | `auto` | The default file-front-end policy: `aggressive` below 500 KiB, `reliable` from 500 KiB up to 2 MiB, and `fast` at 2 MiB or larger, with `ctypes` on at every size. |
@@ -96,7 +101,8 @@ build failure. The options it enables:
   `switchguardbound` (speed-costly),
   `unrolledguard` (speed-costly), `sparcstructret`,
   `globalarrayanchor` (retain mapped array bases in negatively biased element indices),
-  `regionedgeorder`, `returndup`, `iteexpr`,
+  `opaquepredicate` (fold a comparison proven constant for every input),
+  `returndup`, `iteexpr`,
   `devectorize` (a proven vectorized integer reduction re-rolled into its scalar
   loop; off by default only because the rewrite hides the stride and the
   duplicated body), `ctypes`, `partialaccess` (a partial access prints as a
@@ -118,18 +124,30 @@ build failure. The options it enables:
   Listing-consuming passes — `fid`, `aif`, the discovered-no-return family),
   `fast_funcdisc`, `eh_frame_full`, `funcstart_patterns`, `addrtable`,
   `operand_refs`, `widestrings32` (4-byte `wchar_t`/`char32_t` literals),
-  `fid`, `rtti`, `itaniumrtti`, `aif` (at `strict`, the aligned gap cursor; its
-  `precise` value adds upstream's corroboration test, which costs more real
-  functions than it removes phantoms, and no mode sets it), `objc`, `cfstrings`,
-  `pdb`, `macho-arm64e`
+  `fid`, `rtti`, `itaniumrtti`, `aif` (at `strict`), `objc`, `cfstrings`,
+  `pdb`, `macho-arm64e`. AIF uses its ordinary aligned cursor unless the
+  processor declares a slot width and the image supplies section origins.
+  Its `precise` value adds upstream's corroboration test, which costs more real
+  functions than it removes phantoms in the measured corpus. No preset selects it.
 - **analysis tier, ARM entry discovery** (DIV-93): `cortexmvectors`, `ptrentry`,
   `tailcallentry`, `poolentry` — the four-step sequence that takes stripped ARM
   entry recall from 88.63% to 93.31% over the 110 non-x86-64 decbench twins while
   *lowering* mid-body false entries. All four are ARM-gated and the last three
   also need `listing`, which this preset supplies; off ARM they are measured
   no-ops (identical entry sets on 90 x86-64 twins and 12 i386 PE images).
+- **analysis tier, PPC32 PIC imports**: `ppc32picimports` at `abi`, set by
+  name because the option is multi-valued. It names PPC32 secure-PLT PIC import
+  stubs by proving `r30` at every call, which walks the whole image at load. On
+  Ubuntu's 18 distinct PPC32 libraries under 500 KiB it adds 0-12% to a
+  function listing (5.8% over all of them; `libgomp`, 450 KiB, costs most) and
+  3-9% to a single-function decompile. Larger images, where it costs up to
+  1.35x a listing and 2.9x a single-function decompile, fall in `reliable` and
+  `fast` and keep it off. It is inert on every other target. It acts while
+  the image loads: the CLI and the browser load with it, the console's `mode`
+  sets it for the next `load file` and leaves the open image's live mode as it
+  was, and the Ghidra preset layer skips it because Ghidra loads the image.
 
-`returndup` (DIV-54), `pdb` (DIV-129), `cfstrings`, the presentation defaults
+`returndup` (DIV-54, at its shipped value `auto`), `pdb` (DIV-129), `cfstrings`, the presentation defaults
 (`partialaccess`, `voidtailreturn`, `importdata`, `calltargettype`, `libcnames`)
 and the target-gated passes (`sparcstructret`, `v850indirectbranch`,
 `cortexmpriv`, `x64syscall`, `armfloatreturn`/`armfloatargs`, `rtti`,
@@ -196,16 +214,32 @@ are inert off their target). These are not, and the invariant test's
   the preset would make a near-neutral judgment call the default output under
   500 KiB.
 
+- **`regionedgeorder`** — SAILR's ordering of the edge the region structurer
+  turns into a goto when no schema applies. It changes which edge is cut, and
+  with it which tail prints wrapped and which becomes a guard return, so it
+  moves functions whose output has no goto at all. On the decbench corpus
+  (O2 without inlining, and O0) the default ordering matches the source's
+  control flow in 9 more O2 and 82 more O0 functions than this one, and in
+  none fewer; the preset carried it until then, which made it the default
+  under 500 KiB.
+
 - **`libgccsigs`** — the SPARC32 `long long __divdi3(long long, long long)`
   contract fixes a caller that stores only the quotient's low word, but a caller
   that returns arithmetic on the quotient (`a / b + 1`, `-(a / b)`,
   `f ? a / b : c`) then keeps only the high word or returns nothing, where the
   default returns every word.
 
+- **`jnicalls`** — the Android native-to-Java call walk. Across 13 real APK
+  libraries (C++ JNI code, Flutter, Xamarin) it resolved one Java call, and its
+  load-time walk added 8.4% instructions on the ARM Xamarin runtime
+  `libmonodroid.so` (235 KB, so `auto` would pick `aggressive` for it), over the
+  5% speed budget. Turn it on for a library whose C code calls Java through
+  `JNIEnv` directly.
+
 These therefore stay manual per-run opt-ins (`--option dwarf_lines on`,
 `--option formatstring full`,
 `--option msvcstrappend on`, `--option bejoin on`, `--option regsigned on`,
-`--option libgccsigs on`)
+`--option regionedgeorder on`, `--option libgccsigs on`, `--option jnicalls on`)
 even under `--mode aggressive`; a named `--option` still wins over the preset by
 last-write precedence. For `formatstring` only the `full` loop above is excluded:
 its `static` default reads the same format constants out of the image at load, so
@@ -222,7 +256,7 @@ next call keeps its argument. Flip `--option argclobber off` to keep every
 argument the register model produced, phantom or not.
 
 Separately, these default-off options remain unevaluated for preset membership:
-`guardarm`, `loopcondhoist`, `paramcopyhoist`, `switchselector` and
+`guardarm`, `paramcopyhoist`, `switchselector` and
 `stackaddrargtrial`. Each needs the sweep and speed evidence that would
 justify a preset change. The stack-address option has focused tests and a local
 speed measurement, but no broad sweep. The `UNEVALUATED` list beside the

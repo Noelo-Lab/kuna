@@ -25,7 +25,13 @@
 //! ## What this module owns
 //!
 //! [`kuna_is_tail_call_branch`] is the *decision* only: is `op` a direct
-//! `CPUI_BRANCH`, or a bounded `CPUI_CBRANCH`, to another known function?  The rewrite
+//! `CPUI_BRANCH`, or a bounded `CPUI_CBRANCH`, to another known function?  An
+//! unbounded `CPUI_CBRANCH` qualifies only when its target is an import stub
+//! ([`kuna_is_import_stub`]): discovery can name an address-taken block inside a
+//! function as an entry, so without an extent a conditional jump to an entry may
+//! be a jump within the function, but a stub is never the function's own code.
+//! `jne free@plt` then calls `free` instead of inlining the stub's jump through
+//! its slot as an unnamed indirect call.  The rewrite
 //! (`BRANCH` → `CPUI_CALL` + an artificial `RETURN`) is driven by `flow.rs` at the
 //! `CPUI_BRANCH` arm of `xref_control_flow`, mirroring the in-file
 //! `truncate_indirect_jump` / `setup_callind_specs` rewrite + halt-insert idiom.
@@ -71,7 +77,11 @@ use crate::jumptable::JumpTable;
 use kuna_base::address::Address;
 use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::marshal::ElementId;
+use kuna_base::space::spacetype;
 use kuna_num::opcodes::OpCode;
+use kuna_num::pcoderaw::VarnodeData;
+
+use crate::kuna_calltrampoline::RawOp;
 
 /// Marshaling element `<tailcalljump>` (kuna).  ElementIds live in the 4000+
 /// range (next free above `gotoreduce`'s 4100 in the 40xx block: 4101).
@@ -134,7 +144,8 @@ impl TailCallJumpOption {
 /// (no function entry there) and so never match. An explicit outer extent takes
 /// precedence over an independently discovered interior entry. Flow also refuses
 /// a conditional unless its target lies outside that extent and it is the last
-/// p-code op of the instruction.
+/// p-code op of the instruction. A conditional without an extent qualifies only
+/// when `dest_is_import_stub`, asked for nothing else, says its target is a stub.
 ///
 /// `dest_is_known_function` / `dest_is_self` are the already-resolved
 /// symbol-table queries (the v850 register-name STUB convention; `decompile_drive`
@@ -145,6 +156,7 @@ pub fn kuna_is_tail_call_branch(
     gate: bool,
     dest_is_known_function: bool,
     dest_is_self: bool,
+    dest_is_import_stub: impl FnOnce() -> bool,
 ) -> bool {
     // gate (default-off opt-in)
     if !gate {
@@ -161,9 +173,37 @@ pub fn kuna_is_tail_call_branch(
     };
     match opref.code() {
         OpCode::CPUI_BRANCH => true,
-        OpCode::CPUI_CBRANCH => data.get_size() > 0,
+        OpCode::CPUI_CBRANCH => data.get_size() > 0 || dest_is_import_stub(),
         _ => false,
     }
+}
+
+/// (kuna) Is the code whose raw p-code is `ops` an import stub: one jump through
+/// a slot at a fixed address in the `memory` space, as a PLT entry's
+/// `jmp *slot(%rip)` or a PE thunk's `jmp [iat]`, after nothing but an `endbr`,
+/// which emits no p-code?  The slot may be read directly or by a `LOAD` from a
+/// constant address.
+pub fn kuna_is_import_stub(ops: &[RawOp], memory: i32) -> bool {
+    let in_space = |vn: &VarnodeData, index: i32| vn.space.as_ref().is_some_and(|s| s.get_index() == index);
+    let constant = |vn: &VarnodeData| vn.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT);
+    let same = |a: &VarnodeData, b: &VarnodeData| {
+        a.offset == b.offset && a.size == b.size && a.space.as_ref().map(|s| s.get_index()) == b.space.as_ref().map(|s| s.get_index())
+    };
+    let mut loaded: Option<&VarnodeData> = None;
+    for op in ops {
+        match op.code {
+            OpCode::CPUI_LOAD if loaded.is_none() && op.ins.get(1).is_some_and(constant) => {
+                loaded = op.out.as_ref();
+            }
+            OpCode::CPUI_BRANCHIND => {
+                return op.ins.first().is_some_and(|target| {
+                    in_space(target, memory) || loaded.is_some_and(|slot| same(slot, target))
+                });
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Split a conditional tail into a taken call and a false-path skip. The taken

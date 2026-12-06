@@ -3,6 +3,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn ffree_preserves_each_register_identity_without_numeric_inputs() {
@@ -26,7 +27,7 @@ fn ffree_preserves_each_register_identity_without_numeric_inputs() {
         .arg(&source)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -106,14 +107,14 @@ int main(void) {
                 .arg(&native)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 output.status.success(),
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            assert!(Command::new(&executable).status().unwrap().success());
+            assert!(Command::new(&executable).capped_status().unwrap().success());
             ran = true;
         }
     }

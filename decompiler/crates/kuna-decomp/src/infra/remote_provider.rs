@@ -388,6 +388,7 @@ impl RemoteProto {
             output_storage: None,
             input_storage: Vec::new(),
             kuna_library_names: None,
+            kuna_library_table: false,
         };
         if self.custom {
             pieces.output_storage = self.out_type.as_ref().map(|ct| {
@@ -1121,13 +1122,13 @@ impl RemoteScope {
         // A space participates iff the global scope owns any range in it
         // (C++ `ScopeGhidra::addRange` growing `spacerange`).
         let mut spacerange = vec![false; manager.num_spaces() as usize];
-        for r in base.owned.iter() {
+        for r in base.owned().iter() {
             let idx = r.get_space().get_index() as usize;
             if idx < spacerange.len() {
                 spacerange[idx] = true;
             }
         }
-        let flagbase_default = base.flagbase.clone();
+        let flagbase_default = base.flagbase().clone();
         let snapshot = Rc::new(GlobalQuery::default());
         RemoteScope {
             fetch,
@@ -1597,6 +1598,7 @@ impl RemoteScope {
                 is_function,
                 func_inject_id,
                 func_no_return,
+                func_extra_pop: None,
             });
             // Mark the range answered so no interior address re-queries.
             st.answered.insert_range(Rc::clone(spc), first, last);
@@ -1659,7 +1661,7 @@ impl RemoteScope {
             entries.extend(st.entries.iter().cloned());
             st.snapshot = Rc::new(GlobalQuery::new(
                 entries,
-                self.base.owned.clone(),
+                self.base.owned().clone(),
                 st.flagbase.clone(),
             ));
             st.dirty = false;

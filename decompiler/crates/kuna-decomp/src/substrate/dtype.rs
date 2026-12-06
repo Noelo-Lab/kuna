@@ -702,31 +702,16 @@ impl BitFieldTriple {
         BitFieldTriple { bitfield: bits, offset: off }
     }
 
-    /// Comparator putting bitfields in byte order, least to most significant
-    /// (C++ `BitFieldTriple::compare`, type.cc:932-949).  Returns `true` if
-    /// `op1` sorts strictly before `op2`, the strict-weak ordering `std::sort`
-    /// expects.  Mixed endianness is keyed off `op1`'s bitfield exactly as in
-    /// C++.
+    /// Least to most significant in the enclosing object. For big endian the
+    /// low byte is at the end of the field's container.
     pub fn compare(op1: &BitFieldTriple, op2: &BitFieldTriple) -> bool {
-        let is_big_endian = op1.bitfield.is_big_endian;
-        let byte_off1 = op1.offset + op1.bitfield.byte_offset;
-        let byte_off2 = op2.offset + op2.bitfield.byte_offset;
-        if byte_off1 != byte_off2 {
-            if is_big_endian {
-                // Return least significant container; bigger byte offset is less
-                // significant.
-                return byte_off1 > byte_off2;
-            }
-            // Smaller byte offset is less significant.
-            return byte_off1 < byte_off2;
-        }
-        let lsb1 = op1.bitfield.least_sig_bit;
-        let lsb2 = op2.bitfield.least_sig_bit;
-        if lsb1 != lsb2 {
-            return lsb1 < lsb2;
-        }
-        // fields start at the same bit
-        false
+        let position = |item: &BitFieldTriple| {
+            let field = &item.bitfield;
+            let offset = i64::from(item.offset) + i64::from(field.byte_offset);
+            let base = if field.is_big_endian { -offset - i64::from(field.byte_size) } else { offset };
+            base * 8 + i64::from(field.least_sig_bit)
+        };
+        position(op1) < position(op2)
     }
 }
 
@@ -2155,10 +2140,13 @@ impl Datatype {
     /// tp->ptrto`, "compare the pointers directly").
     ///
     /// In the C++ TypeFactory every interned data-type is a unique object, so
-    /// this compares already-distinct sub-types by their stored address; the
-    /// resulting tree order is internally consistent within a single factory
-    /// instance (it is rebuilt per run, exactly as in C++).  The Rust analogue
-    /// of the object address is [`Rc::as_ptr`].
+    /// this compares already-distinct sub-types by their stored address.  Heap
+    /// addresses change with the allocator and the run, and the tree order is
+    /// the order a header declares types in, so (kuna) distinct types order by
+    /// id, then (an unnamed type has id 0) by their own dependency order, and
+    /// only then by address ([`Rc::as_ptr`]).  A declared record and its
+    /// completion share one identity but not one shape, so a type carrying a
+    /// completion link orders by id and then that link's address alone.
     fn compare_dependency_ptr(a: &Rc<Datatype>, b: &Rc<Datatype>) -> int4 {
         if Rc::ptr_eq(a, b) {
             return 0;
@@ -2171,12 +2159,36 @@ impl Datatype {
         let pa = identity(a);
         let pb = identity(b);
         if pa == pb {
-            0
-        } else if pa < pb {
-            -1
-        } else {
-            1
+            return 0;
         }
+        let linked = a.record_completion.is_some();
+        let order = a.id.cmp(&b.id)
+            .then(linked.cmp(&b.record_completion.is_some()))
+            .then_with(|| if linked { std::cmp::Ordering::Equal } else { Self::compare_dependency_shape(a, b) })
+            .then(pa.cmp(&pb));
+        match order {
+            std::cmp::Ordering::Less => -1,
+            _ => 1,
+        }
+    }
+
+    /// The dependency order of two distinct types with equal ids, or `Equal`
+    /// when it does not separate them or the walk is [`SHAPE_DEPTH`] deep.
+    fn compare_dependency_shape(a: &Datatype, b: &Datatype) -> std::cmp::Ordering {
+        thread_local!(static DEPTH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) });
+        let depth = DEPTH.get();
+        if depth >= SHAPE_DEPTH {
+            return std::cmp::Ordering::Equal;
+        }
+        struct Restore(u8);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                DEPTH.set(self.0);
+            }
+        }
+        DEPTH.set(depth + 1);
+        let _restore = Restore(depth);
+        a.compare_dependency(b).map_or(std::cmp::Ordering::Equal, |c| c.cmp(&0))
     }
 
     /// Internal-invariant error for a `TypePointer` override reached with a
@@ -2590,6 +2602,12 @@ impl Datatype {
         -1
     }
 
+    pub(crate) fn struct_field_containing(&self, offset: i64) -> Option<&TypeField> {
+        let (fields, _) = self.as_struct_fields()?;
+        let index = Self::get_field_iter(fields, i32::try_from(offset).ok()?);
+        fields.get(usize::try_from(index).ok()?)
+    }
+
     /// Faithful `std::upper_bound(first, last, value, comp)` over a slice with
     /// the comparator `comp(value, element)` (C++ `<algorithm>` semantics).
     /// Returns the index of the first element for which `comp(value, element)`
@@ -2635,9 +2653,9 @@ impl Datatype {
         };
         let start = Datatype::upper_bound_idx(bitfield, offset, TypeBitField::compare_max_byte);
         if start != bitfield.len() {
-            let range = BitRange::byte_range(offset, sz, bitfield[start].is_big_endian);
+            let range = i64::from(offset) * 8..(i64::from(offset) + i64::from(sz)) * 8;
             for cur_bit_field in &bitfield[start..] {
-                let code = cur_bit_field.bits().overlap_test(&range);
+                let code = cur_bit_field.bits().compare_memory_range(&range);
                 if code == 1 {
                     break;
                 }
@@ -2649,7 +2667,7 @@ impl Datatype {
         }
         let fstart = Datatype::upper_bound_idx(field, offset, TypeField::compare_max_byte);
         for cur_field in &field[fstart..] {
-            if cur_field.offset >= offset + sz {
+            if i64::from(cur_field.offset) >= i64::from(offset) + i64::from(sz) {
                 break;
             }
             if cur_field.field_type.get_metatype() != type_metatype::TYPE_STRUCT {
@@ -2679,9 +2697,9 @@ impl Datatype {
         };
         let start = Datatype::upper_bound_idx(bitfield, offset, TypeBitField::compare_max_byte);
         if start != bitfield.len() {
-            let range = BitRange::byte_range(offset, sz, bitfield[start].is_big_endian);
+            let range = i64::from(offset) * 8..(i64::from(offset) + i64::from(sz)) * 8;
             for cur_bit_field in &bitfield[start..] {
-                let code = cur_bit_field.bits().overlap_test(&range);
+                let code = cur_bit_field.bits().compare_memory_range(&range);
                 if code == 1 {
                     break;
                 }
@@ -2693,7 +2711,7 @@ impl Datatype {
         }
         let fstart = Datatype::upper_bound_idx(field, offset, TypeField::compare_max_byte);
         for cur_field in &field[fstart..] {
-            if cur_field.offset >= offset + sz {
+            if i64::from(cur_field.offset) >= i64::from(offset) + i64::from(sz) {
                 break;
             }
             if cur_field.field_type.get_metatype() != type_metatype::TYPE_STRUCT {
@@ -3097,6 +3115,9 @@ impl Datatype {
     /// the `TypePointerRel` arm (whose formal/`stripped` form re-uses the inherited
     /// `TypePointer` logic) can call it.  `extra`/`multiplier` are mutated locally
     /// in the C++ (by-value params), so they are shadowed with `let mut` to match.
+    /// (kuna) A variable-length structure accepts any multiplier: `AddTreeState`
+    /// gives it no multiples, so every indexed term is an offset into its fields,
+    /// and refusing it here would undo each `PTRSUB` that rule builds, forever.
     fn is_ptrsub_matching_pointer(
         ptrto: &Rc<Datatype>,
         wordsize: uint4,
@@ -3137,7 +3158,7 @@ impl Datatype {
             type_metatype::TYPE_STRUCT => {
                 let typesize = ptrto.get_size() as int8;
                 multiplier = AddrSpace::address_to_byte_int(multiplier, *wordsize);
-                if multiplier >= ptrto.get_align_size() as int8 {
+                if multiplier >= ptrto.get_align_size() as int8 && !ptrto.is_variable_length() {
                     return Ok(false);
                 }
                 let new_off = AddrSpace::address_to_byte_int(off, *wordsize);
@@ -4323,6 +4344,25 @@ pub trait TypeFactory {
     /// pointer request of its size and word size returns for its pointee, so an
     /// inferred `struct __CFString *` is spelled `CFStringRef`.
     fn kuna_prefer_named_pointer(&self, _ptr: &Rc<Datatype>) {}
+
+    /// (kuna `structsynth`) A count that moves whenever a `struct_` name is
+    /// bound, released or re-bound, or a record's completion link moves: the
+    /// ledger's index of synthesized structures holds while it stands still.
+    /// `None` for a factory that keeps no such count.
+    fn kuna_struct_generation(&self) -> Option<u64> {
+        None
+    }
+
+    /// (kuna `structsynth`) Where the ledger keeps that index.
+    fn kuna_ledger_index(&self) -> Option<&RefCell<Option<Box<dyn std::any::Any>>>> {
+        None
+    }
+
+    /// (kuna `structsynth`) Every name held that begins with `prefix`, in name
+    /// order, or `None` for a factory that cannot list its names.
+    fn kuna_names_starting_with(&self, _prefix: &str) -> Option<Vec<String>> {
+        None
+    }
 }
 
 // =============================================================================
@@ -4368,6 +4408,11 @@ impl Ord for TreeKey {
     }
 }
 
+/// How many nested unnamed types the dependency order of two distinct types
+/// walks before it falls back to their addresses: a cyclic or shared type
+/// graph cannot make one comparison unbounded.
+const SHAPE_DEPTH: u8 = 8;
+
 /// Mutable interning state of a [`TypeFactoryImpl`] (the C++ `tree`, `nametree`,
 /// `typecache*`, `charcache`).
 // -- Wire type-vocabulary marshaling ids (upstream numbers, type.cc:29-74) --
@@ -4410,6 +4455,8 @@ pub const ATTRIB_VARLENGTH: kuna_base::marshal::AttributeId =
 /// wire form matches by number and needs no registry).
 pub fn register_type_wire_ids(reg: &mut kuna_base::marshal::IdRegistry) {
     reg.register_element(&crate::kuna_typequal::ELEM_QUALIFIED);
+    reg.register_element(&crate::prettyprint::ids::ELEM_FIELD);
+    reg.register_element(&crate::prettyprint::ids::ELEM_BITFIELD);
     reg.register_element(&ELEM_CORETYPES);
     reg.register_element(&ELEM_DEF);
     reg.register_element(&ELEM_TYPEREF);
@@ -4744,10 +4791,14 @@ impl TypeBitField {
         let elem_bitfield = &crate::prettyprint::ids::ELEM_BITFIELD;
         encoder.open_element(elem_bitfield);
         encoder.write_string(&ATTRIB_NAME, self.name.as_bytes());
-        encoder.write_signed_integer(&ATTRIB_OFFSET, self.byte_offset as i64);
-        encoder.write_signed_integer(&ATTRIB_SIZE, self.num_bits as i64);
-        encoder
-            .write_signed_integer(&kuna_base::address::ATTRIB_FIRST, self.least_sig_bit as i64);
+        let mut bits = self.bits();
+        bits.minimize_container();
+        if self.ident >= 0 {
+            encoder.write_signed_integer(&kuna_base::marshal::ATTRIB_ID, i64::from(self.ident));
+        }
+        encoder.write_signed_integer(&ATTRIB_OFFSET, i64::from(bits.byte_offset));
+        encoder.write_signed_integer(&ATTRIB_SIZE, i64::from(bits.num_bits));
+        encoder.write_signed_integer(&kuna_base::address::ATTRIB_FIRST, i64::from(bits.least_sig_bit));
         self.field_type.encode_ref(encoder)?;
         encoder.close_element(elem_bitfield);
         Ok(())
@@ -4768,6 +4819,131 @@ pub trait RemoteTypeFetch {
         id: u64,
         decoder: &mut dyn Decoder,
     ) -> KunaResult<bool>;
+}
+
+/// Decoded attributes of a structure or union member, before layout validation.
+struct WireMember {
+    name: String,
+    offset: i32,
+    id: Option<i32>,
+    first: i32,
+    width: i32,
+    is_bitfield: bool,
+    dt: Rc<Datatype>,
+}
+
+impl WireMember {
+    fn decode(
+        factory: &TypeFactoryImpl,
+        decoder: &mut dyn Decoder,
+        is_union: bool,
+    ) -> KunaResult<Self> {
+        use crate::prettyprint::ids::{ELEM_BITFIELD, ELEM_FIELD};
+        let sub = decoder.open_element()?;
+        let is_bitfield = sub == ELEM_BITFIELD.get_id();
+        if !is_bitfield && sub != ELEM_FIELD.get_id() {
+            return Err(KunaError::decoder("Expected <field> or <bitfield>"));
+        }
+        let mut name = String::new();
+        let mut offset = if is_union { 0 } else { -1 };
+        let mut id = None;
+        let mut first = -1;
+        let mut width = -1;
+        loop {
+            let aid = decoder.get_next_attribute_id()?;
+            if aid == 0 {
+                break;
+            }
+            if aid == kuna_base::marshal::ATTRIB_NAME.get_id() {
+                name = String::from_utf8_lossy(&decoder.read_string()?).into_owned();
+            } else if aid == kuna_base::marshal::ATTRIB_OFFSET.get_id() {
+                offset = i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1);
+            } else if aid == kuna_base::marshal::ATTRIB_ID.get_id() {
+                id = Some(i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1));
+            } else if aid == kuna_base::address::ATTRIB_FIRST.get_id() {
+                first = i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1);
+            } else if aid == kuna_base::marshal::ATTRIB_SIZE.get_id() {
+                width = i32::try_from(decoder.read_signed_integer()?).unwrap_or(-1);
+            }
+        }
+        let dt = factory.decode_type(decoder)?;
+        decoder.close_element(sub)?;
+        Ok(Self {
+            name,
+            offset,
+            id,
+            first,
+            width,
+            is_bitfield,
+            dt,
+        })
+    }
+
+    /// Occupied bits in increasing memory order, and the minimal bitfield container.
+    fn layout(
+        &self,
+        big: bool,
+        size: i32,
+    ) -> Result<(std::ops::Range<i64>, Option<BitRange>), &'static str> {
+        use type_metatype::*;
+        if self.name.is_empty()
+            || self.offset < 0
+            || self.id.is_some_and(|id| id < 0)
+            || self.dt.get_metatype() == TYPE_VOID
+        {
+            return Err("invalid field description");
+        }
+        let offset = i64::from(self.offset);
+        if !self.is_bitfield {
+            let end = offset + i64::from(self.dt.get_size());
+            if end > i64::from(size) {
+                return Err("field extends beyond the structure");
+            }
+            return Ok((offset * 8..end * 8, None));
+        }
+        let width = i64::from(self.width);
+        if self.first < 0
+            || width <= 0
+            || width > 8 * i64::from(self.dt.get_size())
+            || !matches!(
+                self.dt.get_metatype(),
+                TYPE_INT | TYPE_UINT | TYPE_BOOL | TYPE_ENUM_INT | TYPE_ENUM_UINT
+            )
+        {
+            return Err("invalid bitfield description");
+        }
+        let first = i64::from(self.first);
+        let bytes = (first + width + 7) / 8;
+        if offset + bytes > i64::from(size) {
+            return Err("bitfield extends beyond the structure");
+        }
+        let skip = self.first / 8;
+        let bits = BitRange::new(
+            if big { self.offset } else { self.offset + skip },
+            bytes as i32 - skip,
+            self.first % 8,
+            self.width,
+            big,
+        );
+        Ok((bits.memory_range(), Some(bits)))
+    }
+
+    fn into_field(self) -> TypeField {
+        TypeField::new(self.id.unwrap_or(self.offset), self.offset, self.name, self.dt)
+    }
+
+    fn into_bitfield(self, bits: BitRange) -> TypeBitField {
+        TypeBitField {
+            name: self.name,
+            field_type: self.dt,
+            ident: self.id.unwrap_or(-1),
+            byte_offset: bits.byte_offset,
+            byte_size: bits.byte_size,
+            least_sig_bit: bits.least_sig_bit,
+            num_bits: bits.num_bits,
+            is_big_endian: bits.is_big_endian,
+        }
+    }
 }
 
 /// The union of every wire type element's attributes, gathered by one scan
@@ -4966,6 +5142,7 @@ pub struct TypeFactoryImpl {
     /// `TypeFactoryGhidra`'s query back-pointer); `None` on the standalone path,
     /// where [`Self::find_by_id_or_remote`] degrades to the plain local lookup.
     remote_types: RefCell<Option<Rc<dyn RemoteTypeFetch>>>,
+    wire_warnings: RefCell<Vec<String>>,
     /// (kuna `dwarfvariants`) Recovered `DW_TAG_variant_part` geometry, keyed by
     /// the interned type name.  Read by nothing in the analysis -- see
     /// [`TypeFactory::kuna_record_variant_layout`].
@@ -4982,6 +5159,10 @@ pub struct TypeFactoryImpl {
     /// NOT a safe basis for a per-site type lock. See
     /// [`TypeFactory::kuna_mark_ambiguous_go_type`].
     go_ambiguous_types: RefCell<BTreeSet<String>>,
+    /// (kuna `structsynth`) See [`TypeFactory::kuna_struct_generation`].
+    struct_generation: Cell<u64>,
+    /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
+    ledger_index: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Default for TypeFactoryImpl {
@@ -5018,11 +5199,27 @@ impl TypeFactoryImpl {
             proto_models: RefCell::new(BTreeMap::new()),
             manager: RefCell::new(None),
             remote_types: RefCell::new(None),
+            wire_warnings: RefCell::new(Vec::new()),
             variant_layouts: RefCell::new(BTreeMap::new()),
             lang_facets: RefCell::new(BTreeMap::new()),
             named_pointers: RefCell::new(BTreeMap::new()),
             go_ambiguous_types: RefCell::new(BTreeSet::new()),
+            struct_generation: Cell::new(0),
+            ledger_index: RefCell::new(None),
         }
+    }
+
+    /// (kuna `structsynth`) Move [`TypeFactory::kuna_struct_generation`] when
+    /// `name` is a `struct_` name.
+    fn note_struct_name(&self, name: &str) {
+        if name.starts_with("struct_") {
+            self.note_completion();
+        }
+    }
+
+    /// (kuna `structsynth`) Move [`TypeFactory::kuna_struct_generation`].
+    fn note_completion(&self) {
+        self.struct_generation.set(self.struct_generation.get().wrapping_add(1));
     }
 
     /// Share the architecture's default and named prototype models (C++
@@ -5308,6 +5505,7 @@ impl TypeFactoryImpl {
         }
         store.tree.insert(key);
         if newtype.id != 0 {
+            self.note_struct_name(&newtype.name);
             // Keep nametree ordered by (name,id) (C++ DatatypeNameCompare).
             let pos = store
                 .nametree
@@ -5387,6 +5585,7 @@ impl TypeFactoryImpl {
         let mut store = self.store.borrow_mut();
         store.tree.remove(&TreeKey(Rc::clone(ct)));
         if also_name && ct.id != 0 {
+            self.note_struct_name(&ct.name);
             // C++ DatatypeNameCompare keys on (name,id); erase the matching entry.
             store
                 .nametree
@@ -5412,6 +5611,7 @@ impl TypeFactoryImpl {
         if !newrc.is_incomplete() {
             if let Some(link) = &ct.record_completion {
                 *link.borrow_mut() = Rc::downgrade(&newrc);
+                self.note_completion();
             }
         }
         Ok(newrc)
@@ -5436,6 +5636,7 @@ impl TypeFactoryImpl {
         if !newrc.is_incomplete() {
             if let Some(link) = &ct.record_completion {
                 *link.borrow_mut() = Rc::downgrade(&newrc);
+                self.note_completion();
             }
         }
         Ok(newrc)
@@ -5507,7 +5708,8 @@ impl TypeFactoryImpl {
             & (flags::opaque_string
                 | flags::variable_length
                 | flags::type_incomplete
-                | flags::has_bitfields);
+                | flags::has_bitfields
+                | flags::warning_issued);
         let newrc = Rc::new(newct);
         self.publish_completed_record(ct, &newrc)?;
         Ok(newrc)
@@ -5550,6 +5752,7 @@ impl TypeFactoryImpl {
             return Err(err);
         }
         *link.borrow_mut() = Rc::downgrade(newrc);
+        self.note_completion();
         self.complete_record_typedefs(newrc)
     }
 
@@ -5636,6 +5839,7 @@ impl TypeFactoryImpl {
             }
             if let Some(link) = &alias.record_completion {
                 *link.borrow_mut() = Rc::downgrade(&ready);
+                self.note_completion();
             }
             self.complete_record_typedefs(&ready)?;
         }
@@ -5703,6 +5907,7 @@ impl TypeFactoryImpl {
         store.tree.remove(&TreeKey(Rc::clone(ct)));
         store.tree.insert(TreeKey(Rc::clone(&flagged)));
         if flagged.id != 0 {
+            self.note_struct_name(&flagged.name);
             for slot in store.nametree.iter_mut() {
                 if Rc::ptr_eq(slot, ct) {
                     *slot = Rc::clone(&flagged);
@@ -5722,6 +5927,7 @@ impl TypeFactoryImpl {
         let mut store = self.store.borrow_mut();
         store.tree.retain(|k| k.0.is_core_type());
         store.nametree.retain(|dt| dt.is_core_type());
+        self.note_completion();
     }
 
     /// Cache the most commonly accessed core data-types (C++
@@ -5871,6 +6077,11 @@ impl TypeFactoryImpl {
             return Ok(None);
         }
         Ok(Some(self.decode_type(&mut dec)?))
+    }
+
+    /// Diagnostics from decoded type definitions for the host's current command.
+    pub fn take_wire_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut self.wire_warnings.borrow_mut())
     }
 
     /// Install (or clear) the ghidra-mode remote type source.
@@ -6129,61 +6340,52 @@ impl TypeFactoryImpl {
             }
             return Ok(stub);
         }
-        let mut fd: Vec<TypeField> = Vec::new();
-        let mut bit: Vec<TypeBitField> = Vec::new();
+        let mut fields = Vec::new();
+        let mut bitfields = Vec::new();
+        let mut end_bit = 0;
+        let mut extra_flags = 0;
+        let mut warning = None;
         while decoder.peek_element()? != 0 {
-            let sub = decoder.open_element()?;
-            let mut fname = String::new();
-            let mut foffset: int4 = 0;
-            let mut fid: int4 = int4::MIN;
-            let mut ffirst: int4 = 0;
-            let mut fsize: int4 = 0;
-            loop {
-                let aid = decoder.get_next_attribute_id()?;
-                if aid == 0 {
-                    break;
+            let member = WireMember::decode(self, decoder, is_union)?;
+            if is_union {
+                if !member.is_bitfield {
+                    fields.push(member.into_field());
                 }
-                if aid == kuna_base::marshal::ATTRIB_NAME.get_id() {
-                    fname =
-                        String::from_utf8_lossy(&decoder.read_string()?).into_owned();
-                } else if aid == kuna_base::marshal::ATTRIB_OFFSET.get_id() {
-                    foffset = decoder.read_signed_integer()? as int4;
-                } else if aid == kuna_base::marshal::ATTRIB_ID.get_id() {
-                    fid = decoder.read_signed_integer()? as int4;
-                } else if aid == kuna_base::address::ATTRIB_FIRST.get_id() {
-                    ffirst = decoder.read_signed_integer()? as int4;
-                } else if aid == kuna_base::marshal::ATTRIB_SIZE.get_id() {
-                    fsize = decoder.read_signed_integer()? as int4;
-                }
+                continue;
             }
-            let fct = self.decode_type(decoder)?;
-            if sub == crate::prettyprint::ids::ELEM_BITFIELD.get_id() {
-                // <bitfield name id offset size=numbits first=lsb> (type.cc:864-894).
-                let mut bf = TypeBitField::new(
-                    if fid == int4::MIN { foffset } else { fid },
-                    fsize,
-                    self.is_big_endian_impl(),
-                    fname,
-                    fct,
-                );
-                bf.byte_offset = foffset;
-                bf.least_sig_bit = ffirst;
-                bit.push(bf);
+            let layout = member.layout(self.is_big_endian_impl(), stub.size);
+            let (range, bits) = match layout {
+                Ok((range, bits)) if range.start >= end_bit => (range, bits),
+                other => {
+                    let reason = other.err().unwrap_or("overlapping or out-of-order field");
+                    warning.get_or_insert_with(|| format!(
+                        "Warning: structure {} ignores field {}: {reason}", stub.name, member.name
+                    ));
+                    continue;
+                }
+            };
+            end_bit = range.end;
+            if let Some(bits) = bits {
+                bitfields.push(member.into_bitfield(bits));
+                extra_flags |= flags::has_bitfields;
             } else {
-                fd.push(TypeField::new(
-                    if fid == int4::MIN { foffset } else { fid },
-                    foffset,
-                    fname,
-                    fct,
-                ));
+                if member.dt.has_bitfields() {
+                    extra_flags |= flags::has_bitfields;
+                }
+                fields.push(member.into_field());
             }
-            decoder.close_element_skipping(sub)?;
         }
         if is_union {
-            self.set_fields_union(&stub, fd, stub.size, stub.alignment, 0)
-        } else {
-            self.set_fields_struct(&stub, fd, bit, stub.size, stub.alignment, 0)
+            return self.set_fields_union(&stub, fields, stub.size, stub.alignment, 0);
         }
+        if warning.is_some() {
+            extra_flags |= flags::warning_issued;
+        }
+        let result = self.set_fields_struct(&stub, fields, bitfields, stub.size, stub.alignment, extra_flags)?;
+        if let Some(message) = warning {
+            self.wire_warnings.borrow_mut().push(message);
+        }
+        Ok(result)
     }
 
     /// One attribute scan collecting the union of every wire type element's
@@ -6609,6 +6811,7 @@ impl TypeFactoryImpl {
         store.tree.remove(&TreeKey(Rc::clone(old)));
         store.tree.insert(TreeKey(Rc::clone(&new_rc)));
         if new_rc.id != 0 {
+            self.note_struct_name(&new_rc.name);
             for slot in store.nametree.iter_mut() {
                 if Rc::ptr_eq(slot, old) {
                     *slot = Rc::clone(&new_rc);
@@ -7573,6 +7776,24 @@ impl TypeFactory for TypeFactoryImpl {
             self.named_pointers.borrow_mut().insert(to.get_id(), Rc::clone(ptr));
         }
     }
+    fn kuna_struct_generation(&self) -> Option<u64> {
+        Some(self.struct_generation.get())
+    }
+    fn kuna_ledger_index(&self) -> Option<&RefCell<Option<Box<dyn std::any::Any>>>> {
+        Some(&self.ledger_index)
+    }
+    fn kuna_names_starting_with(&self, prefix: &str) -> Option<Vec<String>> {
+        let store = self.store.borrow();
+        let names = &store.nametree;
+        let at = names.partition_point(|dt| dt.name.as_str() < prefix);
+        let mut out: Vec<String> = Vec::new();
+        for dt in names[at..].iter().take_while(|dt| dt.name.starts_with(prefix)) {
+            if out.last() != Some(&dt.name) {
+                out.push(dt.name.clone());
+            }
+        }
+        Some(out)
+    }
 }
 
 // =============================================================================
@@ -7968,6 +8189,36 @@ mod tests {
         assert!(!p_st.is_ptrsub_matching(0, 4, 1).unwrap());
         // extra=0 lands inside field "a" (0 < 4), so the same struct matches.
         assert!(p_st.is_ptrsub_matching(0, 0, 1).unwrap());
+    }
+
+    /// `struct { int n; int data[]; }`: the PTRSUB to `data` that `p->data[i]`
+    /// builds (multiplier 4, the record's own size) holds only when the record
+    /// is variable-length.
+    #[test]
+    fn variable_length_struct_ptrsub_takes_any_multiplier() {
+        let int4 = || {
+            let mut f = Datatype::new_with_align(4, 4, type_metatype::TYPE_INT);
+            f.align_size = 4;
+            Rc::new(f)
+        };
+        let mut arr = Datatype::new_with_align(4, 4, type_metatype::TYPE_ARRAY);
+        arr.kind = DatatypeKind::Array { arrayof: int4(), arraysize: 1 };
+        arr.align_size = 4;
+        let arr = Rc::new(arr);
+        let pointer_to = |extra_flags: uint4| {
+            let mut st = Datatype::new_with_align(4, 4, type_metatype::TYPE_STRUCT);
+            st.kind = DatatypeKind::Struct {
+                field: vec![TypeField::new(0, 0, "n", int4()), TypeField::new(4, 4, "data", Rc::clone(&arr))],
+                bitfield: vec![],
+            };
+            st.align_size = 4;
+            st.flags |= extra_flags;
+            let mut p = Datatype::new_with_align(8, -1, type_metatype::TYPE_PTR);
+            p.kind = DatatypeKind::Pointer { ptrto: Rc::new(st), spaceid: None, truncate: None, wordsize: 1 };
+            p
+        };
+        assert!(!pointer_to(0).is_ptrsub_matching(4, 0, 4).unwrap());
+        assert!(pointer_to(flags::variable_length).is_ptrsub_matching(4, 0, 4).unwrap());
     }
 
     /// `is_primitive_whole` follows the C++ recursion (type.cc:505-518).
@@ -9058,6 +9309,68 @@ mod tests {
             assert_eq!(Rc::ptr_eq(&seen, &full), declared, "{name}");
             assert_eq!(seen.is_incomplete(), !declared, "{name}");
         }
+    }
+
+    /// A declared record's stub and completion are one identity, so a third
+    /// type of the same id orders the same way against either of them.
+    #[test]
+    fn a_completion_link_orders_like_its_stub() {
+        let int4 = Rc::new(Datatype::new(4, type_metatype::TYPE_INT));
+        let with_field = |base: &Datatype, name: &str| {
+            let mut ct = base.clone();
+            ct.kind = DatatypeKind::Struct {
+                field: vec![TypeField::new(0, 0, name, Rc::clone(&int4))],
+                bitfield: vec![],
+            };
+            ct
+        };
+        let mut stub = struct_with_bitfields(vec![], vec![], 0);
+        stub.id = Datatype::hash_name("rec");
+        let other = Rc::new(with_field(&stub, "b"));
+        stub.record_completion = Some(Rc::new(RefCell::new(std::rc::Weak::new())));
+        let full = Rc::new(with_field(&stub, "a"));
+        let stub = Rc::new(stub);
+        assert_eq!(Datatype::compare_dependency_ptr(&stub, &full), 0);
+        assert_eq!(
+            Datatype::compare_dependency_ptr(&stub, &other),
+            Datatype::compare_dependency_ptr(&full, &other),
+        );
+    }
+
+    /// A panic unwinding out of the shape walk leaves the walk depth as it was,
+    /// so a later comparison of the same pair gives the same answer.
+    #[test]
+    fn shape_depth_survives_an_unwind() {
+        let uint4 = || Rc::new(Datatype::new(4, type_metatype::TYPE_UINT));
+        let mut uints: Vec<Rc<Datatype>> = (0..32).map(|_| uint4()).collect();
+        let int = &Rc::new(Datatype::new(4, type_metatype::TYPE_INT));
+        uints.extend((0..32).map(|_| uint4()));
+        let shape = int.compare_dependency(&uints[0]).unwrap().signum();
+        let Some(uint) = uints
+            .iter()
+            .find(|u| ((Rc::as_ptr(int) as i128) - (Rc::as_ptr(u) as i128)).signum() as int4 != shape)
+        else {
+            return;
+        };
+        let chain = |leaf: &Rc<Datatype>| {
+            let mut t = Rc::clone(leaf);
+            for _ in 0..8 {
+                t = Rc::new(make_pointer(t, None, 1));
+            }
+            t
+        };
+        let (a, b) = (chain(int), chain(uint));
+        let before = a.compare_dependency(&b).unwrap().signum();
+        let code = || {
+            let mut c = Datatype::new(1, type_metatype::TYPE_CODE);
+            c.kind = DatatypeKind::Code { proto: Some(Rc::new(crate::fspec::FuncProto::new())) };
+            Rc::new(make_pointer(Rc::new(c), None, 1))
+        };
+        let (p1, p2) = (code(), code());
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p1.compare_dependency(&p2)));
+        assert!(caught.is_err());
+        assert_eq!(before, shape);
+        assert_eq!(a.compare_dependency(&b).unwrap().signum(), before);
     }
 
     #[test]

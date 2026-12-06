@@ -109,8 +109,40 @@ fn a_void_only_address_adopts_the_one_type_it_is_read_at() {
 }
 
 #[test]
-fn the_option_parses_on_and_off_only() {
-    assert!(OptionGlobalRef.apply("on").unwrap().0);
-    assert!(!OptionGlobalRef.apply("off").unwrap().0);
+fn the_option_parses_off_on_and_views() {
+    assert_eq!(OptionGlobalRef.apply("on").unwrap().0, GlobalRefMode::On);
+    assert_eq!(OptionGlobalRef.apply("off").unwrap().0, GlobalRefMode::Off);
+    assert_eq!(OptionGlobalRef.apply("views").unwrap().0, GlobalRefMode::Views);
+    assert_eq!(GlobalRefMode::default(), GlobalRefMode::Views);
     assert!(OptionGlobalRef.apply("maybe").is_err());
+}
+
+/// (`views`) A Thumb-only image's flash holds objects at even addresses only,
+/// and only under `views`.
+#[test]
+fn flash_holds_objects_at_even_addresses_under_views() {
+    let data = [(0x21000u64, 0x2100fu64)];
+    let flash = [(0x10024u64, 0x10147u64)];
+    assert!(holds(&data, &flash, false, 0x21004));
+    assert!(holds(&data, &flash, true, 0x1012c));
+    assert!(!holds(&data, &flash, false, 0x1012c), "on keeps flash out");
+    assert!(!holds(&data, &flash, true, 0x10035), "an odd address is a Thumb code pointer");
+    assert!(!holds(&data, &flash, true, 0x10148), "past the flash section");
+    assert!(!holds(&data, &[], true, 0x1012c));
+}
+
+/// Every unnamed direct access is an object the header declares, whatever
+/// type the function names the same address at: its own declaration is what
+/// the access computes with (a wider or other-signed one would change it).
+#[test]
+fn every_unnamed_direct_access_is_declared_at_its_own_type() {
+    let uint = core(4, type_metatype::TYPE_UINT, "uint4");
+    let long = core(8, type_metatype::TYPE_INT, "int8");
+    let mut plan = Plan::default();
+    plan.direct.push(direct(0x40, 4, Rc::clone(&uint)));
+    plan.minted.insert(0x40, Minted { decl_type: long, unknown: false, array: false });
+    let listed: Vec<_> = plan.direct_objects().collect();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0, 0x40);
+    assert!(Rc::ptr_eq(listed[0].1, &uint));
 }

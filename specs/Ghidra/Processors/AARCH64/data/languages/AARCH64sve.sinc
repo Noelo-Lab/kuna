@@ -785,7 +785,7 @@ is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_1921=0b011 & sve_b_1718=0b01 & 
 :cntb Rd_GPR64^sve_mul_pattern
 is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_2021=0b10 & sve_imm4_1619 & sve_b_1115=0b11100 & sve_b_10=0 & sve_pattern_0509 & sve_rd_0004 & sve_pattern & sve_imm4_1_1to16 & Rd_GPR64 & sve_mul_pattern
 {
-	Rd_GPR64 = SVE_cntb(Rd_GPR64, sve_mul_pattern, sve_imm4_1_1to16:1);
+	Rd_GPR64 = SVE_cntb(sve_mul_pattern, sve_imm4_1_1to16:1);
 }
 
 # cntb_r_s.xml: CNTB, CNTD, CNTH, CNTW variant Doubleword
@@ -794,7 +794,7 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_2021=0b10 & sve_imm4_
 :cntd Rd_GPR64^sve_mul_pattern
 is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_1619 & sve_b_1115=0b11100 & sve_b_10=0 & sve_pattern_0509 & sve_rd_0004 & sve_pattern & sve_imm4_1_1to16 & Rd_GPR64 & sve_mul_pattern
 {
-	Rd_GPR64 = SVE_cntd(Rd_GPR64, sve_mul_pattern, sve_imm4_1_1to16:1);
+	Rd_GPR64 = SVE_cntd(sve_mul_pattern, sve_imm4_1_1to16:1);
 }
 
 # cntb_r_s.xml: CNTB, CNTD, CNTH, CNTW variant Halfword
@@ -803,7 +803,7 @@ is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_
 :cnth Rd_GPR64^sve_mul_pattern
 is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_1619 & sve_b_1115=0b11100 & sve_b_10=0 & sve_pattern_0509 & sve_rd_0004 & sve_pattern & sve_imm4_1_1to16 & Rd_GPR64 & sve_mul_pattern
 {
-	Rd_GPR64 = SVE_cnth(Rd_GPR64, sve_mul_pattern, sve_imm4_1_1to16:1);
+	Rd_GPR64 = SVE_cnth(sve_mul_pattern, sve_imm4_1_1to16:1);
 }
 
 # cntb_r_s.xml: CNTB, CNTD, CNTH, CNTW variant Word
@@ -812,7 +812,7 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_
 :cntw Rd_GPR64^sve_mul_pattern
 is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=0 & sve_b_2021=0b10 & sve_imm4_1619 & sve_b_1115=0b11100 & sve_b_10=0 & sve_pattern_0509 & sve_rd_0004 & sve_pattern & sve_imm4_1_1to16 & Rd_GPR64 & sve_mul_pattern
 {
-	Rd_GPR64 = SVE_cntw(Rd_GPR64, sve_mul_pattern, sve_imm4_1_1to16:1);
+	Rd_GPR64 = SVE_cntw(sve_mul_pattern, sve_imm4_1_1to16:1);
 }
 
 # cntp_r_p_p.xml: CNTP variant SVE
@@ -1035,9 +1035,17 @@ is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1021=0b100000001110 & sve_
 # PATTERN x05203800/mask=xff3ffc00
 
 :dup Zd.T, Rn_GPR32xsp
-is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1021=0b100000001110 & sve_rn_0509 & sve_zd_0004 & Rn_GPR32xsp & Zd.T
+is sve_b_2431=0b00000101 & b_23=0 & sve_b_1021=0b100000001110 & sve_rn_0509 & sve_zd_0004 & Rn_GPR32xsp & Zd.T
 {
 	Zd.T = SVE_dup(Zd.T, Rn_GPR32xsp);
+}
+
+define pcodeop SVE_dup_s;
+
+:dup Zd.S, Rn_GPR32xsp
+is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1021=0b100000001110 & sve_rn_0509 & sve_zd_0004 & Rn_GPR32xsp & Zd.S
+{
+	Zd.S = SVE_dup_s(Rn_GPR32xsp);
 }
 
 # dup_z_zi.xml: DUP (indexed) variant SVE
@@ -3433,13 +3441,17 @@ is sve_b_2531=0b1100010 & sve_b_24=1 & sve_b_23=0 & sve_b_2122=0b01 & sve_imm5_1
 	Zd.D = SVE_ld1w(Zd.D, Pg3_z, Zn.D, sve_opt5_1_0to124);
 }
 
+define pcodeop SVE_ld1w_s_vl;
+define pcodeop SVE_ld1w_s_index;
+
 # ld1w_z_p_bi.xml: LD1W (scalar plus immediate) variant 32-bit element
 # PATTERN xa540a000/mask=xfff0e000
 
 :ld1w "{"^Zd.S^"}", Pg3_z, [Rn_GPR64xsp^sve_mul4_1_m8to7]
 is sve_b_2531=0b1010010 & sve_b_2224=0b101 & sve_b_21=0 & sve_b_20=0 & sve_imm4_1619 & sve_b_1315=0b101 & sve_pg_1012 & sve_rn_0509 & sve_zt_0004 & Rn_GPR64xsp & Pg3_z & Zd.S & sve_mul4_1_m8to7
 {
-	Zd.S = SVE_ld1w(Zd.S, Pg3_z, Rn_GPR64xsp, sve_mul4_1_m8to7);
+	local offset:8 = sext(sve_mul4_1_m8to7);
+	Zd.S = SVE_ld1w_s_vl(Pg3_z, Rn_GPR64xsp, offset);
 }
 
 # ld1w_z_p_bi.xml: LD1W (scalar plus immediate) variant 64-bit element
@@ -3457,7 +3469,7 @@ is sve_b_2531=0b1010010 & sve_b_2224=0b101 & sve_b_21=1 & sve_b_20=0 & sve_imm4_
 :ld1w "{"^Zd.S^"}", Pg3_z, [Rn_GPR64xsp, Rm_GPR64, "lsl #2"]
 is sve_b_2531=0b1010010 & sve_b_2224=0b101 & sve_b_21=0 & sve_rm_1620 & sve_b_1315=0b010 & sve_pg_1012 & sve_rn_0509 & sve_zt_0004 & Rn_GPR64xsp & Pg3_z & Zd.S & Rm_GPR64
 {
-	Zd.S = SVE_ld1w(Zd.S, Pg3_z, Rn_GPR64xsp, Rm_GPR64);
+	Zd.S = SVE_ld1w_s_index(Pg3_z, Rn_GPR64xsp, Rm_GPR64);
 }
 
 # ld1w_z_p_br.xml: LD1W (scalar plus scalar) variant 64-bit element
@@ -7305,13 +7317,25 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315
 	Pd.T = SVE_whilele(Pd.T, Rn_GPR32, Rm_GPR32);
 }
 
+# Active elements form a prefix. Compare its length with the current lane
+# count rather than incrementing a bound that can wrap at the scalar width.
+macro sveWhilelo(pd, first, limit, size) {
+	pd = SVE_whilelo(first, limit, size);
+	NG = first < limit;
+	ZR = !NG;
+	local bytes:8 = SVE_cntb(0x1f:1, 1:1);
+	local distance = limit - first;
+	CY = ZR || (zext(distance) < (bytes >> size));
+	OV = 0;
+}
+
 # whilelo_p_p_rr.xml: WHILELO variant SVE
 # PATTERN x25200c00/mask=xff20ec10
 
 :whilelo Pd.T, Rn_GPR64, Rm_GPR64
 is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315=0b000 & sve_sf_12=1 & sve_b_11=1 & sve_b_10=1 & sve_rn_0509 & sve_b_04=0 & sve_pd_0003 & Pd.T & Rn_GPR64 & Rm_GPR64
 {
-	Pd.T = SVE_whilelo(Pd.T, Rn_GPR64, Rm_GPR64);
+	sveWhilelo(Pd.T, Rn_GPR64, Rm_GPR64, sve_size_2223:1);
 }
 
 # whilelo_p_p_rr.xml: WHILELO variant SVE
@@ -7320,7 +7344,7 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315
 :whilelo Pd.T, Rn_GPR32, Rm_GPR32
 is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_21=1 & sve_rm_1620 & sve_b_1315=0b000 & sve_sf_12=0 & sve_b_11=1 & sve_b_10=1 & sve_rn_0509 & sve_b_04=0 & sve_pd_0003 & Pd.T & Rn_GPR32 & Rm_GPR32
 {
-	Pd.T = SVE_whilelo(Pd.T, Rn_GPR32, Rm_GPR32);
+	sveWhilelo(Pd.T, Rn_GPR32, Rm_GPR32, sve_size_2223:1);
 }
 
 # whilels_p_p_rr.xml: WHILELS variant SVE

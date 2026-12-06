@@ -1,7 +1,7 @@
 //! Unit tests for the `passthrough` option surface and the decisions the module
 //! makes without a function in front of it: which ranges a claim covers
 //! ([`overlaps_claim`]), which forwarded registers extend a
-//! settled argument list ([`extension`]), and the width a callee's body says it
+//! settled argument list ([`extension`], [`extension_past_gaps`]), and the width a callee's body says it
 //! consumes ([`crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead::live_input_width`]).
 //! The end-to-end behaviour is
 //! `tests/cli/passthrough-gives-a-forwarding-function-its-parameter.json` and
@@ -33,6 +33,7 @@ fn claim(sp: &Rc<AddrSpace>, off: u64, size: int4, args: &[u64], rets: &[u64]) -
     PassThroughClaim {
         body_touches: false,
         beside_own: false,
+        whole: false,
         addr: Address::new(Rc::clone(sp), off),
         size,
         arg_owners: args.iter().map(|&n| op(n)).collect(),
@@ -66,8 +67,10 @@ fn late_linking_preserves_existing_forwarded_register_claims() {
 
 #[test]
 fn option_parses_on_and_off_and_rejects_anything_else() {
-    assert!(OptionPassThrough.apply("on").unwrap().0);
-    assert!(!OptionPassThrough.apply("off").unwrap().0);
+    let parse = |v| OptionPassThrough.apply(v).map(|(on, imports, _)| (on, imports)).ok();
+    assert_eq!(parse("on"), Some((true, true)));
+    assert_eq!(parse("off"), Some((false, false)));
+    assert_eq!(parse("bodies"), Some((true, false)));
     assert!(OptionPassThrough.apply("args").is_err());
     assert_eq!(OptionPassThrough::NAME, "passthrough");
 }
@@ -111,6 +114,250 @@ fn a_return_claim_the_body_touches_leaves_call_site_trials_to_scoring() {
     assert!(holds_trials(&[claim(&sp, RAX, 4, &[], &[7])], &r0, 4), "an untouched return register is the claim's alone");
     touched.arg_owners.push(op(1));
     assert!(holds_trials(&[touched], &r0, 4), "a forwarded argument always holds its trials");
+}
+
+#[test]
+fn a_range_claimed_for_a_result_alone_has_nothing_else_reading_it() {
+    let sp = reg_space();
+    let rax = Address::new(Rc::clone(&sp), RAX);
+    assert!(result_alone(&[], false, false, &rax, 4));
+    assert!(result_alone(&[claim(&sp, RAX, 4, &[], &[7])], false, false, &rax, 4), "another result claim owns no argument");
+    assert!(result_alone(&[claim(&sp, RDI, 4, &[3], &[])], false, false, &rax, 4), "nor does an argument elsewhere");
+    assert!(!result_alone(&[claim(&sp, RAX, 4, &[3], &[])], false, false, &rax, 4), "a callee that takes it narrow owns the trial");
+    assert!(!result_alone(&[claim(&sp, RAX, 8, &[3], &[])], false, false, &rax, 4), "and one that takes the whole register names it already");
+    assert!(!result_alone(&[], true, false, &rax, 4), "the body's own read makes the range visible anyway");
+    assert!(!result_alone(&[], false, true, &rax, 4), "a RETURN that hands back the function's own value reads it narrow");
+}
+
+#[test]
+fn only_the_low_part_of_one_general_register_names_the_whole_register() {
+    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_GENERAL};
+    use crate::fspec::ParamEntry;
+    use kuna_base::space::{AddrSpaceManager, ConstantSpace, JoinSpace, VarnodeStorage};
+    const X0: u64 = 0x4000;
+    const X1: u64 = 0x4008;
+    const X2: u64 = 0x4010;
+    const X3: u64 = 0x4018;
+    const D0: u64 = 0x5000;
+    const WIN: u64 = 0x6000;
+    for big in [false, true] {
+        let sp = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "register", big, 8, 1, REG, 0, 0, 0));
+        let mut manage = AddrSpaceManager::new();
+        manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manage.insert_space(Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", big, 8, 1, 1, 0, 0, 0))).unwrap();
+        manage.insert_space(Rc::new(JoinSpace::new(2, big))).unwrap();
+        manage.insert_space(Rc::clone(&sp)).unwrap();
+        let piece = |off| VarnodeStorage { space: Some(Rc::clone(&sp)), offset: off, size: 8 };
+        let pair = manage.find_add_join(&[piece(X3), piece(X2)], 0).unwrap().get_unified().get_addr();
+        let join = Rc::clone(pair.get_space().unwrap());
+        let mut entries: Vec<ParamEntry> = Vec::new();
+        for (group, (class, space, base, size, align)) in [
+            (TYPECLASS_FLOAT, &sp, D0, 8, 0),
+            (TYPECLASS_GENERAL, &sp, WIN, 8, 4),
+            (TYPECLASS_GENERAL, &sp, X0, 8, 0),
+            (TYPECLASS_GENERAL, &sp, X1, 8, 0),
+            (TYPECLASS_GENERAL, &sp, X2, 8, 0),
+            (TYPECLASS_GENERAL, &sp, X3, 8, 0),
+            (TYPECLASS_GENERAL, &join, pair.get_offset(), 16, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let e = ParamEntry::seed(group as int4, class, Rc::clone(space), base, size, 1, align, 0, true, false, &entries, &manage)
+                .unwrap();
+            entries.push(e);
+        }
+        let at = |off: u64| Address::new(Rc::clone(&sp), off);
+        let (low, high) = if big { (4, 0) } else { (0, 4) };
+        assert_eq!(wider_register(&entries, &at(X0 + low), 4), Some((at(X0), 8)), "w0 is the low half of x0");
+        assert_eq!(wider_register(&entries, &at(X1 + low), 4), Some((at(X1), 8)), "and w1 of x1");
+        assert_eq!(wider_register(&entries, &at(X0), 8), None, "the whole register is no wider than itself");
+        assert_eq!(wider_register(&entries, &at(X0 + if big { 6 } else { 0 }), 2), Some((at(X0), 8)), "so is a quarter");
+        assert_eq!(wider_register(&entries, &at(X0 + if big { 7 } else { 0 }), 1), Some((at(X0), 8)), "and the low byte");
+        assert_eq!(wider_register(&entries, &at(X1 + if big { 7 } else { 0 }), 1), Some((at(X1), 8)), "of each register");
+        assert_eq!(wider_register(&entries, &at(X0 + if big { 0 } else { 7 }), 1), None, "the high byte is not what a narrow value occupies");
+        assert_eq!(wider_register(&entries, &at(X0 + 3), 1), None, "nor is a byte in the middle");
+        assert_eq!(wider_register(&entries, &at(D0 + if big { 7 } else { 0 }), 1), None, "a float register's low byte is left alone");
+        assert_eq!(wider_register(&entries, &at(WIN + if big { 3 } else { 0 }), 1), None, "as is a byte of an entry of two slots");
+        assert_eq!(wider_register(&entries, &at(X0 + high), 4), None, "the high half is not what a narrow value occupies");
+        assert_eq!(wider_register(&entries, &at(D0 + low), 4), None, "a float register is left alone");
+        assert_eq!(wider_register(&entries, &at(WIN + low), 4), None, "an entry of two slots is no single register");
+        assert_eq!(entries[6].justified_contain(&at(X2), 8), 0, "the pair's entry holds its low register justified");
+        assert_eq!(wider_register(&entries, &at(X2), 8), None, "a joined pair is no single register");
+    }
+}
+
+#[test]
+fn a_call_whose_inputs_are_settled_gets_no_whole_register_read() {
+    use crate::context::{ArchContext, TypeOp};
+    use kuna_base::space::{AddrSpaceManager, ConstantSpace, UniqueSpace};
+
+    let mut manage = AddrSpaceManager::new();
+    manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+    manage.insert_space(Rc::new(UniqueSpace::new(2, 0, false))).unwrap();
+    let ram = ram_space();
+    let reg = reg_space();
+    manage.insert_space(Rc::clone(&ram)).unwrap();
+    manage.insert_space(Rc::clone(&reg)).unwrap();
+    let mut data = Funcdata::new("f", "f", Rc::new(ArchContext::new(manage)), Address::new(ram, 0x1000), 0x10000000, 0).unwrap();
+    let target = data.new_constant(8, 0x2000);
+    let call = data.new_op(1, data.get_address().clone());
+    data.op_set_opcode(call, TypeOp::new(OpCode::CPUI_CALL, 0, "call".to_string()));
+    data.op_set_input(call, target, 0).unwrap();
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    data.op_insert(call, block, None);
+    let entry = data.get_address().clone();
+    data.push_call_specs(FuncCallSpecs::new(call, entry));
+    let rdi = Address::new(Rc::clone(&reg), RDI);
+
+    read_whole_register(&mut data, call, &rdi, 8);
+    assert_eq!(data.obank().get(call).unwrap().num_input(), 1, "a settled list is not added to");
+    assert_eq!(data.get_call_specs(0).active_input().get_num_trials(), 0);
+}
+
+/// A function at `ram:0x1000` with no ops.
+fn empty_function() -> Funcdata {
+    use crate::context::ArchContext;
+    use kuna_base::space::{AddrSpaceManager, ConstantSpace, UniqueSpace};
+
+    let mut manage = AddrSpaceManager::new();
+    manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+    manage.insert_space(Rc::new(UniqueSpace::new(2, 0, false))).unwrap();
+    let ram = ram_space();
+    manage.insert_space(Rc::clone(&ram)).unwrap();
+    manage.insert_space(reg_space()).unwrap();
+    Funcdata::new("f", "f", Rc::new(ArchContext::new(manage)), Address::new(ram, 0x1000), 0x10000000, 0).unwrap()
+}
+
+/// `out = CALL; mid = <opc> out; RETURN mid`, plus `extra` further readers of
+/// `out`, with one claim of `[RAX, RAX+1)` for the call's result.
+fn copied_result(opc: OpCode, mid_off: u64, mid_size: int4, extra: usize, edit: impl Fn(&mut PassThroughClaim)) -> (Funcdata, OpId, OpId, OpId) {
+    use crate::context::TypeOp;
+
+    let reg = reg_space();
+    let mut data = empty_function();
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    let pc = data.get_address().clone();
+    let al = Address::new(Rc::clone(&reg), RAX);
+
+    let call = data.new_op(1, pc.clone());
+    data.op_set_opcode(call, TypeOp::new(OpCode::CPUI_CALL, 0, "call".to_string()));
+    let target = data.new_constant(8, 0x2000);
+    data.op_set_input(call, target, 0).unwrap();
+    let out = data.new_varnode_out(1, &al, call).unwrap();
+    data.op_insert(call, block, None);
+
+    let mid_op = data.new_op(1, pc.clone());
+    data.op_set_opcode(mid_op, TypeOp::new(opc, 0, "mid".to_string()));
+    data.op_set_input(mid_op, out, 0).unwrap();
+    let mid = data.new_varnode_out(mid_size, &Address::new(Rc::clone(&reg), mid_off), mid_op).unwrap();
+    data.op_insert(mid_op, block, None);
+
+    for _ in 0..extra {
+        let other = data.new_op(1, pc.clone());
+        data.op_set_opcode(other, TypeOp::new(OpCode::CPUI_COPY, 0, "copy".to_string()));
+        data.op_set_input(other, out, 0).unwrap();
+        data.new_varnode_out(1, &Address::new(Rc::clone(&reg), RDI), other).unwrap();
+        data.op_insert(other, block, None);
+    }
+
+    let ret = data.new_op(2, pc);
+    data.op_set_opcode(ret, TypeOp::new(OpCode::CPUI_RETURN, 0, "return".to_string()));
+    let zero = data.new_constant(8, 0);
+    data.op_set_input(ret, zero, 0).unwrap();
+    data.op_set_input(ret, mid, 1).unwrap();
+    data.op_insert(ret, block, None);
+
+    let mut c = PassThroughClaim {
+        addr: al,
+        size: 1,
+        arg_owners: Vec::new(),
+        ret_owners: vec![call],
+        body_touches: false,
+        beside_own: false,
+        whole: true,
+    };
+    edit(&mut c);
+    data.kuna_set_passthrough_claims(vec![c]);
+    (data, call, mid_op, ret)
+}
+
+/// Does `ret` read `call`'s output itself, with `mid_op` gone?
+fn reads_result(data: &Funcdata, call: OpId, mid_op: OpId, ret: OpId) -> bool {
+    let out = data.obank().get(call).unwrap().get_out();
+    let direct = data.obank().get(ret).unwrap().get_in(1) == out;
+    let gone = data.obank().get(mid_op).is_none_or(|o| o.is_dead());
+    assert_eq!(direct, gone, "the copy goes exactly when the RETURN stops reading it");
+    direct
+}
+
+#[test]
+fn a_return_reads_a_claimed_whole_register_result_itself() {
+    let (mut data, call, copy, ret) = copied_result(OpCode::CPUI_COPY, RAX, 1, 0, |_| {});
+    return_result_directly(&mut data, call);
+    assert!(reads_result(&data, call, copy, ret));
+}
+
+#[test]
+fn a_copy_is_kept_unless_it_copies_a_claimed_whole_register_result_alone() {
+    let kept = |opc, off, size, extra, edit: &dyn Fn(&mut PassThroughClaim)| {
+        let (mut data, call, mid, ret) = copied_result(opc, off, size, extra, edit);
+        return_result_directly(&mut data, call);
+        !reads_result(&data, call, mid, ret)
+    };
+    assert!(kept(OpCode::CPUI_COPY, RAX, 1, 0, &|c| c.whole = false), "no whole-register read was planted for the claim");
+    assert!(kept(OpCode::CPUI_COPY, RAX, 1, 0, &|c| c.ret_owners.clear()), "another call produces the claimed result");
+    assert!(kept(OpCode::CPUI_COPY, RAX, 1, 0, &|c| c.size = 2), "the claim is of another width");
+    assert!(kept(OpCode::CPUI_COPY, RAX, 1, 0, &|c| c.addr = &c.addr + 1i64), "or of another range");
+    assert!(kept(OpCode::CPUI_INT_NEGATE, RAX, 1, 0, &|_| {}), "the reader is not a COPY");
+    assert!(kept(OpCode::CPUI_COPY, RDI, 1, 0, &|_| {}), "the COPY moves the result elsewhere");
+    assert!(kept(OpCode::CPUI_COPY, RAX, 1, 1, &|_| {}), "the result has another reader");
+}
+
+#[test]
+fn a_call_without_an_output_is_left_alone() {
+    let (mut data, call, copy, ret) = copied_result(OpCode::CPUI_COPY, RAX, 1, 0, |_| {});
+    let out = data.obank().get(call).unwrap().get_out().unwrap();
+    return_result_directly(&mut data, ret);
+    assert!(!reads_result(&data, call, copy, ret), "a RETURN produces nothing");
+    assert_eq!(data.lone_descend(out), Some(copy));
+}
+
+#[test]
+fn a_claimed_whole_register_result_finds_its_trial_behind_the_rest() {
+    use crate::fspec::ParamActive;
+    let sp = reg_space();
+    let at = |off: u64| Address::new(Rc::clone(&sp), off);
+    let mut active = ParamActive::new(false);
+    active.register_trial(&at(RAX), 7);
+    active.register_trial(&at(RAX + 7), 1);
+    assert_eq!(active.which_trial(&at(RAX + 7), 1), -1, "the upstream lookup stops at the first trial");
+    let mut c = claim(&sp, RAX + 7, 1, &[], &[5]);
+    c.whole = true;
+    let find = |c: &PassThroughClaim, call: u64, off: u64, size: int4| {
+        let mut data = empty_function();
+        data.kuna_set_passthrough_claims(vec![c.clone()]);
+        claimed_result_trial(&data, op(call), &active, &at(off), size)
+    };
+    assert_eq!(find(&c, 5, RAX + 7, 1), 1);
+    assert_eq!(find(&c, 6, RAX + 7, 1), -1, "another call's claim");
+    assert_eq!(find(&c, 5, RAX, 7), -1, "the rest of the register is not the claimed range");
+    assert_eq!(find(&c, 5, RAX + 7, 2), -1, "nor is a range of another width");
+    let mut narrow = c.clone();
+    narrow.whole = false;
+    assert_eq!(find(&narrow, 5, RAX + 7, 1), -1, "no whole-register read was planted for the claim");
+    let mut wide = c.clone();
+    wide.addr = at(RAX + 6);
+    wide.size = 2;
+    assert_eq!(find(&wide, 5, RAX + 6, 2), -1, "a claimed range no trial stands on exactly");
+    let mut other = ParamActive::new(false);
+    other.register_trial(&at(RAX), 8);
+    other.register_trial(&at(RAX + 7), 2);
+    let mut data = empty_function();
+    data.kuna_set_passthrough_claims(vec![c.clone()]);
+    assert_eq!(claimed_result_trial(&data, op(5), &other, &at(RAX + 7), 1), -1, "a trial of another size at the address");
 }
 
 fn facts(reads: Vec<(int4, u64, int4)>) -> CalleeEntryDead {
@@ -182,4 +429,59 @@ fn a_list_that_already_covers_or_contradicts_the_stated_one_is_left_alone() {
     assert!(extension(&regs(&sp, &[RDI, RSI]), &stated, &regs(&sp, &[RDI, RSI])).is_empty(), "sysinttostr after the sibling rescue");
     assert!(extension(&regs(&sp, &[RDI, RSI, RDX]), &stated, &regs(&sp, &[RDX])).is_empty(), "longer than stated");
     assert!(extension(&regs(&sp, &[RSI]), &stated, &regs(&sp, &[RSI])).is_empty(), "not a leading run");
+}
+
+const XMM0: u64 = 0x1200;
+const XMM1: u64 = 0x1220;
+
+fn file(k: &[u64], stated: &[u64]) -> Vec<Option<crate::dtype::type_class>> {
+    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_GENERAL};
+    stated.iter().map(|o| Some(if k.contains(o) { TYPECLASS_FLOAT } else { TYPECLASS_GENERAL })).collect()
+}
+
+#[test]
+fn an_unforwarded_float_register_does_not_stop_the_core_registers() {
+    let sp = reg_space();
+    let offs = [XMM0, RDI, RSI];
+    let files = file(&[XMM0, XMM1], &offs);
+    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDI, RSI]), |k| files[k], |_| true);
+    assert_eq!(got, vec![0, 1], "movq %xmm0,%rax in the callee: rdi and rsi are still where they were");
+    let offs = [XMM0, XMM1, RDI];
+    let files = file(&[XMM0, XMM1], &offs);
+    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[XMM1, RDI]), |k| files[k], |_| true);
+    assert_eq!(got, vec![1], "xmm1 without xmm0 sits in the wrong register; rdi does not");
+}
+
+#[test]
+fn a_gap_still_stops_its_own_register_file() {
+    let sp = reg_space();
+    let offs = [XMM0, RDI, RSI, RDX];
+    let files = file(&[XMM0], &offs);
+    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDI, RDX]), |k| files[k], |_| true);
+    assert_eq!(got, vec![0], "rsi is not forwarded: stop before rdx");
+}
+
+#[test]
+fn a_register_the_model_would_place_elsewhere_is_not_taken() {
+    let sp = reg_space();
+    let offs = [XMM0, RDX];
+    let files = file(&[XMM0], &offs);
+    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDX]), |k| files[k], |_| false);
+    assert!(got.is_empty(), "Windows x64: without xmm0 the pointer would arrive in rcx");
+    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDX]), |k| files[k], |kept| kept != [1]);
+    assert!(got.is_empty());
+}
+
+#[test]
+fn a_settled_list_is_extended_past_a_float_gap_only_in_order() {
+    let sp = reg_space();
+    let offs = [XMM0, RDI, RSI];
+    let files = file(&[XMM0], &offs);
+    let stated = regs(&sp, &offs);
+    let got = extension_past_gaps(&regs(&sp, &[RDI]), &stated, &regs(&sp, &[RSI]), |k| files[k], |_| true);
+    assert_eq!(got, vec![0], "the caller's own rdi, then the forwarded rsi");
+    let got = extension_past_gaps(&regs(&sp, &[RSI]), &stated, &regs(&sp, &[RDI]), |k| files[k], |_| true);
+    assert!(got.is_empty(), "rdi cannot follow a settled rsi");
+    let got = extension_past_gaps(&regs(&sp, &[RDI]), &stated, &regs(&sp, &[XMM0, RSI]), |k| files[k], |_| true);
+    assert_eq!(got, vec![1], "xmm0 cannot follow a settled rdi; rsi still can");
 }

@@ -67,6 +67,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kuna_base::address::Address;
 use kuna_base::space::{spacetype, AddrSpace};
@@ -77,16 +78,21 @@ use kuna_sleigh::translate::{AssemblyEmit, PcodeEmit, Translate};
 use object::read::{Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable};
 use object::SectionKind;
 
-use super::classify::classify;
+use super::classify::{absolute_branch_target, classify};
 use super::context::ContextPainter;
 use super::kuna_pcform::{Formed, PcForm};
 use super::kuna_picbase::{self, Ctx as PicCtx, PicBase};
 use super::kuna_picpool::{self, GotImage, Insn, PicPool};
 use super::kuna_pltstub::PltStubs;
+use super::kuna_ppcgotbase;
 use super::kuna_poolref::PoolImage;
 use super::kuna_regcarry::{self, Machine as CarryMachine};
+use super::kuna_calltable;
+use super::kuna_switchflow;
 use super::kuna_switchtable;
+use super::kuna_unreadtable;
 use super::model::{FlowKind, FlowType, RawOp};
+use crate::kuna_imageview::{ImageView, ObjectView};
 #[path = "kuna_prefixreuse.rs"]
 mod kuna_prefixreuse;
 
@@ -144,19 +150,20 @@ pub struct Xref {
     /// What kind of reference this is.
     pub kind: XrefKind,
     /// The referencing instruction's disassembly (`"CALL 0x00001030"`), empty if
-    /// the assembly emit produced nothing.
-    pub instruction: String,
+    /// the assembly emit produced nothing. Shared by every row with the same text.
+    pub instruction: Arc<str>,
 }
 
 /// Every reference edge the walk found, indexed both ways.
 pub struct XrefIndex {
-    /// Incoming edges, keyed by target VMA; sorted by source then kind.
-    by_target: BTreeMap<u64, Vec<Xref>>,
-    /// Outgoing edges, keyed by the referencing instruction's VMA.
-    by_source: BTreeMap<u64, Vec<Xref>>,
-    /// Outgoing edges, keyed by the entry of the function the source lies in;
-    /// sorted by target then source.
-    by_source_function: BTreeMap<u64, Vec<Xref>>,
+    /// Every edge once, sorted by target, then source, then kind, so a target's
+    /// incoming edges are one slice.
+    refs: Vec<Xref>,
+    /// Indices into `refs`, sorted by source, then target, then kind.
+    by_source: Vec<usize>,
+    /// Indices into `refs` keyed by the entry of the function the source lies
+    /// in; ascending, so sorted by target then source.
+    by_source_function: BTreeMap<u64, Vec<usize>>,
     /// Entry contexts proving each scoped `(instruction, target)` call edge.
     scoped_callers: BTreeMap<(u64, u64), BTreeSet<u64>>,
     /// Every instruction VMA the walk decoded (membership only).
@@ -170,6 +177,8 @@ pub struct XrefIndex {
     indirect_callers: BTreeSet<u64>,
     /// Forwarding veneers, keyed by function entry ([`veneer_at`]).
     veneers: BTreeMap<u64, Veneer>,
+    /// Verified ELF PLT stubs grouped by the function their relocation names.
+    export_plt: BTreeMap<u64, Vec<crate::loader::elf_plt::defined::Stub>>,
     /// The reverse of [`XrefIndex::veneers`]: a slot mapped to every veneer that
     /// forwards through it (normally one, but a program may emit several).
     veneers_of_slot: BTreeMap<u64, Vec<u64>>,
@@ -180,9 +189,15 @@ pub struct XrefIndex {
     flow: Option<FlowGraph>,
     /// Every jump table the walk read, in walk order.
     switches: Vec<SwitchTable>,
+    /// (kuna `unreadtable`) The decoded computed jumps on a register that the
+    /// walk read no table at, in address order, classified on demand
+    /// ([`XrefIndex::unread_tables`]).
+    unread: Vec<Unread>,
     /// The targets of decoded direct calls and branches that lie outside the
     /// sections the walk decodes.
     stopped: BTreeSet<u64>,
+    /// Lowest decoded direct call site for each focused, out-of-section target.
+    stopped_direct_calls: BTreeMap<u64, u64>,
 }
 
 /// Every decoded instruction and its intra-function successors, so each entry's
@@ -293,18 +308,37 @@ impl XrefIndex {
     /// veneer alias: another entry may use the same stub with a different base.
     pub fn add_scoped_call(&mut self, arch: &Architecture, function: u64, from: u64, to: u64) {
         self.scoped_callers.entry((from, to)).or_default().insert(function);
-        let instruction = self.by_source.get(&from).and_then(|r| r.first())
-            .map(|r| r.instruction.clone()).filter(|text| !text.is_empty())
+        let instruction = self.refs_from_instruction(from).first()
+            .map(|r| Arc::clone(&r.instruction)).filter(|text| !text.is_empty())
             .unwrap_or_else(|| arch.manage().get_default_code_space()
-                .map(|space| assembly(arch.translate(), from, space)).unwrap_or_default());
-        let edge = Xref { from, to, kind: XrefKind::Call, instruction };
-        for (edges, by_source) in [
-            (self.by_target.entry(to).or_default(), true),
-            (self.by_source.entry(from).or_default(), false),
-            (self.by_source_function.entry(function).or_default(), false),
-        ] {
-            edges.push(edge.clone());
-            sort_dedup(edges, by_source);
+                .map(|space| assembly(arch.translate(), from, space)).unwrap_or_default().into());
+        let at = self.insert(Xref { from, to, kind: XrefKind::Call, instruction });
+        let rows = self.by_source_function.entry(function).or_default();
+        if let Err(i) = rows.binary_search(&at) {
+            rows.insert(i, at);
+        }
+    }
+
+    /// The index of the `(from, to, kind)` row in `refs`, inserting `edge` when
+    /// there is none. Inserting shifts every later index, so this is for the rare
+    /// edge added after the walk.
+    fn insert(&mut self, edge: Xref) -> usize {
+        let key = (edge.to, edge.from, edge.kind);
+        match self.refs.binary_search_by_key(&key, |r| (r.to, r.from, r.kind)) {
+            Ok(at) => at,
+            Err(at) => {
+                for i in self.by_source.iter_mut().chain(self.by_source_function.values_mut().flatten()) {
+                    if *i >= at {
+                        *i += 1;
+                    }
+                }
+                let source_key = (edge.from, edge.to, edge.kind);
+                self.refs.insert(at, edge);
+                let refs = &self.refs;
+                let s = self.by_source.partition_point(|&i| (refs[i].from, refs[i].to, refs[i].kind) < source_key);
+                self.by_source.insert(s, at);
+                at
+            }
         }
     }
 
@@ -316,12 +350,16 @@ impl XrefIndex {
     /// Everything that references `vma` — call sites, branches, and data
     /// references — sorted by source VMA.
     pub fn refs_to(&self, vma: u64) -> &[Xref] {
-        self.by_target.get(&vma).map_or(&[], Vec::as_slice)
+        let lo = self.refs.partition_point(|r| r.to < vma);
+        let len = self.refs[lo..].iter().take_while(|r| r.to == vma).count();
+        &self.refs[lo..lo + len]
     }
 
     /// Every reference to an address in `range`, in target then source order.
     pub fn refs_into(&self, range: std::ops::Range<u64>) -> impl Iterator<Item = &Xref> {
-        self.by_target.range(range).flat_map(|(_, refs)| refs)
+        let lo = self.refs.partition_point(|r| r.to < range.start);
+        let len = self.refs[lo..].partition_point(|r| r.to < range.end);
+        self.refs[lo..lo + len].iter()
     }
 
     /// Everything that references the *callable* `vma` names, rather than the
@@ -337,7 +375,8 @@ impl XrefIndex {
     }
 
     /// [`refs_to`](Self::refs_to) over every member of `class`, minus the
-    /// members' own forwarding jumps; `class` is an [`alias_class`](Self::alias_class)
+    /// members' own forwarding jumps and any value that merely equals an ELF PLT
+    /// stub's or slot's address; `class` is an [`alias_class`](Self::alias_class)
     /// or an [`export_alias_class`](Self::export_alias_class).
     pub fn refs_to_class(&self, class: &BTreeSet<u64>) -> Vec<&Xref> {
         if class.len() == 1 {
@@ -349,14 +388,21 @@ impl XrefIndex {
         // veneer's exact instruction range and nothing wider: ordered containment
         // would swallow whatever code happens to follow the veneer in memory
         // before the next known entry, which is a real caller.
+        let stubs: Vec<_> = class.iter().filter_map(|m| self.export_plt.get(m)).flatten()
+            .filter(|s| class.contains(&s.entry) && class.contains(&s.slot))
+            .collect();
         let bodies: Vec<(u64, u64)> = class
             .iter()
             .filter_map(|m| self.veneers.get(m).map(|v| (*m, v.end)))
+            .chain(stubs.iter().map(|s| (s.entry, s.end)))
             .collect();
         let mut rows: Vec<&Xref> = Vec::new();
         for &member in class {
+            let stub_member = stubs.iter().any(|s| s.entry == member || s.slot == member);
             for r in self.refs_to(member) {
-                if bodies.iter().any(|&(lo, hi)| r.from >= lo && r.from < hi) {
+                if bodies.iter().any(|&(lo, hi)| r.from >= lo && r.from < hi)
+                    || (stub_member && r.kind == XrefKind::Data)
+                {
                     continue;
                 }
                 rows.push(r);
@@ -399,6 +445,10 @@ impl XrefIndex {
     /// value, never a shared name, and an unrelocated or undefined slot adds nothing.
     pub fn export_alias_class(&self, file: &object::File, entry: u64) -> BTreeSet<u64> {
         let mut class = self.alias_class(entry);
+        for stub in self.export_plt.get(&entry).into_iter().flatten() {
+            class.insert(stub.entry);
+            class.extend(self.alias_class(stub.slot));
+        }
         let (Some(relocs), Some(symbols)) = (file.dynamic_relocations(), file.dynamic_symbol_table())
         else {
             return class;
@@ -418,6 +468,11 @@ impl XrefIndex {
         class
     }
 
+    /// Whether a name query for this definition includes this ELF PLT entry.
+    pub fn is_export_stub(&self, definition: u64, address: u64) -> bool {
+        self.export_plt.get(&definition).is_some_and(|stubs| stubs.iter().any(|s| s.entry == address))
+    }
+
     /// The fixed pointer slot the forwarding veneer at `entry` jumps through, or
     /// `None` when `entry` is not a veneer.
     pub fn veneer_slot(&self, entry: u64) -> Option<u64> {
@@ -433,8 +488,9 @@ impl XrefIndex {
     }
 
     /// Everything the single instruction at `vma` references.
-    pub fn refs_from_instruction(&self, vma: u64) -> &[Xref] {
-        self.by_source.get(&vma).map_or(&[], Vec::as_slice)
+    pub fn refs_from_instruction(&self, vma: u64) -> Vec<&Xref> {
+        let lo = self.by_source.partition_point(|&i| self.refs[i].from < vma);
+        self.by_source[lo..].iter().map(|&i| &self.refs[i]).take_while(|r| r.from == vma).collect()
     }
 
     /// Everything the function entered at `entry` references: its callees, the
@@ -447,8 +503,9 @@ impl XrefIndex {
     pub fn refs_from_function(&self, entry: u64) -> Vec<&Xref> {
         self.by_source_function
             .get(&entry)
-            .map_or(Vec::new(), |refs| {
-                refs.iter()
+            .map_or(Vec::new(), |rows| {
+                rows.iter()
+                    .map(|&i| &self.refs[i])
                     .filter(|r| {
                         r.kind != XrefKind::Jump || self.function_containing(r.to) != Some(entry)
                     })
@@ -501,6 +558,12 @@ impl XrefIndex {
         self.stopped.iter().copied().filter(|to| !self.decoded.contains(to))
     }
 
+    /// A direct call site the walk decoded for an out-of-section focus address.
+    /// Call rows through import slots and inferred indirect calls cannot set it.
+    pub fn stopped_direct_call_site(&self, vma: u64) -> Option<u64> {
+        self.stopped_direct_calls.get(&vma).copied()
+    }
+
     /// How many distinct instructions the walk decoded.
     pub fn instruction_count(&self) -> usize {
         self.insns
@@ -547,6 +610,64 @@ impl XrefIndex {
     pub fn has_indirect_calls(&self, entry: u64) -> bool {
         self.indirect_callers.contains(&entry)
     }
+
+    /// (kuna `unreadtable`) Every decoded computed jump that indexes a table of
+    /// jump targets the walk read nothing from, in address order: a switch
+    /// whose base or range check it could not prove, or an unchecked table.
+    /// Whatever is reached only through one was not decoded, so a reference
+    /// made there is in no answer. A jump through a pointer, a forwarding
+    /// veneer and a return are not ones ([`super::kuna_unreadtable`]).
+    ///
+    /// With `entry`, only the ones dispatched from the function entered there,
+    /// by the ownership rule [`Self::refs_from_function`] buckets references
+    /// by. The jumps are classified here rather than by the walk, re-reading
+    /// the code above each from `file` through `arch` (the program the index
+    /// was built over), so a caller that never asks pays nothing.
+    pub fn unread_tables(&self, file: &object::File, arch: &Architecture, entry: Option<u64>) -> Vec<u64> {
+        self.unread_tables_in(&ObjectView::new(file), arch, entry)
+    }
+
+    /// [`Self::unread_tables`] over any image ([`ImageView`]).
+    pub fn unread_tables_in(&self, view: &dyn ImageView, arch: &Architecture, entry: Option<u64>) -> Vec<u64> {
+        let asked: Vec<&Unread> =
+            self.unread.iter().filter(|u| entry.is_none_or(|e| self.function_containing(u.at) == Some(e))).collect();
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let ptr_width = crate::kuna_imageview::pointer_width(view, arch);
+        let (Some(code_space), Some(pool), Some(image)) = (
+            arch.manage().get_default_code_space().map(Rc::clone),
+            PoolImage::new_in(view, ptr_width),
+            kuna_unreadtable::image_in(view, ptr_width),
+        ) else {
+            return Vec::new();
+        };
+        let translate = arch.translate();
+        let data_space = arch.manage().get_default_data_space().cloned();
+        let exec = super::ExecutableCoverage::from_view(view).ranges;
+        let mapped = range_union(crate::kuna_imageview::mapped_ranges(view));
+        let preserved = kuna_switchtable::preserved_registers(arch);
+        let sp = arch.manage().get_stack_space().and_then(|s| s.get_spacebase(0).ok());
+        let reach = kuna_unreadtable::Reach {
+            pool: &pool,
+            image: &image,
+            exec: &exec,
+            preserved: &preserved,
+            mapped: &mapped,
+            sp: sp.map(|b| kuna_switchtable::Key::Reg(b.offset, b.size)),
+            funcs: &self.funcs,
+        };
+        let decoded = |at: u64| self.decoded.contains(&at);
+        asked
+            .into_iter()
+            .filter(|u| {
+                let _selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, u.at, u.mode);
+                let ops = u.ops(arch);
+                kuna_unreadtable::indexes_table(translate, &code_space, data_space.as_ref(), &decoded, u.at, &ops, &reach)
+            })
+            .map(|u| u.at)
+            .collect()
+    }
 }
 
 /// One emitted p-code op, whole: the opcode, the output varnode, and every
@@ -556,9 +677,9 @@ impl XrefIndex {
 /// carry the addresses.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FullOp {
-    pub(super) opcode: OpCode,
-    pub(super) out: Option<VarnodeData>,
-    pub(super) ins: Vec<VarnodeData>,
+    pub(crate) opcode: OpCode,
+    pub(crate) out: Option<VarnodeData>,
+    pub(crate) ins: Vec<VarnodeData>,
 }
 
 /// A capturing [`PcodeEmit`] that keeps every emitted op whole.
@@ -637,13 +758,19 @@ impl AssemblyEmit for AsmCapture {
 /// prologue scan, and the drivers inject nothing there), so the seed set on that
 /// architecture is exactly the caller's inventory.
 pub fn discovery_seeds(file: &object::File, entries: &[u64], patterns: bool) -> Vec<u64> {
+    discovery_seeds_in(&ObjectView::new(file), entries, patterns)
+}
+
+/// [`discovery_seeds`] over any image. On a view with no object file the
+/// prologue starts are those in its code regions.
+pub fn discovery_seeds_in(view: &dyn ImageView, entries: &[u64], patterns: bool) -> Vec<u64> {
     let mut seeds: Vec<u64> = entries.to_vec();
-    if patterns && file.architecture() != object::Architecture::X86_64 {
-        let execs = crate::entry::executable_sections(file);
+    if patterns && view.architecture() != object::Architecture::X86_64 {
+        let execs = crate::kuna_imageview::executable_ranges(view);
         seeds.extend(
-            crate::entry::full_pattern_starts(file)
+            crate::entry::full_pattern_starts_in(view)
                 .into_iter()
-                .filter(|&vma| crate::entry::in_executable_section(&execs, vma)),
+                .filter(|&vma| execs.iter().any(|&(lo, hi)| vma >= lo && vma < hi)),
         );
     }
     seeds.sort_unstable();
@@ -668,7 +795,20 @@ pub fn build(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(file, arch, translate, seeds, &[], (&[], &[]), false)
+    build_in(&ObjectView::new(file), arch, translate, seeds)
+}
+
+/// [`build`] over any image ([`ImageView`]). What only an object file holds
+/// (mapping symbols, the GOT, a PIC base, decode-mode markers) is absent from
+/// a view without one, so those refinements stay off; the decode-mode context
+/// is whatever the loader painted.
+pub fn build_in(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+) -> XrefIndex {
+    descend(view, arch, translate, seeds, &[], (&[], &[]), false)
 }
 
 /// [`build`], also keeping the successor graph
@@ -681,7 +821,7 @@ pub fn build_measured(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(file, arch, translate, seeds, &[], (&[], &[]), true)
+    descend(&ObjectView::new(file), arch, translate, seeds, &[], (&[], &[]), true)
 }
 
 /// [`build`], plus the addresses the CALLER named.
@@ -703,7 +843,18 @@ pub fn build_with_focus(
     seeds: &[u64],
     focus: &[u64],
 ) -> XrefIndex {
-    descend(file, arch, translate, seeds, focus, (&[], &[]), false)
+    build_with_focus_in(&ObjectView::new(file), arch, translate, seeds, focus)
+}
+
+/// [`build_with_focus`] over any image ([`ImageView`]).
+pub fn build_with_focus_in(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+    focus: &[u64],
+) -> XrefIndex {
+    descend(view, arch, translate, seeds, focus, (&[], &[]), false)
 }
 
 /// [`build_with_focus`], where a focus address may also lie in one of
@@ -723,7 +874,7 @@ pub fn build_with_unflagged_focus(
     unflagged: &[(u64, u64)],
     declared: &[u64],
 ) -> XrefIndex {
-    descend(file, arch, translate, seeds, focus, (unflagged, declared), false)
+    descend(&ObjectView::new(file), arch, translate, seeds, focus, (unflagged, declared), false)
 }
 
 /// The walk behind every `build*`.
@@ -749,7 +900,7 @@ pub fn build_with_unflagged_focus(
 /// (kuna) On an ARM image a PLT stub's partial sums are not
 /// references, its slot is ([`super::kuna_pltstub`]).
 fn descend(
-    file: &object::File,
+    view: &dyn ImageView,
     arch: &Architecture,
     translate: &dyn Translate,
     seeds: &[u64],
@@ -761,14 +912,8 @@ fn descend(
         return empty();
     };
 
-    let exec: Vec<(u64, u64)> = {
-        let mut r: Vec<(u64, u64)> = crate::entry::executable_sections(file)
-            .into_iter()
-            .map(|(lo, hi, _data)| (lo, hi))
-            .collect();
-        r.sort_unstable();
-        r
-    };
+    let coverage = super::ExecutableCoverage::from_view(view);
+    let exec = &coverage.ranges;
     // A relocatable object is laid out synthetically by the loader, so the raw
     // `object` view's section addresses are pre-link and describe a different
     // address space than the seeds live in (`reloc_object::is_synthetically_laid_out`).
@@ -780,13 +925,16 @@ fn descend(
     let sections_are_runtime = !exec.is_empty() && seeds.iter().any(|&s| in_range(&exec_set, s));
     let stub_sites: HashSet<u64> =
         arch.loader_transfer_sites.iter().map(Address::get_offset).collect();
-    let mapped = if sections_are_runtime { range_union(mapped_ranges(file)) } else { Vec::new() };
+    let mapped = if sections_are_runtime { range_union(crate::kuna_imageview::mapped_ranges(view)) } else { Vec::new() };
 
     // Paint the decode-mode context (ARM `TMode` / MIPS `ISA_MODE`) before the
     // first decode, exactly as the Listing walk does — without it a Thumb
     // function reads as A32 garbage and its references are fiction. Empty (and
     // free) on x86-64 and every language with no decode-mode context.
-    let painter = ContextPainter::new(file, arch);
+    let painter = match view.object() {
+        Some(file) => ContextPainter::new(file, arch),
+        None => ContextPainter::empty(),
+    };
     if !painter.is_empty() {
         painter.paint_all(arch, &code_space);
     }
@@ -805,10 +953,13 @@ fn descend(
     // this can prove. Detected before the walk because the base a function
     // *inherits* is established in a different function's prologue -- see
     // `kuna_picbase`. `None` (every non-PIC target, every image with no GOT)
-    // leaves the walk below byte-identical to the pre-feature one.
-    let picbase: Option<(PicCtx, PicBase)> = if !mapped.is_empty() {
+    // leaves the walk below byte-identical to the pre-feature one. A 64-bit
+    // image forms PC-relative addresses directly (RIP-relative, ADRP), so only
+    // a 32-bit one pays for probing every seed's prologue.
+    let ptr_width = crate::kuna_imageview::pointer_width(view, arch);
+    let picbase: Option<(PicCtx, PicBase)> = if ptr_width != 8 && !mapped.is_empty() {
         PicCtx::new(arch, data_space.as_ref()).and_then(|ctx| {
-            kuna_picbase::detect(file, translate, &code_space, &ctx, &seed_set).map(|b| (ctx, b))
+            kuna_picbase::detect(view.object()?, translate, &code_space, &ctx, &seed_set).map(|b| (ctx, b))
         })
     } else {
         None
@@ -819,27 +970,47 @@ fn descend(
     // pool word can be followed to what it points at. `None` (an image with no
     // read-only mapped section, and every relocatable object, whose sections are
     // not the runtime ones) leaves every reference below exactly as it was.
-    let pool = if mapped.is_empty() { None } else { PoolImage::new(file) };
+    let pool = if mapped.is_empty() { None } else { PoolImage::new_in(view, ptr_width) };
+    let got_calls = if mapped.is_empty() { None } else {
+        view.object().and_then(|file| super::kuna_gotcall::GotCalls::new(file, arch, &exec_set))
+    };
     // (kuna) `picpool`: the GOT's file bytes, read through a PC-composed base.
-    let got = if mapped.is_empty() { None } else { GotImage::new(file) };
+    let got = if mapped.is_empty() { None } else { view.object().and_then(GotImage::new) };
     // (kuna) `pcform`: the addresses an instruction forms from its own address,
     // which the `checkOperands` floor must not drop. `None` unless the image
     // maps something below that floor. See [`super::kuna_pcform`].
-    let pcform = PcForm::new(file, pool.as_ref(), &mapped);
+    let pcform = PcForm::new(view, pool.as_ref(), &mapped);
     let max_entries = match arch.max_jumptable_size {
         0 => kuna_switchtable::DEFAULT_MAX_ENTRIES,
         n => n as usize,
     };
     let preserved = kuna_switchtable::preserved_registers(arch);
+    let named_set = std::cell::OnceCell::new();
+    let named = |at: u64| pool.as_ref().is_some_and(|p| named_set.get_or_init(|| p.code_named_in(view)).contains(&at));
+    // (kuna `switchextent`) A dispatch's function spans the seeds around it;
+    // its jump tables bound one no range check does (`kuna_switchextent`).
+    let function_tables = pool.as_ref().map(super::kuna_switchextent::FunctionTables::new);
+    let extent_entries = seed_set.clone();
+    let next_table = |from: u64, table: u64| {
+        let lo = extent_entries.range(..=from).next_back().copied()?;
+        let hi = extent_entries.range(from + 1..).next().copied();
+        function_tables.as_ref()?.next_after(translate, &code_space, data_space.as_ref(), &exec, lo, hi, table)
+    };
     let reach = kuna_switchtable::Reach {
         max_entries,
         preserved: &preserved,
+        settled: false,
+        named: Some(&named),
+        next_table: arch.switch_extent.then_some(&next_table),
+        entered: None,
     };
-    let arm = file.architecture() == object::Architecture::Arm;
+    let arm = view.architecture() == object::Architecture::Arm;
     let pic_image = pool.as_ref().map(|pool| kuna_picpool::Image {
         pool,
         mapped: &mapped,
-        extended: [".got", ".got.plt", ".dynamic"].iter().any(|name| file.section_by_name(name).is_some()),
+        extended: view
+            .object()
+            .is_some_and(|file| [".got", ".got.plt", ".dynamic"].iter().any(|name| file.section_by_name(name).is_some())),
         data_space: data_space.as_ref(),
         got: got.as_ref(),
         preserved: &preserved,
@@ -847,29 +1018,38 @@ fn descend(
     });
     // (kuna) `regcarry`: the register space a carried constant lives in.
     let carry_machine = CarryMachine::new(
-        file,
+        view,
         arch.manage().get_space_by_name("register"),
         data_space.as_ref(),
         &preserved,
         &mapped,
         pool.as_ref(),
+        ptr_width,
     );
+    let got_machine = pool.as_ref().filter(|pool| ptr_width == 4 && view.architecture() == object::Architecture::PowerPc && kuna_ppcgotbase::applies(pool, got.as_ref())).and_then(|pool| {
+        let extents = view.object().map(kuna_ppcgotbase::function_extents).unwrap_or_default();
+        kuna_ppcgotbase::Machine::new(arch.manage().get_space_by_name("register").cloned(), translate.get_register_data("r30").ok(), data_space.as_ref(), &preserved, pool, got.as_ref(), &mapped, extents)
+    });
+    let mut gotbase = kuna_ppcgotbase::GotBase::default();
     // (kuna) `picpool`: odd composed addresses held for the Thumb-bit decision.
     let mut thumb_refs: Vec<(u64, u64, XrefKind, String)> = Vec::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
+    // (kuna `calltable`) Indexed calls with no range check, read once the walk
+    // has settled so a table that runs into the next one stops at its cases.
+    let mut call_sites: Vec<(u64, VarnodeData)> = Vec::new();
     let thumb_tables = sections_are_runtime
-        .then(|| super::kuna_thumbswitch::HalfwordTables::new(file, data_space.clone(), max_entries))
+        .then(|| super::kuna_thumbswitch::HalfwordTables::new_in(view, data_space.clone(), max_entries, ptr_width))
         .flatten();
     let a32_tables = pool
         .as_ref()
-        .filter(|_| super::kuna_a32switch::applies(file, arch))
+        .filter(|_| super::kuna_a32switch::applies(view, arch))
         .map(|pool| super::kuna_a32switch::A32Tables::new(arch, pool));
 
     let preserve_bodies = sections_are_runtime
         && arch.analysis_funcstart_patterns
-        && file.architecture() == object::Architecture::Arm;
+        && view.architecture() == object::Architecture::Arm;
     let prologues = preserve_bodies && arch.analysis_armframes && arch.analysis_armframes_full;
     let mut st = State::new(&seed_set, measure || preserve_bodies);
 
@@ -877,7 +1057,7 @@ fn descend(
     let mut cap = FullCapture::default();
     let condskip = arm;
     let mut plt_stubs = arm
-        .then(|| PltStubs::for_file(file, data_space.as_ref(), &mapped))
+        .then(|| view.object().and_then(|file| PltStubs::for_file(file, data_space.as_ref(), &mapped)))
         .flatten();
     let mut raw: Vec<RawOp> = Vec::new();
 
@@ -891,7 +1071,7 @@ fn descend(
     let mut frame_cache = crate::aif::ArmFrames::default();
     let mut frame_partition = None;
     let mut walk_context = super::kuna_walkcontext::WalkContext::new(
-        prologues, translate, arch, &code_space, &exec,
+        prologues, translate, arch, &code_space, exec,
     );
     if arch.analysis_listing && arch.input_arm_isa_override {
         if let Some(context) = &mut walk_context {
@@ -929,6 +1109,7 @@ fn descend(
     // as a callee first stops at it, as it always has.
     let mut admitted: HashSet<u64> = HashSet::new();
     let mut stopped: BTreeSet<u64> = BTreeSet::new();
+    let mut stopped_direct_calls = BTreeMap::<u64, u64>::new();
 
     loop {
         // Drain known entries first, then merge recovered roots and focus addresses
@@ -938,7 +1119,7 @@ fn descend(
             Some(entry) => entry,
             None if prologues && !prologues_done => {
                 prologues_done = true;
-                let mut listing = partition_listing(&partition, &st.funcs, &exec);
+                let mut listing = partition_listing(&partition, &st.funcs, &coverage);
                 if gapwalk {
                     render_fingerprints(
                         &mut listing, &st.funcs, arch, translate, &code_space,
@@ -946,7 +1127,7 @@ fn descend(
                     );
                 }
                 let frames = crate::aif::raw_arm_frames(
-                    file, &listing, arch, translate, Rc::clone(&code_space), &exec, true, None,
+                    view, &listing, arch, translate, Rc::clone(&code_space), exec, true, None,
                 );
                 let found = frames.roots.clone();
                 frame_cache = frames;
@@ -1001,7 +1182,7 @@ fn descend(
                         let original = frame_partition.as_ref().unwrap();
                         let candidates = frame_candidates.iter().copied()
                             .filter(|root| st.funcs.contains(root)).collect();
-                        let mut corpus = partition_listing(&partition, &st.funcs, &exec);
+                        let mut corpus = partition_listing(&partition, &st.funcs, &coverage);
                         render_fingerprints(
                             &mut corpus, &st.funcs, arch, translate, &code_space,
                             &partition, fingerprint_contexts.as_ref(),
@@ -1066,7 +1247,9 @@ fn descend(
                             !sections_are_runtime || in_range(&exec_set, s)
                         }).collect();
                         st = State::new(&seed_set, measure || preserve_bodies);
+                        gotbase.reset();
                         waiting.clear();
+                        call_sites.clear();
                         func_queue = seed_set.iter().copied().collect();
                         frame_candidates = reconciled.into_iter().collect();
                         frame_modes = Some(super::kuna_framemode::FrameModes::new(&frame_candidates));
@@ -1081,6 +1264,7 @@ fn descend(
                         focused.clear();
                         admitted.clear();
                         stopped.clear();
+                        stopped_direct_calls.clear();
                         walked.clear();
                         if let Some(context) = &mut walk_context { context.reset(); }
                         partition.clear();
@@ -1100,12 +1284,62 @@ fn descend(
                         &code_space,
                         &partition,
                         &st.funcs,
-                        &exec,
+                        &coverage,
                         fingerprint_contexts.as_ref(),
                         frame_partition.as_ref(),
-                        Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_object(file, &exec)),
+                        Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
                     );
                     pending_focus.extend(found.into_iter().rev());
+                    continue;
+                }
+                // (kuna `calltable`) Nothing fell into these dispatches: a
+                // pointer table with no range check above it is a call table
+                // or nothing.
+                None if arch.analysis_calltable && !waiting.is_empty() && pool.is_some() => {
+                    let settled = kuna_switchtable::Reach { settled: true, ..reach };
+                    let mut left: Vec<_> = waiting.drain().flat_map(|(_, sites)| sites).collect();
+                    left.sort_unstable_by_key(|&(vma, ..)| vma);
+                    for (vma, _, branch) in left {
+                        let read = kuna_switchtable::register_targets(
+                            translate, &code_space, data_space.as_ref(), &|a| st.decoded.contains(&a), vma, &branch,
+                            pool.as_ref().unwrap(), &exec, &settled,
+                        );
+                        if !read.unbounded {
+                            continue;
+                        }
+                        let run = kuna_calltable::call_table_run(read.cases, arm, |t| {
+                            st.decoded.contains(&t) && !st.funcs.contains(&t)
+                        });
+                        if !kuna_calltable::is_call_table(&run, true, |t| st.funcs.contains(&t)) {
+                            continue;
+                        }
+                        let text = assembly(translate, vma, &code_space);
+                        for t in run.into_iter().collect::<BTreeSet<u64>>() {
+                            st.file(vma, t, XrefKind::Call, &text);
+                            if st.funcs.insert(t) {
+                                func_queue.push_back(t);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                None if !call_sites.is_empty() && pool.is_some() => {
+                    for (vma, callind) in std::mem::take(&mut call_sites) {
+                        let read = kuna_switchtable::register_targets(
+                            translate, &code_space, data_space.as_ref(), &|a| st.decoded.contains(&a), vma, &callind,
+                            pool.as_ref().unwrap(), &exec, &reach,
+                        );
+                        let run = kuna_calltable::call_table_run(read.cases, arm, |t| {
+                            st.decoded.contains(&t) && !st.funcs.contains(&t)
+                        });
+                        let text = assembly(translate, vma, &code_space);
+                        for t in run.into_iter().collect::<BTreeSet<u64>>() {
+                            st.file(vma, t, XrefKind::Call, &text);
+                            if st.funcs.insert(t) {
+                                func_queue.push_back(t);
+                            }
+                        }
+                    }
                     continue;
                 }
                 None => {
@@ -1151,7 +1385,7 @@ fn descend(
                 let mut read = kuna_switchtable::TableRead::default();
                 if let Some(tables) = &a32_tables {
                     let decoded = |at: u64| st.decoded.contains(&at);
-                    read = tables.targets(translate, &code_space, &exec, &decoded, vma);
+                    read = tables.targets(translate, &code_space, exec, &decoded, vma);
                 }
                 let predicated = a32_tables.is_some() && is_predicated(translate, &code_space, vma);
                 if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() && !predicated {
@@ -1159,16 +1393,16 @@ fn descend(
                         translate,
                         &code_space,
                         data_space.as_ref(),
-                        &st.decoded,
+                        &st,
                         vma,
                         Some(&branch),
                         p,
-                        &exec,
+                        exec,
                         &reach,
                         thumb_tables.as_ref(),
                     );
                 }
-                if read.cases.is_empty() && read.stated.is_none() {
+                if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
                     if let Some(gap) = read.gap {
                         waiting.entry(gap).or_default().push((vma, mode, branch));
                     }
@@ -1177,6 +1411,9 @@ fn descend(
                 let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
                 st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
                 picpool.cases(vma, &read.cases);
+                if got_machine.is_some() {
+                    gotbase.cases(vma, &read.cases);
+                }
                 insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
             }
             insn_queue.pop_front()
@@ -1243,6 +1480,20 @@ fn descend(
                 };
                 c.fall_through = None;
                 c.flows.clear();
+                c.call_count = 0;
+            }
+            let proven_call = if c.flow.is_call && c.calls().is_empty() {
+                got_calls.as_ref().zip(data_space.as_ref())
+                    .and_then(|(calls, data)| calls.target(cap.ops(), data))
+            } else {
+                None
+            };
+            let proven_call = proven_call.filter(|_| {
+                !super::kuna_gotcall::has_stated_callee(arch, &code_space, vma)
+            });
+            if let Some((_, target)) = proven_call {
+                c.flows.insert(0, target);
+                c.call_count = 1;
             }
             let skip = a32_tables.as_ref().and_then(|_| c.predicated_skip(vma, len));
             let mut condition = condskip.then(|| c.condition_skip(&raw, vma, len)).flatten();
@@ -1251,9 +1502,7 @@ fn descend(
             }
             if let Some(flow) = st.flow.as_mut() {
                 flow.insns.push((vma, len, c.fall_through.is_some()));
-                if !c.flow.is_call {
-                    flow.jumps.extend(c.flows.iter().map(|&to| (vma, to)));
-                }
+                flow.jumps.extend(c.branches().iter().map(|&to| (vma, to)));
             }
             let formed = pcform.as_ref().map_or_else(Formed::default, |p| p.formed(vma, len));
             let mut drefs = if mapped.is_empty() {
@@ -1263,6 +1512,9 @@ fn descend(
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
                 data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed)
             };
+            if let Some((slot, _)) = proven_call {
+                super::kuna_gotcall::resolved_slot_reads(&mut drefs, slot);
+            }
             // (kuna) `regcarry`: the address a register pair forms across
             // instructions. See [`super::kuna_regcarry`].
             if let Some(m) = &carry_machine {
@@ -1270,7 +1522,7 @@ fn descend(
                     vma,
                     ops: cap.ops(),
                     fall: c.fall_through,
-                    branches: if c.flow.is_call { &[] } else { &c.flows },
+                    branches: c.branches(),
                     calls: c.flow.is_call,
                     formed,
                 });
@@ -1284,10 +1536,13 @@ fn descend(
                     len,
                     fall: c.fall_through,
                     ops: cap.ops(),
-                    branches: if c.flow.is_call { &[] } else { &c.flows },
+                    branches: c.branches(),
                 };
                 picpool.step(img, insn, || insn_queue.iter().map(|&(at, _)| at).collect())
             });
+            if let Some(m) = &got_machine {
+                gotbase.step(m, vma, len as u32, c.fall_through, c.branches(), cap.ops());
+            }
             let pointer = seeded.and_then(|word| {
                 let i = drefs.iter().position(|&r| r == (word, XrefKind::Data))?;
                 Some(drefs.remove(i).0)
@@ -1319,20 +1574,31 @@ fn descend(
                 st.indirect_call_sites.insert(vma);
             }
 
-            for &target in &c.flows {
-                let kind = if c.flow.is_call { XrefKind::Call } else { XrefKind::Jump };
-                if condition == Some(target) {
+            for (index, &target) in c.flows.iter().enumerate() {
+                let is_call = index < c.call_count;
+                let kind = if is_call { XrefKind::Call } else { XrefKind::Jump };
+                let outside_walk = sections_are_runtime && !in_range(&exec_set, target);
+                if !is_call && condition == Some(target) {
                     condition = None;
                     if c.fall_through.is_none() {
                         st.skips.push((vma, target, entry, mode));
                     }
-                } else if condskip || Some(target) != skip {
+                } else if is_call || condskip || Some(target) != skip {
                     st.file(vma, target, kind, &text);
+                    if outside_walk && is_call && focus.contains(&target)
+                        && raw.iter().any(|op| {
+                            op.opcode == OpCode::CPUI_CALL && absolute_branch_target(op) == Some(target)
+                        })
+                    {
+                        stopped_direct_calls.entry(target)
+                            .and_modify(|site| *site = (*site).min(vma))
+                            .or_insert(vma);
+                    }
                 }
-                if sections_are_runtime && !in_range(&exec_set, target) {
+                if outside_walk {
                     stopped.insert(target);
                 }
-                if c.flow.is_call {
+                if is_call {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
                     if let Some(context) = &mut walk_context { context.called(target, target_mode); }
@@ -1342,6 +1608,9 @@ fn descend(
                 } else {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
+                    if pool.is_some() {
+                        st.entries.record(target, vma);
+                    }
                     insn_queue.push_back((target, target_mode));
                 }
             }
@@ -1362,7 +1631,7 @@ fn descend(
                 if let Some(p) = pool.as_ref() {
                     let a32 = a32_tables.as_ref().map_or_else(kuna_switchtable::TableRead::default, |tables| {
                         let decoded = |at: u64| st.decoded.contains(&at);
-                        tables.decoded_targets(translate, &code_space, &exec, &decoded, vma, cap.ops(), len)
+                        tables.decoded_targets(translate, &code_space, exec, &decoded, vma, cap.ops(), len)
                     });
                     let branch = cap
                         .ops()
@@ -1374,13 +1643,14 @@ fn descend(
                         waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
                     }
                     let unpredicated = c.flows.is_empty();
+                    let mut unbounded = false;
                     for &(base, kind) in &drefs {
                         if unpredicated && kind == XrefKind::Data && stated.is_none() && a32.gap.is_none() {
                             cases.extend(kuna_switchtable::targets(
                                 base,
                                 vma,
                                 p,
-                                &exec,
+                                exec,
                                 None,
                                 max_entries,
                             ));
@@ -1394,11 +1664,11 @@ fn descend(
                             translate,
                             &code_space,
                             data_space.as_ref(),
-                            &st.decoded,
+                            &st,
                             vma,
                             branch,
                             p,
-                            &exec,
+                            exec,
                             &reach,
                             thumb_tables.as_ref(),
                         );
@@ -1408,6 +1678,7 @@ fn descend(
                             }
                         }
                         (cases, stated) = (read.cases, read.stated);
+                        unbounded = read.unbounded;
                     }
                     // A dispatch that names no address rendered nothing above,
                     // and a row whose instruction column is blank does not say
@@ -1415,9 +1686,60 @@ fn descend(
                     if !cases.is_empty() && text.is_empty() {
                         text = assembly(translate, vma, &code_space);
                     }
-                    st.take_switch(vma, entry, &cases, stated, max_entries, &text);
-                    picpool.cases(vma, &cases);
-                    insn_queue.extend(cases.iter().map(|&target| (target, mode)));
+                    // (kuna `calltable`) A table whose distinct targets are other
+                    // functions' entries (40% of a checked table, all of an
+                    // unchecked one) dispatches tail calls, not cases of this
+                    // function.
+                    if unbounded && arch.analysis_calltable {
+                        cases = kuna_calltable::call_table_run(cases, arm, |t| {
+                            st.decoded.contains(&t) && !st.funcs.contains(&t)
+                        });
+                    }
+                    let call_table = arch.analysis_calltable
+                        && kuna_calltable::is_call_table(&cases, stated.is_none(), |t| st.funcs.contains(&t) && t != entry);
+                    if call_table {
+                        for t in cases.iter().copied().collect::<BTreeSet<u64>>() {
+                            st.file(vma, t, XrefKind::Call, &text);
+                            if st.funcs.insert(t) {
+                                func_queue.push_back(t);
+                            }
+                        }
+                    } else if !unbounded {
+                        st.take_switch(vma, entry, &cases, stated, max_entries, &text);
+                        picpool.cases(vma, &cases);
+                        if got_machine.is_some() {
+                            gotbase.cases(vma, &cases);
+                        }
+                        insn_queue.extend(cases.iter().map(|&target| (target, mode)));
+                    }
+                    let unread = !call_table && (unbounded || cases.is_empty());
+                    if branch.is_some_and(|b| unread && kuna_switchtable::key_of(b, data_space.as_ref()).is_some()) {
+                        st.unread.push(Unread::new(vma, mode, cap.ops()));
+                    }
+                }
+            }
+            // (kuna `calltable`) An indexed call through a table of function
+            // pointers calls every entry of the table.
+            if arch.analysis_calltable && c.flows.is_empty() && c.flow.is_computed && c.flow.is_call {
+                let callind = cap.ops().iter().find(|o| o.opcode == OpCode::CPUI_CALLIND).and_then(|o| o.ins.first());
+                if let (Some(p), Some(callind)) = (pool.as_ref(), callind) {
+                    let mut read = kuna_switchtable::register_targets(
+                        translate, &code_space, data_space.as_ref(), &|a| st.decoded.contains(&a), vma, callind, p, &exec, &reach,
+                    );
+                    if read.stated.is_none() && !read.cases.is_empty() {
+                        call_sites.push((vma, callind.clone()));
+                        read.cases.clear();
+                    }
+                    read.cases.retain(|&t| !(arm && t & 1 == 1));
+                    if !read.cases.is_empty() && text.is_empty() {
+                        text = assembly(translate, vma, &code_space);
+                    }
+                    for t in read.cases.into_iter().collect::<BTreeSet<u64>>() {
+                        st.file(vma, t, XrefKind::Call, &text);
+                        if st.funcs.insert(t) {
+                            func_queue.push_back(t);
+                        }
+                    }
                 }
             }
 
@@ -1504,9 +1826,13 @@ fn descend(
             st.file(vma, to, kind, &text);
         }
     }
-    for (vma, page) in st.carry.superseded(&st.funcs) {
-        st.unfile(vma, page, XrefKind::Data);
+    if let Some(m) = &got_machine {
+        for (vma, to, kind) in gotbase.finish(m, &st.funcs) {
+            st.file(vma, to, kind, &assembly(translate, vma, &code_space));
+        }
     }
+    let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
+    st.unfile_data(&superseded);
     // A focus address that did not decode is not a function: recording it as one
     // would answer `sub_<addr>` for a byte in the middle of a string.
     for f in focused {
@@ -1517,7 +1843,7 @@ fn descend(
     // (kuna) `picpool`: a Thumb pointer is its entry with bit 0 set. See
     // [`thumb_target`].
     if !thumb_refs.is_empty() {
-        let markers = mapping_markers(file);
+        let markers = view.object().map(mapping_markers).unwrap_or_default();
         for (vma, to, kind, text) in thumb_refs {
             let to = thumb_target(to, &st, &markers);
             st.file(vma, to, kind, &text);
@@ -1552,10 +1878,14 @@ fn descend(
     }
 
     let mut index = st.finish(veneers, preserve_bodies);
+    for stub in view.object().map(crate::loader::elf_plt::defined::stubs).unwrap_or_default() {
+        index.export_plt.entry(stub.definition).or_default().push(stub);
+    }
     if !measure {
         index.flow = None;
     }
     index.stopped = stopped;
+    index.stopped_direct_calls = stopped_direct_calls;
     index
 }
 
@@ -1585,7 +1915,7 @@ fn gap_entries(
     code_space: &Rc<AddrSpace>,
     partition: &[(u64, u32)],
     funcs: &BTreeSet<u64>,
-    exec: &[(u64, u64)],
+    coverage: &super::ExecutableCoverage,
     contexts: Option<&super::kuna_fingerprintcontext::FingerprintContexts>,
     frame: Option<&super::Listing>,
     bracket: Option<&crate::aif::kuna_aifbracket::BracketEvidence>,
@@ -1593,7 +1923,7 @@ fn gap_entries(
     if funcs.len() < AIF_MIN_FUNCTIONS || partition.is_empty() {
         return Vec::new();
     }
-    let mut listing = partition_listing(partition, funcs, exec);
+    let mut listing = partition_listing(partition, funcs, coverage);
     let _probe = crate::aif::arm_gap_probe_scope(translate);
     render_fingerprints(&mut listing, funcs, arch, translate, code_space, partition, contexts);
     let poolslide = (arch.analysis_aifpoolslide && crate::loadimage_object::is_arm32_language(&arch.archid))
@@ -1625,12 +1955,11 @@ fn render_frame_flow(listing: &mut super::Listing, state: &State) {
             listing.insns.get_mut(&from).unwrap().flows.push(to);
         }
     }
-    for (&from, refs) in &state.by_source {
-        for call in refs.iter().filter(|r| r.kind == XrefKind::Call) {
-            let insn = listing.insns.get_mut(&from).unwrap();
-            insn.flow.is_call = true;
-            insn.flows.push(call.to);
-        }
+    for call in state.refs.iter().filter(|r| r.kind == XrefKind::Call) {
+        let insn = listing.insns.get_mut(&call.from).unwrap();
+        insn.flow.is_call = true;
+        insn.flows.insert(insn.call_count as usize, call.to);
+        insn.call_count += 1;
     }
 }
 
@@ -1671,7 +2000,7 @@ fn partition_covers(partition: &BTreeMap<u64, u32>, vma: u64) -> bool {
 fn partition_listing(
     partition: &[(u64, u32)],
     funcs: &BTreeSet<u64>,
-    exec: &[(u64, u64)],
+    coverage: &super::ExecutableCoverage,
 ) -> super::Listing {
     let mut insns = super::kuna_insnstore::InstructionStore::default();
     for &(addr, len) in partition {
@@ -1680,6 +2009,7 @@ fn partition_listing(
             super::Insn {
                 addr,
                 len,
+                call_count: 0,
                 fall_through: None,
                 flow: super::FlowType::default(),
                 flows: Vec::new(),
@@ -1706,7 +2036,7 @@ fn partition_listing(
                 )
             })
             .collect(),
-        exec.to_vec(),
+        coverage.clone(),
     )
 }
 
@@ -1776,8 +2106,11 @@ fn veneer_at(
 
 /// The accumulating state of [`build`].
 struct State {
-    by_target: BTreeMap<u64, Vec<Xref>>,
-    by_source: BTreeMap<u64, Vec<Xref>>,
+    /// Every row filed, in filing order; sorted and deduplicated once, in
+    /// [`State::finish`].
+    refs: Vec<Xref>,
+    /// The instruction texts the rows share.
+    texts: HashSet<Arc<str>>,
     /// Membership only (the `VisitStat` dedup), so it is hashed rather than
     /// ordered: it is probed once per successor edge over the whole program.
     decoded: HashSet<u64>,
@@ -1798,13 +2131,53 @@ struct State {
     /// files a `Jump` only when `to` is then another function's entry, and only
     /// then is `from` rendered, in the `mode` the walk decoded it in.
     skips: Vec<(u64, u64, u64, Option<u32>)>,
+    /// (kuna `switchflow`) The decoded branches and switch cases into each
+    /// address, for the table reads that step back across a block boundary.
+    entries: kuna_switchflow::Entries,
+    /// (kuna `unreadtable`) The computed jumps no read resolved when decoded;
+    /// [`State::finish`] keeps the ones no later read did.
+    unread: Vec<Unread>,
+}
+
+/// (kuna `unreadtable`) A decoded computed jump on a register that no read
+/// resolved to a table: its address, decode mode and p-code, each varnode
+/// held as (space index, offset, size) so the index stays shareable across
+/// threads.
+pub(super) struct Unread {
+    pub(super) at: u64,
+    pub(super) mode: Option<u32>,
+    ops: Vec<(OpCode, Option<Slot>, Vec<Slot>)>,
+}
+
+type Slot = (i32, u64, u32);
+
+impl Unread {
+    fn new(at: u64, mode: Option<u32>, ops: &[FullOp]) -> Self {
+        let slot = |vn: &VarnodeData| (vn.space.as_ref().map_or(-1, |s| s.get_index()), vn.offset, vn.size);
+        let ops = ops.iter().map(|op| (op.opcode, op.out.as_ref().map(slot), op.ins.iter().map(slot).collect())).collect();
+        Unread { at, mode, ops }
+    }
+
+    /// The p-code again, its spaces looked up in `arch`.
+    pub(super) fn ops(&self, arch: &Architecture) -> Vec<FullOp> {
+        let manage = arch.manage();
+        let vn = |&(space, offset, size): &Slot| VarnodeData {
+            space: (space >= 0).then(|| manage.get_space(space).cloned()).flatten(),
+            offset,
+            size,
+        };
+        self.ops
+            .iter()
+            .map(|(opcode, out, ins)| FullOp { opcode: *opcode, out: out.as_ref().map(vn), ins: ins.iter().map(vn).collect() })
+            .collect()
+    }
 }
 
 impl State {
     fn new(seeds: &BTreeSet<u64>, keep_flow: bool) -> Self {
         Self {
-            by_target: BTreeMap::new(),
-            by_source: BTreeMap::new(),
+            refs: Vec::new(),
+            texts: HashSet::new(),
             decoded: HashSet::new(),
             funcs: seeds.clone(),
             indirect_call_sites: BTreeSet::new(),
@@ -1816,6 +2189,8 @@ impl State {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         }
     }
 
@@ -1845,29 +2220,29 @@ impl State {
             flow.jumps.extend(cases.iter().map(|&to| (vma, to)));
         }
         for &target in cases {
+            self.entries.record(target, vma);
             self.carry.enter(target);
             self.file(vma, target, XrefKind::Jump, text);
         }
     }
 
     fn file(&mut self, from: u64, to: u64, kind: XrefKind, instruction: &str) {
-        let r = Xref { from, to, kind, instruction: instruction.to_string() };
-        self.by_target.entry(to).or_default().push(r.clone());
-        self.by_source.entry(from).or_default().push(r);
-    }
-
-    /// Withdraw every `from -> to` row of `kind`.
-    fn unfile(&mut self, from: u64, to: u64, kind: XrefKind) {
-        let withdraw = |map: &mut BTreeMap<u64, Vec<Xref>>, key: u64| {
-            if let Some(refs) = map.get_mut(&key) {
-                refs.retain(|r| (r.from, r.to, r.kind) != (from, to, kind));
-                if refs.is_empty() {
-                    map.remove(&key);
-                }
+        let instruction = match self.texts.get(instruction) {
+            Some(text) => Arc::clone(text),
+            None => {
+                let text: Arc<str> = instruction.into();
+                self.texts.insert(Arc::clone(&text));
+                text
             }
         };
-        withdraw(&mut self.by_source, from);
-        withdraw(&mut self.by_target, to);
+        self.refs.push(Xref { from, to, kind, instruction });
+    }
+
+    /// Withdraw every `Data` row whose `(from, to)` is in `pairs`, in one pass.
+    fn unfile_data(&mut self, pairs: &HashSet<(u64, u64)>) {
+        if !pairs.is_empty() {
+            self.refs.retain(|r| r.kind != XrefKind::Data || !pairs.contains(&(r.from, r.to)));
+        }
     }
 
     /// Use the same owners for incoming rows, outgoing buckets and computed calls.
@@ -1884,35 +2259,42 @@ impl State {
             || self.funcs.range(..=vma).next_back().copied(),
             |owners| owners.get(&vma).copied(),
         );
-        let mut by_source_function: BTreeMap<u64, Vec<Xref>> = BTreeMap::new();
-        for (&from, refs) in &self.by_source {
-            let Some(entry) = owner(from) else {
-                continue;
-            };
-            by_source_function.entry(entry).or_default().extend(refs.iter().cloned());
+        let mut refs = std::mem::take(&mut self.refs);
+        refs.sort_by_key(|r| (r.to, r.from, r.kind));
+        refs.dedup_by_key(|r| (r.to, r.from, r.kind));
+        refs.shrink_to_fit();
+        let mut by_source: Vec<usize> = (0..refs.len()).collect();
+        by_source.sort_unstable_by_key(|&i| (refs[i].from, refs[i].to, refs[i].kind));
+        let mut by_source_function: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for run in by_source.chunk_by(|&a, &b| refs[a].from == refs[b].from) {
+            if let Some(entry) = owner(refs[run[0]].from) {
+                by_source_function.entry(entry).or_default().extend_from_slice(run);
+            }
+        }
+        for rows in by_source_function.values_mut() {
+            rows.sort_unstable();
         }
         let indirect_callers: BTreeSet<u64> = self
             .indirect_call_sites
             .iter()
             .filter_map(|from| owner(*from))
             .collect();
-        for refs in self.by_target.values_mut() {
-            sort_dedup(refs, /* by_source = */ true);
-        }
-        for refs in self.by_source.values_mut() {
-            sort_dedup(refs, /* by_source = */ false);
-        }
-        for refs in by_source_function.values_mut() {
-            sort_dedup(refs, /* by_source = */ false);
-        }
         let insns = self.decoded.len();
         let mut veneers_of_slot: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for (&entry, v) in &veneers {
             veneers_of_slot.entry(v.slot).or_default().push(entry);
         }
+        let read: BTreeSet<u64> = self.switches.iter().map(|s| s.dispatch).collect();
+        let called: BTreeSet<u64> = self.unread.iter().map(|u| u.at).collect();
+        let called: BTreeSet<u64> =
+            refs.iter().filter(|r| r.kind == XrefKind::Call && called.contains(&r.from)).map(|r| r.from).collect();
+        let mut unread = std::mem::take(&mut self.unread);
+        unread.retain(|u| !read.contains(&u.at) && !called.contains(&u.at) && self.decoded.contains(&u.at));
+        unread.sort_by_key(|u| u.at);
+        unread.dedup_by_key(|u| u.at);
         XrefIndex {
-            by_target: self.by_target,
-            by_source: self.by_source,
+            refs,
+            by_source,
             by_source_function,
             scoped_callers: BTreeMap::new(),
             decoded: self.decoded,
@@ -1920,11 +2302,14 @@ impl State {
             body_owners,
             indirect_callers,
             veneers,
+            export_plt: BTreeMap::new(),
             veneers_of_slot,
             insns,
             flow: self.flow,
             switches: self.switches,
+            unread,
             stopped: BTreeSet::new(),
+            stopped_direct_calls: BTreeMap::new(),
         }
     }
 }
@@ -1968,22 +2353,10 @@ fn mapping_kind(name: &str) -> Option<u8> {
     }
 }
 
-/// Lock one bucket's read ordering and collapse duplicates on `(from, to, kind)`,
-/// so a target reached twice from one site contributes exactly one row (the same
-/// contract [`super::Listing`]'s reference index holds).
-fn sort_dedup(refs: &mut Vec<Xref>, by_source: bool) {
-    refs.sort_by(|a, b| {
-        let (pa, sa) = if by_source { (a.from, a.to) } else { (a.to, a.from) };
-        let (pb, sb) = if by_source { (b.from, b.to) } else { (b.to, b.from) };
-        pa.cmp(&pb).then_with(|| sa.cmp(&sb)).then_with(|| a.kind.cmp(&b.kind))
-    });
-    refs.dedup_by(|a, b| a.from == b.from && a.to == b.to && a.kind == b.kind);
-}
-
 fn empty() -> XrefIndex {
     XrefIndex {
-        by_target: BTreeMap::new(),
-        by_source: BTreeMap::new(),
+        refs: Vec::new(),
+        by_source: Vec::new(),
         by_source_function: BTreeMap::new(),
         scoped_callers: BTreeMap::new(),
         decoded: HashSet::new(),
@@ -1991,11 +2364,14 @@ fn empty() -> XrefIndex {
         body_owners: None,
         indirect_callers: BTreeSet::new(),
         veneers: BTreeMap::new(),
+        export_plt: BTreeMap::new(),
         veneers_of_slot: BTreeMap::new(),
         insns: 0,
         flow: None,
         switches: Vec::new(),
+        unread: Vec::new(),
         stopped: BTreeSet::new(),
+        stopped_direct_calls: BTreeMap::new(),
     }
 }
 
@@ -2007,7 +2383,7 @@ fn branch_cases(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
     data_space: Option<&Rc<AddrSpace>>,
-    decoded: &HashSet<u64>,
+    st: &State,
     vma: u64,
     branch: Option<&VarnodeData>,
     pool: &PoolImage,
@@ -2015,9 +2391,14 @@ fn branch_cases(
     reach: &kuna_switchtable::Reach,
     thumb_tables: Option<&super::kuna_thumbswitch::HalfwordTables<'_>>,
 ) -> kuna_switchtable::TableRead {
+    let decoded = |at: u64| st.decoded.contains(&at);
+    let entered = |at: u64| {
+        if st.funcs.contains(&at) { kuna_switchflow::Entry::Several } else { st.entries.at(at) }
+    };
+    let reach = kuna_switchtable::Reach { entered: Some(&entered), ..*reach };
     let mut read = match branch {
         Some(branch) => kuna_switchtable::register_targets(
-            translate, code_space, data_space, decoded, vma, branch, pool, exec, reach,
+            translate, code_space, data_space, &decoded, vma, branch, pool, exec, &reach,
         ),
         None => kuna_switchtable::TableRead::default(),
     };
@@ -2025,7 +2406,6 @@ fn branch_cases(
     // See [`super::kuna_thumbswitch`].
     if read.cases.is_empty() && read.stated.is_none() {
         if let Some(tables) = thumb_tables {
-            let decoded = |at: u64| decoded.contains(&at);
             (read.cases, read.stated) = tables.targets(translate, code_space, exec, &decoded, vma);
         }
     }
@@ -2306,7 +2686,7 @@ fn is_return_address_sum(op: &FullOp, fall_through: u64) -> bool {
 /// the slack past it is a scan over one instruction's ops and costs nothing, but
 /// it stays small so a long chain of temporaries inside a multi-operand
 /// instruction cannot be read as the operand fetch.
-const MAX_SLOT_COPIES: usize = 4;
+pub(super) const MAX_SLOT_COPIES: usize = 4;
 
 /// Does the indirect `CALL` in this one instruction read its destination out of
 /// `slot`?
@@ -2368,7 +2748,7 @@ pub(super) fn looks_like_address(value: u64) -> bool {
 /// `__TEXT,__stubs` read as unknown and every reference into them was dropped
 /// (GH #1376). dyld maps every section of a loaded segment, so on Mach-O each
 /// section is mapped except a debug one.
-fn mapped_ranges(file: &object::File) -> Vec<(u64, u64)> {
+pub(crate) fn mapped_ranges(file: &object::File) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     if file.sections().next().is_none() {
         // `object`'s ELF segment iterator already yields only `PT_LOAD`, which
@@ -2389,28 +2769,33 @@ fn mapped_ranges(file: &object::File) -> Vec<(u64, u64)> {
         if lo == 0 || size == 0 {
             continue;
         }
-        let allocated = match sec.flags() {
-            object::SectionFlags::Elf { sh_flags } => sh_flags & SHF_ALLOC != 0,
-            object::SectionFlags::MachO { flags } => {
-                flags & object::macho::S_ATTR_DEBUG == 0 && sec.kind() != SectionKind::Debug
-            }
-            _ => matches!(
-                sec.kind(),
-                SectionKind::Text
-                    | SectionKind::Data
-                    | SectionKind::ReadOnlyData
-                    | SectionKind::ReadOnlyDataWithRel
-                    | SectionKind::ReadOnlyString
-                    | SectionKind::UninitializedData
-                    | SectionKind::Common
-            ),
-        };
-        if allocated {
+        if is_mapped_section(&sec) {
             out.push((lo, lo.saturating_add(size)));
         }
     }
     out.sort_unstable();
     out
+}
+
+/// Whether the loader maps `sec`: allocated on ELF, not debug on Mach-O, and a
+/// code or data kind elsewhere.
+pub(crate) fn is_mapped_section(sec: &object::Section) -> bool {
+    match sec.flags() {
+        object::SectionFlags::Elf { sh_flags } => sh_flags & SHF_ALLOC != 0,
+        object::SectionFlags::MachO { flags } => {
+            flags & object::macho::S_ATTR_DEBUG == 0 && sec.kind() != SectionKind::Debug
+        }
+        _ => matches!(
+            sec.kind(),
+            SectionKind::Text
+                | SectionKind::Data
+                | SectionKind::ReadOnlyData
+                | SectionKind::ReadOnlyDataWithRel
+                | SectionKind::ReadOnlyString
+                | SectionKind::UninitializedData
+                | SectionKind::Common
+        ),
+    }
 }
 
 /// Does `vma` land in any `[lo, hi)` of `ranges`? They must be sorted by start
@@ -2422,7 +2807,7 @@ pub(super) fn in_range(ranges: &[(u64, u64)], vma: u64) -> bool {
 
 /// The same address set as `ranges`, as the sorted, disjoint spans [`in_range`]
 /// searches: overlapping and touching ranges are merged.
-pub(super) fn range_union(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+pub(crate) fn range_union(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     ranges.sort_unstable();
     let mut out: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
     for (lo, hi) in ranges {
@@ -2586,6 +2971,34 @@ mod tests {
             refs(&ram, &ops),
             vec![(0x1030, XrefKind::Call), (0x4010, XrefKind::Read)]
         );
+    }
+
+    #[test]
+    fn a_resolved_call_keeps_both_physical_slot_reads_without_a_stale_call_edge() {
+        let (ram, _cst) = spaces();
+        let tmp = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_INTERNAL));
+        let ops = [
+            op(OpCode::CPUI_COPY, Some(vn(&tmp, 0x100)), vec![vn(&ram, 0x1030)]),
+            op(OpCode::CPUI_COPY, Some(vn(&tmp, 0x100)), vec![vn(&ram, 0x4010)]),
+            op(OpCode::CPUI_COPY, Some(vn(&ram, 0x4020)), vec![vn(&tmp, 0x200)]),
+            op(OpCode::CPUI_CALLIND, None, vec![vn(&tmp, 0x100)]),
+        ];
+        let mut references = refs(&ram, &ops);
+        assert_eq!(references, vec![
+            (0x1030, XrefKind::Call), (0x4010, XrefKind::Read), (0x4020, XrefKind::Write),
+        ]);
+        super::super::kuna_gotcall::resolved_slot_reads(&mut references, 0x4010);
+        assert_eq!(references, vec![
+            (0x1030, XrefKind::Read), (0x4010, XrefKind::Read), (0x4020, XrefKind::Write),
+        ]);
+        let outside_sections = [
+            op(OpCode::CPUI_COPY, Some(vn(&tmp, 0x100)), vec![vn(&ram, 0x3000)]),
+            op(OpCode::CPUI_CALLIND, None, vec![vn(&tmp, 0x100)]),
+        ];
+        let mut references = refs(&ram, &outside_sections);
+        assert!(references.is_empty());
+        super::super::kuna_gotcall::resolved_slot_reads(&mut references, 0x3000);
+        assert_eq!(references, vec![(0x3000, XrefKind::Read)]);
     }
 
     /// The chain is bounded: a temporary the flow op reaches only through more
@@ -2864,15 +3277,15 @@ mod tests {
     /// somewhere else. Both addresses must answer with both references, and
     /// neither may report the veneer's own forwarding jump as a caller.
     fn import_index() -> XrefIndex {
-        let mk = |from, to, kind| Xref { from, to, kind, instruction: String::new() };
+        let mk = |from, to, kind| Xref { from, to, kind, instruction: "".into() };
         let edges = [
             mk(0x1102, 0x1030, XrefKind::Call), // a direct call to the veneer
             mk(0x1030, 0x4008, XrefKind::Jump), // the veneer's own jmp [slot]
             mk(0x1200, 0x4008, XrefKind::Read), // a call straight through the slot
         ];
         let mut st = State {
-            by_target: BTreeMap::new(),
-            by_source: BTreeMap::new(),
+            refs: Vec::new(),
+            texts: HashSet::new(),
             decoded: HashSet::from([0x1030, 0x1102, 0x1200]),
             funcs: BTreeSet::from([0x1000, 0x1030, 0x1180]),
             indirect_call_sites: BTreeSet::new(),
@@ -2881,6 +3294,8 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         };
         for e in edges {
             st.file(e.from, e.to, e.kind, "");
@@ -2931,8 +3346,8 @@ mod tests {
     #[test]
     fn a_computed_call_is_attributed_to_the_function_containing_it() {
         let mut st = State {
-            by_target: BTreeMap::new(),
-            by_source: BTreeMap::new(),
+            refs: Vec::new(),
+            texts: HashSet::new(),
             decoded: HashSet::from([0x1188]),
             funcs: BTreeSet::from([0x1000, 0x1030, 0x1180]),
             indirect_call_sites: BTreeSet::from([0x1188]),
@@ -2941,6 +3356,8 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         };
         st.file(0x1188, 0x4008, XrefKind::Read, "");
         let index = st.finish(BTreeMap::new(), false);
@@ -2965,8 +3382,8 @@ mod tests {
         insns.extend(head);
         insns.push((0x3000, 1, false));
         let st = State {
-            by_target: BTreeMap::new(),
-            by_source: BTreeMap::new(),
+            refs: Vec::new(),
+            texts: HashSet::new(),
             decoded: insns.iter().map(|&(vma, _, _)| vma).collect(),
             funcs: BTreeSet::from([0x1000, 0x2000, 0x3000]),
             indirect_call_sites: BTreeSet::new(),
@@ -2979,6 +3396,8 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            entries: kuna_switchflow::Entries::default(),
+            unread: Vec::new(),
         };
         let index = st.finish(BTreeMap::new(), true);
         assert_eq!(index.function_containing(0x1001), Some(0x1000));
@@ -3066,18 +3485,19 @@ mod tests {
         assert!(in_range(&range_union(mapped_ranges(&file)), got.address()), "the GOT slot reads as unmapped");
     }
 
-    /// `sort_dedup` collapses the `(from, to, kind)` triple: one row per site.
+    /// `finish` collapses the `(from, to, kind)` triple: one row per site.
     #[test]
     fn duplicate_edges_from_one_site_collapse() {
-        let mk = |from, to, kind| Xref { from, to, kind, instruction: String::new() };
-        let mut rows = vec![
-            mk(0x1102, 0x1030, XrefKind::Call),
-            mk(0x1102, 0x1030, XrefKind::Call),
-            mk(0x1010, 0x1030, XrefKind::Jump),
-        ];
-        sort_dedup(&mut rows, true);
+        let mut st = State::new(&BTreeSet::from([0x1000]), false);
+        st.file(0x1102, 0x1030, XrefKind::Call, "first");
+        st.file(0x1102, 0x1030, XrefKind::Call, "second");
+        st.file(0x1010, 0x1030, XrefKind::Jump, "");
+        let index = st.finish(BTreeMap::new(), false);
+        let rows = index.refs_to(0x1030);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].from, 0x1010);
-        assert_eq!(rows[1].from, 0x1102);
+        assert_eq!((rows[1].from, &*rows[1].instruction), (0x1102, "first"));
+        assert_eq!(index.refs_from_instruction(0x1102).len(), 1);
+        assert_eq!(index.refs_from_function(0x1000).len(), 2);
     }
 }

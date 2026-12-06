@@ -71,8 +71,8 @@ pub const MODE_TABLE: &[Mode] = &[
     Mode {
         name: "aggressive",
         summary: "Maximum recovery: turn on every off-by-default quality, \
-                  structuring, and analysis pass except v850indirectbranch and \
-                  dwarf_lines. Slower and more speculative (may over-recover); \
+                  structuring, and analysis pass except the deliberate exclusions \
+                  docs/modes.md lists. Slower and more speculative (may over-recover); \
                   best for readability and the benchmark ceiling, not for \
                   guaranteed faithfulness.",
         automatic: false,
@@ -101,7 +101,7 @@ const RELIABLE_OVERRIDES: &[(&str, &str)] = &[];
 /// (`returndup` since DIV-54, `pdb` since DIV-129, the presentation defaults
 /// `partialaccess`, `voidtailreturn`, `importdata`, `calltargettype` and
 /// `libcnames`, and the target-gated passes -- `rtti`=PE,
-/// `itaniumrtti`=ELF-with-RTTI, `objc`/`macho-arm64e`=Mach-O,
+/// `itaniumrtti`=ELF/Mach-O-with-RTTI, `objc`/`macho-arm64e`=Mach-O,
 /// `sparcstructret`=SPARC, `v850indirectbranch`=V850, the ARM entry and
 /// hard-float passes -- all inert off their target): the preset owns the option
 /// outright, so a user `--option returndup off` earlier on the command line is
@@ -142,10 +142,10 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     ("switchguardbound", "on"), // speed-expensive
     ("unrolledguard", "on"),    // speed-expensive
     ("globalarrayanchor", "on"),
+    ("opaquepredicate", "on"),
     ("sparcstructret", "on"), // SPARC-idiom-gated; no-op off-SPARC
     ("v850indirectbranch", "on"), // V850-gated (kuna_v850indbranch::applies); no-op off-V850
-    ("regionedgeorder", "on"),
-    ("returndup", "on"), // default-ON since DIV-54; kept so the preset owns it
+    ("returndup", "auto"), // the shipped default (DIV-54 `on`, then `auto`); kept so the preset owns it
     // (kuna) Decline the returndup split at the join of a one-block `if`, so
     // `if (c) f(); return 0;` is not printed as `if (!c) return 0; f(); return 0;`.
     // Shipped OFF because the decbench O2 sample moved aggregate GED by +60 (it is
@@ -230,7 +230,7 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     ("fid", "on"),
     ("flirt", "on"),         // inert without KUNA_FLIRT_SIGS
     ("rtti", "on"),          // PE-only; no-op off-PE
-    ("itaniumrtti", "on"),   // ELF-only, and inert without __cxxabiv1 typeinfo relocs
+    ("itaniumrtti", "on"),   // ELF and Mach-O, inert without __cxxabiv1 typeinfo anchors
     // The speculative gap-walk ("may create bad code") with the aligned gap cursor
     // (GH-299). Every number in its catalog row was measured under this preset,
     // and the aligned cursor is a net win in BOTH directions there (mid-body
@@ -269,6 +269,9 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     ("cfstrings", "on"),     // Mach-O-only; no-op off-Mach-O
     ("pdb", "on"),           // PE-only; no-op off-PE (a shipped default since DIV-129)
     ("macho-arm64e", "on"),  // Mach-O arm64e-only; no-op elsewhere
+    // PPC32 secure-PLT PIC only; no-op elsewhere. The proof walks the whole image
+    // at load, which `auto` bounds by selecting this preset only under 500 KiB.
+    ("ppc32picimports", "abi"),
 ];
 
 /// `fast` = avoid the three exhaustive program-wide discovery paths that dominate
@@ -349,6 +352,16 @@ pub fn mode_overrides(name: &str) -> Option<&'static [(&'static str, &'static st
     MODE_TABLE.iter().find(|m| m.name == name && !m.automatic).map(|m| m.overrides)
 }
 
+/// Preset overrides for an already loaded program. File selection and the
+/// PPC32 ABI import walk belong to the next file load in the console.
+pub fn loaded_program_overrides<'a>(
+    overrides: &'a [(&'static str, &'static str)],
+) -> impl Iterator<Item = (&'static str, &'static str)> + 'a {
+    overrides.iter().copied().filter(|(name, _)| {
+        !matches!(*name, "macho-arm64e" | "ppc32picimports")
+    })
+}
+
 /// The shipped mode names, in table order.
 pub fn mode_names() -> impl Iterator<Item = &'static str> {
     MODE_TABLE.iter().map(|m| m.name)
@@ -423,7 +436,6 @@ mod tests {
         for want in [
             "listing",
             "switchguardbound",
-            "returndup",
             "sparcstructret",
             "v850indirectbranch",
             "globalarrayanchor",
@@ -433,9 +445,13 @@ mod tests {
                 "aggressive must enable `{want}`"
             );
         }
-        // Every aggressive override turns its option on; `aif` takes its aligned cursor.
-        assert!(agg.contains(&("aif", "strict")), "aggressive must set `aif strict`");
-        assert!(agg.iter().all(|(o, v)| *v == "on" || (*o, *v) == ("aif", "strict")));
+        // Every aggressive override turns its option on; `aif` takes its aligned
+        // cursor, `returndup` its shipped `auto` and `ppc32picimports` its `abi` proof.
+        let valued = [("aif", "strict"), ("returndup", "auto"), ("ppc32picimports", "abi")];
+        for pair in valued {
+            assert!(agg.contains(&pair), "aggressive must set `{} {}`", pair.0, pair.1);
+        }
+        assert!(agg.iter().all(|&(o, v)| v == "on" || valued.contains(&(o, v))));
     }
 
     /// The preset's headline contract, enforced rather than sampled: **every**
@@ -544,22 +560,20 @@ mod tests {
         ///
         /// `callwide` requires complete caller evidence and remains an explicit
         /// opt-in until its default validation is complete.
-        /// `ppc32picimports` proves PIC caller bases but adds significant load
-        /// cost on large import inventories, so it requires an explicit option.
         /// `rustfmt all` (the String and Stdout write! recoveries) is deliberately
         /// not in the preset for speed: neither writer cleared its speed study.
         /// `rustfmt` is multi-valued, so it is outside this invariant's scope.
         /// `rustprobestack` did not clear its default wall-time confidence bounds.
         /// `highsliceguard` added 10.8% CPU time when recovering the upstream table.
         /// `rustarrayzero` missed the initial default-on CPU median budget.
-        /// `ppcapu` selects the e500 model, whose scalar call arguments are not
-        /// yet recovered, so it requires an explicit option.
+        /// `jnicalls` resolved one Java call across 13 real APK libraries and
+        /// added 8.4% instructions on an ARM `libmonodroid.so` under 500 KiB.
         const EXCLUDED_ON_PURPOSE: &[&str] =
             &["dwarf_lines",
               "nulterminator", "msvcstrappend",
               "structdefs", "indirectonly", "protoorder", "stackalias", "stackviews", "bejoin",
               "mixedtailret", "varargsharedfloat", "callarrayextent",
-              "armconstshift", "wrapadd", "regsigned", "x86listingswitch", "callwide", "ppc32picimports", "ppcapu", "rustprobestack", "highsliceguard", "rustarrayzero",
+              "armconstshift", "wrapadd", "regsigned", "x86listingswitch", "callwide", "rustprobestack", "highsliceguard", "rustarrayzero",
               // `lazyfuncs` changes no output, but its saving is a single-function
               // property: the whole-binary surfaces the presets drive (decompile-all,
               // the web front-end, the benchmark) materialize every target they walk
@@ -569,7 +583,14 @@ mod tests {
               // `libgccsigs` costs a SPARC32 caller that returns arithmetic on
               // the `__divdi3` quotient its low word or its whole return (see its
               // catalog row), so the preset must not turn it on.
-              "libgccsigs"];
+              "libgccsigs",
+              // `regionedgeorder` changes which edge the region structurer cuts,
+              // and with it which tail is wrapped and which becomes a guard
+              // return. On the decbench corpus the preset's ordering matched the
+              // source's control flow in 9 fewer O2 and 82 fewer O0 functions
+              // than the default ordering, and in none more.
+              "regionedgeorder",
+              "jnicalls"];
 
         /// Default-off options that predate this test and are **not** in the preset,
         /// i.e. are currently unreachable on the default path. Each is a genuine open
@@ -592,13 +613,6 @@ mod tests {
             // a local speed measurement do not justify a broad preset flip.
             "stackaddrargtrial",
             "paramcopyhoist",
-            // `guardarm` / `loopcondhoist` land as opt-ins with their whole-O0
-            // bidirectional sweep already recorded in their catalog rows; preset
-            // membership makes them the default output, which is a DIV-recorded
-            // default change and gets its own PR (the 0/675 ablation and the speed
-            // number are the two things that PR has to add).
-            "guardarm",
-            "loopcondhoist",
             // `switchselector` is the one entry here whose evaluation is already
             // done and recorded (its catalog row carries the 0/675 datatest
             // ablation and the whole-corpus sweep: one function changes across

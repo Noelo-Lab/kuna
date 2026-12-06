@@ -7199,12 +7199,13 @@ fn restored_storage_observers_require_a_possible_stack_access() {
                     manager.set_default_data_space(4).unwrap();
                     let mut context = ArchContext::new(manager);
                     let ram = Rc::clone(context.manage().get_space_by_name("ram").unwrap());
-                    let mut globals = crate::context::GlobalQuery::default();
-                    globals.owned.insert_range(Rc::clone(&ram), 0x8000, 0x900f);
+                    let mut owned = kuna_base::address::RangeList::new();
+                    owned.insert_range(Rc::clone(&ram), 0x8000, 0x900f);
                     context.elem_ptr_ranges = Rc::new(vec![(0x8000, 0x800f)]);
-                    globals.flagbase = kuna_base::partmap::PartMap::new(
-                        if volatile { crate::varnode::varnode_flags::volatil } else { 0 },
-                    );
+                    let globals = crate::context::GlobalQuery::new(Vec::new(), owned,
+                        kuna_base::partmap::PartMap::new(
+                            if volatile { crate::varnode::varnode_flags::volatil } else { 0 },
+                        ));
                     context.global_query = Some(Rc::new(globals));
                     let mut fd = Funcdata::new("func", "func", Rc::new(context),
                         Address::new(Rc::clone(&ram), 0x1000), 0x10000000, 0x40).unwrap();

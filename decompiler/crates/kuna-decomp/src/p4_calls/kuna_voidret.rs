@@ -197,6 +197,10 @@ pub struct Ledger {
     /// The functions in `words` a caller computed with wider than the word
     /// since [`due`] last ran.
     pub wide_due: BTreeSet<(int4, uintb)>,
+    /// The called functions [`due`] has to look at again: those whose claims,
+    /// recovered return, return storage, forced storage or withdrawal changed
+    /// since it last looked, and those it last forced or withdrew.
+    pub unsettled: BTreeSet<(int4, uintb)>,
 }
 
 fn key(entry: &Address) -> Option<(int4, uintb)> {
@@ -244,6 +248,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             arch.kuna_voidret.storage.remove(&own);
         }
     }
+    arch.kuna_voidret.unsettled.insert(own);
     file_word(arch, own, word);
     if declared || !proto.has_store() || proto.is_input_locked() {
         arch.kuna_voidret.params.remove(&own);
@@ -706,6 +711,7 @@ pub fn withdrawals(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
     let bits_now: Vec<(int4, uintb)> = out.iter().filter(|k| ledger.float_bits.contains(k)).copied().collect();
     ledger.bits_withdrawn.extend(bits_now);
     ledger.withdrawn.extend(out.iter().copied());
+    ledger.unsettled.extend(out.iter().copied());
     out
 }
 
@@ -786,6 +792,7 @@ fn file_claim(arch: &mut Architecture, reader: (int4, uintb), callee: (int4, uin
     let claims = arch.kuna_voidret.read.entry(callee).or_default();
     if !claims.contains(&storage) {
         claims.push(storage);
+        arch.kuna_voidret.unsettled.insert(callee);
     }
     arch.kuna_voidret.readers.entry(callee).or_default().insert(reader);
 }
@@ -994,16 +1001,29 @@ pub(crate) fn read_storage(out: &crate::varnode::Varnode) -> Option<(Address, in
 /// withdrawn: it returns nothing again, as before the redo. Also each function
 /// returning a zero-extended word a caller reads wider, kept whole at the
 /// widest such read ([`crate::kuna_zextreturn::zero_extended_word`]).
+///
+/// Only the callees in `unsettled` are looked at. A callee's verdict reads
+/// nothing but its own claims, recovered return, return storage, forced storage
+/// and withdrawal, and one that forces or withdraws it changes them so that it
+/// comes out empty the next time, so every other callee would come out as it
+/// did when it was last looked at: with nothing to do.
 pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
-    let ledger = &mut arch.kuna_voidret;
+    let unsettled = std::mem::take(&mut arch.kuna_voidret.unsettled);
+    let ledger = &arch.kuna_voidret;
     let mut force: Vec<((int4, uintb), (Address, int4))> = Vec::new();
     let mut withdraw: Vec<(int4, uintb)> = Vec::new();
     let mut displace: Vec<(int4, uintb)> = Vec::new();
-    for (callee, claims) in &ledger.read {
+    for callee in &unsettled {
+        let Some(claims) = ledger.read.get(callee) else { continue };
         let Some(first) = claims.first() else { continue };
         let space = |a: &Address| a.get_space().map(|s| s.get_index());
-        let agree = claims.iter().all(|(a, _)| space(a) == space(&first.0) && a.get_offset() == first.0.get_offset());
-        let widest = claims.iter().max_by_key(|(_, s)| *s).cloned().unwrap_or_else(|| first.clone());
+        let same = claims.iter().all(|(a, _)| space(a) == space(&first.0) && a.get_offset() == first.0.get_offset());
+        let low = if same { None } else { common_low_register(arch, claims) };
+        let agree = same || low.is_some();
+        let widest = match &low {
+            Some(low) => low.clone(),
+            None => claims.iter().max_by_key(|(_, s)| *s).cloned().unwrap_or_else(|| first.clone()),
+        };
         match ledger.forced.get(callee) {
             None if agree && ledger.returns.get(callee) == Some(&Returns::Void) => force.push((*callee, widest)),
             None if agree && displaced(ledger, callee, &widest) => {
@@ -1012,10 +1032,16 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
             }
             Some(_) if ledger.withdrawn.contains(callee) => {}
             Some(_) if !agree => withdraw.push(*callee),
+            Some((addr, _))
+                if low.is_some() && ledger.returns.get(callee) == Some(&Returns::Void) && *addr != widest.0 =>
+            {
+                force.push((*callee, widest))
+            }
             Some((_, size)) if widest.1 > *size => force.push((*callee, widest)),
             _ => {}
         }
     }
+    let ledger = &mut arch.kuna_voidret;
     ledger.displacing.extend(displace);
     let mut out = BTreeSet::new();
     for (callee, storage) in force {
@@ -1026,6 +1052,7 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
         ledger.withdrawn.insert(callee);
         out.insert(callee);
     }
+    ledger.unsettled.extend(out.iter().copied());
     for callee in std::mem::take(&mut ledger.wide_due) {
         let Some(word) = ledger.words.get(&callee) else { continue };
         let widest = ledger.used.get(&callee).and_then(|u| u.iter().filter(|u| widens(u, word)).max_by_key(|u| u.1));
@@ -1037,6 +1064,33 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
         out.insert(callee);
     }
     out
+}
+
+/// The register every claim of `claims` reads at its least significant end,
+/// at the widest of those reads, when the claims differ only in what they read
+/// above it: a caller that passes a leftover `rdx` on (`v3 = f(); ..
+/// fatal(.., SUB168(v3,8))`) reads `rdx:rax` where every other caller reads
+/// `rax`, and an ARM caller reads `r1:r0` where the others read `r0`. The
+/// callers agree on the register the value comes back in; the one above it is
+/// what one of them found there. `None` when a claim's low register differs.
+fn common_low_register(arch: &Architecture, claims: &[(Address, int4)]) -> Option<(Address, int4)> {
+    let low = |(addr, size): &(Address, int4)| -> Option<(Address, int4)> {
+        let space = addr.get_space()?;
+        if space.get_type() != spacetype::IPTR_JOIN {
+            return (space.get_type() == spacetype::IPTR_PROCESSOR).then(|| (addr.clone(), *size));
+        }
+        let join = arch.manage().find_join(addr.get_offset()).ok()?;
+        let piece = join.get_piece(join.num_pieces().checked_sub(1)?);
+        Some((Address::new(std::rc::Rc::clone(piece.space.as_ref()?), piece.offset), piece.size as int4))
+    };
+    let lows: Vec<(Address, int4)> = claims.iter().map(low).collect::<Option<_>>()?;
+    let first = lows.first()?;
+    let same = |a: &Address| a.get_space().map(|s| s.get_index()) == first.0.get_space().map(|s| s.get_index())
+        && a.get_offset() == first.0.get_offset();
+    if !lows.iter().all(|(a, _)| same(a)) {
+        return None;
+    }
+    lows.iter().max_by_key(|(_, s)| *s).cloned()
 }
 
 /// Does `callee` return a value in storage that shares no byte with `read`,
@@ -1055,9 +1109,56 @@ fn displaced(ledger: &Ledger, callee: &(int4, uintb), read: &(Address, int4)) ->
             .is_some_and(|(addr, size)| register(addr) && !overlaps(addr, *size, &read.0, read.1))
 }
 
+/// Per function whose return a redo changed, the stamp of that redo and the
+/// functions decompiled before it that read the function or called it while it
+/// was in `float_bits`, each kept until it is decompiled again: the only
+/// functions [`stale_readers`] can name for that change. A function is filed as
+/// a reader or caller only by its own decompile, which stamps it later, so no
+/// function joins the list once it is made.
+#[derive(Debug, Default, Clone)]
+pub struct Owed(BTreeMap<(int4, uintb), (usize, Vec<Debt>)>);
+
+/// One function [`Owed`] keeps for a changed callee: whether it reads the
+/// callee, and whether it called the callee while it was in `float_bits`.
+#[derive(Debug, Clone, Copy)]
+struct Debt {
+    owner: (int4, uintb),
+    reads: bool,
+    bits_caller: bool,
+}
+
+impl Owed {
+    /// File that the redo stamped `at` changed the return of `callee`, given
+    /// when each function was last decompiled (`stamp_of`).
+    pub fn changed(&mut self, arch: &Architecture, callee: (int4, uintb), at: usize, stamp_of: &BTreeMap<(int4, uintb), usize>) {
+        let ledger = &arch.kuna_voidret;
+        let readers = ledger.readers.get(&callee);
+        let callers = ledger.bits_callers.get(&callee);
+        let before = |c: &(int4, uintb)| *c != callee && stamp_of.get(c).is_some_and(|&s| s < at);
+        let mut owners: Vec<(int4, uintb)> =
+            readers.into_iter().flatten().chain(callers.into_iter().flatten()).copied().filter(before).collect();
+        owners.sort_unstable();
+        owners.dedup();
+        let debts: Vec<Debt> = owners
+            .into_iter()
+            .map(|owner| Debt {
+                owner,
+                reads: readers.is_some_and(|r| r.contains(&owner)),
+                bits_caller: callers.is_some_and(|c| c.contains(&owner)),
+            })
+            .collect();
+        if debts.is_empty() {
+            self.0.remove(&callee);
+        } else {
+            self.0.insert(callee, (at, debts));
+        }
+    }
+}
+
 /// The functions that read a function whose return a redo changed after they
 /// were decompiled, given when each function was last decompiled (`stamp_of`)
-/// and when each changed function's return last changed (`changed`): the type
+/// and what each change left owed (`owed`, which drops every function
+/// decompiled since): the type
 /// that callee now states reaches them only in another decompile.  Such a
 /// reader typed the result itself, against a callee it saw return nothing, and
 /// its text no longer agrees with the callee's declaration: `unsigned long v10
@@ -1095,11 +1196,16 @@ fn displaced(ledger: &Ledger, callee: &(int4, uintb), read: &(Address, int4)) ->
 pub fn stale_readers(
     arch: &Architecture,
     stamp_of: &BTreeMap<(int4, uintb), usize>,
-    changed: &BTreeMap<(int4, uintb), usize>,
+    owed: &mut Owed,
 ) -> BTreeSet<(int4, uintb)> {
     let vfp = crate::kuna_armfloatreturn::applies(arch);
     let mut out = BTreeSet::new();
-    for (callee, &at) in changed {
+    for (callee, (at, debts)) in owed.0.iter_mut() {
+        let at = *at;
+        debts.retain(|d| stamp_of.get(&d.owner).is_some_and(|&s| s < at));
+        if debts.is_empty() {
+            continue;
+        }
         let float = arch.kuna_voidret.returns.get(callee) == Some(&Returns::Float);
         let withdrawn = arch.kuna_voidret.withdrawn.contains(callee);
         let widened = arch.kuna_voidret.wide.contains_key(callee);
@@ -1114,13 +1220,9 @@ pub fn stale_readers(
                 })
         });
         if arch.kuna_voidret.bits_withdrawn.contains(callee) {
-            let callers = arch.kuna_voidret.bits_callers.get(callee).into_iter().flatten();
-            out.extend(callers.filter(|c| *c != callee && stamp_of.get(*c).is_some_and(|&s| s < at)));
+            out.extend(debts.iter().filter(|d| d.bits_caller).map(|d| d.owner));
         }
-        for reader in arch.kuna_voidret.readers.get(callee).into_iter().flatten() {
-            if reader == callee || stamp_of.get(reader).is_none_or(|&s| s >= at) {
-                continue;
-            }
+        for reader in debts.iter().filter(|d| d.reads).map(|d| &d.owner) {
             let waiting = arch.kuna_voidret.forced.contains_key(reader)
                 && arch.kuna_voidret.returns.get(reader) == Some(&Returns::Void);
             if !states && !waiting && !widened {
@@ -1142,6 +1244,7 @@ pub fn stale_readers(
             }
         }
     }
+    owed.0.retain(|_, (_, debts)| !debts.is_empty());
     out
 }
 
@@ -1211,6 +1314,7 @@ pub fn return_storage(arch: &Architecture, k: (int4, uintb)) -> Option<(Address,
 /// as before.
 pub fn restore(arch: &mut Architecture, k: (int4, uintb), returns: Option<Returns>, storage: Option<(Address, int4)>) {
     arch.kuna_voidret.displacing.remove(&k);
+    arch.kuna_voidret.unsettled.insert(k);
     match returns {
         Some(r) => {
             arch.kuna_voidret.returns.insert(k, r);
@@ -1292,10 +1396,13 @@ pub fn plant(data: &mut Funcdata) {
 }
 
 pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
-    if (crate::p4_calls::kuna_passthrough::suppresses_return_trial(data, &addr, size)
-        && !crate::kuna_armfloatreturn::forwarded_vfp_return(data, &addr, size))
-        || touched_beyond(data, &addr, size)
+    if crate::p4_calls::kuna_passthrough::suppresses_return_trial(data, &addr, size)
+        && !crate::kuna_armfloatreturn::forwarded_vfp_return(data, &addr, size)
     {
+        claim_tail_callees(data, &addr, size);
+        return;
+    }
+    if touched_beyond(data, &addr, size) {
         return;
     }
     let rets: Vec<crate::context::OpId> = data
@@ -1320,6 +1427,33 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
         active.get_trial_mut(t).set_slot(slot);
     }
     data.kuna_note_forced_return_planted(addr, size);
+}
+
+/// File a read of `[addr, addr+size)` from each tail callee still recovered
+/// `void` whose call a live RETURN hands back, when `passthrough` claimed that
+/// register for the function's own arguments and no return trial is planted:
+/// ARM u-boot's `bootm_run` is `ldr r1,=..; movw r2,#0x80f; b boot_run`, which
+/// forwards `r0`, so its callers' read of `r0` reaches the RETURN only through
+/// `boot_run`'s result. Forced in turn, the callee returns what it computes,
+/// and `passthrough` hands that result on once the callee states it.
+fn claim_tail_callees(data: &mut Funcdata, addr: &Address, size: int4) {
+    let rets: Vec<crate::context::OpId> = data
+        .obank()
+        .iter_code(kuna_num::opcodes::OpCode::CPUI_RETURN)
+        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
+        .collect();
+    for r in rets {
+        let Some(fc) = crate::p4_calls::kuna_passthrough::producing_call(data, r)
+            .and_then(|c| data.get_call_specs_index(c))
+            .map(|i| data.get_call_specs(i))
+        else {
+            continue;
+        };
+        let Some(k) = key(fc.get_entry_address()) else { continue };
+        if !fc.proto().is_output_locked() && data.kuna_callee_returns(k) == Some(Returns::Void) {
+            data.kuna_note_forced_claim((k, (addr.clone(), size)));
+        }
+    }
 }
 
 /// Does a Varnode of the function share a byte with `[addr, addr+size)` and
@@ -1497,7 +1631,8 @@ fn score_trial(
         }
         return false;
     }
-    if hands_on_unstated(data, &addr, size, width, live, slot) || merges_in_pieces(data, live, slot) {
+    if hands_on_unstated(data, &addr, size, width, live, slot) || (width >= size && merges_in_pieces(data, live, slot))
+    {
         return false;
     }
     let every = live.iter().all(|&r| {
@@ -1527,7 +1662,11 @@ fn score_trial(
 /// pick; test %eax,%eax` and then one of two `getname` calls before a shared
 /// `ret`, returned `CONCAT44(dat_4,v2)` and stored the upper half of
 /// `getname`'s pointer into `dat_4`, a register piece printed as a global, on
-/// each path.  The function stays as it was.
+/// each path.  The function stays as it was.  Asked only of a value returned
+/// whole: one that every path sets no wider than its low piece is narrowed to
+/// it ([`narrow`]), which leaves the pieces above out of the return (openssh's
+/// `int sshbuf_reserve`, whose `eax` and the rest of `rax` merge apart, beside
+/// a caller that hands the result on and reads all of `rax`).
 fn merges_in_pieces(data: &Funcdata, live: &[crate::context::OpId], slot: int4) -> bool {
     use kuna_num::opcodes::OpCode;
     let def = |vn: crate::context::VarnodeId| data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d));
@@ -1952,26 +2091,37 @@ pub fn forced(data: &Funcdata, addr: &Address, size: int4) -> bool {
 /// Is `opmatch` a RETURN whose forced return trial [`score_forced`] is scoring?
 /// A caller reads the register after the call, so the value there is the
 /// function's result whatever else the function does with it, and
-/// `only_op_use` lets it be stored and branched on as well ([`returned_use`]).
+/// `only_op_use` lets it be stored, loaded through, passed on and branched on
+/// as well ([`returned_use`]).
 pub fn scoring_return(data: &Funcdata, opmatch: crate::context::OpId) -> bool {
     data.kuna_forced_scoring()
         && data.obank().get(opmatch).is_some_and(|o| o.code() == kuna_num::opcodes::OpCode::CPUI_RETURN)
 }
 
 /// Is `op`'s use of `vn` one a returned value may also have: a branch on it
-/// (`if (r > 7) gj++; return r;`), a store of it as the stored value (`*p = r;
-/// return r;`; a copy into a global, `gi = r`, is the same store), or a RETURN
-/// handing it back in another register (`lea 1(%rax),%edx` leaves `x + 1` in
-/// `edx`, which the callers do not read)?  Upstream's `onlyOpUse` refuses all
-/// three, to tell a value passed in a register from a variable that happens to
-/// sit there. A load or store through the value, and a call reading it (the
-/// stream pointer of a `getc` loop, the message of an `error` call), still
-/// refuse it.
+/// (`if (r > 7) gj++; return r;`), a store of it or through it (`*p = r;`,
+/// `gi = r`, `p->next = 0; return p;`), a load through it (`while (*p == ' ')
+/// p++; return p;`), an argument of a call (`memset(p, 0, n); return p;`), a
+/// RETURN handing it back in another register (`lea 1(%rax),%edx` leaves
+/// `x + 1` in `edx`, which the callers do not read), or an index added to
+/// another variable (`p[len - 1]`: what the sum reaches is not the value's own
+/// use)? Upstream's `onlyOpUse` refuses all of them, to tell a value passed in
+/// a register from a variable that happens to sit there; a caller that reads
+/// the register after the call has settled that question.
 pub fn returned_use(data: &Funcdata, op: crate::context::OpId, vn: crate::context::VarnodeId) -> bool {
     use kuna_num::opcodes::OpCode;
     data.obank().get(op).is_some_and(|o| match o.code() {
-        OpCode::CPUI_CBRANCH | OpCode::CPUI_RETURN => true,
-        OpCode::CPUI_STORE => o.get_in(2) == Some(vn) && o.get_in(1) != Some(vn),
+        OpCode::CPUI_CBRANCH
+        | OpCode::CPUI_RETURN
+        | OpCode::CPUI_STORE
+        | OpCode::CPUI_LOAD
+        | OpCode::CPUI_CALL
+        | OpCode::CPUI_CALLIND => true,
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => (0..2)
+            .filter_map(|k| o.get_in(k))
+            .filter(|&k| k != vn)
+            .filter_map(|k| data.vbank().get(k))
+            .any(|k| !k.is_constant()),
         _ => false,
     })
 }

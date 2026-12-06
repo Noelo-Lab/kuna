@@ -50,6 +50,31 @@ use kuna_console::assertions::{Body, Directive};
 pub(crate) use kuna_console::assertsyntax::parse_directive as parse_one;
 pub(crate) use kuna_console::assertsyntax::parse_directive_flag as parse_flag;
 
+/// Load header declarations and peripheral registers ahead of explicit assertions.
+pub(crate) fn with_imports(
+    types: &[String],
+    cpp: Option<&str>,
+    svd: Option<&str>,
+    mut assertions: Vec<Directive>,
+) -> Result<Vec<Directive>, String> {
+    let mut imported = if types.is_empty() {
+        if cpp.is_some() {
+            return Err("--types-cpp needs a --types <file.h|dir> to preprocess".into());
+        }
+        if svd.is_none() {
+            return Ok(assertions);
+        }
+        Vec::new()
+    } else {
+        kuna_console::kuna_cheader::load_types(types, cpp)?
+    };
+    if let Some(path) = svd {
+        imported.extend(crate::kuna_svd::load(path)?);
+    }
+    imported.append(&mut assertions);
+    Ok(imported)
+}
+
 /// Where a directive's console line goes in the generated script.
 ///
 /// The slots are forced, not stylistic: a `readonly` range must precede `read
@@ -68,6 +93,9 @@ pub(crate) enum Slot {
     Image,
     /// After `read symbols`, before `load function`.
     Program,
+    /// After the program slot: a jump's destinations are checked against the
+    /// functions it declares.
+    Jump,
     /// After `load function`, before the first `decompile`.
     Function,
     /// After the first `decompile` (forcing a second one).
@@ -137,7 +165,17 @@ pub(crate) fn console_form(
         Body::Prototype { func, decl } => {
             (Slot::Program, format!("map prototype {func} {}", semicolon(decl)))
         }
-        Body::Data { addr, decl } => (Slot::Program, format!("map address {addr:#x} {decl}")),
+        Body::Data { addr, space, decl } => {
+            let line = match space {
+                Some(space) => format!("map address data [{space},{addr:#x}] {decl}"),
+                None => format!("map address {addr:#x} {decl}"),
+            };
+            (Slot::Program, line)
+        }
+        Body::Import { addr, name } => (Slot::Program, format!("map import {addr:#x} {name}")),
+        Body::MmioMask { addr, size, mask, name } => {
+            (Slot::Program, format!("map mmio-mask {addr:#x} {size} {mask:#x} {name}"))
+        }
         Body::Param { func, index, storage, decl } => match names_another(func, target) {
             Some(f) => (Slot::Program, format!("map param {f}::{index} {storage} {decl}")),
             None => (Slot::Function, format!("map param {index} {storage} {decl}")),
@@ -150,6 +188,14 @@ pub(crate) fn console_form(
             Some(f) => return Err(unbindable(&f)),
             None => (Slot::Function, format!("comment instruction {addr:#x} {text}")),
         },
+        Body::JumpTable { addr, targets } => {
+            use std::fmt::Write;
+            let mut line = format!("override jumptable {addr:#x}");
+            for target in targets {
+                write!(line, " {target:#x}").unwrap();
+            }
+            (Slot::Jump, line)
+        }
         Body::Flow { func, addr, kind } => match names_another(func, target) {
             Some(f) => return Err(unbindable(&f)),
             None => (Slot::Function, format!("override flow {addr:#x} {kind}")),
@@ -278,12 +324,31 @@ mod tests {
     fn addresses_are_hex_with_or_without_the_prefix() {
         assert_eq!(
             one("data 0x601040 char *sneaky").body,
-            Body::Data { addr: 0x601040, decl: "char *sneaky".into() }
+            Body::Data { addr: 0x601040, space: None, decl: "char *sneaky".into() }
         );
         assert_eq!(
             one("comment 400699 open the file").body,
             Body::Comment { func: None, addr: 0x400699, text: "open the file".into() }
         );
+    }
+
+    #[test]
+    fn named_data_assertions_keep_the_space_and_lower_in_the_program_slot() {
+        let directive = one("data [CS.reg,a0] volatile unsigned short sample");
+        assert_eq!(
+            directive.body,
+            Body::Data {
+                addr: 0xa0,
+                space: Some("CS.reg".into()),
+                decl: "volatile unsigned short sample".into(),
+            }
+        );
+        let form = console_form(&directive, None).unwrap();
+        assert_eq!(form.slot, Slot::Program);
+        assert_eq!(form.line, "map address data [CS.reg,0xa0] volatile unsigned short sample");
+        for malformed in ["[,0xa0]", "[CS.reg]", "[CS.reg,0xa0", "[CS.reg,z]", "[CS.reg,1,2]"] {
+            assert!(parse_one(&format!("data {malformed} short sample")).is_err(), "{malformed}");
+        }
     }
 
     #[test]
@@ -359,6 +424,9 @@ mod tests {
             "callee 0x147a handle_open extra",
             "callproto 0x13b0",
             "callproto report void f(void)",
+            "import 0x403064",
+            "import notahex memset",
+            "import 0x403064 memset extra",
         ] {
             let err = parse_one(spec).expect_err("refuses");
             assert!(err.starts_with("--assert"), "got {err:?} for {spec:?}");
@@ -400,6 +468,10 @@ mod tests {
         assert_eq!(
             lowered("data 0x601040 char *sneaky"),
             (Slot::Program, "map address 0x601040 char *sneaky".into())
+        );
+        assert_eq!(
+            lowered("import 0x403064 memset"),
+            (Slot::Program, "map import 0x403064 memset".into())
         );
         assert_eq!(
             lowered("param 0 RDI char *user"),

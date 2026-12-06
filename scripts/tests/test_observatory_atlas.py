@@ -32,8 +32,8 @@ def canned():
         "folders": {"p3_dataflow": {"files": 1, "loc": 7, "modules": [
             {"file": "heritage.rs", "loc": 7, "native": False}]}},
     }
-    owners = {"kuna-decomp": {"p3_dataflow": "docs/spec/03-ssa-and-simplification.md",
-                              "*": "docs/spec/00-overview.md"}, "kuna-analysis": {}}
+    owners = {"p3_dataflow": "docs/spec/03-ssa-and-simplification.md",
+              "infra": "docs/spec/00-overview.md"}
     sched = {"source": "s", "note": "n", "legend": {}, "passes": [], "unmapped": []}
     meta = {"sha": "0" * 40, "generated": "2026-10-17T00:00:00Z"}
     return doc, reg, code, owners, sched, meta

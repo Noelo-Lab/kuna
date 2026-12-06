@@ -1,5 +1,6 @@
 use crate::common;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn wide_call_store_preserves_float_field_bits() {
@@ -72,7 +73,7 @@ int main(void) {{
 }}
 "#)).unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for level in ["-O0", "-O2"] {
@@ -82,7 +83,7 @@ int main(void) {{
                 .arg(&source)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 built.status.success(),
@@ -90,7 +91,7 @@ int main(void) {{
                 String::from_utf8_lossy(&built.stderr)
             );
             assert!(
-                Command::new(&executable).status().unwrap().success(),
+                Command::new(&executable).capped_status().unwrap().success(),
                 "{compiler} {level}: {body}"
             );
             std::fs::remove_file(executable).unwrap();

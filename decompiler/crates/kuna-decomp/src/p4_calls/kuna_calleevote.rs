@@ -112,6 +112,10 @@ pub struct Typed {
     /// (`callerptr`) A statement that says the value is a pointer because every
     /// caller passes one ([`crate::kuna_callerptr::pointer_vote`]).
     pub by_class: bool,
+    /// (`ptrptr`) A pointer to a pointer the caller holds only because
+    /// `ptrptr` built it ([`crate::kuna_ptrptr::introduced`]), or, for a
+    /// statement, passed so by some caller.
+    pub made: bool,
 }
 
 /// One direct call: the caller, the call instruction, and what each argument
@@ -131,6 +135,12 @@ pub struct CallerTypes {
     /// votes and nothing else new: every committed type in it repeats the
     /// function's own type or the statement it already had.
     pub pointers_only: bool,
+    /// (`structheadless`) A committed type in the statement that is new is a
+    /// pointer to a record read only past its start.
+    pub new_headless: bool,
+    /// (`structheadless`) Every committed type in the statement that is new is
+    /// such a record: `structheadless off` would state nothing new.
+    pub headless_only: bool,
 }
 
 impl CallerTypes {
@@ -217,6 +227,12 @@ impl Ledger {
         self.stated.get(&key).is_some_and(|s| s.pointers_only)
     }
 
+    /// (`structheadless`) Is the statement about the function at `key` new in
+    /// records read past their start and in nothing else?
+    pub fn headless_only(&self, key: (int4, uintb)) -> bool {
+        self.stated.get(&key).is_some_and(|s| s.headless_only)
+    }
+
     /// [`forget_statements_naming`] over the ledger.
     pub fn forget_naming(&mut self, names: &[String]) {
         if names.is_empty() {
@@ -227,7 +243,10 @@ impl Ledger {
             if stated.inputs.iter().any(names_one) {
                 let inputs: Vec<Typed> = stated.inputs.iter().filter(|t| !names_one(t)).cloned().collect();
                 let pointers_only = stated.pointers_only && inputs.iter().any(|t| t.by_class);
-                *stated = Rc::new(CallerTypes { inputs, pointers_only });
+                let new_headless = stated.new_headless
+                    && inputs.iter().any(|t| crate::kuna_structsynth::points_at_headless_record(&t.ct));
+                let headless_only = stated.headless_only && new_headless;
+                *stated = Rc::new(CallerTypes { inputs, pointers_only, new_headless, headless_only });
             }
         }
         self.stated.retain(|_, stated| !stated.inputs.is_empty());
@@ -291,7 +310,7 @@ pub fn uncommitted(ct: &Datatype, ptr_size: int4) -> bool {
     uncommitted_under(ct, ptr_size, false)
 }
 
-/// [`uncommitted`], and with `headless` (`structheadless closed`) a record
+/// [`uncommitted`], and with `headless` (`structheadless`) a record
 /// synthesized from reads past its start too. What replaces that partial view
 /// is a type the callers state from outside the recovery -- a `char **`, a
 /// `char *`, a named record -- and never another function's synthesized record,
@@ -387,14 +406,23 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
                 args.push(None);
                 continue;
             };
-            let ct = fd.high_get_type(vn).or_else(|| fd.vbank().get(vn).map(|v| Rc::clone(v.get_type())));
+            let before = fd.kuna_view_cast_before(op, s as int4 + 1).cloned();
+            let vn = before
+                .as_ref()
+                .and_then(|_| fd.vbank().get(vn)?.get_def())
+                .and_then(|d| fd.obank().get(d).filter(|o| o.code() == OpCode::CPUI_CAST)?.get_in(0))
+                .unwrap_or(vn);
+            let ct = before
+                .or_else(|| fd.high_get_type(vn))
+                .or_else(|| fd.vbank().get(vn).map(|v| Rc::clone(v.get_type())));
             let null = fd.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() == 0);
             args.push(ct.map(|ct| {
                 let frame = points_at_a_pointer(&ct) && crate::kuna_protoorder::addresses_a_frame_object(fd, vn);
                 let proven = prove
                     && ct.get_metatype() == type_metatype::TYPE_PTR
                     && crate::kuna_callerptr::provably_a_pointer(fd, vn);
-                Typed { addr, size, ct, frame, null, proven, by_class: false }
+                let made = crate::kuna_ptrptr::introduced(fd, vn, &ct);
+                Typed { addr, size, ct, frame, null, proven, by_class: false, made }
             }));
         }
         calls.push((callee, CallSite { caller: me.1, at, args }));
@@ -435,7 +463,16 @@ fn own_params(arch: &Architecture, entry: &Address, fd: &Funcdata) -> Option<Vec
         if addr.is_invalid() || p.get_size() <= 0 {
             return None;
         }
-        out.push(Typed { addr, size: p.get_size(), ct: Rc::clone(p.get_type()?), frame: false, null: false, proven: false, by_class: false });
+        out.push(Typed {
+            addr,
+            size: p.get_size(),
+            ct: Rc::clone(p.get_type()?),
+            frame: false,
+            null: false,
+            proven: false,
+            by_class: false,
+            made: false,
+        });
     }
     Some(out)
 }
@@ -528,6 +565,7 @@ pub fn decide_ledger_with(
             }
             let mut agreed: Option<Rc<Datatype>> = None;
             let mut frame = false;
+            let mut made = false;
             let mut mixed = false;
             let all = sites.iter().all(|s| {
                 let Some(Some(a)) = s.args.get(j) else { return false };
@@ -535,6 +573,7 @@ pub fn decide_ledger_with(
                     return false;
                 }
                 frame |= a.frame;
+                made |= a.made;
                 let take = match &agreed {
                     None => Some(true),
                     Some(t) if same_type(t, &a.ct) => Some(false),
@@ -572,7 +611,7 @@ pub fn decide_ledger_with(
             }
             if let (true, Some(ct)) = (all, agreed) {
                 if uncommitted(&p.ct, ptr_size) || crate::kuna_structheadless::gives_a_pointee(&ct) {
-                    inputs.push(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: false });
+                    inputs.push(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: false, made });
                 }
             } else if let Some(void_ptr) = pointers {
                 if let Some(t) = crate::kuna_callerptr::pointer_vote(&sites, j, p, void_ptr) {
@@ -596,13 +635,17 @@ pub fn decide_ledger_with(
                 })
         });
         if !unchanged {
-            let pointers_only = inputs.iter().any(|t| t.by_class) && inputs.iter().filter(|t| !t.by_class).all(|t| {
+            let repeats = |t: &Typed| {
                 own.iter().any(|p| p.addr == t.addr && p.size == t.size && same_type(&p.ct, &t.ct))
                     || ledger.stated.get(key).is_some_and(|old| {
                         old.inputs.iter().any(|o| o.addr == t.addr && o.frame == t.frame && same_type(&o.ct, &t.ct))
                     })
-            });
-            decided.push((*key, CallerTypes { inputs, pointers_only }));
+            };
+            let pointers_only = inputs.iter().any(|t| t.by_class) && inputs.iter().filter(|t| !t.by_class).all(repeats);
+            let headless = |t: &Typed| !t.by_class && crate::kuna_structsynth::points_at_headless_record(&t.ct);
+            let new_headless = !pointers_only && inputs.iter().any(|t| headless(t) && !repeats(t));
+            let headless_only = new_headless && inputs.iter().filter(|t| !t.by_class && !repeats(t)).all(headless);
+            decided.push((*key, CallerTypes { inputs, pointers_only, new_headless, headless_only }));
         }
     }
     decided
@@ -678,11 +721,12 @@ pub fn input_vote(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datatype>) -> Option<R
     let open = uncommitted(ct, ptr_size)
         || (uncommitted_under(ct, ptr_size, data.get_arch().struct_headless.fires())
             && crate::kuna_structheadless::gives_a_pointee(&want.ct));
-    let refuses = if want.by_class {
+    let refuses = (if want.by_class {
         crate::kuna_callerptr::refuses(data, vn, &want.ct)
     } else {
         crate::kuna_protoorder::input_refuses(data, vn, &want.ct)
-    };
+    }) || (want.made
+        && crate::kuna_ptrptr::received_record(data, &crate::kuna_protoorder::value_family(data, vn), &want.ct));
     if !open || refuses || prints_a_table_as_a_literal(data, vn, &want.ct) {
         return None;
     }

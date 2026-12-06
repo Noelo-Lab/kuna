@@ -26,7 +26,7 @@ fn a_forwarded_register_reaches_the_definition_through_its_stub() {
     let wrapper = function(&out, "timer_wrapper", "0x10308");
     assert!(wrapper.contains("  timer_helper(a0,a1,a2,a3);\n"), "{wrapper}");
     assert!(wrapper.contains("  send_helper(a0,a1); // tail-call\n"), "{wrapper}");
-    assert!(wrapper.starts_with("void timer_wrapper(void *a0,void *a1,unsigned int a2,unsigned int a3)\n"), "{wrapper}");
+    assert!(wrapper.starts_with("void timer_wrapper(struct_0 *a0,void *a1,unsigned int a2,unsigned int a3)\n"), "{wrapper}");
     let stub = function(&out, "timer_helper", "0x10380");
     assert!(stub.contains("(*dat_30468)(); // jump-as-call"), "{stub}");
 }

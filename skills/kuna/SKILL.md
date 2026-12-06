@@ -38,7 +38,8 @@ For a few dozen short functions, `kuna decompile-all ./challenge` is manageable 
 read directly; use a project when assembly or repeated navigation is needed.
 
 Select known targets before decompiling: project export accepts `--functions name1,name2`
-or repeatable `--addr 0x401000`. `--filter REGEX` and `--reachable-from main` are only
+or repeatable `--addr 0x401000`, and either takes `@FILE` (one entry per line, `#` comments)
+for a long list. `--filter REGEX` and `--reachable-from main` are only
 for `functions` and `decompile-all`. Static reachability can miss runtime dispatch.
 
 Use `decompile` for a function needed immediately, a failed function, or an option comparison:
@@ -50,8 +51,44 @@ kuna decompile ./challenge 0x401230 --addr --json
 
 Batch multiple functions instead of looping over `decompile`. Use `decompile-all --json`
 for structured batch output; project export does not accept `--json`. When only the code
-is needed, `--omit aliases,line_mappings,variables,types` on either `--json` drops those
+is needed, `--omit aliases,ranges,line_mappings,variables,types` on either `--json` drops those
 collections (named in the document's `omitted`), keeping it near the size of the C.
+
+## Java and Kotlin: class files, jars and directories
+
+Kuna decompiles JVM bytecode with a separate engine (it began as a port of Vineflower
+and its plugins): to Java, and a class compiled from Kotlin to Kotlin. Pass a `.class`, a jar
+(also war, ear, zip) or a directory wherever a binary goes:
+
+```bash
+kuna functions app.jar --json                    # classes and methods; nothing is decompiled
+kuna decompile app.jar com.ex.Main               # one class, as its whole .java (or .kt) file
+kuna decompile app.jar com.ex.Main.check         # one method (all overloads, or add a descriptor)
+kuna decompile-project app.jar -o ./app.kuna     # DIR/com/ex/Main.java, DIR/com/ex/UtilKt.kt, ...
+kuna decompile-all app.jar --json --filter '^com\.ex\.'
+kuna decompile app.jar com.ex.UtilKt --language java   # a Kotlin class as Java
+```
+
+Name classes as `com.ex.Main`, `com/ex/Main`, `com.ex.Main$Inner` or `Main.Inner`, and
+methods as `Class.method` or `Class#method`, optionally with a JVM descriptor such as
+`check(Ljava/lang/String;)Z`. Names are always the class file's, also for Kotlin: a
+property is selected by its accessor (`getName`, `setName`; both print the property), a
+companion member is in `Outer$Companion`, a top-level function in the `FileKt` class.
+JSON records carry `language` (`java` or `kotlin`) and the unit `path` (`.kt` for
+Kotlin). The Kotlin view hides compiler-generated methods (`$default` stubs, lambda
+bodies, constructors generated for default arguments); `--language java` shows every
+JVM method as Java. `strings`, `xrefs`, `disassemble`, `read`, `crypto` and
+`decompile-graph` do not take JVM inputs yet; search the exported source files instead.
+A method kuna cannot decompile is written as `// $VF: Couldn't be decompiled` followed by
+its bytecode, so read that listing rather than retrying.
+
+Kuna reads the JDK's classes as context (`JAVA_HOME`, else `java` on `PATH`, else the usual
+install directories such as `/usr/lib/jvm`); without one it notes that on stderr and may omit `@Override` and some generic arguments. Extra
+dependency jars go in with `--lib other.jar`. Engine options are `jvm_*`: list them with
+`kuna catalog --engine jvm --json` and set them with `--option jvm_NAME VALUE`
+(Vineflower's own option names also work, e.g. `--option rsy off` to show synthetic
+members). Native options are refused on JVM inputs, and `--mode` presets do not change
+Java or Kotlin output.
 
 ## Navigate the export
 
@@ -60,7 +97,7 @@ collections (named in the document's `omitted`), keeping it near the size of the
 | `index.jsonl` | Search this streaming index first: `name`, `addr`, `size`, `error`, and the C block's byte span, `c_offset`/`c_len`. |
 | `<name>.c` | Function bodies under `// Function: <name> @ <addr>` headers. |
 | `<name>.h` | Prototypes and recompile prelude; recovered type definitions arrive at finalization. |
-| `<name>.asm` | Disassembly and data bytes; often much larger than the C. Search by symbol or address. |
+| `<name>.asm` | Disassembly and data bytes; often much larger than the C, unless `--functions`/`--addr` narrowed it to the selected code. Search by symbol or address. |
 | `README.md` | Image details, progress, and success/failure counts. |
 | `.streaming` | Live status and operational failures while exporting. |
 
@@ -95,10 +132,52 @@ issues; even a small error matters if it changes the checker's comparison.
 3. Change one relevant option for the affected function, keeping other settings fixed.
    Compare against the original result and evidence; stop once the uncertainty is resolved.
 
-Supply known prototypes/types with `--assert`, or function entries with
-`--define-function`; consult `kuna docs cli` for syntax. Save reusable assertions in
-an `@file` and check acceptance. `--assert` requires decompilation without `--stream`
-and without a worker pool (`--jobs 1`).
+For a custom processor with fixed instruction slots, keep the executable section
+headers when comparing function inventories. AIF counts slots from each section
+start when the processor spec declares `kuna.aif.sectionInstructionStride`.
+A segment-only ELF or raw mapping uses the ordinary cursor for the selected mode.
+
+Supply known prototypes and types with `--assert` and function entries with
+`--define-function`. If assembly or execution establishes every taken destination
+of a computed jump, pass `--assert 'jumptable SITE TARGET [TARGET ...]'` using
+hexadecimal code addresses. Keep the guard's fall-through out of the list.
+Destinations must stay in the jumping function; state one tail-call target
+with `callee`. A symbol without a size, such as a PE export, holds no jump,
+so declare the function's extent with `--define-function START-END=NAME` when
+a destination is its entry or another symbol inside it. Kuna rejects the set where case labels would be false, such as a PIE, shared
+object or relocatable PE, TE or MZ image, a segmented jump, or a destination
+wider than the jump's value, and the function then decompiles as without it. Use `--assert-strict` to catch rejected facts. Save reusable directives one per
+line and pass `--assert @FILE`. For `decompile-all --jobs N` with multiple
+workers, every directive must be a `jumptable`. Use `--jobs 1` for a mixed
+file. For project exports with assertions, use serial, non-streaming mode.
+See `kuna docs cli` for a runnable example and address conventions.
+
+## Read VM-protected functions
+
+Kuna devirtualizes by default: a function protected by a VM-based obfuscator (VMProtect,
+Themida, Tigress Virtualize) prints as the program the VM runs, not as its interpreter.
+Find these by their header, `// warn: devirtualize: VM-protected function recovered (...)`,
+or in `--json` by a warning whose `kind` is `devirtualize`. The header also states what
+the recovery assumed, such as bytecode in writable memory being what the file holds.
+
+- `devirtualize: incomplete: ...` in the header means the recovery was cut short or still
+  holds protector state. Treat that body as a lead, not as the program.
+- A recovered body is not the function's instructions: `kuna disassemble` shows the stub
+  or interpreter and cannot confirm it. A body can also be wrong with no warning, so
+  confirm answer-critical logic by execution.
+- `--deobfuscate off` prints the protected code as it is, for studying the VM itself.
+- A recovery can take minutes and several GiB for one function, and `--max-fn-seconds`
+  does not count it (`--max-fn-memory` stops it). In a `--jobs` run a slow one can end as
+  a stalled-worker `error`: decompile that function alone with `kuna decompile`. For a
+  quick first export of a protected binary pass `--deobfuscate off`.
+- `--deobfuscate devirtualize` runs the technique on the requested function without
+  waiting for its detection. Try it with `kuna decompile` on a function that still prints
+  as a stub or dispatch loop.
+- `--assert 'import SLOT NAME'` names a call through an import slot whose name the
+  protector stripped.
+
+`--deobfuscate LIST` takes `auto` (the default), `off`, or technique names separated by
+commas, wherever `--option` is accepted. `devirtualize` is the one technique so far.
 
 ## Follow challenge clues and verify critical operations
 

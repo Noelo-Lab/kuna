@@ -60,11 +60,7 @@ new external dependency or wasm-only stage-model option. Like the native file
 front-ends, it resolves the default `auto` mode from the input byte length and
 uses the core `fast_funcdisc` option for rooted whole-image inventory recovery
 with conservative pointer validation.
-`make binaries` builds a
-fixed crate list that does not include it, and
-`check_spec.py` only scans `kuna-decomp`/`kuna-analysis`, so the only gate that touches it
-is `make rust-test` (`cargo test --workspace`), which compiles it natively and
-runs its frontend tests.
+The workspace suite (`make rust-test`) compiles the WASM crate natively and runs its frontend tests.
 
 `kuna_wasm` runs `kuna decompile-all`'s core loop via the **shared decompile-project
 core** — `kuna_console::project` (`decompile_targets` + the `.c`/`.h`/`.asm`/`README.md`
@@ -74,6 +70,7 @@ artifact builders, moved there from `kuna-cli` so wasm32-wasip1 can reach them w
 
 ```
 metadata(binary).len() → resolve_overrides_for_size(...) // <500 KiB aggressive; <2 MiB reliable; else fast; auto adds ctypes=on
+  → load-time overrides (macho-arm64e, ppc32picimports) into the environment, restored once the program is built
   → bootstrap_from_object(binary, "", [spec_root])   // load image + resolve arch + build translator
   → apply resolved overrides + command-scoped discovery policy + non-conflicting driver injections
   → commit_pending_analysis()                                   // the `read symbols` seam

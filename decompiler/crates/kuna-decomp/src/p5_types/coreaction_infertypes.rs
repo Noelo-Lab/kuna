@@ -167,6 +167,14 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
         }
     }
 
+    // (kuna `loweredswitch`) A re-rolled switch reads its selector the way the
+    // equality and signed compares it replaced did: as a signed integer.
+    if opcode == OpCode::CPUI_BRANCHIND && slot == 0 && crate::kuna_loweredswitch::reads_signed_selector(data, op) {
+        if let Some(t) = arch.types().and_then(|tlst| tlst.get_base(in_size, type_metatype::TYPE_INT).ok()) {
+            return t;
+        }
+    }
+
     if opcode == OpCode::CPUI_CALLOTHER {
         if let Some(ty) = crate::kuna_octeoneffects::input_type(data, op, slot) {
             return ty;
@@ -434,8 +442,7 @@ fn get_local_type(data: &Funcdata, vn: VarnodeId) -> (Rc<Datatype>, bool) {
         }
     }
     // for each reading op: newct = op->inputTypeLocal(slot); pick the more specific.
-    let descend: Vec<OpId> = v.descend_iter().collect();
-    for op in descend {
+    for op in v.descend_iter() {
         let slot = data.obank().get(op).map(|o| o.get_slot(vn)).unwrap_or(0);
         let newct = input_type_local(data, op, slot);
         ct = Some(match ct {
@@ -469,6 +476,7 @@ fn build_localtypes(data: &mut Funcdata) {
     if data.get_arch().elem_ptr {
         data.kuna_elemptr_begin_pass();
     }
+    let pass = crate::kuna_votememo::begin(data);
     for vn in order {
         let (vn_addr, vn_size, vn_type_lock);
         {
@@ -524,6 +532,9 @@ fn build_localtypes(data: &mut Funcdata) {
         let ct = if from_seed { ct } else { crate::kuna_regnarrow::unsigned_vote(data, vn, &ct).unwrap_or(ct) };
         // (kuna `narrowargs callers`) A parameter its callers narrow takes their extension's type.
         let ct = if from_seed { ct } else { crate::kuna_callerargs::input_vote(data, vn, &ct).unwrap_or(ct) };
+        // (kuna `valuewitness`) The word before Swift type metadata, read at
+        // a table offset, is the value witness table. See `kuna_valuewitness`.
+        let ct = if from_seed { ct } else { crate::kuna_valuewitness::output_vote(data, vn).unwrap_or(ct) };
         // (kuna `ptrfromuse`) A function input whose only memory role is to be a
         // LOAD/STORE base has no pointer candidate in the fold above, because
         // `TypeOpIntAdd` votes `int<N>` for it and refuses to carry the pointer
@@ -602,9 +613,10 @@ fn build_localtypes(data: &mut Funcdata) {
                 .or_else(|| float_bits.vote(data, vn, &ct))
                 .unwrap_or(ct)
         };
-        let ct = if from_seed {
+        let ct = if from_seed || !crate::kuna_zextreturn::returned_integer(data, vn, &ct) {
             ct
         } else {
+            let ct = crate::kuna_zextreturn::signed_word_vote(data, vn, &ct).unwrap_or(ct);
             crate::kuna_zextreturn::unsigned_return_vote(data, vn, &ct).unwrap_or(ct)
         };
         let v = data.vbank_mut().get_mut(vn).expect("build_localtypes: stale vn");
@@ -613,6 +625,7 @@ fn build_localtypes(data: &mut Funcdata) {
         }
         v.set_temp_type(ct);
     }
+    drop(pass);
     // (kuna `elemptr`) A candidate an earlier pass typed is now the index of
     // another base: the IR that pass built around it stays, so start over
     // without it.
@@ -1166,6 +1179,13 @@ fn propagate_load_store(
             return None;
         }
         let spc = space_from_const(data, op, 0)?;
+        // (kuna `ptrptr`) A pointer moved through an array of pointers types
+        // the array `T **`; see `kuna_ptrptr`.
+        if let Some(ptrptr) =
+            crate::kuna_ptrptr::pointer_to_pointer(data, op, &alttype, out_size, spc.get_word_size())
+        {
+            return Some(ptrptr);
+        }
         propagate_to_pointer(tlst, alttype, out_size, spc.get_word_size() as int4)
     } else {
         // (kuna) `code` is size 1 only so that `code *` arithmetic steps one
@@ -1418,6 +1438,8 @@ fn propagate_int_add(
         Some(alttype)
     } else if inslot == -1 {
         None // Don't propagate pointer types output -> input
+    } else if crate::kuna_valuewitness::outside_header(data, op, inslot, &alttype) {
+        None
     } else {
         propagate_add_in2_out(data, alttype, op, inslot)
     }
@@ -1651,7 +1673,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // PropagationState: (vn, descend index, op, slot, inslot).
     struct PState {
         vn: VarnodeId,
-        descend: Vec<OpId>,
+        descend: smallvec::SmallVec<[OpId; 4]>,
         d_idx: usize,
         op: Option<OpId>,
         slot: int4,
@@ -1662,7 +1684,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // the Varnode has descendants start at the first; else start at the def with
     // inslot=-1.
     fn make_state(data: &Funcdata, vn: VarnodeId) -> PState {
-        let descend: Vec<OpId> =
+        let descend: smallvec::SmallVec<[OpId; 4]> =
             data.vbank().get(vn).map(|v| v.descend_iter().collect()).unwrap_or_default();
         let mut st = PState { vn, descend, d_idx: 0, op: None, slot: 0, inslot: -1 };
         if !st.descend.is_empty() {

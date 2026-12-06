@@ -513,8 +513,15 @@ its argument. An x86-32 check only has an argument to match through
 `Funcdata::block_remove_internal` uses for a CALL inside a deleted block and
 `cleanupcode` (chapter 02) uses for a Rust drop call. Because this exact
 recognition happens after chapter 03 has already guarded the checker call, the
-destructive arm records the first match's instruction address in the function's
-P0 override store and requests a full pipeline restart. When `msvcstackguard`
+destructive arm records the instruction address of every match whose pop is
+stated in the function's P0 override store and requests a full pipeline
+restart. A function whose epilogue was duplicated (each return path its own
+copy, as a devirtualized body has) holds one check per copy, all reading the
+same frame slot; once every one of them is recorded, one application removes
+them all and only then releases the slot. Removing them one at a time would
+release the slot after the first, and the checks left behind would read an
+unmapped slot whose scramble no longer matches, so they would survive with
+their argument. When `msvcstackguard`
 is off, the recognizer instead collects every
 exact checker whose output is locked `void`, records the full set, and requests
 one restart; this remains complete beyond the driver's eight-reflow limit. On
@@ -658,13 +665,21 @@ structurer: when `regionstructure` is on (default since DIV-12),
 `decompiler/crates/kuna-decomp/src/p8_structure/blockaction.rs
 (ActionBlockStructure)` routes S8 through
 `decompiler/crates/kuna-decomp/src/p8_structure/region_structurer.rs
-(run_region_structurer)`, which builds and computes a fresh
-`KunaRegionIdentifier` over the real CFG per structuring attempt and consumes
-ONE thing from this phase: when `regionlooprefine` is on, the `cyclic_loops()`
-projection — the identifier's refined loop bodies and exit frontiers keyed by
-block start address — as the read side of the omitted
-`force_loop_single_exit` refinement. The identifier run is otherwise a
-non-fatal live-CFG proof whose compute result is discarded; the
+(run_region_structurer)`, which builds a fresh `KunaRegionIdentifier` over
+the real CFG per structuring attempt and consumes ONE thing from this phase:
+when `regionlooprefine` is on, the `cyclic_loops()` projection — the
+identifier's refined loop bodies and exit frontiers keyed by block start
+address — as the read side of the omitted `force_loop_single_exit`
+refinement. With the option off it builds no identifier. With it on it runs
+the identifier only when the structurer first refines a loop, and then
+only the preprocessing and the cyclic phase
+(`kuna_regionid.rs (KunaRegionIdentifier::compute_cyclic)`): the acyclic phase
+only wraps nodes that are already there in new acyclic regions, removing each
+member from the graph it is processing and keeping it inside the wrapper, so it
+leaves every loop's head address, leaf blocks and successor frontier as the
+cyclic phase made them; on the decbench `bash` it was about 60% of the
+identifier's time. The identifier run is otherwise a non-fatal live-CFG proof
+whose result is discarded; the
 virtualize-to-goto tie-break is the structurer's own address-keyed order over
 `sblocks` (`region_structurer.rs (RegionStructurer::order_virtualizable_edges)`). Nothing is cached in `Funcdata`; region
 identification is recomputed by every consumer. How the structurer matches
@@ -689,5 +704,10 @@ unreachable blocks lets the ordinary dead-code pass remove unused comparison
 operands. The success arm and its memory accesses remain; length parameters used
 only by the eliminated comparison can disappear from the inferred signature.
 Straight-line panic stubs and conditionals with two panic successors are retained.
+On AArch64, the pass retains a branch to the exact `runtime.panicdivide`
+helper, including its ABI-suffixed names. AArch64 integer division yields
+zero for a zero divisor, and its lifted result preserves that case. Removing
+the panic edge would turn a Go divide-by-zero into a normal return. The
+helper's no-return fact and the other Go check folds still apply.
 This is a source-oriented destructive transform: `option gobounds off` preserves
 the actual checks for auditing. The Go language gate leaves the C corpus untouched.

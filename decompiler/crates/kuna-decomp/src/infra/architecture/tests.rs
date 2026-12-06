@@ -118,7 +118,7 @@ fn kuna_anchor_flags_default_to_div_values() {
     assert!(arch.tail_call_tables);
     assert!(arch.switch_multi_pred);
     assert!(arch.region_loop_refine);
-    assert_eq!(arch.goto_reduce, crate::p8_structure::kuna_gotoreduce::GotoReduceMode::On);
+    assert_eq!(arch.goto_reduce, crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Auto);
     assert!(arch.flatten_ifelse);
     assert!(arch.revert_cross_jumps);
     assert!(arch.dedup_ite_tail);
@@ -154,7 +154,7 @@ fn reset_defaults_is_idempotent_after_mutation() {
 }
 
 #[test]
-fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
+fn aggressive_program_overrides_flip_offdefault_flags_but_not_dwarf_lines() {
     let mut arch = Architecture::new("test:LE:32", bare_sleigh());
     // Off-by-default under the shipped defaults.
     assert!(!arch.analysis_listing);
@@ -163,7 +163,10 @@ fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
     assert!(!arch.switch_guard_bound);
     assert!(!arch.analysis_dwarf_lines);
 
-    arch.apply_mode("aggressive").expect("aggressive mode applies");
+    let overrides = crate::modes::mode_overrides("aggressive").unwrap();
+    for (name, value) in crate::modes::loaded_program_overrides(overrides) {
+        arch.set_kuna_option(name, value).expect("aggressive preset option");
+    }
 
     // Representative aggressive members turned on.
     assert!(arch.analysis_listing);
@@ -173,6 +176,7 @@ fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
     // Listed by the preset even though DIV-54 makes it a shipped default, so the
     // preset re-enables it after an earlier `--option returndup off`.
     assert!(arch.duplicate_shared_returns);
+    assert!(arch.returndup_record); // at its shipped value `auto`
     assert!(arch.sparc_struct_return); // SPARC-idiom-gated, safe to enable
     assert!(arch.v850_indirect_branch); // V850-gated, listed so the preset owns it
     // The exclusion: annotates every statement of a `-g` binary with a
@@ -189,6 +193,7 @@ fn apply_mode_reliable_is_a_no_op() {
     assert!(!arch.analysis_listing);
     assert_eq!(arch.analysis_aif, crate::kuna_aif::AifMode::Off);
     assert!(arch.duplicate_shared_returns); // DIV-54 shipped default survives
+    assert!(arch.returndup_record); // `returndup auto`
 }
 
 #[test]
@@ -310,6 +315,26 @@ fn build_arch_from_sla(sla_rel: &str) -> Option<Architecture> {
     let mut sleigh = Sleigh::new(Box::new(DummyImg), Box::new(ContextInternal::new()));
     sleigh.initialize_from_sla(&sla).expect("initialize from sla");
     Some(Architecture::new("ARM:LE:32:v7", sleigh))
+}
+
+#[test]
+fn sve_word_broadcast_uses_processor_evidence_with_a_numeric_session_id() {
+    let mut arch = build_arch_from_sla("Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
+        .expect("compiled AArch64 spec");
+    arch.archid = String::from("0");
+    arch.init_post_engine().expect("initialize native user ops");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
+
+    let pspec = repo_root().join("specs/Ghidra/Processors/AARCH64/data/languages/AARCH64.pspec");
+    arch.set_pspec_xml(std::fs::read(pspec).expect("read AArch64 processor spec"));
+    arch.parse_processor_config().expect("decode AArch64 processor spec");
+    let handle = arch.build_arch_handle();
+    assert!(handle.sve_dup_s_userop.is_some());
+    assert!(handle.sve_cntb_userop.is_some());
+
+    arch.set_pspec_xml(b"<processor_spec/>".to_vec());
+    arch.parse_processor_config().expect("replace processor spec");
+    assert!(arch.build_arch_handle().sve_dup_s_userop.is_none());
 }
 
 #[test]

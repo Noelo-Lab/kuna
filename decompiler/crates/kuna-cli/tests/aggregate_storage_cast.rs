@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn integer_carrier_to_record_preserves_both_words() {
@@ -41,7 +42,7 @@ struct pair swap_double(double x, int c) { struct pair value; __builtin_memcpy(&
         .arg(&source)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         result.status.success(),
@@ -130,14 +131,14 @@ int main(void) {{
                 .arg(&binary)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 result.status.success(),
                 "{compiler} {level}: {}",
                 String::from_utf8_lossy(&result.stderr)
             );
-            let result = Command::new(&executable).output().unwrap();
+            let result = Command::new(&executable).capped_output().unwrap();
             assert!(result.status.success(), "{compiler} {level}: {result:?}");
         }
     }

@@ -172,6 +172,41 @@ fn take_token(s: &str) -> (&str, &str) {
     }
 }
 
+pub(crate) fn parse_data(rest: &str) -> Result<(Option<&str>, u64, &str), &'static str> {
+    let (location, decl) = take_token(rest);
+    let (space, addr) = if let Some(explicit) = location.strip_prefix('[') {
+        let (space, addr) = explicit
+            .strip_suffix(']')
+            .and_then(|pair| pair.split_once(','))
+            .filter(|(space, _)| {
+                !space.is_empty()
+                    && space.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+            })
+            .ok_or("data needs [space,hex-address]")?;
+        (Some(space), addr)
+    } else {
+        (None, location)
+    };
+    let addr = parse_vma(addr).ok_or("data needs a hex <addr>")?;
+    if decl.is_empty() {
+        return Err("data needs a C type declaration naming the symbol");
+    }
+    Ok((space, addr, decl))
+}
+
+pub(crate) fn jump_targets(text: &str) -> Result<(u64, Vec<u64>), String> {
+    let mut tokens = text.split_whitespace();
+    let site = tokens.next().and_then(parse_vma).ok_or("jumptable needs a hex branch address")?;
+    let mut targets = tokens.map(|s| parse_vma(s).ok_or_else(|| format!("invalid jump destination {s:?}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if targets.is_empty() {
+        return Err("jumptable needs at least one taken destination".into());
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    Ok((site, targets))
+}
+
 /// Parse one directive line.
 pub fn parse_directive(spec: &str) -> Result<Directive, String> {
     let raw = spec.trim().to_string();
@@ -223,12 +258,35 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
             Body::Prototype { func: func.to_string(), decl: decl.to_string() }
         }
         "data" => {
-            let (addr, decl) = take_token(rest);
-            let addr = parse_vma(addr).ok_or_else(|| bad("data needs a hex <addr>"))?;
-            if decl.is_empty() {
-                return Err(bad("data needs a C type declaration naming the symbol"));
+            let (space, addr, decl) = parse_data(rest).map_err(bad)?;
+            Body::Data { addr, space: space.map(str::to_owned), decl: decl.to_string() }
+        }
+        "import" => {
+            let (addr, name) = take_token(rest);
+            let addr = parse_vma(addr).ok_or_else(|| bad("import needs a hex <slot>"))?;
+            let (name, tail) = take_token(name);
+            if name.is_empty() || !tail.is_empty() {
+                return Err(bad("import takes exactly <slot> <name>"));
             }
-            Body::Data { addr, decl: decl.to_string() }
+            Body::Import { addr, name: name.to_string() }
+        }
+        "mmio-mask" => {
+            let (addr, rest) = take_token(rest);
+            let (size, rest) = take_token(rest);
+            let (mask, name) = take_token(rest);
+            let invalid = || bad("mmio-mask needs <hex addr> <byte width> <hex mask> <C identifier ending in _Msk>");
+            let addr = parse_vma(addr).ok_or_else(invalid)?;
+            let size = size.parse::<i32>().ok().filter(|size| matches!(size, 1 | 2 | 4 | 8))
+                .ok_or_else(invalid)?;
+            let mask = parse_vma(mask).filter(|&mask| mask != 0 && mask <= kuna_base::address::calc_mask(size))
+                .ok_or_else(invalid)?;
+            if !name.ends_with("_Msk")
+                || !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return Err(invalid());
+            }
+            Body::MmioMask { addr, size, mask, name: name.to_owned() }
         }
         "param" => {
             let (index, rest) = take_token(rest);
@@ -344,6 +402,10 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
             }
             Body::Bytes { addr, data }
         }
+        "jumptable" => {
+            let (addr, targets) = jump_targets(rest).map_err(|e| bad(&e))?;
+            Body::JumpTable { addr, targets }
+        }
         "flow" => {
             let (addr, kind) = take_token(rest);
             let (func, addr) = split_qualifier(addr);
@@ -384,8 +446,8 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
         other => {
             return Err(format!(
                 "--assert {raw:?}: unknown directive {other:?} (want one of \
-                 function, typedef, prototype, callproto, data, param, return, comment, flow, callee, \
-                 name, type, format, isolate, readonly, volatile, bytes)"
+                 function, typedef, prototype, callproto, data, import, param, return, comment, flow, \
+                 jumptable, callee, name, type, format, isolate, readonly, volatile, mmio-mask, bytes)"
             ))
         }
     };

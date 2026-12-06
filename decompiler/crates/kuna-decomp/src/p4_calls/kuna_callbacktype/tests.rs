@@ -248,6 +248,7 @@ fn own(inputs: &[Range], output: Option<Range>, call_return: Option<Range>) -> O
         inputs: inputs.to_vec(),
         output,
         output_set: output,
+        zero_above: false,
         call_return,
         noreturn_calls: Vec::new(),
         printed: None,
@@ -592,6 +593,7 @@ fn declared(intypes: &[Rc<Datatype>], outtype: Option<Rc<Datatype>>) -> Prototyp
         output_storage: None,
         input_storage: Vec::new(),
         kuna_library_names: None,
+        kuna_library_table: false,
     }
 }
 

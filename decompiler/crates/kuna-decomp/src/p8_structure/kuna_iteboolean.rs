@@ -240,6 +240,9 @@ pub fn match_ite_boolean(data: &Funcdata, n: BlockId) -> Option<IteBoolMatch> {
         return None;
     }
     let cbranch = cond_terminal_cbranch(data, cond_tail, 0)?;
+    if crate::p8_structure::kuna_o0select::statement(data, cbranch) {
+        return None;
+    }
 
     let (true_op, dest_true, val_true) = const_bool_arm(data, true_clause)?;
     let (_else_op, dest_else, val_else) = const_bool_arm(data, else_clause)?;
@@ -270,7 +273,7 @@ pub fn match_ite_boolean(data: &Funcdata, n: BlockId) -> Option<IteBoolMatch> {
 /// folded `&&`/`||` chain) *every* clause of which is itself one.  `None` for
 /// anything else — a loop, a nested `if`, or a labelled goto target, none of which
 /// the printer renders inside the `if (...)` header either.
-fn cond_terminal_cbranch(data: &Funcdata, id: BlockId, depth: u32) -> Option<OpId> {
+pub(crate) fn cond_terminal_cbranch(data: &Funcdata, id: BlockId, depth: u32) -> Option<OpId> {
     if depth > MAX_CONDITION_DEPTH {
         return None;
     }

@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_base::address::Address;
 use kuna_console::engine::{
-    bootstrap_from_image_with_isa, bootstrap_from_raw, ArmIsa, ConsoleProgram, EntryLookupError,
+    bootstrap_from_image_with_isa, bootstrap_from_raw, ArmIsa, Bootstrap, ConsoleProgram, EntryLookupError,
     EntrySelector, FunctionEntry, ObjectLocation,
 };
 // The decompile loop + result shape live in the shared decompile-project core
@@ -46,6 +46,7 @@ use crate::args::take_value as take;
 use crate::callgraph::CallGraph;
 use crate::jobs;
 use crate::jsonfmt::{dumps_indent2, Json};
+use crate::listfile::{ListReader, Listed};
 #[cfg(test)]
 use crate::loadtime::last_option_value;
 use crate::loadtime::{apply_to_process as apply_loadtime_env, is_loadtime_gate};
@@ -76,6 +77,9 @@ pub(crate) struct Args {
     /// record collections left out of the document. Omitting `variables` also
     /// sets `no_vars`, so the extraction is skipped too.
     pub(crate) omit: Omit,
+    /// (kuna `coverage`) `--coverage` (`decompile-all --json`, whole binary
+    /// only): add the run-level `coverage` object.
+    pub(crate) coverage: bool,
     /// `--max-fn-seconds N` (decompile-all / decompile-project): per-function
     /// decompile watchdog budget in seconds; `0` disables.  A function that
     /// exceeds it is recorded as that function's `error` (the batch continues)
@@ -169,6 +173,7 @@ impl Args {
             entry_seeds: Vec::new(),
             no_vars: false,
             omit: Omit::default(),
+            coverage: false,
             max_fn_seconds: 0,
             max_fn_memory: Some(0),
             options: Vec::new(),
@@ -371,6 +376,7 @@ impl Filters {
 
 /// The answer to "where do I start", measured without decompiling anything.
 struct Summary {
+    assertions: Vec<kuna_console::assertions::Outcome>,
     /// Functions discovered, before any triage filter.
     total: usize,
     /// The image entry point as `(address, name)`, `None` when the format
@@ -427,6 +433,7 @@ fn summarize(
     largest.truncate(filters.largest_wanted());
 
     Summary {
+        assertions: prog.image_assertion_outcomes(),
         total: all.len(),
         entry,
         main: user_main(all),
@@ -526,6 +533,9 @@ fn summary_json(
     ];
     doc.extend(declared.fid_databases_field());
     doc.extend(summary.rust_fields.iter().cloned());
+    if !summary.assertions.is_empty() {
+        doc.push(("assertions".into(), assertions_json(&summary.assertions)));
+    }
     doc.push((
         "summary".into(),
         Json::Object(vec![
@@ -610,7 +620,7 @@ fn summary_text(
 
 /// `kuna decompile-all` entry point.
 pub fn run(argv: &[String]) -> i32 {
-    let (args, filters) = match parse_args_with_filters(argv, "decompile-all") {
+    let (mut args, filters) = match parse_args_with_filters(argv, "decompile-all") {
         Ok(a) => a,
         Err(e) => {
             eprintln!("error: {e}");
@@ -634,7 +644,7 @@ pub fn run(argv: &[String]) -> i32 {
     if filters.summary {
         return run_summary(&args, &filters);
     }
-    match decompile_all(&args, &filters) {
+    match decompile_all(&mut args, &filters) {
         Ok(run) => {
             // An UNFILTERED run that DISCOVERED nothing is a failed run wearing a
             // successful one's clothes. A run narrowed by `--functions`/`--addr`
@@ -669,6 +679,7 @@ pub fn run(argv: &[String]) -> i32 {
                         &run.interior,
                         &run.declared,
                         args.omit,
+                        run.code.as_ref().map(|code| code.measure_results(&run.funcs)).as_ref(),
                     )
                 }),
             };
@@ -702,6 +713,9 @@ fn run_jobs_worker(args: &Args) -> Result<(), String> {
     let dir = std::path::Path::new(scratch);
     let faults = jobs::Faults::from_env();
     let mut prog = load_program(args, DriverDefaults::Decompile)?;
+    if let Some(rejected) = prog.assertion_outcomes().iter().find(|o| o.status != "applied") {
+        return Err(format!("worker refused {}: {:?}", rejected.directive, rejected.detail));
+    }
     if !args.jobs_objects {
         kuna_decomp::kuna_elemptr::without_objects(prog.arch_mut());
     }
@@ -768,8 +782,8 @@ fn run_jobs_worker(args: &Args) -> Result<(), String> {
             // One pulled batch for the whole chunk, not one call per function:
             // the callee-hint context is built once per call, and rebuilding the
             // program's entry set per function is unaffordable on a large image.
-            // `single_target` is false because a worker never carries assertions
-            // (`--assert` and `--jobs` are exclusive), so nothing binds to it.
+            // Workers replay only image-scoped jump assertions. No per-function
+            // assertion binds to a single target here.
             let opts = DecompileOptions {
                 no_vars: args.no_vars,
                 want_proto: args.jobs_proto,
@@ -1037,6 +1051,7 @@ pub(crate) fn pool_config<'a>(
         binary: &args.binary,
         mode: args.mode,
         options: &args.options,
+        jump_assertions: &args.assertions,
         func_decls: args.func_decls.iter().map(crate::funcdecl::FuncDecl::flag_value).collect(),
         no_vars: args.no_vars,
         want_proto,
@@ -1063,6 +1078,8 @@ pub(crate) fn pool_config<'a>(
 /// Emit `text`, then report a discovery failure (stdout before stderr, as
 /// `kuna decompile` orders them) and answer with the run's verdict.
 /// Report every rejected assertion on stderr, and say whether there was one.
+/// A `--types` declaration the C grammar declined is reported too but is not
+/// counted: a header is loaded as far as it parses, under `--assert-strict` too.
 ///
 /// The human surface has no `assertions[]` to read, and a directive that was
 /// silently dropped is the failure mode this plane exists to end -- so a
@@ -1072,6 +1089,12 @@ pub(crate) fn report_rejected_assertions(
 ) -> bool {
     let mut any = false;
     for outcome in outcomes.iter().filter(|o| o.status == "rejected") {
+        let reason = outcome.detail.as_deref().unwrap_or("no reason given");
+        let reason = reason.lines().next().unwrap_or(reason);
+        if let Some(declaration) = kuna_console::kuna_cheader::origin(&outcome.directive) {
+            eprintln!("warning: --types {declaration}: rejected: {reason}");
+            continue;
+        }
         any = true;
         let reason = outcome.detail.as_deref().unwrap_or("no reason given");
         if outcome.fatal {
@@ -1286,6 +1309,7 @@ fn run_summary(args: &Args, filters: &Filters) -> i32 {
         return 1;
     };
     let mut summary = summarize(&args.binary, &prog, filters, &graph, &all, &selected);
+    summary.runtime.extend(crate::ppc32_pic_note::hint(&args.binary, &args.options));
     if let Some(manifest) = &rust_manifest {
         summary.rust_fields = crate::rust_signatures::fields(manifest, prog.rust_profile_report());
     }
@@ -1317,7 +1341,10 @@ fn run_summary(args: &Args, filters: &Filters) -> i32 {
             &declared,
         )
     };
-    emit_with_run_error(&text, discovery_error.as_deref())
+    let outcomes = &summary.assertions;
+    let rejected = report_rejected_assertions(outcomes);
+    let status = emit_with_run_error(&text, discovery_error.as_deref());
+    if (args.assert_strict && rejected) || any_refused_assertion(outcomes) { 1 } else { status }
 }
 
 /// One `decompile-all` run: what it decompiled, and how many entries the
@@ -1334,6 +1361,9 @@ struct AllRun {
     interior: crate::interior::Interiors,
     /// The caller's declarations, as the document reports them.
     declared: crate::funcdecl::Declared,
+    /// (kuna `coverage`) The executable bytes for `--coverage`, kept before a
+    /// `--jobs` parent drops the program.
+    code: Option<kuna_console::kuna_coverage::Code>,
 }
 
 /// Load + analyze the binary once, narrow the target list, then decompile what
@@ -1341,7 +1371,7 @@ struct AllRun {
 ///
 /// The filters run BEFORE the decompile loop on purpose: narrowing the output
 /// would still pay for 1,150 decompiles.
-fn decompile_all(args: &Args, filters: &Filters) -> Result<AllRun, String> {
+fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
     let load_started = std::time::Instant::now();
     let mut prog = load_program(args, DriverDefaults::Decompile)?;
     let load_seconds = load_started.elapsed().as_secs_f64();
@@ -1355,6 +1385,13 @@ fn decompile_all(args: &Args, filters: &Filters) -> Result<AllRun, String> {
     let interior = crate::interior::selections(&prog, args, &targets);
     let declared = crate::funcdecl::Declared::of(&prog);
     let whole = targets.len() == discovered && args.addrs.is_empty() && args.names.is_none();
+    if args.coverage && !whole {
+        return Err(format!(
+            "--coverage measures the whole binary; the triage filters kept {} of {discovered} functions",
+            targets.len()
+        ));
+    }
+    let code = args.coverage.then(|| kuna_console::kuna_coverage::Code::of(&prog));
     let (callee_first, explicit) = callee_first_decision(&prog, args, targets.len(), whole);
     // `--jobs N`: hand the targets to the worker pool and release the parent's
     // program (2.0 GB on an 18 MB PE) before the workers start — nothing below
@@ -1371,6 +1408,8 @@ fn decompile_all(args: &Args, filters: &Filters) -> Result<AllRun, String> {
         }
         let inventory = prog.function_entries_canonical();
         let assertions = prog.assertion_outcomes();
+        let mut outcomes = assertions.iter();
+        args.assertions.retain(|_| outcomes.next().is_some_and(|o| o.status == "applied"));
         let synth = synth_base(&prog);
         let arm_frames = worker_arm_frames(&prog);
         drop(prog);
@@ -1387,7 +1426,7 @@ fn decompile_all(args: &Args, filters: &Filters) -> Result<AllRun, String> {
             arm_frames,
             None,
         )?;
-        return Ok(AllRun { funcs: pooled.results, discovered, assertions, interior, declared });
+        return Ok(AllRun { funcs: pooled.results, discovered, assertions, interior, declared, code });
     }
     if explicit && prog.arch().protoorder.is_on() && !whole {
         eprintln!(
@@ -1400,9 +1439,9 @@ fn decompile_all(args: &Args, filters: &Filters) -> Result<AllRun, String> {
         decompile_entries_callee_first(&mut prog, args, targets, explicit)
     } else {
         note_custom_inert(&prog, targets.len());
-        decompile_entries(&mut prog, args, targets, /* pointer_arguments= */ true)
+        decompile_entries(&mut prog, args, targets, /* pointer_arguments= */ true, !whole)
     };
-    Ok(AllRun { funcs, discovered, assertions: prog.assertion_outcomes(), interior, declared })
+    Ok(AllRun { funcs, discovered, assertions: prog.assertion_outcomes(), interior, declared, code })
 }
 
 /// Arm the per-function budgets `args` asks for: the wall-clock watchdog on the
@@ -1449,12 +1488,15 @@ pub(crate) fn parse_max_fn_memory(v: &str) -> Result<u64, String> {
 /// instead of hanging the whole batch.
 ///
 /// `pointer_arguments` is whether the returned batch reconciles scalar
-/// addresses with the parameter declarations printed in it.
+/// addresses with the parameter declarations printed in it.  `tail_callees`
+/// (a selection with no callee-first order behind it) has each function state
+/// its tail callees' prototypes first, as `kuna decompile` does.
 pub(crate) fn decompile_entries(
     prog: &mut ConsoleProgram,
     args: &Args,
     targets: Vec<FunctionEntry>,
     pointer_arguments: bool,
+    tail_callees: bool,
 ) -> Vec<FuncResult> {
     arm_fn_budgets(prog, args);
     let opts = DecompileOptions {
@@ -1464,7 +1506,10 @@ pub(crate) fn decompile_entries(
         want_pointer_arguments: pointer_arguments,
         ..DecompileOptions::default()
     };
-    kuna_console::project::decompile_targets_with(prog, targets, &opts)
+    prog.arch_mut().kuna_tail_callee_batch = tail_callees;
+    let funcs = kuna_console::project::decompile_targets_with(prog, targets, &opts);
+    prog.arch_mut().kuna_tail_callee_batch = false;
+    funcs
 }
 
 /// (kuna `protoorder`) Whether this run takes the callee-first order, and
@@ -1545,12 +1590,14 @@ fn list_functions(args: &Args) -> Result<(ConsoleProgram, Vec<FunctionEntry>), S
 
 /// Which bundle of driver defaults a surface takes in [`load_program`].
 ///
-/// Both variants take the same DISCOVERY policy (DIV-20/DIV-68); they differ only
-/// in whether the Listing is built on an architecture where it discovers nothing.
+/// Inventory and decompilation share discovery policy; byte-oriented queries
+/// do not need function discovery on a headerless image.
 #[derive(Clone, Copy)]
 pub(crate) enum DriverDefaults {
     /// `kuna functions` — enumeration only.
     Inventory,
+    /// `disassemble`, `read`, and `raw-pcode` over explicitly mapped bytes.
+    RawView,
     /// `kuna functions` — inventory without body-only string markup.
     Functions,
     /// `kuna decompile-all` / `kuna decompile-project` — enumeration plus bodies.
@@ -1577,7 +1624,7 @@ impl DriverDefaults {
     /// second decode of the same bytes. The DIV-20/DIV-68 discovery flags it
     /// still takes — the reference walk consumes both of them directly.
     fn wants_listing(&self) -> bool {
-        !matches!(self, DriverDefaults::Query)
+        !matches!(self, DriverDefaults::Query | DriverDefaults::RawView)
     }
 
     fn functions_inventory(&self) -> bool {
@@ -1754,7 +1801,10 @@ fn load_program_with_rust_profiles(
 
     let spec_roots = spec_roots(args.sleighpath.as_deref());
     let target = args.target.as_deref().unwrap_or("");
-    let mut prog = if args.raw_image {
+    let mut prog = if args.raw_image && matches!(defaults, DriverDefaults::RawView) {
+        Bootstrap::new(&spec_roots).target(target).arm_isa(args.isa)
+            .raw_view(&binary, args.base.expect("raw parser requires --base"))
+    } else if args.raw_image {
         // (kuna `--jobs`) A raw image's discovery (`rawdiscover`) is a serial
         // sweep and descent, not the lane-parallel object walk, so the decode
         // lanes have nothing to run. Say so, rather than accept the flag and do
@@ -1844,15 +1894,12 @@ fn load_program_with_rust_profiles(
             prog.request_rust_profiles(request);
         }
     }
-    prog.commit_pending_analysis()
-        .map_err(|e| format!("read symbols (analysis commit) failed: {}", e.explain()))?;
-    // AFTER the commit: a caller-declared boundary is an assertion that outranks
-    // whatever discovery decided about the same address.
+    prog.commit_pending_analysis_with_raw_extent_roots(
+        &mut args.func_decls.iter().map(|decl| (decl.start, decl.end)),
+    )
+    .map_err(|e| format!("read symbols (analysis commit) failed: {}", e.explain()))?;
+    // Declarations still override discovery and run before the ordered assertions.
     crate::funcdecl::apply(&mut prog, &args.func_decls)?;
-    // The `--assert` plane, same slot and for the same reason: a caller-declared
-    // fact outranks whatever discovery decided about it. The program-scoped
-    // directives take effect here; the function- and symbol-scoped ones are
-    // dispatched by the decompile loop (`kuna_console::assertions`).
     if !args.assertions.is_empty() {
         kuna_console::assertions::apply_program_scoped(&mut prog);
     }
@@ -1881,7 +1928,9 @@ pub(crate) fn name_miss_hint(error: &EntryLookupError) -> Option<String> {
 /// Build the target [`FunctionEntry`] list from the filters: `--addr` entries
 /// (the canonical record at that address, else a record named via the symbol
 /// table / `name_function`), `--functions` names or aliases, or — with no filter
-/// — every CODE-backed entry, each exactly once.
+/// — every CODE-backed entry, each exactly once. Among several selectors, one
+/// naming a bodyless import slot is reported on stderr and skipped; a lone one,
+/// or a run left with nothing to decompile after the skips, is an error.
 pub(crate) fn resolve_targets(
     prog: &ConsoleProgram,
     args: &Args,
@@ -1905,6 +1954,16 @@ fn resolve_targets_with_policy(
     require_body: bool,
 ) -> Result<Vec<FunctionEntry>, String> {
     let mut targets: Vec<FunctionEntry> = Vec::new();
+    let selectors = args.addrs.len() + args.names.as_ref().map_or(0, Vec::len);
+    let mut skipped = 0usize;
+    let mut skip_import = |error: &EntryLookupError| -> bool {
+        if selectors < 2 || !matches!(error, EntryLookupError::BodylessImport { .. }) {
+            return false;
+        }
+        eprintln!("warning: {error}; skipped");
+        skipped += 1;
+        true
+    };
 
     // Resolve every address form through the program's shared selector model.
     // `args.entry_seeds` is deliberately not here: a raw image's `--entry`
@@ -1924,7 +1983,11 @@ fn resolve_targets_with_policy(
         } else {
             prog.resolve_entry(&selector)
         };
-        targets.push(entry.map_err(|error| error.to_string())?);
+        match entry {
+            Ok(entry) => targets.push(entry),
+            Err(error) if skip_import(&error) => {}
+            Err(error) => return Err(error.to_string()),
+        }
     }
 
     // `--functions a,b,c`: intersect names with the enumerated set.  An ALIAS
@@ -1954,9 +2017,18 @@ fn resolve_targets_with_policy(
                         None => eprintln!("warning: no function named {want:?} in {}", args.binary),
                     }
                 }
+                Err(error) if skip_import(&error) => {}
                 Err(error) => return Err(error.to_string()),
             }
         }
+    }
+    if targets.is_empty() && skipped > 0 {
+        return Err(if skipped == selectors {
+            "every selector names an import slot; nothing to decompile"
+        } else {
+            "no selector names a function body; nothing to decompile"
+        }
+        .to_string());
     }
 
     // Dedup the explicitly-selected targets by entry offset: `--addr 0xX` and
@@ -2272,7 +2344,7 @@ pub(crate) fn render_selected_json(
 ) -> String {
     let mut out = Vec::new();
     write_selected_json(
-        &mut out, binary, funcs, options, error, total, assertions, interior, declared, omit,
+        &mut out, binary, funcs, options, error, total, assertions, interior, declared, omit, None,
     )
     .expect("rendering the document into memory");
     String::from_utf8(out).expect("the document is ASCII")
@@ -2292,12 +2364,17 @@ pub(crate) fn write_selected_json(
     interior: &crate::interior::Interiors,
     declared: &crate::funcdecl::Declared,
     omit: Omit,
+    coverage: Option<&kuna_console::kuna_coverage::Coverage>,
 ) -> std::io::Result<()> {
     let language = crate::loadtime::explicit_output_language(options)
         .and_then(kuna_decomp::kuna_lang::OutLang::from_print_name)
         .map(|lang| lang.print_name()).unwrap_or("c-language");
-    let (head, tail) =
+    let (mut head, tail) =
         document_fields(binary, funcs.len(), language, error, total, assertions, declared, omit);
+    if let Some(coverage) = coverage {
+        let after = head.iter().position(|(key, _)| key == "count").map_or(head.len(), |at| at + 1);
+        head.insert(after, ("coverage".to_string(), coverage_json(coverage)));
+    }
     let records = funcs.iter().map(|f| function_json(f, interior, declared, omit));
     crate::jsonfmt::write_indent2_streamed(out, &head, "functions", records, &tail)?;
     out.write_all(b"\n")
@@ -2502,6 +2579,9 @@ fn function_json(
         ),
         ("warnings".into(), Json::Array(f.warnings.iter().map(warning_json).collect())),
     ]);
+    if !omit.ranges {
+        record.push(("ranges".into(), Json::Array(f.ranges.iter().map(|&range| range_json(range)).collect())));
+    }
     if !omit.line_mappings {
         record.push((
             "line_mappings".into(),
@@ -2522,6 +2602,7 @@ fn function_json(
             f.stack_objects.iter().map(stack_object_json).collect(),
         )));
     }
+    crate::android_calls::extend(&mut record, f.android_calls.as_deref());
     record.extend(declared.marker(f.byte_address));
     if let Some(inside) = interior.get(&f.byte_address) {
         record.push(("interior_to".into(), crate::interior::json(inside)));
@@ -2558,6 +2639,33 @@ fn warning_json(warning: &kuna_decomp::kuna_functionwarnings::Warning) -> Json {
         ("message".into(), Json::Str(warning.message())),
         ("line".into(), Json::Number(warning.line.to_string())),
         ("address".into(), warning.address.map_or(Json::Null, |a| Json::Number(a.to_string()))),
+    ])
+}
+
+/// One of a record's `ranges`, half-open as `[start, end)`.
+fn range_json((start, end): (u64, u64)) -> Json {
+    Json::Object(vec![
+        ("start".into(), Json::Number(start.to_string())),
+        ("start_hex".into(), Json::Str(format!("0x{start:x}"))),
+        ("end".into(), Json::Number(end.to_string())),
+        ("end_hex".into(), Json::Str(format!("0x{end:x}"))),
+    ])
+}
+
+/// The run-level `coverage` object.
+fn coverage_json(coverage: &kuna_console::kuna_coverage::Coverage) -> Json {
+    let count = |n: u64| Json::Number(n.to_string());
+    let share = |share: Option<f64>| share.map_or(Json::Null, |share| Json::Number(format!("{share:.4}")));
+    Json::Object(vec![
+        ("executable_bytes".into(), count(coverage.executable_bytes)),
+        ("unlifted_nul_bytes".into(), count(coverage.unlifted_nul_bytes)),
+        ("lifted_bytes".into(), count(coverage.lifted_bytes)),
+        ("decompiled_bytes".into(), count(coverage.decompiled_bytes)),
+        ("lifted_share".into(), share(coverage.lifted_share())),
+        ("decompiled_share".into(), share(coverage.decompiled_share())),
+        ("functions".into(), count(coverage.functions as u64)),
+        ("decompiled_functions".into(), count(coverage.decompiled_functions as u64)),
+        ("unlifted_functions".into(), count(coverage.unlifted_functions as u64)),
     ])
 }
 
@@ -2688,6 +2796,7 @@ mod provenance_json_tests {
                 definition: "struct mystruct {\n    int a;\n};\n".into(),
                 size: 4,
             }],
+            android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
@@ -2698,6 +2807,7 @@ mod provenance_json_tests {
             aliases: Vec::new(),
             object_location: None,
             callee_hints: Vec::new(),
+            ranges: Vec::new(),
             synth: None,
             pointerargs: None,
             warnings: Vec::new(),
@@ -2909,14 +3019,19 @@ pub(crate) fn parse_args_with_filters(
     let mut names: Option<Vec<String>> = None;
     let mut addrs: Vec<EntrySelector> = Vec::new();
     let mut entry_seeds: Vec<EntrySelector> = Vec::new();
+    let mut lists = ListReader::default();
     let mut no_vars = false;
     let mut omit = Omit::default();
+    let mut coverage = false;
     let mut max_fn_seconds: Option<u64> = None;
     let mut max_fn_memory: Option<u64> = None;
     let mut options: Vec<(String, String)> = Vec::new();
     let mut func_decls: Vec<crate::funcdecl::FuncDecl> = Vec::new();
     let mut assertions: Vec<kuna_console::assertions::Directive> = Vec::new();
     let mut assert_strict = false;
+    let mut types: Vec<String> = Vec::new();
+    let mut types_cpp: Option<String> = None;
+    let mut svd: Option<String> = None;
     let mut mode: Option<String> = None;
     let mut slice: Option<String> = None;
     let mut target: Option<String> = None;
@@ -2960,19 +3075,30 @@ pub(crate) fn parse_args_with_filters(
             }
             "--no-vars" => no_vars = true,
             "--omit" if matches!(cmd, "decompile-all" | "decompile") => omit.add(&take(argv, &mut i, "--omit")?)?,
+            "--coverage" if cmd == "decompile-all" => coverage = true,
             "--functions" => {
                 let v = take(argv, &mut i, "--functions")?;
-                names = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
+                let list = names.get_or_insert_with(Vec::new);
+                match lists.read_names("--functions", &v)? {
+                    Listed::Inline(v) => list.extend(
+                        v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                    ),
+                    Listed::File { entries, .. } => list.extend(entries.into_iter().map(|(_, name)| name)),
+                }
             }
             "--addr" | "--entry" => {
                 let flag = a;
                 let v = take(argv, &mut i, flag)?;
-                let selector = parse_entry_selector(&v)?;
+                let selectors = lists.read(flag, &v)?.parse_each(flag, parse_entry_selector, |entry| {
+                    parse_entry_selector(entry).or_else(|e| {
+                        crate::listfile::declared_start(entry).map(EntrySelector::Numeric).ok_or(e)
+                    })
+                })?;
                 if flag == "--entry" {
                     saw_entry = true;
-                    entry_seeds.push(selector);
+                    entry_seeds.extend(selectors);
                 } else {
-                    addrs.push(selector);
+                    addrs.extend(selectors);
                 }
             }
             "--define-function" => {
@@ -2984,6 +3110,13 @@ pub(crate) fn parse_args_with_filters(
                 assertions.extend(crate::assertdecl::parse_flag(&v)?);
             }
             "--assert-strict" => assert_strict = true,
+            "--types" => types.push(take(argv, &mut i, "--types")?),
+            "--types-cpp" => types_cpp = Some(take(argv, &mut i, "--types-cpp")?),
+            "--svd" if cmd != "functions" => {
+                if svd.replace(take(argv, &mut i, "--svd")?).is_some() {
+                    return Err("only one --svd file is allowed per image".into());
+                }
+            }
             "--jobs" if jobs_flag => {
                 let v = take(argv, &mut i, "--jobs")?;
                 (jobs, jobs_auto) = jobs::parse_jobs(&v)?;
@@ -3099,6 +3232,7 @@ pub(crate) fn parse_args_with_filters(
     }
 
     let binary = binary.ok_or_else(|| format!("{cmd} requires <binary>"))?;
+    let assertions = crate::assertdecl::with_imports(&types, types_cpp.as_deref(), svd.as_deref(), assertions)?;
     if filters.rust_signature_manifest.is_some() {
         if apply_rust_signatures.is_some() {
             return Err("--rust-signature-manifest and --apply-rust-signatures are exclusive".into());
@@ -3118,6 +3252,14 @@ pub(crate) fn parse_args_with_filters(
             return Err("--omit selects --json record keys; add --json".into());
         }
         no_vars |= omit.variables;
+    }
+    if coverage {
+        if !json {
+            return Err("--coverage adds a key to the --json document; add --json".into());
+        }
+        if names.is_some() || !addrs.is_empty() {
+            return Err("--coverage measures the whole binary; drop --functions and --addr".into());
+        }
     }
 
     if raw_image {
@@ -3208,10 +3350,15 @@ pub(crate) fn parse_args_with_filters(
                     .into(),
             );
         }
-        if !assertions.is_empty() {
+        if svd.is_some() {
+            return Err("--svd requires --jobs 1".into());
+        }
+        if !assertions.is_empty() && (cmd != "decompile-all" || assertions.iter().any(|directive|
+            !matches!(directive.body, kuna_console::assertions::Body::JumpTable { .. })))
+        {
             return Err(
-                "--assert and --jobs are exclusive: assertion outcomes are per-load state the \
-                 worker pool cannot merge. Re-run with --jobs 1."
+                "--assert and --jobs > 1 can be combined only on decompile-all with jumptable \
+                 directives alone. Use --jobs 1 for this run."
                     .into(),
             );
         }
@@ -3268,6 +3415,7 @@ pub(crate) fn parse_args_with_filters(
             entry_seeds,
             no_vars,
             omit,
+            coverage,
             max_fn_seconds,
             max_fn_memory,
             options,
@@ -3324,14 +3472,15 @@ fn parse_entry_selector(s: &str) -> Result<EntrySelector, String> {
 
 fn usage_decompile_all() {
     eprintln!(
-        "usage: kuna decompile-all <binary> [--json] [--functions a,b,..] [--addr 0xVMA].. \\\n\
-         \x20                   [--no-vars] [--omit aliases,line_mappings,variables,types] \\\n\
+        "usage: kuna decompile-all <binary> [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. \\\n\
+         \x20                   [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--coverage] \\\n\
          \x20                   [--max-fn-seconds N] [--max-fn-memory MiB] \\\n\
          \x20                   [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                   [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load] \\\n\
          \x20                   [--filter REGEX] [--min-size N] [--max-size N] \\\n\
          \x20                   [--reachable-from <name|0xaddr>] [--sort addr|size|name] [--limit N] \\\n\
          \x20                   [--summary] [--define-function S[-E][=N]|@FILE].. \\\n\
+         \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \x20                   [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
          \n\
@@ -3343,9 +3492,11 @@ fn usage_decompile_all() {
          at (a header warning at the entry); `error` is set only for a failed\n\
          function.\n\
          --omit KEY[,KEY].. (with --json) leaves those record collections out of\n\
-         every record -- aliases, line_mappings, variables (with stack_objects),\n\
+         every record -- aliases, ranges, line_mappings, variables (with stack_objects),\n\
          types -- and lists them in a top-level `omitted` array, so an omitted\n\
          collection is never mistaken for an empty one.\n\
+         --coverage (with --json, whole binary only) adds a top-level `coverage`:\n\
+         the executable bytes, the parts decoded and decompiled, and their shares.\n\
          --no-vars skips the variable extraction and leaves `variables` empty.\n\
          --max-fn-seconds N caps ONE function's decompile at N seconds (default 10\n\
          for unfiltered fast runs, 120 otherwise; 0 disables); a function over\n\
@@ -3357,6 +3508,10 @@ fn usage_decompile_all() {
          function that grew by the margin is stopped once the cgroup holds more\n\
          than the cap less it, serial or --jobs alike; outside one there is\n\
          none; 0 disables.\n\
+         --assert DIRECTIVE or --assert @FILE supplies repeatable facts. Use\n\
+         'jumptable SITE TARGET [TARGET ...]' for every taken destination of a\n\
+         computed jump. With --jobs > 1, every directive must be a jumptable.\n\
+         --assert-strict exits nonzero for rejected facts, including in --summary.\n\
          --jobs N spreads the per-function loop over N worker processes (auto =\n\
          this machine's parallelism, capped at 16; 1, the default, is the serial\n\
          in-process path). Output is merged in target order and is identical to\n\
@@ -3383,6 +3538,13 @@ fn usage_decompile_all() {
          --define-function <start[-end][=name] | @file> (repeatable) declares where a\n\
          function starts and ends: start names an entry discovery missed, the\n\
          exclusive end bounds its flow so it stops swallowing its neighbours.\n\
+         --svd FILE maps CMSIS-SVD peripheral registers as named volatile globals\n\
+         in a serial decompilation (--jobs 1).\n\
+         \n\
+         --functions and --addr are repeatable and add up. @FILE reads the list\n\
+         from a file, one entry per line with # comments (an --addr file may hold\n\
+         --define-function lines and selects their starts); @- reads stdin, and\n\
+         @@NAME is the name @NAME.\n\
          \n\
          Triage (narrows the run BEFORE decompiling, so it is also what makes it\n\
          cheap): --filter REGEX matches the name or any alias; --min-size/--max-size\n\

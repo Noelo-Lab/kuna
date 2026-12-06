@@ -12,6 +12,7 @@ use common::process;
 use object::write::{Object, Symbol, SymbolSection};
 use object::{Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
 use std::process::Command;
+use crate::common::process::Capped;
 
 /// The images' source; each image names its functions without the `s_`.
 const SOURCE: &str = r#"
@@ -400,12 +401,12 @@ fn round_trip(image: &Image, text: &str) -> Result<(), String> {
             let out = Command::new(cc)
                 .args(["-std=gnu11", "-w", "-fwrapv", level, "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                 .args(common::CC_GCC15_DEMOTE)
-                .output()
+                .capped_output()
                 .expect("spawn the C compiler");
             if !out.status.success() {
                 return Err(format!("{cc} {level} rejects the printed C:\n{}", String::from_utf8_lossy(&out.stderr)));
             }
-            let run = Command::new(&exe).output().expect("run the round trip");
+            let run = Command::new(&exe).capped_output().expect("run the round trip");
             if !run.status.success() {
                 return Err(format!("{cc} {level}:\n{}", String::from_utf8_lossy(&run.stdout)));
             }

@@ -176,6 +176,7 @@ pub(crate) struct PoolConfig<'a> {
     pub(crate) mode: &'static str,
     pub(crate) options: &'a [(String, String)],
     pub(crate) func_decls: Vec<String>,
+    pub(crate) jump_assertions: &'a [kuna_console::assertions::Directive],
     pub(crate) no_vars: bool,
     pub(crate) want_proto: bool,
     pub(crate) want_provenance: bool,
@@ -486,8 +487,17 @@ struct RetiredBlocks {
 }
 
 impl Session {
+    /// Open the pool's scratch directory. The parent's accepted jump facts are
+    /// snapshotted there, so workers and retries never reopen the user's file.
     fn open(cfg: &PoolConfig, inventory: &[TargetSpec]) -> Result<Session, String> {
         let scratch = ScratchDir::create()?;
+        if !cfg.jump_assertions.is_empty() {
+            let lines: Vec<_> = cfg.jump_assertions.iter().map(|d|
+                d.raw.split_whitespace().collect::<Vec<_>>().join(" ")
+            ).collect();
+            std::fs::write(scratch.path().join("jumps.assert"), lines.join("\n"))
+                .map_err(|e| format!("cannot write worker jump assertions: {e}"))?;
+        }
         if !cfg.full_load {
             let path = scratch.path().join(INVENTORY_FILE);
             std::fs::write(&path, encode_spec(inventory))
@@ -1107,6 +1117,9 @@ impl Worker {
                 cmd.arg(flag).arg(v);
             }
         }
+        if !cfg.jump_assertions.is_empty() {
+            cmd.arg("--assert").arg(format!("@{}", scratch.join("jumps.assert").display()));
+        }
         for decl in &cfg.func_decls {
             cmd.arg("--define-function").arg(decl);
         }
@@ -1637,6 +1650,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         callwide_prototypes: Vec::new(),
         variables: Vec::new(),
         types: Vec::new(),
+        android_calls: None,
         stack_objects: Vec::new(),
         globals: Vec::new(),
         field_calls: Vec::new(),
@@ -1644,6 +1658,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         aliases: t.aliases.clone(),
         object_location: t.object_location.clone(),
         callee_hints: Vec::new(),
+        ranges: Vec::new(),
         synth: None,
         pointerargs: None,
         warnings: Vec::new(),
@@ -2117,6 +2132,7 @@ mod tests {
                 definition: "struct mystruct {\n    int a;\n};\n".into(),
                 size: 4,
             }],
+            android_calls: Some(crate::android_calls::sample()),
             stack_objects: vec![kuna_decomp::kuna_stackobjectinfo::StackObjectInfo {
                 id: "object_401004_1".into(),
                 name: "frame_é".into(),
@@ -2161,6 +2177,7 @@ mod tests {
                 offset: 0x40,
             }),
             callee_hints: vec![0x401200, 0x401340, 0xffff_ffff_ffff_fff0],
+            ranges: vec![(0x401200, 0x401210), (0x401220, 0x401233)],
             synth: None,
             pointerargs: None,
             warnings: Vec::new(),
@@ -2182,12 +2199,14 @@ mod tests {
             && a.aliases == b.aliases
             && a.object_location == b.object_location
             && a.callee_hints == b.callee_hints
+            && a.ranges == b.ranges
             && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
             && a.warnings == b.warnings
             && a.synth == b.synth
             && a.line_mappings == b.line_mappings
             && a.globals == b.globals
+            && a.android_calls == b.android_calls
             && a.stack_objects == b.stack_objects
             && a.types.len() == b.types.len()
             && a.types.iter().zip(&b.types).all(|(x, y)| {
@@ -2264,6 +2283,7 @@ mod tests {
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
+            android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
@@ -2271,6 +2291,7 @@ mod tests {
             aliases: Vec::new(),
             object_location: None,
             callee_hints: Vec::new(),
+            ranges: Vec::new(),
             synth: None,
             pointerargs: None,
             warnings: Vec::new(),
@@ -2304,7 +2325,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_twelve_wire_layout() {
+    fn result_encoding_matches_the_version_thirteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2320,6 +2341,7 @@ mod tests {
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
+            android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
@@ -2327,13 +2349,14 @@ mod tests {
             aliases: Vec::new(),
             object_location: None,
             callee_hints: Vec::new(),
+            ranges: Vec::new(),
             synth: None,
             pointerargs: None,
             warnings: Vec::new(),
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES12\x01\x55\0\0\0".as_slice(),
+            b"KUNAJOBRES13\x01\x59\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2346,6 +2369,7 @@ mod tests {
             b"\0\0\0\0", // globals
             b"\0\0\0\0", // field calls
             b"\0\0\0\0", // callee hints
+            b"\0\0\0\0", // ranges
             b"\0\0", // synth and pointer arguments
             b"\0\0\0\0", // warnings
             b"\0\0\0\0", // call declarations
@@ -2872,6 +2896,7 @@ mod tests {
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
+            android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
@@ -2879,6 +2904,7 @@ mod tests {
             aliases: Vec::new(),
             object_location: None,
             callee_hints: Vec::new(),
+            ranges: Vec::new(),
             synth: None,
             pointerargs: None,
             warnings: Vec::new(),
@@ -2907,6 +2933,7 @@ mod tests {
             mode: "fast",
             options: &[],
             func_decls: Vec::new(),
+            jump_assertions: &[],
             no_vars: false,
             want_proto: false,
             want_provenance: false,

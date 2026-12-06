@@ -48,6 +48,16 @@ kuna_options! { self, p1;
         self.arm_constant_shift = mode;
         Ok(msg)
     },
+    "armshiftguard" => {
+        let (mode, msg) = crate::p9_emit::kuna_armshiftguard::OptionArmShiftGuard.apply(p1)?;
+        self.arm_shift_guard = mode;
+        Ok(msg)
+    },
+    "rangetest" => {
+        let (mode, msg) = crate::p9_emit::kuna_rangetest::OptionRangeTest.apply(p1)?;
+        self.range_test = mode;
+        Ok(msg)
+    },
     "rustarrayzero" => on_off!(rust_array_zero, "Rust byte-array zero values"),
     "arraynotation" => {
         let (val, msg) = crate::kuna_arraynotation::OptionArrayNotation.apply(p1)?;
@@ -55,8 +65,13 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "truthycond" => {
-        let (val, msg) = crate::kuna_truthycond::OptionTruthyCond.apply(p1)?;
-        self.print_mut().options.set_truthy_cond(val);
+        let (mode, msg) = crate::kuna_truthycond::OptionTruthyCond.apply(p1)?;
+        self.print_mut().options.set_truthy_mode(mode);
+        Ok(msg)
+    },
+    "chainassoc" => {
+        let (mode, msg) = crate::kuna_chainassoc::OptionChainAssoc.apply(p1)?;
+        self.print_mut().options.chain_assoc = mode;
         Ok(msg)
     },
     "braceelide" => {
@@ -101,6 +116,7 @@ kuna_options! { self, p1;
     },
     "returnbranch" => on_off!(return_branch, "Computed jumps through the return register"),
     "globalarrayanchor" => on_off!(global_array_anchor, "Global array anchor preservation"),
+    "opaquepredicate" => on_off!(opaque_predicate, "Constant-comparison folding"),
     "signedness" => {
         let (val, msg) = crate::kuna_typeround::OptionSignedness.apply(p1)?;
         self.signedness = val;
@@ -172,6 +188,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "chkstkdarwin" => on_off!(chkstk_darwin, "Darwin stack-probe call removal"),
+    "typevote" => on_off!(type_vote, "Type vote for leftover undefined variables"),
     "tailcalljump" => {
         let (jumps, tables, msg) = crate::kuna_tailcalljump::tail_call_mode(p1)?;
         self.tail_call_jumps = jumps;
@@ -182,6 +199,7 @@ kuna_options! { self, p1;
     "funcboundflow" => on_off!(funcbound_flow, "Fall-through bound at function entries"),
     "overlapbranch" => on_off!(overlap_branch, "Overlapping-branch fall-through truncation"),
     "cleanupcode" => on_off!(remove_cleanup_code, "Rust drop/deallocate call removal"),
+    "varargsave" => on_off!(vararg_save, "System V variadic register-save prologue folding"),
     "linuxsyscall" => {
         let (mode, msg) = crate::kuna_linuxsyscall::OptionLinuxSyscall.apply(p1)?;
         self.linux_syscall = mode;
@@ -190,6 +208,8 @@ kuna_options! { self, p1;
     "msvcstrappend" => on_off!(msvc_str_append, "MSVC std::string inlined append collapsing"),
     "switchselector" => on_off!(switch_selector_guard, "Lowered-switch in-function-selector restriction"),
     "stackaddrargtrial" => on_off!(stack_addr_arg_trial, "Stack-address input trials"),
+    "calleefilledarg" => on_off!(callee_filled_arg, "Callee-filled argument slots"),
+    "copiedconst" => on_off!(copied_const, "Constants passed twice"),
     "callwide" => {
         let enabled = on_or_off(p1)?;
         self.kuna_callwide.clear();
@@ -317,6 +337,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "switchmodbound" => on_off!(switch_modulo_bound, "Switch modulo/and-mask index bound"),
+    "switchextent" => on_off!(switch_extent, "Unchecked jump table ends at the function's next table"),
     "constselectjump" => {
         let (mode, msg) = crate::kuna_constselectjump::OptionConstSelectJump.apply(p1)?;
         self.const_select_jump = mode;
@@ -345,9 +366,17 @@ kuna_options! { self, p1;
         self.dead_cascade = val;
         Ok(msg)
     },
+    "deobfuscate" => {
+        self.deobfuscate = crate::kuna_deobf::Selection::parse(p1)?;
+        self.deobf_bodies.clear();
+        Ok(self.deobfuscate.describe())
+    },
     "loweredswitch" => {
-        let (val, msg) = crate::kuna_loweredswitch::OptionLowerSwitch.apply(p1)?;
-        self.recover_lowered_switch = val;
+        let (mode, msg) = crate::kuna_loweredswitch::OptionLowerSwitch.apply(p1)?;
+        self.recover_lowered_switch = mode.enabled();
+        self.lowered_switch_linear = mode.linear();
+        self.lowered_switch_tree = mode.tree();
+        self.lowered_switch_compiled = mode == crate::kuna_loweredswitch::LoweredSwitchMode::Auto;
         Ok(msg)
     },
     "nulterminator" => {
@@ -403,6 +432,10 @@ kuna_options! { self, p1;
         self.narrow_signed = on_or_off(p1)?;
         Ok(format!("Signed narrow register local recovery turned {p1}"))
     },
+    "flagwidth" => {
+        self.flag_width = on_or_off(p1)?;
+        Ok(format!("Full-width flag recovery turned {p1}"))
+    },
     "narrowext" => {
         let (mode, msg) = crate::kuna_narrowext::OptionNarrowExt.apply(p1)?;
         if self.narrow_ext != mode {
@@ -416,13 +449,19 @@ kuna_options! { self, p1;
         Ok(format!("ARM floating return recovery turned {p1}"))
     },
     "passthrough" => {
-        let (val, msg) = crate::p4_calls::kuna_passthrough::OptionPassThrough.apply(p1)?;
+        let (val, imports, msg) = crate::p4_calls::kuna_passthrough::OptionPassThrough.apply(p1)?;
         self.pass_through = val;
+        self.pass_through_imports = imports;
         Ok(msg)
     },
     "mixedtailret" => {
         let (val, msg) = crate::p4_calls::kuna_mixedtailret::OptionMixedTailRet.apply(p1)?;
         self.mixed_tail_ret = val;
+        Ok(msg)
+    },
+    "cachereturn" => {
+        let (val, msg) = crate::p4_calls::kuna_cachereturn::OptionCacheReturn.apply(p1)?;
+        self.cache_return = val;
         Ok(msg)
     },
     "varargsharedfloat" => on_off!(vararg_shared_float, "variadic doubles that also feed an earlier argument"),
@@ -474,11 +513,17 @@ kuna_options! { self, p1;
     },
     "loopcondhoist" => {
         let (val, msg) =
-            crate::p8_structure::kuna_ifnoexit::OptionLoopCondHoist.apply(p1)?;
+            crate::p8_structure::kuna_loopcond::OptionLoopCondHoist.apply(p1)?;
         self.loop_cond_hoist = val;
         Ok(msg)
     },
-    "loopcontinue" => on_off!(loop_continue, "Secondary loop-latch continue recovery"),
+    "loopcontinue" => {
+        let (val, record, msg) = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue.apply(p1)?;
+        self.loop_continue = val;
+        self.loop_continue_record = record;
+        Ok(msg)
+    },
+    "postinc" => on_off!(post_increment, "Pointer steps folded into *p++"),
     "regionlooprefine" => on_off!(
         region_loop_refine,
         "Region structurer multi-exit/irreducible loop-successor refinement"
@@ -494,9 +539,10 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "condfold" => {
-        let (val, msg) =
+        let ((val, chain), msg) =
             crate::p8_structure::kuna_condfold::OptionCondFold.apply(p1)?;
         self.cond_fold = val;
+        self.cond_fold_chain = chain;
         Ok(msg)
     },
     "condstmts" => {
@@ -524,14 +570,16 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "dedupitetail" => {
-        let (val, msg) =
+        let (val, latch, msg) =
             crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail.apply(p1)?;
         self.dedup_ite_tail = val;
+        self.latch_join = latch;
         Ok(msg)
     },
     "iteregion" => {
-        let (val, msg) = crate::p8_structure::kuna_iteregion::OptionIteRegion.apply(p1)?;
+        let (val, record, msg) = crate::p8_structure::kuna_iteregion::OptionIteRegion.apply(p1)?;
         self.iteregion = val;
+        self.iteregion_record = record;
         Ok(msg)
     },
     "iteexpr" => on_off!(iteexpr, "Computed-expression arm ?: recovery (iteregion extension)"),
@@ -548,14 +596,22 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "returndup" => {
-        let (val, msg) =
+        let (val, calls, record, shapes, msg) =
             crate::p8_structure::kuna_returndup::OptionReturnDup.apply(p1)?;
         self.duplicate_shared_returns = val;
+        self.duplicate_call_returns = calls;
+        self.returndup_record = record;
+        self.ret_shape.on = shapes;
         Ok(msg)
     },
     "rettriangle" => {
         let (val, msg) = crate::p8_structure::kuna_rettriangle::OptionRetTriangle.apply(p1)?;
         self.returndup_triangle = val;
+        Ok(msg)
+    },
+    "tailform" => {
+        let (val, msg) = crate::p8_structure::kuna_tailform::OptionTailForm.apply(p1)?;
+        self.tail_form = val;
         Ok(msg)
     },
     "earlyreturn" => {
@@ -633,6 +689,13 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "voidtailreturn" => on_off!(voidtailreturn, "void tail-return elision"),
+    "switchmerge" => on_off!(switchmerge, "nested-switch merge and default-hole folding"),
+    "looptest" => {
+        let (mode, msg) = crate::p8_structure::kuna_looptest::parse_loop_test(p1)?;
+        self.loop_test = mode;
+        Ok(msg)
+    },
+    "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
@@ -651,6 +714,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "ptrdepthcap" => on_off!(ptrdepthcap, "inferred pointer-nesting cap"),
+    "ptrptr" => on_off!(ptr_ptr, "pointer-to-pointer typing through loads and stores"),
     "calltargettype" => on_off!(call_target_type, "indirect-call target types"),
     "floatglobals" => on_off!(float_globals, "float typing of globals moved only through float registers"),
     "boolbyte" => on_off!(bool_byte, "truth-valued byte typing"),
@@ -664,6 +728,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "charptr" => on_off!(char_ptr, "character-pointer evidence"),
+    "cstringconst" => on_off!(cstring_const, "string-literal rendering of constants inside a string-literal section"),
     "elemptr" => {
         let (val, msg) = crate::p5_types::kuna_elemptr::OptionElemPtr.apply(p1)?;
         self.elem_ptr = val;
@@ -700,7 +765,24 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "cortexmpriv" => on_off!(cortexmpriv, "Cortex-M privileged-mode guard folding"),
+    "bytestorewidth" => on_off!(byte_store_width, "Byte-array constant store width"),
+    "boolbranch" => {
+        let (keep, ret, msg) = crate::kuna_boolbranch::parse_bool_branch(p1)?;
+        self.bool_branch_keep = keep;
+        self.bool_ret = ret;
+        Ok(msg)
+    },
+    "selectarith" => {
+        let (mode, msg) = crate::kuna_selectarith::SelectArith::parse(p1)?;
+        self.select_arith = mode;
+        Ok(msg)
+    },
     "acleintrinsics" => on_off!(acle_intrinsics, "AArch64 ACLE intrinsics"),
+    "typemerge" => {
+        let (mode, msg) = crate::kuna_typemerge::TypeMerge::parse(p1)?;
+        self.type_merge = mode;
+        Ok(msg)
+    },
     "dedupvardecls" => {
         let (val, msg) = crate::kuna_dedupvardecls::OptionDedupVarDecls.apply(p1)?;
         self.dedup_var_decls = val;
@@ -815,14 +897,12 @@ kuna_options! { self, p1;
         Ok(format!("PPC32 PIC import recovery {}", mode.as_str()))
     },
     "ppcapu" => {
-        let val = on_or_off(p1)?;
-        self.analysis_ppcapu = val;
-        self.load_options_mut().ppcapu = val;
-        crate::kuna_ppcapu::set_ppcapu_env(val);
-        Ok(format!(
-            "PowerPC APU-note language selection turned {}",
-            if val { "on" } else { "off" }
-        ))
+        let mode = crate::kuna_ppcapu::Mode::parse(p1)
+            .ok_or_else(|| KunaError::parse("Expected ppcapu isel|on|off"))?;
+        self.analysis_ppcapu = mode;
+        self.load_options_mut().ppcapu = mode;
+        mode.set_env();
+        Ok(format!("PowerPC APU-note language selection {}", mode.as_str()))
     },
     "ifuncfpret" => {
         let val = on_or_off(p1)?;
@@ -937,8 +1017,20 @@ kuna_options! { self, p1;
     },
     "flirt" => on_off!(analysis_flirt, "FLIRT signature matcher Listing consumer"),
     "rtti" => on_off!(analysis_rtti, "MSVC RTTI / vftable class-name recovery pass"),
+    "jnicalls" => on_off!(analysis_jnicalls, "Android native-to-Java call recovery"),
+    "ndkbinder" => on_off!(analysis_ndkbinder, "Android NDK Binder service recovery"),
+    "jniregister" => on_off!(analysis_jniregister, "Android JNI native registration recovery"),
     "itaniumrtti" => {
-        on_off!(analysis_itaniumrtti, "Itanium (GCC/Clang) RTTI / vtable recovery pass")
+        let (pass, types) = match p1 {
+            "off" => (false, false),
+            "" | "on" => (true, true),
+            "names" => (true, false),
+            _ => return Err(KunaError::parse("itaniumrtti expects on, names, or off")),
+        };
+        self.analysis_itaniumrtti = pass;
+        self.itaniumrtti_types = types;
+        let state = if types { "on" } else if pass { "on, names only" } else { "off" };
+        Ok(format!("Itanium (GCC/Clang) RTTI / vtable recovery pass turned {state}"))
     },
     "aif" => {
         let (mode, msg) = crate::kuna_aif::parse_aif_mode(p1)?;
@@ -951,7 +1043,11 @@ kuna_options! { self, p1;
     "tailcallentry" => {
         on_off!(analysis_tailcallentry, "Tail-call function-entry recovery Listing consumer")
     },
+    "calltable" => on_off!(analysis_calltable, "Call-table recovery and the call-table vs switch vote"),
+    "stubbinds" => on_off!(analysis_stubbinds, "Stripped Mach-O stubs named from their slot's chained bind"),
+    "thunknames" => on_off!(analysis_thunknames, "Placeholder jump thunks named j_<target>"),
     "objc" => on_off!(analysis_objc, "Mach-O Objective-C metadata recovery pass"),
+    "panicloc" => on_off!(analysis_panicloc, "Rust panic Location record pass"),
     "swiftmetadata" => on_off!(analysis_swiftmetadata, "Swift runtime-metadata recovery pass"),
     "cfstrings" => {
         let (pass, annotate) = match p1 {
@@ -965,6 +1061,7 @@ kuna_options! { self, p1;
     },
     "blobs" => on_off!(analysis_blobs, "Embedded image and archive data symbols"),
     "swifttypes" => on_off!(analysis_swifttypes, "Swift type layouts from static metadata"),
+    "swifthelpers" => on_off!(analysis_swifthelpers, "Swift instantiation helpers and lazy witness table accessors"),
     "objcivars" => {
         let val = on_or_off(p1)?;
         self.analysis_objcivars = val;
@@ -973,6 +1070,9 @@ kuna_options! { self, p1;
         Ok(format!("Objective-C instance layouts turned {}", if val { "on" } else { "off" }))
     },
     "swiftcall" => on_off!(analysis_swiftcall, "Swift calling convention on methods and witnesses"),
+    "vcallthis" => on_off!(vcall_this, "Virtual-call receiver argument"),
+    "swiftobjcthunk" => on_off!(analysis_swiftobjcthunk, "Swift vtable slot names from @objc thunks"),
+    "valuewitness" => on_off!(analysis_valuewitness, "Swift value witness functions and tables"),
     "objcsdk" => {
         let path = crate::kuna_objcsdk::parse_option_value(p1).map_err(KunaError::parse)?;
         crate::kuna_objcsdk::set_objcsdk_env(path.as_deref().and_then(|p| p.to_str()));

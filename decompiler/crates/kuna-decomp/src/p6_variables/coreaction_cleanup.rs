@@ -1958,8 +1958,11 @@ impl Action for ActionMergeType {
         // Drive `Merge::merge_by_datatype` over the loc-ordered Varnode slice
         // (`beginLoc()..endLoc()`) via the persistent `covermerge`.
         let range: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
+        let policy = data.get_arch().type_merge;
+        let slots = policy == crate::kuna_typemerge::TypeMerge::Evident
+            && crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data);
         data.with_covermerge(|merge, data| {
-            let _ = merge.merge_by_datatype(data, &range);
+            let _ = merge.merge_by_datatype_as(data, &range, policy, slots);
         });
         0
     }
@@ -2633,6 +2636,7 @@ fn name_local_highs_angr(data: &mut Funcdata) {
     // (C++ `ProtoStoreSymbol::setInput` did this at recovery time; the kuna
     // `ProtoStoreInternal` does not, so it is done here before the walk).
     data.link_proto_params();
+    crate::kuna_paramareaslot::map(data);
 
     // C++ `ActionNameVars::apply` (coreaction.cc:3065) opens with
     // `getScopeLocal()->recoverNameRecommendationsForSymbols()`.  Its

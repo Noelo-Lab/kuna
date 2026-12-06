@@ -1,11 +1,22 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
 mod common;
 
+/// Apply the aggressive preset to a fixture already loaded into this process.
+fn apply_aggressive_to_program(arch: &mut kuna_decomp::architecture::Architecture) {
+    let overrides = kuna_decomp::modes::mode_overrides("aggressive").unwrap();
+    for (name, value) in kuna_decomp::modes::loaded_program_overrides(overrides) {
+        arch.set_kuna_option(name, value).expect("aggressive preset option");
+    }
+}
+
 #[path = "verify_goextensions.rs"]
 mod verify_goextensions;
 
 #[path = "verify_gobyteextract.rs"]
 mod verify_gobyteextract;
+
+#[path = "verify_op_sizes.rs"]
+mod verify_op_sizes;
 
 #[path = "verify_gobyteview.rs"]
 mod verify_gobyteview;
@@ -24,6 +35,10 @@ mod n32_stack;
 #[path = "setup_commands.rs"]
 mod setup_commands;
 
+#[path = "verify_memory_map.rs"]
+mod verify_memory_map;
+#[path = "verify_map_vectors.rs"]
+mod verify_map_vectors;
 #[path = "verify_language_database.rs"]
 mod verify_language_database;
 #[path = "verify_memoryspecs.rs"]
@@ -43,6 +58,9 @@ mod verify_aifpoolslide;
 
 #[path = "verify_aifstrict.rs"]
 mod verify_aifstrict;
+
+#[path = "verify_android_jni.rs"]
+mod verify_android_jni;
 
 #[path = "verify_armderef.rs"]
 mod verify_armderef;
@@ -216,6 +234,8 @@ mod verify_go_pclntab;
 mod verify_go_noreturn_stripped;
 #[path = "verify_go_morestack.rs"]
 mod verify_go_morestack;
+#[path = "verify_go_mcall.rs"]
+mod verify_go_mcall;
 #[path = "verify_fatstr_records.rs"]
 mod verify_fatstr_records;
 #[path = "verify_go_writebarrier.rs"]
@@ -335,19 +355,29 @@ mod verify_noreturn_propagate;
 mod verify_objc;
 #[path = "verify_swiftmetadata.rs"]
 mod verify_swiftmetadata;
+#[path = "verify_swiftobjcthunk.rs"]
+mod verify_swiftobjcthunk;
 #[path = "verify_swifttypes.rs"]
 mod verify_swifttypes;
+#[path = "verify_valuewitness.rs"]
+mod verify_valuewitness;
 #[path = "verify_swiftcall.rs"]
 mod verify_swiftcall;
 
 #[path = "verify_importdata.rs"]
 mod verify_importdata;
 
+#[path = "verify_cstringconst.rs"]
+mod verify_cstringconst;
+
 #[path = "verify_cfstring.rs"]
 mod verify_cfstring;
 
 #[path = "verify_elfgotimports.rs"]
 mod verify_elfgotimports;
+
+#[path = "verify_machodataslots.rs"]
+mod verify_machodataslots;
 
 #[path = "verify_object_formats.rs"]
 mod verify_object_formats;
@@ -458,6 +488,9 @@ mod verify_x86listingswitch;
 #[path = "verify_symbolstream.rs"]
 mod verify_symbolstream;
 
+#[path = "verify_falseentry.rs"]
+mod verify_falseentry;
+
 #[path = "verify_tailcallentry.rs"]
 mod verify_tailcallentry;
 
@@ -562,3 +595,9 @@ mod mips_weak_imports;
 
 #[path = "indirect_dispatch_flow.rs"]
 mod indirect_dispatch_flow;
+
+#[path = "verify_immutable_got.rs"]
+mod verify_immutable_got;
+
+#[path = "export_unit_calls.rs"]
+mod export_unit_calls;

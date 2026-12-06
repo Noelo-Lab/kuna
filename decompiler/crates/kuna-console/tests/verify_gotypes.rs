@@ -12,6 +12,11 @@
 //! Layout checks use application structs and the public Linux Iovec ABI,
 //! rather than runtime-internal types whose fields change between releases.
 
+/// The Linux host the round trips build for (kuna-cli's copy).
+#[allow(dead_code)]
+#[path = "../../kuna-cli/tests/common/linux_host.rs"]
+mod linux_host;
+
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -97,8 +102,8 @@ fn build_go(dir: &std::path::Path, out_bin: &std::path::Path, arch: &str) -> boo
     if std::fs::write(dir.join("main.go"), MAIN_GO).is_err() {
         return false;
     }
-    Command::new("go")
-        .args(["build", "-ldflags=-s -w", "-o"])
+    crate::linux_host::go_build()
+        .args(["-ldflags=-s -w", "-o"])
         .arg(out_bin)
         .arg("main.go")
         .current_dir(dir)
@@ -310,7 +315,7 @@ fn check_named_struct(arch: &str) {
         let file = object::File::parse(bytes.as_slice()).unwrap();
         let version = kuna_analysis::loader::gobuildinfo::buildinfo_blob(&file)
             .and_then(kuna_analysis::loader::gobuildinfo::version_from_blob);
-        if !matches!(version, Some((1, 18..=25))) {
+        if !matches!(version, Some((1, 18..=27))) {
             assert!(tf.find_by_name("main.Point").unwrap().is_none(), "unsupported 32-bit layout");
             let _ = std::fs::remove_dir_all(&dir);
             return;
@@ -476,8 +481,8 @@ fn build_safety_go(dir: &std::path::Path, out_bin: &std::path::Path) -> bool {
     if std::fs::write(dir.join("main.go"), SAFETY_GO).is_err() {
         return false;
     }
-    Command::new("go")
-        .args(["build", "-ldflags=-s -w", "-o"])
+    crate::linux_host::go_build()
+        .args(["-ldflags=-s -w", "-o"])
         .arg(out_bin)
         .arg("main.go")
         .current_dir(dir)
@@ -565,8 +570,8 @@ fn build_go_src(dir: &std::path::Path, out_bin: &std::path::Path, arch: &str, sr
     if std::fs::create_dir_all(dir).is_err() || std::fs::write(dir.join("main.go"), src).is_err() {
         return false;
     }
-    Command::new("go")
-        .args(["build", "-ldflags=-s -w", "-o"])
+    crate::linux_host::go_build()
+        .args(["-ldflags=-s -w", "-o"])
         .arg(out_bin)
         .arg("main.go")
         .current_dir(dir)
@@ -585,8 +590,8 @@ fn build_go_src(dir: &std::path::Path, out_bin: &std::path::Path, arch: &str, sr
 /// The `itab` leg of `gotypeglobals`: on a stripped build, `main.main`'s
 /// interface conversion names its dispatch table `go:itab.main.Dog,main.Speaker`
 /// instead of a bare `&DAT_`; with the option off the record is anonymous
-/// again. Works across the `itablinks`-slice (go≤1.25) and contiguous-region
-/// (go1.26+) layouts the installed toolchain uses.
+/// again. Works across the `itablinks`-slice (go≤1.26) and contiguous-region
+/// (go1.27+) layouts the installed toolchain uses.
 #[test]
 fn stripped_go_itab_renders_named() {
     if !go_available() {

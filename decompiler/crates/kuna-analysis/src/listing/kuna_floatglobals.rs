@@ -349,16 +349,11 @@ impl Body {
             let raw: Vec<RawOp> =
                 cap.ops().iter().map(|op| RawOp { opcode: op.opcode, in0: op.ins.first().cloned() }).collect();
             let c = classify(&raw, vma, len);
-            let mut next = Vec::new();
-            let mut halts = false;
-            if c.flow.is_call {
-                for &t in &c.flows {
-                    self.callees.push(t);
-                    halts |= ctx.arch.symboltab.function_is_no_return_across_scopes(&Address::new(Rc::clone(ctx.code), t));
-                }
-            } else {
-                next.extend(c.flows.iter().copied());
-            }
+            let mut next = c.branches().to_vec();
+            self.callees.extend_from_slice(c.calls());
+            let halts = !c.flow.is_conditional && matches!(c.calls(), [target] if {
+                ctx.arch.symboltab.function_is_no_return_across_scopes(&Address::new(Rc::clone(ctx.code), *target))
+            });
             if let Some(f) = c.fall_through.filter(|_| !halts) {
                 next.push(f);
             }
@@ -482,11 +477,11 @@ fn switch_targets(
     let Some(branch) = ops.iter().find(|o| o.opcode == OpCode::CPUI_BRANCHIND).and_then(|o| o.ins.first()) else {
         return Vec::new();
     };
-    kuna_switchtable::register_targets(
+    let read = kuna_switchtable::register_targets(
         ctx.translate,
         ctx.code,
         Some(ctx.data),
-        decoded,
+        &|a| decoded.contains(&a),
         vma,
         branch,
         pool,
@@ -494,9 +489,16 @@ fn switch_targets(
         &super::kuna_switchtable::Reach {
             max_entries,
             preserved: &ctx.preserved,
+            settled: false,
+            named: None,
+            next_table: None,
+            entered: None,
         },
-    )
-    .cases
+    );
+    if read.unbounded {
+        return Vec::new();
+    }
+    read.cases
 }
 
 /// The case bodies of a computed jump through a table: `tbb [pc, r3]`,

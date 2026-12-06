@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
@@ -68,7 +69,7 @@ pair:
         .arg(&assembly)
         .arg("-o")
         .arg(&original)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -83,7 +84,7 @@ pair:
         .arg(&driver)
         .args(["-ldl", "-lm", "-o"])
         .arg(&client)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -135,7 +136,7 @@ pair:
                     .arg(&regenerated)
                     .arg("-o")
                     .arg(&binary)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert!(
                     built.status.success(),
@@ -145,7 +146,7 @@ pair:
                 let run = Command::new(&client)
                     .arg(&original)
                     .arg(&binary)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert_eq!(
                     run.status.code(),
@@ -219,7 +220,7 @@ poke:
         .arg(&assembly)
         .arg("-o")
         .arg(&original)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -256,7 +257,7 @@ int main(int argc, char **argv) {
         .arg(&driver)
         .args(["-ldl", "-o"])
         .arg(&client)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -311,7 +312,7 @@ int main(int argc, char **argv) {
                     .arg(&regenerated)
                     .arg("-o")
                     .arg(&binary)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert!(
                     built.status.success(),
@@ -321,7 +322,7 @@ int main(int argc, char **argv) {
                 let run = Command::new(&client)
                     .arg(&original)
                     .arg(&binary)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert_eq!(
                     run.status.code(),

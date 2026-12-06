@@ -38,6 +38,10 @@
 //! leaving the pre-existing behavior unchanged.  This module never panics and
 //! never errors — it only ever produces *more* names.
 
+pub(crate) mod defined;
+pub(crate) mod undefined;
+mod x86_segments;
+
 use std::collections::{HashMap, HashSet};
 
 use object::read::{Object, ObjectSection, ObjectSymbol};
@@ -45,6 +49,7 @@ use object::{Architecture, RelocationTarget};
 
 /// One resolved PLT-stub import: the stub entry address (the CALL target the
 /// decompiler sees) and the clean imported name.
+#[derive(Clone, Debug)]
 pub(crate) struct PltSym {
     /// PLT stub entry address (`FunctionSymbol` address; what a CALL targets).
     pub addr: u64,
@@ -63,14 +68,23 @@ pub(crate) struct PltSym {
 ///
 /// `bytes` is the raw image, used only by the `PT_DYNAMIC` fallback below.
 pub(crate) fn resolve_plt_imports(file: &object::File, bytes: &[u8]) -> Vec<PltSym> {
+    resolve_with_source(file, bytes, None).0
+}
+
+/// Whether the decoder had to scan executable segments without PLT section bounds.
+pub(crate) fn resolve_with_source(
+    file: &object::File,
+    bytes: &[u8],
+    bindings: Option<&super::elf_dynseg::Bindings<'_>>,
+) -> (Vec<PltSym>, bool) {
     let out = resolve_from_sections(file);
     if !out.is_empty() {
-        return out;
+        return (out, false);
     }
     // Every input above is keyed on the section table, so an ELF without one
     // yields nothing at all.  Re-derive the same facts from `PT_DYNAMIC`, which
     // is how the run-time loader finds them.  See [`resolve_from_dynamic_segment`].
-    resolve_from_dynamic_segment(file, bytes)
+    (resolve_from_dynamic_segment(file, bytes, bindings), true)
 }
 
 /// The section-driven resolution: `.dynsym`/`SHT_RELA` for the names, `.plt*`
@@ -107,26 +121,6 @@ fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
     // the higher-priority section.
     let mut named_got: HashSet<u64> = HashSet::new();
 
-    // Scan PLT-bearing sections, `.plt.sec`/`.plt.got` before `.plt` so the
-    // actual call target (CET `.plt.sec`) wins over the lazy `.plt` stub.
-    let mut plt_secs: Vec<(u64, &[u8], u8)> = Vec::new();
-    for sec in file.sections() {
-        let name = match sec.name() {
-            Ok(n) => n,
-            Err(_) => continue,
-        };
-        let prio = match plt_section_priority(name) {
-            Some(p) => p,
-            None => continue,
-        };
-        let data = match sec.data() {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        plt_secs.push((sec.address(), data, prio));
-    }
-    plt_secs.sort_by_key(|&(_, _, prio)| prio);
-
     // (kuna) i386-PIE PLT stubs are GOT-relative (`jmp *disp(%ebx)`, `FF A3
     // <disp32>`), so decoding them needs the GOT base that `%ebx` holds at the
     // call site.  Derive it once (angr `test_decompiling_nl_i386_pie`) and thread
@@ -139,7 +133,7 @@ fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
         None
     };
 
-    for (vma, data, _) in plt_secs {
+    for (vma, data, _) in plt_sections(file) {
         decode_plt_section(file, vma, data, i386_got_base, &got_to_name, &mut out, &mut named_got);
     }
 
@@ -188,28 +182,22 @@ fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
 /// Sectionless fallback: name the PLT stubs of an ELF whose section table is
 /// missing or unusable, from its `PT_DYNAMIC` segment.
 ///
-/// Only ever runs when [`resolve_from_sections`] produced **nothing**, so it can
-/// add names but never move one: an image with a working section table takes the
-/// path above and never reaches here.
-///
-/// The stubs are found by handing each executable `PT_LOAD` window to the same
-/// per-architecture decoders the section scan uses.  That is deliberate, and the
-/// alternative is worse: with no section names left there is no honest way to
-/// bound the `.plt`, and a guessed sub-range of an executable segment names
-/// stubs off by an entry.  The decoders only ever emit a name for a stub whose
-/// *decoded* GOT target is a symbol-bearing relocation slot, so the relocations
-/// decide which instructions in the window were stubs — the same correlation the
-/// section path relies on, over a wider window.
-///
+/// On x86-64 a named PLT section bounds the section scan. Without those
+/// bounds, recognize complete linker entries outside known function bodies.
 /// PowerPC and MIPS are excluded: neither resolves through a `.plt` code section
 /// at all (PowerPC's stubs are TOC-relative and inline in `.text`, MIPS carries
 /// the correspondence in its GOT layout), so both need a section-derived anchor
 /// this path cannot supply.
-fn resolve_from_dynamic_segment(file: &object::File, bytes: &[u8]) -> Vec<PltSym> {
+fn resolve_from_dynamic_segment(
+    file: &object::File,
+    bytes: &[u8],
+    bindings: Option<&super::elf_dynseg::Bindings<'_>>,
+) -> Vec<PltSym> {
     let arch = file.architecture();
     if super::kuna_mipsabi::is_mips(arch) || matches!(arch, Architecture::PowerPc | Architecture::PowerPc64) {
         return Vec::new();
     }
+    let x86 = matches!(arch, Architecture::X86_64 | Architecture::X86_64_X32);
     let Some(imports) = super::elf_dynseg::dynamic_imports(bytes) else {
         return Vec::new();
     };
@@ -227,6 +215,21 @@ fn resolve_from_dynamic_segment(file: &object::File, bytes: &[u8]) -> Vec<PltSym
 
     let mut out: Vec<PltSym> = Vec::new();
     let mut named_got: HashSet<u64> = HashSet::new();
+    if x86 {
+        // Section bounds can survive the loss of the relocation section.
+        let segments = super::elf_dynseg::exec_segments(bytes);
+        let sections: Vec<_> = plt_sections(file).into_iter()
+            .filter_map(|(vma, data, _)| x86_segments::mapped_section(&segments, vma, data))
+            .collect();
+        // A PLT section, resolver header or PLT relocation supplies the first
+        // boundary. No number of exports can establish one on their own.
+        if sections.is_empty() && imports.pltgot.is_none() && imports.plt_slots.is_empty() {
+            return out;
+        }
+        let recovered = (bindings.is_none() && file.dynamic_symbol_table().is_none())
+            .then(|| super::elf_dynseg::bindings(file, bytes));
+        return x86_segments::stubs(file, segments, sections, &imports, bindings.or(recovered.as_ref()));
+    }
     for (vma, data) in super::elf_dynseg::exec_segments(bytes) {
         decode_plt_section(
             file,
@@ -244,6 +247,15 @@ fn resolve_from_dynamic_segment(file: &object::File, bytes: &[u8]) -> Vec<PltSym
 /// Section-scan priority for the PLT-bearing sections, lowest scanned first.
 /// `.plt.sec`/`.plt.got` (the real CET call targets / GOT-relative stubs) take
 /// precedence over `.plt` (the lazy-resolution stubs) for the same GOT slot.
+fn plt_sections<'a>(file: &object::File<'a>) -> Vec<(u64, &'a [u8], u8)> {
+    let mut sections: Vec<_> = file.sections().filter_map(|section| {
+        let priority = plt_section_priority(section.name().ok()?)?;
+        Some((section.address(), section.data().ok()?, priority))
+    }).collect();
+    sections.sort_by_key(|&(_, _, priority)| priority);
+    sections
+}
+
 fn plt_section_priority(name: &str) -> Option<u8> {
     match name {
         ".plt.sec" => Some(0),
@@ -440,15 +452,19 @@ fn decode_x86_64(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    let mut i = 0usize;
-    while i + 6 <= data.len() {
+    visit_x86_jumps(vma, data, 0..data.len(), |stub, _, got| record(stub, got, map, out, named_got));
+}
+
+fn visit_x86_jumps(vma: u64, data: &[u8], range: std::ops::Range<usize>, mut visit: impl FnMut(u64, u64, u64)) {
+    let mut i = range.start;
+    while i + 6 <= range.end {
         if data[i] == 0xFF && data[i + 1] == 0x25 {
             let disp = i32::from_le_bytes([data[i + 2], data[i + 3], data[i + 4], data[i + 5]]);
             let insn_addr = vma + i as u64;
             // rip = insn_addr + 6 (next instruction), GOT = rip + sign(disp32).
             let got = insn_addr.wrapping_add(6).wrapping_add(disp as i64 as u64);
             let stub = vma + x86_stub_start(data, i, /*endbr64*/ &[0xF3, 0x0F, 0x1E, 0xFA]) as u64;
-            record(stub, got, map, out, named_got);
+            visit(stub, insn_addr, got);
             i += 6;
         } else {
             i += 1;
@@ -576,42 +592,44 @@ fn decode_aarch64(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    let mut off = 0usize;
-    while off + 8 <= data.len() {
-        let adrp = u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
-        let ldr =
-            u32::from_le_bytes([data[off + 4], data[off + 5], data[off + 6], data[off + 7]]);
-
-        // adrp Xd, imm: op=1 (bit31), bits[28:24]=10000; immlo=bits[30:29],
-        // immhi=bits[23:5], Rd=bits[4:0].
-        let is_adrp = (adrp >> 31) & 1 == 1 && (adrp >> 24) & 0x1f == 0b1_0000;
-        let adrp_rd = adrp & 0x1f;
-        // ldr Xt,[Xn,#imm] 64-bit unsigned offset: size=11(bits[31:30]),
-        // bits[29:24]=111001, opc=01(bits[23:22]=LDR), imm12=bits[21:10],
-        // Rn=bits[9:5], Rt=bits[4:0].
-        let is_ldr = (ldr >> 30) & 0x3 == 0b11
-            && (ldr >> 24) & 0x3f == 0b11_1001
-            && (ldr >> 22) & 0x3 == 0b01;
-        let ldr_rn = (ldr >> 5) & 0x1f;
-        let ldr_rt = ldr & 0x1f;
-
-        if is_adrp && adrp_rd == 16 && is_ldr && ldr_rn == 16 && ldr_rt == 17 {
-            let immlo = ((adrp >> 29) & 0x3) as i64;
-            let immhi = ((adrp >> 5) & 0x7_ffff) as i64; // 19 bits
-            let mut imm21 = (immhi << 2) | immlo;
-            if imm21 & (1 << 20) != 0 {
-                imm21 -= 1 << 21; // sign-extend the 21-bit page offset
-            }
-            let page_off = imm21 << 12;
-            let ldr_off = (((ldr >> 10) & 0xfff) as u64) * 8; // 64-bit scale
-            let adrp_addr = vma.wrapping_add(off as u64);
-            let got = (adrp_addr & !0xFFF)
-                .wrapping_add(page_off as u64)
-                .wrapping_add(ldr_off);
-            record(adrp_addr, got, map, out, named_got);
+    for (i, pair) in data.windows(8).step_by(4).enumerate() {
+        let entry = vma.wrapping_add(i as u64 * 4);
+        if let Some(slot) = aarch64_slot(entry, pair) {
+            record(entry, slot, map, out, named_got);
         }
-        off += 4;
     }
+}
+
+fn aarch64_slot(adrp_addr: u64, bytes: &[u8]) -> Option<u64> {
+    let adrp = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+    let ldr = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    // adrp Xd, imm: op=1 (bit31), bits[28:24]=10000; immlo=bits[30:29],
+    // immhi=bits[23:5], Rd=bits[4:0].
+    let is_adrp = (adrp >> 31) & 1 == 1 && (adrp >> 24) & 0x1f == 0b1_0000;
+    let adrp_rd = adrp & 0x1f;
+    // ldr Xt,[Xn,#imm] 64-bit unsigned offset: size=11(bits[31:30]),
+    // bits[29:24]=111001, opc=01(bits[23:22]=LDR), imm12=bits[21:10],
+    // Rn=bits[9:5], Rt=bits[4:0].
+    let is_ldr = (ldr >> 30) & 0x3 == 0b11
+        && (ldr >> 24) & 0x3f == 0b11_1001
+        && (ldr >> 22) & 0x3 == 0b01;
+    let ldr_rn = (ldr >> 5) & 0x1f;
+    let ldr_rt = ldr & 0x1f;
+
+    if is_adrp && adrp_rd == 16 && is_ldr && ldr_rn == 16 && ldr_rt == 17 {
+        let immlo = ((adrp >> 29) & 0x3) as i64;
+        let immhi = ((adrp >> 5) & 0x7_ffff) as i64; // 19 bits
+        let mut imm21 = (immhi << 2) | immlo;
+        if imm21 & (1 << 20) != 0 {
+            imm21 -= 1 << 21; // sign-extend the 21-bit page offset
+        }
+        let page_off = imm21 << 12;
+        let ldr_off = (((ldr >> 10) & 0xfff) as u64) * 8; // 64-bit scale
+        return Some((adrp_addr & !0xFFF)
+            .wrapping_add(page_off as u64)
+            .wrapping_add(ldr_off));
+    }
+    None
 }
 
 /// ARM A32 "modified immediate" (data-processing operand2): an 8-bit value
@@ -639,10 +657,20 @@ fn decode_arm(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    let read_word = |off: usize| -> Option<u32> {
-        let b = data.get(off..off + 4)?;
-        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    for (i, code) in data.windows(12).step_by(4).enumerate() {
+        let entry = vma.wrapping_add(i as u64 * 4);
+        if let Some(slot) = arm_slot(entry, code, true) {
+            record(entry, slot, map, out, named_got);
+        }
+    }
+}
+
+fn arm_slot(entry: u64, code: &[u8], little: bool) -> Option<u64> {
+    let read_word = |off: usize| {
+        let bytes = code.get(off..off + 4)?.try_into().ok()?;
+        Some(if little { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
     };
+    let (w0, w1, w2) = (read_word(0)?, read_word(4)?, read_word(8)?);
     // `add ip, <Rn>, #imm`: cond=0xE, I=1,S=0,opcode=ADD → bits[27:20]==0x28,
     // Rd field == 12 (ip).
     let is_add_ip = |w: u32, rn: u32| -> bool {
@@ -652,33 +680,25 @@ fn decode_arm(
             && ((w >> 12) & 0xF) == 12
     };
 
-    let mut off = 0usize;
-    while off + 12 <= data.len() {
-        let (w0, w1, w2) = match (read_word(off), read_word(off + 4), read_word(off + 8)) {
-            (Some(a), Some(b), Some(c)) => (a, b, c),
-            _ => break,
-        };
-        // `ldr pc, [ip, #imm]!`: cond=0xE, bits[27:20]==0x5B (P=1,U=1,W=1,L=1,
-        // immediate), Rn=12(ip), Rt=15(pc).
-        let is_ldr_pc_ip = (w2 >> 28) == 0xE
-            && ((w2 >> 20) & 0xFF) == 0x5B
-            && ((w2 >> 16) & 0xF) == 12
-            && ((w2 >> 12) & 0xF) == 15;
+    // `ldr pc, [ip, #imm]!`: cond=0xE, bits[27:20]==0x5B (P=1,U=1,W=1,L=1,
+    // immediate), Rn=12(ip), Rt=15(pc).
+    let is_ldr_pc_ip = (w2 >> 28) == 0xE
+        && ((w2 >> 20) & 0xFF) == 0x5B
+        && ((w2 >> 16) & 0xF) == 12
+        && ((w2 >> 12) & 0xF) == 15;
 
-        if is_add_ip(w0, 15) && is_add_ip(w1, 12) && is_ldr_pc_ip {
-            let entry = vma.wrapping_add(off as u64);
-            let a = arm_modified_immediate(w0 & 0xFFF) as u64;
-            let b = arm_modified_immediate(w1 & 0xFFF) as u64;
-            let c = (w2 & 0xFFF) as u64; // U=1 → additive offset
-            let got = entry
-                .wrapping_add(8) // ARM pipeline: pc = entry + 8
-                .wrapping_add(a)
-                .wrapping_add(b)
-                .wrapping_add(c);
-            record(entry, got, map, out, named_got);
-        }
-        off += 4;
+    if is_add_ip(w0, 15) && is_add_ip(w1, 12) && is_ldr_pc_ip {
+        let a = arm_modified_immediate(w0 & 0xFFF) as u64;
+        let b = arm_modified_immediate(w1 & 0xFFF) as u64;
+        let c = (w2 & 0xFFF) as u64; // U=1 → additive offset
+        let got = entry
+            .wrapping_add(8) // ARM pipeline: pc = entry + 8
+            .wrapping_add(a)
+            .wrapping_add(b)
+            .wrapping_add(c);
+        return Some(got);
     }
+    None
 }
 
 /// RISC-V (RV32/RV64) standard GNU `ld` import veneer (16-byte entry):
@@ -744,29 +764,12 @@ fn decode_riscv(
 // PowerPC64 ELFv2 (and PPC32) — TOC-relative `.text` call stubs
 // ---------------------------------------------------------------------------
 
-/// Resolve PowerPC PLT-call stubs, which the linker synthesizes inline in
-/// `.text` (there is no `.plt` *code* section — `.plt` is a NOBITS data table,
-/// the runtime GOT for imports).
-///
-/// On PPC64 ELFv2 a call to an imported function `bl`s to a stub of the form
-/// ```text
-///     std   r2,24(r1)        ; save the caller TOC (0xf8410018)
-///     addis r12,r2,off@ha    ; r12 = TOC_base + (ha << 16)
-///     ld    r12,off@l(r12)   ; r12 = *(.plt slot) = *(TOC_base + (ha<<16) + lo)
-///     mtctr r12
-///     bctr
-/// ```
-/// The loaded address is a `.plt` slot whose `R_PPC64_JMP_SLOT` relocation names
-/// the import — exactly the `got_slot → name` map [`build_got_name_map`] already
-/// built (every symbol-bearing dynamic reloc is included, so the JMP_SLOTs are in
-/// it).  We decode the `addis`/`ld` pair, reconstruct the slot
-/// `TOC_base + (ha << 16) + sign_extend16(lo)`, and record the stub entry (the
-/// `std r2,24(r1)` — the address `bl` targets) against the matched name.
-///
-/// **TOC base.**  The ELFv2 ABI fixes the TOC pointer (`r2`) at
-/// `.got + 0x8000` (equivalently the `.TOC.` symbol); using `.got + 0x8000`
-/// avoids relying on a `.TOC.` symbol being present.  If there is no `.got`
-/// section the binary has no TOC-relative imports and we resolve nothing.
+/// Resolve the PowerPC64 ELFv2 PLT call stubs the linker writes into `.text`
+/// (`.plt` is a NOBITS table of slots, not code), recognized by
+/// [`super::kuna_ppc64_stubs`]. A stub's TOC-relative forms use the ELFv2 TOC
+/// pointer, `.got + 0x8000`, when the image uses one TOC. Each stub is
+/// named after the import whose `R_PPC64_JMP_SLOT` slot it loads, unless it
+/// lies at or inside a defined function.
 ///
 /// PPC32 uses the separate relocation-validated `kuna_ppc32_imports` resolver.
 fn decode_ppc_text(
@@ -776,97 +779,51 @@ fn decode_ppc_text(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    // ELFv2 PPC64 is the only PowerPC ABI whose `.text` stubs we decode.
     if arch != Architecture::PowerPc64 {
         return;
     }
-    let little = file.is_little_endian();
-
-    // TOC base = `.got` vma + 0x8000 (ELFv2). No `.got` → no TOC-relative imports.
-    let got_vma = match file.sections().find(|s| s.name() == Ok(".got")) {
-        Some(s) => s.address(),
-        None => return,
+    let Some(text) = file.sections().find(|s| s.name() == Ok(".text")) else {
+        return;
     };
-    let toc_base = got_vma.wrapping_add(0x8000);
-
-    // The stubs are inline in `.text`.
-    let text = match file.sections().find(|s| s.name() == Ok(".text")) {
-        Some(s) => s,
-        None => return,
+    let Ok(data) = text.data() else {
+        return;
     };
-    let vma = text.address();
-    let data = match text.data() {
-        Ok(d) => d,
-        Err(_) => return,
-    };
-
-    decode_ppc64_stubs(vma, data, little, toc_base, map, out, named_got);
+    let jump_slots = super::kuna_ppc64_stubs::jump_slots(file);
+    let name = |slot: u64| jump_slots.contains(&slot).then(|| map.get(&slot)).flatten().map(Vec::as_slice);
+    let stubs = decode_ppc64_stubs(text.address(), data, file.is_little_endian(), super::kuna_ppc64_stubs::single_toc(file), name);
+    if stubs.is_empty() {
+        return;
+    }
+    let functions = super::kuna_ppc64_stubs::function_extents(file);
+    for stub in stubs {
+        if !super::kuna_ppc64_stubs::in_function(&functions, stub.addr) {
+            named_got.extend(stub.slot);
+            out.push(stub);
+        }
+    }
 }
 
-/// Decode the PPC64-ELFv2 `std/addis/ld/mtctr/bctr` PLT stubs in a `.text` blob.
-/// Pulled out from [`decode_ppc_text`] so the arithmetic is unit-testable without
-/// an `object::File`.  `toc_base` is the ELFv2 TOC pointer (`.got + 0x8000`).
-fn decode_ppc64_stubs(
-    vma: u64,
-    data: &[u8],
-    little: bool,
-    toc_base: u64,
-    map: &HashMap<u64, Vec<u8>>,
-    out: &mut Vec<PltSym>,
-    named_got: &mut HashSet<u64>,
-) {
+/// The ELFv2 PLT call stubs in a `.text` blob at `vma` whose slot `name`s an
+/// import, in address order. `toc_base` is the TOC pointer, if there is one.
+fn decode_ppc64_stubs<'n>(vma: u64, data: &[u8], little: bool, toc_base: Option<u64>, name: impl Fn(u64) -> Option<&'n [u8]>) -> Vec<PltSym> {
     let word = |off: usize| -> Option<u32> {
-        let b = data.get(off..off + 4)?;
-        let arr = [b[0], b[1], b[2], b[3]];
-        Some(if little { u32::from_le_bytes(arr) } else { u32::from_be_bytes(arr) })
+        let b: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+        Some(if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
     };
-
-    // Instruction fields (big-endian instruction semantics regardless of byte
-    // order in the file): opcode = bits[0:6], RT = bits[6:11], RA = bits[11:16].
-    let opcode = |w: u32| (w >> 26) & 0x3f;
-    let rt = |w: u32| (w >> 21) & 0x1f;
-    let ra = |w: u32| (w >> 16) & 0x1f;
-
+    let mut out = Vec::new();
     let mut off = 0usize;
-    while off + 20 <= data.len() {
-        let (w0, w1, w2, w3, w4) = match (
-            word(off),
-            word(off + 4),
-            word(off + 8),
-            word(off + 12),
-            word(off + 16),
-        ) {
-            (Some(a), Some(b), Some(c), Some(d), Some(e)) => (a, b, c, d, e),
-            _ => break,
-        };
-
-        // std r2,24(r1)         = 0xf8410018  (DS-form, opcode 62, RT=2, RA=1)
-        // addis r12,r2,off@ha   opcode 15, RT=12, RA=2
-        // ld    r12,off@l(r12)  DS-form, opcode 58, XO=0, RT=12, RA=12
-        // mtctr r12             = 0x7d8903a6
-        // bctr                  = 0x4e800420
-        let is_std_r2 = w0 == 0xf8410018;
-        let is_addis = opcode(w1) == 15 && rt(w1) == 12 && ra(w1) == 2;
-        let is_ld = opcode(w2) == 58 && (w2 & 0x3) == 0 && rt(w2) == 12 && ra(w2) == 12;
-        let is_mtctr = w3 == 0x7d8903a6;
-        let is_bctr = w4 == 0x4e800420;
-
-        if is_std_r2 && is_addis && is_ld && is_mtctr && is_bctr {
-            // addis @ha: sign-extend the 16-bit field, then << 16.
-            let ha = ((w1 & 0xffff) as i16) as i64;
-            // ld DS-form: the 14-bit DS displacement is the low 16 bits with the
-            // bottom two bits forced to the XO (0 for `ld`); sign-extend it.
-            let lo = ((w2 & 0xfffc) as i16) as i64;
-            let slot = toc_base
-                .wrapping_add((ha << 16) as u64)
-                .wrapping_add(lo as u64);
-            let stub = vma.wrapping_add(off as u64);
-            record(stub, slot, map, out, named_got);
-            off += 20; // skip past this 5-instruction stub
-            continue;
+    while off + 4 <= data.len() {
+        match super::kuna_ppc64_stubs::stub_at(word, vma, off, toc_base).and_then(|(slot, len, inner)| Some((slot, len, inner, name(slot)?))) {
+            Some((slot, len, inner, import)) => {
+                for entry in [off].into_iter().chain(inner.then_some(off + 4)) {
+                    out.push(PltSym { addr: vma.wrapping_add(entry as u64), name: import.to_vec(), slot: Some(slot) });
+                }
+                off += len;
+            }
+            None => off += 4,
         }
-        off += 4;
     }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -961,6 +918,56 @@ fn resolve_mips_imports(file: &object::File) -> Vec<PltSym> {
         }
     }
     out
+}
+
+/// The libraries glibc itself provides, whose `GLIBC_*` versions name glibc's
+/// own definitions.
+const GLIBC_LIBRARIES: &[&[u8]] = &[
+    b"libc.so.6", b"libm.so.6", b"libpthread.so.0", b"libdl.so.2", b"librt.so.1", b"libutil.so.1",
+    b"libresolv.so.2", b"libanl.so.1",
+];
+
+/// The names of the MIPS image's undefined dynamic functions whose symbol
+/// requires a public `GLIBC_*` version of a glibc library, so the link resolved
+/// them to glibc's own definitions. `GLIBC_PRIVATE` is glibc's internal
+/// interface, which its headers do not declare, and a name also imported under
+/// another version is left out. Empty off-MIPS and without symbol versioning.
+pub(crate) fn mips_glibc_import_names(file: &object::File) -> HashSet<Vec<u8>> {
+    if !super::kuna_mipsabi::is_mips(file.architecture()) {
+        return HashSet::new();
+    }
+    match file {
+        object::File::Elf32(elf) => requiring_glibc(elf),
+        object::File::Elf64(elf) => requiring_glibc(elf),
+        _ => HashSet::new(),
+    }
+}
+
+fn requiring_glibc<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>) -> HashSet<Vec<u8>>
+where
+    Elf: object::read::elf::FileHeader,
+    R: object::ReadRef<'data>,
+{
+    let endian = elf.endian();
+    let Ok(Some(versions)) = elf.elf_section_table().versions(endian, elf.data()) else {
+        return HashSet::new();
+    };
+    let (mut glibc, mut other) = (HashSet::new(), HashSet::new());
+    for sym in elf.dynamic_symbols() {
+        if sym.kind() != object::SymbolKind::Text || !sym.is_undefined() {
+            continue;
+        }
+        let Ok(name) = sym.name_bytes() else { continue };
+        let required = versions.version(versions.version_index(endian, sym.index())).ok().flatten();
+        let by_glibc = required.is_some_and(|version| {
+            version.file().is_some_and(|file| GLIBC_LIBRARIES.contains(&file))
+                && version.name().starts_with(b"GLIBC_")
+                && version.name() != b"GLIBC_PRIVATE"
+        });
+        if by_glibc { &mut glibc } else { &mut other }.insert(strip_version(name));
+    }
+    glibc.retain(|name| !other.contains(name));
+    glibc
 }
 
 /// The MIPS GOT external slots' `[start, stop]` (inclusive) byte ranges, to be
@@ -1144,6 +1151,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_public_glibc_versioned_mips_imports_are_bound_to_glibc() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/mips-glibc-imports");
+        for (image, glibc) in [
+            ("n32-glibc.elf", true),
+            ("o32-glibc.elf", true),
+            ("n64-glibc.elf", true),
+            ("n32-pthread.elf", true),
+            ("n32-unversioned.elf", false),
+            ("n32-other.elf", false),
+            ("n32-private.elf", false),
+        ] {
+            let bytes = std::fs::read(fixtures.join(image)).expect("fixture");
+            let file = object::File::parse(bytes.as_slice()).expect("ELF");
+            let mut imports: Vec<Vec<u8>> = resolve_mips_imports(&file).into_iter().map(|import| import.name).collect();
+            let mut bound: Vec<Vec<u8>> = mips_glibc_import_names(&file).into_iter().collect();
+            imports.sort_unstable();
+            bound.sort_unstable();
+            assert_eq!(imports.len(), 3, "{image}");
+            assert_eq!(bound, if glibc { imports } else { Vec::new() }, "{image}");
+        }
+    }
+
+    #[test]
     fn aarch64_plt_decode() {
         // clang bytes: `adrp x16,0x3000; ldr x17,[x16,#0xff8]; add x16,x16,#0xff8; br x17`.
         let mut data: Vec<u8> = vec![0u8; 32]; // dummy PLT0 header
@@ -1196,56 +1226,144 @@ mod tests {
         assert_eq!(out[0].name, b"read".to_vec());
     }
 
+    fn ppc64_words(words: &[u32], little: bool) -> Vec<u8> {
+        words.iter().flat_map(|w| if little { w.to_le_bytes() } else { w.to_be_bytes() }).collect()
+    }
+
+    fn ppc64_named(vma: u64, words: &[u32], little: bool, toc: u64, slot: u64) -> Vec<(u64, Vec<u8>)> {
+        let name = |s: u64| (s == slot).then_some(&b"free"[..]);
+        decode_ppc64_stubs(vma, &ppc64_words(words, little), little, Some(toc), name).into_iter().map(|s| (s.addr, s.name)).collect()
+    }
+
+    /// The padded addis/ld stub in both byte orders, with a signed TOC displacement.
     #[test]
     fn ppc64_plt_decode() {
-        // Real bytes from a `powerpc64le-linux-gnu-gcc -O0` ELFv2 stub (the
-        // `puts@plt` call stub at 0x680 of fixtures/plt_ppc64le):
-        //   std   r2,24(r1)        f8 41 00 18
-        //   addis r12,r2,-1        3d 82 ff ff
-        //   ld    r12,32752(r12)   e9 8c 7f f0
-        //   mtctr r12              7d 89 03 a6
-        //   bctr                   4e 80 04 20
-        // File is little-endian (ELFv2 LE), so each word is stored byte-reversed.
-        let mut stub: Vec<u8> = Vec::new();
-        for w in [0xf8410018u32, 0x3d82ffff, 0xe98c7ff0, 0x7d8903a6, 0x4e800420] {
-            stub.extend_from_slice(&w.to_le_bytes());
+        let words = [0, 0, 0, 0, 0xf8410018, 0x3d82ffff, 0xe98c7ff0, 0x7d8903a6, 0x4e800420];
+        assert_eq!(ppc64_named(0x620, &words, true, 0x27f00, 0x1fef0), [(0x630, b"free".to_vec())]);
+        let be = [0xf8410018, 0x3d820002, 0xe98c0010, 0x7d8903a6, 0x4e800420];
+        assert_eq!(ppc64_named(0x1000, &be, false, 0x40000, 0x40000 + (2 << 16) + 0x10), [(0x1000, b"free".to_vec())]);
+    }
+
+    #[test]
+    fn ppc64_single_toc_follows_live_dynamic_options() {
+        use object::elf::{DT_NULL, DT_PPC64_OPT, PPC64_OPT_MULTI_TOC, PPC64_OPT_TLS};
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/ppc64-plt-stubs");
+        for image in ["toc.elf", "be.elf"] {
+            let mut bytes = std::fs::read(fixtures.join(image)).unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            let little = file.is_little_endian();
+            let word = |v: u64| if little { v.to_le_bytes() } else { v.to_be_bytes() };
+            let (off, len) = file.section_by_name(".dynamic").unwrap().file_range().unwrap();
+            let toc = Some(file.section_by_name(".got").unwrap().address() + 0x8000);
+            let mut decode = |entries: &[(i64, u32)]| {
+                let table = &mut bytes[off as usize..(off + len) as usize];
+                table.fill(0xff);
+                for (entry, &(tag, val)) in table.chunks_exact_mut(16).zip(entries) {
+                    entry[..8].copy_from_slice(&word(tag as u64));
+                    entry[8..].copy_from_slice(&word(u64::from(val)));
+                }
+                super::super::kuna_ppc64_stubs::single_toc(&object::File::parse(bytes.as_slice()).unwrap())
+            };
+            assert_eq!(decode(&[(DT_PPC64_OPT, PPC64_OPT_TLS), (DT_NULL, 0)]), toc);
+            assert_eq!(decode(&[(DT_PPC64_OPT, PPC64_OPT_TLS | PPC64_OPT_MULTI_TOC), (DT_NULL, 0)]), None);
+            assert_eq!(decode(&[(DT_NULL, 0), (DT_PPC64_OPT, PPC64_OPT_MULTI_TOC)]), toc);
+            assert_eq!(decode(&[(DT_PPC64_OPT, 0)]), None);
         }
-        let mut data = vec![0u8; 16]; // a little leading `.text` padding
-        data.extend_from_slice(&stub);
+    }
 
-        let vma = 0x620u64; // `.text` base from the real fixture
-        let stub_addr = vma + 16;
-        // TOC base = .got(0x1ff00) + 0x8000 = 0x27f00; slot = TOC + (-1<<16) + 32752.
-        let toc_base = 0x27f00u64;
-        let expected_slot = toc_base.wrapping_add(((-1i64) << 16) as u64) + 32752;
-        assert_eq!(expected_slot, 0x1fef0); // matches the R_PPC64_JMP_SLOT offset
-
-        let mut map: HashMap<u64, Vec<u8>> = HashMap::new();
-        map.insert(expected_slot, b"puts".to_vec());
-        let mut out: Vec<PltSym> = Vec::new();
-        let mut named: HashSet<u64> = HashSet::new();
-        decode_ppc64_stubs(vma, &data, /*little*/ true, toc_base, &map, &mut out, &mut named);
-
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].addr, stub_addr);
-        assert_eq!(out[0].name, b"puts".to_vec());
-
-        // Big-endian word layout decodes identically (the stub shape is shared by
-        // ELFv2 BE); a positive @ha exercises the other sign of the page offset.
-        let mut data_be = vec![0u8; 0];
-        for w in [0xf8410018u32, 0x3d820002, 0xe98c0010, 0x7d8903a6, 0x4e800420] {
-            data_be.extend_from_slice(&w.to_be_bytes());
+    #[test]
+    fn ppc64_every_linker_stub_form_names_its_slot() {
+        const MTCTR: u32 = 0x7d8903a6;
+        const BCTR: u32 = 0x4e800420;
+        const NOTOC: [u32; 4] = [0x7d8802a6, 0x429f0005, 0x7d6802a6, 0x7d8803a6];
+        let toc = 0x47f00;
+        let forms: [(&str, Vec<u32>, u64); 7] = [
+            ("GNU ld, slot near the TOC", vec![0xf8410018, 0xe9828118, MTCTR, BCTR], toc - 32488),
+            ("--plt-localentry", vec![0xe9828118, MTCTR, BCTR], toc - 32488),
+            ("--plt-localentry, far", vec![0x3d820001, 0xe98c8018, MTCTR, BCTR], toc + 0x10000 - 32744),
+            ("pc-relative caller", [&NOTOC[..], &[0x3d8b0003, 0xe98c0010, MTCTR, BCTR]].concat(), 0x10008 + 0x30010),
+            ("pc-relative caller, near", [&NOTOC[..], &[0xe98b0010, MTCTR, BCTR]].concat(), 0x10008 + 0x10),
+            ("Power10 pld", vec![0x04100003, 0xe5800018, MTCTR, BCTR], 0x10000 + 0x30018),
+            ("lld, slot far from the TOC", vec![0xf8410018, 0x3d820001, 0xe98c8018, MTCTR, BCTR], toc + 0x10000 - 32744),
+        ];
+        for (form, words, slot) in forms {
+            for little in [true, false] {
+                assert_eq!(ppc64_named(0x10000, &words, little, toc, slot), [(0x10000, b"free".to_vec())], "{form}");
+            }
         }
-        let toc_be = 0x40000u64;
-        let expected_be = toc_be + (2u64 << 16) + 0x10;
-        let mut map_be: HashMap<u64, Vec<u8>> = HashMap::new();
-        map_be.insert(expected_be, b"printf".to_vec());
-        let mut out_be: Vec<PltSym> = Vec::new();
-        let mut named_be: HashSet<u64> = HashSet::new();
-        decode_ppc64_stubs(0x1000, &data_be, /*little*/ false, toc_be, &map_be, &mut out_be, &mut named_be);
-        assert_eq!(out_be.len(), 1);
-        assert_eq!(out_be[0].addr, 0x1000);
-        assert_eq!(out_be[0].name, b"printf".to_vec());
+        let back = [0x0413ffff, 0xe580fff0, MTCTR, BCTR];
+        assert_eq!(ppc64_named(0x10000, &back, true, toc, 0x10000 - 16).len(), 1, "a negative pld displacement");
+    }
+
+    #[test]
+    fn ppc64_stub_for_both_callers_names_both_entries() {
+        const MTCTR: u32 = 0x7d8903a6;
+        const BCTR: u32 = 0x4e800420;
+        const NOTOC: [u32; 4] = [0x7d8802a6, 0x429f0005, 0x7d6802a6, 0x7d8803a6];
+        let forms: [(&str, Vec<u32>, u64); 2] = [
+            ("pc-relative", [&[0xf8410018][..], &NOTOC[..], &[0x3d8b0003, 0xe98c0010, MTCTR, BCTR]].concat(), 0x1000c + 0x30010),
+            ("Power10", vec![0xf8410018, 0x60000000, 0x04100003, 0xe5800018, MTCTR, BCTR], 0x10008 + 0x30018),
+        ];
+        for (form, words, slot) in forms {
+            for little in [true, false] {
+                let named = ppc64_named(0x10000, &words, little, 0x47f00, slot);
+                assert_eq!(named, [(0x10000, b"free".to_vec()), (0x10004, b"free".to_vec())], "{form}");
+            }
+        }
+        let padded = [0x60000000, 0x04100003, 0xe5800018, MTCTR, BCTR];
+        assert_eq!(ppc64_named(0x10000, &padded, true, 0x47f00, 0x10004 + 0x30018), [(0x10004, b"free".to_vec())], "padding before a stub");
+    }
+
+    #[test]
+    fn ppc64_near_stub_shapes_name_nothing() {
+        const MTCTR: u32 = 0x7d8903a6;
+        const BCTR: u32 = 0x4e800420;
+        let toc = 0x47f00;
+        let slot = toc - 32488;
+        let refused: [(&str, Vec<u32>, u64); 9] = [
+            ("a call, bctrl", vec![0xf8410018, 0xe9828118, MTCTR, 0x4e800421], slot),
+            ("ctr from r11", vec![0xf8410018, 0xe9828118, 0x7d6903a6, BCTR], slot),
+            ("based on r3", vec![0xf8410018, 0xe9838118, MTCTR, BCTR], slot),
+            ("an lwa, not an ld", vec![0xf8410018, 0xe982811a, MTCTR, BCTR], slot),
+            ("bcl past the next word", vec![0x7d8802a6, 0x429f0009, 0x7d6802a6, 0x7d8803a6, 0xe98b0010, MTCTR, BCTR], 0x10008 + 0x10),
+            ("pld without R", vec![0x04000003, 0xe5800018, MTCTR, BCTR], 0x30018),
+            ("pld from r12", vec![0x04100003, 0xe58c0018, MTCTR, BCTR], 0x10000 + 0x30018),
+            ("cut before bctr", vec![0xf8410018, 0xe9828118, MTCTR], slot),
+            ("an unrelocated slot", vec![0xf8410018, 0xe9828118, MTCTR, BCTR], slot + 8),
+        ];
+        for (shape, words, expected) in refused {
+            assert!(ppc64_named(0x10000, &words, true, toc, expected).is_empty(), "{shape}");
+        }
+    }
+
+    /// GNU ld's stub symbols and lld's `__plt_*` symbols give the expected
+    /// entries, including the second entry for pc-relative callers after a TOC save.
+    #[test]
+    fn ppc64_fixture_stubs_are_the_linkers() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/ppc64-plt-stubs");
+        let gnu: &[(u64, &str)] = &[(0x1000, "strlen"), (0x1020, "free")];
+        let both: &[(u64, &str)] = &[(0x2e0, "strlen"), (0x2e4, "strlen"), (0x300, "free"), (0x304, "free")];
+        for (image, expected) in [
+            ("toc.elf", gnu),
+            ("localentry.elf", gnu),
+            ("notoc.elf", gnu),
+            ("pld.elf", gnu),
+            ("be.elf", gnu),
+            ("lld-toc.elf", &[(0x13b0, "free"), (0x13c4, "strlen")][..]),
+            ("lld-pld.elf", &[(0x1380, "free"), (0x13a0, "strlen")][..]),
+            ("guards.elf", &[(0x1000, "free")][..]),
+            ("both.elf", both),
+            ("both-pld.elf", both),
+            ("split.elf", &[][..]),
+        ] {
+            let bytes = std::fs::read(fixtures.join(image)).expect("fixture");
+            let file = object::File::parse(bytes.as_slice()).expect("ELF");
+            let mut stubs: Vec<(u64, Vec<u8>)> = resolve_plt_imports(&file, &bytes).into_iter().map(|s| (s.addr, s.name)).collect();
+            stubs.sort_unstable();
+            let expected: Vec<(u64, Vec<u8>)> = expected.iter().map(|&(a, n)| (a, n.as_bytes().to_vec())).collect();
+            assert_eq!(stubs, expected, "{image}");
+        }
     }
 
     #[test]

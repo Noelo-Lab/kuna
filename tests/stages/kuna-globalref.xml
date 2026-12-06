@@ -23,8 +23,10 @@
         w_glyph:  strlen(glyph)            - a char * that is not a string
                                              (GB18030 bytes, so no literal)
         w_width:  strlen(namebuf) + *(long *)namebuf
-                  a control - the function also reads the storage directly
-                  as a long, so a declared `char` would contradict it
+                  the function also reads the storage directly as a long, so
+                  a declared `char` would contradict it: off keeps the cast,
+                  and the default (`views`) declares the long and passes
+                  strlen the name through a cast
         w_count:  memset(scratch, 0, 4); n / (unsigned long)scratch
                   a control - the function also divides by the value, the
                   same number-or-address question as inferfuncentry's BUFSIZ
@@ -78,8 +80,8 @@ c3
 <stringmatch name="KUNA-GLOBALREF #2: on, it is the address of the global" min="1" max="1">memset\(&amp;dat_300040c0,0x78,8\);</stringmatch>
 <stringmatch name="KUNA-GLOBALREF #3: off, the non-string char pointer is a cast integer" min="1" max="1">strlen\(\(char \*\)0x30002034\)</stringmatch>
 <stringmatch name="KUNA-GLOBALREF #4: on, it is the address of the global" min="1" max="1">strlen\(&amp;dat_30002034\)</stringmatch>
-<stringmatch name="KUNA-GLOBALREF #5: storage also read directly as a long keeps the cast in both passes" min="2" max="2">dat_300040a0 \+ strlen\(\(char \*\)0x300040a0\)</stringmatch>
+<stringmatch name="KUNA-GLOBALREF #5: off, storage also read directly as a long keeps the cast" min="1" max="1">dat_300040a0 \+ strlen\(\(char \*\)0x300040a0\)</stringmatch>
 <stringmatch name="KUNA-GLOBALREF #6: a value the function also divides by keeps the cast in both passes" min="2" max="2">memset\(\(void \*\)0x300040c0,0,4\);</stringmatch>
 <stringmatch name="KUNA-GLOBALREF #7: the direct read beside the named buffer is unchanged" min="2" max="2">return dat_300040c3 \+ 1;</stringmatch>
-<stringmatch name="KUNA-GLOBALREF #8: the buffer the function also reads as a long is never named by address" min="0" max="0">&amp;dat_300040a0</stringmatch>
+<stringmatch name="KUNA-GLOBALREF #8: views (the default), the buffer the function also reads as a long is named and strlen reads it through a cast" min="1" max="1">dat_300040a0 \+ strlen\(\(char \*\)&amp;dat_300040a0\)</stringmatch>
 </decompilertest>

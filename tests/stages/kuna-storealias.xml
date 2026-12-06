@@ -161,14 +161,14 @@
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="storealias #1: load, the parameter stored to gi stands in for the load after the pointer store" min="1" max="1">v1 = a0 \+ 0xf;</stringmatch>
+<stringmatch name="storealias #1: load, the parameter stored to gi stands in for the load after the pointer store" min="1" max="1">return a0 / 0x10;</stringmatch>
 <stringmatch name="storealias #2: default, that load reads gi" min="1" max="1">\*a1 = a2;
-  v1 = gi \+ 0xf;</stringmatch>
+  return gi / 0x10;</stringmatch>
 <stringmatch name="storealias #3: load, the constant stored to gi folds the load away" min="1" max="1">gi = 5;
   \*a0 = a1;
   return 0;</stringmatch>
 <stringmatch name="storealias #4: default, the load after the constant's store stays a load" min="1" max="1">\*a0 = a1;
-  v1 = gi \+ 0xf;</stringmatch>
+  return gi / 0x10;</stringmatch>
 <stringmatch name="storealias #5: load, a value used once is computed again for the load" min="1" max="1">return a0 \* 3 >> 4;</stringmatch>
 <stringmatch name="storealias #6: default, the load of that value reads gi" min="1" max="1">return gi >> 4;</stringmatch>
 <stringmatch name="storealias #7: load, a value read before the pointer store prints as a read after it" min="1" max="1">\*a0 = a1;
@@ -217,15 +217,15 @@
 <stringmatch name="storealias #24: default, the store to gi stays in front of the load" min="1" max="1">gi = a0;
   v1 = \*a1;
   touch\(\);</stringmatch>
-<stringmatch name="storealias #25: both levels, a store ahead of the load stays there when a branch stores again" min="2" max="2">gi = \(\(int4 \*\)a1\)\[3\];
+<stringmatch name="storealias #25: both levels, a store ahead of the load stays there when a branch stores again" min="2" max="2">gi = a1->field_0xc;
   if \(a2\)
-    gi = \(\*a0 - \(\(int4 \*\)a1\)\[1\]\) \* 3;
+    gi = \(\*a0 - a1->field_0x4\) \* 3;
   gj = gi \+ -7;</stringmatch>
 <stringmatch name="storealias #26: both levels, a store ahead of a branch load stays there when gi is stored again" min="2" max="2">gi = \(\(int4 \*\)a1\)\[3\];
   if \(a2\)
     gi = \*a0 \* 3;
   gi -= 7;</stringmatch>
-<stringmatch name="storealias #27: both levels, the same when the branch stores gi too" min="2" max="2">gi = \(\*a0 - \(\(int4 \*\)a1\)\[1\]\) \* 3;
+<stringmatch name="storealias #27: both levels, the same when the branch stores gi too" min="2" max="2">gi = \(\*a0 - a1->field_0x4\) \* 3;
   gi -= 7;</stringmatch>
 <stringmatch name="storealias #28: both levels, a store ahead of the load stays there before a shared return block" min="2" max="2">gi = a2;
     return \*a1;</stringmatch>

@@ -5,6 +5,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 /// `(base, memset)` of the four builds of `fixtures/stack_struct.c` in
 /// `tests/stages/kuna-stackstruct.xml`: gcc -O0, gcc -O2, clang -O0, clang -O2.
@@ -124,7 +125,7 @@ fn every_build_declares_the_record_and_prints_c() {
                 .args(["-std=gnu11", "-fsyntax-only", "-fno-strict-aliasing"])
                 .args(common::CC_GCC15_DEMOTE)
                 .arg(&source)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compiled.status.success(),
@@ -183,14 +184,14 @@ int main(void) {{
                 .arg(&source)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compiled.status.success(),
                 "{cc} {optimization}: {}\n{code}",
                 String::from_utf8_lossy(&compiled.stderr)
             );
-            let run = Command::new(&executable).output().unwrap();
+            let run = Command::new(&executable).capped_output().unwrap();
             assert!(run.status.success(), "{cc} {optimization}: {code}");
         }
     }
