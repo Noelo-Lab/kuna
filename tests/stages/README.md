@@ -155,6 +155,34 @@ default prints the source's flat guard `if (c == -1 || ...) return -1;`, and
 -O2 `backup` is not called unoptimized, so the default keeps its out-index arm
 order, and only `option guardarm on` lets its layout put the else arm first.
 
+`kuna-stackalignbuf.xml` checks a buffer rounded up to 64 bytes inside the
+frame (`(sp + 63) & ~63`, U-Boot's `ALLOC_CACHE_ALIGN_BUFFER`): the call
+argument and the load keep the `& 0xffffffffffffffc0`, and no address is
+printed as if the entry stack pointer were 64-aligned. Its control realigns
+`rsp` itself in the prologue and keeps its 64-byte local a frame variable. A
+third function returns `rbp - rsp` across a realignment, which is 0x20 or
+0x30 by the entry stack pointer; it keeps the mask instead of `return 0x38;`.
+A gcc `va_arg` loop over a realigned frame keeps the register save area's
+stores before the loop, and an MSVC-shaped frame realigned through `rbp`
+(`lea rbp,[rsp+0x20]; and rbp,-0x20`) keeps its locals.
+`kuna-stackalignbuf-i386.xml` keeps the realigned frame's locals when a
+function chooses between an argument's address and a local's, compares them,
+or subtracts them, and when clang-cl realigns a copy of `esp` in `edi`.
+`kuna-stackalignbuf-thumb.xml` does the same for Thumb-2's
+`mov r4,sp; bfc r4,#0,#6; mov sp,r4`. Both x86 files also pin a state loop
+whose index register held a stack address before `xor eax,eax`: its table
+keeps all 12 cases rather than the multiples of the stack's alignment.
+The x86-64 file's `salloca` rounds a constant `alloca(16)` with
+`and rbx,-16`, which x86-64's 16-aligned calls make exact: the struct stays
+typed at `stack - 0x38`. Its `goalign` makes the same rounding twice: as
+C it lands at `stack - 0x38`, and under `option sourcelang go`, whose stack is
+only 8-aligned, at upstream's `stack - 0x40`. `padup` and `paddown` are
+MSVC's pads computed in `eax` (`neg rax; and eax,0xf` and `and eax,0x3f`),
+which fold like the rounding by an AND. The i386 file's `round16` rounds to
+16 from gcc's `esp + 4` at entry. The Thumb file's `big` is gcc's `_Alignas(32)` array
+at a constant offset, rounded inside 31 spare bytes: it stays one `int4 [68]`
+local, not a smaller one read through `& 0xffffffe0`.
+
 `kuna-o0detect.xml` checks the unoptimized-function detector
 (`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on four x86-64
 functions. A gcc -O0 `-fzero-call-used-regs=used` `unget`, whose epilogue

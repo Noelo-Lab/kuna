@@ -3854,6 +3854,9 @@ impl Architecture {
         ctx.rust_probestack = self.rust_probestack;
         ctx.x86_dynamic_elf = self.x86_dynamic_elf;
         ctx.chkstk_darwin = self.chkstk_darwin && self.image_apple && crate::kuna_chkstkdarwin::applies_to(&self.archid);
+        ctx.stack_abi_align = crate::kuna_framealign::abi_stack_align(&self.archid);
+        ctx.stack_frame_register = crate::kuna_framealign::frame_register(&self.archid);
+        ctx.stack_entry_push = crate::kuna_framealign::entry_push(&self.archid, ctx.source_lang);
         ctx.type_vote = self.type_vote;
         ctx.tail_merge = self.tail_merge;
         ctx.tail_merge_split = self.tail_merge_split;

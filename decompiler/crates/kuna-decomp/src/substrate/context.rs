@@ -813,6 +813,17 @@ pub struct ArchContext {
     /// [`crate::p2_lift::kuna_chkstkdarwin`].  Copied from the engine
     /// `Architecture` in `build_arch_handle`.
     pub chkstk_darwin: bool,
+    /// (kuna) The stack alignment the target's ABI keeps where the prototype
+    /// model's stack slots misstate it, 0 to take the slots; read by
+    /// [`crate::p3_dataflow::kuna_framealign`].
+    pub stack_abi_align: u64,
+    /// (kuna) The register an x86 frame realigns through besides the stack
+    /// pointer, `""` for none; read by [`crate::p3_dataflow::kuna_framealign`].
+    pub stack_frame_register: &'static str,
+    /// (kuna) The bytes a call pushes on a target whose ABI keeps the stack
+    /// 16-aligned at calls, 0 for none; read by
+    /// [`crate::p3_dataflow::kuna_framealign`].
+    pub stack_entry_push: u64,
     pub x86_dynamic_elf: bool,
     /// (kuna) `option typevote`; read by [`crate::p5_types::kuna_typevote`].
     pub type_vote: bool,
@@ -1771,6 +1782,9 @@ impl ArchContext {
             rust_probestack: crate::kuna_rustprobestack::RustProbestackMode::Off,
             x86_dynamic_elf: false,
             chkstk_darwin: false,
+            stack_abi_align: 0,
+            stack_frame_register: "",
+            stack_entry_push: 0,
             type_vote: false,
             tail_merge: false,
             tail_merge_split: false,

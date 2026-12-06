@@ -3929,7 +3929,13 @@ by `decompiler/crates/kuna-decomp/src/p3_dataflow/coreaction_early.rs
 possibly be non-zero: a forward DFS in post-order over the def-use graph, then
 a fixpoint re-pass across the MULTIEQUAL loop edges the DFS clipped. The mask
 feeds the boolean gate in §5.2, sub-variable flow (chapter 03), and dozens of
-simplification rules.
+simplification rules. An input's mask is its full width, except that the
+stack pointer's low bits are clear to the alignment the target guarantees at
+entry (8 on x86-64 and ARM, 4 on i386, 16 on AArch64, PowerPC and RISC-V,
+1 on AVR).
+Upstream cleared its whole low byte, taking every frame as 256-aligned; the
+AND rules keep that reading only for an AND that realigns the frame
+(chapter 03, §3.2).
 
 **Consume bits.** The dual analysis, backwards:
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
