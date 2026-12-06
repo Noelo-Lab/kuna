@@ -9354,18 +9354,26 @@ through a call, regardless of address or seed order. A32 proof decodes start
 on word boundaries; Thumb proof decodes start on halfword boundaries. Each
 decoded instruction must fit in contiguous executable coverage, which may
 span adjacent mapped regions but not a hole or a non-executable region.
-An unconditional call's continuation is followed only after a bounded
-search finds a return through already proven flow; a predicated call can
-also reach its continuation by skipping the call. An unresolved transfer
-does not supply this proof. When call-backed instructions in opposing modes
-overlap, leave the overlapping alternate-mode instructions unpainted. A
-seed's input hint alone does not contradict a call-backed mode.
+An unconditional direct call's continuation is followed only after a
+bounded search finds a return through already proven flow; a predicated
+call can also reach its continuation by skipping the call. An unresolved
+transfer does not supply this proof. An operation such as `dmb` or `cpsid`
+and an indirect call fall through, as in the object walk, so the rest of an
+opposite-mode body is decoded in its mode. When call-backed instructions in
+opposing modes overlap, leave the overlapping alternate-mode instructions
+unpainted. A seed's input hint alone does not contradict a call-backed mode.
 
 Decoded opposite-mode spans are applied after the initial input mode at
 analysis commit; code that the explicit seeds cannot reach retains the input
-mode. Neither the candidate sweep nor these context facts prove that
-unreferenced bytes are code, or infer an alternate entry mode without
-reachable interworking.
+mode. Two opposite-mode spans are joined across a gap that holds no
+call-reached input-mode instruction and no entry, so the cases of an A32
+`add pc, pc, rN` or a Thumb `tbb` table, which the walk does not decode,
+keep the mode of their function. Every other discovered entry is set to the
+input mode explicitly, so a mode the decompiler commits later at a call
+target (a `BLX` the seeds never reached) extends only to the next entry.
+Neither the candidate sweep nor these context facts prove that unreferenced
+bytes are code, or infer an alternate entry mode without reachable
+interworking.
 
 Against main `b71f54cba`, paired raw `functions --jobs 1` runs on the
 Debian 12 armhf `ldconfig` text and QEMU ARM U-Boot 2023.01 kept identical

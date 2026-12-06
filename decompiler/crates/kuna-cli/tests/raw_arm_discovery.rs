@@ -136,3 +136,66 @@ fn wrong_arm_hint_keeps_stateful_sweep_candidates() {
     let entries: Vec<_> = rows.iter().map(|row| row["address"].as_u64().unwrap()).collect();
     assert_eq!(entries, [0x8022, 0x8030, 0x8040]);
 }
+
+#[test]
+fn thumb_callee_tail_after_an_operation_or_indirect_call_keeps_thumb() {
+    // 0x8000: A32 push {r4,lr}; blx 0x8020; pop {r4,pc}.
+    // 0x8020: Thumb push {r4,lr}; <op>; movs r0,#7; adds r0,#1; pop {r4,pc}.
+    for op in [0x4798_u16 /* blx r3 */, 0xb672 /* cpsid i */] {
+        let mut bytes = vec![0u8; 0x30];
+        for (dst, word) in bytes.chunks_exact_mut(4).zip([0xe92d4010_u32, 0xfa000005, 0xe8bd8010]) {
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+        for (dst, half) in bytes[0x20..].chunks_exact_mut(2).zip([0xb510_u16, op, 0x2007, 0x3001, 0xbd10]) {
+            dst.copy_from_slice(&half.to_le_bytes());
+        }
+        let image = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(image.path(), bytes).unwrap();
+        let rows = functions(image.path(), "decompile-all", "0x8000", "arm", &["0x8000"]);
+        assert!(code(&rows, 0x8020).contains("return 8;"), "{op:#x}: {rows:?}");
+    }
+}
+
+#[test]
+fn a_decompiled_blx_does_not_carry_its_mode_past_the_next_entry() {
+    let mut bytes = [0u8; 0x40];
+    // 0x8000: Thumb push {r4,lr}; bl 0x8010; pop {r4,pc}, which nothing calls.
+    bytes[..8].copy_from_slice(&[0x10, 0xb5, 0x00, 0xf0, 0x05, 0xf8, 0x10, 0xbd]);
+    // 0x8010: Thumb push {r4,lr}; blx 0x8020; pop {r4,pc}, found by the sweep.
+    bytes[0x10..0x18].copy_from_slice(&[0x10, 0xb5, 0x00, 0xf0, 0x06, 0xe8, 0x10, 0xbd]);
+    // 0x8020: A32 add r0,r0,#1; bx lr. 0x8030: the Thumb seed, movs r0,#7; bx lr.
+    for (dst, word) in bytes[0x20..0x28].chunks_exact_mut(4).zip([0xe2800001_u32, 0xe12fff1e]) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes[0x30..0x34].copy_from_slice(&[0x07, 0x20, 0x70, 0x47]);
+    let image = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(image.path(), bytes).unwrap();
+
+    // The seeds never reach the BLX, so only decompiling 0x8010 commits A32
+    // at 0x8020; that mode must stop before the seed at 0x8030.
+    let rows = functions(image.path(), "decompile-all", "0x8000", "thumb", &["0x8031"]);
+    assert!(code(&rows, 0x8020).contains("return a0 + 1;"), "{rows:?}");
+    assert!(code(&rows, 0x8030).contains("return 7;"), "{rows:?}");
+}
+
+#[test]
+fn a32_switch_cases_reached_only_through_the_table_keep_a32() {
+    let mut bytes = vec![0u8; 0x40];
+    // 0x8000: the Thumb seed, push {r4,lr}; blx 0x8010; pop {r4,pc}.
+    bytes[..8].copy_from_slice(&[0x10, 0xb5, 0x00, 0xf0, 0x06, 0xe8, 0x10, 0xbd]);
+    // 0x8010: A32 cmp r0,#1; addls pc,pc,r0,lsl #2; b 0x8034; b 0x8024;
+    // b 0x802c; then mov r0,#5 / #9 / #0, each followed by bx lr. Only the
+    // computed branch reaches the table and the first two cases.
+    let words = [
+        0xe3500001_u32, 0x908ff100, 0xea000005, 0xea000000, 0xea000001, 0xe3a00005, 0xe12fff1e,
+        0xe3a00009, 0xe12fff1e, 0xe3a00000, 0xe12fff1e,
+    ];
+    for (dst, word) in bytes[0x10..].chunks_exact_mut(4).zip(words) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    let image = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(image.path(), bytes).unwrap();
+    let rows = functions(image.path(), "decompile-all", "0x8000", "thumb", &["0x8001"]);
+    let code = code(&rows, 0x8010);
+    assert!(code.contains("return 5;") && code.contains("return 9;"), "{rows:?}");
+}

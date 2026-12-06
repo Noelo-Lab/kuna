@@ -18,7 +18,7 @@ use super::classify::{Classified, absolute_branch_target, classify};
 use super::decode::decode_ops;
 use super::kuna_armwalkmode::{ModeField, RETURN_SEARCH_LIMIT, ReturnSearch, return_evidence};
 use super::kuna_rawdiscover::{RawDiscovery, sweep_call_targets};
-use super::model::{FlowKind, RawOp};
+use super::model::RawOp;
 use super::walk::in_exec;
 use crate::pass::ContextPaint;
 
@@ -69,7 +69,10 @@ pub(super) fn discover(
         walk.functions.sort_unstable_by_key(|item| item.location.addr);
         walk.run(&coverage, Some(&mut proof), &mut changed_context);
         entries.extend(walk.visited_functions.iter().map(|item| item.location.addr));
-        mode_paints = proof.mode_paints(&coverage, hint);
+        entries.sort_unstable();
+        entries.dedup();
+        mode_paints = proof.mode_paints(&coverage, hint, &entries);
+        push_entry_stops(&entries, &coverage, hint, &mut mode_paints);
     }
 
     entries.sort_unstable();
@@ -245,8 +248,12 @@ impl Proof {
         ops: &[RawOp],
         pending: &mut Vec<Item>,
     ) {
+        // Only a direct call names a callee whose return the walk can check.
+        // An operation (`dmb`, `cpsid`) or an indirect call falls through, as
+        // in the object walk; dropping it would leave the rest of an
+        // alternate-mode body to decode in the input mode.
         if let Some(next) = flow.fall_through.filter(|&next| {
-            (flow.flow.is_call || flow.flow.kind == FlowKind::CallOther)
+            !flow.calls().is_empty()
                 && !ops.iter().any(|op| {
                     op.opcode == OpCode::CPUI_CBRANCH && absolute_branch_target(op) == Some(next)
                 })
@@ -299,7 +306,7 @@ impl Proof {
     /// A seed's initial hint is weaker than a direct call's mode. When two
     /// call-backed instruction spans overlap, retain the hint there rather
     /// than treating the opposite-mode decode as the only one with evidence.
-    fn mode_paints(self, coverage: &[(u64, u64)], hint: u32) -> Vec<ContextPaint> {
+    fn mode_paints(self, coverage: &[(u64, u64)], hint: u32, entries: &[u64]) -> Vec<ContextPaint> {
         if !self.has_alternate {
             return Vec::new();
         }
@@ -317,7 +324,7 @@ impl Proof {
         }
         merge_spans(&mut hint_spans);
         alternate.sort_unstable();
-        let mut opposing = hint_spans.into_iter().peekable();
+        let mut opposing = hint_spans.iter().copied().peekable();
         alternate.retain(|&(start, end)| {
             while opposing.peek().is_some_and(|&(_, hi)| hi <= start) {
                 opposing.next();
@@ -325,6 +332,7 @@ impl Proof {
             !opposing.peek().is_some_and(|&(lo, _)| lo < end)
         });
         merge_sorted_spans(&mut alternate);
+        bridge_gaps(&mut alternate, &hint_spans, entries, coverage);
         let mut paints = Vec::new();
         for (addr, end) in alternate {
             paints.push(ContextPaint { addr, end: Some(end), var: "TMode", value: hint ^ 1 });
@@ -333,6 +341,52 @@ impl Proof {
             }
         }
         paints
+    }
+}
+
+/// The walk never decodes code reached only through a computed branch, such
+/// as the cases of an A32 `add pc, pc, rN` or a Thumb `tbb` table. Join two
+/// opposite-mode spans across a gap that holds no input-mode instruction a
+/// call reached and no entry, so such a body keeps the mode of its function.
+fn bridge_gaps(spans: &mut Vec<(u64, u64)>, hint_spans: &[(u64, u64)], entries: &[u64], coverage: &[(u64, u64)]) {
+    let mut used = 0;
+    for i in 0..spans.len() {
+        let (start, end) = spans[i];
+        if used != 0 {
+            let gap = spans[used - 1].1..start;
+            let hint = hint_spans.partition_point(|&(_, hi)| hi <= gap.start);
+            let entry = entries.partition_point(|&addr| addr < gap.start);
+            if hint_spans.get(hint).is_none_or(|&(lo, _)| lo >= gap.end)
+                && entries.get(entry).is_none_or(|&addr| addr >= gap.end)
+                && contains_span(coverage, gap.start, gap.end - gap.start)
+            {
+                spans[used - 1].1 = end;
+                continue;
+            }
+        }
+        spans[used] = (start, end);
+        used += 1;
+    }
+    spans.truncate(used);
+}
+
+/// The private sweep's commits no longer split the program context, so a mode
+/// the decompiler later commits at a call target would carry on to the next
+/// explicitly set address, across every function after it. Set the input mode
+/// explicitly at each entry outside an opposite-mode span, so such a commit
+/// stops at the next entry.
+fn push_entry_stops(entries: &[u64], coverage: &[(u64, u64)], hint: u32, paints: &mut Vec<ContextPaint>) {
+    let alternate: Vec<(u64, u64)> = paints
+        .iter()
+        .filter(|paint| paint.value != hint)
+        .filter_map(|paint| Some((paint.addr, paint.end?)))
+        .collect();
+    for &entry in entries {
+        let index = alternate.partition_point(|&(lo, _)| lo <= entry);
+        let painted = index != 0 && entry < alternate[index - 1].1;
+        if !painted && in_exec(coverage, entry) {
+            paints.push(ContextPaint { addr: entry, end: Some(entry + 1), var: "TMode", value: hint });
+        }
     }
 }
 
