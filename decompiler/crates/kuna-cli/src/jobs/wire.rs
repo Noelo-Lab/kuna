@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES11";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES13";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -381,6 +381,11 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         }
     }
     put_u64s(&mut body, &r.callee_hints);
+    put_u32(&mut body, r.ranges.len() as u32);
+    for &(start, end) in &r.ranges {
+        put_u64(&mut body, start);
+        put_u64(&mut body, end);
+    }
     match &r.synth {
         Some(record) => {
             body.push(1);
@@ -389,6 +394,7 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         None => body.push(0),
     }
     put_pointerargs(&mut body, r.pointerargs.as_ref());
+    put_warnings(&mut body, &r.warnings);
     put_u32(&mut body, r.call_declarations.len() as u32);
     for declaration in &r.call_declarations { put_str(&mut body, declaration); }
     put_u32(&mut body, r.callwide_prototypes.len() as u32);
@@ -399,6 +405,9 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         put_u32(&mut body, contract.inputs.len() as u32);
         for signed in &contract.inputs { body.push(u8::from(*signed)); }
         body.push(u8::from(contract.definition));
+    }
+    if let Some(facts) = &r.android_calls {
+        serde_json::to_writer(&mut body, facts).expect("Android call facts serialize into a Vec");
     }
     body
 }
@@ -564,6 +573,11 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         field_calls.push(kuna_decomp::kuna_calltargettype::FieldDecl { record, field, declaration });
     }
     let callee_hints = r.u64s()?;
+    let nr = r.u32()? as usize;
+    let mut ranges = r.sized(nr);
+    for _ in 0..nr {
+        ranges.push((r.u64()?, r.u64()?));
+    }
     let synth = match r.u8()? {
         0 => None,
         1 => {
@@ -574,6 +588,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         _ => return None,
     };
     let pointerargs = read_pointerargs(&mut r)?;
+    let warnings = read_warnings(&mut r)?;
     let count = r.u32()? as usize;
     let mut call_declarations = r.sized(count);
     for _ in 0..count { call_declarations.push(r.string()?); }
@@ -595,8 +610,13 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             name, entry, signed, inputs: words, definition,
         });
     }
-    if r.pos != body.len() { return None; }
+    let android_calls = if r.pos == body.len() {
+        None
+    } else {
+        Some(Box::new(serde_json::from_slice(&body[r.pos..]).ok()?))
+    };
     Some(FuncResult {
+        android_calls,
         name,
         address,
         byte_address,
@@ -616,8 +636,10 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         aliases,
         object_location,
         callee_hints,
+        ranges,
         synth,
         pointerargs,
+        warnings,
         detail: None,
     })
 }
@@ -657,6 +679,33 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
         put_u64(out, call.position.column as u64);
         put_str(out, &call.expression);
     }
+}
+
+fn put_warnings(out: &mut Vec<u8>, warnings: &[kuna_decomp::kuna_functionwarnings::Warning]) {
+    put_u32(out, warnings.len() as u32);
+    for warning in warnings {
+        match warning.address {
+            Some(address) => {
+                out.push(1);
+                put_u64(out, address);
+            }
+            None => out.push(0),
+        }
+        put_str(out, &warning.text);
+        put_u64(out, warning.line as u64);
+    }
+}
+
+fn read_warnings(r: &mut Reader<'_>) -> Option<Vec<kuna_decomp::kuna_functionwarnings::Warning>> {
+    let n = r.u32()? as usize;
+    let mut warnings = r.sized(n);
+    for _ in 0..n {
+        let address = match r.u8()? { 0 => None, 1 => Some(r.u64()?), _ => return None };
+        let text = r.string()?;
+        let line = r.u64()?.try_into().ok()?;
+        warnings.push(kuna_decomp::kuna_functionwarnings::Warning { address, text, line });
+    }
+    Some(warnings)
 }
 
 fn read_entry(r: &mut Reader<'_>) -> Option<kuna_decomp::kuna_pointerargs::Entry> {

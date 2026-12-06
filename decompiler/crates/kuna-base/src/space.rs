@@ -368,16 +368,21 @@ impl JoinRecord {
     /// index (`pos`), and the Address is returned (invalid when the offset
     /// falls outside the record, like the C++ default `Address()`).
     pub fn get_equivalent_address(&self, offset: u64, pos: &mut i32) -> Address {
+        self.equivalent_location(offset, pos)
+            .map(|(address, _)| address)
+            .unwrap_or_else(Address::new_invalid)
+    }
+
+    /// Keep the byte displacement separate from a zero padding piece's value.
+    fn equivalent_location(&self, offset: u64, pos: &mut i32) -> Option<(Address, i32)> {
         if offset < self.unified.offset {
-            return Address::new_invalid(); // offset comes before this range
+            return None;
         }
-        // int4 smallOff = (int4)(offset - unified.offset): truncating cast
         let mut small_off = offset.wsub(self.unified.offset) as i32;
-        // C++ indexes pieces[0] unconditionally: an empty record is UB
-        let big_endian = self.pieces[0]
+        let big_endian = self.unified
             .space
             .as_ref()
-            .expect("JoinRecord::get_equivalent_address: null piece space (C++ UB)")
+            .expect("JoinRecord::get_equivalent_address: null join space")
             .is_big_endian();
         let num = self.pieces.len() as i32; // cast: int4 loop bound
         if big_endian {
@@ -391,7 +396,7 @@ impl JoinRecord {
                 *pos += 1;
             }
             if *pos == num {
-                return Address::new_invalid(); // offset comes after this range
+                return None;
             }
         } else {
             *pos = num - 1;
@@ -404,20 +409,18 @@ impl JoinRecord {
                 *pos -= 1;
             }
             if *pos < 0 {
-                return Address::new_invalid(); // offset comes after this range
+                return None;
             }
         }
         let piece = &self.pieces[*pos as usize];
-        Address::new(
-            Rc::clone(
-                piece
-                    .space
-                    .as_ref()
-                    .expect("JoinRecord::get_equivalent_address: null piece space (C++ UB)"),
-            ),
-            // pieces[pos].offset + smallOff: uintb + int4 sign-extends
-            piece.offset.wadd(small_off as i64 as u64),
-        )
+        let space = piece.space.as_ref()
+            .expect("JoinRecord::get_equivalent_address: null piece space (C++ UB)");
+        let offset = if space.get_type() == spacetype::IPTR_CONSTANT && piece.offset == 0 {
+            0
+        } else {
+            piece.offset.wadd(small_off as i64 as u64)
+        };
+        Some((Address::new(Rc::clone(space), offset), small_off))
     }
 
     /// Merge any contiguous ranges in a sequence (C++ static
@@ -1625,6 +1628,16 @@ impl AddrSpace {
     /// non-`LowlevelError`: no lookup in the tree returns one, and the only
     /// caller is the console's address parser, where a swallowed one resurfaces
     /// as a hex-parse rejection of the same token.
+    ///
+    /// (kuna) A token that is neither a register name nor starts with a number
+    /// is an error, and so is anything after the name or number other than a
+    /// complete `:size`/`+offset` suffix. The C++ `strtoul` fallback returned
+    /// offset 0 for an unknown name, so `no_such_register` silently became the
+    /// register at offset 0 (`pc` on AArch64), and ignored trailing text
+    /// (`x0:junk` read as `x0` with size 0). A name the speculative probe does
+    /// not resolve is retried with the exact lookup as written, then probed in
+    /// upper and lower case, before it is rejected. A number's suffix is read
+    /// from the end of the number, so a leading sign (`+4:2`) is not read twice.
     pub fn read(&self, s: &str, size: &mut i32, manage: &AddrSpaceManager) -> KunaResult<u64> {
         // JoinSpace::read: parse a comma-separated sequence of register
         // names / shortcut-prefixed offsets into a join record.
@@ -1679,34 +1692,51 @@ impl AddrSpace {
         }
         let bytes = s.as_bytes();
         let append = bytes.iter().position(|&c| c == b':' || c == b'+');
+        let name = match append {
+            None => s,
+            Some(append) => &s[..append],
+        };
         // try { getRegister } catch(LowlevelError) { absolute offset }
-        let point: Option<VarnodeStorage> = manage.register_lookup().and_then(|lookup| {
-            let name = match append {
-                None => s,
-                Some(append) => &s[..append],
-            };
-            lookup.probe_register(name)
-        });
-        let mut offset: u64;
-        match point {
-            Some(point) => {
-                offset = point.offset;
-                *size = point.size as i32; // cast: uint4 -> int4
-            }
-            None => {
-                // catch(LowlevelError): name doesn't exist
-                let (raw, consumed) = cxx_strtoul(bytes);
+        let mut point: Option<VarnodeStorage> =
+            manage.register_lookup().and_then(|lookup| lookup.probe_register(name));
+        let mut offset: u64 = 0;
+        let mut suffix = append;
+        if point.is_none() {
+            let (raw, consumed) = cxx_strtoul(bytes);
+            if consumed == 0 {
+                point = resolve_register_name(manage, name);
+                if point.is_none() {
+                    let space = &self.name;
+                    return Err(KunaError::lowlevel(if manage.register_lookup().is_some() {
+                        format!("{name:?} is not a register of this language or an offset in the {space} space")
+                    } else {
+                        format!("{name:?} is not an offset in the {space} space, and no register names are available")
+                    }));
+                }
+            } else {
+                if !suffix_is_complete(&bytes[consumed..]) {
+                    return Err(malformed_suffix(s));
+                }
                 offset = Self::address_to_byte(raw, self.wordsize);
+                *size = manage.get_default_size();
                 if consumed == bytes.len() {
                     // If no size or offset override: return "natural" size
-                    *size = manage.get_default_size();
                     return Ok(offset);
                 }
-                *size = manage.get_default_size();
+                suffix = Some(consumed);
             }
         }
-        if let Some(append) = append {
-            let expsize = get_offset_size(&bytes[append..], &mut offset);
+        if let Some(point) = point {
+            if let Some(append) = append {
+                if !suffix_is_complete(&bytes[append..]) {
+                    return Err(malformed_suffix(s));
+                }
+            }
+            offset = point.offset;
+            *size = point.size as i32; // cast: uint4 -> int4
+        }
+        if let Some(start) = suffix {
+            let expsize = get_offset_size(&bytes[start..], &mut offset);
             if expsize != -1 {
                 *size = expsize;
                 return Ok(offset);
@@ -1858,6 +1888,42 @@ impl AddrSpace {
     pub fn compare_by_index(a: &AddrSpace, b: &AddrSpace) -> bool {
         a.index < b.index
     }
+}
+
+/// (kuna) The register a non-numeric storage token names, for [`AddrSpace::read`]:
+/// the exact lookup of the token as written, which the speculative probe declined
+/// to make, then probes of its upper- and lower-case spellings (`rax` for x86's
+/// `RAX`). Only the written name reaches the exact lookup, which a host-backed
+/// lookup answers with a query.
+fn resolve_register_name(manage: &AddrSpaceManager, name: &str) -> Option<VarnodeStorage> {
+    let lookup = manage.register_lookup()?;
+    let folded = [name.to_ascii_uppercase(), name.to_ascii_lowercase()];
+    lookup.get_register(name).ok().or_else(|| folded.iter().find_map(|n| lookup.probe_register(n)))
+}
+
+/// (kuna) Is `rest` empty or exactly the `:size`, `:size+offset` or `+offset`
+/// suffix [`get_offset_size`] reads, with nothing left over?
+fn suffix_is_complete(rest: &[u8]) -> bool {
+    let number = |b: &[u8]| -> Option<usize> {
+        let (_, consumed) = cxx_strtoul(b);
+        (consumed > 0).then_some(consumed)
+    };
+    match rest.first() {
+        None => true,
+        Some(b':') => match number(&rest[1..]) {
+            Some(n) => {
+                let tail = &rest[1 + n..];
+                tail.is_empty() || (tail[0] == b'+' && number(&tail[1..]) == Some(tail.len() - 1))
+            }
+            None => false,
+        },
+        Some(b'+') => number(&rest[1..]) == Some(rest.len() - 1),
+        Some(_) => false,
+    }
+}
+
+fn malformed_suffix(s: &str) -> KunaError {
+    KunaError::lowlevel(format!("{s:?} has a malformed size or offset suffix"))
 }
 
 /// Get optional size and offset fields from string (C++ static
@@ -3188,28 +3254,21 @@ impl AddrSpaceManager {
             return Ok(()); // JoinRecord matches perfectly, no change necessary
         }
         let mut pos1: i32 = 0;
-        let addr1 = join_record.get_equivalent_address(addr.get_offset(), &mut pos1);
+        let (addr1, size_trunc1) = join_record.equivalent_location(addr.get_offset(), &mut pos1)
+            .ok_or_else(|| KunaError::lowlevel("Join address range not covered"))?;
         let mut pos2: i32 = 0;
         // addr.getOffset() + (size-1): int4 sign-extends to uintb
-        let addr2 = join_record
-            .get_equivalent_address(addr.get_offset().wadd((size - 1) as i64 as u64), &mut pos2);
-        if addr2.is_invalid() {
-            return Err(KunaError::lowlevel("Join address range not covered"));
-        }
+        let (_addr2, last_offset) = join_record
+            .equivalent_location(addr.get_offset().wadd((size - 1) as i64 as u64), &mut pos2)
+            .ok_or_else(|| KunaError::lowlevel("Join address range not covered"))?;
         if pos1 == pos2 {
             *addr = addr1;
             return Ok(());
         }
         let mut new_pieces: Vec<VarnodeStorage> = Vec::new();
-        // (int4)(addr1.getOffset() - pieces[pos1].offset): truncating cast
-        let size_trunc1 = addr1
-            .get_offset()
-            .wsub(join_record.pieces[pos1 as usize].offset) as i32;
-        // pieces[pos2].size - (int4)(...) - 1: the int4 converts back up to
-        // uint4 for the subtraction; the uint4 result is assigned to int4
         let size_trunc2 = join_record.pieces[pos2 as usize]
             .size
-            .wsub(addr2.get_offset().wsub(join_record.pieces[pos2 as usize].offset) as u32)
+            .wsub(last_offset as u32)
             .wsub(1) as i32;
 
         if pos2 < pos1 {
@@ -3655,6 +3714,51 @@ mod tests {
     }
 
     #[test]
+    fn zero_padding_joins_keep_target_byte_order_and_every_slice() {
+        for big_endian in [false, true] {
+            for padding_slot in 0..3 {
+                let mut manager = AddrSpaceManager::new();
+                let constant = Rc::new(ConstantSpace::new());
+                let ram = Rc::new(AddrSpace::new(
+                    spacetype::IPTR_PROCESSOR, "ram", big_endian, 8, 1, 1, 0, 0, 0,
+                ));
+                manager.insert_space(constant.clone()).unwrap();
+                manager.insert_space(ram.clone()).unwrap();
+                manager.insert_space(Rc::new(JoinSpace::new(2, big_endian))).unwrap();
+                let mut pieces = vec![
+                    VarnodeStorage { space: Some(ram.clone()), offset: 0x40, size: 4 },
+                    VarnodeStorage { space: Some(ram.clone()), offset: 0x80, size: 8 },
+                ];
+                pieces.insert(padding_slot, VarnodeStorage { space: Some(constant.clone()), offset: 0, size: 4 });
+                let expected: Vec<_> = pieces.iter().flat_map(|piece| {
+                    let space = piece.space.clone().unwrap();
+                    (0..piece.size).map(move |offset| Address::new(space.clone(),
+                        if space.get_type() == spacetype::IPTR_CONSTANT { 0 }
+                        else { piece.offset + u64::from(offset) }))
+                }).collect();
+                if !big_endian { pieces.reverse(); }
+                let join = manager.find_add_join(&pieces, 0).unwrap();
+                let unified = join.get_unified();
+                for start in 0..16usize {
+                    for size in 1..=16 - start {
+                        let mut address = Address::new(unified.space.clone().unwrap(), unified.offset + start as u64);
+                        address.renormalize(size as i32, &manager).unwrap();
+                        let slice = if address.is_join() {
+                            let record = manager.find_join(address.get_offset()).unwrap();
+                            assert_eq!(record.get_unified().size, size as u32);
+                            (0..size).map(|offset| record.get_equivalent_address(address.get_offset() + offset as u64, &mut 0)).collect::<Vec<_>>()
+                        } else {
+                            (0..size).map(|offset| if address.is_constant() { address.clone() }
+                                else { &address + offset as i64 }).collect()
+                        };
+                        assert_eq!(slice, expected[start..start + size], "endian={big_endian} padding={padding_slot} start={start} size={size}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_space_istream_hex() {
         // num_get hex semantics for parseAddressSimple
         assert_eq!(cxx_istream_hex_u64(b"1000"), 0x1000);
@@ -3687,5 +3791,29 @@ mod tests {
         let off = spc.read("0x1000+8", &mut size, &manager).unwrap();
         assert_eq!(off, 0x1008);
         assert_eq!(size, 8);
+    }
+
+    #[test]
+    fn test_space_read_rejects_a_token_that_is_neither_name_nor_offset() {
+        let mut manager = AddrSpaceManager::new();
+        manager.insert_space(Rc::new(ram_space(3))).unwrap();
+        manager.set_default_code_space(3).unwrap();
+        let spc = Rc::clone(manager.get_space(3).unwrap());
+        let mut size: i32 = 0;
+        for (token, named) in [("no_such_register", "no_such_register"), ("rax+2", "rax"), (":4", ""), ("", "")] {
+            let err = spc.read(token, &mut size, &manager).unwrap_err();
+            assert!(err.explain().contains(&format!("{named:?}")), "{token}: {}", err.explain());
+        }
+        for token in ["0x40zz", "8BOGUS", "0x10:", "0x10:2+", "0x10:2+4x", "0x10+"] {
+            let err = spc.read(token, &mut size, &manager).unwrap_err();
+            assert!(err.explain().contains("malformed"), "{token}: {}", err.explain());
+        }
+        let err = spc.read("rax+2", &mut size, &manager).unwrap_err();
+        assert!(err.explain().contains("no register names are available"), "{}", err.explain());
+        assert_eq!(spc.read("0", &mut size, &manager).unwrap(), 0);
+        assert_eq!(spc.read("0x10:2+4", &mut size, &manager).unwrap(), 0x14);
+        assert_eq!((spc.read("+4:2", &mut size, &manager).unwrap(), size), (4, 2));
+        let natural = manager.get_default_size();
+        assert_eq!((spc.read("+0x10", &mut size, &manager).unwrap(), size), (0x10, natural));
     }
 }

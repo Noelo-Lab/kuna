@@ -1,4 +1,4 @@
-//! (kuna) The `goreg` option: name the goroutine register (`docs/multilang.md`
+//! (kuna) Name the goroutine register (`docs/multilang.md`
 //! W4, the Go pack's dedicated-register item).
 //!
 //! ## The gap it closes
@@ -13,7 +13,7 @@
 //! every access rendered as a phantom local (`v3; // r14`) read through
 //! unexplained arithmetic.
 //!
-//! With the option on (the default) and the golang cspec active, the register
+//! With the golang cspec active, the register
 //! becomes a NAMED, TYPED global: its storage joins the global scope (the
 //! cspec `<global><register/>` mechanism, applied kuna-side so the vendored
 //! spec stays pristine) and a `g` symbol typed `runtime.g *` is mapped over
@@ -33,14 +33,8 @@
 //! modeled — an access past 0xa0 renders as an offset off `g`, which is still
 //! anchored and honest.
 //!
-//! ## Why an env bridge
-//!
 //! The install runs at architecture build (right after the cspec `<global>`
-//! decode), upstream of every per-function `option` command — the
-//! `goabi`/`sourcelang` seam, and the same [`GOREG_ENV`] pattern. The
-//! `Architecture::go_reg` field exists for catalog visibility (`kuna_live_value`),
-//! and flipping the option in a live session bridges the env for a later
-//! `load file`. Structurally inert off-Go: the gate requires the golang cspec
+//! decode). Structurally inert off-Go: it requires the golang cspec
 //! (`archid` compiler field `golang`), which only `goabi auto` on a
 //! Go-detected image composes.
 
@@ -48,22 +42,6 @@ use kuna_base::error::KunaResult;
 use kuna_base::types::{int4, uint4};
 
 use crate::dtype::{type_metatype, TypeFactory, TypeField};
-use crate::options::env_toggle;
-
-/// Environment variable gating the goroutine-register naming. Absent or any
-/// non-off token means **enabled**; `off`/`0`/`false` disables.
-pub const GOREG_ENV: &str = "KUNA_GOREG";
-
-/// Whether the goroutine-register naming is enabled for this process.
-pub fn goreg_enabled() -> bool {
-    env_toggle(GOREG_ENV, true)
-}
-
-/// Bridge a `set_kuna_option("goreg", val)` toggle to [`GOREG_ENV`] so a later
-/// `load file` in the same process sees the choice.
-pub fn set_goreg_env(on: bool) {
-    std::env::set_var(GOREG_ENV, if on { "on" } else { "off" });
-}
 
 /// Environment variable carrying the image's Go toolchain version
 /// (`"<maj>.<min>"`) into the architecture build — set by the console
@@ -99,30 +77,30 @@ impl GoLayout {
         }
     }
 
-    /// The layout [`GOVERSION_ENV`] states, else the baseline.
-    pub fn from_env() -> GoLayout {
-        let Ok(v) = std::env::var(GOVERSION_ENV) else { return GoLayout::baseline() };
-        let mut it = v.trim().split('.');
-        match (it.next().and_then(|t| t.parse().ok()), it.next().and_then(|t| t.parse().ok())) {
-            (Some(maj), Some(min)) => GoLayout::from_version(maj, min),
-            _ => GoLayout::baseline(),
-        }
-    }
-
     /// `runtime.gobuf`'s byte size under this layout.
     pub fn gobuf_size(self) -> int4 {
         self.gobuf_words * 8
     }
 }
 
+/// Whether a Go image built by `version` passes arguments in registers on
+/// the golang-cspec architecture `archid`: from go1.17 on amd64 and go1.18 on
+/// arm64. An unknown version counts as a register-ABI release.
+pub fn register_abi(archid: &str, version: Option<(u16, u16)>) -> bool {
+    let first = if archid.starts_with("AARCH64:") { (1, 18) } else { (1, 17) };
+    version.is_none_or(|v| v >= first)
+}
+
 /// The goroutine register for a golang-cspec architecture, by SLEIGH language
 /// id — the values the vendored `*.register.info` files state
-/// (`<current_goroutine register=…/>`). `None` for every non-golang id and for
-/// golang ids with no pinned register (x86-32 Go reaches `g` through TLS).
-pub fn goroutine_register(archid: &str) -> Option<&'static str> {
+/// (`<current_goroutine register=…/>`). `None` for every non-golang id, for
+/// golang ids with no pinned register (x86-32 Go reaches `g` through TLS), and
+/// for an image older than the register ABI, where `g` lives in thread-local
+/// storage and the register is an ordinary one.
+pub fn goroutine_register(archid: &str, version: Option<(u16, u16)>) -> Option<&'static str> {
     // The compiler field is the id's last `:` token; only the golang cspec
     // carries these models, and only goabi composes it.
-    if !archid.ends_with(":golang") {
+    if !archid.ends_with(":golang") || !register_abi(archid, version) {
         return None;
     }
     if archid.starts_with("x86:LE:64:") {
@@ -224,8 +202,7 @@ const M_FIELDS_MID: &[ShellField] = &[
 /// `runtime.m` tail after `goSigStack`: verified identical through
 /// `profilehz` on go1.22.10 and go1.25.3, linux/amd64 (`sigmask` is the
 /// linux `[2]uint32`; a PE Go binary's `sigset` is empty, shifting everything
-/// from `tls` on — the shell is a linux/darwin-era reading aid, and `goreg
-/// off` removes it entirely).
+/// from `tls` on — the shell is a linux/darwin-era reading aid).
 const M_FIELDS_TAIL: &[ShellField] = &[
     ("sigmask", 8, false),      // 0x80
     // 0x88 `tls` ([6]uintptr) is pushed apart as an array.
@@ -397,13 +374,22 @@ mod tests {
 
     #[test]
     fn goroutine_register_is_golang_gated() {
-        assert_eq!(goroutine_register("x86:LE:64:default:golang"), Some("R14"));
-        assert_eq!(goroutine_register("AARCH64:LE:64:v8A:golang"), Some("x28"));
+        assert_eq!(goroutine_register("x86:LE:64:default:golang", None), Some("R14"));
+        assert_eq!(goroutine_register("AARCH64:LE:64:v8A:golang", None), Some("x28"));
         // The C cspec, a non-Go image, never names one.
-        assert_eq!(goroutine_register("x86:LE:64:default:gcc"), None);
+        assert_eq!(goroutine_register("x86:LE:64:default:gcc", None), None);
         // x86-32 Go reaches `g` through TLS: golang cspec, no pinned register.
-        assert_eq!(goroutine_register("x86:LE:32:default:golang"), None);
-        assert_eq!(goroutine_register(""), None);
+        assert_eq!(goroutine_register("x86:LE:32:default:golang", None), None);
+        assert_eq!(goroutine_register("", None), None);
+    }
+
+    #[test]
+    fn no_goroutine_register_before_the_register_abi() {
+        let (amd64, arm64) = ("x86:LE:64:default:golang", "AARCH64:LE:64:v8A:golang");
+        assert_eq!(goroutine_register(amd64, Some((1, 16))), None);
+        assert_eq!(goroutine_register(amd64, Some((1, 17))), Some("R14"));
+        assert_eq!(goroutine_register(arm64, Some((1, 17))), None);
+        assert_eq!(goroutine_register(arm64, Some((1, 18))), Some("x28"));
     }
 
     #[test]

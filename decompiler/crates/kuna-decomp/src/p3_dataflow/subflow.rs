@@ -690,9 +690,9 @@ impl SubvariableFlow {
     }
 
     /// Determine if the given subgraph variable can act as a \e created value for
-    /// the given INDIRECT/CALL op (C++ `SubvariableFlow::tryCallReturnPush`).
-    ///
-    /// STUB(W4): `fd->getCallSpecs(op)` / `isOutputLocked` / `isOutputActive`.
+    /// the given CALL op (C++ `SubvariableFlow::tryCallReturnPush`): the call's
+    /// output is narrowed to the logical value unless its prototype locks the
+    /// output or output recovery is still deciding it.
     fn try_call_return_push(
         &mut self,
         data: &Funcdata,
@@ -711,12 +711,15 @@ impl SubvariableFlow {
         if self.bitsize < 8 {
             return Ok(false); // Make sure logical value is at least a byte
         }
-        // FuncCallSpecs *fc = fd->getCallSpecs(op); if (0) ...; isOutputLocked/Active
-        let _ = op;
-        Err(KunaError::lowlevel(
-            "kuna rust port: SubvariableFlow::tryCallReturnPush needs FuncCallSpecs \
-             (isOutputLocked / isOutputActive) — STUB(W4)",
-        ))
+        let Some(idx) = data.get_call_specs_index(op) else {
+            return Ok(false);
+        };
+        let fc = data.get_call_specs(idx);
+        if fc.proto().is_output_locked() || fc.is_output_active() {
+            return Ok(false);
+        }
+        self.add_push(data, op, rvn)?;
+        Ok(true)
     }
 
     /// Determine if the subgraph variable can act as a switch variable for the
@@ -2984,7 +2987,39 @@ impl Rule for RuleSubvarCompZero {
             }
         }
 
+        if crate::kuna_flagwidth::tested_at_full_width(data, vn) {
+            return run_subflow_keeping_webs(data, vn, mask);
+        }
         run_subflow(data, vn, mask, false, false, false)
+    }
+}
+
+/// (kuna `flagwidth`) [`run_subflow`] for a one-bit flow, declined when the
+/// flow would rebuild a register web the program keeps as an `int`; the
+/// declined web's phis are remembered so that no narrower flow rebuilds it.
+fn run_subflow_keeping_webs(data: &mut Funcdata, root: VarnodeId, mask: uintb) -> int4 {
+    let Ok(mut subflow) = SubvariableFlow::new(data, root, mask, false, false, false) else { return 0 };
+    if !matches!(subflow.do_trace(data), Ok(true)) {
+        return 0;
+    }
+    let traced: Vec<VarnodeId> = subflow.varmap.keys().copied().collect();
+    if crate::kuna_flagwidth::keeps_int(data, &traced) {
+        let webs: Vec<VarnodeId> = traced
+            .into_iter()
+            .filter(|&vn| {
+                data.vbank()
+                    .get(vn)
+                    .and_then(|v| v.get_def())
+                    .and_then(|d| data.obank().get(d))
+                    .is_some_and(|o| o.code() == OpCode::CPUI_MULTIEQUAL)
+            })
+            .collect();
+        data.kuna_flag_tests.kept.extend(webs);
+        return 0;
+    }
+    match subflow.do_replacement(data) {
+        Ok(()) => 1,
+        Err(_) => 0,
     }
 }
 
@@ -3208,7 +3243,7 @@ fn preferred_zext_size(in_size: int4) -> int4 {
 /// subflow.doReplacement(); return 1;`).
 ///
 /// Returns `1` if the transform was constructed AND applied, `0` otherwise.
-fn run_subflow(
+pub(crate) fn run_subflow(
     data: &mut Funcdata,
     root: VarnodeId,
     mask: uintb,
@@ -3239,6 +3274,9 @@ fn run_ext_uses(data: &mut Funcdata, root: VarnodeId, mask: uintb, sext: bool) -
     if !matches!(subflow.do_trace(data), Ok(true)) {
         return None;
     }
+    if crate::kuna_flagwidth::holds(data, mask, subflow.varmap.keys().copied()) {
+        return None;
+    }
     subflow.do_replacement(data).ok()?;
     let narrow = subflow
         .rvarena
@@ -3267,6 +3305,9 @@ fn run_subflow_returning(
     match subflow.do_trace(data) {
         Ok(true) => {}
         _ => return (0, false),
+    }
+    if crate::kuna_flagwidth::holds(data, mask, subflow.varmap.keys().copied()) {
+        return (0, false);
     }
     match subflow.do_replacement(data) {
         Ok(()) => (1, subflow.returns_traversed),
@@ -4263,6 +4304,7 @@ impl SplitDatatype {
             in_varnodes.push(out_vn);
             data.vbank_mut().get_mut(out_vn).expect("stale sub out").update_type(dt);
             data.op_insert_before(subpiece, follow_op);
+            crate::kuna_aggregatefields::collapse_split_truncation(data, subpiece);
         }
         Ok(())
     }
@@ -4533,6 +4575,12 @@ impl SplitDatatype {
         if Self::is_arithmetic_input(data, out_vn) {
             return Ok(false); // Sanity check on output
         }
+        if data.get_arch().byte_store_width {
+            let big = data.vbank().get(out_vn).expect("stale out").get_space().is_big_endian();
+            if super::kuna_bytestorewidth::keeps_constant_whole(data, copy_op, in_vn, out_type, big) {
+                return Ok(false);
+            }
+        }
         let mut in_varnodes: Vec<VarnodeId> = Vec::new();
         let mut out_varnodes: Vec<VarnodeId> = Vec::new();
         let _unres_out_type = data.vbank().get(out_vn).expect("stale out").get_type().clone();
@@ -4555,6 +4603,7 @@ impl SplitDatatype {
             // resolver.inheritResolution — no-op for non-union types.
         }
         data.op_destroy(copy_op);
+        crate::kuna_aggregatefields::discard_unused_truncations(data, in_vn);
         Ok(true)
     }
 
@@ -4704,6 +4753,13 @@ impl SplitDatatype {
         if Self::is_arithmetic_output(data, in_vn) {
             return Ok(false); // Sanity check
         }
+        if data.get_arch().byte_store_width && load_op.is_none() {
+            let store_in0 = data.obank().get(store_op).expect("stale store").get_in(0).expect("store in0");
+            let big = space_from_const(data, store_in0).is_big_endian();
+            if super::kuna_bytestorewidth::keeps_constant_whole(data, store_op, in_vn, out_type, big) {
+                return Ok(false);
+            }
+        }
         let mut store_root = RootPointer::default();
         if !store_root.find(data, &mut self.resolver, store_op, out_type)? {
             return Ok(false);
@@ -4776,6 +4832,7 @@ impl SplitDatatype {
             load_root.free_pointer_chain(data);
         }
         store_root.free_pointer_chain(data);
+        crate::kuna_aggregatefields::discard_unused_truncations(data, in_vn);
         Ok(true)
     }
 
@@ -7466,6 +7523,60 @@ mod tests {
     }
 
     #[test]
+    fn split_datatype_extracts_fields_from_the_original_container() {
+        for big_endian in [false, true] {
+            for truncated in [false, true] {
+                let mut fd = build_fd_endian(big_endian);
+                ram(&fd).clear_flags(addrspace_flags::does_deadcode);
+                let root_block = fd.bblocks_ref().root.unwrap();
+                let block = fd.bblocks_mut().new_block_basic(root_block);
+                let whole = mk_input(&mut fd, 0x40, 16);
+                let mut source = whole;
+                if truncated {
+                    let op = mk_op(&mut fd, 0x100, 2, OpCode::CPUI_SUBPIECE);
+                    wire_in(&mut fd, op, whole, 0);
+                    let offset = fd.new_constant(4, 4);
+                    wire_in(&mut fd, op, offset, 1);
+                    let partial = mk_reg(&mut fd, 0x80, 12);
+                    source = wire_out(&mut fd, op, partial);
+                    fd.op_insert(op, block, None);
+                }
+                let copy = mk_op(&mut fd, 0x104, 1, OpCode::CPUI_COPY);
+                wire_in(&mut fd, copy, source, 0);
+                fd.op_insert(copy, block, None);
+                let mut splitter = SplitDatatype::new(3);
+                for (offset, size) in [(0, 8), (8, 4)] {
+                    splitter.data_type_pieces.push(Component {
+                        in_type: unk(size), out_type: unk(size), offset,
+                    });
+                }
+                let mut parts = Vec::new();
+                splitter.build_in_subpieces(&mut fd, source, copy, &mut parts).unwrap();
+                crate::kuna_aggregatefields::discard_unused_truncations(&mut fd, source);
+                if truncated {
+                    let def = fd.vbank().get(source).unwrap().get_def().unwrap();
+                    assert!(!fd.obank().get(def).unwrap().is_dead(), "the COPY still reads this slice");
+                }
+                for (i, part) in parts.into_iter().enumerate() {
+                    let op = fd.obank().get(fd.vbank().get(part).unwrap().get_def().unwrap()).unwrap();
+                    assert_eq!(op.get_in(0), Some(whole));
+                    let offset = fd.vbank().get(op.get_in(1).unwrap()).unwrap().get_offset();
+                    let expected = if big_endian { [8, 4][i] }
+                        else { [0, 8][i] + if truncated { 4 } else { 0 } };
+                    assert_eq!(offset, expected);
+                }
+                let def = fd.vbank().get(source).unwrap().get_def();
+                fd.op_destroy(copy);
+                crate::kuna_aggregatefields::discard_unused_truncations(&mut fd, source);
+                if let Some(def) = def {
+                    assert!(fd.obank().get(def).is_none_or(|op| op.is_dead()));
+                }
+                assert!(fd.vbank().get(whole).unwrap().is_input());
+            }
+        }
+    }
+
+    #[test]
     fn build_pointers_on_zero_sized_type_is_an_error_not_a_panic() {
         // An empty C++ class is a zero-sized struct. buildPointers used to compute
         // `curOff % size` / `/ size` on it: "attempt to calculate the remainder with a
@@ -7646,6 +7757,33 @@ mod tests {
         let mut inv: Vec<VarnodeId> = Vec::new();
         assert!(!sd.generate_constants(&mut fd, zout, &mut inv).unwrap());
         assert!(inv.is_empty(), "oversize piece must clear the accumulator");
+    }
+
+    /// (kuna `bytestorewidth`) The option reads the same constant forms
+    /// `generate_constants` splits: a constant, an `INT_ZEXT` of one, and a
+    /// `PIECE` of two.
+    #[test]
+    fn bytestorewidth_reads_zext_and_piece_constants() {
+        use super::super::kuna_bytestorewidth::constant_value;
+        let mut fd = build_fd();
+        let c = mk_const(&mut fd, 4, 3);
+        assert_eq!(constant_value(&fd, c), Some((3, 4)));
+        let low = mk_const(&mut fd, 4, 0x1122_3344);
+        let zext = mk_op(&mut fd, 0x80, 1, OpCode::CPUI_INT_ZEXT);
+        wire_in(&mut fd, zext, low, 0);
+        let zout = mk_reg(&mut fd, 0x50, 8);
+        let zout = wire_out(&mut fd, zext, zout);
+        assert_eq!(constant_value(&fd, zout), Some((0x1122_3344, 8)));
+        let high = mk_const(&mut fd, 4, 0x5566_7788);
+        let low = mk_const(&mut fd, 4, 3);
+        let piece = mk_op(&mut fd, 0x90, 2, OpCode::CPUI_PIECE);
+        wire_in(&mut fd, piece, high, 0);
+        wire_in(&mut fd, piece, low, 1);
+        let pout = mk_reg(&mut fd, 0x60, 8);
+        let pout = wire_out(&mut fd, piece, pout);
+        assert_eq!(constant_value(&fd, pout), Some((0x5566_7788_0000_0003, 8)));
+        let reg = mk_reg(&mut fd, 0x70, 4);
+        assert_eq!(constant_value(&fd, reg), None);
     }
 
     fn pieces_with_byte_oracle(bytes: &[u8], big_endian: bool) -> (SplitDatatype, Vec<u64>) {

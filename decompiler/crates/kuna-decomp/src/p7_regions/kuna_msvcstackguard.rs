@@ -78,7 +78,7 @@
 //! replay, `Heritage::guard_calls` treats only ABI output storage at that exact
 //! call as unaffected (only for an actual `KILLEDBYCALL`, and never across an
 //! explicit effect override). The same non-destructive marker handoff also runs
-//! when `calleeretpreserves` is on and the exact checker is declared and locked
+//! when the exact checker is declared and locked
 //! `void`: it retains ABI output but leaves the checker and all cookie algebra
 //! visible. No generic callee-body claim is made, so a failure tail containing
 //! nested calls remains conservative. The normal SSA construction can then
@@ -94,7 +94,11 @@
 //! The stock pair `Funcdata::block_remove_internal` uses for a CALL inside a
 //! deleted block, and the pair `cleanupcode` uses for a Rust drop call:
 //! [`Funcdata::delete_call_specs`] to drop the `FuncCallSpecs` record, then
-//! [`Funcdata::op_destroy`].  Nothing else is deleted by hand.  The epilogue
+//! [`Funcdata::op_destroy`].  Nothing else is deleted by hand.  A function
+//! whose epilogue was duplicated holds one check per copy, all reading the
+//! same frame slot: every one of them is marked in the same restart and
+//! removed in the same apply, because a check left behind after the slot is
+//! released reads an unmapped slot and no longer matches.  The epilogue
 //! `INT_XOR` loses its last reader and dies in the following `ActionDeadCode`;
 //! and the repeating `fullloop` re-runs `mainloop` over the reduced function
 //! before P8 structures it.
@@ -447,6 +451,14 @@ fn cookie_check_calls(
     found
 }
 
+/// Does the call's model state how much it pops? An x86-32 Windows checker's
+/// pop is only the stack solver's guess, and deleting the call re-solves the
+/// frame without it, which moves every stack argument around it.
+fn pop_is_stated(data: &Funcdata, op: OpId) -> bool {
+    data.get_call_specs_index(op)
+        .is_some_and(|i| data.get_call_specs(i).get_extra_pop() != crate::fspec::EXTRAPOP_UNKNOWN)
+}
+
 /// (kuna) Strip the MSVC `/GS` frame-cookie check and its entry-side init
 /// (option `msvcstackguard`, default off).
 pub struct ActionStripMsvcStackGuard {
@@ -482,12 +494,6 @@ impl Action for ActionStripMsvcStackGuard {
 
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         let strip = self.enabled || data.get_arch().strip_msvc_stack_guard;
-        // `calleeretpreserves` also consumes the exact cookie mark for a locked
-        // void declaration. It preserves the caller's ABI return storage but
-        // leaves the check and all cookie algebra intact.
-        if !strip && !data.get_arch().callee_ret_preserves {
-            return 0;
-        }
         if data.num_calls() == 0 {
             return 0;
         }
@@ -504,28 +510,34 @@ impl Action for ActionStripMsvcStackGuard {
             data.set_restart_pending(true);
             return 0;
         }
-        let Some((op, inits)) = calls.into_iter().next() else { return 0 };
-        let site = data.obank().get(op).expect("cookie checker op").get_addr().clone();
-        if !data.get_override().is_msvc_cookie_call(&site) {
-            data.get_override_mut().insert_msvc_cookie_call(site);
+        let stated: Vec<(OpId, Vec<OpId>)> = calls.into_iter().filter(|(op, _)| pop_is_stated(data, *op)).collect();
+        if stated.is_empty() {
+            return 0;
+        }
+        let mut unmarked = false;
+        for (op, _) in &stated {
+            let site = data.obank().get(*op).expect("cookie checker op").get_addr().clone();
+            if !data.get_override().is_msvc_cookie_call(&site) {
+                data.get_override_mut().insert_msvc_cookie_call(site);
+                unmarked = true;
+            }
+        }
+        if unmarked {
             data.set_restart_pending(true);
             return 0;
         }
-        if !strip {
-            return 0;
-        }
         let mut slots: Vec<(Address, int4)> = Vec::new();
-        collect_value_slots(&inits, data, &mut slots);
-        data.delete_call_specs(op);
-        data.op_destroy(op);
-        // The check is gone; release the entry-side scramble's frame slot so the
-        // following ActionDeadCode collects the store, the cookie read and the
-        // scramble itself instead of leaving a dead `v = cookie ^ SP`.
+        for (_, inits) in &stated {
+            collect_value_slots(inits, data, &mut slots);
+        }
+        let removed = stated.len() as int4;
+        for (op, _) in stated {
+            data.delete_call_specs(op);
+            data.op_destroy(op);
+        }
         release_canary_slots(data, &slots);
-        self.base.count += 1;
-        // One check per apply; the fullloop re-invokes and self-gates (this
-        // call and its argument chain are gone on the next pass).
-        1
+        self.base.count += removed;
+        removed
     }
 }
 

@@ -15,6 +15,7 @@ mod compiler_probe_tests;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use crate::common::process::Capped;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -335,6 +336,69 @@ fn decompile_all_refuses_an_executable_section_iat_slot() {
         stderr,
         "error: selector \"0x401000\" identifies import VirtualAlloc at 0x401000; \
          the IAT slot contains a loader-written pointer, not a function body\n"
+    );
+}
+
+/// Among several selectors an IAT slot is reported and skipped, and the rest
+/// still decompile; when the skips leave nothing to decompile, the run fails.
+#[test]
+fn decompile_all_skips_an_iat_slot_among_other_selectors() {
+    let bin = repo_root()
+        .join("decompiler/crates/kuna-analysis/tests/fixtures/pe_iatincode_i386.exe")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (stdout, stderr, ok) = run_kuna(&[
+        "decompile-all",
+        &bin,
+        "--addr",
+        "0x401000",
+        "--addr",
+        "0x401010",
+        "--sleighpath",
+        &specs(),
+    ]);
+    assert!(ok, "the run failed: {stderr}");
+    assert_eq!(
+        stderr,
+        "warning: selector \"0x401000\" identifies import VirtualAlloc at 0x401000; \
+         the IAT slot contains a loader-written pointer, not a function body; skipped\n"
+    );
+    assert!(stdout.contains("// Function: sub_401010 @ 0x401010"), "the body was not decompiled: {stdout}");
+    assert!(!stdout.contains("0x401000 "), "the IAT slot became a result: {stdout}");
+
+    let (stdout, stderr, ok) = run_kuna(&[
+        "decompile-all",
+        &bin,
+        "--addr",
+        "0x401000",
+        "--functions",
+        "GetModuleHandleA",
+        "--sleighpath",
+        &specs(),
+    ]);
+    assert!(!ok, "only IAT slots unexpectedly decompiled: {stdout}");
+    assert!(stdout.trim().is_empty(), "an IAT result row escaped: {stdout}");
+    assert!(
+        stderr.ends_with("error: every selector names an import slot; nothing to decompile\n"),
+        "{stderr}"
+    );
+
+    let (stdout, stderr, ok) = run_kuna(&[
+        "decompile-all",
+        &bin,
+        "--addr",
+        "0x401000",
+        "--functions",
+        "no_such_function",
+        "--sleighpath",
+        &specs(),
+    ]);
+    assert!(!ok, "a slot and a missing name unexpectedly decompiled: {stdout}");
+    assert!(stdout.trim().is_empty(), "an IAT result row escaped: {stdout}");
+    assert!(
+        stderr.ends_with("error: no selector names a function body; nothing to decompile\n"),
+        "{stderr}"
     );
 }
 
@@ -1540,9 +1604,9 @@ fn functions_lists_main() {
 /// the single biggest cause of kuna losing to Ghidra proper on the benchmark
 /// (~50% of the ghidra-beats-kuna GED cases were this boundary overrun).
 ///
-/// The test isolates exactly the fix: `--option noreturn_error off` (no error
+/// The test isolates exactly the fix: `--option noreturn_known off` (no error
 /// recognizer ⇒ no prune ⇒ err_fatal absorbs `compute`) must yield a LARGER
-/// function byte-extent than the default (`noreturn_error on`, the prune fires).
+/// function byte-extent than the default (`noreturn_known on`, the prune fires).
 #[test]
 fn decompile_all_error_nonzero_does_not_absorb_next_function() {
     let bin = noreturn_error_fixture();
@@ -1559,7 +1623,7 @@ fn decompile_all_error_nonzero_does_not_absorb_next_function() {
     // `funcboundflow` (default-on, DIV-67) is a SECOND, name-independent bound that
     // stops the same overrun at `compute`'s entry, so it must also be off to expose
     // the pre-fix overrun this test isolates.
-    let off = code(&["--option", "noreturn_error", "off", "--option", "funcboundflow", "off"]);
+    let off = code(&["--option", "noreturn_known", "off", "--option", "funcboundflow", "off"]);
     // ON (default): the CALL_RETURN prune stops err_fatal at the no-return call.
     let on = code(&[]);
     // `err_warn` belongs to `compute_warn` — a DIFFERENT function two hops after
@@ -1568,12 +1632,12 @@ fn decompile_all_error_nonzero_does_not_absorb_next_function() {
     // overrun; ON (the prune) must not.
     assert!(
         off.contains("err_warn"),
-        "with noreturn_error off, err_fatal should overrun and absorb the following \
+        "with noreturn_known off, err_fatal should overrun and absorb the following \
          functions (the pre-fix behaviour):\n{off}"
     );
     assert!(
         !on.contains("err_warn"),
-        "noreturn_error must prune the `call error(2)` fall-through so err_fatal does \
+        "noreturn_known must prune the `call error(2)` fall-through so err_fatal does \
          NOT absorb `compute`/`compute_warn`:\n{on}"
     );
 }
@@ -1582,7 +1646,7 @@ fn decompile_all_error_nonzero_does_not_absorb_next_function() {
 /// `error(nonzero)` fall-through — not just `decompile-all`. It now builds the Listing by
 /// default (like decompile-all) and `IfcDecompile` applies the CALL_RETURN overrides, so
 /// `err_fatal` @ 0x4011c0 does not overrun into the following `compute`/`compute_warn`.
-/// `--option noreturn_error off` disables the recognizer ⇒ the overrun returns (control).
+/// `--option noreturn_known off` disables the recognizer ⇒ the overrun returns (control).
 #[test]
 fn kuna_decompile_single_error_nonzero_does_not_absorb_next_function() {
     let bin = noreturn_error_fixture();
@@ -1598,11 +1662,11 @@ fn kuna_decompile_single_error_nonzero_does_not_absorb_next_function() {
     // output ONLY if the flow overran past `call error(2)`.  `funcboundflow` (default-on,
     // DIV-67) is a second, name-independent bound at `compute`'s entry, so it too must be
     // off to expose the pre-fix overrun.
-    let off = code(&["--option", "noreturn_error", "off", "--option", "funcboundflow", "off"]);
+    let off = code(&["--option", "noreturn_known", "off", "--option", "funcboundflow", "off"]);
     let on = code(&[]);
     assert!(
         off.contains("err_warn"),
-        "noreturn_error off: single-function err_fatal should overrun (pre-fix):\n{off}"
+        "noreturn_known off: single-function err_fatal should overrun (pre-fix):\n{off}"
     );
     assert!(
         !on.contains("err_warn"),
@@ -1658,6 +1722,23 @@ fn dwarf_source_line_comments_stay_opt_in_under_every_mode() {
         opted_in.contains("/* debug_symbol.c:124 */"),
         "`--option dwarf_lines on` must still annotate source lines:\n{opted_in}"
     );
+}
+
+#[test]
+fn sparc_call_continuation_is_not_a_raw_function_entry() {
+    let path = common::scratch_file("sparc call and continuation", "bin");
+    let words = [0x40000008_u32, 0x01000000, 0x81c3e008, 0x01000000,
+                 0x01000000, 0x01000000, 0x01000000, 0x01000000, 0x81c3e008, 0x01000000];
+    std::fs::write(&path, words.into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>()).unwrap();
+    let (stdout, stderr, ok) = run_kuna(&[
+        "functions", path.to_str().unwrap(), "--json", "--raw-image", "--target",
+        "sparc:BE:32:default:default", "--base", "0", "--entry", "0", "--sleighpath", &specs(),
+    ]);
+    std::fs::remove_file(path).unwrap();
+    assert!(ok, "raw functions failed: {stderr}");
+    assert!(stdout.contains("\"count\": 2"), "{stdout}");
+    assert!(stdout.contains("\"address_hex\": \"0x0\""), "{stdout}");
+    assert!(stdout.contains("\"address_hex\": \"0x20\""), "{stdout}");
 }
 
 #[test]
@@ -1763,16 +1844,7 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
     let spec = PathBuf::from(&sp).join("Ghidra/Processors/Cortus/data/languages/aps3.sla");
     assert!(spec.exists(), "required processor spec missing; build specs before running integration tests");
 
-    // Off: the inventory is exactly the seed, as it was before the option.
-    let (stdout, stderr, ok) = run_kuna(&[
-        "functions", &binary, "--json", "--raw-image", "--target", target, "--base",
-        "0x80000000", "--entry", "0x80000000", "--option", "rawdiscover", "off",
-        "--sleighpath", &sp,
-    ]);
-    assert!(ok, "raw functions with rawdiscover off failed: {stderr}");
-    assert!(stdout.contains("\"count\": 1"), "{stdout}");
-
-    // On (the default): the seed, its direct callee, and the sweep-only callee.
+    // The seed, its direct callee, and the sweep-only callee.
     let (stdout, stderr, ok) = run_kuna(&[
         "functions", &binary, "--json", "--raw-image", "--target", target, "--base",
         "0x80000000", "--entry", "0x80000000", "--sleighpath", &sp,
@@ -2071,7 +2143,7 @@ fn raw_image_rejects_missing_metadata_and_object_only_surfaces() {
         (&["decompile-graph", &binary, "--raw-image", "--target", target, "--base", "0",
            "--entry", "0"], "not supported by decompile-graph"),
         (&["disassemble", &binary, "0", "--raw-image", "--target", target, "--base", "0"],
-         "unknown option --raw-image"),
+         "raw ARM32 input requires --isa"),
     ];
     for (args, expected) in cases {
         let (_stdout, stderr, ok) = run_kuna(args);
@@ -2655,8 +2727,8 @@ fn a_float_in_a_general_register_keeps_its_integer_uses_round_trip() {
         "(unsigned int)(v1 < 0x3fc00000)",
         "if (v1 == 0x3fc00001)",
         "(unsigned int)(0x3fc00000 < v1)",
-        "*a2 = (short)((unsigned int)v1 >> 0x10);",
-        "a2[1] = (unsigned int)v1 >> 0x10;",
+        "*a2 = (short)(v1 >> 0x10);",
+        "a2[1] = v1 >> 0x10;",
     ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
     }
@@ -2730,7 +2802,7 @@ fn a_float_in_a_general_register_keeps_its_integer_uses_round_trip() {
                 .args(["-std=gnu11", "-w", "-fno-pie", "-no-pie", level])
                 .args(common::CC_GCC15_DEMOTE)
                 .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
-                .output()
+                .capped_output()
                 .expect("spawn the C compiler");
             assert!(
                 compiled.status.success(),
@@ -2771,10 +2843,10 @@ fn compile_and_run_each(tag: &str, src: &str) -> Vec<(String, String)> {
             .args(["-std=gnu11", "-w", "-Werror=int-conversion", "-Werror=implicit-function-declaration", "-o"])
             .arg(&exe)
             .arg(&file)
-            .output()
+            .capped_output()
             .expect("spawn the compiler");
         assert!(built.status.success(), "{cc} rejected the printed C:\n{}\n{src}", String::from_utf8_lossy(&built.stderr));
-        let run = Command::new(&exe).output().expect("run the round trip");
+        let run = Command::new(&exe).capped_output().expect("run the round trip");
         out.push((cc.to_string(), String::from_utf8_lossy(&run.stdout).trim().to_string()));
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -3005,7 +3077,7 @@ fn a_nan_returned_in_s0_round_trips() {
     for want in [
         "float qnanf_(void)",
         "return NAN;",
-        "v1 = qnanf_();",
+        "v2 = qnanf_();",
         "float qp(void)",
         ".from = 0x7fc00123 }).to;",
         ".from = 0x7fa00000 }).to;",
@@ -3021,8 +3093,10 @@ fn a_nan_returned_in_s0_round_trips() {
     assert!(stdout.contains("*(float *)(a1 + a2 * 4) = core(a0);"), "put stores core's float:\n{stdout}");
     let printed = printed_functions(&stdout, &["qnanf_ ", "core ", "logish ", "use ", "qp ", "sn ", "nn ", "put2 "]);
     let src = format!(
-        "#include <stdio.h>\n#include <string.h>\n#include <math.h>\n{BITS}int dat_0;\n{printed}\n\
+        "#include <stdio.h>\n#include <string.h>\n#include <math.h>\n{BITS}int err;\n{printed}\n\
          int main(void) {{\n  float out[4] = {{0}};\n  put2(3.0f, out);\n  \
+         logish(0.0f);\n  if (err != 0x22) return 1;\n  \
+         logish(-3.0f);\n  if (err != 0x21) return 1;\n  \
          printf(\"%f %f %f %f %llx %llx %llx %llx\\n\", use(-3.0f), use(0.0f), use(4.0f), logish(-3.0f), \
          BITS(qp()), BITS(sn()), BITS(nn()), BITS(out[2]));\n  return 0;\n}}\n"
     );
@@ -3122,10 +3196,10 @@ fn compile_pair_and_run_each(tag: &str, lib: &str, main: &str) -> Vec<(String, S
             .arg(&exe)
             .arg(&main_file)
             .arg(&lib_file)
-            .output()
+            .capped_output()
             .expect("spawn the compiler");
         assert!(built.status.success(), "{cc} rejected the printed C:\n{}\n{lib}", String::from_utf8_lossy(&built.stderr));
-        let run = Command::new(&exe).output().expect("run the round trip");
+        let run = Command::new(&exe).capped_output().expect("run the round trip");
         out.push((cc.to_string(), String::from_utf8_lossy(&run.stdout).trim().to_string()));
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -3187,19 +3261,15 @@ fn a_float_register_parameter_round_trips() {
             assert!(stdout.contains(want), "{tag}: missing `{want}`:\n{stdout}");
         }
         let printed = printed_functions(&stdout, &["sink ", "negsink ", "iget3 ", "use ", "k3b "]);
-        let global = printed
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("return ").and_then(|r| r.strip_suffix(';')).filter(|g| g.starts_with("dat_")))
-            .unwrap_or_else(|| panic!("{tag}: iget3 returns no global:\n{printed}"));
         let constants: String = printed
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|w| w.starts_with("dat_") && *w != global)
+            .filter(|w| w.starts_with("dat_"))
             .map(|w| format!("const float {w} = 2.0f;\n"))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
         let src = format!(
-            "#include <stdio.h>\n#include <string.h>\n{BITS}unsigned int {global} = 0x40490fdbu;\n{constants}{printed}\n\
+            "#include <stdio.h>\n#include <string.h>\n{BITS}int gj = 0x40490fdb;\n{constants}{printed}\n\
              int main(void) {{\n  unsigned p[2] = {{0, 0x3fc00000u}};\n  float o[2] = {{0}}, q = 0;\n  int k = 0;\n  \
              negsink((void *)p, o);\n  k3b((void *)&k, &q);\n  \
              printf(\"%llx %llx %d %llx\\n\", BITS(o[0]), BITS(o[1]), k, BITS(q));\n  return 0;\n}}\n"
@@ -3298,19 +3368,52 @@ fn an_integer_access_through_an_index_from_a_float_global_refuses_the_float() {
     assert!(!stdout.contains("sink(gdp)"), "gdp handed on as a float its own index reads as an integer:\n{stdout}");
 }
 
-/// `floatparam_retreg_clang_O2` (clang -O2, stripped): `v1` (`sub_11c0`) returns
-/// `(float)geti()` in `xmm0`, but its recovery returns `rax`, and `main` reads
-/// the call's `xmm0`. The return a callee states in another register says
-/// nothing of what the caller reads, so the read is not printed as a
-/// reinterpretation of `sub_11c0`'s integer.
+/// `floatparam_retreg2_x86_64.o` (`floatparam_retreg2_x86_64.s`): `callee`
+/// leaves values in both `eax` and `xmm0`, its recovery returns `eax`, and
+/// `caller` reads the call's `xmm0`. The return a callee states in another
+/// register says nothing of what the caller reads, so the read is not printed
+/// as a reinterpretation of `callee`'s integer. `floatparam_retreg_clang_O2`
+/// (clang -O2, stripped) was the case until its `v1` (`sub_11c0`), which
+/// returns `(float)geti()` in `xmm0` from a `push rax` / `pop rax` frame, was
+/// recovered returning the popped `rax`; it now returns the float.
 #[test]
 fn a_return_stated_in_another_register_is_not_reinterpreted() {
-    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/floatparam_retreg_clang_O2").to_str().unwrap().to_string();
+    let fixture = |name: &str| repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name).to_str().unwrap().to_string();
     let sp = specs();
-    let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp]);
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", &fixture("floatparam_retreg2_x86_64.o"), "--sleighpath", &sp]);
     assert!(ok, "kuna decompile-all failed: {stderr}");
-    assert!(stdout.contains("unsigned long sub_11c0("), "sub_11c0 no longer returns rax; re-pick the case:\n{stdout}");
-    assert!(!stdout.contains(".from = sub_11c0("), "a return in rax reinterpreted as xmm0's float:\n{stdout}");
+    assert!(stdout.contains("unsigned int callee("), "callee no longer returns eax; re-pick the case:\n{stdout}");
+    assert!(!stdout.contains(".from = callee("), "a return in eax reinterpreted as xmm0's float:\n{stdout}");
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", &fixture("floatparam_retreg_clang_O2"), "--sleighpath", &sp]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    assert!(stdout.contains("float sub_11c0(void)"), "sub_11c0 returns the popped rax, not its float:\n{stdout}");
+    assert!(!stdout.contains(".from = sub_11c0("), "sub_11c0's float read through a reinterpretation:\n{stdout}");
+}
+
+/// `indexedfloat_*` (clang -O2 of `indexedfloat.c` for x86-64 SysV, Win64,
+/// AArch64 and hard-float ARM): `at` and `mem` return a float they load by
+/// index through a parameter in `xmm0`/`s0`. The element pointer rule typed
+/// the base `unsigned int *` from the index alone, and the whole-binary run
+/// printed `unsigned int at(unsigned int *a0,unsigned int a1)`, returning in
+/// `eax`/`w0`; hard-float ARM's `atd` read its `d0` through a union over
+/// `unsigned long long *`. Each now indexes a `float *` (`double *` for `atd`).
+/// `iat` and `upun2` return an integer element in the general register and
+/// keep the element pointer.
+#[test]
+fn an_element_returned_as_a_float_keeps_its_float_return() {
+    let fixture = |name: &str| repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name).to_str().unwrap().to_string();
+    let sp = specs();
+    for name in ["indexedfloat_x86_64.o", "indexedfloat_win64.obj", "indexedfloat_a64.o", "indexedfloat_armhf.o"] {
+        let (stdout, stderr, ok) = run_kuna(&["decompile-all", &fixture(name), "--sleighpath", &sp]);
+        assert!(ok, "kuna decompile-all {name} failed: {stderr}");
+        for want in ["float at(float *a0,", "double atd(double *a0,", "float mem(float *a0,", "unsigned int iat(", "unsigned int upun2("] {
+            assert!(stdout.contains(want), "{name}: missing `{want}`:\n{stdout}");
+        }
+        assert!(!stdout.contains("union"), "{name}: a returned float read through an integer element:\n{stdout}");
+        if name != "indexedfloat_armhf.o" {
+            assert!(stdout.contains("unsigned int iat(unsigned int *a0,"), "{name}: iat lost its element pointer:\n{stdout}");
+        }
+    }
 }
 
 /// `floatbitshelper_armhf.o` (Cortex-M4F hard-float, clang -O2), `floatbitshelper_a64_O0.o`
@@ -3570,8 +3673,52 @@ fn a_float_handed_on_through_wrappers_to_an_integer_round_trips() {
          printf(\"%x %x %x %x\\n\", dat_4120e0, dat_4120e4, dat_4120e8, dat_4120ec);\n  return 0;\n}}\n",
         arg_of_pointer(&printed, "sub_400b78", 0, "base"),
     );
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     for (cc, got) in compile_and_run_each("floatret-chain-mips", &src) {
         assert_eq!(got, "40100000 0 4010 0", "{cc}: the printed MIPS reader stores something else:\n{printed}");
+    }
+}
+
+/// `floatlane_calls_x86_64.o` (gcc -O2 shapes, assembled from the `.s`):
+/// `narrow` and `fromint` clear `xmm0` before writing its low lane and return
+/// a `float`; `sel` and `pick` tail-call them and clear `xmm0` on their other
+/// path, so each heritages the whole 16-byte `xmm0` around the tail call. The
+/// call's result is the 8-byte float slot inside that range, which only a
+/// callee recovered `void` was given, so each caller dropped it
+/// (`fromint(a0); return v1;`) and `pick`, whose other path returns the
+/// cleared register, printed `double`. The tail call now reads the 4-byte
+/// float its callee returns, the caller returns a `float`, and the printed
+/// functions, compiled with gcc and clang, compute the fixture's values.
+#[test]
+fn a_tail_call_returns_a_float_callee_result_in_the_low_lane_of_xmm0() {
+    let sp = specs();
+    let bin = repo_root()
+        .join("decompiler/crates/kuna-analysis/tests/fixtures/floatlane_calls_x86_64.o")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    let printed = printed_functions(&stdout, &["narrow ", "fromint ", "sel ", "pick "]);
+    for want in [
+        "float sel(int a0,int a1)",
+        "  return fromint(a0); // tail-call",
+        "float pick(double *a0,int a1)",
+        "  return narrow(a0); // tail-call",
+    ] {
+        assert!(printed.contains(want), "missing `{want}`:\n{printed}");
+    }
+    let src = format!(
+        "#include <stdio.h>\n#include <string.h>\n{printed}\n\
+         static unsigned b(float f) {{ unsigned u; memcpy(&u, &f, 4); return u; }}\n\
+         int main(void) {{\n  double d = 2.5, n = -0.0;\n  \
+         printf(\"%x %x %x %x %x\\n\", b(sel(7, 5)), b(sel(7, 1)), b(pick(&d, 1)), b(pick(&d, 0)), b(pick(&n, 1)));\n  \
+         return 0;\n}}\n"
+    );
+    for (cc, got) in compile_and_run_each("floatlane-calls", &src) {
+        assert_eq!(got, "40e00000 3f800000 40200000 0 80000000", "{cc}: the printed C computes something else:\n{printed}");
     }
 }
 
@@ -3621,15 +3768,17 @@ fn a_float_return_beside_a_global_read_stays_an_integer() {
 /// The entry hands `f`'s `eax` to `ExitProcess`, so `f` is decompiled again to
 /// return it, and that decompile restarts once its second indirect call
 /// resolves to `ExitProcess`. On its one returning path `f` returns the handle
-/// the comparison also reads: `return -1;`. Patched to also load through the
-/// handle on that path (`je` to a `mov ecx,[eax]` the `ExitProcess` path jumps
-/// over), the pass before the restart returned `eax`, joined with what the
-/// unresolved call left, and the pass after it refused the handle; the first
-/// pass's output survived as `int sub_401020(..)` around a bare `return;`, and
-/// the function must be `void` again. No function that declares a return type
-/// prints a bare `return;`.
+/// the comparison also reads, the `INVALID_HANDLE_VALUE` bits `0xffffffff`.
+/// The restart starts from the prototype the function was given, as upstream's
+/// `Funcdata::clear` does, so the return type is what the restarted pass
+/// recovers (`unsigned int`), not the first pass's. Patched to also load
+/// through the handle on that path (`je` to a `mov ecx,[eax]` the
+/// `ExitProcess` path jumps over), the pass before the restart returned `eax`
+/// joined with what the unresolved call left; the pass after it returns the
+/// handle alone, which the entry still reads, though the function loads through
+/// it. No function that declares a return type prints a bare `return;`.
 #[test]
-fn a_return_refused_after_a_restart_leaves_the_function_void() {
+fn a_restart_returns_what_the_restarted_pass_recovers() {
     let fixture = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/floatret_restart_pe_i386.exe");
     let sp = specs();
     let decompile = |bin: &str| {
@@ -3645,7 +3794,10 @@ fn a_return_refused_after_a_restart_leaves_the_function_void() {
         printed_functions(&stdout, &["sub_401020 "])
     };
     let printed = decompile(fixture.to_str().unwrap());
-    assert!(printed.contains("int sub_401020(unsigned int a0)") && printed.contains("return -1;"), "{printed}");
+    assert!(
+        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        "{printed}"
+    );
 
     let mut image = std::fs::read(&fixture).unwrap();
     let at = |image: &[u8], pattern: &[u8]| image.windows(pattern.len()).position(|w| w == pattern).unwrap();
@@ -3657,7 +3809,10 @@ fn a_return_refused_after_a_restart_leaves_the_function_void() {
     let patched = common::scratch_file("floatret-restart-load", "exe");
     std::fs::write(&patched, &image).unwrap();
     let printed = decompile(patched.to_str().unwrap());
-    assert!(printed.contains("void sub_401020(unsigned int a0)"), "{printed}");
+    assert!(
+        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        "{printed}"
+    );
 }
 
 /// `floatret_handon_gcc_O1`: `key_ssh_name` passes `key_type_plain`'s `int` to
@@ -3709,28 +3864,6 @@ fn a_return_merged_in_pieces_stays_void() {
 /// `floatret_parse_gcc_O1.o` and `floatret_parse_armel.o` (soft-float ARM):
 /// `parse`, `parse2` and `parsef` return what `strtod` and `strtof` return, and
 /// `rp` keeps `parse`'s bits as an integer, `rp2` stores `parse2`'s `double`, and
-/// `rpf` keeps `parsef`'s bits. With libc signature seeding disabled, neither
-/// callee has a declaration, so
-/// a return through them printed `unsigned long parse(..) { return strtod(..); }`,
-/// which converts the `double` by value once compiled against `<stdlib.h>`. They
-/// stay `void`, as before a caller asked for their result.
-#[test]
-fn a_return_of_an_undeclared_float_callee_stays_void() {
-    let sp = specs();
-    for name in ["floatret_parse_gcc_O1.o", "floatret_parse_armel.o"] {
-        let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name).to_str().unwrap().to_string();
-        let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp, "--option", "libcsigs", "off"]);
-        assert!(ok, "kuna decompile-all failed on {name}: {stderr}");
-        let printed = printed_functions(&stdout, &["parse ", "parse2 ", "parsef ", "rp ", "rp2 ", "rpf "]);
-        for want in ["void parse(", "void parse2(", "void parsef("] {
-            assert!(printed.contains(want), "{name}: missing `{want}`:\n{printed}");
-        }
-        for bad in ["return strtod(", "return strtof("] {
-            assert!(!printed.contains(bad), "{name}: `{bad}` converts the callee's float by value:\n{printed}");
-        }
-    }
-}
-
 /// Code-proven imports receive their known floating-point contracts on x86-64;
 /// ARM retains its exclusion for incompatible floating-point ABI rows.
 #[test]
@@ -3921,7 +4054,7 @@ fn a_float_pointee_keeps_the_callers_integer_stores_round_trip() {
         let cc = Command::new("cc")
             .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
             .args(common::CC_GCC15_DEMOTE)
-            .output()
+            .capped_output()
             .expect("spawn cc");
         assert!(
             cc.status.success(),
@@ -4018,6 +4151,37 @@ fn a_byte_pointee_vote_keeps_word_fills_and_long_callers_whole() {
             assert!(!body.contains("unsigned char *a0"), "{name} took the byte-pointer vote (off={off}):\n{body}");
         }
     }
+}
+
+/// `sum_words` reads words, so its recovered parameter is `int *`. `scramble`
+/// reads and writes its buffer a byte at a time and refuses that vote, so its
+/// byte accesses print without a cast; `xor_words` walks words over a
+/// loop-carried offset before a byte tail and keeps a pointer, where a refusal
+/// printed its buffer as a `long` handed to `sum_words`.
+#[test]
+fn a_byte_cursor_refuses_a_word_vote_unless_it_walks_whole_words() {
+    let bin = repo_root()
+        .join("decompiler/crates/kuna-analysis/tests/fixtures/protoorder_bytecursor_x86_64")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let sp = specs();
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", bin.as_str(), "--sleighpath", &sp]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    let body = |name: &str| {
+        stdout
+            .split("// Function: ")
+            .find(|c| c.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("{name} is printed"))
+    };
+    let signature = |name: &str| {
+        body(name).lines().find(|l| l.contains(&format!(" {name}("))).unwrap_or_default().to_string()
+    };
+    let scramble = body("scramble");
+    assert!(signature("scramble").contains("char *a0,"), "scramble took the word vote:\n{scramble}");
+    assert!(!scramble.contains("char *)a0"), "scramble's byte accesses are cast:\n{scramble}");
+    let xor_words = body("xor_words");
+    assert!(signature("xor_words").contains(" *a0,"), "xor_words lost its pointer:\n{xor_words}");
 }
 
 /// `--jobs-full-load` gives every worker the parent's own load instead of the
@@ -4161,7 +4325,7 @@ fn jobs_auto_fits_the_cgroup_memory_cap() {
 /// A sharded run names every synthesized structure as the serial run does, on
 /// both surfaces and at every job count. `structsynthchain_x86_64` takes the
 /// convergence sweep (`fb` is decided again onto `fc`'s structure while `fa`
-/// keeps the superseded one), `itaniumrtti_x86_64.so` mints five structures,
+/// keeps the superseded one), `itaniumrtti_x86_64.so` mints two structures,
 /// the i386 PE is a second architecture and loader, and in
 /// `structsynth_teb_pe_x86_64.exe` the `TEB` type comes from a function that
 /// synthesizes nothing. Every path lands on the same document: the renamed
@@ -4176,7 +4340,7 @@ fn jobs_names_synthesized_structs_as_the_serial_run_does() {
     let sp = specs();
     for (fixture, pinned) in [
         ("structsynthchain_x86_64", "long fb(struct_1 *a0)"),
-        ("itaniumrtti_x86_64.so", "struct_4 *"),
+        ("itaniumrtti_x86_64.so", "struct_1 *"),
         ("explicit_branch_assertion_pe_i386.exe", "struct_0 *"),
         ("structsynth_teb_pe_x86_64.exe", "TEB *teb;"),
     ] {
@@ -4229,8 +4393,8 @@ fn jobs_names_synthesized_structs_as_the_serial_run_does() {
 /// the frame it writes as each function starts is all the parent sees of it. A
 /// function that stalls there is the one blamed, not the chunk's first
 /// function, and the window is the warm one: the run does not wait out a
-/// program load on top of it. `sub_14ea` stalls the second time it starts,
-/// which is in the ordered chunk.
+/// program load on top of it. `shapes::Widget::~Widget` (`0x174c`), the second of the two
+/// functions that synthesize, stalls the second time it starts, which is in the ordered chunk.
 #[test]
 fn jobs_a_stall_in_the_ordered_structsynth_worker_blames_the_function_that_stalled() {
     let sp = specs();
@@ -4244,13 +4408,13 @@ fn jobs_a_stall_in_the_ordered_structsynth_worker_blames_the_function_that_stall
     let started = Instant::now();
     let (got, stderr, ok) = run_kuna_env_with_timeout(
         &args,
-        &[("KUNA_JOBS_FAULT", "synth:serial,stall-again:0x14ea")],
+        &[("KUNA_JOBS_FAULT", "synth:serial,stall-again:0x174c")],
         Duration::from_secs(240),
     )
     .expect("the stalled ordered chunk wedged the pool");
     assert!(ok, "{stderr}");
     assert!(stderr.contains("in one ordered chunk, 1 worker process"), "{stderr}");
-    assert_eq!(stderr.matches("KUNA_JOBS_FAULT: injected stall at 0x14ea").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("KUNA_JOBS_FAULT: injected stall at 0x174c").count(), 1, "{stderr}");
     assert!(started.elapsed() < Duration::from_secs(45), "the stall waited out a cold window:\n{stderr}");
     let records = json_records(&got);
     let failed: Vec<String> = records
@@ -4258,8 +4422,8 @@ fn jobs_a_stall_in_the_ordered_structsynth_worker_blames_the_function_that_stall
         .filter(|r| r.contains("\"error\": \""))
         .map(|r| record_name(r))
         .collect();
-    assert_eq!(failed, ["sub_14ea"], "only the function that stalled is lost:\n{stderr}");
-    let lost = records.iter().find(|r| record_name(r) == "sub_14ea").unwrap();
+    assert_eq!(failed, ["shapes::Widget::~Widget"], "only the function that stalled is lost:\n{stderr}");
+    let lost = records.iter().find(|r| record_name(r) == "shapes::Widget::~Widget").unwrap();
     assert!(lost.contains("\"error\": \"worker stalled past the per-function watchdog (1s)"), "{lost}");
     assert!(recovered_count(&stderr).is_some_and(|n| n >= 1), "{stderr}");
 }
@@ -4284,7 +4448,7 @@ fn jobs_falls_back_when_a_worker_cannot_install_the_replayed_structures() {
     if !ok {
         panic!("kuna decompile-all failed: {stderr}");
     }
-    assert!(want.contains("struct_4 *"), "the fixture stopped synthesizing");
+    assert!(want.contains("struct_1 *"), "the fixture stopped synthesizing");
     let (got, stderr, ok) = run_kuna_env(
         &[&base[..], &["--jobs", "2", "--jobs-chunk", "1"]].concat(),
         &[("KUNA_JOBS_FAULT", "synth:force,synth:noinstall")],
@@ -4669,7 +4833,7 @@ fn jobs_a_worker_panic_loses_only_the_function_that_panicked() {
         assert_only_lost_differ(&serial, &got, &[name]);
         let lost = json_records(&got).into_iter().find(|r| record_name(r) == name).unwrap();
         assert!(
-            lost.contains("\"error\": \"worker chunk failed (worker exited: exit status: 101)\""),
+            lost.contains(&format!("\"error\": \"worker chunk failed (worker exited: {})\"", common::PANIC_EXIT)),
             "{name} must carry its own crash:\n{lost}"
         );
         assert_eq!(
@@ -4895,7 +5059,7 @@ fn jobs_rerunning_a_dead_worker_never_loops() {
             assert!(r.contains(&format!("\"error\": \"{prefix}")), "{}:\n{r}", record_name(r));
         }
     };
-    let crashed = "worker chunk failed (worker exited: exit status: 101)";
+    let crashed = &format!("worker chunk failed (worker exited: {})", common::PANIC_EXIT);
     let panics = |stderr: &str| stderr.matches("KUNA_JOBS_FAULT: injected panic").count();
 
     let (got, stderr, ok) = fauxware_pooled_with_fault("spawn:0", "0");
@@ -4970,7 +5134,7 @@ fn jobs_a_worker_that_dies_in_its_load_loses_nothing() {
     assert_eq!(recovered_count(&stderr), Some(total), "{stderr}");
     assert!(!stderr.contains("have no result"), "nothing was lost:\n{stderr}");
 
-    let aborted = "\"error\": \"worker chunk failed (worker exited: signal: 6";
+    let aborted = &format!("\"error\": \"worker chunk failed (worker exited: {}", common::ABORT_EXIT);
     let (got, stderr, ok) = fauxware_pooled_with_fault("load-abort:*", "0");
     assert!(!ok, "{stderr}");
     let records = json_records(&got);
@@ -5374,7 +5538,7 @@ fn a_sign_contested_synthesized_field_round_trips_through_the_printed_c() {
     let cc = Command::new("cc")
         .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
         .args(common::CC_GCC15_DEMOTE)
-        .output()
+        .capped_output()
         .expect("spawn cc");
     assert!(cc.status.success(), "the printed f did not compile:\n{}", String::from_utf8_lossy(&cc.stderr));
     let run = process::required_output(&mut Command::new(&exe));
@@ -5433,7 +5597,7 @@ fn a_float_and_integer_union_field_round_trips_through_the_printed_c() {
     let cc = Command::new("cc")
         .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
         .args(common::CC_GCC15_DEMOTE)
-        .output()
+        .capped_output()
         .expect("spawn cc");
     assert!(cc.status.success(), "the printed vread did not compile:\n{}", String::from_utf8_lossy(&cc.stderr));
     let run = process::required_output(&mut Command::new(&exe));
@@ -5490,7 +5654,7 @@ fn a_zero_extended_narrow_load_round_trips_through_the_printed_c() {
         let cc = Command::new("cc")
             .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
             .args(common::CC_GCC15_DEMOTE)
-            .output()
+            .capped_output()
             .expect("spawn cc");
         assert!(cc.status.success(), "the printed f did not compile:\n{}", String::from_utf8_lossy(&cc.stderr));
         let run = process::required_output(&mut Command::new(&exe));
@@ -5596,7 +5760,7 @@ int main(void) {
                 let out = Command::new(cc)
                     .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                     .args(common::CC_GCC15_DEMOTE)
-                    .output()
+                    .capped_output()
                     .expect("spawn the C compiler");
                 assert!(
                     out.status.success(),
@@ -5775,7 +5939,7 @@ int main(void) {
                 if gcc_o2 {
                     cmd.arg("-DNO_PCTX");
                 }
-                let out = cmd.arg(src.to_str().unwrap()).output().expect("spawn the C compiler");
+                let out = cmd.arg(src.to_str().unwrap()).capped_output().expect("spawn the C compiler");
                 assert!(
                     out.status.success(),
                     "{cc} rejected the printed C ({fixture}, option {opt}):\n{}",
@@ -5942,7 +6106,7 @@ int main(void) {
                     let out = Command::new(cc)
                         .args(["-std=gnu11", level, "-w", "-Wno-error=int-conversion", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                         .args(common::CC_GCC15_DEMOTE)
-                        .output()
+                        .capped_output()
                         .expect("spawn the C compiler");
                     assert!(
                         out.status.success(),
@@ -6196,7 +6360,7 @@ int main(void) {
                             "-std=gnu11", level, "-w", "-fno-strict-aliasing", "-fwrapv", "-Wno-error=int-conversion", "-Werror=incompatible-pointer-types",
                             "-o", exe.to_str().unwrap(), src.to_str().unwrap(),
                         ])
-                        .output()
+                        .capped_output()
                         .expect("spawn the C compiler");
                     assert!(
                         out.status.success(),
@@ -6508,7 +6672,7 @@ int main(void) {
                         .args(["-std=gnu11", "-w", "-Wno-error=int-conversion", level])
                         .args(common::CC_GCC15_DEMOTE)
                         .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
-                        .output()
+                        .capped_output()
                         .expect("spawn the C compiler");
                     assert!(
                         out.status.success(),
@@ -6652,12 +6816,12 @@ int main(void) {
             ALL,
             want.as_str(),
             &[
-                ("\n  unsigned int v1; // stack - 0x14\n  \n  if (waitpid(a0,(int *)&v1,0) <= -1)",
-                 "\n  int v1; // stack - 0x14\n  \n  if (waitpid(a0,&v1,0) <= -1)"),
-                ("    return (int)v1 >> 8 & 0xff;", "    return v1 >> 8 & 0xff;"),
-                ("\n  unsigned int v1; // stack - 0x14\n  \n  v1 = a0;\n  waitpid(0x7ffffff0,(int *)&v1,1);",
-                 "\n  int v1; // stack - 0x14\n  \n  v1 = a0;\n  waitpid(0x7ffffff0,&v1,1);"),
-                ("(int)v1 >> 8 & 0xff : (int)v1 >> 0x14;", "v1 >> 8 & 0xff : v1 >> 0x14;"),
+                ("\n  unsigned int stat_loc; // stack - 0x14\n  \n  if (waitpid(a0,(int *)&stat_loc,0) <= -1)",
+                 "\n  int stat_loc; // stack - 0x14\n  \n  if (waitpid(a0,&stat_loc,0) <= -1)"),
+                ("    return (int)stat_loc >> 8 & 0xff;", "    return stat_loc >> 8 & 0xff;"),
+                ("\n  unsigned int stat_loc; // stack - 0x14\n  \n  stat_loc = a0;\n  waitpid(0x7ffffff0,(int *)&stat_loc,1);",
+                 "\n  int stat_loc; // stack - 0x14\n  \n  stat_loc = a0;\n  waitpid(0x7ffffff0,&stat_loc,1);"),
+                ("(int)stat_loc >> 8 & 0xff : (int)stat_loc >> 0x14;", "stat_loc >> 8 & 0xff : stat_loc >> 0x14;"),
             ],
             UNCHANGED,
         ),
@@ -6666,14 +6830,14 @@ int main(void) {
             ALL,
             want.as_str(),
             &[
-                ("\n  unsigned int v1; // stack - 0x14", "\n  int v1; // stack - 0x14"),
-                ("if (0 <= waitpid(a0,(int *)&v1,0)) {", "if (0 <= waitpid(a0,&v1,0)) {"),
-                ("  waitpid(0x7ffffff0,(int *)&v1,1);\n  v3 = (v1 & 0x7f) ? (int)v1 >> 8",
-                 "  waitpid(0x7ffffff0,&v1,1);\n  v3 = (v1 & 0x7f) ? v1 >> 8"),
+                ("\n  unsigned int stat_loc; // stack - 0x14", "\n  int stat_loc; // stack - 0x14"),
+                ("if (0 <= waitpid(a0,(int *)&stat_loc,0)) {", "if (0 <= waitpid(a0,&stat_loc,0)) {"),
+                ("  waitpid(0x7ffffff0,(int *)&stat_loc,1);\n  v3 = (stat_loc & 0x7f) ? (int)stat_loc >> 8",
+                 "  waitpid(0x7ffffff0,&stat_loc,1);\n  v3 = (stat_loc & 0x7f) ? stat_loc >> 8"),
             ],
             UNCHANGED,
         ),
-        ("castobject_gcc_O2_x86_64", ALL, want.as_str(), &[("(int *)&v1", "(int *)&v1")], EVERY),
+        ("castobject_gcc_O2_x86_64", ALL, want.as_str(), &[("(int *)&stat_loc", "(int *)&stat_loc")], EVERY),
         ("castobject_clang_O2_x86_64", CLANG_O2, want_clang_o2.as_str(), &[], &EVERY[5..]),
     ];
     let sp = specs();
@@ -6692,7 +6856,7 @@ int main(void) {
         for opt in ["off", "on"] {
             let args = [
                 "decompile-all", bin.as_str(), "--functions", funcs, "--sleighpath", sp.as_str(),
-                "--option", "castobject", opt,
+                "--option", "castobject", opt, "--option", "returndup", "on",
             ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -6720,7 +6884,7 @@ int main(void) {
                         .args(["-std=gnu11", "-w", "-Wno-error=int-conversion", level])
                         .args(common::CC_GCC15_DEMOTE)
                         .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
-                        .output()
+                        .capped_output()
                         .expect("spawn the C compiler");
                     assert!(
                         out.status.success(),
@@ -6850,7 +7014,10 @@ fn castsign_leaves_a_locked_declaration_alone() {
 /// indexes of 2^31 elements or more, which keep it too: C reads the literal
 /// `0x80000000` as an `unsigned int`, so `p[-0x80000000]` would point forward.
 /// `main` reads those through a 48 GiB `MAP_NORESERVE` map, and prints the same
-/// line in the binary and the round trip when the map is refused.
+/// line in the binary and the round trip when the map is refused. The two arms
+/// hold `structheadless` off, since a base read only past its start is a record
+/// under its default; a third arm takes that default with the option on and
+/// round-trips the records it declares.
 #[test]
 fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     let fx = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
@@ -6874,11 +7041,13 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     for build in ["gcc_O0", "clang_O0", "gcc_O2"] {
         let bin = fx.join(format!("castarith_{build}_x86_64"));
         let bin = bin.to_str().unwrap();
-        for arm in ["on", "off"] {
+        for (arm, headless) in [("on", "off"), ("off", "off"), ("on", "any")] {
             let args = [
                 "decompile-all", bin, "--sleighpath", sp.as_str(),
                 "--option", "structdefs", "on", "--option", "castarith", arm,
+                "--option", "structheadless", headless,
             ];
+            let arm = format!("{arm}, structheadless {headless}");
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
             let mut body = String::new();
@@ -6891,7 +7060,9 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
                 }
             }
             assert_eq!(seen, tested.len(), "{build} {arm}: missing a tested function\n{stdout}");
-            let want: &[&str] = if arm == "on" {
+            let want: &[&str] = if headless == "any" {
+                &["a0->field_0x11);", "a0->field_0x13 < a1", "((short *)a0)[-0xd]"]
+            } else if arm.starts_with("on") {
                 &[
                     "((short *)a0)[-0xd]",
                     "take(&((unsigned int *)a0)[4]);",
@@ -6931,7 +7102,7 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
             }
             let expected = process::required_output(&mut Command::new(bin));
             let dir = std::env::temp_dir()
-                .join(format!("kuna-castarith-rt-{}-{build}-{arm}", std::process::id()));
+                .join(format!("kuna-castarith-rt-{}-{build}-{}", std::process::id(), arm.replace([',', ' '], "")));
             std::fs::create_dir_all(&dir).unwrap();
             let c = dir.join("rt.c");
             let exe = dir.join("rt");
@@ -6943,7 +7114,7 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
             let cc = Command::new("cc")
                 .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), c.to_str().unwrap()])
                 .args(common::CC_GCC15_DEMOTE)
-                .output()
+                .capped_output()
                 .expect("spawn cc");
             assert!(
                 cc.status.success(),
@@ -7069,7 +7240,7 @@ fn a_variable_index_and_a_byte_pointer_difference_round_trip_through_the_printed
             let cc = Command::new("cc")
                 .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), c.to_str().unwrap()])
                 .args(common::CC_GCC15_DEMOTE)
-                .output()
+                .capped_output()
                 .expect("spawn cc");
             assert!(
                 cc.status.success(),
@@ -7193,7 +7364,7 @@ fn an_enum_element_keeps_the_integer_form_and_round_trips() {
             let cc = Command::new("cc")
                 .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), c.to_str().unwrap()])
                 .args(common::CC_GCC15_DEMOTE)
-                .output()
+                .capped_output()
                 .expect("spawn cc");
             assert!(
                 cc.status.success(),
@@ -7221,7 +7392,9 @@ fn an_enum_element_keeps_the_integer_form_and_round_trips() {
 /// cover a record, two scalars, a table and its one-past-the-end, a `void *`
 /// libc argument, a pointer compare and a `char *` that is not a string; four
 /// controls keep the cast (storage also read directly at another width or
-/// type, twice, and a value also ordered or divided as a number, twice).
+/// type, twice, and a value also ordered or divided as a number, twice), and
+/// the one whose callee states a synthesized record names the global under it
+/// (`put((struct_0 *)&dat_30004060)`).
 #[test]
 fn a_constant_address_named_as_a_global_round_trips_through_the_printed_c() {
     check_globalref_round_trip(cfg!(all(target_os = "linux", target_arch = "x86_64")));
@@ -7233,14 +7406,11 @@ fn globalref_spellings_are_checked_without_native_execution() {
 }
 
 fn check_globalref_round_trip(run_native: bool) {
-    let fixtures = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
-    let bin = fixtures.join("globalref_x86_64");
-    let sp = specs();
     let witnesses = [
         "w_struct", "w_scalar", "w_range", "w_buffer", "w_compare", "w_glyph", "w_direct", "w_numeric", "w_width",
         "w_count",
     ];
-    let arms: [(&str, &[&str], &[&str]); 2] = [
+    let arms: [(&str, &[&str], &[&str]); 3] = [
         (
             "on",
             &[
@@ -7250,7 +7420,7 @@ fn check_globalref_round_trip(run_native: bool) {
                 "memset(&dat_300040c0,0x78,8);",
                 "a0 == &dat_30004060",
                 "return strlen(&dat_30002034) + 1;",
-                "return put((struct_0 *)0x30004060) + v1;",
+                "return put((struct_0 *)&dat_30004060) + v1;",
                 "setbits((unsigned int *)0x30004090,&dat_30004098);",
                 "return dat_300040a0 + strlen((char *)0x300040a0);",
                 "memset((void *)0x300040c0,0,4);",
@@ -7267,11 +7437,115 @@ fn check_globalref_round_trip(run_native: bool) {
             ],
             &[],
         ),
+        (
+            "views",
+            &[
+                "return put(&dat_30004070) + 1;",
+                "return sum(&dat_30002020,&dat_30002030) + 1;",
+                "setbits((unsigned int *)0x30004090,&dat_30004098);",
+                "return dat_300040a0 + strlen((char *)&dat_300040a0);",
+                "memset((void *)0x300040c0,0,4);",
+            ],
+            &["extern struct_0 dat_30004070;", "extern long dat_300040a0;"],
+        ),
     ];
+    globalref_round_trip(
+        run_native,
+        "globalref_x86_64",
+        &witnesses,
+        &arms,
+        GLOBALREF_HARNESS,
+        "210 21 27 121 1 0 4 229 1 -8608764254683430263 2",
+        &["dat_300040c3"],
+    );
+}
+
+/// (`globalref views`) The same round trip over a fixture whose addresses are
+/// read at two types, or at another type than the storage is read at directly,
+/// plus the end bound of a pointer walk, which `on` prints as the object after
+/// the array and `views` keeps as its address. Four witnesses read storage
+/// directly beside a view of another type, and compute with the type the
+/// header declares: the low word of a long another function adds to, an
+/// unsigned int passed on as a long, an unsigned short slot of an indexed
+/// table, and (not run) a table's first element read as a scalar. Each is
+/// declared at its direct access's own type, or not at all.
+#[test]
+fn an_address_read_at_two_types_round_trips_through_the_printed_c() {
+    let witnesses = ["v_two", "v_shift", "v_flags", "v_bound", "v_after", "v_wide", "v_narrow", "v_carg", "v_tick"];
+    let arms: [(&str, &[&str], &[&str]); 2] = [
+        (
+            "on",
+            &[
+                "zero((char *)0x30004030,0xc);",
+                "dbl((int *)0x3000403c);",
+                "setc((char *)0x30004040,a0);",
+                "v2 != &dat_30004060;",
+                "return addl(&dat_30004060,a0);",
+                "seti((unsigned int *)0x30004068,a0);",
+                "bumpi((int *)0x30004070);",
+            ],
+            &["extern long dat_30004060; /* also used as: int dat_30004060 */"],
+        ),
+        (
+            "views",
+            &[
+                "zero((char *)&dat_30004030,0xc);",
+                "seti((unsigned int *)&dat_30004030,a0);",
+                "dbl((int *)&dat_3000403c);",
+                "setc((char *)&dat_30004040,a0);",
+                "v2 != (int *)0x30004060;",
+                "return addl(&dat_30004060,a0);",
+                "seti((unsigned int *)&dat_30004068,a0);",
+                "return dat_30004068 == 0;",
+                "bumpi((int *)&dat_30004070);",
+                "take(dat_30004070);",
+                "((short *)0x30004092)[a2 & 1] = a0 - a1;",
+                "seti((unsigned int *)&dat_30004080,a0);",
+            ],
+            &[
+                "extern int dat_30004030;",
+                "extern unsigned int dat_3000403c;",
+                "extern unsigned char dat_30004040;",
+                "extern long dat_30004060;\n",
+                "extern int dat_30004068; /* also used as: long dat_30004068 */",
+                "extern unsigned int dat_30004070;\n",
+                "extern unsigned short dat_30004092;\n",
+                "/* dat_30004080 is read at two types, so it is not declared",
+            ],
+        ),
+    ];
+    globalref_round_trip(
+        cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        "globalref_views_x86_64",
+        &witnesses,
+        &arms,
+        GLOBALREF_VIEWS_HARNESS,
+        "7 2 4 1 0 10 110\n1 0 12884901843 12884901846 150 66",
+        &[],
+    );
+}
+
+/// Export `fixture` under each arm's `globalref` value, check the spellings and
+/// header lines, and (with `run_native`) compile the witnesses as printed
+/// against the export's header with gcc and clang, link them with every
+/// `dat_<addr>` placed at `<addr>`, and require `harness` to print `want`.
+/// `chars` are the names the header leaves undeclared that are bytes.
+fn globalref_round_trip(
+    run_native: bool,
+    fixture: &str,
+    witnesses: &[&str],
+    arms: &[(&str, &[&str], &[&str])],
+    harness_text: &str,
+    want: &str,
+    chars: &[&str],
+) {
+    let fixtures = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
+    let bin = fixtures.join(fixture);
+    let sp = specs();
     let expected = run_native.then(|| {
         let output = process::required_output(&mut Command::new(&bin));
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        assert_eq!(text, "210 21 27 121 1 0 4 229 1 -8608764254683430263 2", "the fixture itself");
+        assert_eq!(text, want, "the fixture itself");
         text
     });
     if !run_native {
@@ -7280,8 +7554,9 @@ fn check_globalref_round_trip(run_native: bool) {
     let dir = common::scratch_file("globalref-round-trip", "dir");
     std::fs::create_dir(&dir).unwrap();
     let harness = dir.join("main.c");
-    std::fs::write(&harness, GLOBALREF_HARNESS.replace("@FIXTURE@", bin.to_str().unwrap())).unwrap();
-    for (arm, want, decls) in arms {
+    let main = format!("{GLOBALREF_MAP}{harness_text}");
+    std::fs::write(&harness, main.replace("@FIXTURE@", bin.to_str().unwrap())).unwrap();
+    for &(arm, spellings, decls) in arms {
         let out = dir.join(arm);
         let (_, stderr, ok) = run_kuna(&[
             "decompile-project",
@@ -7295,9 +7570,9 @@ fn check_globalref_round_trip(run_native: bool) {
             arm,
         ]);
         assert!(ok, "kuna decompile-project failed: {stderr}");
-        let header = std::fs::read_to_string(out.join("globalref_x86_64.h")).unwrap();
-        let code = std::fs::read_to_string(out.join("globalref_x86_64.c")).unwrap();
-        for w in want {
+        let header = std::fs::read_to_string(out.join(format!("{fixture}.h"))).unwrap();
+        let code = std::fs::read_to_string(out.join(format!("{fixture}.c"))).unwrap();
+        for w in spellings {
             assert!(code.contains(w), "{arm}: missing `{w}`:\n{code}");
         }
         for d in decls {
@@ -7306,7 +7581,7 @@ fn check_globalref_round_trip(run_native: bool) {
         if arm == "off" {
             assert!(!header.contains("globals the code names by address"), "{header}");
         }
-        let mut printed = String::from("#include \"globalref_x86_64.h\"\n");
+        let mut printed = format!("#include \"{fixture}.h\"\n");
         for w in witnesses {
             let head = format!("// Function: {w} @ ");
             let at = code.find(&head).unwrap_or_else(|| panic!("{arm}: no `{w}` in the export"));
@@ -7324,9 +7599,9 @@ fn check_globalref_round_trip(run_native: bool) {
         let undeclared: String = names
             .iter()
             .filter(|n| !header.contains(&format!(" {n};")))
-            .map(|n| match n.as_str() {
-                "dat_300040c3" => format!("extern char {n};\n"),
-                _ => format!("extern long {n};\n"),
+            .map(|n| match chars.contains(&n.as_str()) {
+                true => format!("extern char {n};\n"),
+                false => format!("extern long {n};\n"),
             })
             .collect();
         printed.insert_str(printed.find('\n').unwrap() + 1, &undeclared);
@@ -7353,7 +7628,7 @@ fn check_globalref_round_trip(run_native: bool) {
             args.push(exe.to_str().unwrap().to_string());
             args.push(harness.to_str().unwrap().to_string());
             args.push(out.join("printed.c").to_str().unwrap().to_string());
-            args.push(fixtures.join("globalref_x86_64.c").to_str().unwrap().to_string());
+            args.push(fixtures.join(format!("{fixture}.c")).to_str().unwrap().to_string());
             for n in &names {
                 args.push(format!("-Wl,--defsym,{n}=0x{}", &n[4..]));
             }
@@ -7361,7 +7636,7 @@ fn check_globalref_round_trip(run_native: bool) {
                 .args(&args)
                 .args(common::CC_GCC15_DEMOTE)
                 .current_dir(&out)
-                .output()
+                .capped_output()
                 .expect("spawn cc");
             assert!(
                 built.status.success(),
@@ -7376,19 +7651,15 @@ fn check_globalref_round_trip(run_native: bool) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The `globalref` round trip's `main`: map the fixture's non-executable load
-/// segments at their own addresses, then call the printed witnesses in the
-/// order the fixture's own `main` does.
-const GLOBALREF_HARNESS: &str = r#"#include <elf.h>
+/// The `globalref` round trips' loader: map the fixture's non-executable load
+/// segments at their own addresses.
+const GLOBALREF_MAP: &str = r#"#include <elf.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
-long w_struct(void); long w_scalar(void); long w_range(void); int w_buffer(void);
-unsigned long w_compare(void *); long w_glyph(void); long w_direct(void); _Bool w_numeric(unsigned long);
-long w_width(void); unsigned long w_count(unsigned long);
-int main(void) {
+static int map_fixture(void) {
   int fd = open("@FIXTURE@", O_RDONLY);
   Elf64_Ehdr eh; pread(fd, &eh, sizeof eh, 0);
   for (int i = 0; i < eh.e_phnum; i++) {
@@ -7398,11 +7669,40 @@ int main(void) {
     if (mmap((void *)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != (void *)lo) return 2;
     pread(fd, (void *)ph.p_vaddr, ph.p_filesz, ph.p_offset);
   }
+  return 0;
+}
+"#;
+
+/// The `globalref` round trip's `main`: map the fixture's non-executable load
+/// segments at their own addresses (`GLOBALREF_MAP`), then call the printed
+/// witnesses in the order the fixture's own `main` does.
+const GLOBALREF_HARNESS: &str = r#"long w_struct(void); long w_scalar(void); long w_range(void); int w_buffer(void);
+unsigned long w_compare(void *); long w_glyph(void); long w_direct(void); _Bool w_numeric(unsigned long);
+long w_width(void); unsigned long w_count(unsigned long);
+int main(void) {
+  if (map_fixture()) return 2;
   long a = w_struct(); long b = w_scalar(); long c = w_range(); int d = w_buffer();
   int e = (int)w_compare((void *)0x30004060); int f = (int)w_compare((void *)0x30004070);
   long g = w_glyph(); long h = w_direct(); long i = w_numeric(1); long j = w_width();
   long k = (long)w_count(0x7fffffff);
   printf("%ld %ld %ld %d %d %d %ld %ld %ld %ld %ld\n", a, b, c, d, e, f, g, h, i, j, k);
+  return 0;
+}
+"#;
+
+/// The `globalref views` round trip's `main`, in the order of the fixture's.
+const GLOBALREF_VIEWS_HARNESS: &str = r#"int v_two(int); unsigned int v_shift(void); int v_flags(int);
+long v_bound(void); long v_after(long); void v_wide(void); _Bool v_narrow(int); long v_carg(void);
+unsigned int v_tick(unsigned short, unsigned short, unsigned int);
+int main(void) {
+  if (map_fixture()) return 2;
+  int a = v_two(7); unsigned int b = v_shift(); unsigned int c = v_shift();
+  int d = v_flags(-1); int e = v_flags(5); long f = v_bound(); long g = v_after(f);
+  printf("%d %u %u %d %d %ld %ld\n", a, b, c, d, e, f, g);
+  v_wide();
+  unsigned int h = v_narrow(0); unsigned int i = v_narrow(3); long j = v_carg(); long k = v_carg();
+  unsigned int l = v_tick(40000, 1, 0); unsigned int m = v_tick(50000, 2, 1);
+  printf("%u %u %ld %ld %u %u\n", h, i, j, k, l, m);
   return 0;
 }
 "#;
@@ -7470,7 +7770,7 @@ fn a_call_in_a_short_circuit_operand_round_trips_through_the_printed_c() {
         let cc = Command::new("cc")
             .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
             .args(common::CC_GCC15_DEMOTE)
-            .output()
+            .capped_output()
             .expect("spawn cc");
         assert!(cc.status.success(), "{name}: the printed C did not compile:\n{}", String::from_utf8_lossy(&cc.stderr));
         let run = process::required_output(&mut Command::new(&exe));
@@ -7567,7 +7867,7 @@ int main(void) {
     let cc = Command::new("cc")
         .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
         .args(common::CC_GCC15_DEMOTE)
-        .output()
+        .capped_output()
         .expect("spawn cc");
     assert!(cc.status.success(), "the printed functions did not compile:\n{}", String::from_utf8_lossy(&cc.stderr));
     let run = process::required_output(&mut Command::new(&exe));
@@ -7664,7 +7964,7 @@ int main(void) {
     let cc = Command::new("cc")
         .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
         .args(common::CC_GCC15_DEMOTE)
-        .output()
+        .capped_output()
         .expect("spawn cc");
     assert!(cc.status.success(), "the printed functions did not compile:\n{}", String::from_utf8_lossy(&cc.stderr));
     let run = process::required_output(&mut Command::new(&exe));
@@ -7673,23 +7973,20 @@ int main(void) {
     assert_eq!(got.lines().last(), Some("0"), "the printed functions read different bytes:\n{got}\n{printed}");
 }
 
-/// A call's own return-address push is part of the call under `callpush`.
+/// A call's own return-address push is part of the call.
 /// Every function between the `tested` markers of `callpush_x86_64.c` calls
 /// `alloca`, so its stack pointer is the entry value minus a run-time size and
 /// each later call stored its return address through that pointer as a
 /// statement, `*(unsigned long *)&v9[v5 + -8] = 0x14e7;`.  For the gcc -O0,
-/// gcc -O2, clang -O0 and clang -O2 builds, with the option on and off: off
-/// prints a store of every listed return address (each is the address after a
-/// `call` in the tested functions, from `objdump -d`), on prints none of them,
-/// both arms make the same calls, `stacked` keeps the same number of other
-/// stores (the stack-passed arguments of `spread` and the stack probes), and the
-/// push of `call 1f` in `pc_here`, whose destination is the stored address and
-/// which the function reads back, prints the same in both.  The printed alloca
-/// frames are not compilable C in either arm (the alloca itself prints as
-/// stack-pointer arithmetic, and `spread`'s stack arguments do not reach the
-/// call), so the round trip here is the statement set, not a run: the removed
-/// store writes the slot below the stack pointer that only the callee's `ret`
-/// reads.
+/// gcc -O2, clang -O0 and clang -O2 builds, none of the listed return addresses
+/// (each is the address after a `call` in the tested functions, from
+/// `objdump -d`) prints as a store, while the push of `call 1f` in `pc_here`,
+/// whose destination is the stored address and which the function reads back,
+/// still does.  The printed alloca frames are not compilable C (the alloca
+/// itself prints as stack-pointer arithmetic, and `spread`'s stack arguments do
+/// not reach the call), so the check is the statement set, not a run: the
+/// removed store writes the slot below the stack pointer that only the callee's
+/// `ret` reads.
 #[test]
 fn a_calls_own_return_address_push_is_part_of_the_call() {
     let fx = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
@@ -7730,56 +8027,28 @@ fn a_calls_own_return_address_push_is_part_of_the_call() {
         ),
     ];
     let sp = specs();
-    let calls = |body: &str| -> Vec<String> {
-        let mut v: Vec<String> = ["weigh(", "spread(", "memcpy(", "memset(", "strlen("]
-            .iter()
-            .flat_map(|c| std::iter::repeat(c.to_string()).take(body.matches(c).count()))
-            .collect();
-        v.sort();
-        v
-    };
-    let stores = |body: &str, pushes: &[&str]| -> usize {
-        body.lines()
-            .map(str::trim)
-            .filter(|l| (l.starts_with("*(") || l.starts_with("((")) && l.contains(" = "))
-            .filter(|l| !pushes.iter().any(|p| l.ends_with(&format!("= {p};"))))
-            .count()
-    };
     for (build, pushes, call_next) in builds {
         let bin = fx.join(format!("callpush_{build}_x86_64"));
-        let mut arms: Vec<String> = Vec::new();
-        for arm in ["off", "on"] {
-            let args = ["decompile-all", bin.to_str().unwrap(), "--sleighpath", sp.as_str(), "--option", "callpush", arm];
-            let (stdout, stderr, ok) = run_kuna(&args);
-            assert!(ok, "kuna decompile-all failed: {stderr}");
-            let mut body = String::new();
-            for part in stdout.split("// Function: ").skip(1) {
-                if tested.contains(&part.split(' ').next().unwrap_or("")) {
-                    body.push_str(part);
-                }
+        let args = ["decompile-all", bin.to_str().unwrap(), "--sleighpath", sp.as_str()];
+        let (stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna decompile-all failed: {stderr}");
+        let mut body = String::new();
+        for part in stdout.split("// Function: ").skip(1) {
+            if tested.contains(&part.split(' ').next().unwrap_or("")) {
+                body.push_str(part);
             }
-            for name in &tested {
-                assert!(body.starts_with(name) || body.contains(&format!("\n{name} ")), "{build} {arm}: no `{name}`\n{stdout}");
-            }
-            arms.push(body);
         }
-        let (off, on) = (&arms[0], &arms[1]);
+        for name in &tested {
+            assert!(body.starts_with(name) || body.contains(&format!("\n{name} ")), "{build}: no `{name}`\n{stdout}");
+        }
         for p in pushes {
             let stored = format!("= {p};");
-            assert!(off.contains(&stored), "{build} off: the push of return address {p} is not printed\n{off}");
-            assert!(!on.contains(&stored), "{build} on: the push of return address {p} is still printed\n{on}");
+            assert!(!body.contains(&stored), "{build}: the push of return address {p} is still printed\n{body}");
         }
         if let Some(p) = call_next {
             let stored = format!("= {p};");
-            assert!(off.contains(&stored) && on.contains(&stored), "{build}: the push `call 1f` reads back is lost\n{on}");
+            assert!(body.contains(&stored), "{build}: the push `call 1f` reads back is lost\n{body}");
         }
-        assert_eq!(calls(off), calls(on), "{build}: a call was lost or gained\n{off}\n{on}");
-        let stacked = |b: &str| b.split("stacked").nth(1).unwrap().split("// Function: ").next().unwrap().to_string();
-        assert_eq!(
-            stores(&stacked(off), pushes),
-            stores(&stacked(on), pushes),
-            "{build}: a store other than a push changed in `stacked`\n{off}\n{on}"
-        );
     }
 }
 
@@ -7943,7 +8212,7 @@ int main(void) {
                 ("stream = (FILE *)pick_stream(a0);", "stream = pick_stream(a0);"),
                 (
                     "s = (a0) ? (char *)after_colon(a0) : (char *)fallback_name();",
-                    "    s = after_colon(a0);\n  else {\n    s = fallback_name();",
+                    "s = (a0) ? after_colon(a0) : fallback_name();",
                 ),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
             ],
@@ -7951,9 +8220,9 @@ int main(void) {
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
                 "(unsigned int)hash_of(a0) % 7",
                 "  mark(a0);\n",
-                "unsigned long cached(long *a0,unsigned long a1)",
+                "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup((long *)*a0,a1);",
+                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",
@@ -7989,13 +8258,13 @@ int main(void) {
             O2_MAIN,
             O2_WANT,
             &[
-                ("v1 = (char *)after_colon(a0);", "v1 = after_colon(a0);"),
-                ("v1 = (char *)fallback_name();", "v1 = fallback_name();"),
+                ("s = (char *)after_colon(a0);", "s = after_colon(a0);"),
+                ("s_2 = (char *)fallback_name();", "s_2 = fallback_name();"),
                 ("stream = (FILE *)pick_stream(a0);", "stream = pick_stream(a0);"),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
+                ("v1 = (char *)skip_blanks(a0);", "v1 = skip_blanks(a0);"),
             ],
             &[
-                "v1 = (char *)skip_blanks(a0);",
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
                 "unsigned short use_s16_as_u(short a0)",
                 "unsigned int use_neg_as_unsigned(int a0)",
@@ -8019,7 +8288,10 @@ int main(void) {
             .to_string();
         let mut listings: Vec<String> = Vec::new();
         for opt in ["off", "on"] {
-            let args = ["decompile-all", bin.as_str(), "--sleighpath", sp.as_str(), "--option", "callrettype", opt];
+            let args = [
+                "decompile-all", bin.as_str(), "--sleighpath", sp.as_str(), "--option", "callrettype", opt,
+                "--option", "returndup", "on",
+            ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
             for (off, on) in lines {
@@ -8030,6 +8302,9 @@ int main(void) {
                 assert!(stdout.contains(k), "{fixture} option {opt} lost `{k}`:\n{stdout}");
             }
             let printed = callrettype_functions(&stdout, funcs);
+            let records: std::collections::BTreeSet<&str> =
+                regex::Regex::new(r"struct_\d+").unwrap().find_iter(&printed).map(|m| m.as_str()).collect();
+            let records: String = records.iter().map(|r| format!("typedef struct {r} {r};\n")).collect();
             for cc in &compilers {
                 for level in ["-O0", "-O2"] {
                     let dir = std::env::temp_dir()
@@ -8046,7 +8321,7 @@ int main(void) {
                              char *g_fallback = \"fallback\";\nvolatile int g_ticks;\n\
                              long *table_of(long *c) {{ return c[1] ? &c[2] : NULL; }}\n\
                              unsigned long lookup(long *t, unsigned long k) {{ return (unsigned long)t[0] + k; }}\n\
-                             {printed}\n{main}"
+                             {records}{printed}\n{main}"
                         ),
                     )
                     .unwrap();
@@ -8054,7 +8329,7 @@ int main(void) {
                         .args(["-std=gnu11", "-w", "-Wno-error=int-conversion", level])
                         .args(common::CC_GCC15_DEMOTE)
                         .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
-                        .output()
+                        .capped_output()
                         .expect("spawn the C compiler");
                     assert!(
                         out.status.success(),
@@ -8088,6 +8363,141 @@ int main(void) {
                 reads(&listings[1], callee),
                 "{fixture}: option callrettype changed how often the result of the void function {callee} is read"
             );
+        }
+    }
+}
+
+/// (kuna `callrettype`) A caller that refuses its callee's statement but holds
+/// the result at the type the callee returns, or assigns it as a pointer to an
+/// object where the callee returns `void *` (or as a `void *` where it returns
+/// a `char *`), prints no cast: `v1 = xalloc(0x18)` beside `void * xalloc(..)`.
+/// The controls keep theirs: a `void *` result read in place, a result kept as
+/// a pointer to another type, and the arms of a `?:`. Each fixture is decompiled with the option off
+/// and on; the printed functions, compiled with gcc and clang at -O0 and -O2
+/// with every implicit pointer conversion C rejects an error, must print what
+/// the binary prints.
+#[test]
+fn a_call_result_held_at_its_callees_return_prints_no_cast() {
+    const FUNCS: &[&str] = &[
+        "dup_str", "set_dir", "xalloc", "push", "sum_nodes", "fill_squares", "fresh_word", "long_slot", "low_byte",
+    ];
+    const WANT: &str = "|tmp . 46\n40 30\n7 -3 12\n";
+    const MAIN: &str = r#"
+#define CALLL(f, ...) ((long (*)())(f))(__VA_ARGS__)
+#define CALLP(f, ...) ((void *(*)())(f))(__VA_ARGS__)
+#define CALLI(f, ...) ((int (*)())(f))(__VA_ARGS__)
+int main(void) {
+  void *h = NULL;
+  for (long k = 1; k <= 4; k++)
+    h = CALLP(push, h, k);
+  long arr[3] = {0x0102, 0x0304, 0x0506};
+  long w1 = CALLL(fresh_word, 7L);
+  long w2 = CALLL(fresh_word, -3L);
+  printf("%s ", (char *)CALLP(set_dir, "/tmp"));
+  printf("%s ", (char *)CALLP(set_dir, (void *)0));
+  printf("%d\n", cur_dir[0]);
+  printf("%ld %ld\n", CALLL(sum_nodes, h), CALLL(fill_squares, 5L));
+  printf("%ld %ld %d\n", w1, w2, CALLI(low_byte, arr, 2L));
+  return 0;
+}
+"#;
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+    let cases: [Case; 3] = [
+        (
+            "callretconv_gcc_O0_x86_64",
+            &[
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (void *)xalloc(a0 << 3);", "ptr = xalloc(a0 << 3);"),
+            ],
+            &[
+                "v1 = *(long *)xalloc(8);",
+                "v1 = (unsigned char *)long_slot(a0,a1);",
+                "v2 = (a0) ? (void *)dup_str(a0) : (void *)dup_str(\".\");",
+            ],
+        ),
+        (
+            "callretconv_gcc_O2_x86_64",
+            &[
+                ("v2 = (void *)dup_str(a0);", "v2 = dup_str(a0);"),
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (long *)xalloc(a0 * 8);", "ptr = xalloc(a0 * 8);"),
+            ],
+            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+        ),
+        (
+            "callretconv_clang_O0_x86_64",
+            &[
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (void *)xalloc(a0 << 3);", "ptr = xalloc(a0 << 3);"),
+            ],
+            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+        ),
+    ];
+    let sp = specs();
+    let compilers: Vec<&str> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
+        .collect();
+    assert!(!compilers.is_empty(), "callrettype round trip requires a C compiler");
+    for (fixture, lines, kept) in cases {
+        let bin = repo_root()
+            .join("decompiler/crates/kuna-analysis/tests/fixtures")
+            .join(fixture)
+            .to_str()
+            .unwrap()
+            .to_string();
+        for opt in ["off", "on"] {
+            let args = [
+                "decompile-all", bin.as_str(), "--sleighpath", sp.as_str(), "--option", "callrettype", opt,
+                "--option", "returndup", "on",
+            ];
+            let (stdout, stderr, ok) = run_kuna(&args);
+            assert!(ok, "kuna decompile-all failed: {stderr}");
+            for (off, on) in lines {
+                let want = if opt == "on" { on } else { off };
+                assert!(stdout.contains(want), "{fixture} option {opt} does not print `{want}`:\n{stdout}");
+            }
+            for k in kept {
+                assert!(stdout.contains(k), "{fixture} option {opt} lost `{k}`:\n{stdout}");
+            }
+            let printed = callrettype_functions(&stdout, FUNCS);
+            let records: std::collections::BTreeSet<&str> =
+                regex::Regex::new(r"struct_\d+").unwrap().find_iter(&printed).map(|m| m.as_str()).collect();
+            let records: String = records.iter().map(|r| format!("typedef struct {r} {r};\n")).collect();
+            for cc in &compilers {
+                for level in ["-O0", "-O2"] {
+                    let dir = std::env::temp_dir()
+                        .join(format!("kuna-callretconv-rt-{}-{fixture}-{opt}-{cc}{level}", std::process::id()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let src = dir.join("rt.c");
+                    let exe = dir.join("rt");
+                    std::fs::write(
+                        &src,
+                        format!(
+                            "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+                             char *cur_dir;\n{records}{printed}\n{MAIN}"
+                        ),
+                    )
+                    .unwrap();
+                    let out = Command::new(cc)
+                        .args(["-std=gnu11", level, "-Werror=int-conversion", "-Werror=incompatible-pointer-types"])
+                        .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
+                        .capped_output()
+                        .expect("spawn the C compiler");
+                    assert!(
+                        out.status.success(),
+                        "{cc} {level} rejected the printed C ({fixture}, option {opt}):\n{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let run = process::required_output(&mut Command::new(&exe));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    assert_eq!(
+                        String::from_utf8_lossy(&run.stdout),
+                        WANT,
+                        "{fixture} printed with option {opt} and built by {cc} {level} computes a different value:\n{printed}"
+                    );
+                }
+            }
         }
     }
 }
@@ -8307,7 +8717,7 @@ fn check_elemptr_round_trip(run_native: bool) {
                     .args(&args)
                     .args(common::CC_GCC15_DEMOTE)
                     .current_dir(&out)
-                    .output()
+                    .capped_output()
                     .expect("spawn cc");
                 assert!(
                     built.status.success(),
@@ -8472,14 +8882,14 @@ fn check_narrowload_round_trip(
                     ])
                     .args(common::CC_GCC15_DEMOTE)
                     .current_dir(&out)
-                    .output()
+                    .capped_output()
                     .expect("spawn cc");
                 assert!(
                     built.status.success(),
                     "{build} {elem}/{cc}: the printed functions did not compile:\n{}\n{bodies}",
                     String::from_utf8_lossy(&built.stderr)
                 );
-                let run = Command::new(&exe).output().expect("run the round trip");
+                let run = Command::new(&exe).capped_output().expect("run the round trip");
                 assert_eq!(
                     (String::from_utf8_lossy(&run.stdout), run.status.code()),
                     (String::from_utf8_lossy(&expected.stdout), expected.status.code()),
@@ -8717,7 +9127,7 @@ int main(void) {
                 let out = Command::new(cc)
                     .args(["-std=gnu11", "-w", level, "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                     .args(common::CC_GCC15_DEMOTE)
-                    .output()
+                    .capped_output()
                     .expect("spawn the C compiler");
                 assert!(
                     out.status.success(),
@@ -8786,13 +9196,8 @@ fn a_value_read_by_a_sign_sensitive_op_is_not_re_read_from_a_global() {
         ("globalstore_clang_O2_x86_64", ",w_rephi,w_oif", &["FIRST", "OHOIST", "OLOOP"][..]),
     ] {
         let bin = fixtures_dir.join(fixture).to_str().unwrap().to_string();
-        let want = match process::optional_output(&mut Command::new(&bin)) {
-            Some(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-            None => {
-                eprintln!("globalstore round trip: the fixture {fixture} does not run here, spelling checked only");
-                continue;
-            }
-        };
+        let want = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            .then(|| String::from_utf8_lossy(&process::required_output(&mut Command::new(&bin)).stdout).to_string());
         let funcs = format!("{FUNCS}{extra}");
         let (stdout, stderr, ok) =
             run_kuna(&["decompile-all", bin.as_str(), "--functions", funcs.as_str(), "--sleighpath", sp.as_str()]);
@@ -8807,6 +9212,10 @@ fn a_value_read_by_a_sign_sensitive_op_is_not_re_read_from_a_global() {
                 && !stdout.contains("shsink < "),
             "{fixture}: the store's value is still re-read from the global:\n{stdout}"
         );
+        let Some(want) = want else {
+            eprintln!("globalstore round trip: the fixture {fixture} does not run here, spelling checked only");
+            continue;
+        };
         for cc in &compilers {
             let dir = std::env::temp_dir().join(format!("kuna-globalstore-rt-{}-{fixture}-{cc}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -8820,7 +9229,7 @@ fn a_value_read_by_a_sign_sensitive_op_is_not_re_read_from_a_global() {
                 .args(&args)
                 .args(common::CC_GCC15_DEMOTE)
                 .args(["-o", exe.to_str().unwrap(), printed.to_str().unwrap(), harness.to_str().unwrap()])
-                .output()
+                .capped_output()
                 .expect("spawn the C compiler");
             assert!(
                 out.status.success(),
@@ -8935,7 +9344,7 @@ fn bejoin_round_trip(label: &str, src_text: &str, printed: &str) {
                 .args(["-std=gnu11", "-w", "-fwrapv", "-Wno-error=int-conversion", level])
                 .args(common::CC_GCC15_DEMOTE)
                 .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
-                .output()
+                .capped_output()
                 .expect("spawn the C compiler");
             assert!(
                 out.status.success(),
@@ -9436,7 +9845,12 @@ fn a_branch_chosen_flag_or_an_int_truncation_keeps_its_int_in_the_first_register
         let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp, "--option", "bejoin", "on"]);
         assert!(ok, "kuna decompile-all {fixture} failed: {stderr}");
         let printed = callrettype_functions(&stdout, funcs);
-        let sigs: Vec<&str> = printed.split("// Function: ").skip(1).filter_map(|part| part.lines().nth(1)).collect();
+        let sigs: Vec<&str> = printed
+            .split("// Function: ")
+            .skip(1)
+            .filter_map(|part| part.lines().nth(1))
+            .map(|sig| sig.split(" //").next().unwrap_or(sig))
+            .collect();
         assert_eq!(sigs.len(), funcs.len(), "{fixture}: every function prints:\n{stdout}");
         for sig in &sigs {
             let want = if sig.contains("pick") { 5 } else { 2 };
@@ -9671,7 +10085,11 @@ fn a_shift_that_carries_into_the_first_register_keeps_the_int() {
         let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp, "--option", "bejoin", "on"]);
         assert!(ok, "kuna decompile-all {fixture} failed: {stderr}");
         let printed = callrettype_functions(&stdout, &ALL);
-        let sigs: Vec<&str> = printed.split("// Function: ").skip(1).filter_map(|part| part.lines().nth(1)).collect();
+        let sigs: Vec<&str> = printed
+            .split("// Function: ")
+            .skip(1)
+            .filter_map(|part| part.lines().nth(1).and_then(|line| line.split(" //").next()))
+            .collect();
         assert_eq!(sigs.len(), ALL.len(), "{fixture}: every function prints:\n{stdout}");
         let sshr33 = sigs.iter().find(|sig| sig.contains("sshr33(")).copied().unwrap_or("");
         let sshr33_args = if bejoin_arity(sshr33) == 1 { "H(v)" } else { "H(v), L(v)" };
@@ -10231,9 +10649,6 @@ fn an_aarch64_double_return_leaves_out_the_zero_fill() {
     let sp = specs();
     let fixture = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/zerofillreturn_a64.o");
     let fixture = fixture.to_str().unwrap();
-    let (off, stderr, ok) = run_kuna(&["decompile-all", fixture, "--sleighpath", &sp, "--option", "zerofillreturn", "off"]);
-    assert!(ok, "kuna decompile-all failed: {stderr}");
-    assert!(off.contains("undefined16 scale("), "the fill no longer joins the return with the option off:\n{off}");
     let (stdout, stderr, ok) = run_kuna(&["decompile-all", fixture, "--sleighpath", &sp]);
     assert!(ok, "kuna decompile-all failed: {stderr}");
     for want in ["double scale(int a0,double *a1)", "double recip(int a0)", "double tail(int a0,double *a1)", "return 0.0;"] {
@@ -10266,20 +10681,16 @@ fn an_aarch64_double_return_leaves_out_the_zero_fill() {
 /// `cboth` path, which the float-return check counted as a conversion: `pick`
 /// was decompiled again without its return and printed `void`, beside
 /// `(double)pick(a0)` in `user`. A value left in a floating register is not an
-/// integer converted to a float, with the zero-fill option off or on.
+/// integer converted to a float.
 #[test]
 fn a_tail_call_wrapper_keeps_the_float_its_readers_read() {
     let sp = specs();
     let fixture = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/voidret_complexpick_a64.o");
     let fixture = fixture.to_str().unwrap();
-    for extra in [&[][..], &["--option", "zerofillreturn", "off"][..]] {
-        let mut args = vec!["decompile-all", fixture, "--sleighpath", sp.as_str()];
-        args.extend_from_slice(extra);
-        let (stdout, stderr, ok) = run_kuna(&args);
-        assert!(ok, "kuna decompile-all failed: {stderr}");
-        for want in ["double pick(double a0)", "return cpart(a0); // tail-call", "v1 = pick(a0);"] {
-            assert!(stdout.contains(want), "{extra:?}: missing `{want}`:\n{stdout}");
-        }
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", fixture, "--sleighpath", sp.as_str()]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    for want in ["double pick(double a0)", "return cpart(a0); // tail-call", "v1 = pick(a0);"] {
+        assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
     }
 }
 

@@ -35,13 +35,19 @@ mod kuna_insnstore;
 pub mod context;
 pub mod decode;
 pub mod kuna_callbackentry;
+pub mod kuna_calltable;
 pub mod kuna_callerreads;
+pub mod kuna_poolextents;
 pub mod kuna_entrythumbflow;
 pub mod kuna_floatglobals;
 pub mod kuna_pdecode;
+pub mod kuna_dosexit;
 pub mod kuna_mzsweep;
 pub mod kuna_rawdiscover;
+mod kuna_rawarmdiscover;
+pub mod kuna_rawextent;
 pub mod kuna_tailcallentry;
+pub mod kuna_falseentry;
 pub mod kuna_thunkentry;
 mod kuna_walkcontext;
 mod kuna_fingerprintcontext;
@@ -52,11 +58,18 @@ pub(crate) mod kuna_decodereuse;
 mod kuna_pcform;
 mod kuna_picbase;
 mod kuna_picpool;
-mod kuna_poolref;
+mod kuna_ppcgotbase;
+pub(crate) mod kuna_poolref;
+mod kuna_gotcall;
 mod kuna_regcarry;
 mod kuna_ppclocalentry;
+mod kuna_pltstub;
+mod kuna_a64switch;
+mod kuna_switchextent;
+mod kuna_switchflow;
 mod kuna_switchtable;
 mod kuna_thumbswitch;
+mod kuna_unreadtable;
 mod kuna_a32switch;
 mod kuna_x86listingswitch;
 pub(crate) mod kuna_decodememo;
@@ -114,6 +127,36 @@ impl ListingDetail {
     pub const PARTITION_ONLY: ListingDetail = ListingDetail { assembly: false, refs: false };
 }
 
+/// Executable coverage may come from section headers, load segments or a
+/// caller's mapping. Only section headers establish instruction-slot origins.
+#[derive(Clone)]
+struct ExecutableCoverage {
+    ranges: Vec<(u64, u64)>,
+    section_backed: bool,
+}
+
+impl ExecutableCoverage {
+    fn from_object(file: &object::File) -> Self {
+        let mut ranges: Vec<_> = crate::entry::executable_sections(file)
+            .into_iter()
+            .map(|(lo, hi, _)| (lo, hi))
+            .collect();
+        ranges.sort_unstable();
+        Self { ranges, section_backed: file.sections().next().is_some() }
+    }
+
+    fn from_view(view: &dyn crate::kuna_imageview::ImageView) -> Self {
+        let mut ranges = crate::kuna_imageview::executable_ranges(view);
+        ranges.sort_unstable();
+        Self { ranges, section_backed: view.object().is_some_and(|file| file.sections().next().is_some()) }
+    }
+
+    fn from_ranges(mut ranges: Vec<(u64, u64)>) -> Self {
+        ranges.sort_unstable();
+        Self { ranges, section_backed: false }
+    }
+}
+
 /// The Listing facade: three sub-models sharing one decode pass (design §2.5).
 pub struct Listing {
     /// Instruction model, keyed by VMA.
@@ -123,7 +166,7 @@ pub struct Listing {
     /// Discovered/seeded functions, keyed by entry VMA (ordered).
     funcs: BTreeMap<u64, DiscoveredFunction>,
     /// The coverage universe for the partition / gap walk (sorted, disjoint).
-    exec_ranges: Vec<(u64, u64)>,
+    coverage: ExecutableCoverage,
     /// Whether the instruction model carries disassembly text.
     has_assembly: bool,
     /// Whether the reference model was built (vs. deliberately skipped).
@@ -138,6 +181,99 @@ pub struct Listing {
     a32_extents: Vec<(u64, u64)>,
     /// A resume must rebuild ordinary coverage after optional i386 expansion.
     x86_switch_rebuild: bool,
+    /// The MIPS lazy-binding stub transfers the loader proved, `(site, end)`;
+    /// kept so a resumed walk ends them as the first walk did.
+    mips_transfers: Vec<(u64, u64)>,
+    /// The no-return seeds that name no discovered function: an import's GOT
+    /// slot, which a memory-indirect call reads its target from.
+    noreturn_slots: BTreeSet<u64>,
+}
+
+/// The loaded ranges and immutable table bytes available to FID's switch proof.
+/// FID inspects these only at a computed jump in the body it is fingerprinting.
+pub(crate) struct BoundedSwitches {
+    pool: kuna_poolref::PoolImage<'static>,
+    exec: Vec<(u64, u64)>,
+    max_entries: usize,
+}
+
+impl BoundedSwitches {
+    pub(crate) fn from_loader(arch: &Architecture, code_space: &AddrSpace) -> Option<Self> {
+        use kuna_sleigh::loadimage::{section_flags as flags, LoadImageSection};
+
+        let loader = arch.translate().loader_rc();
+        let loader = loader.borrow();
+        let loaded = loader.shared_bytes()?;
+        let mut exec = Vec::new();
+        let mut ro = Vec::new();
+        let mut record = |lo: u64, size: u64, bits: u32| {
+            let Some(hi) = lo.checked_add(size).filter(|&hi| hi > lo) else { return };
+            if bits & (flags::UNALLOC | flags::NOLOAD) == 0 {
+                if bits & flags::CODE != 0 {
+                    exec.push((lo, hi));
+                }
+                if bits & flags::READONLY != 0 {
+                    ro.push((lo, hi));
+                }
+            }
+        };
+        loader.open_section_info();
+        let mut has_sections = false;
+        loop {
+            let mut section = LoadImageSection::default();
+            let more = loader.get_next_section(&mut section);
+            if section.size != 0 {
+                has_sections = true;
+                record(section.address.get_offset(), section.size, section.flags);
+            }
+            if !more {
+                break;
+            }
+        }
+        loader.close_section_info();
+        if !has_sections {
+            for (lo, size, bits) in loader.get_segments() {
+                record(lo, size, bits);
+            }
+        }
+        drop(loader);
+
+        exec.sort_unstable();
+        let data_space = arch.manage().get_default_data_space().map_or(code_space, Rc::as_ref);
+        let ptr = data_space.get_addr_size();
+        if exec.is_empty() || !matches!(ptr, 4 | 8) {
+            return None;
+        }
+        Some(Self {
+            pool: kuna_poolref::PoolImage::from_loaded(ro, loaded, ptr, !data_space.is_big_endian())?,
+            exec,
+            max_entries: match arch.max_jumptable_size {
+                0 => kuna_switchtable::DEFAULT_MAX_ENTRIES,
+                n => n as usize,
+            },
+        })
+    }
+
+    /// A proven table with every entry read, plus the only permitted entry to
+    /// the contiguous proof chain ending at `dispatch`.
+    pub(crate) fn prove_targets(
+        &self,
+        arch: &Architecture,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        decoded: &std::collections::HashSet<u64>,
+        dispatch: u64,
+    ) -> Option<(u64, Vec<u64>)> {
+        // Other Listing solvers discover candidates, but do not prove that
+        // their counts bound a dispatch on all paths. Do not fall back to them.
+        if !arch.archid.starts_with("x86:LE:64:") {
+            return None;
+        }
+        let data = arch.manage().get_default_data_space()?;
+        kuna_switchtable::proof::targets(
+            translate, code_space, data, decoded, dispatch, &self.pool, &self.exec, self.max_entries,
+        )
+    }
 }
 
 impl Listing {
@@ -159,7 +295,18 @@ impl Listing {
         translate: &dyn Translate,
         seeds: &[u64],
     ) -> Listing {
-        Self::build_with_meta(file, _image, arch, translate, seeds, &[], &[], ListingDetail::FULL)
+        Self::build_without_image(file, arch, translate, seeds)
+    }
+
+    pub fn build_without_image(
+        file: &object::File,
+        arch: &Architecture,
+        translate: &dyn Translate,
+        seeds: &[u64],
+    ) -> Listing {
+        Self::build_with_meta_without_image(
+            file, arch, translate, seeds, &[], &[], ListingDetail::FULL,
+        )
     }
 
     /// A Listing assembled from a partition someone else already decoded.
@@ -176,25 +323,27 @@ impl Listing {
         funcs: BTreeMap<u64, DiscoveredFunction>,
         exec_ranges: Vec<(u64, u64)>,
     ) -> Listing {
-        Self::from_partition_store(insns.into_iter().collect(), funcs, exec_ranges)
+        Self::from_partition_store(insns.into_iter().collect(), funcs, ExecutableCoverage::from_ranges(exec_ranges))
     }
 
     fn from_partition_store(
         insns: kuna_insnstore::InstructionStore,
         funcs: BTreeMap<u64, DiscoveredFunction>,
-        exec_ranges: Vec<(u64, u64)>,
+        coverage: ExecutableCoverage,
     ) -> Listing {
         Listing {
             insns,
             refs: kuna_compactrefs::ReferenceIndex::default(),
             funcs,
-            exec_ranges,
+            coverage,
             has_assembly: true,
             has_refs: false,
             stack_callback_refs: Vec::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
+            mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -228,9 +377,23 @@ impl Listing {
         seed_names: &[(u64, String)],
         detail: ListingDetail,
     ) -> Listing {
-        Self::build_with_meta_planned(
+        Self::build_with_meta_without_image(
+            file, arch, translate, seeds, funcsym_seeds, seed_names, detail,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_meta_without_image(
+        file: &object::File,
+        arch: &Architecture,
+        translate: &dyn Translate,
+        seeds: &[u64],
+        funcsym_seeds: &[u64],
+        seed_names: &[(u64, String)],
+        detail: ListingDetail,
+    ) -> Listing {
+        Self::build_with_meta_planned_without_image(
             file,
-            _image,
             arch,
             translate,
             seeds,
@@ -259,14 +422,29 @@ impl Listing {
         detail: ListingDetail,
         plan: &WalkPlan,
     ) -> Listing {
-        Self::build_tracking_frames(file, _image, arch, translate, seeds, funcsym_seeds,
+        Self::build_with_meta_planned_without_image(
+            file, arch, translate, seeds, funcsym_seeds, seed_names, detail, plan,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_meta_planned_without_image(
+        file: &object::File,
+        arch: &Architecture,
+        translate: &dyn Translate,
+        seeds: &[u64],
+        funcsym_seeds: &[u64],
+        seed_names: &[(u64, String)],
+        detail: ListingDetail,
+        plan: &WalkPlan,
+    ) -> Listing {
+        Self::build_tracking_frames_without_image(file, arch, translate, seeds, funcsym_seeds,
             seed_names, detail, plan, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn build_tracking_frames(
+    pub(crate) fn build_tracking_frames_without_image(
         file: &object::File,
-        _image: &ObjectLoadImage,
         arch: &Architecture,
         translate: &dyn Translate,
         seeds: &[u64],
@@ -277,8 +455,15 @@ impl Listing {
         frames: Option<&mut kuna_framemode::FrameModes>,
         memo: Option<&kuna_decodememo::DecodeMemo>,
     ) -> Listing {
+        let sites: std::collections::HashSet<u64> =
+            arch.loader_transfer_sites.iter().map(kuna_base::address::Address::get_offset).collect();
+        let mips_transfers = (!sites.is_empty())
+            .then(|| crate::loader::kuna_mipsstubs::linkage(file))
+            .flatten()
+            .map(|linkage| linkage.transfers.into_iter().filter(|(site, _)| sites.contains(site)).collect())
+            .unwrap_or_default();
         Self::build_resuming(file, arch, translate, seeds, funcsym_seeds, seed_names, detail, plan,
-            frames, None, memo)
+            frames, None, memo, mips_transfers)
     }
 
     /// (kuna `addrtakenentry`) Continue this Listing's walk with `seeds`, the old
@@ -307,7 +492,7 @@ impl Listing {
         {
             return Self::build_resuming(
                 file, arch, translate, seeds, funcsym_seeds, seed_names, detail, plan,
-                None, None, None,
+                None, None, None, self.mips_transfers,
             );
         }
         let prior = walk::WalkState {
@@ -318,7 +503,7 @@ impl Listing {
             mode_runs: self.mode_runs,
         };
         Self::build_resuming(file, arch, translate, seeds, funcsym_seeds, seed_names, detail, plan,
-            None, Some(prior), None)
+            None, Some(prior), None, self.mips_transfers)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -334,6 +519,7 @@ impl Listing {
         frames: Option<&mut kuna_framemode::FrameModes>,
         resumed: Option<walk::WalkState>,
         memo: Option<&kuna_decodememo::DecodeMemo>,
+        mips_transfers: Vec<(u64, u64)>,
     ) -> Listing {
         debug_assert!(
             plan.built_from(arch),
@@ -342,11 +528,7 @@ impl Listing {
         );
         // The executable-range universe (design §2.4 / §3.4 out-of-bounds gate),
         // sorted by low VMA so the partition / gap queries can binary-search it.
-        let mut exec_ranges: Vec<(u64, u64)> = crate::entry::executable_sections(file)
-            .into_iter()
-            .map(|(lo, hi, _data)| (lo, hi))
-            .collect();
-        exec_ranges.sort_unstable();
+        let coverage = ExecutableCoverage::from_object(file);
 
         // The code space the Addresses are built in.
         let code_space = match arch.manage().get_default_code_space() {
@@ -360,13 +542,15 @@ impl Listing {
                     insns: kuna_insnstore::InstructionStore::default(),
                     refs: kuna_compactrefs::ReferenceIndex::default(),
                     funcs: BTreeMap::new(),
-                    exec_ranges,
+                    coverage,
                     has_assembly: detail.assembly,
                     has_refs: false,
                     stack_callback_refs: Vec::new(),
                     mode_runs: Vec::new(),
                     a32_extents: Vec::new(),
                     x86_switch_rebuild: false,
+                    mips_transfers: Vec::new(),
+                    noreturn_slots: BTreeSet::new(),
                 };
             }
         };
@@ -403,24 +587,22 @@ impl Listing {
 
         // The PPC64 ELFv2 local-entry fold (`ppclocalentry`): an intra-module `bl`
         // targets `st_value + <localentry>`, which is a point inside the callee,
-        // not a function of its own. Empty on every other architecture and
-        // whenever the option is off (see `kuna_ppclocalentry`).
-        let local_entries = kuna_ppclocalentry::fold_map(arch, file, seeds);
+        // not a function of its own. Empty on every other architecture (see
+        // `kuna_ppclocalentry`).
+        let local_entries = kuna_ppclocalentry::fold_map(file, seeds);
+        let tail_transfers: BTreeMap<u64, u64> = mips_transfers.iter().copied().collect();
         let want_stack_callbacks = arch.analysis_fast_funcdisc
             && matches!(file.architecture(), object::Architecture::I386 | object::Architecture::X86_64);
 
-        let tables = arch
-            .analysis_thumbswitch
-            .then(|| {
-                kuna_thumbswitch::HalfwordTables::new(
-                    file,
-                    arch.manage().get_default_data_space().cloned(),
-                    arch.max_jumptable_size as usize,
-                )
-            })
-            .flatten();
-        let a32_pool = kuna_a32switch::applies(file, arch).then(|| kuna_poolref::PoolImage::new(file)).flatten();
+        let tables = kuna_thumbswitch::HalfwordTables::new(
+            file,
+            arch.manage().get_default_data_space().cloned(),
+            arch.max_jumptable_size as usize,
+        );
+        let a32_pool = kuna_a32switch::applies(&crate::kuna_imageview::ObjectView::new(file), arch).then(|| kuna_poolref::PoolImage::new(file)).flatten();
         let a32_tables = a32_pool.as_ref().map(|pool| kuna_a32switch::A32Tables::new(arch, pool));
+        let a64_pool = kuna_a64switch::applies(file).then(|| kuna_poolref::PoolImage::new(file)).flatten();
+        let a64_tables = a64_pool.as_ref().map(|pool| kuna_a64switch::A64Tables::new(arch, pool, seeds));
         let x86_tables = arch
             .analysis_x86listingswitch
             .then(|| kuna_x86listingswitch::X86Tables::new(file, arch))
@@ -429,13 +611,14 @@ impl Listing {
             translate,
             arch,
             &code_space,
-            &exec_ranges,
+            &coverage.ranges,
             seeds,
             &seed_funcs,
             &painter,
             flow_mode.as_ref(),
             arm_walk.as_ref(),
             &local_entries,
+            &tail_transfers,
             detail,
             want_stack_callbacks,
             plan,
@@ -443,6 +626,7 @@ impl Listing {
             resumed,
             tables.as_ref(),
             a32_tables.as_ref(),
+            a64_tables.as_ref(),
             x86_tables.as_ref(),
             memo,
         );
@@ -453,7 +637,7 @@ impl Listing {
             insns: st.insns,
             refs,
             funcs: st.funcs,
-            exec_ranges,
+            coverage,
             has_assembly: detail.assembly,
             has_refs: detail.refs,
             stack_callback_refs: st
@@ -464,6 +648,8 @@ impl Listing {
             mode_runs: st.mode_runs,
             a32_extents: painter.a32_extents().to_vec(),
             x86_switch_rebuild: x86_tables.is_some(),
+            mips_transfers,
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -487,8 +673,22 @@ impl Listing {
         seeds: &[u64],
         detail: ListingDetail,
     ) -> Listing {
-        let mut exec_ranges: Vec<(u64, u64)> = exec_ranges.to_vec();
-        exec_ranges.sort_unstable();
+        Self::build_raw_resuming(arch, translate, code_space, exec_ranges, seeds, detail, None)
+    }
+
+    /// Continue a raw partition for private evidence. Previously decoded
+    /// instructions keep their ordinary partition records.
+    #[allow(clippy::too_many_arguments)]
+    fn build_raw_resuming(
+        arch: &Architecture,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        exec_ranges: &[(u64, u64)],
+        seeds: &[u64],
+        detail: ListingDetail,
+        resumed: Option<walk::WalkState>,
+    ) -> Listing {
+        let coverage = ExecutableCoverage::from_ranges(exec_ranges.to_vec());
         let seed_funcs: BTreeMap<u64, DiscoveredFunction> = seeds
             .iter()
             .map(|&entry| {
@@ -509,17 +709,19 @@ impl Listing {
             translate,
             arch,
             code_space,
-            &exec_ranges,
+            &coverage.ranges,
             seeds,
             &seed_funcs,
             &context::ContextPainter::empty(),
             None,
             None,
             &BTreeMap::new(),
+            &BTreeMap::new(),
             detail,
             /* want_stack_callbacks = */ false,
             &WalkPlan::serial(),
             None,
+            resumed,
             None,
             None,
             None,
@@ -531,13 +733,15 @@ impl Listing {
             insns: st.insns,
             refs,
             funcs: st.funcs,
-            exec_ranges,
+            coverage,
             has_assembly: detail.assembly,
             has_refs: detail.refs,
             stack_callback_refs: Vec::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
+            mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -551,13 +755,15 @@ impl Listing {
             insns: insns.into_iter().map(|i| (i.addr, i)).collect(),
             refs: kuna_compactrefs::ReferenceIndex::default(),
             funcs: BTreeMap::new(),
-            exec_ranges: vec![(0, u64::MAX)],
+            coverage: ExecutableCoverage::from_ranges(vec![(0, u64::MAX)]),
             has_assembly,
             has_refs: false,
             stack_callback_refs: Vec::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
+            mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -572,14 +778,24 @@ impl Listing {
             insns: insns.into_iter().map(|i| (i.addr, i)).collect(),
             refs: kuna_compactrefs::ReferenceIndex::default(),
             funcs: funcs.into_iter().map(|f| (f.entry, f)).collect(),
-            exec_ranges,
+            coverage: ExecutableCoverage::from_ranges(exec_ranges),
             has_assembly: true,
             has_refs: false,
             stack_callback_refs,
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
+            mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
+    }
+
+    /// Test-only: the same Listing with `refs` as its cross-reference model.
+    #[cfg(test)]
+    pub(crate) fn with_refs_for_test(mut self, refs: Vec<Reference>) -> Listing {
+        self.refs = kuna_compactrefs::ReferenceIndex::new(refs);
+        self.has_refs = true;
+        self
     }
 
     /// Seed the discovered-function model's `has_no_return` / `call_fixup` flags
@@ -589,13 +805,17 @@ impl Listing {
     ///
     /// Consumes and returns `self` (a builder-style post-build refinement): the
     /// keystone walk does not know the Known/fixup facts (they come from sibling
-    /// passes), so they are layered on after `build`. A seed VMA with no matching
-    /// `DiscoveredFunction` is ignored (additive, never fails).
+    /// passes), so they are layered on after `build`. A no-return seed VMA with
+    /// no matching `DiscoveredFunction` is kept in [`Self::noreturn_slots`] (an
+    /// import's GOT slot carries one); a call-fixup seed without one is ignored.
     #[must_use]
     pub fn with_noreturn_seeds(mut self, noreturn: &[u64], callfixup: &[u64]) -> Listing {
         for &addr in noreturn {
-            if let Some(f) = self.funcs.get_mut(&addr) {
-                f.has_no_return = true;
+            match self.funcs.get_mut(&addr) {
+                Some(f) => f.has_no_return = true,
+                None => {
+                    self.noreturn_slots.insert(addr);
+                }
             }
         }
         for &addr in callfixup {
@@ -607,6 +827,12 @@ impl Listing {
             }
         }
         self
+    }
+
+    /// The no-return seeds that name no discovered function (see
+    /// [`Self::with_noreturn_seeds`]).
+    pub fn noreturn_slots(&self) -> &BTreeSet<u64> {
+        &self.noreturn_slots
     }
 
     // ---- instruction model ----
@@ -671,7 +897,7 @@ impl Listing {
     /// disjoint). The AIF gap-walk (`aif`) needs it to bound its speculative
     /// gap decode (`memory.contains` / executable-block guard).
     pub fn exec_ranges(&self) -> &[(u64, u64)] {
-        &self.exec_ranges
+        &self.coverage.ranges
     }
 
     /// Whether a reference model was built. False for a Listing built with
@@ -766,7 +992,10 @@ impl Listing {
     /// span; returns the first executable-range address that is not covered by an
     /// instruction, or `None` if every executable byte after `vma` is covered.
     pub fn first_undefined_after(&self, vma: u64) -> Option<u64> {
-        let mut probe = vma.checked_add(1)?;
+        self.first_undefined_at_or_after(vma.checked_add(1)?)
+    }
+
+    pub(crate) fn first_undefined_at_or_after(&self, mut probe: u64) -> Option<u64> {
         loop {
             // Advance past any executable range we have already fallen off the end
             // of, snapping `probe` up to the next range's low bound.
@@ -793,15 +1022,19 @@ impl Listing {
         }
     }
 
+    pub(crate) fn has_section_origins(&self) -> bool {
+        self.coverage.section_backed
+    }
+
     /// True iff `vma` lands inside any executable range `[lo, hi)`.
     fn in_exec(&self, vma: u64) -> bool {
-        self.exec_ranges.iter().any(|&(lo, hi)| vma >= lo && vma < hi)
+        self.coverage.ranges.iter().any(|&(lo, hi)| vma >= lo && vma < hi)
     }
 
     /// The executable range containing `vma`, else the first range starting at-or
     /// -after `vma` (exec ranges are sorted by low bound).
-    fn range_containing_or_after(&self, vma: u64) -> Option<(u64, u64)> {
-        self.exec_ranges.iter().copied().find(|&(_, hi)| vma < hi)
+    pub(crate) fn range_containing_or_after(&self, vma: u64) -> Option<(u64, u64)> {
+        self.coverage.ranges.iter().copied().find(|&(_, hi)| vma < hi)
     }
 
     // ---- xref model (read-only, design §6 / PR4) ----
@@ -883,6 +1116,7 @@ mod tests {
         Insn {
             addr,
             len: 1,
+            call_count: 0,
             fall_through: addr.checked_add(1),
             flow: Default::default(),
             flows: Vec::new(),
@@ -902,13 +1136,15 @@ mod tests {
             insns,
             refs: kuna_compactrefs::ReferenceIndex::default(),
             funcs: BTreeMap::new(),
-            exec_ranges: Vec::new(),
+            coverage: ExecutableCoverage::from_ranges(Vec::new()),
             has_assembly: true,
             has_refs: true,
             stack_callback_refs: Vec::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
+            mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         };
         let addrs = |start, end| {
             listing
@@ -948,10 +1184,9 @@ mod tests {
                 engine.set_loader(Box::new(loader));
                 let mut arch = Architecture::new("x86:LE:32:default:gcc", engine);
                 arch.analysis_x86listingswitch = true;
-                let image = ObjectLoadImage::from_bytes_silent(path, &bytes).unwrap();
                 let mut seeds = vec![0x100000, 0x1004f0];
-                let expanded = Listing::build_with_meta(
-                    &file, &image, &arch, arch.translate(), &seeds, &seeds, &[], detail,
+                let expanded = Listing::build_with_meta_without_image(
+                    &file, &arch, arch.translate(), &seeds, &seeds, &[], detail,
                 );
                 assert!(expanded.is_instruction_start(0x100440));
                 assert!(expanded.function_at(0x100510).is_some());
@@ -963,8 +1198,8 @@ mod tests {
                 let resumed = expanded.resume(
                     &file, &arch, arch.translate(), &seeds, &seeds, &[], detail, &WalkPlan::serial(),
                 );
-                let fresh = Listing::build_with_meta(
-                    &file, &image, &arch, arch.translate(), &seeds, &seeds, &[], detail,
+                let fresh = Listing::build_with_meta_without_image(
+                    &file, &arch, arch.translate(), &seeds, &seeds, &[], detail,
                 );
                 for case in [0x100440, 0x100460, 0x1004b0, 0x1004d0] {
                     assert!(!resumed.is_instruction_start(case));
@@ -972,7 +1207,7 @@ mod tests {
                 assert!(resumed.function_at(0x100510).is_none());
                 let partition = |listing: &Listing| {
                     listing.instructions()
-                        .map(|(&at, insn)| (at, insn.len, insn.fall_through, insn.flow, insn.flows.clone()))
+                        .map(|(&at, insn)| (at, insn.len, insn.fall_through, insn.flow, insn.call_count, insn.flows.clone()))
                         .collect::<Vec<_>>()
                 };
                 assert_eq!(partition(&resumed), partition(&fresh));
@@ -980,5 +1215,15 @@ mod tests {
                 assert_eq!(resumed.refs, fresh.refs);
             }
         }
+    }
+
+    #[test]
+    fn a_noreturn_seed_with_no_function_is_kept_as_a_slot() {
+        use crate::listing::model::DiscoveredFunction;
+        let func = DiscoveredFunction { entry: 0x10, name: None, from_symbol: true, has_no_return: false, call_fixup: None };
+        let listing = Listing::from_model_for_test(Vec::new(), vec![func], Vec::new(), vec![(0, 0x100)])
+            .with_noreturn_seeds(&[0x10, 0x3fd8], &[0x3fe0]);
+        assert!(listing.function_at(0x10).is_some_and(|f| f.has_no_return));
+        assert_eq!(listing.noreturn_slots().iter().copied().collect::<Vec<_>>(), vec![0x3fd8]);
     }
 }

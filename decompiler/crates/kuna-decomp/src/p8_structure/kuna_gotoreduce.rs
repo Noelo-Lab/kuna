@@ -39,18 +39,23 @@
 //!
 //! The transform is bounded and conservative (≤ [`MAX_TAIL_BLOCKS`] blocks /
 //! [`MAX_TAIL_OPS`] ops, no `CALL`/`STORE` in the tail), so duplication stays
-//! cheap and side-effect-safe.  It is gated by `option gotoreduce on|off`
-//! (`reduce_return_gotos`, default-ON per DIV-14) — when off, [`ActionGotoReduce::apply`]
-//! early-returns and output is byte-identical.
+//! cheap and side-effect-safe.
+//!
+//! `option gotoreduce off|return|on|auto` ([`GotoReduceMode`]) selects which
+//! return tails are duplicated: `return` runs this pass alone, `on` also runs
+//! [`crate::p8_structure::kuna_taildup`] for a return tail that contains a call,
+//! `auto` (the default) is `on` except that an unoptimized function keeps its
+//! gotos to a label the author's `goto` statements jump to
+//! ([`crate::p8_structure::kuna_o0gotos`]), and `off` runs neither, leaving the
+//! upstream goto/label rendering.
 
-use kuna_base::error::KunaResult;
+use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
 use crate::block::{block_flags, BlockType};
 use crate::funcdata::Funcdata;
-use crate::options::on_or_off;
 use crate::context::BlockId;
 
 use kuna_base::marshal::ElementId;
@@ -63,8 +68,47 @@ pub const MAX_TAIL_BLOCKS: usize = 3;
 /// Maximum number of p-code ops across a duplicated return tail.
 pub const MAX_TAIL_OPS: usize = 8;
 
+/// Which return tails `option gotoreduce` duplicates into a `goto` source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GotoReduceMode {
+    /// Neither rewrite: the upstream goto/label rendering.
+    #[default]
+    Off,
+    /// Only a call-free return tail ([`ActionGotoReduce`]).
+    Return,
+    /// `return`, and a return tail that contains a call
+    /// ([`crate::p8_structure::kuna_taildup::ActionTailDup`]).
+    On,
+    /// `on`, except that in an unoptimized function a goto to a label the
+    /// author's own `goto` statements jump to stays a goto
+    /// ([`crate::p8_structure::kuna_o0gotos`]).
+    Auto,
+}
+
+impl GotoReduceMode {
+    /// The option token.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GotoReduceMode::Off => "off",
+            GotoReduceMode::Return => "return",
+            GotoReduceMode::On => "on",
+            GotoReduceMode::Auto => "auto",
+        }
+    }
+
+    /// Does [`ActionGotoReduce`] run?
+    pub fn return_tails(self) -> bool {
+        self != GotoReduceMode::Off
+    }
+
+    /// Does [`crate::p8_structure::kuna_taildup::ActionTailDup`] run?
+    pub fn call_tails(self) -> bool {
+        matches!(self, GotoReduceMode::On | GotoReduceMode::Auto)
+    }
+}
+
 /// \brief Reduce gotos by duplicating a small return tail into the `goto` source
-/// (C++/angr `ReturnDuplicator`).  Option-gated (`reduce_return_gotos`).
+/// (C++/angr `ReturnDuplicator`).  Runs when [`GotoReduceMode::return_tails`].
 pub struct ActionGotoReduce {
     base: ActionBase,
 }
@@ -90,8 +134,7 @@ impl Action for ActionGotoReduce {
         Some(Box::new(ActionGotoReduce { base: self.base.clone() }))
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
-        // P0 assertion `option gotoreduce on|off`, carried on the Architecture boundary.
-        if !data.get_arch().reduce_return_gotos {
+        if !data.get_arch().goto_reduce.return_tails() {
             return 0;
         }
         if data.sblocks_get_size() == 0 {
@@ -123,6 +166,9 @@ impl Action for ActionGotoReduce {
                 Some(b) => b,
                 None => continue,
             };
+            if crate::p8_structure::kuna_o0gotos::keeps(data, bb0) {
+                continue;
+            }
             if let Some(chain) = return_tail_chain(data, bb0) {
                 conversions.push((n, chain, target));
             }
@@ -168,7 +214,7 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
 /// Walk the *bblocks* single-successor run starting at `bb0`; return the chain
 /// `[bb0, .., R]` where `R`'s last op is a `return`, or `None` if the run is not
 /// a bounded, side-effect-safe return tail.
-fn return_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<BlockId>> {
+pub(crate) fn return_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<BlockId>> {
     let mut chain: Vec<BlockId> = Vec::new();
     let mut total_ops = 0usize;
     let mut cur = bb0;
@@ -218,20 +264,29 @@ fn return_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<BlockId>> {
 }
 
 //===========================================================================
-// Option parse (`gotoreduce on|off`).
+// Option parse (`gotoreduce off|return|on|auto`).
 //===========================================================================
 
-/// The `gotoreduce on|off` ArchOption (angr SAILR goto-reduction).
+/// The `gotoreduce off|return|on|auto` ArchOption (angr SAILR goto-reduction).
 pub struct OptionGotoReduce;
 
 impl OptionGotoReduce {
     /// The option name.
     pub const NAME: &'static str = "gotoreduce";
 
-    /// Parse `on`/`off`, returning the bool value + a confirmation message.
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, String)> {
-        let val = on_or_off(p1)?;
-        let prop = if val { "on" } else { "off" };
-        Ok((val, format!("Return-tail goto reduction turned {prop}")))
+    /// Parse `off`/`return`/`on`/`auto`, returning the mode + a confirmation message.
+    pub fn apply(&self, p1: &str) -> KunaResult<(GotoReduceMode, String)> {
+        let mode = match p1 {
+            "off" => GotoReduceMode::Off,
+            "return" => GotoReduceMode::Return,
+            "on" => GotoReduceMode::On,
+            "auto" => GotoReduceMode::Auto,
+            _ => {
+                return Err(KunaError::parse(
+                    "Must specify gotoreduce as 'off', 'return', 'on' or 'auto'",
+                ))
+            }
+        };
+        Ok((mode, format!("Return-tail goto reduction set to {}", mode.as_str())))
     }
 }

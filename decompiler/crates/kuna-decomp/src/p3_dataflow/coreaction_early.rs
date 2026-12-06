@@ -123,6 +123,7 @@ impl Action for ActionStart {
         // gather / processing-start bookkeeping) is not in the merged tree.
         crate::p4_calls::kuna_x87emptyreturn::capture(data);
         crate::p4_calls::kuna_x87free::annotate(data);
+        crate::kuna_flagwidth::capture(data);
         0
     }
 }
@@ -280,7 +281,9 @@ impl Action for ActionConstbase {
         let bb = data.bblocks_get_block(0);
         let bb_start = data.bblocks_block_start(bb);
 
-        if let Err(error) = crate::kuna_callmechanisms::apply_entry(data) {
+        if let Err(error) = crate::kuna_callmechanisms::apply_entry(data)
+            .and_then(|_| crate::p4_calls::kuna_registerslots::apply(data))
+        {
             data.kuna_call_mechanisms.failure = Some(error.to_string());
             return 0;
         }
@@ -392,9 +395,26 @@ impl Action for ActionHeritage {
             ctx.error = Some(error);
             return -1;
         }
+        if let Err(error) = crate::p2_lift::kuna_opendispatch::resolve_returns(data) {
+            ctx.error = Some(error);
+            return -1;
+        }
         if data.get_arch().pass_through {
             crate::kuna_entryreads::capture(data);
         }
+        // (kuna) Expand a frame `rep movs` with a known count before the stack's
+        // first heritage (`kuna_repframecopy.rs`).
+        crate::p3_dataflow::kuna_repframecopy::expand_all(data);
+        crate::kuna_unoptimized::detect(data);
+        crate::p8_structure::kuna_o0returns::record(data);
+        crate::p8_structure::kuna_o0select::record(data);
+        crate::p2_lift::kuna_o0switch::record(data);
+        crate::p8_structure::kuna_o0jumps::record(data);
+        crate::p8_structure::kuna_o0gotos::record(data);
+        // (kuna) Fold the x86-64 System V variadic register-save prologue
+        // while the stack is not yet heritaged (`kuna_varargsave.rs`).
+        crate::kuna_varargsave::fold(data);
+        crate::kuna_homespill::record(data);
         // (kuna) Repair any synthetic lowered-switch BRANCHIND whose input
         // heritage normalized away (see `kuna_repair_lowered_switch_inputs`).
         // A no-op unless a lowered-switch was installed this function, so it
@@ -558,6 +578,7 @@ impl Action for ActionVarnodeProps {
                         }
                     }
                     skip |= crate::kuna_stackalias::holds_store(data, vn);
+                    skip |= data.kuna_stack_scope_holds.contains(&vn);
                     skip |= def.is_some_and(|op| crate::p3_dataflow::kuna_volatileload::is_volatile(data, op));
                     if !skip {
                         data.vbank_mut()

@@ -153,8 +153,8 @@ pub struct RecoveredTypes {
     /// a stated list ([`crate::p4_calls::kuna_passthrough`]); `false` otherwise.
     pub arity_sound: bool,
     /// The recovered return value -- storage, size and type -- when it is not
-    /// `void`.  Recorded only when `option passthrough` is on, whose tail-call
-    /// arm is its one reader; `None` otherwise.
+    /// `void`. Recorded when `option passthrough` is on for tail-call recovery
+    /// and narrow scalar call-result emission; `None` otherwise.
     pub output: Option<(Address, int4, Rc<Datatype>)>,
     /// Where the recovered return value lives, when it is not `void`, whether
     /// or not every return computes it: the registers a return can hand back to
@@ -175,6 +175,14 @@ pub struct RecoveredTypes {
     /// The part of [`Self::reads`] the body reads only by handing the register
     /// on, to a declared parameter or a callee that reads it.
     pub passes: Vec<(Address, int4)>,
+    /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
+    /// that is a headless record had before the record: what the callee states
+    /// to a caller that refuses the record.
+    pub priors: Vec<(Address, int4, Rc<Datatype>)>,
+    /// (`ptrptr`) The positions in [`Self::inputs`] whose pointer to a pointer
+    /// the callee holds only because `ptrptr` built it
+    /// ([`crate::kuna_ptrptr::introduced`]).
+    pub made: Vec<bool>,
 }
 
 impl RecoveredTypes {
@@ -194,6 +202,20 @@ impl RecoveredTypes {
         }
         Some(ct)
     }
+
+    /// Did `ptrptr` alone give the callee's parameter `index` its type?
+    pub fn made_at(&self, index: usize) -> bool {
+        self.made.get(index).copied().unwrap_or(false)
+    }
+}
+
+/// Does the callee of `fc` state a pointer to a pointer for argument `slot`
+/// that it holds without `ptrptr`?
+pub(crate) fn stated_without_ptrptr(data: &Funcdata, fc: &FuncCallSpecs, slot: int4) -> bool {
+    stated_argument_type(data, fc, slot).is_some_and(|ct| {
+        crate::kuna_ptrptr::pointer_to_pointer_type(&ct)
+            && !data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+    })
 }
 
 /// The callee's recovered type for argument `slot` of the call `op`, offered to
@@ -224,7 +246,14 @@ pub fn call_argument_vote(
     if vote_holds(data, op, fc, slot, arg_size, ct)? {
         return Some(Rc::clone(ct));
     }
-    let bare = crate::kuna_structheadless::bare_pointer_for(data, ct)?;
+    let headless_bare = || {
+        let (addr, size) = fc.final_input_storage().get((slot - 1) as usize)?;
+        let prior = data.kuna_protoorder_types(fc.get_entry_address()).and_then(|t| {
+            t.priors.iter().find(|(a, s, _)| a == addr && s == size).map(|(_, _, p)| Rc::clone(p))
+        });
+        crate::kuna_structheadless::bare_pointer_for(data, ct, prior)
+    };
+    let bare = headless_bare().or_else(|| crate::kuna_ptrptr::word_pointer_for(data, ct))?;
     vote_holds(data, op, fc, slot, arg_size, &bare)?.then_some(bare)
 }
 
@@ -251,6 +280,8 @@ fn vote_holds(
             || (class_of(ct) == Some(Class::Pointer) && points_into_code(data, op, vn))
             || (class_of(ct) == Some(Class::Float) && !prints_exactly_as_a_float(data, vn))
             || family_refuses(data, vn, Reading::Argument(op, slot), ct)
+            || (data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+                && crate::kuna_ptrptr::received_record(data, &value_family(data, vn), ct))
             || crate::kuna_structheadless::yields_to_a_declared_pointer(data, vn, ct)),
     )
 }
@@ -285,6 +316,12 @@ fn points_into_code(data: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
     })
 }
 
+/// The type the callee of the call `op` states for its argument `slot`.
+pub(crate) fn stated_type_at(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<Datatype>> {
+    let fc = data.get_call_specs(data.get_call_specs_index(op)?);
+    stated_argument_type(data, fc, slot).cloned()
+}
+
 fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) -> Option<&'a Rc<Datatype>> {
     let stated = data.kuna_protoorder_types(fc.get_entry_address())?;
     let index = (slot - 1) as usize;
@@ -296,10 +333,18 @@ fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) 
 /// frame?  `gatherOpen` turns a pointer's pointee at a frame address into a
 /// range hint, so a vote there re-lays the frame rather than typing a value.
 pub(crate) fn addresses_a_frame_object(data: &Funcdata, vn: VarnodeId) -> bool {
-    let mut work = vec![vn];
-    let mut seen: Vec<VarnodeId> = Vec::new();
+    crate::kuna_votememo::frame_object(data, vn, || frame_walk(data, vn))
+}
+
+/// The walk behind [`addresses_a_frame_object`]: at most 32 varnodes, depth first.
+fn frame_walk(data: &Funcdata, vn: VarnodeId) -> bool {
+    let mut work: smallvec::SmallVec<[VarnodeId; 64]> = smallvec::smallvec![vn];
+    let mut seen: smallvec::SmallVec<[VarnodeId; 32]> = smallvec::SmallVec::new();
     while let Some(v) = work.pop() {
-        if seen.contains(&v) || seen.len() >= 32 {
+        if seen.len() >= 32 {
+            return false;
+        }
+        if seen.contains(&v) {
             continue;
         }
         seen.push(v);
@@ -328,8 +373,18 @@ pub(crate) fn addresses_a_frame_object(data: &Funcdata, vn: VarnodeId) -> bool {
 /// merges its neighbour into.
 fn inside_a_frame_aggregate(
     data: &Funcdata,
+    v: VarnodeId,
     node: &crate::varnode::Varnode,
-    regions: &mut Option<Vec<(i64, Option<i64>)>>,
+    regions: &mut Option<crate::kuna_votememo::Regions>,
+    word_ok: bool,
+) -> bool {
+    crate::kuna_votememo::aggregate(data, v, word_ok, || frame_aggregate(data, node, regions, word_ok))
+}
+
+fn frame_aggregate(
+    data: &Funcdata,
+    node: &crate::varnode::Varnode,
+    regions: &mut Option<crate::kuna_votememo::Regions>,
     word_ok: bool,
 ) -> bool {
     let Some(scope) = data.get_scope_local() else { return false };
@@ -350,7 +405,7 @@ fn inside_a_frame_aggregate(
     }
     let shift = 64 - 8 * space.get_addr_size().clamp(1, 8);
     let signed = |x: kuna_base::types::uintb| ((x << shift) as i64) >> shift;
-    let regions = regions.get_or_insert_with(|| {
+    let lay_out = || {
         let Some(sp) = data.find_spacebase_input(space) else { return Vec::new() };
         let mut bases = Vec::new();
         data.gather_additive_base(sp, &mut bases, false);
@@ -363,7 +418,8 @@ fn inside_a_frame_aggregate(
                 (c, if indexed { next } else { Some(c + 1) })
             })
             .collect()
-    });
+    };
+    let regions = regions.get_or_insert_with(|| crate::kuna_votememo::regions(data, lay_out));
     let o = signed(node.get_offset());
     let word = word_ok && node.get_size() == data.get_arch().types().map_or(8, |t| t.get_size_of_pointer());
     regions.iter().any(|&(c, end)| o >= c && end.is_none_or(|n| o < n) && !(word && end == Some(c + 1)))
@@ -439,33 +495,53 @@ fn storage_disagrees(proto: &FuncProto, addr: &Address, size: int4, ct: &Datatyp
 /// phi-nodes, so the readers that speak about the same value are spread over
 /// many varnodes.
 pub(crate) fn value_family(data: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
+    crate::kuna_votememo::family(data, vn, || family_walk(data, vn))
+}
+
+/// The walk behind [`value_family`]: breadth first, until the family has 128
+/// members or no more.
+fn family_walk(data: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
     let joins = |o: &crate::op::PcodeOp| {
         matches!(
             o.code(),
             OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT
         )
     };
-    let mut family = vec![vn];
-    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = crate::kuna_fasthash::FxHashSet::from_iter([vn]);
+    let mut family = Vec::with_capacity(16);
+    family.push(vn);
+    let mut seen: Option<crate::kuna_fasthash::FxHashSet<VarnodeId>> = None;
+    let mut add = |family: &mut Vec<VarnodeId>, v: VarnodeId| {
+        if data.vbank().get(v).is_none_or(|n| n.is_constant()) {
+            return;
+        }
+        let known = match seen.as_mut() {
+            Some(s) => !s.insert(v),
+            None => family.contains(&v),
+        };
+        if known {
+            return;
+        }
+        family.push(v);
+        if seen.is_none() && family.len() > 32 {
+            seen = Some(family.iter().copied().collect());
+        }
+    };
     let mut at = 0;
     while at < family.len() && family.len() < 128 {
         let Some(node) = data.vbank().get(family[at]) else { break };
         at += 1;
-        let mut next: Vec<VarnodeId> = Vec::new();
         if let Some(o) = node.get_def().and_then(|d| data.obank().get(d)).filter(|o| joins(o)) {
             let n = if o.code() == OpCode::CPUI_INDIRECT { 1 } else { o.num_input() };
-            next.extend((0..n).filter_map(|i| o.get_in(i)));
+            for i in 0..n {
+                if let Some(v) = o.get_in(i) {
+                    add(&mut family, v);
+                }
+            }
         }
         for r in node.descend_iter() {
             if let Some(out) = data.obank().get(r).filter(|o| joins(o)).and_then(|o| o.get_out()) {
-                next.push(out);
+                add(&mut family, out);
             }
-        }
-        for v in next {
-            if data.vbank().get(v).is_none_or(|n| n.is_constant()) || !seen.insert(v) {
-                continue;
-            }
-            family.push(v);
         }
     }
     family
@@ -547,12 +623,12 @@ pub(crate) fn handed_to_a_declared_pointer(data: &Funcdata, vn: VarnodeId) -> bo
     })
 }
 
-/// (kuna `calleevote`) Does the function load or store through its input `vn`
-/// anywhere but the one pointee of `ct` at offset zero?
+/// (kuna `calleevote`) Does the function load or store outside the one pointee
+/// of `ct`, or step through more than that one object?
 pub(crate) fn reaches_past_the_pointee(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     let Some(pointee) = ct.get_ptr_to() else { return false };
-    let Some((accesses, _)) = accesses_through(data, &value_family(data, vn)) else { return true };
-    accesses.iter().any(|a| a.stride != 0 || a.at < 0 || a.at + a.size as i64 > pointee.get_size() as i64)
+    let Some((accesses, _, _)) = accesses_through(data, &value_family(data, vn)) else { return true };
+    accesses.iter().any(|a| a.stride != 0 || a.at < 0 || a.at > pointee.get_size() as i64 - a.size as i64)
 }
 
 /// Would `ct` on the values in `family` make the printer spell a constant
@@ -567,7 +643,7 @@ fn splits_a_wide_constant(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, 
         return false;
     }
     let family = with_sibling_loads(data, family);
-    let Some((accesses, _)) = accesses_through(data, &family) else { return true };
+    let Some((accesses, _, _)) = accesses_through(data, &family) else { return true };
     if character {
         return accesses
             .iter()
@@ -598,16 +674,16 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
     let mut loaded_elsewhere = false;
     let float_vote = class == Some(Class::Float);
     let own = |op: OpId| matches!(reading, Reading::Member(set) if set.contains(&op));
-    let mut regions: Option<Vec<(i64, Option<i64>)>> = None;
+    let mut regions: Option<crate::kuna_votememo::Regions> = None;
     let family = value_family(data, vn);
-    let members: crate::kuna_fasthash::FxHashSet<VarnodeId> = family.iter().copied().collect();
+    let mut members: Option<crate::kuna_fasthash::FxHashSet<VarnodeId>> = None;
     let mut globals: Vec<(Address, int4)> = Vec::new();
     for &v in &family {
         let Some(node) = data.vbank().get(v) else { continue };
         let float_global = float_vote && node.is_persist() && node.get_size() == ct.get_size();
         if node.is_type_lock()
             || (node.is_persist() && !float_global)
-            || inside_a_frame_aggregate(data, node, &mut regions, matches!(reading, Reading::DeclaredInput))
+            || inside_a_frame_aggregate(data, v, node, &mut regions, matches!(reading, Reading::DeclaredInput))
             || (v != vn && addresses_a_frame_object(data, v))
         {
             return true;
@@ -621,7 +697,9 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
         if let Some(def) = node.get_def() {
             let o = data.obank().get(def);
             if o.is_some_and(|o| {
-                o.code() == OpCode::CPUI_LOAD && (through_the_frame(data, o) || loaded_through_itself(data, o, &members))
+                o.code() == OpCode::CPUI_LOAD
+                    && (through_the_frame(data, o)
+                        || loaded_through_itself(data, o, members.get_or_insert_with(|| family.iter().copied().collect())))
             }) {
                 return true;
             }
@@ -734,6 +812,8 @@ fn a_float_can_arrive_in(data: &Funcdata, node: &crate::varnode::Varnode) -> boo
         output_storage: None,
         input_storage: Vec::new(),
         kuna_library_names: None,
+        kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut fp = FuncProto::new();
     if fp.seed_locked_from_pieces(&pieces, Rc::clone(dfp), void_ty, types, arch.manage()).is_err() {
@@ -822,6 +902,8 @@ pub(crate) struct Access {
     pub(crate) stride: i64,
     pub(crate) size: int4,
     pub(crate) store: bool,
+    /// The stride includes a scalar merge's unmodeled step.
+    pub(crate) loose: bool,
 }
 
 fn gcd(a: i64, b: i64) -> i64 {
@@ -834,8 +916,9 @@ fn gcd(a: i64, b: i64) -> i64 {
 
 /// Every load and store the caller makes through the pointer `family` holds,
 /// following constant offsets, indexing and copies, and where every address it
-/// derives points.  `None` when there are too many to follow.
-pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<(Vec<Access>, Vec<(i64, i64)>)> {
+/// derives points. `None` when there are too many to follow. The final flag
+/// says every index was modeled; unknown grids cannot rule out a whole access.
+pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<(Vec<Access>, Vec<(i64, i64)>, bool)> {
     let mut place: crate::kuna_fasthash::FxHashMap<VarnodeId, (i64, i64)> =
         family.iter().map(|&v| (v, (0, 0))).collect();
     let mut work: Vec<VarnodeId> = family.to_vec();
@@ -846,14 +929,67 @@ pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<
             ((n.get_offset() << shift) as i64) >> shift
         })
     };
-    let step_of = |v: Option<VarnodeId>| {
-        let def = v.and_then(|v| data.vbank().get(v)).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d));
-        match def.map(|o| (o.code(), constant(o.get_in(1)))) {
-            Some((OpCode::CPUI_INT_MULT, Some(k))) => k,
-            Some((OpCode::CPUI_INT_LEFT, Some(k))) if (0..32).contains(&k) => 1 << k,
-            _ => 1,
-        }
-    };
+    // Keep a displacement and a divisor across distributed arithmetic. One
+    // shared budget bounds the entire expression, not each side of an ADD;
+    // `walk.1` records that a scalar merge contributed its unmodeled step.
+    fn grid(data: &Funcdata, value: Option<VarnodeId>, width: int4, walk: &mut (usize, bool)) -> (i64, i64, bool) {
+        let Some(left) = walk.0.checked_sub(1) else { return (0, 1, false) };
+        walk.0 = left;
+        let Some(node) = value.and_then(|value| data.vbank().get(value)) else { return (0, 1, false) };
+        let bytes = node.get_size().clamp(1, 8);
+        let shift = 64 - 8 * bytes as u32;
+        let signed = |value: i64| (value << shift) >> shift;
+        if node.is_constant() { return (signed(node.get_offset() as i64), 0, true); }
+        let Some(op) = node.get_def().and_then(|id| data.obank().get(id)) else { return (0, 1, true) };
+        let result = match op.code() {
+            OpCode::CPUI_MULTIEQUAL => {
+                walk.1 = true;
+                (0, 1, true)
+            }
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_SEXT | OpCode::CPUI_INT_ZEXT => {
+                let result = grid(data, op.get_in(0), width, walk);
+                if result.1 == 0 && op.code() == OpCode::CPUI_INT_ZEXT {
+                    let size = op.get_in(0).and_then(|value| data.vbank().get(value))
+                        .map_or(8, |node| node.get_size().clamp(1, 8));
+                    let shift = 64 - 8 * size as u32;
+                    (((result.0 as u64) << shift >> shift) as i64, 0, result.2)
+                } else { result }
+            }
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {
+                let (a, sa, ka) = grid(data, op.get_in(0), width, walk);
+                let (b, sb, kb) = grid(data, op.get_in(1), width, walk);
+                (if op.code() == OpCode::CPUI_INT_ADD { a.wrapping_add(b) } else { a.wrapping_sub(b) }, gcd(sa, sb), ka && kb)
+            }
+            OpCode::CPUI_INT_MULT => {
+                let (a, sa, ka) = grid(data, op.get_in(0), width, walk);
+                let (b, sb, kb) = grid(data, op.get_in(1), width, walk);
+                if sa == 0 { (a.wrapping_mul(b), a.wrapping_mul(sb), ka && kb) }
+                else if sb == 0 { (a.wrapping_mul(b), b.wrapping_mul(sa), ka && kb) }
+                else { (0, 1, false) }
+            }
+            OpCode::CPUI_INT_LEFT => {
+                let (amount, step, known) = grid(data, op.get_in(1), width, walk);
+                if step != 0 || !(0..8 * bytes as i64).contains(&amount) { return (0, 1, false); }
+                let (offset, stride, input_known) = grid(data, op.get_in(0), width, walk);
+                (offset.wrapping_shl(amount as u32), stride.wrapping_shl(amount as u32), known && input_known)
+            }
+            OpCode::CPUI_INT_2COMP | OpCode::CPUI_INT_NEGATE => {
+                let (offset, stride, known) = grid(data, op.get_in(0), width, walk);
+                let offset = offset.wrapping_neg();
+                (if op.code() == OpCode::CPUI_INT_NEGATE { offset.wrapping_sub(1) } else { offset }, stride, known)
+            }
+            _ => return (0, 1, false),
+        };
+        if result.1 == 0 { return (signed(result.0), 0, result.2); }
+        // Narrow arithmetic can wrap before it is widened to an address.
+        if bytes < width && bytes < 8 {
+            (result.0, gcd(result.1, 1i64 << (8 * bytes)), result.2)
+        } else { result }
+    }
+    let width = family.first().and_then(|value| data.vbank().get(*value)).map_or(8, |node| node.get_size());
+    let mut complete = true;
+    let mut loose: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+    let mut edges: Vec<(VarnodeId, VarnodeId)> = Vec::new();
     let mut pointers: Vec<(OpId, VarnodeId, VarnodeId, bool)> = Vec::new();
     while let Some(v) = work.pop() {
         budget -= 1;
@@ -865,6 +1001,7 @@ pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<
         for r in node.descend_iter() {
             let Some(o) = data.obank().get(r) else { continue };
             let out = o.get_out();
+            let mut via = (32, false);
             let next = match o.code() {
                 OpCode::CPUI_LOAD if o.get_in(1) == Some(v) => {
                     if let Some(out) = out {
@@ -880,29 +1017,37 @@ pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<
                 }
                 OpCode::CPUI_INT_ADD => {
                     let other = if o.get_in(0) == Some(v) { o.get_in(1) } else { o.get_in(0) };
-                    match constant(other) {
-                        Some(k) => Some((c.wrapping_add(k), stride)),
-                        None => Some((c, gcd(stride, step_of(other)))),
-                    }
+                    let (offset, step, known) = grid(data, other, width, &mut via);
+                    complete &= known;
+                    Some((c.wrapping_add(offset), gcd(stride, step)))
                 }
                 OpCode::CPUI_INT_SUB if o.get_in(0) == Some(v) => {
-                    constant(o.get_in(1)).map(|k| (c.wrapping_sub(k), stride)).or(Some((c, 1)))
+                    let (offset, step, known) = grid(data, o.get_in(1), width, &mut via);
+                    complete &= known;
+                    Some((c.wrapping_sub(offset), gcd(stride, step)))
                 }
                 OpCode::CPUI_PTRSUB if o.get_in(0) == Some(v) => {
-                    constant(o.get_in(1)).map(|k| (c.wrapping_add(k), stride)).or(Some((c, 1)))
+                    let (offset, step, known) = grid(data, o.get_in(1), width, &mut via);
+                    complete &= known;
+                    Some((c.wrapping_add(offset), gcd(stride, step)))
                 }
                 OpCode::CPUI_PTRADD if o.get_in(0) == Some(v) => {
-                    let elsize = constant(o.get_in(2)).unwrap_or(1);
-                    match constant(o.get_in(1)) {
-                        Some(k) => Some((c.wrapping_add(k.wrapping_mul(elsize)), stride)),
-                        None => Some((c, gcd(stride, elsize))),
-                    }
+                    let elsize = constant(o.get_in(2));
+                    complete &= elsize.is_some();
+                    let elsize = elsize.unwrap_or(1);
+                    let (offset, step, known) = grid(data, o.get_in(1), width, &mut via);
+                    complete &= known;
+                    Some((c.wrapping_add(offset.wrapping_mul(elsize)), gcd(stride, step.wrapping_mul(elsize))))
                 }
                 OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => Some((c, stride)),
                 OpCode::CPUI_INDIRECT if o.get_in(0) == Some(v) => Some((c, stride)),
                 _ => None,
             };
             let (Some((nc, ns)), Some(out)) = (next, out) else { continue };
+            if via.1 {
+                loose.insert(out);
+            }
+            edges.push((v, out));
             match place.get(&out).copied() {
                 None => {
                     place.insert(out, (nc, ns));
@@ -918,15 +1063,27 @@ pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<
             }
         }
     }
+    if !loose.is_empty() {
+        edges.sort_unstable();
+        let mut stack: Vec<VarnodeId> = loose.iter().copied().collect();
+        while let Some(v) = stack.pop() {
+            let at = edges.partition_point(|e| e.0 < v);
+            for &(_, to) in edges[at..].iter().take_while(|e| e.0 == v) {
+                if loose.insert(to) {
+                    stack.push(to);
+                }
+            }
+        }
+    }
     let accesses = pointers
         .into_iter()
         .filter_map(|(op, ptr, value, store)| {
             let (at, stride) = place[&ptr];
             let size = data.vbank().get(value)?.get_size();
-            Some(Access { op, value, at, stride, size, store })
+            Some(Access { op, value, at, stride, size, store, loose: loose.contains(&ptr) })
         })
         .collect();
-    Some((accesses, place.into_values().collect()))
+    Some((accesses, place.into_values().collect(), complete))
 }
 
 enum Member {
@@ -1008,10 +1165,28 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
     {
         let width = pointee.get_align_size() as i64;
         let family = with_sibling_loads(data, family);
-        let Some((accesses, _)) = accesses_through(data, &family) else { return true };
-        return accesses.iter().any(|a| {
+        let Some((accesses, _, complete)) = accesses_through(data, &family) else { return true };
+        if accesses.iter().any(|a| {
             a.store && a.size as i64 > width && data.vbank().get(a.value).is_some_and(|n| n.is_constant())
-        });
+        }) {
+            return true;
+        }
+        if width <= 1 || !complete {
+            return false;
+        }
+        let byte_cursor = |a: &Access| a.size == 1 && a.stride.rem_euclid(width) != 0;
+        let grid = |a: &Access| if a.loose { gcd(a.stride, width) } else { width };
+        // Reading an object's byte view or copying bytes into it does not
+        // establish its element type. Require a mutable byte cursor, with no
+        // whole-element access, before refusing the wider callee vote. A
+        // scalar merge's unmodeled step cannot place a wide access off-grid.
+        return accesses.iter().any(|a| !a.store && byte_cursor(a))
+            && accesses.iter().any(|a| a.store && byte_cursor(a))
+            && !accesses.iter().any(|a| {
+                a.size > 0 && a.size as i64 % width == 0
+                    && a.at.wrapping_add(base).rem_euclid(grid(a)) == 0
+                    && (a.loose || a.stride.rem_euclid(width) == 0)
+            });
     }
     let float = pointee.get_metatype() == type_metatype::TYPE_FLOAT;
     if !float
@@ -1028,13 +1203,13 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
     }
     let size = pointee.get_size() as i64;
     let family = with_sibling_loads(data, family);
-    let Some((accesses, places)) = accesses_through(data, &family) else { return true };
+    let Some((accesses, places, _)) = accesses_through(data, &family) else { return true };
     if size <= 0 {
         return !accesses.is_empty();
     }
     if !float
         && places.iter().any(|&(c, stride)| {
-            if stride == 0 { !(0..=size).contains(&c.wrapping_add(base)) } else { stride.abs() != size }
+            if stride == 0 { !(0..=size).contains(&c.wrapping_add(base)) } else { stride.unsigned_abs() != size as u64 }
         })
     {
         return true;
@@ -1042,11 +1217,11 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
     let mut floats: Vec<(&Access, Rc<Datatype>)> = Vec::new();
     for a in &accesses {
         let at = a.at.wrapping_add(base);
-        if a.stride % size != 0 || (!float && a.stride != 0 && a.stride.abs() != size) {
+        if a.stride % size != 0 || (!float && a.stride != 0 && a.stride.unsigned_abs() != size as u64) {
             return true;
         }
         let off = if float || a.stride != 0 { at.rem_euclid(size) } else { at };
-        if off < 0 || off + a.size as i64 > size {
+        if off < 0 || off + a.size as i64 > size || crate::kuna_structheadless::reads_filler(data, ct, off, a.size) {
             return true;
         }
         match member_at(&pointee, off, a.size) {
@@ -1063,7 +1238,7 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
             Member::Exact(t)
                 if !a.store
                     && crate::kuna_structheadless::types_a_pointer_as_a_word(data, ct, &t)
-                    && accesses_through(data, &value_family(data, a.value)).is_some_and(|(acc, _)| !acc.is_empty()) =>
+                    && accesses_through(data, &value_family(data, a.value)).is_some_and(|(acc, _, _)| !acc.is_empty()) =>
             {
                 return true;
             }
@@ -1181,7 +1356,7 @@ pub(crate) fn moves_integers_beside(data: &Funcdata, load: OpId, size: int4) -> 
             _ => break,
         }
     }
-    let Some((accesses, _)) = accesses_through(data, &value_family(data, base)) else { return true };
+    let Some((accesses, _, _)) = accesses_through(data, &value_family(data, base)) else { return true };
     accesses.iter().filter(|a| a.op != load && a.size == size).any(|a| carries_an_integer(data, a.value))
 }
 
@@ -1303,15 +1478,14 @@ pub enum Decline {
     VoidVoid,
     /// The recovered prototype carries a `...`.
     ///
-    /// This is NOT the variadic rule, and must not be presented as one.
-    /// `FuncProto::is_dotdotdot` is only ever set from a DECLARED signature, and
-    /// a declared entry is rejected one branch earlier by [`Decline::Declared`],
-    /// so on a stripped image this variant cannot fire at all -- measured at
-    /// zero `variadic` declines across 878 parks on four binaries.  It stays as
-    /// the converter's own guard (`recovered_pieces` is public and is tested
-    /// standalone); what actually answers for a variadic on stripped input is
-    /// [`Decline::UnderRecovered`], which reads the register-save prologue in
-    /// the callee's own body.
+    /// This is NOT the whole variadic rule, and must not be presented as one.
+    /// `FuncProto::is_dotdotdot` is set from a DECLARED signature, which
+    /// [`Decline::Declared`] rejects one branch earlier, and on an x86-64
+    /// System V image from a register-save prologue `varargsave` folded
+    /// ([`crate::kuna_varargsave`]); such a prototype is declined here, so its
+    /// callers recover their own arguments.  A variadic whose prologue stays in
+    /// its body is answered by [`Decline::UnderRecovered`], which reads that
+    /// prologue in the callee's own body.
     Variadic,
     /// Model selection did not settle on a known prototype model, so the storage
     /// the parked types would be re-bound to is itself a guess.
@@ -1410,8 +1584,8 @@ pub struct Recovered {
 /// A recovered VOID return is not stated: `set_pieces` output-locks whatever the
 /// pieces name, and a locked void output removes the call's result at every
 /// site, so a caller reading the return register would read a value nothing
-/// writes.  The parked list is a FLOOR (`first_var_arg_slot` past the recovered
-/// parameters): a closed list skips `init_active_input` for the locked call spec
+/// writes.  The parked list is a FLOOR (an open tail, [`parked_tail`]): a closed
+/// list skips `init_active_input` for the locked call spec
 /// and deletes every argument past the parked ones, while a variable tail keeps
 /// the caller's own recovery on (`coreaction_protos.rs`, `if !inputlocked ||
 /// varargs`).
@@ -1440,10 +1614,12 @@ pub fn recovered_pieces(
         outtype,
         intypes: Vec::new(),
         innames: Vec::new(),
-        first_var_arg_slot: nparams,
+        first_var_arg_slot: PrototypePieces::RECOVERED_INPUT_TAIL,
         output_storage: None,
         input_storage: Vec::new(),
         kuna_library_names: None,
+        kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut storage: Vec<(Address, int4)> = Vec::new();
     for i in 0..nparams {
@@ -1556,7 +1732,7 @@ fn next_slot_storage(pieces: &PrototypePieces, arch: &Architecture) -> Option<(A
 /// entry walk cannot speak about at all.
 ///
 /// Dropping a real parameter is the cheap direction here and only because the
-/// parked list is a FLOOR (`first_var_arg_slot`): the caller still recovers
+/// parked list is a FLOOR ([`parked_tail`]): the caller still recovers
 /// whatever it passes past the stated prefix, so an under-stated tail costs a
 /// type on that slot, while an over-stated one fabricates an argument.  Only
 /// the tail is trimmed: removing an interior parameter would leave a hole the
@@ -1592,9 +1768,10 @@ fn trim_unjustified_tail(
 /// the register its next argument would arrive in?
 ///
 /// This is the guard `Decline::Variadic` cannot be: `FuncProto::is_dotdotdot`
-/// is only ever set from a DECLARED signature, and a declared entry never
-/// reaches the policy at all ([`Decline::Declared`] fires first), so on a
-/// stripped image it can never fire.  A body-level read of the next argument
+/// is set only from a DECLARED signature, which never reaches the policy at
+/// all ([`Decline::Declared`] fires first), or from a prologue `varargsave`
+/// folded, so a stripped variadic whose prologue stays in its body never
+/// carries it.  A body-level read of the next argument
 /// register is the shape that CAN, and it is what both dangerous populations
 /// look like from the outside: a SysV variadic's register-save prologue
 /// (`test al,al; movaps %xmm0,0x50(%rsp); ...`) reads every argument register
@@ -1669,8 +1846,7 @@ fn slot_is_read(
 /// are all parked in the same slot, and every one of them is a stated fact that
 /// outranks a recovered guess.
 ///
-/// The parked list is always a FLOOR -- `first_var_arg_slot` marks the first
-/// slot past the recovered parameters as the start of a variable tail -- because
+/// The parked list always leaves room for more inputs after its fixed prefix, because
 /// a closed list is answered entirely from the parked parameters and truncates
 /// every call that passes more.  Closing it where the entry walk decoded the
 /// callee's whole body (every path ending at a `RETURN`, so "no other argument
@@ -1710,7 +1886,15 @@ pub fn park_recovered(
             }
             _ => (Vec::new(), Vec::new()),
         };
-        let stated = Stated { arity_sound, output, result, vararg_tail, reads, passes };
+        let priors = data.kuna_headless_priors().to_vec();
+        let made = storage
+            .iter()
+            .zip(pieces.intypes.iter())
+            .map(|((addr, size), ct)| {
+                data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
+            })
+            .collect();
+        let stated = Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes };
         return state_recovered_types(arch, entry, pieces, storage, stated);
     }
     let mut trimmed = 0usize;
@@ -1727,7 +1911,7 @@ pub fn park_recovered(
     if pieces.intypes.is_empty() && pieces.outtype.is_none() {
         return Err(Decline::VoidVoid);
     }
-    pieces.first_var_arg_slot = pieces.intypes.len() as int4;
+    pieces.first_var_arg_slot = parked_tail(arch, &pieces);
     match model_storage(&pieces, arch) {
         None => return Err(Decline::StorageUnderivable),
         Some(model) if model != storage => return Err(Decline::NonCanonicalStorage),
@@ -1736,6 +1920,21 @@ pub fn park_recovered(
     pieces.output_storage = crate::kuna_vfpvariadic::parked_output(data.get_arch(), &pieces);
     arch.set_function_prototype_pieces_at(entry, pieces.clone());
     Ok(Recovered { pieces, trimmed })
+}
+
+/// The open tail a parked list states.  A MIPS model whose variadic rules
+/// move a fixed parameter of the list (O64 passes every float of a variadic
+/// call in the GPRs) parks it as [`PrototypePieces::RECOVERED_INPUT_TAIL`],
+/// which keeps the prefix in the fixed-argument storage it was recovered in.
+/// Every other list starts a variadic tail past the recovered parameters.
+fn parked_tail(arch: &Architecture, pieces: &PrototypePieces) -> int4 {
+    let variadic = PrototypePieces { first_var_arg_slot: pieces.intypes.len() as int4, ..pieces.clone() };
+    let fixed = PrototypePieces { first_var_arg_slot: PrototypePieces::RECOVERED_INPUT_TAIL, ..pieces.clone() };
+    if arch.archid.starts_with("MIPS:") && model_storage(&variadic, arch) != model_storage(&fixed, arch) {
+        fixed.first_var_arg_slot
+    } else {
+        variadic.first_var_arg_slot
+    }
 }
 
 /// (kuna `callbacktype`) Does the body of `entry` read the argument register
@@ -1785,8 +1984,6 @@ fn arity_claim_sound(
     pieces: &PrototypePieces,
     storage: &[(Address, int4)],
 ) -> bool {
-    let closed = crate::kuna_armfloatreturn::closed_recovery(arch, pieces);
-    let pieces = &*closed;
     let Some(facts) = entry_facts(arch, entry) else { return false };
     if !storage.iter().all(|(a, _)| crate::kuna_calleearitybody::is_register(a)) {
         return false;
@@ -1796,11 +1993,25 @@ fn arity_claim_sound(
     if next_read || ends_at_the_register_boundary(storage.last(), next) {
         return false;
     }
-    matches!(model_storage(pieces, arch), Some(model) if model == storage)
+    // An arity claim must also account for a possible variadic prologue. Only
+    // the image-backed VFP recovery proves its FP inputs use the fixed ABI.
+    let variadic;
+    let candidate = if crate::kuna_armfloatreturn::applies(arch) || crate::kuna_armfloatargs::applies(arch) {
+        pieces
+    } else {
+        variadic = PrototypePieces {
+            first_var_arg_slot: pieces.intypes.len() as int4,
+            ..pieces.clone()
+        };
+        &variadic
+    };
+    matches!(model_storage(candidate, arch), Some(model) if model == storage)
 }
 
 /// What [`park_recovered`] states beside the parameter types.
 struct Stated {
+    priors: Vec<(Address, int4, Rc<Datatype>)>,
+    made: Vec<bool>,
     arity_sound: bool,
     output: Option<(Address, int4, Rc<Datatype>)>,
     result: Option<(Address, int4)>,
@@ -1873,7 +2084,7 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { arity_sound, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -1887,7 +2098,7 @@ fn state_recovered_types(
         return Err(Decline::InvalidStorage);
     };
     arch.kuna_protoorder_types
-        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes }));
+        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, priors, made }));
     Ok(Recovered { pieces, trimmed: 0 })
 }
 

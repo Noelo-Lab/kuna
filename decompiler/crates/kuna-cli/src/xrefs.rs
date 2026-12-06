@@ -29,8 +29,9 @@
 //! instruction makes it; those are the separate `pointer` rows
 //! ([`kuna_analysis::loader::kuna_dataptrs`]), taken from the image's own
 //! rebase/relocation metadata, never merged into the instruction rows, and
-//! reported with the metadata that listed them (`data_refs_coverage`, `none`
-//! for an image that lists no pointer relocations).
+//! reported with how much of that metadata they cover (`data_refs_coverage`:
+//! the source for a complete list, else `partial`, `unsupported` or `none`,
+//! with `data_refs_reason` saying why).
 //!
 //! `coverage` says what the walk examined: whether it decoded the queried
 //! address, the section that address is in, and the called code it did not
@@ -41,12 +42,16 @@
 //! code there is an answer, and one about bytes nobody decoded says so.
 
 
+mod java;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use kuna_analysis::listing::kuna_unflaggedcode::{
     declared_data, declared_function, named_at, placement, Placement, UnflaggedSection,
 };
 use kuna_analysis::listing::xrefs::{Xref, XrefIndex, XrefKind};
+use kuna_analysis::loader::kuna_dataptrs::Coverage as PointerCoverage;
+use kuna_analysis::loader::kuna_kernelcache::FilesetMap;
 use kuna_console::engine::{ConsoleProgram, EntryLookupError, EntrySelector};
 
 use crate::args::take_value as take;
@@ -85,6 +90,7 @@ struct XrefArgs {
     instructions: bool,
     /// Report the data-held `pointer` rows: no `--kind`, or one naming it.
     pointers: bool,
+    java: bool,
     options: Vec<(String, String)>,
     mode: Option<String>,
     slice: Option<String>,
@@ -214,6 +220,9 @@ pub fn run(argv: &[String]) -> i32 {
     }
 }
 
+/// The mode a query without `--mode` loads under; [`query`] says why it is not `auto`.
+pub(crate) const DEFAULT_MODE: &str = "reliable";
+
 /// Load, index, resolve, and render — the whole command in one pass.
 fn query(args: &XrefArgs) -> Result<String, String> {
     // A reference query is not a decompile, so `--mode` is NOT resolved through
@@ -225,7 +234,7 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     // already has). On a 466 KB obfuscated i386 image they were 1.08 s and 0.58 s
     // of a 3.2 s answer that is byte-identical without them. `--mode aggressive`
     // still asks for the full bundle explicitly.
-    let mode = Some(args.mode.as_deref().unwrap_or("reliable"));
+    let mode = Some(args.mode.as_deref().unwrap_or(DEFAULT_MODE));
     let options = mode_options_for_binary(mode, &args.binary, args.options.clone())?;
     // The query driver bundle: `xrefs` enumerates entries and walks them itself,
     // so it takes no Listing-tier injection at all — the discovery seeds the
@@ -254,7 +263,7 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     // message `load_program` would have given it.
     std::fs::canonicalize(&args.binary)
         .map_err(|_| format!("binary not found: {}", args.binary))?;
-    let bytes = crate::image::image_bytes(
+    let (bytes, fileset) = crate::image::image_bytes_and_fileset(
         &args.binary,
         kuna_analysis::loader::macho_fat::slice_pref(args.slice.as_deref(), args.target.as_deref()),
     )?;
@@ -269,6 +278,18 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         arm: prog.description().starts_with("ARM"),
         unflagged: unflagged.iter().map(|s| (s.start, s.end)).collect(),
     };
+    let java_only = !args.instructions && !args.pointers;
+    if args.direction == Direction::To
+        && (prog.arch().android_jni || java_only)
+        && java::is_method(&args.spec)
+    {
+        let calls = if args.java { java::to(&prog.arch().android_calls.java, &args.spec) } else { Vec::new() };
+        let target = Json::Object(vec![
+            ("kind".into(), Json::Str("java-method".into())),
+            ("key".into(), Json::Str(args.spec.clone())),
+        ]);
+        return Ok(java::report(args, prog.arch(), &names, target, &calls));
+    }
     let inventory: Vec<u64> = entries.iter().map(|e| e.addr.get_offset()).collect();
     let seeds = kuna_analysis::listing::xrefs::discovery_seeds(
         &file,
@@ -300,32 +321,42 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     );
 
     let target = resolve_target(&prog, &file, &index, &names, resolution.settle(&index)?);
+    let android_calls = std::rc::Rc::clone(&prog.arch().android_calls);
+    let java_calls = if args.java && args.direction == Direction::From {
+        java::from(&android_calls, target.addr, index.is_function_entry(target.addr) || names.at(target.addr).is_some())
+    } else { Vec::new() };
+    if java_only {
+        let target = function_json(target.name.as_deref().unwrap_or(&args.spec), target.addr);
+        return Ok(java::report(args, prog.arch(), &names, target, &java_calls));
+    }
     let proof_note = add_scoped_calls(args, &mut prog, &mut index, &entries, &target);
     warn_other_entries(&index, &names, &target);
     let unwalked = unwalked_code(&file, &index, &unflagged);
-    let mut coverage = coverage_of(&prog, &file, &index, &names, &target, args.direction, unwalked);
+    let mut coverage =
+        coverage_of(&prog, &file, &index, &names, &target, args.direction, unwalked, fileset.as_ref());
     coverage.notes.extend(proof_note);
-    for note in &coverage.notes {
-        eprintln!("note: {note}");
-    }
+    let function = index.is_function_entry(target.addr) || names.at(target.addr).is_some();
     let rows = match args.direction {
         // `--to` answers for the callable, not the literal address: an import
         // reached through a veneer and an IAT/GOT slot is one thing under two
         // names, and which of the two a call site happens to reference is not a
         // distinction the caller asked about (`XrefIndex::refs_to_class`).
         Direction::To => index.refs_to_class(&target.class),
-        Direction::From => {
-            if index.is_function_entry(target.addr) || names.at(target.addr).is_some() {
-                index.refs_from_function(target.addr)
-            } else {
-                index.refs_from_instruction(target.addr).iter().collect()
-            }
-        }
+        Direction::From if function => index.refs_from_function(target.addr),
+        Direction::From => index.refs_from_instruction(target.addr),
     };
     let rows: Vec<&Xref> = rows
         .into_iter()
         .filter(|r| args.instructions && (args.kinds.is_empty() || args.kinds.contains(&r.kind)))
         .collect();
+    if args.instructions {
+        coverage.unread = unread_tables(&prog, &file, &index, &target, (args.direction, function, rows.is_empty()));
+        let scope = (args.direction, function);
+        coverage.notes.extend(unread_tables_note(&prog, &index, &names, &target, scope, &coverage.unread));
+    }
+    for note in &coverage.notes {
+        eprintln!("note: {note}");
+    }
     let data = kuna_analysis::loader::kuna_dataptrs::data_pointers(&file, &bytes);
     let operands = matches!(
         object::Object::architecture(&file),
@@ -336,13 +367,18 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     } else {
         Vec::new()
     };
-    let data = DataRefs { coverage: data.coverage, rows: pointers };
+    let data = DataRefs { coverage: data.coverage, reason: data.reason, rows: pointers };
 
     Ok(if args.json {
-        let doc = result_json(args, &prog, &index, &names, &target, &rows, &data, &coverage);
+        let mut doc = result_json(args, &prog, &index, &names, &target, &rows, &data, &coverage);
+        if let Json::Object(fields) = &mut doc {
+            if !java_calls.is_empty() { fields.extend(java::fields(&java_calls, &names)); }
+        }
         format!("{}\n", dumps_indent2(&doc))
     } else {
-        render_text(args, &prog, &index, &names, &target, &rows, &data)
+        let mut text = render_text(args, &prog, &index, &names, &target, &rows, &data);
+        if !java_calls.is_empty() { text.push_str(&java::text_rows(&java_calls, &names)); }
+        text
     })
 }
 
@@ -426,6 +462,9 @@ struct Coverage {
     placement: Placement,
     /// [`unwalked_code`].
     unwalked: Vec<(u64, String)>,
+    /// [`unread_tables`].
+    unread: Vec<u64>,
+    call_destination_site: Option<u64>,
     notes: Vec<String>,
 }
 
@@ -459,6 +498,7 @@ fn unflagged_source(
     ranges
 }
 
+#[allow(clippy::too_many_arguments)]
 fn coverage_of(
     prog: &ConsoleProgram,
     file: &object::File,
@@ -467,16 +507,54 @@ fn coverage_of(
     target: &Target,
     direction: Direction,
     unwalked: Vec<(u64, String)>,
+    fileset: Option<&FilesetMap>,
 ) -> Coverage {
     let addr = target.addr;
     let decoded = index.is_decoded(if names.arm { addr & !1 } else { addr });
     let placement = placement(file, addr);
+    let elsewhere = fileset.and_then(|map| fileset_note(map, addr, direction));
     let mut notes = Vec::new();
     match direction {
-        Direction::From => notes.extend(source_note(file, index, addr, decoded, &placement)),
-        Direction::To => notes.extend(unwalked_note(prog, index, names, &unwalked)),
+        Direction::From => {
+            notes.extend(elsewhere.or_else(|| source_note(file, index, addr, decoded, &placement)))
+        }
+        Direction::To => {
+            notes.extend(elsewhere);
+            notes.extend(unwalked_note(prog, index, names, &unwalked));
+        }
     }
-    Coverage { decoded, placement, unwalked, notes }
+    let call_destination_site = index.stopped_direct_call_site(addr).filter(|_| {
+        direction == Direction::To
+            && names.at(addr).is_none()
+            && unwalked.iter().any(|(address, _)| *address == addr)
+            && declared_data(file, addr).is_none()
+    });
+    Coverage { decoded, placement, unwalked, unread: Vec::new(), call_destination_site, notes }
+}
+
+/// The note for an address of a kernel collection the loaded entry does not
+/// map: the walk decodes only the loaded entry, so nothing was decoded at an
+/// address another entry holds (`--from`), and the rows are only the loaded
+/// entry's references to it (`--to`).
+fn fileset_note(map: &FilesetMap, addr: u64, direction: Direction) -> Option<String> {
+    let loaded = map.loaded.as_str();
+    let owner = map.owner(addr);
+    if owner == Some(loaded) {
+        return None;
+    }
+    let consequence = match direction {
+        Direction::To => format!("only references made from {loaded} are listed"),
+        Direction::From => "nothing was decoded there, so no instruction references are listed".to_string(),
+    };
+    Some(match owner {
+        Some(other) => format!(
+            "0x{addr:x} is in the MH_FILESET entry {other}, not in {loaded}, the entry loaded: \
+             {consequence}; `--option kernelcache {other}` loads that entry"
+        ),
+        None => format!(
+            "0x{addr:x} is in no MH_FILESET entry's segments (the entry loaded is {loaded}): {consequence}"
+        ),
+    })
 }
 
 /// The call and jump targets in [`unflagged_sections`] the walk did not decode
@@ -609,6 +687,84 @@ fn unwalked_note(
     })
 }
 
+/// (kuna `unreadtable`) The computed jumps whose jump table the walk could not
+/// read ([`XrefIndex::unread_tables`]) that the answer may be missing code
+/// behind: for `--from` a function, the ones it dispatches from; for `--from`
+/// such a jump, that jump; for a `--to` that found nothing, every one in the
+/// image, since the reference asked about may be made from code only one of
+/// them reaches.
+fn unread_tables(
+    prog: &ConsoleProgram,
+    file: &object::File,
+    index: &XrefIndex,
+    target: &Target,
+    (direction, function, empty): (Direction, bool, bool),
+) -> Vec<u64> {
+    let arch = prog.arch();
+    match direction {
+        Direction::From if function => index.unread_tables(file, arch, Some(target.addr)),
+        Direction::From => index.function_containing(target.addr).map_or_else(Vec::new, |owner| {
+            index.unread_tables(file, arch, Some(owner)).into_iter().filter(|&at| at == target.addr).collect()
+        }),
+        Direction::To if empty => index.unread_tables(file, arch, None),
+        Direction::To => Vec::new(),
+    }
+}
+
+/// How many of [`unread_tables`]' jumps the note and `coverage.unread_tables`
+/// name; `coverage.unread_tables_count` counts them all.
+const UNREAD_LISTED: usize = 3;
+
+/// The `coverage.notes` sentence for [`unread_tables`]' `sites`.
+fn unread_tables_note(
+    prog: &ConsoleProgram,
+    index: &XrefIndex,
+    names: &EntryNames,
+    target: &Target,
+    (direction, function): (Direction, bool),
+    sites: &[u64],
+) -> Option<String> {
+    let (&first, _) = sites.split_first()?;
+    let spell = |at: u64| match owning_function(prog, index, names, at).filter(|_| direction == Direction::To) {
+        Some((_, name)) => format!("0x{at:x} in {name}"),
+        None => format!("0x{at:x}"),
+    };
+    let mut listed: Vec<String> = sites.iter().take(UNREAD_LISTED).map(|&at| spell(at)).collect();
+    if sites.len() > UNREAD_LISTED {
+        listed.push(format!("{} more", sites.len() - UNREAD_LISTED));
+    }
+    let one = sites.len() == 1;
+    let tables = if one {
+        "a jump table the walk could not read (its base or its bound is not proven)".to_string()
+    } else {
+        format!("{} jump tables the walk could not read (their base or bound is not proven)", sites.len())
+    };
+    let unreached = format!(
+        "code only {} was not decoded",
+        if one { "that jump reaches" } else { "those jumps reach" }
+    );
+    let at = listed.join(", ");
+    Some(match direction {
+        Direction::From if function => format!(
+            "{} dispatches through {tables}, at {at}: {unreached}, so references made there are not listed",
+            function_name(prog, index, names, target.addr),
+        ),
+        Direction::From => format!(
+            "0x{first:x} is a computed jump through {tables}: its targets were not decoded, so no jump to \
+             them is listed"
+        ),
+        Direction::To if one => format!(
+            "the computed jump at {at} dispatches through {tables}: {unreached}, so a reference made there \
+             is not in this answer"
+        ),
+        Direction::To => format!(
+            "{} computed jumps dispatch through jump tables the walk could not read (their base or bound is \
+             not proven), at {at}: {unreached}, so a reference made there is not in this answer",
+            sites.len()
+        ),
+    })
+}
+
 fn coverage_json(prog: &ConsoleProgram, index: &XrefIndex, names: &EntryNames, c: &Coverage) -> Json {
     let (section, code, executable) = match &c.placement {
         Placement::Code { section } => (section.clone(), Some(true), Some(true)),
@@ -640,16 +796,43 @@ fn coverage_json(prog: &ConsoleProgram, index: &XrefIndex, names: &EntryNames, c
                     .collect(),
             ),
         ),
+        ("unread_tables_count".into(), Json::Number(c.unread.len().to_string())),
+        (
+            "unread_tables".into(),
+            Json::Array(
+                c.unread
+                    .iter()
+                    .take(UNREAD_LISTED)
+                    .map(|&at| {
+                        Json::Object(vec![
+                            ("address".into(), Json::Number(at.to_string())),
+                            ("address_hex".into(), Json::Str(format!("0x{at:x}"))),
+                            ("function".into(), optional_function_json(owning_function(prog, index, names, at))),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         ("notes".into(), Json::Array(c.notes.iter().cloned().map(Json::Str).collect())),
     ])
 }
 
 // --- data-held pointers -----------------------------------------------------
 
-/// The data-held pointers the query answers, and the metadata that listed them.
+/// The data-held pointers the query answers, how much of the image's metadata
+/// they cover, and why not all of it when they do not.
 struct DataRefs {
-    coverage: kuna_analysis::loader::kuna_dataptrs::Coverage,
+    coverage: PointerCoverage,
+    reason: Option<String>,
     rows: Vec<DataRef>,
+}
+
+impl DataRefs {
+    /// The metadata each row came from: the source of a complete or partial
+    /// list.
+    fn source(&self) -> &'static str {
+        self.coverage.source().map_or(self.coverage.as_str(), |source| source.as_str())
+    }
 }
 
 /// One stored pointer: the word's address, the address it holds, and the names
@@ -827,8 +1010,13 @@ fn resolve_target(
         if by_name { index.export_alias_class(file, addr) } else { index.alias_class(addr) };
     let name = name.or_else(|| name_at(prog, index, names, addr)).or(fallback);
     if by_name && prog.arch().analysis_ppc32picimports.scoped() {
-        class.extend(prog.arch().ppc32_pic_imports.values()
-            .filter(|s| Some(&s.name) == name.as_ref()).map(|s| s.address));
+        let slots = &prog.arch().ppc32_pic_imports;
+        if !slots.is_empty() && declared_function(file, addr).is_some() {
+            class.extend(kuna_analysis::loader::kuna_ppc32_imports::defined_slots(file, addr)
+                .filter(|slot| slots.contains_key(slot)));
+        } else {
+            class.extend(slots.values().filter(|s| Some(&s.name) == name.as_ref()).map(|s| s.address));
+        }
     }
     Target { addr, name, class, by_name }
 }
@@ -962,43 +1150,53 @@ fn result_json(
                         "to_function".into(),
                         optional_function_json(owning_function(prog, index, names, r.to)),
                     ),
-                    ("instruction".into(), Json::Str(r.instruction.clone())),
+                    ("instruction".into(), Json::Str(r.instruction.to_string())),
                 ])
             })
             .collect(),
     );
+    let mut target_fields = vec![
+        (
+            "name".into(),
+            target.name.clone().map(Json::Str).unwrap_or(Json::Null),
+        ),
+        ("address".into(), Json::Number(target.addr.to_string())),
+        ("address_hex".into(), Json::Str(format!("0x{:x}", target.addr))),
+        (
+            "aliases".into(),
+            Json::Array(
+                aliases(target)
+                    .into_iter()
+                    .map(|a| {
+                        function_json(
+                            &name_at(prog, index, names, a).unwrap_or_else(|| format!("0x{a:x}")),
+                            a,
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
+    ];
+    let calls_selected = args.instructions && (args.kinds.is_empty() || args.kinds.contains(&XrefKind::Call));
+    if let Some(site) = coverage.call_destination_site.filter(|_| calls_selected) {
+        target_fields.push((
+            "call_destination_candidate".into(),
+            Json::Object(vec![
+                ("reason".into(), Json::Str("unflagged_executable_section".into())),
+                ("call_site".into(), Json::Number(site.to_string())),
+                ("call_site_hex".into(), Json::Str(format!("0x{site:x}"))),
+            ]),
+        ));
+    }
     Json::Object(vec![
         ("binary".into(), Json::Str(args.binary.clone())),
-        (
-            "target".into(),
-            Json::Object(vec![
-                (
-                    "name".into(),
-                    target.name.clone().map(Json::Str).unwrap_or(Json::Null),
-                ),
-                ("address".into(), Json::Number(target.addr.to_string())),
-                ("address_hex".into(), Json::Str(format!("0x{:x}", target.addr))),
-                (
-                    "aliases".into(),
-                    Json::Array(
-                        aliases(target)
-                            .into_iter()
-                            .map(|a| {
-                                function_json(
-                                    &name_at(prog, index, names, a).unwrap_or_else(|| format!("0x{a:x}")),
-                                    a,
-                                )
-                            })
-                            .collect(),
-                    ),
-                ),
-            ]),
-        ),
+        ("target".into(), Json::Object(target_fields)),
         ("direction".into(), Json::Str(args.direction.as_str().to_string())),
         ("count".into(), Json::Number(rows.len().to_string())),
         ("coverage".into(), coverage_json(prog, index, names, coverage)),
         ("xrefs".into(), xrefs),
         ("data_refs_coverage".into(), Json::Str(data.coverage.as_str().to_string())),
+        ("data_refs_reason".into(), data.reason.clone().map_or(Json::Null, Json::Str)),
         ("data_refs_count".into(), Json::Number(data.rows.len().to_string())),
         ("data_refs".into(), data_refs_json(data)),
     ])
@@ -1022,7 +1220,7 @@ fn data_refs_json(data: &DataRefs) -> Json {
                     ("to_address_hex".into(), Json::Str(format!("0x{:x}", r.target))),
                     ("to_name".into(), name(&r.target_name)),
                     ("width".into(), Json::Number(r.width.to_string())),
-                    ("source".into(), Json::Str(data.coverage.as_str().to_string())),
+                    ("source".into(), Json::Str(data.source().to_string())),
                 ])
             })
             .collect(),
@@ -1061,7 +1259,7 @@ fn render_text(
     for a in aliases(target) {
         let (what, how) = if import.contains(&a) {
             ("import", "a forwarding veneer and the pointer slot it jumps through")
-        } else if index.veneer_slot(a).is_some() {
+        } else if index.veneer_slot(a).is_some() || index.is_export_stub(target.addr, a) {
             ("export", "its own PLT stub")
         } else {
             ("export", "the GOT slot its PLT stub jumps through")
@@ -1097,15 +1295,30 @@ fn render_text(
             }
         }
     }
-    if !data.rows.is_empty() {
-        let plural = if data.rows.len() == 1 { "pointer" } else { "pointers" };
-        let _ = writeln!(
-            out,
-            "# {} data-held {plural} {} {label} ({})",
-            data.rows.len(),
-            args.direction.as_str(),
-            data.coverage.as_str()
-        );
+    let plural = if data.rows.len() == 1 { "pointer" } else { "pointers" };
+    let direction = args.direction.as_str();
+    let reason = data.reason.as_deref().unwrap_or("-");
+    match data.coverage {
+        PointerCoverage::Partial(source) if args.pointers => {
+            let _ = writeln!(
+                out,
+                "# {} data-held {plural} {direction} {label} ({}, partial: {reason})",
+                data.rows.len(),
+                source.as_str()
+            );
+        }
+        PointerCoverage::Unsupported if args.pointers => {
+            let _ = writeln!(out, "# data-held pointers {direction} {label} not listed (unsupported: {reason})");
+        }
+        _ if !data.rows.is_empty() => {
+            let _ = writeln!(
+                out,
+                "# {} data-held {plural} {direction} {label} ({})",
+                data.rows.len(),
+                data.coverage.as_str()
+            );
+        }
+        _ => {}
     }
     for r in &data.rows {
         let named = |n: &Option<String>| n.clone().unwrap_or_else(|| "-".into());
@@ -1167,6 +1380,7 @@ fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
     let mut json = false;
     let mut kinds: Vec<XrefKind> = Vec::new();
     let mut pointer_kind = false;
+    let mut java_kind = false;
     let mut options: Vec<(String, String)> = Vec::new();
     let mut mode: Option<String> = None;
     let mut slice: Option<String> = None;
@@ -1192,6 +1406,8 @@ fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
                 for k in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     if k.eq_ignore_ascii_case("pointer") {
                         pointer_kind = true;
+                    } else if k.eq_ignore_ascii_case("java-call") {
+                        java_kind = true;
                     } else {
                         kinds.push(parse_kind(k)?);
                     }
@@ -1221,8 +1437,10 @@ fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
 
     let binary = binary.ok_or("xrefs requires <binary>")?;
     let (direction, spec) = spec.ok_or("xrefs requires --to <target> or --from <target>")?;
-    let pointers = pointer_kind || kinds.is_empty();
-    let instructions = !pointer_kind || !kinds.is_empty();
+    let all = !pointer_kind && !java_kind && kinds.is_empty();
+    let pointers = pointer_kind || all;
+    let instructions = !kinds.is_empty() || all;
+    let java = java_kind || all || kinds.contains(&XrefKind::Call);
     Ok(XrefArgs {
         binary,
         spec,
@@ -1231,6 +1449,7 @@ fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
         kinds,
         instructions,
         pointers,
+        java,
         options,
         mode,
         slice,
@@ -1247,14 +1466,14 @@ fn parse_kind(k: &str) -> Result<XrefKind, String> {
         "data" => Ok(XrefKind::Data),
         "read" => Ok(XrefKind::Read),
         "write" => Ok(XrefKind::Write),
-        other => Err(format!("unknown --kind {other:?} (call, jump, data, read, write, pointer)")),
+        other => Err(format!("unknown --kind {other:?} (call, jump, data, read, write, pointer, java-call)")),
     }
 }
 
 fn usage() {
     eprintln!(
         "usage: kuna xrefs <binary> (--to <name|0xaddr> | --from <name|0xaddr>) [--json] \\\n\
-         \x20                  [--kind call,jump,data,read,write,pointer] [--mode auto|reliable|aggressive|fast] \\\n\
+         \x20                  [--kind call,jump,data,read,write,pointer,java-call] [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                  [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \n\
          --to    everything that references the target (call sites, branches, data references).\n\
@@ -1262,12 +1481,18 @@ fn usage() {
          \x20       IAT/GOT slot it jumps through -- and both answer the same; target.aliases\n\
          \x20       names the other one. A name also answers over the export's own PLT stub\n\
          \x20       when the library calls it through one.\n\
+         On Android ELF, --to 'Ldemo/Player;->seek(I)V' lists native calls to that Java lookup.\n\
          --from  everything the target references (its callees and the data it touches)\n\
          \n\
          `pointer` rows are words the image stores in its data that hold the target's\n\
          address (--to) or that lie in the target (--from), as its rebase/relocation\n\
-         metadata lists them; data_refs_coverage names that metadata, `none` when the\n\
-         image lists no pointer relocations (a non-PIE ELF).\n\
+         metadata lists them. data_refs_coverage names that metadata when kuna read\n\
+         all of it (chained-fixups, rebase-opcodes, dynamic-relocations,\n\
+         base-relocations); otherwise it is `partial` (some of it could not be read;\n\
+         the rows are the rest), `unsupported` (metadata kuna does not read, such as a\n\
+         MIPS image's or a relocatable object's) or `none` (the image keeps none, as a\n\
+         non-PIE ELF), and data_refs_reason says why. Only a complete list that is\n\
+         empty means no stored pointer holds the address.\n\
          \n\
          An explicit --from source in memory the image maps executable is decoded even\n\
          when its section is not marked as code (a function in __TEXT,__const), if\n\
@@ -1275,10 +1500,10 @@ fn usage() {
          says whether the target was decoded, its section, and the called code the\n\
          walk did not decode (unwalked), with notes also printed on stderr.\n\
          \n\
-         --json emits {{binary,target:{{name,address,address_hex,aliases}},direction,count,\n\
+         --json emits {{binary,target:{{name,address,address_hex,aliases,call_destination_candidate?}},direction,count,\n\
          coverage:{{decoded,section,code_section,executable,unwalked,notes}},\n\
          xrefs:[{{address,address_hex,kind,from_function,to_function,instruction,..}}],\n\
-         data_refs_coverage,data_refs_count,data_refs:[{{kind,from_address,from_name,\n\
+         data_refs_coverage,data_refs_reason,data_refs_count,data_refs:[{{kind,from_address,from_name,\n\
          to_address,to_name,width,source,..}}]}};\n\
          without it, one tab-separated row each."
     );

@@ -537,11 +537,8 @@ impl RulePtrsubUndo {
         use crate::kuna_thumbfuncptr::{
             kuna_preserve_thumb_funcptr, ThumbPtrTypeFacts, ThumbSubTypeFact,
         };
-        let arch = data.get_arch();
-        let funcptr_align = arch.funcptr_align;
-        // Mirror the C++ short-circuit: `!preserve_thumb_funcptr || funcptr_align
-        // == 0` -> false, before any type query.
-        if !arch.preserve_thumb_funcptr || funcptr_align == 0 {
+        let funcptr_align = data.get_arch().funcptr_align;
+        if funcptr_align == 0 {
             return false;
         }
         // Require TYPE_PTR -> TYPE_SPACEBASE.
@@ -578,7 +575,6 @@ impl RulePtrsubUndo {
             sub,
         };
         kuna_preserve_thumb_funcptr(
-            arch.preserve_thumb_funcptr,
             funcptr_align,
             val,
             extra,
@@ -617,9 +613,9 @@ impl Rule for RulePtrsubUndo {
         }
         //   return 0;  -- (kuna) GH-8471
         // A pointer to a Thumb function carries the mode bit in its LSB
-        // (`value = fn|1`).  When `option thumbfuncptr on` and the architecture
-        // has aligned function pointers (`funcptr_align != 0`), keep the
-        // `PTRSUB(fn) + 1` symbolic rather than collapsing it back to raw hex.
+        // (`value = fn|1`).  When the architecture has aligned function
+        // pointers (`funcptr_align != 0`), keep the `PTRSUB(fn) + 1` symbolic
+        // rather than collapsing it back to raw hex.
         // The predicate (`kuna_preserve_thumb_funcptr`) needs the resolved
         // TypeSpacebase::getSubType walk, which `is_ptrsub_matching_scope` already
         // routes through the function's scope; the global-symbol arm of
@@ -1413,6 +1409,13 @@ impl Rule for RulePieceStructure {
             let mut addr = &base_addr + node.get_type_offset() as i64;
             let vnsize = size(data, vn);
             if addr.renormalize(vnsize, data.get_arch().manage()).is_err() {
+                continue;
+            }
+            if addr.is_constant() {
+                if node.is_leaf() {
+                    let padding = data.new_constant(vnsize, addr.get_offset());
+                    let _ = data.op_set_input(node.get_op(), padding, node.get_slot());
+                }
                 continue;
             }
             // C++ `if (vn->getAddr() == addr) { if (!isLeaf || !separateSymbol) {...} }`
@@ -2349,7 +2352,7 @@ impl Rule for RuleDivOpt {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
-        if Self::recover_div3_double(op, data) {
+        if Self::recover_div3_double(op, data) || super::kuna_sdivpow2::recover(op, data) {
             return 1;
         }
         let (mut in_vn0, n, y, mut xsize, ext_opc) = match Self::find_form(data, op) {

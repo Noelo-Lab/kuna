@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 const SOURCE: &str = r#".text
 .globl frame_choice
@@ -54,7 +55,7 @@ fn conditional_store_remains_associated_with_its_return_load() {
         .arg(&source)
         .arg("-o")
         .arg(&object)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -66,7 +67,7 @@ fn conditional_store_remains_associated_with_its_return_load() {
         .arg(&object)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -77,19 +78,6 @@ fn conditional_store_remains_associated_with_its_return_load() {
         common::run_kuna(&["decompile", binary.to_str().unwrap(), "frame_choice"]);
     assert_eq!(status, 0, "{err}");
     assert!(body.contains("0x11"), "{body}");
-    let (before, err, status) = common::run_kuna(&[
-        "decompile",
-        binary.to_str().unwrap(),
-        "frame_choice",
-        "--option",
-        "calleepreserves",
-        "off",
-    ]);
-    assert_eq!(status, 0, "{err}");
-    assert!(
-        !before.contains("0x11"),
-        "control unexpectedly retains the conditional store: {before}"
-    );
     let code = format!("unsigned char Stackfffffffc;\nunsigned int frame_helper(void *frame, unsigned int continuation) {{ (void)frame; (void)continuation; return 29; }}\n{body}\nint main(void) {{ return frame_choice(0)!=17 || frame_choice(1)!=29 || frame_choice(-1)!=29; }}\n");
     let regenerated = source.with_extension("c");
     let executable = source.with_extension("exe");
@@ -104,7 +92,7 @@ fn conditional_store_remains_associated_with_its_return_load() {
                 .arg(&regenerated)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 output.status.success(),
@@ -112,7 +100,7 @@ fn conditional_store_remains_associated_with_its_return_load() {
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(
-                Command::new(&executable).status().unwrap().success(),
+                Command::new(&executable).capped_status().unwrap().success(),
                 "{compiler} {level}\n{code}"
             );
         }
@@ -128,7 +116,7 @@ fn conditional_store_remains_associated_with_its_return_load() {
             .arg(&source)
             .arg("-o")
             .arg(&object)
-            .status()
+            .capped_status()
             .unwrap()
             .success());
         assert!(Command::new("ld")
@@ -136,7 +124,7 @@ fn conditional_store_remains_associated_with_its_return_load() {
             .arg(&object)
             .arg("-o")
             .arg(&binary)
-            .status()
+            .capped_status()
             .unwrap()
             .success());
         let (body, err, status) =

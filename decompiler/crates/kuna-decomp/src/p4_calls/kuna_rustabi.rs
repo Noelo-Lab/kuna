@@ -163,9 +163,10 @@ const DISCRIMINANT_MASK: u64 = 0xff;
 /// The three values of `option rustabi`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RustAbiMode {
-    /// Never act (the shipped default): byte-identical to the pre-fix engine.
+    /// Never act: byte-identical to the pre-fix engine.
     Off,
-    /// Act only when the loader detected a rustc-produced image.
+    /// Act only when the loader detected a rustc-produced image (the shipped
+    /// default).
     Auto,
     /// Act regardless of the detected source language.
     Always,
@@ -401,7 +402,14 @@ pub struct CalleeReturnWrites {
     /// [`Self::proves_untouched_for`].
     through_mode_switch: bool,
     reads_nonreturn_memory: bool,
+    /// Did the body read memory not addressed from the stack pointer: a
+    /// `LOAD` through another pointer, or a direct operand (x86's
+    /// `mov eax,[rip+X]` lifts to a `ram` varnode)?
+    reads_offstack_memory: bool,
     writes_stack_outside_return: bool,
+    /// Did an incomplete walk stop at a returning direct call, with nothing
+    /// else unresolved up to that point?
+    stopped_at_call: bool,
 }
 
 impl CalleeReturnWrites {
@@ -456,6 +464,12 @@ impl CalleeReturnWrites {
         self.reads_nonreturn_memory
     }
 
+    /// Did the body read memory other than its own stack frame and incoming
+    /// stack arguments, through a `LOAD` or a direct memory operand?
+    pub fn reads_offstack_memory(&self) -> bool {
+        self.reads_offstack_memory
+    }
+
     pub fn stack_pointer_preserved_until_return(&self) -> bool {
         !self.writes_stack_outside_return
     }
@@ -463,6 +477,59 @@ impl CalleeReturnWrites {
     /// Did the walk complete? (Diagnostics and tests.)
     pub fn is_complete(&self) -> bool {
         self.complete
+    }
+
+    /// Did an incomplete walk stop at a returning direct call, with nothing
+    /// else unresolved on the paths it had read?
+    pub fn stopped_at_call(&self) -> bool {
+        self.stopped_at_call
+    }
+
+    /// The direct call targets the walk met, each with whether it was read as
+    /// a no-return call.
+    pub(crate) fn call_facts(&self) -> &[(Address, bool)] {
+        &self.call_facts
+    }
+
+    /// A complete, empty summary to fold bodies into with [`Self::absorb`].
+    pub(crate) fn empty_union() -> Self {
+        CalleeReturnWrites { complete: true, ..Default::default() }
+    }
+
+    /// Fold `other` into this summary, as one walk that read both bodies would
+    /// record them: the union of their facts, complete only if both are.
+    pub(crate) fn absorb(&mut self, other: &CalleeReturnWrites) {
+        for w in &other.writes {
+            if !self.writes.contains(w) {
+                self.writes.push(*w);
+            }
+        }
+        for s in &other.store_spaces {
+            if !self.store_spaces.contains(s) {
+                self.store_spaces.push(*s);
+            }
+        }
+        for t in &other.return_targets {
+            if !self.return_targets.contains(t) {
+                self.return_targets.push(*t);
+            }
+        }
+        for f in &other.call_facts {
+            if !self.call_facts.contains(f) {
+                self.call_facts.push(f.clone());
+            }
+        }
+        self.complete &= other.complete;
+        self.instructions += other.instructions;
+        self.through_mode_switch |= other.through_mode_switch;
+        self.reads_nonreturn_memory |= other.reads_nonreturn_memory;
+        self.reads_offstack_memory |= other.reads_offstack_memory;
+        self.writes_stack_outside_return |= other.writes_stack_outside_return;
+    }
+
+    /// Mark this summary as proving nothing by absence.
+    pub(crate) fn set_incomplete(&mut self) {
+        self.complete = false;
     }
 
     /// How many machine instructions the walk decoded.  A body of one is a bare
@@ -500,13 +567,23 @@ impl CalleeReturnWrites {
             return_targets: Vec::new(),
             through_mode_switch: false,
             reads_nonreturn_memory: false,
+            reads_offstack_memory: false,
             writes_stack_outside_return: false,
+            stopped_at_call: false,
         }
     }
 
     #[cfg(test)]
     pub fn reading_memory(mut self) -> Self {
         self.reads_nonreturn_memory = true;
+        self
+    }
+
+    /// This summary, as a walk that loaded through a pointer other than the
+    /// stack pointer would leave it.
+    #[cfg(test)]
+    pub fn reading_offstack_memory(mut self) -> Self {
+        self.reads_offstack_memory = true;
         self
     }
 
@@ -543,7 +620,9 @@ impl CalleeReturnWrites {
             return_targets: Vec::new(),
             through_mode_switch: false,
             reads_nonreturn_memory: false,
+            reads_offstack_memory: false,
             writes_stack_outside_return: false,
+            stopped_at_call: false,
         }
     }
 }
@@ -594,14 +673,19 @@ struct ProbeEmit {
     return_targets: Vec<(int4, u64, int4)>,
     store_spaces: Vec<int4>,
     loads: Vec<(kuna_num::pcoderaw::VarnodeData, kuna_num::pcoderaw::VarnodeData)>,
+    /// The stack-pointer registers, and the temporaries this instruction
+    /// computed from them.
+    stack: Vec<kuna_num::pcoderaw::VarnodeData>,
+    offstack_read: bool,
     return_inputs: Vec<kuna_num::pcoderaw::VarnodeData>,
     targets: Vec<Address>,
     ends_flow: bool,
     calls: Vec<Address>,
+    returning_calls: Vec<Address>,
     internal_branch: bool,
     unresolved: bool,
     /// The `swi` user-op id, when a Windows `int 0x29` is known to end the path
-    /// (`option fastfailnoreturn`, the gate the flow builder already applies).
+    /// (the gate the flow builder already applies).
     fastfail_swi: Option<u32>,
     /// The `setISAMode` user-op id (ARM, MIPS), which writes nothing.
     mode_switch: Option<u32>,
@@ -638,12 +722,14 @@ impl ProbeEmit {
         let mut facts = Vec::new();
         for target in self.calls.drain(..) {
             let terminal = no_return(&target);
-            facts.push((target, terminal));
             if terminal && !self.internal_branch {
                 self.ends_flow = true;
-            } else {
+            } else if terminal || self.internal_branch {
                 self.unresolved = true;
+            } else {
+                self.returning_calls.push(target.clone());
             }
+            facts.push((target, terminal));
         }
         facts
     }
@@ -701,6 +787,21 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
                 if sp.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR {
                     self.writes.push((sp.get_index(), o.offset, o.size as int4));
                 }
+            }
+        }
+        if !matches!(opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL) {
+            self.offstack_read |= vars.iter().any(|v| {
+                v.space.as_ref().is_some_and(|sp| sp.get_type() == spacetype::IPTR_PROCESSOR && sp.get_name() != "register")
+            });
+        }
+        let from_stack = match opc {
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_SUB => &vars[..vars.len().min(1)],
+            OpCode::CPUI_INT_ADD => vars,
+            _ => &[],
+        };
+        if let Some(o) = outvar.filter(|o| o.space.as_ref().is_some_and(|sp| sp.get_type() == spacetype::IPTR_INTERNAL)) {
+            if from_stack.iter().any(|v| self.stack.iter().any(|sp| Self::same_storage(sp, v))) {
+                self.stack.push(o.clone());
             }
         }
         match opc {
@@ -775,6 +876,7 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
             // (`Varnode::getSpaceFromConst`).
             OpCode::CPUI_LOAD => {
                 if let (Some(out), Some(ptr)) = (outvar, vars.get(1)) {
+                    self.offstack_read |= !self.stack.iter().any(|sp| Self::same_storage(sp, ptr));
                     self.loads.push((out.clone(), ptr.clone()));
                 } else { self.unresolved = true; }
             }
@@ -827,6 +929,36 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
 ) -> CalleeReturnWrites {
+    walk_body(tr, entry, userops, no_return, None).0
+}
+
+/// [`probe_callee_return_writes`] that reads past a returning direct call
+/// instead of stopping there, and lists the call targets it read past.
+///
+/// The summary covers only this body's own instructions: it is complete when
+/// every path reached a `RETURN` or a no-return call and nothing but returning
+/// direct calls was left unresolved, so what the listed callees write is
+/// still unknown. [`crate::p4_calls::kuna_callkeep`] answers for them. The
+/// walk stops, incomplete, at the first write to a `stop` range or `STORE`
+/// into its space: the caller asks only whether those stay untouched.
+pub(crate) fn probe_body_through_calls<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    userops: ProbeUserOps,
+    no_return: impl Fn(&Address) -> bool,
+    stop: &[(int4, u64, int4)],
+) -> (CalleeReturnWrites, Vec<Address>) {
+    walk_body(tr, entry, userops, no_return, Some(stop))
+}
+
+fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    userops: ProbeUserOps,
+    no_return: impl Fn(&Address) -> bool,
+    through_calls: Option<&[(int4, u64, int4)]>,
+) -> (CalleeReturnWrites, Vec<Address>) {
+    let mut nested: Vec<Address> = Vec::new();
     let mut res = CalleeReturnWrites {
         writes: Vec::new(),
         store_spaces: Vec::new(),
@@ -836,15 +968,17 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
         return_targets: Vec::new(),
         through_mode_switch: false,
         reads_nonreturn_memory: false,
+        reads_offstack_memory: false,
         writes_stack_outside_return: false,
+        stopped_at_call: false,
     };
     let Some(entry_space) = entry.get_space() else {
         res.complete = false;
-        return res;
+        return (res, nested);
     };
     if entry_space.get_type() != kuna_base::space::spacetype::IPTR_PROCESSOR {
         res.complete = false;
-        return res;
+        return (res, nested);
     }
     let return_stack: Vec<_> = ["ESP", "RSP"].iter()
         .filter_map(|name| tr.probe_register(name))
@@ -867,6 +1001,7 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
         }
         budget -= 1;
         let mut emit = ProbeEmit {
+            stack: return_stack.clone(),
             fastfail_swi: userops.fastfail_swi,
             mode_switch: userops.mode_switch,
             ..ProbeEmit::default()
@@ -879,9 +1014,18 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
             }
         };
         res.reads_nonreturn_memory |= !emit.loads.is_empty() && !emit.return_only_memory_reads(&return_stack);
+        res.reads_offstack_memory |= emit.offstack_read;
         res.writes_stack_outside_return |= emit.changes_stack_outside_return(&return_stack);
         res.call_facts.extend(emit.resolve_calls(&no_return));
         res.instructions += 1;
+        let hits_stop = through_calls.is_some_and(|stop| {
+            stop.iter().any(|&(sidx, soff, ssz)| {
+                emit.store_spaces.contains(&sidx)
+                    || emit.writes.iter().any(|&(idx, off, sz)| {
+                        idx == sidx && off < soff + ssz as u64 && soff < off + sz as u64
+                    })
+            })
+        });
         res.writes.append(&mut emit.writes);
         res.through_mode_switch |= emit.mode_switched;
         for t in emit.return_targets.drain(..) {
@@ -894,16 +1038,22 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
                 res.store_spaces.push(sp);
             }
         }
-        if emit.unresolved {
+        if emit.unresolved || hits_stop || (through_calls.is_none() && !emit.returning_calls.is_empty()) {
             res.complete = false;
+            res.stopped_at_call = !emit.unresolved && !hits_stop;
             break;
+        }
+        for target in emit.returning_calls.drain(..) {
+            if !nested.contains(&target) {
+                nested.push(target);
+            }
         }
         todo.append(&mut emit.targets);
         if !emit.ends_flow {
             todo.push(&at + len as i64);
         }
     }
-    res
+    (res, nested)
 }
 
 /// What a CALL site can conclude about a two-register call output.
@@ -996,17 +1146,6 @@ pub fn seed_callee_return_writes(
     arch: &mut crate::architecture::Architecture,
     data: &mut Funcdata,
 ) {
-    let mode = RustAbiMode::from_u8(arch.rust_abi);
-    let on = match mode {
-        RustAbiMode::Off => false,
-        RustAbiMode::Auto => arch.source_lang().is_rust(),
-        RustAbiMode::Always => true,
-    };
-    // `option callretpair` reaches the same call-output arm and needs the same
-    // callee evidence to veto a pair with, so it seeds the probe too.
-    if !on && !crate::p4_calls::kuna_callretpair::live_arch(arch) {
-        return;
-    }
     seed_callee_write_probe(arch, data);
 }
 
@@ -1021,22 +1160,16 @@ pub fn seed_callee_write_probe(
     arch: &mut crate::architecture::Architecture,
     data: &mut Funcdata,
 ) {
-    let userops = ProbeUserOps {
-        fastfail_swi: fastfail_swi_userop(arch),
-        mode_switch: arch
-            .userops
-            .get_op_by_name(MODE_SWITCH_USEROP.as_bytes())
-            .map(|uo| uo.get_index() as u32),
-    };
-    let mut entries: Vec<Address> = Vec::new();
+    let userops = probe_user_ops(arch);
+    let mut entries: Vec<(Address, int4)> = Vec::new();
     for i in 0..data.num_calls() {
         let e = data.get_call_specs(i).get_entry_address().clone();
         if e.is_invalid() {
             continue;
         }
-        entries.push(e);
+        entries.push((e, i));
     }
-    for e in entries {
+    for (e, i) in entries {
         let Some(sp) = e.get_space() else { continue };
         let key = (sp.get_index(), e.get_offset());
         let no_return = |target: &Address| crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, target);
@@ -1046,9 +1179,24 @@ pub fn seed_callee_write_probe(
             let probed = probe_callee_return_writes(arch.translate(), &e, userops, no_return);
             arch.kuna_callee_write_cache.insert(key, Rc::new(probed));
         }
-        if let Some(w) = arch.kuna_callee_write_cache.get(&key) {
-            data.kuna_set_callee_ret_writes(&e, Rc::clone(w));
+        if let Some(w) = arch.kuna_callee_write_cache.get(&key).map(Rc::clone) {
+            data.kuna_set_callee_ret_writes(&e, Rc::clone(&w));
+            if w.stopped_at_call {
+                let storage = crate::p4_calls::kuna_callkeep::return_storage(data, data.get_call_specs(i).proto());
+                crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops, &w, &storage);
+            }
         }
+    }
+}
+
+/// The user ops the callee-body walks read through on `arch`.
+pub(crate) fn probe_user_ops(arch: &crate::architecture::Architecture) -> ProbeUserOps {
+    ProbeUserOps {
+        fastfail_swi: fastfail_swi_userop(arch),
+        mode_switch: arch
+            .userops
+            .get_op_by_name(MODE_SWITCH_USEROP.as_bytes())
+            .map(|uo| uo.get_index() as u32),
     }
 }
 
@@ -1058,14 +1206,11 @@ const MODE_SWITCH_USEROP: &str = "setISAMode";
 /// The `swi` user-op id, when a Windows `int 0x29` in a probed callee body is
 /// known to end the path rather than to call somewhere the walk cannot read.
 ///
-/// The two gates are the flow builder's own (`decompile_drive`'s
-/// `is_fastfail_callind`): `option fastfailnoreturn` plus the compiler-spec
-/// component of the resolved language id, because `int 0x29` is `__fastfail` by
-/// Windows convention alone.
+/// The gate is the flow builder's own (`decompile_drive`'s
+/// `is_fastfail_callind`): the compiler-spec component of the resolved language
+/// id, because `int 0x29` is `__fastfail` by Windows convention alone.
 fn fastfail_swi_userop(arch: &crate::architecture::Architecture) -> Option<u32> {
-    if !arch.fastfail_noreturn
-        || !crate::kuna_fastfailnoreturn::archid_is_windows(arch.get_description())
-    {
+    if !crate::kuna_fastfailnoreturn::archid_is_windows(arch.get_description()) {
         return None;
     }
     arch.userops
@@ -1084,14 +1229,13 @@ fn fastfail_swi_userop(arch: &crate::architecture::Architecture) -> Option<u32> 
 /// the low half. The verdict comes from [`classify_call_output_pair`]. On
 /// `ScalarPair` the CALL gains a `join`-space output covering both registers,
 /// each half becomes a SUBPIECE of it inserted after the CALL, and the INDIRECT
-/// creations are destroyed. Returns `false` (changing nothing) when the gate is
-/// off, the classification declines, or the join address cannot be constructed.
+/// creations are destroyed. Returns `false` (changing nothing) when the
+/// classification declines or the join address cannot be constructed.
 ///
 /// [`ParamActive::join_pair_order`]: crate::fspec::ParamActive::join_pair_order
 ///
-/// Two options reach this arm: `option rustabi auto|always`, which also governs
-/// the producer-side pair, and the language-agnostic
-/// [`crate::p4_calls::kuna_callretpair`], which is the shipped default.
+/// The arm is open on every image ([`crate::p4_calls::kuna_callretpair`]);
+/// `option rustabi auto|always` also governs the producer-side pair.
 pub fn build_call_output_pair(
     callop: OpId,
     data: &mut Funcdata,
@@ -1100,9 +1244,6 @@ pub fn build_call_output_pair(
     callee_entry: Option<&Address>,
     order: (int4, int4),
 ) -> bool {
-    if !live(data) && !crate::p4_calls::kuna_callretpair::live(data) {
-        return false;
-    }
     if classify_call_output_pair(data, model, finalvn, callee_entry) != CallPairRepr::ScalarPair {
         return false;
     }

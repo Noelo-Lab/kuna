@@ -70,6 +70,20 @@ const SYM_ID_GLOBAL_TAG: u64 = 1u64 << 63;
 // =============================================================================
 
 impl HighContext for Funcdata {
+    fn high_has_foreign_member(
+        &self,
+        insts: &[VarnodeId],
+        lock_vn: VarnodeId,
+        lock_size: int4,
+    ) -> bool {
+        crate::funcdata::high_has_foreign_member_banks(
+            self.vbank(),
+            self.obank(),
+            insts,
+            lock_vn,
+            lock_size,
+        )
+    }
     fn vn_view(&self, vn: VarnodeId) -> VarnodeView {
         let v = self.vbank().get(vn).expect("vn_view: stale vn");
         let space_internal = v
@@ -87,6 +101,7 @@ impl HighContext for Funcdata {
             size: v.get_size(),
             type_: Rc::clone(v.get_type()),
             type_lock: v.is_type_lock(),
+            site_locked: v.is_site_locked(),
             merge_group: v.get_merge_group(),
             written: v.is_written(),
             def_time,
@@ -294,16 +309,35 @@ impl Funcdata {
     /// Refresh the (member-varnode) covers a HighVariable's cover read depends
     /// on, then re-derive the high's cover across the bank field-split.  The
     /// member-varnode rebuild (`Varnode::updateCover`) is the C++ side effect of
-    /// `HighVariable::updateCover` reading `vn->getCover()`.
+    /// `HighVariable::updateCover` reading `vn->getCover()`, which for a piece
+    /// of a VariableGroup includes the members of every piece it overlaps.
     fn refresh_high_cover(&mut self, high: HighVariableId) {
-        let members: Vec<VarnodeId> = {
-            match self.high_bank().get(high) {
-                Some(h) => (0..h.num_instances()).map(|i| h.get_instance(i)).collect(),
-                None => return,
+        self.sync_cover_dirty_highs();
+        let mut highs = vec![high];
+        if let Some(piece) = self.high_bank().high_piece_id(high) {
+            self.high_bank_mut().update_piece_intersections(piece);
+            for i in 0..self.high_bank().piece_num_intersection(piece) {
+                let other = self.high_bank().piece_get_intersection(piece, i);
+                if let Some(h) = other.and_then(|p| self.high_bank().piece_high(p)) {
+                    highs.push(h);
+                }
             }
-        };
-        for vn in members {
-            self.update_varnode_cover(vn);
+        }
+        for h in highs {
+            let members: Vec<VarnodeId> = match self.high_bank().get(h) {
+                Some(hv) => (0..hv.num_instances()).map(|i| hv.get_instance(i)).collect(),
+                None => continue,
+            };
+            let mut rebuilt = false;
+            for vn in members {
+                if self.vbank().get(vn).is_some_and(|v| v.is_cover_dirty_flag()) {
+                    self.update_varnode_cover(vn);
+                    rebuilt = true;
+                }
+            }
+            if rebuilt {
+                self.high_bank_mut().cover_dirty(h);
+            }
         }
         self.high_update_cover(high);
     }
@@ -338,12 +372,16 @@ fn copy_pair_writes(
         let (blk, point) = MergeContext::op_cover_point(data, op);
         writes.entry(blk).or_default().push(point);
     }
+    for op in super::kuna_overlapwrites::overlapping_writes(data, high) {
+        let (blk, point) = MergeContext::op_cover_point(data, op);
+        writes.entry(blk).or_default().push(point);
+    }
     writes
 }
 
 impl MergeContext for Funcdata {
     fn fpu_trunc_views_enabled(&self) -> bool {
-        self.get_arch().fpu_trunc_views && !self.kuna_fpu_trunc_views.is_empty()
+        !self.kuna_fpu_trunc_views.is_empty()
     }
     fn fpu_trunc_view_highs(&self, a: HighVariableId, b: HighVariableId) -> bool {
         self.kuna_fpu_trunc_views.iter().any(|id| {
@@ -383,6 +421,9 @@ impl MergeContext for Funcdata {
     }
     fn stack_copy_moves_write(&self, storage: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_stackvalueorder::moves_write(self, storage, value)
+    }
+    fn slot_load_sees_write(&self, slot: HighVariableId, value: HighVariableId) -> bool {
+        crate::p6_variables::kuna_slotloadorder::load_sees_write(self, slot, value)
     }
     fn high_is_input(&mut self, high: HighVariableId) -> bool {
         self.with_high_split(|hb, ctx| hb.get_mut(high).map(|h| h.is_input(ctx)).unwrap_or(false))
@@ -432,6 +473,12 @@ impl MergeContext for Funcdata {
     }
     fn bank_update_cover_for(&mut self, high: HighVariableId) {
         self.refresh_high_cover(high);
+    }
+    fn sync_cover_dirty(&mut self) {
+        self.sync_cover_dirty_highs();
+    }
+    fn vn_refresh_cover(&mut self, vn: VarnodeId) {
+        self.update_varnode_cover(vn);
     }
 
     // --- Bank-mediated piece introspection --------------------------------
@@ -658,6 +705,9 @@ impl MergeContext for Funcdata {
         // isolated cannot answer `true` from any of them, and the global arm
         // below is unconditionally `false`, so the whole scan is skippable —
         // see `ScopeLocal::has_isolated_symbols`.
+        if crate::kuna_isolated::holds(self, high) {
+            return true;
+        }
         if !self.get_scope_local().map(|lm| lm.has_isolated_symbols()).unwrap_or(false) {
             return false;
         }
@@ -752,6 +802,23 @@ impl MergeContext for Funcdata {
             .and_then(|v| v.get_addr().get_space())
             .map(|s| s.get_type() == spacetype::IPTR_INTERNAL)
             .unwrap_or(false)
+    }
+    fn vn_is_persist(&self, vn: VarnodeId) -> bool {
+        self.vbank().get(vn).is_some_and(|v| v.is_persist())
+    }
+    fn vn_stack_homes(&self, vn: VarnodeId) -> Vec<(u64, int4)> {
+        let Some(stack) = self.get_arch().manage().get_stack_space() else { return Vec::new() };
+        let on_stack = |a: &Address| a.get_space().is_some_and(|s| s.get_index() == stack.get_index());
+        let mut out = Vec::new();
+        if let Some(v) = self.vbank().get(vn).filter(|v| on_stack(v.get_addr())) {
+            out.push((v.get_offset(), v.get_size()));
+        }
+        for source in self.kuna_storage_sources(vn) {
+            if on_stack(&source.address) && !out.contains(&(source.address.get_offset(), source.size)) {
+                out.push((source.address.get_offset(), source.size));
+            }
+        }
+        out
     }
     fn vn_has_cover_flag(&self, vn: VarnodeId) -> bool {
         self.vbank().get(vn).map(|v| v.has_cover()).unwrap_or(false)
@@ -921,6 +988,9 @@ impl MergeContext for Funcdata {
         let pred = self.bblocks_ref().block(parent).get_in(slot);
         Funcdata::op_insert_end(self, copyop, pred);
     }
+    fn op_not_printed(&self, op: OpId) -> bool {
+        self.obank().get(op).is_some_and(|o| o.not_printed())
+    }
     fn op_mark_non_printing(&mut self, op: OpId) {
         self.op_mark_non_printing_pub(op);
     }
@@ -950,9 +1020,6 @@ impl MergeContext for Funcdata {
         self.obank().iter_alive().collect()
     }
 
-    fn kuna_tied_phi_trim(&self) -> bool {
-        self.get_arch().tied_phi_trim
-    }
     fn kuna_same_prior_variable(&self, a: HighVariableId, b: HighVariableId) -> Option<bool> {
         crate::kuna_stablenames::same_variable(self, a, b)
     }
@@ -1314,6 +1381,16 @@ impl MergeContext for Funcdata {
             }
         }));
     }
+    fn vn_is_padding_piece(&self, piece: VarnodeId, whole: VarnodeId, offset: int4) -> bool {
+        let Some(piece) = self.vbank().get(piece) else { return false; };
+        let Some(whole) = self.vbank().get(whole) else { return false; };
+        if !piece.is_constant() || whole.get_space().get_type() != spacetype::IPTR_JOIN {
+            return false;
+        }
+        let mut address = whole.get_addr() + i64::from(offset);
+        address.renormalize(piece.get_size(), self.get_arch().manage()).is_ok()
+            && address.is_constant() && address.get_offset() == piece.get_offset()
+    }
     fn gather_pieces(&self, vn: VarnodeId, base_offset: int4) -> Vec<(VarnodeId, int4)> {
         let def = match self.vbank().get(vn).and_then(|v| v.get_def()) {
             Some(d) => d,
@@ -1327,6 +1404,11 @@ impl MergeContext for Funcdata {
         // `(varnode, typeOffset)` in that exact order.
         stack
             .iter()
+            .filter(|node| {
+                !node.is_leaf() || !self.vn_is_padding_piece(
+                    node.get_varnode(self.obank()), vn, node.get_type_offset() - base_offset,
+                )
+            })
             .map(|n| (n.get_varnode(self.obank()), n.get_type_offset()))
             .collect()
     }

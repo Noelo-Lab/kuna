@@ -23,8 +23,9 @@
 //!
 //! ## The fingerprint gate (the FID full-hash-match discipline)
 //!
-//! A candidate is applied **only** when its own `pdb_information().guid/age`
-//! matches the PE's CodeView record. A MISMATCH (a stale / wrong / unrelated
+//! A candidate is applied **only** when its own GUID (`pdb_information().guid`)
+//! and age (the DBI stream's — see [`fingerprint_ok`] for why not the
+//! information stream's) match the PE's CodeView record. A MISMATCH (a stale / wrong / unrelated
 //! `.pdb`) or an ABSENT/unreadable file moves on to the next candidate, and an
 //! exhausted list emits nothing. This is the exact "never apply the wrong external
 //! knowledge" discipline FID's full-hash bucket-collapse enforces: a wrong PDB
@@ -41,16 +42,20 @@ use crate::pdb::codeview::CodeViewInfo;
 /// `fid` `kuna_fid_db` env gate (the FID-database external-artifact precedent):
 /// the `.pdb` source is kept OFF the per-decompilation `--option` surface (so the
 /// catalog carries a single on|off `pdb` settable, not a path-valued one).
-pub const PDB_PATH_ENV: &str = "kuna_pdb_path";
+pub const PDB_PATH_ENV: &str = kuna_decomp::kuna_loadoptions::PDB_PATH_ENV;
+
+/// The explicitly supplied `.pdb` path: the load's `LoadOptions::pdb_path`, else
+/// [`PDB_PATH_ENV`]. `None` when neither names one.
+pub fn explicit_pdb_path() -> Option<PathBuf> {
+    use kuna_decomp::kuna_loadoptions::{env, scoped};
+    scoped(|o| o.pdb_path.clone()).unwrap_or_else(env::pdb_path)
+}
 
 /// Resolve the explicitly supplied `.pdb` path from [`PDB_PATH_ENV`]. `None` when
-/// the variable is unset or empty.
+/// the variable is unset or empty. Reads only the environment; a load in
+/// progress reads [`explicit_pdb_path`].
 pub fn pdb_path_from_env() -> Option<PathBuf> {
-    let p = std::env::var_os(PDB_PATH_ENV)?;
-    if p.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(p))
+    kuna_decomp::kuna_loadoptions::env::pdb_path()
 }
 
 /// The ordered `.pdb` candidates for an image, most specific first (see the module
@@ -65,7 +70,7 @@ pub fn pdb_candidates(image_path: Option<&Path>, cv: &CodeViewInfo) -> Vec<PathB
             out.push(p);
         }
     };
-    if let Some(explicit) = pdb_path_from_env() {
+    if let Some(explicit) = explicit_pdb_path() {
         add(explicit);
     }
     let Some(image) = image_path else {
@@ -107,7 +112,7 @@ fn recorded_pdb_name(recorded: &str) -> Option<&str> {
 /// The fingerprint gate: does a candidate `.pdb`'s own `{guid, age}` match the PE's
 /// CodeView record `cv`?
 ///
-/// Compares (1) the **age** (exact `u32` equality) and (2) the **GUID** in its
+/// Compares (1) the **age** (exact `u32` equality, see "Which age" below) and (2) the **GUID** in its
 /// canonical Microsoft text form. The CodeView record's
 /// [`CodeViewInfo::guid_string`] renders the raw 16 mixed-endian bytes
 /// (`data1/2/3` little-endian, `data4` byte-order) to `XXXXXXXX-XXXX-XXXX-XXXX-…`;
@@ -122,13 +127,32 @@ fn recorded_pdb_name(recorded: &str) -> Option<&str> {
 /// rejected (returns `false`). NB10 binaries are rare in practice; the pass targets
 /// the modern RSDS form the fixture uses.
 ///
+/// ## Which age
+///
+/// A `.pdb` carries TWO ages. The linker writes the same number into the image's
+/// CodeView record, the PDB information stream and the DBI stream header. A tool
+/// that rewrites the `.pdb` afterwards — Microsoft's public-symbol stripping is
+/// the common one — raises the information stream's age and leaves the DBI
+/// stream's alone, so the DBI age is the one that still says which link the
+/// `.pdb` belongs to. `ucrtbase.pdb` from Microsoft's symbol server: information
+/// stream age 3, DBI age 1, and the DLL's record asks for 1. Comparing the
+/// information stream's age refuses that file, and with it most of what the
+/// symbol server hands out.
+///
+/// So the record's age is compared with `dbi_age`. Only a `.pdb` whose DBI header
+/// carries no age (`None`: no DBI stream, or a zero there) is judged by
+/// `info_age`, exactly as before.
+///
 /// `pdb_guid` is the `.pdb`'s `pdb_information().guid` rendered to its canonical
-/// string (the caller passes `info.guid.to_string()`); `pdb_age` is
-/// `pdb_information().age`.
-pub fn fingerprint_ok(cv: &CodeViewInfo, pdb_guid: &str, pdb_age: u32) -> bool {
-    // The age must match exactly (a rebuilt PDB bumps the age even if the GUID is
-    // unchanged in some toolchains — but here both must agree with the record).
-    if cv.age() != pdb_age {
+/// string (the caller passes `info.guid.to_string()`); `info_age` is
+/// `pdb_information().age`; `dbi_age` is `debug_information().age()`.
+pub fn fingerprint_ok(
+    cv: &CodeViewInfo,
+    pdb_guid: &str,
+    info_age: u32,
+    dbi_age: Option<u32>,
+) -> bool {
+    if cv.age() != dbi_age.unwrap_or(info_age) {
         return false;
     }
     // The GUID must match (case-insensitively, canonical hyphenated form). NB10 has
@@ -174,22 +198,40 @@ mod tests {
     fn matching_guid_and_age_passes() {
         let cv = rsds();
         // The canonical render (uppercase) and a lowercased variant both match.
-        assert!(fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 1));
-        assert!(fingerprint_ok(&cv, "61ac3963-ff48-9024-4c4c-44205044422e", 1));
+        assert!(fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 1, Some(1)));
+        assert!(fingerprint_ok(&cv, "61ac3963-ff48-9024-4c4c-44205044422e", 1, Some(1)));
     }
 
     #[test]
     fn mismatched_guid_fails() {
         let cv = rsds();
         // A different GUID (one nibble off) is rejected — the stale-PDB guard.
-        assert!(!fingerprint_ok(&cv, "00000000-FF48-9024-4C4C-44205044422E", 1));
+        assert!(!fingerprint_ok(&cv, "00000000-FF48-9024-4C4C-44205044422E", 1, Some(1)));
     }
 
     #[test]
     fn mismatched_age_fails() {
         let cv = rsds();
         // Right GUID, wrong age (a rebuilt PDB) is rejected.
-        assert!(!fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 2));
+        assert!(!fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 2, Some(2)));
+    }
+
+    #[test]
+    fn the_dbi_age_decides_not_the_information_streams() {
+        let cv = rsds();
+        // A `.pdb` rewritten after the link (stripped publics): its information
+        // stream moved on to 3, its DBI header still says the link's 1.
+        assert!(fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 3, Some(1)));
+        // The other way round is another link's `.pdb`, whatever the
+        // information stream says.
+        assert!(!fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 1, Some(2)));
+    }
+
+    #[test]
+    fn without_a_dbi_age_the_information_streams_age_must_be_the_records() {
+        let cv = rsds();
+        assert!(fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 1, None));
+        assert!(!fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 3, None));
     }
 
     #[test]
@@ -197,7 +239,7 @@ mod tests {
         // An NB10 record carries a u32 signature, not a GUID — the GUID-keyed gate
         // cannot match it, so it is rejected (the pass targets RSDS).
         let cv = CodeViewInfo::Nb10 { signature: 0xDEAD_BEEF, age: 1, pdb_path: "x.pdb".into() };
-        assert!(!fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 1));
+        assert!(!fingerprint_ok(&cv, "61AC3963-FF48-9024-4C4C-44205044422E", 1, Some(1)));
     }
 
     #[test]
@@ -205,11 +247,11 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         // (Serial-ish: tolerate whatever the ambient env holds by setting + clearing.)
         std::env::remove_var(PDB_PATH_ENV);
-        assert!(pdb_path_from_env().is_none());
+        assert!(explicit_pdb_path().is_none());
         std::env::set_var(PDB_PATH_ENV, "");
-        assert!(pdb_path_from_env().is_none());
+        assert!(explicit_pdb_path().is_none());
         std::env::set_var(PDB_PATH_ENV, "/some/where.pdb");
-        assert_eq!(pdb_path_from_env(), Some(PathBuf::from("/some/where.pdb")));
+        assert_eq!(explicit_pdb_path(), Some(PathBuf::from("/some/where.pdb")));
         std::env::remove_var(PDB_PATH_ENV);
     }
 

@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 #[cfg(target_os = "linux")]
@@ -28,7 +29,7 @@ unsigned named_local(unsigned helper_linkage) { return helper(helper_linkage)+11
         .arg(&source)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -119,7 +120,7 @@ int main(int argc, char **argv) {{
                     .arg("-ldl")
                     .arg("-o")
                     .arg(&executable)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert!(
                     built.status.success(),
@@ -129,7 +130,7 @@ int main(int argc, char **argv) {{
                 assert!(
                     Command::new(&executable)
                         .arg(&binary)
-                        .status()
+                        .capped_status()
                         .unwrap()
                         .success(),
                     "{compiler} {opt}"
@@ -164,7 +165,7 @@ fn conflicting_emitted_function_names_are_reported_in_each_execution_mode() {
         .arg(&right)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),

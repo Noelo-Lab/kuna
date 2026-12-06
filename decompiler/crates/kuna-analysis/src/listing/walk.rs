@@ -23,7 +23,7 @@ use kuna_decomp::architecture::Architecture;
 use kuna_sleigh::translate::Translate;
 
 use super::context::ContextPainter;
-use super::model::{DiscoveredFunction, FlowKind, Insn, InsnLite, Mnemonic, Reference, RefKind};
+use super::model::{DiscoveredFunction, FlowKind, FlowType, Insn, InsnLite, Mnemonic, Reference, RefKind};
 use super::ListingDetail;
 use super::kuna_insnstore::InstructionStore;
 
@@ -204,9 +204,6 @@ pub(super) trait Successors {
 /// once, before the walk, so [`step`] reads no engine state but the decoder.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct WalkPolicy {
-    /// `analysis_unmappedentry`: refuse a function claim the walk would not
-    /// decode (see [`super::kuna_unmappedentry`]).
-    pub unmappedentry: bool,
     /// Harvest x86 `PUSH imm` callback evidence (see
     /// [`super::kuna_callbackentry`]). Decided by the caller, which alone sees
     /// the parsed object's architecture.
@@ -214,9 +211,9 @@ pub(super) struct WalkPolicy {
 }
 
 impl WalkPolicy {
-    /// The one place the walk reads a decision off the [`Architecture`].
-    pub(super) fn from_arch(arch: &Architecture, stack_callbacks: bool) -> WalkPolicy {
-        WalkPolicy { unmappedentry: arch.analysis_unmappedentry, stack_callbacks }
+    /// The one place the walk would read a decision off the [`Architecture`].
+    pub(super) fn from_arch(_arch: &Architecture, stack_callbacks: bool) -> WalkPolicy {
+        WalkPolicy { stack_callbacks }
     }
 }
 
@@ -231,6 +228,9 @@ pub(super) struct StepCtx<'a> {
     pub exec_ranges: &'a [(u64, u64)],
     /// The PPC64 ELFv2 local-entry fold, keyed by local entry VMA.
     pub local_entries: &'a BTreeMap<u64, u64>,
+    /// `stubtailcall`: loader-proven lazy-binding resolver calls, keyed by site,
+    /// with the stub end their delay slot reaches.
+    pub tail_transfers: &'a BTreeMap<u64, u64>,
     /// The option bits the loop consults.
     pub policy: WalkPolicy,
     /// What the build captures beyond the partition.
@@ -239,6 +239,8 @@ pub(super) struct StepCtx<'a> {
     pub tables: Option<&'a super::kuna_thumbswitch::HalfwordTables<'a>>,
     /// `armframes`: the table reader for an A32 jump-table dispatch.
     pub a32_tables: Option<&'a super::kuna_a32switch::A32Tables<'a>>,
+    /// The table reader for an AArch64 compact jump-table dispatch.
+    pub a64_tables: Option<&'a super::kuna_a64switch::A64Tables<'a>>,
     /// `armframes`: the decodes certified by earlier frame-recovery rounds.
     pub memo: Option<&'a super::kuna_decodememo::DecodeMemo>,
 }
@@ -289,10 +291,19 @@ where
     }
 
     // An undecodable or zero-length decode stops this path (mark gap).
-    let Some((decoded, c)) = super::kuna_decodememo::decode(ctx, vma, &mut |text| insns.intern_mnemonic(text))
+    let Some((decoded, mut c)) = super::kuna_decodememo::decode(ctx, vma, &mut |text| insns.intern_mnemonic(text))
     else {
         return false;
     };
+    if ctx.tail_transfers.get(&vma) == Some(&vma.wrapping_add(u64::from(decoded.len))) {
+        c.flow = FlowType {
+            kind: FlowKind::ComputedJump, is_jump: true, is_computed: true, is_indirect: true,
+            ..Default::default()
+        };
+        c.fall_through = None;
+        c.flows.clear();
+        c.call_count = 0;
+    }
 
     let fall_through = vma.wrapping_add(u64::from(decoded.len));
     let stack_values: Vec<u64> = if ctx.policy.stack_callbacks {
@@ -320,6 +331,7 @@ where
     insns.record(InsnLite {
         addr: vma,
         len: decoded.len,
+        call_count: u32::try_from(c.call_count).expect("too many direct calls in an instruction"),
         fall_through: c.fall_through,
         flow: c.flow,
         flows: c.flows.clone(),
@@ -334,32 +346,18 @@ where
     }
 
     // Successor edges.
-    for &t in &c.flows {
-        if c.flow.is_call {
-            // CALL/CALLIND direct target -> a NEW function entry, but only
-            // where the instruction worklist would agree to decode
-            // (`unmappedentry`) and where the target is not the callee's own
-            // PPC64 ELFv2 local entry (`ppclocalentry` -- a point inside a
-            // function whose global entry is already a seed, so the bytes
-            // here are walked either way). The reference is filed whatever
-            // the claim decides (where there is a reference model at all);
-            // only the function claim is withheld.
-            if !ctx.local_entries.contains_key(&t)
-                && super::kuna_unmappedentry::admits_call_entry(
-                    ctx.policy.unmappedentry,
-                    ctx.exec_ranges,
-                    t,
-                )
-            {
-                funcs.claim(t);
-                out.func(t);
-            }
-            refs.file(vma, t, RefKind::Call);
-        } else {
-            // Branch target -> same-function successor.
-            out.insn(t);
-            refs.file(vma, t, RefKind::Code);
+    for &t in c.calls() {
+        if !ctx.local_entries.contains_key(&t)
+            && super::kuna_unmappedentry::admits_call_entry(ctx.exec_ranges, t)
+        {
+            funcs.claim(t);
+            out.func(t);
         }
+        refs.file(vma, t, RefKind::Call);
+    }
+    for &t in c.branches() {
+        out.insn(t);
+        refs.file(vma, t, RefKind::Code);
     }
     if let Some(fall) = c.fall_through {
         out.insn(fall);
@@ -380,6 +378,16 @@ where
     }) {
         let decoded = |at: u64| insns.decoded(at);
         for target in tables.targets(ctx.translate, ctx.code_space, ctx.exec_ranges, &decoded, vma).cases {
+            out.insn(target);
+            refs.file(vma, target, RefKind::Code);
+        }
+    }
+    // The case bodies of an AArch64 compact table are this function's own
+    // successors. See [`super::kuna_a64switch`].
+    if let Some(tables) = ctx.a64_tables.filter(|_| {
+        c.flow.is_computed && c.flow.is_jump && !c.flow.is_call && c.flows.is_empty()
+    }) {
+        for target in tables.targets(ctx.translate, ctx.code_space, ctx.exec_ranges, vma).cases {
             out.insn(target);
             refs.file(vma, target, RefKind::Code);
         }
@@ -447,6 +455,7 @@ pub(super) fn walk(
     flow_mode: Option<&super::kuna_flowmode::FlowMode>,
     arm_walk: Option<&super::kuna_armwalkmode::ArmWalkMode>,
     local_entries: &BTreeMap<u64, u64>,
+    tail_transfers: &BTreeMap<u64, u64>,
     detail: ListingDetail,
     want_stack_callbacks: bool,
     plan: &super::kuna_pdecode::WalkPlan,
@@ -454,6 +463,7 @@ pub(super) fn walk(
     resumed: Option<WalkState>,
     tables: Option<&super::kuna_thumbswitch::HalfwordTables<'_>>,
     a32_tables: Option<&super::kuna_a32switch::A32Tables<'_>>,
+    a64_tables: Option<&super::kuna_a64switch::A64Tables<'_>>,
     x86_tables: Option<&super::kuna_x86listingswitch::X86Tables<'_>>,
     memo: Option<&super::kuna_decodememo::DecodeMemo>,
 ) -> WalkState {
@@ -471,7 +481,8 @@ pub(super) fn walk(
 
     let policy = WalkPolicy::from_arch(arch, want_stack_callbacks);
     let ctx = StepCtx {
-        translate, code_space, exec_ranges, local_entries, policy, detail, tables, a32_tables, memo,
+        translate, code_space, exec_ranges, local_entries, tail_transfers, policy, detail, tables,
+        a32_tables, a64_tables, memo,
     };
 
     let st = walk_plain(&ctx, arch, seeds, seed_funcs, painter, plan, frames, arm_walk, resumed);
@@ -537,7 +548,7 @@ fn walk_plain(
     arm_walk: Option<&super::kuna_armwalkmode::ArmWalkMode>,
     resumed: Option<WalkState>,
 ) -> WalkState {
-    let StepCtx { translate, code_space, exec_ranges, local_entries, policy, detail, .. } = *ctx;
+    let StepCtx { translate, code_space, exec_ranges, local_entries, tail_transfers, policy, detail, .. } = *ctx;
     if plan.lanes() > 1 && frames.is_none() && arm_walk.is_none() && resumed.is_none() {
         let inputs = super::kuna_pdecode::ParallelInputs {
             arch,
@@ -548,6 +559,7 @@ fn walk_plain(
             seed_funcs,
             painter,
             local_entries,
+            tail_transfers,
             policy,
             detail,
         };
@@ -651,13 +663,11 @@ fn walk_serial(
                     else { Vec::new() };
                 if let Some(selection) = &selection { selection.accept(insn.len); }
                 if let Some(frames) = &mut frames { frames.record(entry, vma, insn.len, mode); }
-                if insn.flow.is_call {
-                    for &target in &insn.flows {
-                        let target_mode = walk_context.as_ref()
-                            .and_then(|context| context.successor(target, mode, &commits));
-                        if let Some(context) = &mut walk_context { context.called(target, target_mode); }
-                        if let Some(frames) = &mut frames { frames.called(target, target_mode); }
-                    }
+                for &target in insn.calls() {
+                    let target_mode = walk_context.as_ref()
+                        .and_then(|context| context.successor(target, mode, &commits));
+                    if let Some(context) = &mut walk_context { context.called(target, target_mode); }
+                    if let Some(frames) = &mut frames { frames.called(target, target_mode); }
                 }
                 for next in work.insns.drain(..) {
                     let next_mode = walk_context.as_ref()
@@ -734,20 +744,20 @@ fn walk_items(
         step(ctx, vma, &mut store, sinks.funcs, sinks.refs, sinks.callbacks, &mut work);
         match (store.last, mode) {
             (Some(last), Some(mode)) => {
-                let commits = if last.target.is_some() {
+                let commits = if last.has_targets {
                     ctx.last_context_commits()
                 } else {
                     Vec::new()
                 };
                 modes.decoded(vma, last.len, mode);
                 let comes_back = last.flow.is_call || last.flow.kind == FlowKind::CallOther;
-                let callee = last.target.filter(|_| last.flow.is_call);
+                let callee = last.callee;
                 if let Some(target) = callee {
                     modes.called(target, modes.successor(target, mode, &commits));
                 }
                 for next in work.insns.drain(..) {
                     let next_mode = modes.successor(next, mode, &commits);
-                    if comes_back {
+                    if comes_back && last.fall_through == Some(next) {
                         modes.hold(next, next_mode, callee);
                     } else {
                         pending.push((next, Some(next_mode)));
@@ -766,7 +776,9 @@ fn walk_items(
 struct Filed {
     len: u32,
     flow: super::model::FlowType,
-    target: Option<u64>,
+    fall_through: Option<u64>,
+    has_targets: bool,
+    callee: Option<u64>,
 }
 
 /// An [`InsnSink`] that keeps [`Filed`] for the last record it files.
@@ -785,7 +797,11 @@ impl InsnSink for LastRecord<'_> {
     }
 
     fn record(&mut self, insn: InsnLite) {
-        self.last = Some(Filed { len: insn.len, flow: insn.flow, target: insn.flows.first().copied() });
+        self.last = Some(Filed {
+            len: insn.len, flow: insn.flow, fall_through: insn.fall_through,
+            has_targets: !insn.flows.is_empty(),
+            callee: insn.flows[..insn.call_count as usize].first().copied(),
+        });
         self.store.record(insn);
     }
 }

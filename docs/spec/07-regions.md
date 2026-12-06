@@ -423,7 +423,7 @@ walks only the helper bodies it can reach. The same option therefore asserts
 the fact from the name at the flow seam
 (`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs
 (ArchFlowEnv::query_call_no_return)`) — the same seam, the same shape and the
-same one-list discipline as `noreturn_externmatch`, on a list that exists
+same one-list discipline as the known-no-return name match, on a list that exists
 nowhere but Rust. Without it roughly half the checks in a Rust binary survive
 as *returning* panic blocks the P7 guard correctly declines to remove.
 
@@ -492,23 +492,37 @@ and stack-pointer checks. Exhaustion declines the entire call, retaining its
 ordinary register effects and the check itself. A phi with more inputs than
 the remaining budget declines before allocating its edge vector. The
 stack-pointer affine walk also retains its separate 32-step depth bound. These
-limits apply to the default `calleeretpreserves` path as well as explicit
-`msvcstackguard` removal, so repeated long call chains cannot make the matcher
+limits apply to the always-on return-storage preservation path as well as
+explicit `msvcstackguard` removal, so repeated long call chains cannot make the matcher
 walk the whole function for every argument.
 Three further gates keep the edit honest: the victim must be a direct
 `CPUI_CALL` (the checker is statically linked into the image, never an import
 thunk); the call's output must have no reader (the checker returns `void`, and
 destroying a read Varnode is not recoverable); and exactly one argument may be
 a cookie cancel — a call that takes the pattern twice is not the one-argument
-checker.
+checker. The destructive arm also strips only a call whose model states its pop
+(`kuna_msvcstackguard.rs (pop_is_stated)`): an x86-32 Windows checker's model
+leaves extrapop unknown, chapter 06's stack solver accounts for the call with a
+guess, and deleting it re-solves the frame without that equation, which moved
+the stack arguments of unrelated calls (every argument of a `printf`-like call
+in setuptools' `cli-32.exe` launcher was lost). Such a check keeps its call and
+its argument. An x86-32 check only has an argument to match through
+`calleereginputs` (chapter 04, on by default on x86-32 Windows).
 
 **What it REMOVES.** The check call, with the stock pair
 `Funcdata::block_remove_internal` uses for a CALL inside a deleted block and
 `cleanupcode` (chapter 02) uses for a Rust drop call. Because this exact
 recognition happens after chapter 03 has already guarded the checker call, the
-destructive arm records the first match's instruction address in the function's
-P0 override store and requests a full pipeline restart. When `msvcstackguard`
-is off but `calleeretpreserves` is on, the recognizer instead collects every
+destructive arm records the instruction address of every match whose pop is
+stated in the function's P0 override store and requests a full pipeline
+restart. A function whose epilogue was duplicated (each return path its own
+copy, as a devirtualized body has) holds one check per copy, all reading the
+same frame slot; once every one of them is recorded, one application removes
+them all and only then releases the slot. Removing them one at a time would
+release the slot after the first, and the checks left behind would read an
+unmapped slot whose scramble no longer matches, so they would survive with
+their argument. When `msvcstackguard`
+is off, the recognizer instead collects every
 exact checker whose output is locked `void`, records the full set, and requests
 one restart; this remains complete beyond the driver's eight-reflow limit. On
 replay, `Heritage::guard_calls` preserves only the exact logical ABI output
@@ -554,13 +568,15 @@ deleted by that step: a slot version still feeding a live reader survives, and
 the store, the cookie read and the scramble die only through the ordinary
 consume fixpoint.
 
-**Why tier=transform, destructive, default-off.** Like §7.3 and §7.4 it
+**Why tier=transform, destructive, default-on.** Like §7.3 and §7.4 it
 deletes real instructions the binary executes (`REMOVES CODE`,
-`destructive = true`). It ships **off** because the cost of a wrong match is a
-deleted call and a deleted argument computation, and because a reader who
-wants to audit the protector itself should get the same escape hatch
-`stackguard off` gives — kept as a separate option so flipping one never
-silently changes the other. Nothing in the pass consults the compiler spec:
+`destructive = true`). It ships **on** because the shape it matches -- the
+MSVC `/GS` cookie's `(K ^ SP) ^ SP` -- occurs in no other compiler's output,
+so a Windows PE loses its boilerplate by default and nothing else is touched;
+`off` is the escape hatch for a reader who wants to audit the protector
+itself, the same one `stackguard off` gives — kept as a separate option so
+flipping one never silently changes the other. Nothing in the pass consults
+the compiler spec:
 the shape is the gate, and GCC/Clang read the canary from `%fs:0x28` and never
 mix the stack pointer into it, so `(K ^ SP) ^ SP` cannot occur in
 `-fstack-protector` output and the option is byte-identical (0/675) on the
@@ -574,7 +590,7 @@ addresses on the same instruction, from the other side; the two compose.
 `tests/stages/kuna-msvcstackguard.xml` pins both directions, with the callee
 deliberately unnamed so the shape-only claim is what is tested.
 `tests/stages/kuna-msvcstackguard-return.xml` pins the restart handoff with a
-two-arm shared epilogue and crosses `calleeretpreserves on|off`; its checker
+two-arm shared epilogue; its checker
 failure tail enters a helper with an ordinary returning call before fast-fail,
 so generic callee-body inference is deliberately unavailable.
 `tests/stages/kuna-declaring-double-score-return.xml` pins the non-destructive
@@ -583,6 +599,40 @@ exact-cookie callee that writes XMM0 before an unresolved nested call, and a
 16-byte XMM0 overlap whose low ABI-output lane survives while its upper scratch
 lane remains killed. Unit coverage adds nine exact checker sites marked before
 one restart.
+
+## 7.5b kuna passes at the region tier: the post-SSA write-barrier arm (kuna)
+
+**(kuna) `option gowritebarrier`, post-SSA arm,
+`decompiler/crates/kuna-decomp/src/p7_regions/kuna_gowbphi.rs
+(ActionGoWriteBarrierPhi)`.** The pre-SSA one-hop fold (chapter 02, §2.10)
+takes the textbook write-barrier diamond; real Go binaries carry two shapes it
+must refuse — a barrier arm SHARED by several guards, and an arm whose call
+result (the GC buffer pointer) and register effects feed the join's
+MULTIEQUALs, so the program's own stores after the join read phi outputs
+partly defined by the arm. Deleting such an arm is only provable once SSA has
+made every read explicit, so this action sits in the fullloop tail beside the
+other edge strippers and uses the same `remove_branch` +
+`remove_unreachable_blocks` pair.
+
+The matcher (`decompiler/crates/kuna-decomp/src/infra/idiom.rs
+(match_guarded_cold_call_phi)`) refuses unless ALL of: every predecessor of
+the arm is a CBRANCH-terminated guard whose condition derives from a global
+flag (a `ram`-storage read or a LOAD through a constant pointer — the
+`runtime.writeBarrier` byte, wherever its symbol went); every op in the arm is
+GC bookkeeping (an allowlist of value plumbing, address arithmetic, LOADs,
+the one matched `runtime.gcWriteBarrier*` CALL and its INDIRECT effects, and
+STOREs only through pointers rooted at that call's own output — a store to
+program memory refuses the whole match); and every value the arm defines is
+read only inside the arm or by a MULTIEQUAL in the arm's single out-target.
+Under those proofs, cutting a guard edge strands nothing:
+`branch_remove_internal` drops the matching phi inputs, and when the last
+guard edge goes the unreachable sweep removes the arm, its join inputs with
+it — each surviving phi collapses to the hot-path value. One guard edge is
+cut per apply, so a shared arm converges one guard at a time and every cut
+re-validates the shape against the edited graph. The witness is
+`tests/stages/kuna-gowbphi.xml` (a double-guarded shared arm whose buffer
+stores read the call result), and the kuna-console `verify_go_writebarrier`
+family carries the store-preservation oracle over real Go builds.
 
 ## 7.6 Observability (kuna)
 
@@ -615,13 +665,21 @@ structurer: when `regionstructure` is on (default since DIV-12),
 `decompiler/crates/kuna-decomp/src/p8_structure/blockaction.rs
 (ActionBlockStructure)` routes S8 through
 `decompiler/crates/kuna-decomp/src/p8_structure/region_structurer.rs
-(run_region_structurer)`, which builds and computes a fresh
-`KunaRegionIdentifier` over the real CFG per structuring attempt and consumes
-ONE thing from this phase: when `regionlooprefine` is on, the `cyclic_loops()`
-projection — the identifier's refined loop bodies and exit frontiers keyed by
-block start address — as the read side of the omitted
-`force_loop_single_exit` refinement. The identifier run is otherwise a
-non-fatal live-CFG proof whose compute result is discarded; the
+(run_region_structurer)`, which builds a fresh `KunaRegionIdentifier` over
+the real CFG per structuring attempt and consumes ONE thing from this phase:
+when `regionlooprefine` is on, the `cyclic_loops()` projection — the
+identifier's refined loop bodies and exit frontiers keyed by block start
+address — as the read side of the omitted `force_loop_single_exit`
+refinement. With the option off it builds no identifier. With it on it runs
+the identifier only when the structurer first refines a loop, and then
+only the preprocessing and the cyclic phase
+(`kuna_regionid.rs (KunaRegionIdentifier::compute_cyclic)`): the acyclic phase
+only wraps nodes that are already there in new acyclic regions, removing each
+member from the graph it is processing and keeping it inside the wrapper, so it
+leaves every loop's head address, leaf blocks and successor frontier as the
+cyclic phase made them; on the decbench `bash` it was about 60% of the
+identifier's time. The identifier run is otherwise a non-fatal live-CFG proof
+whose result is discarded; the
 virtualize-to-goto tie-break is the structurer's own address-keyed order over
 `sblocks` (`region_structurer.rs (RegionStructurer::order_virtualizable_edges)`). Nothing is cached in `Funcdata`; region
 identification is recomputed by every consumer. How the structurer matches
@@ -646,5 +704,10 @@ unreachable blocks lets the ordinary dead-code pass remove unused comparison
 operands. The success arm and its memory accesses remain; length parameters used
 only by the eliminated comparison can disappear from the inferred signature.
 Straight-line panic stubs and conditionals with two panic successors are retained.
+On AArch64, the pass retains a branch to the exact `runtime.panicdivide`
+helper, including its ABI-suffixed names. AArch64 integer division yields
+zero for a zero divisor, and its lifted result preserves that case. Removing
+the panic edge would turn a Go divide-by-zero into a normal return. The
+helper's no-return fact and the other Go check folds still apply.
 This is a source-oriented destructive transform: `option gobounds off` preserves
 the actual checks for auditing. The Go language gate leaves the C corpus untouched.

@@ -3,6 +3,7 @@ use crate::common;
 use common::process;
 use object::{Object, ObjectSection};
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn floating_transfers_through_named_byte_arrays_recompile_and_keep_bits() {
@@ -74,7 +75,7 @@ _high4:
         .arg(&asm)
         .arg("-o")
         .arg(&binary)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -172,14 +173,14 @@ int main(void) {{
                 .arg(&driver)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 built.status.success(),
                 "{compiler} {optimization}: {}\n{code}",
                 String::from_utf8_lossy(&built.stderr)
             );
-            let result = Command::new(&executable).output().unwrap();
+            let result = Command::new(&executable).capped_output().unwrap();
             assert!(
                 result.status.success(),
                 "{compiler} {optimization}: {result:?}\n{code}"

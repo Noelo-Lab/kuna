@@ -645,6 +645,9 @@ impl Rule for RuleIndirectCollapse {
                 }
                 let output = data.vbank().get(op_out(data, op).expect("indirect output"))
                     .expect("live indirect output");
+                if crate::kuna_octeoneffects::keeps_unaliased_guard(data, indop, output.get_addr(), output.get_size()) {
+                    return 0;
+                }
                 if data.get_call_specs_index(indop).is_some_and(|index| {
                     crate::kuna_calleeprotostack::declared_pointer_reaches(
                         data, data.get_call_specs(index), output.get_addr(), output.get_size(),
@@ -821,6 +824,9 @@ impl Rule for RuleMultiCollapse {
         // spill/reload folding: two per-branch `COPY(reg)` inputs of a phi are
         // functionally equal and get CSE'd into one copy, emptying the COPY
         // blocks so the CFG can structure into `&&`/`||`.
+        if super::kuna_smodpow2::recover(op, data) {
+            return 1;
+        }
 
         let numinput = op_num_input(data, op);
         let mut func_eq = false; // Start assuming absolute equality of branches
@@ -1919,6 +1925,10 @@ impl Rule for RulePropagateCopy {
         Some(Box::new(RulePropagateCopy))
     }
 
+    fn replaces_inputs_only(&self) -> bool {
+        true
+    }
+
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
         let (return_copy, machine_read) = {
             let operation = data.obank().get(op).expect("RulePropagateCopy: stale op");
@@ -1953,6 +1963,9 @@ impl Rule for RulePropagateCopy {
                                 .is_some_and(|entry| entry.is_isolated)
                     })
             }) {
+                continue;
+            }
+            if crate::kuna_stablenames::is_retyped_definition(data, vn) {
                 continue;
             }
             // (kuna) a store of a value used as an address into a global keeps
@@ -2018,7 +2031,7 @@ impl Rule for RulePropagateCopy {
                         continue; // We must not allow merging of different addrtieds
                     }
                 }
-                // (kuna) `option tiedstorekeep on` widens the addrforce refusal
+                // (kuna) The address-tied store brake widens the addrforce refusal
                 // just above: decline when this marker is the LAST reader of an
                 // address-tied COPY output, which would otherwise strand the frame
                 // store for dead-code elimination.  See
@@ -2026,7 +2039,7 @@ impl Rule for RulePropagateCopy {
                 if crate::p3_dataflow::kuna_tiedstorekeep::declines(data, op, vn, invn) {
                     continue;
                 }
-                // (kuna) `option loopcounterstore on` refuses the same
+                // (kuna) The loop-counter store brake refuses the same
                 // propagation for a self-updating address-tied phi, which is how
                 // a frame-slot loop counter's write-back is deleted.  See
                 // [`crate::p3_dataflow::kuna_loopcounterstore`].
@@ -2050,7 +2063,9 @@ impl Rule for RulePropagateCopy {
                 }
             }
             crate::p3_dataflow::kuna_stackreadscope::record_propagated_read(data, copyop, invn);
+            crate::kuna_wordreturn::note_propagated(data, copyop, op);
             data.kuna_inherit_storage(invn, vn);
+            data.note_wave_input_change(op, vn, invn);
             data.op_set_input(op, invn, i).expect("RulePropagateCopy: opSetInput"); // propagate just a single copy
             return 1;
         }
@@ -2505,14 +2520,8 @@ mod tests {
     }
 
     fn build_fd() -> Fd {
-        build_fd_with_global_fields(false)
-    }
-
-    fn build_fd_with_global_fields(enabled: bool) -> Fd {
         let manage = build_manager();
-        let mut glb = ArchContext::new(manage);
-        glb.global_field_store = enabled;
-        let glb = Rc::new(glb);
+        let glb = Rc::new(ArchContext::new(manage));
         let ram = Rc::clone(glb.manage().get_space_by_name("ram").unwrap());
         let addr = Address::new(ram, 0x1000);
         let mut fd = Funcdata::new("func", "func", glb, addr, 0x10000000, 0x40).unwrap();
@@ -3324,7 +3333,7 @@ mod tests {
             (true, type_metatype::TYPE_STRUCT, true, 1),
             (true, type_metatype::TYPE_PARTIALSTRUCT, false, 1),
         ] {
-            let mut fd = build_fd_with_global_fields(true);
+            let mut fd = build_fd();
             let input = make_input(&mut fd, 0x100, 8);
             let (_, stored) = def_op(&mut fd, OpCode::CPUI_COPY, &[input], 8);
             let v = fd.vbank_mut().get_mut(stored).unwrap();
@@ -3345,22 +3354,6 @@ mod tests {
     }
 
     #[test]
-    fn propagate_copy_releases_aggregate_store_when_option_is_off() {
-        use crate::dtype::{type_metatype, Datatype};
-        use crate::varnode::varnode_flags;
-        let mut fd = build_fd_with_global_fields(false);
-        let input = make_input(&mut fd, 0x100, 8);
-        let (_, stored) = def_op(&mut fd, OpCode::CPUI_COPY, &[input], 8);
-        let v = fd.vbank_mut().get_mut(stored).unwrap();
-        v.set_flags_pub(varnode_flags::persist);
-        v.update_type_locked(Rc::new(Datatype::new(8, type_metatype::TYPE_ARRAY)), true, true);
-        let iop = fd.new_constant(8, 0);
-        let (marker, _) = def_op(&mut fd, OpCode::CPUI_INDIRECT, &[stored, iop], 8);
-        assert_eq!(RulePropagateCopy.apply_op(marker, &mut fd), 1);
-        assert_eq!(op_in(&fd, marker, 0), Some(input));
-    }
-
-    #[test]
     fn aggregate_load_store_needs_global_alias_ordering() {
         use crate::dtype::{type_metatype, Datatype};
         use crate::varnode::varnode_flags;
@@ -3370,7 +3363,6 @@ mod tests {
             (crate::kuna_indexaliasguard::LEVEL_GLOBAL, true)] {
             let manage = build_manager();
             let mut glb = ArchContext::new(manage);
-            glb.global_field_store = true;
             glb.index_alias_guard = level;
             let glb = Rc::new(glb);
             let memory = Rc::clone(glb.manage().get_space_by_name("ram").unwrap());

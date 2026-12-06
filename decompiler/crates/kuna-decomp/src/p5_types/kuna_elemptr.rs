@@ -43,7 +43,10 @@
 //!
 //! `T` is signed or unsigned when every extension and ordering of a loaded
 //! element agrees, and plain (`char`, `int`) otherwise; a byte compared against
-//! a character literal is plain `char`.
+//! a character literal is plain `char`.  An element the function only loads
+//! and returns as a float ([`returned_as_a_float`]) is that float, through a
+//! parameter or a call's return: `float at(float *p, unsigned i) { return
+//! p[i]; }` prints `float at(float *a0,unsigned int a1)`.
 //!
 //! Four kinds of value are candidates: a function input the prototype model
 //! could place a parameter in; the value a call returns when its callee left
@@ -55,7 +58,9 @@
 //! The walk refuses on anything a pointer to `T` does not survive: an access of
 //! another width (a record, not an array), an index scaled by something that is
 //! not the element, a record stride (`p + i * 16 + 8`), a non-zero field
-//! (`PTRSUB`), integer arithmetic on the pointer itself, a float, a comparison
+//! (`PTRSUB`), integer arithmetic on the pointer itself, a float (an element a
+//! float op reads, or one returned as a float that the function also uses
+//! otherwise, or through a global or a table), a comparison
 //! against a non-zero literal, a call argument the callee declares as a scalar
 //! or as a pointer to something of another width, and a comparison or
 //! difference with a pointer to something of another width.  A declared, DWARF,
@@ -148,6 +153,11 @@ struct Evidence {
     /// Uses of an element as an address: dereferenced, passed where a pointer
     /// is expected, or stored from a pointer.
     address: u32,
+    /// Element loads and stores, and the loaded elements the function does
+    /// nothing with but return as a float ([`returned_as_a_float`]).
+    loads: u32,
+    stores: u32,
+    float_returns: u32,
     /// Uses of an element as a number: arithmetic, ordering, a non-zero literal.
     number: u32,
     /// The pointer types elements are already known to have: a loaded value's
@@ -184,6 +194,20 @@ impl Evidence {
         } else {
             self.constant += 1;
         }
+    }
+
+    /// Is every element access a load the function only returns as a float,
+    /// with nothing else saying what the element is?
+    fn returned_floats_only(&self) -> bool {
+        self.float_returns == self.loads
+            && self.stores == 0
+            && self.number == 0
+            && self.address == 0
+            && self.signed == 0
+            && self.unsigned == 0
+            && self.charlit == 0
+            && self.pointees.is_empty()
+            && self.elem_types.is_empty()
     }
 
     fn label(&self) -> String {
@@ -538,7 +562,9 @@ fn decide(
             }
             // The same address used as another pointer -- passed, stored, copied
             // into a typed local -- says what is there too, and the name
-            // `globalref` gives it can have only one type.
+            // `globalref` gives it can have only one type. Under `structheadless`
+            // a synthesized record is a view of the object one callee measured,
+            // which `globalref` prints through a cast, not a claim on that type.
             for p in other_pointer_uses(data, vn) {
                 ev.pointees.push(p);
             }
@@ -551,6 +577,11 @@ fn decide(
             }
         }
         _ => walk(data, &[vn], &mut ev),
+    }
+    // A float element is typed only through a parameter or a call's return:
+    // the batch decides a global's or a table's element among integers.
+    if ev.float_returns > 0 && (matches!(kind, Kind::Global | Kind::Constant) || !ev.returned_floats_only()) {
+        ev.refuse("float-elem");
     }
     let mut elem = if ev.refused.is_none() && ev.variable > 0 { element_type(data, &mut ev) } else { None };
     // The sign the batch decided, where this function's own was the default.
@@ -1025,13 +1056,18 @@ fn other_pointer_uses(data: &Funcdata, cvn: VarnodeId) -> Vec<Rc<Datatype>> {
     let (addr, size) = (v.get_addr().clone(), v.get_size());
     let Some(spc) = addr.get_space().cloned() else { return Vec::new() };
     let end = Address::new(spc, addr.get_offset().wrapping_add(1));
+    let views = data.get_arch().struct_headless.fires();
     data.vbank()
         .iter_loc_addr_range(&addr, &end)
         .filter_map(|id| data.vbank().get(id).map(|w| (id, w)))
         .filter(|(id, w)| w.get_size() == size && w.is_constant() && !only_indexed(data, *id))
         .filter_map(|(_, w)| {
             let t = w.get_type();
-            (t.get_metatype() == type_metatype::TYPE_PTR && !points_at_nothing(t)).then(|| t.get_ptr_to()).flatten()
+            (t.get_metatype() == type_metatype::TYPE_PTR
+                && !points_at_nothing(t)
+                && !(views && crate::kuna_structsynth::points_at_synthesized_record(t)))
+            .then(|| t.get_ptr_to())
+            .flatten()
         })
         .collect()
 }
@@ -1357,6 +1393,7 @@ fn element_access(data: &Funcdata, op: OpId, w: int4, off: intb, variable: bool,
     ev.access(w, variable);
     let Some(o) = data.obank().get(op) else { return };
     if o.code() == OpCode::CPUI_STORE {
+        ev.stores += 1;
         if let Some(val) = o.get_in(2) {
             stored_value(data, val, ev);
         }
@@ -1368,6 +1405,7 @@ fn element_access(data: &Funcdata, op: OpId, w: int4, off: intb, variable: bool,
             ev.elem_types.push(t);
         }
     }
+    ev.loads += 1;
     loaded_sign(data, val, w, ev);
     let readers: Vec<OpId> = data.vbank().get(val).map(|v| v.descend_iter().collect()).unwrap_or_default();
     for r in readers {
@@ -1475,6 +1513,8 @@ fn loaded_sign(data: &Funcdata, val: VarnodeId, w: int4, ev: &mut Evidence) {
     // The element's copies, a few hops on, and the returns they reach.
     let mut seen = vec![val];
     let mut i = 0;
+    let mut as_float = false;
+    let mut only_returned = true;
     while i < seen.len() && seen.len() <= 8 {
         let cur = seen[i];
         i += 1;
@@ -1485,6 +1525,7 @@ fn loaded_sign(data: &Funcdata, val: VarnodeId, w: int4, ev: &mut Evidence) {
             match o.code() {
                 OpCode::CPUI_RETURN if slot >= 1 => {
                     ev.returned += 1;
+                    as_float |= returned_as_a_float(data, cur);
                     match sign(&crate::coreaction_infertypes::input_type_local(data, r, slot)) {
                         Some(true) => ev.ret_signed += 1,
                         Some(false) => ev.ret_unsigned += 1,
@@ -1501,10 +1542,34 @@ fn loaded_sign(data: &Funcdata, val: VarnodeId, w: int4, ev: &mut Evidence) {
                         seen.push(out);
                     }
                 }
-                _ => {}
+                _ => only_returned = false,
             }
         }
     }
+    if as_float {
+        if only_returned && i == seen.len() {
+            ev.float_returns += 1;
+        } else {
+            ev.refuse("float-elem");
+        }
+    }
+}
+
+/// Does the function return the loaded element `vn` as a float: in a float
+/// register that makes it one ([`crate::kuna_floatreg::float_register_vote`]),
+/// or as a value locked to a float (a declared return, the `s0`/`d0` value
+/// `armfloatreturn` locks)?  The element is then a float, never the integer
+/// the index alone made it: `float at(float *p, unsigned i) { return p[i]; }`
+/// typed `unsigned int *` printed `return a0[a1];` as the `unsigned int` it
+/// returns in `eax`, where the binary returns `xmm0`.
+fn returned_as_a_float(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    if v.is_type_lock() {
+        return v.get_type().get_metatype() == type_metatype::TYPE_FLOAT;
+    }
+    let unknown = data.get_arch().types().and_then(|t| t.get_base(v.get_size(), type_metatype::TYPE_UNKNOWN).ok());
+    let Some(unknown) = unknown else { return false };
+    crate::kuna_floatreg::float_register_vote(data, vn, &unknown).is_some()
 }
 
 /// What the value a `STORE` writes into an element says about the element.
@@ -1913,6 +1978,10 @@ fn element_type(data: &Funcdata, ev: &mut Evidence) -> Option<Rc<Datatype>> {
     let w = ev.width?;
     let arch = data.get_arch();
     let tlst = arch.types()?;
+    if ev.float_returns > 0 {
+        ev.firm = true;
+        return tlst.get_base(w, type_metatype::TYPE_FLOAT).ok();
+    }
     let ptrsize = arch.manage().get_default_data_space()?.get_addr_size() as int4;
     // What another pointer at this object says the element is.  An integer of
     // the element's width agrees; a pointer is a pointer element, whose type it

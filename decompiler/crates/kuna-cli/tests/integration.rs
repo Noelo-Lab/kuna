@@ -1,5 +1,26 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
+#[path = "cxx_allocation_operators.rs"]
+mod cxx_allocation_operators;
+
+#[path = "ppc32_computed_lr.rs"]
+mod ppc32_computed_lr;
+#[path = "mips_elf_selection.rs"]
+mod mips_elf_selection;
+#[path = "return_branch_cli.rs"]
+mod return_branch_cli;
+#[path = "riscv_zcmp.rs"]
+mod riscv_zcmp;
 mod common;
+#[path = "android_call_refs.rs"]
+mod android_call_refs;
+#[path = "android_call_output.rs"]
+mod android_call_output;
+#[path = "android_jni.rs"]
+mod android_jni;
+#[path = "rust_signature_summary.rs"]
+mod rust_signature_summary;
+#[path = "sparc_prologue_start.rs"]
+mod sparc_prologue_start;
 
 #[path = "rust_empty_match.rs"]
 mod rust_empty_match;
@@ -22,6 +43,9 @@ mod array_record;
 #[path = "aif_lea_padding.rs"]
 mod aif_lea_padding;
 
+#[path = "switchextent_cli.rs"]
+mod switchextent_cli;
+
 #[path = "ambiguous_selector_cli.rs"]
 mod ambiguous_selector_cli;
 
@@ -30,6 +54,19 @@ mod declared_bytes_cli;
 
 #[path = "argument_errors_cli.rs"]
 mod argument_errors_cli;
+
+#[path = "archive_members_cli.rs"]
+mod archive_members_cli;
+
+#[path = "assert_callee.rs"]
+mod assert_callee;
+#[path = "assert_named_data.rs"]
+mod assert_named_data;
+#[path = "stated_jump_targets.rs"]
+mod stated_jump_targets;
+
+#[path = "assert_import.rs"]
+mod assert_import;
 
 #[path = "array_member_bits.rs"]
 mod array_member_bits;
@@ -40,6 +77,9 @@ mod mapped_array_bits;
 #[path = "array_source_bits.rs"]
 mod array_source_bits;
 
+#[path = "relocated_table_c.rs"]
+mod relocated_table_c;
+
 #[path = "conditional_register_lifetimes.rs"]
 mod conditional_register_lifetimes;
 
@@ -49,6 +89,10 @@ mod conditional_stack_bytes;
 mod arm_conditional_switch;
 #[path = "arm_constant_shift.rs"]
 mod arm_constant_shift;
+#[path = "wide_shift_emission.rs"]
+mod wide_shift_emission;
+#[path = "wrap_add_emission.rs"]
+mod wrap_add_emission;
 
 #[path = "arm_float_arguments.rs"]
 mod arm_float_arguments;
@@ -87,6 +131,9 @@ mod arm_veneer_tailcall;
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
 
+#[path = "thumb_forwarded_return.rs"]
+mod thumb_forwarded_return;
+
 #[path = "arm_xref_roots.rs"]
 mod arm_xref_roots;
 
@@ -95,6 +142,9 @@ mod thumbswitch_guards;
 
 #[path = "asserted_enum_layout.rs"]
 mod asserted_enum_layout;
+
+#[path = "assert_format_isolate.rs"]
+mod assert_format_isolate;
 
 #[path = "baseline_cli.rs"]
 mod baseline_cli;
@@ -114,6 +164,9 @@ mod buildstamp_cli;
 #[path = "call_array_extent.rs"]
 mod call_array_extent;
 
+#[path = "sparc_delay_slot_storage.rs"]
+mod sparc_delay_slot_storage;
+
 #[path = "call_wide.rs"]
 mod call_wide;
 
@@ -131,8 +184,14 @@ mod caller_stack_cli;
 
 #[path = "castnarrow_round_trip.rs"]
 mod castnarrow_round_trip;
+#[path = "sdivpow2_round_trip.rs"]
+mod sdivpow2_round_trip;
+#[path = "selectarith_round_trip.rs"]
+mod selectarith_round_trip;
 #[path = "strlenscan_round_trip.rs"]
 mod strlenscan_round_trip;
+#[path = "repstring_round_trip.rs"]
+mod repstring_round_trip;
 
 #[path = "coff_strings.rs"]
 mod coff_strings;
@@ -142,12 +201,21 @@ mod coldentry_source_boundary;
 
 #[path = "compact_switch_cli.rs"]
 mod compact_switch_cli;
+#[path = "switch_self_loop_cli.rs"]
+mod switch_self_loop_cli;
+#[path = "open_dispatch.rs"]
+mod open_dispatch;
+#[path = "indirect_dispatch.rs"]
+mod indirect_dispatch;
 
 #[path = "contiguous_byte_frame.rs"]
 mod contiguous_byte_frame;
 
 #[path = "cookie_pointer_return_271.rs"]
 mod cookie_pointer_return_271;
+
+#[path = "blobs_cli.rs"]
+mod blobs_cli;
 
 #[path = "crypto_cli.rs"]
 mod crypto_cli;
@@ -158,11 +226,29 @@ mod ctypes_per_arch;
 #[path = "decompile_budget_cli.rs"]
 mod decompile_budget_cli;
 
+#[path = "dos_dgroup_cli.rs"]
+mod dos_dgroup_cli;
+
 #[path = "dos_fpuemu_cli.rs"]
 mod dos_fpuemu_cli;
 
+#[path = "dos_pcmemory_cli.rs"]
+mod dos_pcmemory_cli;
+
 #[path = "dos_mz_cli.rs"]
 mod dos_mz_cli;
+
+#[path = "dos_exit_cli.rs"]
+mod dos_exit_cli;
+
+#[path = "dos_extent_cli.rs"]
+mod dos_extent_cli;
+
+#[path = "raw_arm_discovery.rs"]
+mod raw_arm_discovery;
+
+#[path = "raw_thumb_extent.rs"]
+mod raw_thumb_extent;
 
 #[path = "decompile_cli.rs"]
 mod decompile_cli;
@@ -172,6 +258,12 @@ mod decompile_graph_cli;
 
 #[path = "decompile_json_cli.rs"]
 mod decompile_json_cli;
+
+#[path = "tail_callee_batch_cli.rs"]
+mod tail_callee_batch_cli;
+
+#[path = "function_warnings_cli.rs"]
+mod function_warnings_cli;
 
 #[path = "decompile_project_cli.rs"]
 mod decompile_project_cli;
@@ -214,12 +306,23 @@ mod entry_ret_dispatch_cli;
 
 #[path = "entry_selectors.rs"]
 mod entry_selectors;
+#[path = "selection_files_cli.rs"]
+mod selection_files_cli;
 
 #[path = "explicit_branch_assertion_cli.rs"]
 mod explicit_branch_assertion_cli;
 
 #[path = "fid_cli.rs"]
 mod fid_cli;
+
+#[path = "bsim_cli.rs"]
+mod bsim_cli;
+
+#[path = "fid_db_status_cli.rs"]
+mod fid_db_status_cli;
+
+#[path = "flirt_make_cli.rs"]
+mod flirt_make_cli;
 
 #[path = "float_unordered_compare.rs"]
 mod float_unordered_compare;
@@ -263,6 +366,48 @@ mod libgcc_divdi3;
 #[path = "rettriangle_round_trip.rs"]
 mod rettriangle_round_trip;
 
+#[path = "retshape_round_trip.rs"]
+mod retshape_round_trip;
+#[path = "guardfold_round_trip.rs"]
+mod guardfold_round_trip;
+
+#[path = "boolret_round_trip.rs"]
+mod boolret_round_trip;
+
+#[path = "bitswitch_round_trip.rs"]
+mod bitswitch_round_trip;
+
+#[path = "rangetest_round_trip.rs"]
+mod rangetest_round_trip;
+
+#[path = "chainassoc_round_trip.rs"]
+mod chainassoc_round_trip;
+#[path = "loopexitcond_round_trip.rs"]
+mod loopexitcond_round_trip;
+
+#[path = "dropjump_round_trip.rs"]
+mod dropjump_round_trip;
+
+#[path = "callkeep_round_trip.rs"]
+mod callkeep_round_trip;
+#[path = "ptrptr_round_trip.rs"]
+mod ptrptr_round_trip;
+
+#[path = "argkeep_round_trip.rs"]
+mod argkeep_round_trip;
+
+#[path = "tailform_round_trip.rs"]
+mod tailform_round_trip;
+
+#[path = "tailform_noreturn_round_trip.rs"]
+mod tailform_noreturn_round_trip;
+#[path = "fatalchain_round_trip.rs"]
+mod fatalchain_round_trip;
+#[path = "flag_select_round_trip.rs"]
+mod flag_select_round_trip;
+#[path = "chain_select_round_trip.rs"]
+mod chain_select_round_trip;
+
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;
 
@@ -286,6 +431,9 @@ mod mapped_flow_boundary;
 #[path = "mixed_tail_returns.rs"]
 mod mixed_tail_returns;
 
+#[path = "tail_return_widths.rs"]
+mod tail_return_widths;
+
 #[path = "mips_stub_noreturn.rs"]
 mod mips_stub_noreturn;
 
@@ -300,6 +448,10 @@ mod narrow_extension;
 
 #[path = "narrow_switch_labels.rs"]
 mod narrow_switch_labels;
+#[path = "narrow_compare_emission.rs"]
+mod narrow_compare_emission;
+#[path = "narrow_multiply_emission.rs"]
+mod narrow_multiply_emission;
 
 #[path = "narrow_zext_returns.rs"]
 mod narrow_zext_returns;
@@ -330,9 +482,14 @@ mod passthrough_own_return;
 
 #[path = "pltlocal_cli.rs"]
 mod pltlocal_cli;
+#[path = "prepared_return.rs"]
+mod prepared_return;
 
 #[path = "pointer_table_strings.rs"]
 mod pointer_table_strings;
+
+#[path = "pool_fallthrough.rs"]
+mod pool_fallthrough;
 
 #[path = "ppc64_delayed_constant_switch.rs"]
 mod ppc64_delayed_constant_switch;
@@ -388,6 +545,9 @@ mod soft_float_typed_calls;
 #[path = "sourcelang_macho_cli.rs"]
 mod sourcelang_macho_cli;
 
+#[path = "swift_call_cli.rs"]
+mod swift_call_cli;
+
 #[path = "spilled_stack_stores.rs"]
 mod spilled_stack_stores;
 
@@ -400,11 +560,16 @@ mod sse_minss_cli;
 #[path = "stack_alias_preservation.rs"]
 mod stack_alias_preservation;
 
+#[path = "stack_chk_fail_local.rs"]
+mod stack_chk_fail_local;
+
 #[path = "stack_float_snapshot.rs"]
 mod stack_float_snapshot;
 
 #[path = "register_locals_json.rs"]
 mod register_locals_json;
+#[path = "local_reference_json.rs"]
+mod local_reference_json;
 
 #[path = "stack_object_discovery.rs"]
 mod stack_object_discovery;
@@ -427,8 +592,13 @@ mod store_alias;
 #[path = "store_copy_effects.rs"]
 mod store_copy_effects;
 
+#[path = "repeated_global_pointer_stores.rs"]
+mod repeated_global_pointer_stores;
+
 #[path = "stored_return_values.rs"]
 mod stored_return_values;
+#[path = "forced_return_callers.rs"]
+mod forced_return_callers;
 
 #[path = "strings_cli.rs"]
 mod strings_cli;
@@ -478,6 +648,9 @@ mod unpack_pklite_cli;
 #[path = "unstructured_goto_cli.rs"]
 mod unstructured_goto_cli;
 
+#[path = "svd_cli.rs"]
+mod svd_cli;
+
 #[path = "variadic_return_register.rs"]
 mod variadic_return_register;
 
@@ -517,8 +690,17 @@ mod xrefs_cli;
 #[path = "xrefs_data_refs_cli.rs"]
 mod xrefs_data_refs_cli;
 
+#[path = "xrefs_fileset_entry.rs"]
+mod xrefs_fileset_entry;
+
+#[path = "dyld_follow_images.rs"]
+mod dyld_follow_images;
+
 #[path = "xrefs_got_call.rs"]
 mod xrefs_got_call;
+
+#[path = "xrefs_got_slots.rs"]
+mod xrefs_got_slots;
 
 #[path = "xrefs_low_page.rs"]
 mod xrefs_low_page;
@@ -531,6 +713,9 @@ mod xrefs_switch_case_calls;
 
 #[path = "xrefs_unflagged_cli.rs"]
 mod xrefs_unflagged_cli;
+
+#[path = "xrefs_unread_tables.rs"]
+mod xrefs_unread_tables;
 
 #[path = "zero_extended_returns.rs"]
 mod zero_extended_returns;
@@ -604,6 +789,8 @@ mod windows_stack_argument_alignment;
 mod imported_data_identifiers;
 #[path = "dwarf_linkage_calls.rs"]
 mod dwarf_linkage_calls;
+#[path = "dwarf_name_chars.rs"]
+mod dwarf_name_chars;
 #[path = "project_named_globals.rs"]
 mod project_named_globals;
 #[path = "x87_register_payload.rs"]
@@ -612,8 +799,12 @@ mod x87_register_payload;
 #[path = "x87_free_operands.rs"]
 mod x87_free_operands;
 
+#[path = "prototype_inputs.rs"]
+mod prototype_inputs;
 #[path = "prototype_call_mechanisms.rs"]
 mod prototype_call_mechanisms;
+#[path = "ppc64_global_entry_toc.rs"]
+mod ppc64_global_entry_toc;
 #[path = "qualified_storage_addresses.rs"]
 mod qualified_storage_addresses;
 #[path = "qualified_import_storage.rs"]
@@ -645,6 +836,9 @@ mod float_literal_width;
 
 #[path = "project_call_declarations.rs"]
 mod project_call_declarations;
+
+#[path = "project_unit_calls.rs"]
+mod project_unit_calls;
 
 #[path = "parameter_spill_reuse.rs"]
 mod parameter_spill_reuse;
@@ -687,6 +881,9 @@ mod intermediate_float_rounding;
 #[path = "pointer_slot_casts.rs"]
 mod pointer_slot_casts;
 
+#[path = "ptradd_absolute_index.rs"]
+mod ptradd_absolute_index;
+
 #[path = "implied_word_casts.rs"]
 mod implied_word_casts;
 
@@ -717,6 +914,18 @@ mod usepoint_pointer_constants;
 #[path = "pe_data_exports.rs"]
 mod pe_data_exports;
 
+#[path = "stack_allocations.rs"]
+mod stack_allocations;
+
+#[path = "stack_allocations_isa.rs"]
+mod stack_allocations_isa;
+
+#[path = "stack_allocations_ia16.rs"]
+mod stack_allocations_ia16;
+
+#[path = "stack_allocations_abi.rs"]
+mod stack_allocations_abi;
+
 #[path = "float_nan_quieting.rs"]
 mod float_nan_quieting;
 
@@ -731,9 +940,13 @@ mod ppc32_pic_calls;
 
 #[path = "ppc32_pic_abi.rs"]
 mod ppc32_pic_abi;
+#[path = "ppc32_pic_note.rs"]
+mod ppc32_pic_note;
 
 #[path = "compact_json.rs"]
 mod compact_json;
+#[path = "coverage_cli.rs"]
+mod coverage_cli;
 
 #[path = "rust_probestack.rs"]
 mod rust_probestack;
@@ -752,9 +965,30 @@ mod integer_field_extract;
 
 #[path = "go_store_value.rs"]
 mod go_store_value;
+#[path = "go_pointer_arithmetic.rs"]
+mod go_pointer_arithmetic;
+#[path = "go_stack_abi.rs"]
+mod go_stack_abi;
+#[path = "call_table_cli.rs"]
+mod call_table_cli;
 
 #[path = "rust_integer_conversions.rs"]
 mod rust_integer_conversions;
+
+#[path = "rust_boolean_conversions.rs"]
+mod rust_boolean_conversions;
+
+#[path = "rust_boolean_expressions.rs"]
+mod rust_boolean_expressions;
+
+#[path = "scalar_call_results.rs"]
+mod scalar_call_results;
+
+#[path = "call_argument_extensions.rs"]
+mod call_argument_extensions;
+
+#[path = "calleereginputs_custom.rs"]
+mod calleereginputs_custom;
 
 #[path = "rust_store_value.rs"]
 mod rust_store_value;
@@ -773,3 +1007,67 @@ mod rust_array_decay;
 
 #[path = "rust_array_constant.rs"]
 mod rust_array_constant;
+
+#[path = "rust_array_init.rs"]
+mod rust_array_init;
+
+#[path = "high_address_branches.rs"]
+mod high_address_branches;
+
+#[path = "mips_import_flow.rs"]
+mod mips_import_flow;
+#[path = "octeon_elf32.rs"]
+mod octeon_elf32;
+
+#[path = "qualified_call.rs"]
+mod qualified_call;
+
+#[path = "bitfield_byte_pull.rs"]
+mod bitfield_byte_pull;
+
+#[path = "powerpc_apu_selection.rs"]
+mod powerpc_apu_selection;
+
+#[path = "elf_unwind.rs"]
+mod elf_unwind;
+
+#[path = "e500_arguments.rs"]
+mod e500_arguments;
+
+#[cfg(feature = "jvm")]
+#[path = "jvm_cli.rs"]
+mod jvm_cli;
+
+#[path = "cvf_trace.rs"]
+mod cvf_trace;
+
+#[path = "dynamic_sp_merge.rs"]
+mod dynamic_sp_merge;
+
+#[path = "mips_weak_imports.rs"]
+mod mips_weak_imports;
+
+#[path = "nullable_relocations.rs"]
+mod nullable_relocations;
+
+#[path = "call_site_prototype.rs"]
+mod call_site_prototype;
+#[path = "homespill_assert.rs"]
+mod homespill_assert;
+
+#[path = "xrefs_immutable_got.rs"]
+mod xrefs_immutable_got;
+
+#[path = "types_header.rs"]
+mod types_header;
+
+#[path = "assert_storage_names.rs"]
+mod assert_storage_names;
+#[path = "bounds_checked_prototypes.rs"]
+mod bounds_checked_prototypes;
+
+#[path = "post_call_resume.rs"]
+mod post_call_resume;
+
+#[path = "avr_ptr_machine_cast.rs"]
+mod avr_ptr_machine_cast;

@@ -92,17 +92,20 @@
 //!   incomplete at an unknown or returning nested `CALL`, an unresolved `BRANCHIND`, an undecodable
 //!   instruction, or its instruction budget, and an incomplete summary answers
 //!   "may write" to every untouched range. Positive register writes and STORE
-//!   spaces recovered before that edge remain valid veto evidence.
+//!   spaces recovered before that edge remain valid veto evidence. A walk that
+//!   stopped only at a returning direct call hands the void-helper arm to the
+//!   callee's call tree instead ([`callkeep`](crate::p4_calls::kuna_callkeep)).
 //! * **A body that is really a body.** A summary recording no write at all is a
 //!   maximal claim drawn from the weakest reading, and a one-byte `ret` is what
 //!   a stub, a placeholder and a misidentified entry all decode to. The walk
 //!   must have decoded more than one instruction AND recorded a write to a
 //!   register the convention itself names — an argument register, or one its
 //!   `<unaffected>`/`<killedbycall>` lists mention — before its silence about
-//!   the return register counts as evidence. The scratch register the cookie
-//!   checker rolls is `RCX`, the first argument register, and is exactly that;
-//!   an `endbr64; ret` stub writes nothing but the program counter and the
-//!   stack pointer and is exactly not.
+//!   the return register counts as evidence, or have written memory (gcc's
+//!   `void work(int v) { sink += v; }` writes only memory and the flags). The
+//!   scratch register the cookie checker rolls is `RCX`, the first argument
+//!   register, and is exactly that; an `endbr64; ret` stub writes nothing but
+//!   the program counter and the stack pointer and is exactly not.
 //! * **An explicitly overridden prototype wins**, as in `calleepreserves`: a
 //!   call whose `FuncProto` carries its own effect list has had a deliberate
 //!   statement made about it.
@@ -116,14 +119,17 @@
 //!   so it is the same veto even though the probe cannot name a direct range.
 //!   Every explicit effect override wins as well.
 //!
-//! Default-**on**: it fires only against a fully decoded body that provably
-//! never writes the register the ABI says carries the answer, and it only ever
-//! keeps a value the caller computed. Flip `off` to restore the convention-only
-//! answer — the reason to do that is a callee decoded in the wrong instruction
-//! mode, where the bytes read are not the instructions that run.
+//! * **Not at a tail call.** A `jmp` the flow turned into a call and a return
+//!   returns the callee's result or nothing, so a value the callee leaves alone
+//!   is not the caller's result there
+//!   ([`is_tail_call`](crate::p4_calls::kuna_callkeep::is_tail_call)). The
+//!   exact-cookie arm is separate evidence and does not ask.
+//!
+//! It fires only against a fully decoded body that provably never writes the
+//! register the ABI says carries the answer, and it only ever keeps a value the
+//! caller computed.
 
 use kuna_base::address::Address;
-use kuna_base::error::KunaResult;
 use kuna_base::marshal::ElementId;
 use kuna_base::space::spacetype;
 use kuna_base::types::int4;
@@ -131,28 +137,10 @@ use kuna_num::pcoderaw::VarnodeData;
 
 use crate::funcdata::Funcdata;
 use crate::fspec::{effect_type, Containment, FuncCallSpecs};
-use crate::p0_knowledge::options::on_or_off;
 
 /// Marshaling element `<calleeretpreserves>` (kuna 4000+ range; 4152 = the
 /// previous kuna element).
 pub const ELEM_CALLEERETPRESERVES: ElementId = ElementId::new("calleeretpreserves", 4153);
-
-/// (kuna) Let the callee's decoded body answer for the call's return register:
-/// `calleeretpreserves on|off`.
-pub struct OptionCalleeRetPreserves;
-
-impl OptionCalleeRetPreserves {
-    /// The option name.
-    pub const NAME: &'static str = "calleeretpreserves";
-
-    /// Resolve the flag and its confirmation message; the caller writes it into
-    /// `Architecture::callee_ret_preserves`.
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, String)> {
-        let val = on_or_off(p1)?;
-        let prop = if val { "on" } else { "off" };
-        Ok((val, format!("Callee-body return-register narrowing turned {prop}")))
-    }
-}
 
 /// Does the decoded body of `fc`'s callee prove it never writes the return
 /// storage `[addr, addr+size)`, so the caller's own value survives the call?
@@ -166,6 +154,9 @@ pub fn callee_preserves_return_storage(
     addr: &Address,
     size: int4,
 ) -> bool {
+    if crate::p4_calls::kuna_callkeep::is_tail_call(data, fc) {
+        return false;
+    }
     // The call's own return storage, and nothing else: every other killedbycall
     // range is `calleepreserves`'s question.
     match characterize_preserved_output(fc, addr, size) {
@@ -235,6 +226,9 @@ pub(crate) fn callee_preserved_output_within(
     addr: &Address,
     size: int4,
 ) -> Option<VarnodeData> {
+    if crate::p4_calls::kuna_callkeep::is_tail_call(data, fc) {
+        return None;
+    }
     let output = contained_preserved_output(fc, addr, size)?;
     let output_addr = Address::new(output.space.clone()?, output.offset);
     callee_never_writes(data, fc, &output_addr, output.size as int4).then_some(output)
@@ -329,11 +323,31 @@ pub(crate) fn callee_never_writes(
     addr: &Address,
     size: int4,
 ) -> bool {
-    let Some(w) = untouched_summary(data, fc, addr, size) else { return false };
+    let Some(w) = untouched_summary(data, fc, addr, size) else {
+        return tree_never_writes(data, fc, addr, size);
+    };
     if writes_some_return_storage(data, fc, w) {
         return returns_elsewhere(data, fc, w, addr, size);
     }
-    body_is_a_body(data, fc, w)
+    body_is_a_body(data, fc, w, addr)
+}
+
+/// The void-helper arm over the callee's whole call tree, for a callee whose
+/// own walk stopped at a returning call
+/// ([`callkeep`](crate::p4_calls::kuna_callkeep)).
+fn tree_never_writes(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
+    match addr.get_space() {
+        Some(sp) if sp.get_type() == spacetype::IPTR_PROCESSOR => {}
+        _ => return false,
+    }
+    let entry = fc.get_entry_address();
+    if fc.proto().has_effect_override() || entry.is_invalid() || fc.plt_stub().is_some() {
+        return false;
+    }
+    let Some(w) = data.kuna_callee_tree_writes(entry) else { return false };
+    w.proves_untouched_for(crate::kuna_rustabi::call_model(fc.proto()), addr, size)
+        && !writes_some_return_storage(data, fc, w)
+        && body_is_a_body(data, fc, w, addr)
 }
 
 /// The callee's write summary, when the option is on, the range is a register,
@@ -345,9 +359,6 @@ fn untouched_summary<'a>(
     addr: &Address,
     size: int4,
 ) -> Option<&'a crate::kuna_rustabi::CalleeReturnWrites> {
-    if !data.get_arch().callee_ret_preserves {
-        return None;
-    }
     match addr.get_space() {
         Some(sp) if sp.get_type() == spacetype::IPTR_PROCESSOR => {}
         _ => return None,
@@ -445,7 +456,7 @@ fn writes_return_register(
 const MIN_BODY_INSTRUCTIONS: u32 = 2;
 
 /// Did the decoded body do any work at all — more than one instruction, and a
-/// write to a register the convention itself names?
+/// write to memory or to a register the convention itself names?
 ///
 /// This is the positive half of the evidence, and it is what keeps the rule off
 /// a summary that is not really a summary. `proves_untouched` is the *absence*
@@ -456,14 +467,20 @@ const MIN_BODY_INSTRUCTIONS: u32 = 2;
 /// or one its `<unaffected>`/`<killedbycall>` lists mention. `endbr64; ret` (how
 /// the `ghdec-*` fixtures stub every callee outside the chunk under test) writes
 /// neither, and reading it as a promise about `RAX` deletes the call results the
-/// rest of the function is built on.
+/// rest of the function is built on. A memory write
+/// ([`wrote_memory`](crate::p4_calls::kuna_callkeep::wrote_memory)) is work no
+/// stub does either.
 fn body_is_a_body(
     data: &Funcdata,
     fc: &FuncCallSpecs,
     w: &crate::kuna_rustabi::CalleeReturnWrites,
+    addr: &Address,
 ) -> bool {
     if w.instruction_count() < MIN_BODY_INSTRUCTIONS {
         return false;
+    }
+    if addr.get_space().is_some_and(|sp| crate::p4_calls::kuna_callkeep::wrote_memory(w, sp.get_index())) {
+        return true;
     }
     let manage = data.get_arch().manage();
     let stack_pointer = manage

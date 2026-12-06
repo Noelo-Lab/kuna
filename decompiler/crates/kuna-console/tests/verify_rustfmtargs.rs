@@ -5,6 +5,7 @@ use kuna_console::ifacedecomp::{
     execute, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE,
 };
 use kuna_console::ifaceterm::ConsoleCommands;
+use kuna_decomp::kuna_rustfmt::RustFmtMode;
 use std::path::PathBuf;
 
 fn decompile(
@@ -45,10 +46,14 @@ fn decompile_fixture(
     assert_eq!(program.arch().rustc_stable_version, Some((1, 93, 1)));
     assert!(!program.arch().rust_display_formatters.is_empty());
     program.arch_mut().rustc_stable_version = version;
-    program.arch_mut().rust_fmt_args = enabled;
-    program.arch_mut().rust_fmt_flags = false;
+    program.arch_mut().rust_fmt = if enabled {
+        RustFmtMode::On
+    } else {
+        RustFmtMode::Off
+    };
     if !evidence {
         program.arch_mut().rust_display_formatters.clear();
+        program.arch_mut().rust_integer_formatters.clear();
     }
     program.commit_pending_analysis().unwrap();
     let language = if rust { "rust-language" } else { "c-language" };
@@ -90,13 +95,31 @@ fn compiled_rust_keeps_formatter_traits_distinct() {
         ("print_one", "println!(\"value = {}\""),
         ("reorder", "println!(\"{0} {1} {0}\""),
         ("signed", "eprintln!(\"signed {}\""),
+        ("exponent", "println!(\"scientific {:e}\""),
+        ("debug", "println!(\"debug {:?}\""),
+        ("width", "println!(\"width {:08}\""),
     ] {
         let on = output(name, true);
         assert!(on.contains(expected), "{name}: {on}");
         assert!(!output(name, false).contains(expected));
     }
-    for name in ["exponent", "debug", "width"] {
-        assert_eq!(output(name, true), output(name, false), "{name}");
+}
+
+#[test]
+fn source_path_commit_identifies_the_release_without_comment() {
+    for (name, expected) in [
+        ("decimal_lf", "println!(\"{}\""),
+        ("reorder", "println!(\"{0} {1} {0}\""),
+    ] {
+        let on = decompile_fixture(
+            "rust_fmt_args_nocomment_x86_64",
+            name,
+            true,
+            true,
+            true,
+            Some((1, 93, 1)),
+        );
+        assert!(on.contains(expected), "{name}: {on}");
     }
 }
 
@@ -128,11 +151,9 @@ fn unsupported_callbacks_and_incomplete_descriptors_keep_runtime_calls() {
     for function in [
         "reject_utf8",
         "reject_head",
-        "reject_flags",
         "reject_index",
         "reject_unterminated",
         "reject_mutable",
-        "reject_trait",
         "reject_unknown",
         "reject_callback",
         "reject_sink",
@@ -221,6 +242,7 @@ fn emitted_macro_expressions_compile_and_reproduce_primitive_output() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "builds and runs the fixture as a Linux ELF with the host rustc")]
 fn real_macros_reproduce_the_compiled_fixture_output() {
     use crate::common;
     use std::process::Command;

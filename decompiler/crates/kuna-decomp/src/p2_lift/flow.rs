@@ -81,7 +81,9 @@ use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::types::{int4, uint4, uintb, uintm};
 use kuna_num::opcodes::OpCode;
 use kuna_sleigh::translate::{PcodeEmit, Translate};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod open_dispatch;
 
 use crate::funcdata::Funcdata;
 use crate::jumptable::RecoveryMode;
@@ -164,6 +166,15 @@ pub struct VisitStat {
     pub size: int4,
 }
 
+/// (kuna) Second stagings one flow spends on re-entered dispatch tables. Each
+/// finds one more target with a partial decompile of the function so far, so
+/// a longer chain keeps what it has and says so.
+const KUNA_MAX_REENTRY_STAGES: usize = 128;
+
+/// Operations one flow may replay proving that indexed bypasses read the
+/// recovered rows of their tables.
+const KUNA_BYPASS_REPLAY_BUDGET: usize = 1 << 22;
+
 /// The flow's instruction-boundary map (C++ `FlowInfo::visited`).  A type alias
 /// so the jump-table recovery's partial-clone seeding signatures stay readable.
 /// (`Address` is logically immutable as a key — its interior is a memoized space
@@ -185,6 +196,10 @@ pub type JtPipelineFn<'a> = dyn FnMut(&mut Funcdata, &VisitedMap) -> KunaResult<
 /// `Architecture`/`Override`-backed implementor; the algorithm bodies in this
 /// module never change.
 pub trait FlowEnvironment {
+    /// Preserve target-specific address semantics before changing a raw transfer.
+    fn prepare_flow_override(&self, _data: &mut Funcdata, _site: &Address, _kind: uint4) -> KunaResult<()> {
+        Ok(())
+    }
     /// A flow-lifetime snapshot of the live map, available only for eligible images.
     fn mapped_flow_image(&self) -> Option<&dyn kuna_sleigh::loadimage::ImageBytes> {
         None
@@ -249,6 +264,25 @@ pub trait FlowEnvironment {
     /// `inject_pcode` (e.g. the MIPS `setISAMode` no-op that, once injected as a
     /// dead COPY, is dead-code-eliminated).
     fn is_injected_userop(&self, _userop_index: uintb) -> bool {
+        false
+    }
+
+    /// Does the decoded language implement Octeon's conditional exception return here?
+    fn octeon_saved_pcs(&self, _site: &Address) -> Option<[kuna_base::space::VarnodeStorage; 2]> {
+        None
+    }
+
+    /// Size of a decodable Octeon continuation prefix through its first transfer,
+    /// including the delay slot when the transfer has one.
+    fn octeon_resume_span(&self, _entry: &Address) -> Option<u32> { None }
+
+    /// The ISA-mode marker does not change general-register values.
+    fn is_isa_mode_switch(&self, _userop_index: uintb) -> bool {
+        false
+    }
+
+    /// A target-specific classifier will handle this return after the graph is built.
+    fn defers_return_classification(&self, _data: &Funcdata, _op: OpId) -> bool {
         false
     }
 
@@ -332,6 +366,9 @@ pub trait FlowEnvironment {
         Ok(None)
     }
 
+    /// A PC-capture transfer to an interior the loader assigned to this function.
+    fn is_ppc_pc_capture(&self, _fd: &Funcdata, _op: OpId) -> bool { false }
+
     /// (kuna) GH-8817: is `op` a V850 `jmp [reg]` CALLIND to reclassify as
     /// BRANCHIND? (C++ `kunaIsV850IndirectJmp`).
     ///
@@ -355,6 +392,14 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// (kuna #1288) Is `op` the CALLIND half of an interrupt that ends an MS-DOS
+    /// program (`INT 20h`, `INT 27h`, `INT 21h` with AH 00h/31h/4Ch)?  Flow ends
+    /// there as after a call to a no-return function.  The default shell reports
+    /// `false`.
+    fn is_dos_exit_callind(&self, _fd: &Funcdata, _op: OpId) -> bool {
+        false
+    }
+
     /// (kuna `msvcsig`) The import slot the CALLIND `op` calls through, when that
     /// slot carries a locked MSVC prototype, so the call is direct from the flow
     /// on. See [`kuna_msvcimportcall`](crate::kuna_msvcimportcall). The default
@@ -362,6 +407,25 @@ pub trait FlowEnvironment {
     /// later and the function restarts).
     fn msvc_import_slot(&self, _fd: &Funcdata, _op: OpId) -> Option<Address> {
         None
+    }
+
+    /// (kuna `elfgotimports`) The import slot the CALLIND `op` calls through, when
+    /// the FunctionSymbol there is no-return, so the call is direct from the flow
+    /// on. See [`kuna_msvcimportcall`](crate::kuna_msvcimportcall). The default
+    /// shell reports `None`.
+    fn noreturn_import_slot(&self, _fd: &Funcdata, _op: OpId) -> Option<Address> {
+        None
+    }
+
+    /// Complete set of taken targets supplied for this machine instruction.
+    fn stated_jump_targets(&self, _site: &Address) -> Option<&crate::jumptable::StatedJump> {
+        None
+    }
+
+    /// (kuna `--assert callee`) Did the caller state where the indirect jump at
+    /// `site` goes? See [`kuna_calleeoverride`](crate::kuna_calleeoverride).
+    fn stated_callee_site(&self, _fd: &Funcdata, _site: &Address) -> bool {
+        false
     }
 
     /// (kuna `msvcsig`) Does `entry` carry a locked MSVC prototype? Such a callee's
@@ -385,10 +449,46 @@ pub trait FlowEnvironment {
         None
     }
 
-    /// (kuna) Is the direct BRANCH or bounded CBRANCH `op`, whose target is
-    /// `dest`, an `-O2` tail call to another known function's entry (and so should
-    /// be recovered as a `CALL` + `RETURN` rather than flow-followed into the
-    /// callee)?  See [`kuna_tailcalljump`](crate::kuna_tailcalljump).
+    /// (kuna) Is `op` the BRANCHIND half of an AArch64 `brk` whose immediate a
+    /// compiler emits for a trap that does not return?  Matched, it becomes a
+    /// no-return halt.  See [`kuna_brktrap`](crate::kuna_brktrap).
+    fn brk_trap(&self, _fd: &Funcdata, _op: OpId) -> Option<crate::kuna_brktrap::BrkTrap> {
+        None
+    }
+
+    /// (kuna) Is `op` the BRANCHIND half of an x86 undefined instruction
+    /// (`ud2`, `ud1`, `ud0`) that ends the flow?  Matched, it becomes a
+    /// no-return halt.  See [`kuna_udtrap`](crate::kuna_udtrap).
+    fn is_ud_trap(&self, _fd: &Funcdata, _op: OpId) -> bool {
+        false
+    }
+
+    /// (kuna) Is `op` the BRANCHIND half of a trap a Linux kernel `__bug_table`
+    /// entry names? Matched, the trap's CALLOTHER and the entry are returned and
+    /// the site prints as `BUG()` or `__WARN(file,line)`. See
+    /// [`kuna_kernelbug`](crate::kuna_kernelbug).
+    fn kernel_bug_site(
+        &self,
+        _fd: &Funcdata,
+        _op: OpId,
+    ) -> Option<(OpId, crate::kuna_kernelbug::KernelBugSite)> {
+        None
+    }
+
+    /// (kuna) Is `dest` an import stub: a known function entry whose first
+    /// instruction, after an optional `endbr`, jumps through a slot at a fixed
+    /// address?  Flow recovers a conditional jump to one as a tail call even in
+    /// a function with no declared extent. See
+    /// [`kuna_is_import_stub`](crate::kuna_tailcalljump::kuna_is_import_stub).
+    fn is_import_stub(&self, _dest: &Address) -> bool {
+        false
+    }
+
+    /// (kuna) Is the direct BRANCH or bounded CBRANCH `op`, or an unbounded
+    /// CBRANCH to an import stub, whose target is `dest`, an `-O2` tail call to
+    /// another known function's entry (and so should be recovered as a `CALL` +
+    /// `RETURN` rather than flow-followed into the callee)?  See
+    /// [`kuna_tailcalljump`](crate::kuna_tailcalljump).
     ///
     /// // STUB(W4): ArchOption tailcalljump — gated on `option tailcalljump
     /// on|off`, default \b false (default-pipeline byte-identical).
@@ -442,12 +542,90 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The name a direct call to `entry` prints when no function is known there
+    /// but a processor-spec `<default_symbols>` label outside the default code
+    /// space is (eBPF's helper ids in the `syscall` space): the label names the
+    /// callee, as a Ghidra function created at a labelled address does. Only a
+    /// name: the label makes `entry` no function boundary, so `query_call` stays
+    /// `None` for it.
+    fn query_call_label(&self, _entry: &Address) -> Option<String> {
+        None
+    }
+
     /// (kuna `pltlocal`) The function the PLT stub at a direct-call `entry` is
     /// bound to by the image's own relocations, which the call spec is built at.
     /// The default shell has no loader and reports `None`. See
     /// [`crate::p4_calls::kuna_pltlocal`].
     fn query_call_definition(&self, _entry: &Address) -> Option<Address> {
         None
+    }
+
+    /// The model the register inputs of the function at the direct-call `entry`
+    /// select. See [`crate::p4_calls::kuna_calleereginputs`].
+    fn query_call_register_model(&self, _entry: &Address) -> Option<std::rc::Rc<crate::fspec::ProtoModel>> {
+        None
+    }
+
+    /// How many of EAX, ECX and EDX the function at the direct-call `entry`
+    /// reads before writing them. See [`crate::p4_calls::kuna_calleereginputs`].
+    fn query_call_arg_registers(&self, _entry: &Address) -> u8 {
+        0
+    }
+
+    /// The extrapop the returns of the function at the direct-call `entry`
+    /// state. See [`crate::p4_calls::kuna_calleepurge`].
+    fn query_call_extra_pop(&self, _entry: &Address) -> Option<int4> {
+        None
+    }
+
+    /// The extrapop every return of the function at the direct-call `entry`
+    /// takes, when its walk followed every path. See
+    /// [`crate::p4_calls::kuna_calleepurge::callee_return_pop`].
+    fn query_call_return_immediate_pop(&self, _entry: &Address) -> Option<int4> {
+        None
+    }
+
+    /// The stack bytes the caller removes right after the direct call at
+    /// `call_at`. See [`crate::p4_calls::kuna_calleepurge`].
+    fn query_call_cleanup(&self, _call_at: &Address) -> u32 {
+        0
+    }
+
+    /// The stack bytes the caller removes right after the indirect call at
+    /// `call_at`. See [`crate::p4_calls::kuna_calleereginputs`].
+    fn query_callind_cleanup(&self, _call_at: &Address) -> u32 {
+        0
+    }
+
+    /// The stack-argument bytes the function at the direct-call `entry` can
+    /// take at the call at `call_at`. See [`crate::p4_calls::kuna_calleestackargs`].
+    fn query_call_stack_arg_bytes(
+        &self,
+        _entry: &Address,
+        _call_at: &Address,
+    ) -> Option<crate::p4_calls::kuna_calleepurge::StackArgs> {
+        None
+    }
+
+    /// The stack bytes the function at the direct-call `entry` pops, or the
+    /// caller removes after the call at `call_at`, when it states no stack
+    /// extent. See [`crate::p4_calls::kuna_calleestackargs`].
+    fn query_call_stack_window(&self, _entry: &Address, _call_at: &Address) -> Option<u32> {
+        None
+    }
+
+    /// The stack bytes the reached returns of the function at the direct-call
+    /// `entry` pop above the return address, when it states no stack extent.
+    /// See [`crate::p4_calls::kuna_calleestackargs`].
+    fn query_call_return_pop(&self, _entry: &Address) -> Option<u32> {
+        None
+    }
+
+    /// Does the function at the direct-call `entry` move its caller's stack
+    /// pointer (`_chkstk`, `__SEH_prolog4`)? See
+    /// [`crate::p4_calls::kuna_calleestackargs`].
+    fn query_call_moves_stack(&self, _entry: &Address) -> bool {
+        false
     }
 
     /// Does the function at the direct-call `entry` address have its prototype
@@ -461,6 +639,20 @@ pub trait FlowEnvironment {
     /// not run off the end of the function into unmapped bytes.  The W3 shell has
     /// no symbol table and reports `false`.
     fn query_call_no_return(&self, _entry: &Address) -> bool {
+        false
+    }
+
+    /// Does analysis prove this particular call has no fall-through?
+    fn terminal_call_site(&self, _site: &Address) -> bool {
+        false
+    }
+
+    /// (kuna `noreturn_known`) Is this one direct call to `entry`, the instruction
+    /// at `call` falling through to `fallthrough`, no-return although the callee
+    /// is not? See
+    /// [`is_proxy_no_return_at`](crate::p4_calls::kuna_calleenoreturn::is_proxy_no_return_at).
+    /// The default shell reports `false`.
+    fn query_call_no_return_at(&self, _entry: &Address, _call: &Address, _fallthrough: &Address) -> bool {
         false
     }
 
@@ -488,6 +680,24 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// (kuna `funcboundflow`) How far past the fall-through `next` the
+    /// function's literal pool starts, from the extents the analysis tier
+    /// proved ([`kuna_pool_pad`](crate::kuna_funcboundflow::kuna_pool_pad));
+    /// `None` when none starts within the padding allowance. The default shell
+    /// reports `None`, so no call's fall-through is bounded at a pool.
+    fn funcbound_pool_pad(&self, _next: &Address) -> Option<u64> {
+        None
+    }
+
+    /// (kuna `funcboundflow`) Do the `len` bytes at `addr` decode as instructions
+    /// that do nothing — the alignment padding a compiler can leave between a
+    /// call and the literal pool after it
+    /// ([`kuna_is_padding_run`](crate::kuna_funcboundflow::kuna_is_padding_run))?
+    /// The default shell reports `false`, keeping the fall-through.
+    fn funcbound_padding_run(&self, _addr: &Address, _len: int4) -> bool {
+        false
+    }
+
     /// (kuna `overlapbranch`) Is the overlapping-branch truncation enabled
     /// (`option overlapbranch`, `Architecture::overlap_branch`)?  When on,
     /// `process_instruction` truncates a conditional branch's fall-through
@@ -501,10 +711,10 @@ pub trait FlowEnvironment {
     }
 
     /// (kuna `decodehalt`) Does an artificial halt planted because the decode
-    /// failed report itself (`option decodehalt`, `Architecture::decode_halt`)?
-    /// When on, `handle_decode_error` buffers upstream's truncation warning and
-    /// header warning at the failure, which the P9 printer renders beside the
-    /// `halt_baddata()` / `halt_unimplemented()` statement.  The default shell
+    /// failed report itself?  When on, `handle_decode_error` buffers upstream's
+    /// truncation warning and header warning at the failure, which the P9
+    /// printer renders beside the `halt_baddata()` / `halt_unimplemented()`
+    /// statement.  The live environment always reports; the default shell
     /// reports `false` (the silent `return;`).  See
     /// [`kuna_decodehalt`](crate::kuna_decodehalt).
     fn decode_halt_reports(&self) -> bool {
@@ -512,7 +722,6 @@ pub trait FlowEnvironment {
     }
 
     /// Optional target-specific advice after a bad-instruction decode.
-    /// Called only when `decodehalt` diagnostics are enabled.
     fn decode_failure_hint(&self, _addr: &Address) -> Option<String> {
         None
     }
@@ -617,6 +826,10 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// same-space cutoffs was deliberately clipped just like an out-of-range
     /// target; an address before the cutoff remains a genuine missing-op error.
     funcbound_cutoffs: std::collections::BTreeSet<Address>,
+    /// (kuna `funcboundflow`) Is the literal-pool bound live: the gate is on and
+    /// the code space is byte-addressed (a pool word's address is a byte
+    /// address, as the fall-through's is).
+    pool_bound: bool,
     /// Addresses to which there is flow — the work stack (C++ `addrlist`).
     addrlist: Vec<Address>,
     arm_context: bool,
@@ -645,9 +858,12 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// Does the function have registered flow override instructions
     /// (C++ `flowoverride_present`).
     flowoverride_present: bool,
+    /// Whether loader-proven stub transfers (`kuna_stubtailcall`) apply to this run.
+    loader_transfers_present: bool,
     /// Exact instruction addresses where a `BRANCH` override applied during
     /// this flow follow.
     applied_branch_overrides: std::collections::BTreeSet<Address>,
+    lr_branches: Option<&'a crate::kuna_ppc32lrflow::BranchPlans>,
     /// Boolean options for flow following (C++ `flags`).
     flags: uint4,
     /// Number of discovered call sites (C++ `qlst.size()`).
@@ -728,17 +944,20 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
         let entry = data.get_address().clone();
         let space = entry.get_space().expect("FlowInfo: entry has no space").clone();
         let baddr = Address::new(space.clone(), 0);
+        let byte_addressed = space.get_word_size() == 1;
         let eaddr = Address::new(space, !0u64);
         // The per-function Override lives on the Funcdata (`localoverride`); the
         // env-routed `has_flow_override` is the W2-era boundary default (always false)
         // and is OR'd in only for back-compat with envs that still carry it.
         let flowoverride_present = data.get_override().has_flow_override() || env.has_flow_override();
+        let loader_transfers_present = crate::kuna_stubtailcall::active(data.get_arch());
         FlowInfo {
             data,
             env,
             unprocessed: Vec::new(),
             outofbounds: std::collections::BTreeSet::new(),
             funcbound_cutoffs: std::collections::BTreeSet::new(),
+            pool_bound: env.funcbound_flow_enabled() && byte_addressed,
             addrlist: Vec::new(),
             arm_context: env.arm_decode_mode(&entry).is_some(),
             tablelist: Vec::new(),
@@ -753,7 +972,9 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             minaddr: entry.clone(),
             maxaddr: entry,
             flowoverride_present,
+            loader_transfers_present,
             applied_branch_overrides: std::collections::BTreeSet::new(),
+            lr_branches: None,
             flags: 0,
             qlst_count: 0,
             inline_head: None,
@@ -797,6 +1018,10 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
     pub fn set_range(&mut self, b: Address, e: Address) {
         self.baddr = b;
         self.eaddr = e;
+    }
+
+    pub(crate) fn set_lr_branches(&mut self, plans: Option<&'a crate::kuna_ppc32lrflow::BranchPlans>) {
+        self.lr_branches = plans;
     }
     /// Set the maximum number of instructions (C++ `setMaximumInstructions`).
     pub fn set_maximum_instructions(&mut self, max: uint4) {
@@ -1303,6 +1528,25 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
         Ok(())
     }
 
+    /// Follow a CALL whose return continuation is not code as a BRANCH to `dest`.
+    fn follow_call_as_branch(
+        &mut self,
+        curop: OpId,
+        dest: &Address,
+        maxtime: uintm,
+        cursor: &mut Option<OpId>,
+        startbasic: &mut bool,
+    ) -> KunaResult<()> {
+        self.data.op_set_opcode_code(curop, OpCode::CPUI_BRANCH);
+        self.new_address(curop, dest)?;
+        if self.data.obank().get(curop).expect("call-transfer: stale call op").get_time() >= maxtime {
+            self.delete_remaining_ops(*cursor)?;
+            *cursor = None;
+        }
+        *startbasic = true;
+        Ok(())
+    }
+
     /// Analyze control-flow within p-code for a single instruction (C++
     /// `xrefControlFlow`, `flow.cc:266`).
     ///
@@ -1333,7 +1577,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
         // we re-derive the live cursor by tracking which ops are still dead.
         let mut cursor = start;
         while let Some(curop) = cursor {
-            op = Some(curop);
+            let previous = op.replace(curop);
             // Advance the cursor before the body may delete the tail.
             cursor = self.dead_next(curop);
             if *startbasic {
@@ -1344,6 +1588,20 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             if self.env.is_v850_indirect_jmp(&self.data, curop) {
                 let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
                 self.data.op_set_opcode(curop, branchind);
+            }
+            match self.computed_return(curop) {
+                Some(crate::kuna_returnbranch::ReturnTarget::Computed) => {
+                    let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
+                    self.data.op_set_opcode(curop, branchind);
+                }
+                Some(crate::kuna_returnbranch::ReturnTarget::SavedPcs(values)) if cursor.is_none() =>
+                {
+                    self.follow_saved_pcs(curop, values)?;
+                    *isfallthru = false;
+                    *startbasic = true;
+                    return Ok(self.data.obank().dead_back());
+                }
+                _ => {}
             }
             match self.data.obank().get(curop).expect("xref_control_flow: stale op").code() {
                 OpCode::CPUI_CBRANCH => {
@@ -1361,8 +1619,8 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                             *isfallthru = true; // relative branch is to end of instruction
                         }
                     } else if cursor.is_none()
-                        && self.data.get_size() > 0
-                        && self.tail_call_kind(curop, &destaddr) == Some("tailcalljump")
+                        && (self.data.get_size() > 0 || self.env.is_import_stub(&destaddr))
+                        && self.tail_call_kind(curop, previous, &destaddr) == Some("tailcalljump")
                     {
                         self.recover_conditional_tail_call(curop, &destaddr)?;
                         *isfallthru = true;
@@ -1394,7 +1652,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                             cursor = None;
                         }
                         *startbasic = true;
-                    } else if let Some(tailkind) = self.tail_call_kind(curop, &destaddr) {
+                    } else if let Some(tailkind) = self.tail_call_kind(curop, previous, &destaddr) {
                         // (kuna) tee-O2 tail-jump: a direct `jmp` to another known
                         // function's entry is a tail call, instead of
                         // new_address()-following the jump INTO the callee (which
@@ -1424,6 +1682,41 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                         *isfallthru = true;
                         break;
                     }
+                    if let Some((callother, site)) = self.env.kernel_bug_site(&self.data, curop) {
+                        let addr =
+                            self.data.obank().get(curop).expect("kernelbug: stale op").get_addr().clone();
+                        crate::kuna_kernelbug::rewrite(&mut self.data, curop, callother, &site)?;
+                        self.data.op_destroy_raw(curop)?;
+                        if site.warning {
+                            op = Some(callother);
+                            continue;
+                        }
+                        let halt = self.artificial_halt(&addr, pcodeop_flags::noreturn)?;
+                        self.data.op_dead_insert_after(halt, callother);
+                        cursor = Some(halt);
+                        continue;
+                    }
+                    if let Some(trap) = self.env.brk_trap(&self.data, curop) {
+                        if let Some(code) = &trap.code {
+                            crate::kuna_brktrap::read_code(&mut self.data, trap.callother, code)?;
+                        }
+                        let addr =
+                            self.data.obank().get(curop).expect("brktrap: stale op").get_addr().clone();
+                        let halt = self.artificial_halt(&addr, pcodeop_flags::noreturn)?;
+                        self.data.op_dead_insert_after(halt, curop);
+                        self.data.op_destroy_raw(curop)?;
+                        cursor = Some(halt);
+                        continue;
+                    }
+                    if self.env.is_ud_trap(&self.data, curop) {
+                        let addr =
+                            self.data.obank().get(curop).expect("udtrap: stale op").get_addr().clone();
+                        let halt = self.artificial_halt(&addr, pcodeop_flags::noreturn)?;
+                        self.data.op_dead_insert_after(halt, curop);
+                        self.data.op_destroy_raw(curop)?;
+                        cursor = Some(halt);
+                        continue;
+                    }
                     self.tablelist.push(curop); // Put off trying to recover the table
                     if self.data.obank().get(curop).expect("xref").get_time() >= maxtime {
                         self.delete_remaining_ops(cursor)?;
@@ -1442,7 +1735,9 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                     let destaddr = self.branch_in0_addr(curop);
                     let popret = !destaddr.is_constant()
                         && self.env.pops_return_address(&destaddr);
-                    if !destaddr.is_constant()
+                    if self.env.is_ppc_pc_capture(&self.data, curop) {
+                        self.follow_call_as_branch(curop, &destaddr, maxtime, &mut cursor, startbasic)?;
+                    } else if !destaddr.is_constant()
                         && (popret || self.env.is_return_discarding_trampoline(&destaddr))
                     {
                         // (kuna calltrampoline / callpopret) The callee throws
@@ -1457,7 +1752,6 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                         // which claims it (the fragment is a known function
                         // entry precisely because it is a CALL target) and ends
                         // the caller at a synthetic tail call.
-                        self.data.op_set_opcode_code(curop, OpCode::CPUI_BRANCH);
                         let site = self
                             .data
                             .obank()
@@ -1475,12 +1769,7 @@ following this call as a branch"
                             ),
                             &site,
                         );
-                        self.new_address(curop, &destaddr)?;
-                        if self.data.obank().get(curop).expect("xref").get_time() >= maxtime {
-                            self.delete_remaining_ops(cursor)?;
-                            cursor = None;
-                        }
-                        *startbasic = true;
+                        self.follow_call_as_branch(curop, &destaddr, maxtime, &mut cursor, startbasic)?;
                     } else if self.setup_call_specs(curop)? {
                         // The C++ `--oiter` backs up to the op *after* the call —
                         // the noreturn halt `checkForFlowModification` just inserted
@@ -1671,6 +1960,10 @@ following this call as a branch"
 
     /// Which tail-jump rule, if either, claims this direct machine branch?
     ///
+    /// An unconditional branch immediately after a call at the same instruction
+    /// address can encode its explicit resume point. A conditional branch still
+    /// makes a separate control-flow decision after the call.
+    ///
     /// A target inside the current function's declared extent is
     /// intraprocedural, so neither inference rule is consulted there. Else,
     /// [`kuna_tailcalljump`](crate::kuna_tailcalljump) is asked first, so a
@@ -1679,19 +1972,44 @@ following this call as a branch"
     /// crate::kuna_tailcallframe) then gets the targets the symbol table does not
     /// know.  The returned name is the option that fired, so the introduced call
     /// is attributable to the rule that introduced it.
-    fn tail_call_kind(&self, op: OpId, dest: &Address) -> Option<&'static str> {
-        let site = self
-            .data
-            .obank()
-            .get(op)
-            .expect("tail_call_kind: stale op")
-            .get_addr();
+    fn tail_call_kind(&self, op: OpId, previous: Option<OpId>, dest: &Address) -> Option<&'static str> {
+        let branch = self.data.obank().get(op).expect("tail_call_kind: stale op");
+        let site = branch.get_addr();
+        if branch.code() == OpCode::CPUI_BRANCH
+            && previous.and_then(|p| self.data.obank().get(p)).is_some_and(|p| {
+                p.get_addr() == site && matches!(p.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+            })
+        {
+            return None;
+        }
         select_inferred_tail_call(
             self.applied_branch_overrides.contains(site),
             self.is_inside_declared_extent(dest),
             || self.env.is_tail_call_branch(&self.data, op, dest),
             || self.env.is_frame_teardown_tail_call(&self.data, op, dest),
         )
+    }
+
+    /// Is the RETURN `op` a computed jump? A stated PPC32 link-register jump
+    /// already has its complete target set; other deferred LR returns keep the
+    /// path-sensitive proof for later.
+    fn computed_return(&self, op: OpId) -> Option<crate::kuna_returnbranch::ReturnTarget> {
+        if self.env.defers_return_classification(&self.data, op) {
+            let ret = self.data.obank().get(op).expect("deferred return");
+            return self.env.stated_jump_targets(ret.get_addr()).map(|_| crate::kuna_returnbranch::ReturnTarget::Computed);
+        }
+        crate::kuna_returnbranch::return_target(
+            &self.data, op, &self.visited, |index| self.env.is_isa_mode_switch(index),
+            |site| self.env.octeon_saved_pcs(site),
+        ).map(|candidate| {
+            if matches!(candidate, crate::kuna_returnbranch::ReturnTarget::SavedPcs(_))
+                && self.data.obank().get(op).is_some_and(|ret| self.env.stated_jump_targets(ret.get_addr()).is_some())
+            {
+                crate::kuna_returnbranch::ReturnTarget::Computed
+            } else {
+                candidate
+            }
+        })
     }
 
     /// Is `addr` part of this function's caller-declared extent?  `get_size()`
@@ -1771,10 +2089,15 @@ following this call as a branch"
         let marker: Option<OpId> = if emptyflag { None } else { self.dead_tail() };
 
         // (the per-function Override lives on the Funcdata; `localoverride`).
-        let flowoverride: uint4 = if self.flowoverride_present {
+        let explicit: uint4 = if self.flowoverride_present {
             self.data.get_override().get_flow_override(curaddr)
         } else {
             crate::overrides::flow_type::NONE
+        };
+        let flowoverride = if self.loader_transfers_present {
+            crate::kuna_stubtailcall::flow_override(self.data.get_arch(), curaddr, explicit)
+        } else {
+            explicit
         };
 
         let mode = self.arm_context.then(|| self.env.arm_decode_mode(curaddr)).flatten();
@@ -1888,6 +2211,18 @@ truncating the fall-through here"
             self.maxaddr = endaddr.clone();
         }
 
+        if !self.data.get_arch().nullable_relocations.is_empty() {
+            let first = if emptyflag { self.dead_head() } else { marker.and_then(|op| self.dead_next(op)) };
+            let mut ops = Vec::new();
+            let mut cursor = first;
+            while let Some(op) = cursor { ops.push(op); cursor = self.dead_next(op); }
+            crate::kuna_nullable_reloc::materialize(&mut self.data, curaddr, step, &ops);
+        }
+
+        if flowoverride != crate::overrides::flow_type::NONE {
+            self.env.prepare_flow_override(&mut self.data, curaddr, flowoverride)?;
+        }
+
         // oiter points at first new op: beginDead() if was empty, else ++marker.
         let first_new: Option<OpId> = if emptyflag {
             self.dead_head()
@@ -1896,17 +2231,20 @@ truncating the fall-through here"
         };
 
         self.overlap_cbranch_target = None; // (kuna overlapbranch) per-instruction
+        let mut ends_in_call = false;
         if let Some(firstop) = first_new {
             // (kuna retpushedhalf) The push/pop stack-maintenance shape is only
             // visible here: copy propagation later collapses the store and the
             // load into a bare register-to-register COPY.
-            if self.data.get_arch().ret_pushed_half {
-                let mut insn_ops = vec![firstop];
-                while let Some(next) = self.dead_next(*insn_ops.last().expect("non-empty")) {
-                    insn_ops.push(next);
-                }
-                crate::kuna_retpushedhalf::observe_instruction(&mut self.data, &insn_ops);
+            let mut insn_ops = vec![firstop];
+            while let Some(next) = self.dead_next(*insn_ops.last().expect("non-empty")) {
+                insn_ops.push(next);
             }
+            crate::kuna_retpushedhalf::observe_instruction(&mut self.data, &insn_ops);
+            if flowoverride == crate::overrides::flow_type::NONE {
+                super::kuna_atomicxadd::observe(&mut self.data, &insn_ops);
+            }
+            ends_in_call = self.pool_bound && self.ends_in_unconditional_call(&insn_ops);
             let seq = self.data.obank().get(firstop).expect("process: stale firstop").get_seq_num().clone();
             if let Some(stat) = self.visited.get_mut(curaddr) {
                 stat.seqnum = seq;
@@ -1992,6 +2330,18 @@ truncating the fall-through here"
                     curaddr,
                 );
                 isfallthru = false;
+            } else if ends_in_call && self.is_pool_fallthru(&next) {
+                // (kuna funcboundflow) The call's fall-through is the function's
+                // own literal pool, so the call does not return. The halt stays
+                // in the call's block, as a known no-return callee's does, and
+                // `next` out of `visited`: only this fall-through reaches a pool
+                // word.
+                self.artificial_halt(curaddr, pcodeop_flags::noreturn)?;
+                self.data.warning(
+                    "funcboundflow: the call's fall-through is this function's literal pool; truncating flow here",
+                    curaddr,
+                );
+                isfallthru = false;
             } else if self.baddr <= next
                 && next <= self.eaddr
                 && !self.is_flow_for_inline()
@@ -2034,6 +2384,31 @@ truncating the fall-through here"
             step,
             target.get_offset(),
             len,
+        )
+    }
+
+    /// (kuna `funcboundflow`) Is the last op of one instruction's `ops` a
+    /// `CALL`/`CALLIND` that no `CBRANCH` makes conditional?
+    fn ends_in_unconditional_call(&self, ops: &[OpId]) -> bool {
+        let mut last = None;
+        let mut conditional = false;
+        for &op in ops {
+            let Some(o) = self.data.obank().get(op) else { continue };
+            last = Some(o.code());
+            conditional |= o.code() == OpCode::CPUI_CBRANCH;
+        }
+        !conditional && matches!(last, Some(OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+    }
+
+    /// (kuna `funcboundflow`) Is the fall-through to `next` the start of this
+    /// function's literal pool, allowing for the compiler's alignment padding?
+    /// See
+    /// [`kuna_should_bound_at_pool`](crate::kuna_funcboundflow::kuna_should_bound_at_pool).
+    fn is_pool_fallthru(&self, next: &Address) -> bool {
+        let pad = self.env.funcbound_pool_pad(next);
+        crate::kuna_funcboundflow::kuna_should_bound_at_pool(
+            pad,
+            pad.is_some_and(|pad| pad == 0 || self.env.funcbound_padding_run(next, pad as int4)),
         )
     }
 
@@ -2319,6 +2694,30 @@ truncating the fall-through here"
         Ok(())
     }
 
+    /// (kuna) Plant the RETURN a dispatch reaches when its target is the
+    /// caller's return address, at an address no instruction is decoded from.
+    /// `false` when an instruction is already decoded there: the caller-return
+    /// destination cannot be represented and must be dropped.
+    fn kuna_return_stub(&mut self, addr: &Address) -> KunaResult<bool> {
+        if let Some(stat) = self.visited.get(addr) {
+            let planted = self.data.obank().find_op(&stat.seqnum).and_then(|op| self.data.obank().get(op))
+                .is_some_and(|op| op.code() == OpCode::CPUI_RETURN && op.get_in(0)
+                    .and_then(|v| self.data.vbank().get(v)).is_some_and(|v| v.is_constant() && v.get_offset() == 0)
+                    && stat.size == 1);
+            return Ok(planted);
+        }
+        let op = self.data.new_op(1, addr.clone());
+        let retop = self.env.resolve_typeop(OpCode::CPUI_RETURN);
+        self.data.op_set_opcode(op, retop);
+        let zero = self.data.new_constant(1, 0);
+        self.data.op_set_input(op, zero, 0)?;
+        self.op_mark_start_basic(op);
+        self.op_mark_start_instruction(op);
+        let seqnum = self.data.obank().get(op).expect("return stub").get_seq_num().clone();
+        self.visited.insert(addr.clone(), VisitStat { seqnum, size: 1 });
+        Ok(true)
+    }
+
     /// Fill-in artificial HALT p-code for `unprocessed` addresses (C++
     /// `fillinBranchStubs`, `flow.cc:891`).
     fn fillin_branch_stubs(&mut self) -> KunaResult<()> {
@@ -2598,22 +2997,180 @@ truncating the fall-through here"
         run_pipeline: &mut JtPipelineFn<'_>,
     ) -> KunaResult<()> {
         self.generate_ops()?;
+        let reentry = self.data.get_arch().const_select_jump.admits_reentry();
+        let mut provisional = std::collections::BTreeSet::new();
+        let mut followed = std::collections::HashSet::new();
+        let mut stages = 0usize;
+        let mut pending_retry = std::collections::BTreeSet::new();
+        let mut unresolved = BTreeSet::new();
+        let mut load_bypasses = BTreeMap::new();
+        let mut open_indexed = BTreeSet::new();
+        let mut guarded_indexed = BTreeSet::new();
+        let mut bypass_budget = KUNA_BYPASS_REPLAY_BUDGET;
         loop {
             while !self.tablelist.is_empty() {
-                let new_tables = self.recover_jump_tables(run_pipeline)?;
+                let new_tables = self.recover_jump_tables(run_pipeline, &mut unresolved)?;
                 self.tablelist.clear();
+                let mark = self.data.obank().get_uniq_id();
+                let mut new_edges = Vec::new();
                 for jt_idx in new_tables {
                     let indop = match self.data.get_jump_table(jt_idx as int4).get_indirect_op() {
                         Some(op) => op,
                         None => continue,
                     };
+                    if let Some(stub) = self.data.get_jump_table(jt_idx as int4).kuna_return_default().cloned() {
+                        if !self.kuna_return_stub(&stub)? {
+                            self.data.get_jump_table_mut(jt_idx as int4).kuna_drop_return_default();
+                            unresolved.insert(indop);
+                            let address = self.data.obank().get(indop).expect("dispatch op").get_addr().clone();
+                            self.data.warning("Indirect jump caller return overlaps decoded code", &address);
+                        }
+                    }
                     let num = self.data.get_jump_table(jt_idx as int4).num_entries();
+                    let table = self.data.get_jump_table(jt_idx as int4);
+                    let loaded = (num > 0 && table.kuna_reads_table_entries() && !table.is_override())
+                        .then(|| self.table_load_suffix(indop)).flatten();
                     for i in 0..num {
                         let addr = self.data.get_jump_table(jt_idx as int4).get_address_by_index(i);
-                        self.new_address(indop, &addr)?;
+                        let first = followed.insert((
+                            indop,
+                            addr.get_space().map(|s| s.get_index()),
+                            addr.get_offset(),
+                        ));
+                        if first || !self.data.get_jump_table(jt_idx as int4).kuna_is_reentered() {
+                            if first && self.seen_instruction(&addr)
+                                && self.data.get_jump_table(jt_idx as int4).kuna_return_default() != Some(&addr) {
+                                if let Ok(to) = self.target(&addr) { new_edges.push((indop, to)); }
+                            }
+                            self.new_address(indop, &addr)?;
+                        }
                     }
                     while !self.addrlist.is_empty() {
                         self.fallthru()?;
+                    }
+                    let table = self.data.get_jump_table(jt_idx as int4);
+                    if num > 0 && (num == 1 || loaded.is_some() || table.kuna_target_encoding().is_some())
+                        && !table.is_override()
+                        && table.address_table().iter().all(|addr| !self.outofbounds.contains(addr))
+                    {
+                        if num == 1 || (loaded.is_none() && !table.kuna_reads_table_entries()) {
+                            provisional.insert(indop);
+                        }
+                        for (entry, through_load) in loaded.into_iter().flatten() {
+                            load_bypasses.insert(entry, (indop, through_load));
+                        }
+                    }
+                }
+                if !provisional.is_empty() || !load_bypasses.is_empty() {
+                    new_edges.extend(crate::kuna_indirectreturn::reentry_edges(
+                        &self.data, mark, |to| self.target(to).ok(), |op| self.fallthru_op(op)));
+                }
+                let dispatches: std::collections::BTreeSet<OpId> = provisional.iter().copied()
+                    .filter(|&op| self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND)
+                        && self.data.find_jump_table_index(op).is_some())
+                    .collect();
+                let mut relevant = if new_edges.is_empty() || dispatches.is_empty() {
+                    Default::default()
+                } else {
+                    crate::kuna_indirectreturn::reaching_edges(&self.data, &dispatches, &new_edges,
+                        |to| self.target(to).ok(), |op| self.fallthru_op(op))
+                };
+                for (op, edges) in relevant.iter_mut() {
+                    edges.retain(|edge| load_bypasses.get(&edge.1).is_none_or(|&(owner, _)| owner != *op));
+                }
+                let mut through_load: BTreeMap<OpId, Vec<(OpId, OpId)>> = BTreeMap::new();
+                for &edge in &new_edges {
+                    if let Some(&(op, loads_target)) = load_bypasses.get(&edge.1) {
+                        if loads_target {
+                            through_load.entry(op).or_default().push(edge);
+                        } else {
+                            relevant.entry(op).or_default().push(edge);
+                        }
+                    }
+                }
+                // Following one switch can reveal a guarded predecessor of a
+                // sibling. A path through the load re-enters this table only
+                // when its source is reachable from one of this table's cases.
+                let mut budget = crate::kuna_indirectreturn::REACH_BUDGET;
+                for (op, mut edges) in through_load {
+                    let sources = edges.iter().map(|edge| edge.0).collect();
+                    if let Some(reached) = crate::kuna_indirectreturn::reached(
+                        &self.data, op, &sources, &mut budget, &|to| self.target(to).ok(),
+                        &|id| self.fallthru_op(id))
+                    {
+                        edges.retain(|edge| reached.contains(&edge.0));
+                    }
+                    relevant.entry(op).or_default().extend(edges);
+                }
+                for (op, edges) in relevant {
+                    let Some(idx) = self.data.find_jump_table_index(op) else { continue };
+                    let address = self.data.obank().get(op).unwrap().get_addr().clone();
+                    let mut exact = true;
+                    let mut added = false;
+                    for (from, to) in edges {
+                        let indexed = load_bypasses.get(&to).is_some_and(|&(owner, _)| owner == op);
+                        if !indexed && self.data.obank().get(to).unwrap().get_addr() != &address {
+                            exact = false;
+                            continue;
+                        }
+                        if indexed && from == op {
+                            continue;
+                        }
+                        let value = crate::kuna_returnbranch::target_on_edge(
+                            &self.data, from, op, indexed.then_some(to), |index| self.env.is_isa_mode_switch(index));
+                        if indexed {
+                            let through = load_bypasses[&to].1;
+                            match self.classify_bypass(from, to, op, idx, &mut bypass_budget) {
+                                crate::kuna_returnbranch::Bypass::Rows => continue,
+                                crate::kuna_returnbranch::Bypass::Unknown if through => continue,
+                                _ => {}
+                            }
+                            if through && self.data.obank().get(from)
+                                .is_some_and(|branch| branch.code() == OpCode::CPUI_CBRANCH)
+                            {
+                                guarded_indexed.insert(op);
+                            } else {
+                                open_indexed.insert(op);
+                            }
+                        }
+                        if !reentry && !indexed {
+                            let known = self.data.get_jump_table(idx as int4).address_table();
+                            let align = self.data.get_arch().funcptr_align;
+                            exact &= value.is_some_and(|v| known.iter().any(|a| {
+                                let size = a.get_space().unwrap().get_word_size();
+                                crate::kuna_constselectjump::target_offset(v, size, align) == a.get_offset()
+                            }));
+                            continue;
+                        }
+                        let result = value.and_then(|value| {
+                            let space = address.get_space()?;
+                            let word_size = space.get_word_size();
+                            let align = self.data.get_arch().funcptr_align;
+                            let byte = crate::kuna_constselectjump::target_offset(value, word_size, align);
+                            let target = Address::new(space.clone(), byte);
+                            if self.outofbounds.contains(&target)
+                                || self.data.get_arch().get_load_image_value(&target, 1).is_err()
+                            { return None; }
+                            let limit = self.data.get_arch().max_jumptable_size as usize;
+                            self.data.get_jump_table_mut(idx as int4)
+                                .kuna_extend_flow_target(value, target, align, limit)
+                        });
+                        match result { Some(new) => added |= new, None => exact = false }
+                    }
+                    if !exact && !open_indexed.contains(&op) && !guarded_indexed.contains(&op) { pending_retry.insert(op); }
+                    if added { self.tablelist.push(op); }
+                }
+                if self.tablelist.is_empty() {
+                    for op in std::mem::take(&mut pending_retry) {
+                        let Some(idx) = self.data.find_jump_table_index(op) else { continue };
+                        if reentry && stages < KUNA_MAX_REENTRY_STAGES {
+                            stages += 1;
+                            self.data.get_jump_table_mut(idx as int4).kuna_retry_flow();
+                            self.tablelist.push(op);
+                        } else if unresolved.insert(op) && reentry {
+                            let site = self.data.obank().get(op).unwrap().get_addr().clone();
+                            self.data.warning("Indirect jump recovery limit reached", &site);
+                        }
                     }
                 }
             }
@@ -2624,6 +3181,25 @@ truncating the fall-through here"
             }
             if self.tablelist.is_empty() {
                 break;
+            }
+        }
+        guarded_indexed.retain(|op| !open_indexed.contains(op) && !unresolved.contains(op));
+        if !guarded_indexed.is_empty() {
+            let partial = self.data.jumptable_partial(&self.visited, run_pipeline);
+            for op in guarded_indexed {
+                let proved = partial.as_ref().is_some_and(|fd| {
+                    let seq = self.data.obank().get(op).unwrap().get_seq_num();
+                    let Some(jump) = fd.obank().find_op(seq) else { return false };
+                    let Some(idx) = self.data.find_jump_table_index(op) else { return false };
+                    self.data.get_jump_table(idx as int4).kuna_covers_guarded_dispatch(fd, jump)
+                });
+                if !proved { open_indexed.insert(op); }
+            }
+        }
+        unresolved.extend(open_indexed);
+        for op in unresolved {
+            if let Some(idx) = self.data.find_jump_table_index(op) {
+                self.open_dispatch(op, idx)?;
             }
         }
         Ok(())
@@ -2728,6 +3304,14 @@ truncating the fall-through here"
                 entry = info.entry;
             }
         }
+        let numeric = self.data.obank().get(op).and_then(|o| o.get_in(0))
+            .and_then(|vn| self.data.vbank().get(vn)).is_some_and(|v| v.is_synthetic_literal());
+        if numeric {
+            let target = self.data.new_constant(entry.get_addr_size() as i32, entry.get_offset());
+            self.data.op_set_input(op, target, 0)?;
+            self.data.op_set_opcode_code(op, OpCode::CPUI_CALLIND);
+            return self.setup_callind_specs(op);
+        }
         self.build_call_specs(op, entry.clone(), false)?;
         self.qlst_count += 1;
         // While weaving a call-fixup body, a nested direct CALL to the SAME
@@ -2755,6 +3339,15 @@ truncating the fall-through here"
     /// (invalid for an indirect call); the inline/noreturn flow effects were
     /// already copied onto the fspec by [`build_call_specs`].
     fn check_for_flow_modification(&mut self, op: OpId, entry: &Address) -> KunaResult<bool> {
+        if let Some(site) = self.data.obank().get(op).map(|o| o.get_addr()) {
+            if self.env.terminal_call_site(site)
+                && self.data.get_override().get_flow_override(site) == crate::overrides::flow_type::NONE
+            {
+                if let Some(idx) = self.data.get_call_specs_index(op) {
+                    self.data.get_call_specs_mut(idx).proto_mut().set_no_return(true);
+                }
+            }
+        }
         // The flow effects live on the just-built fspec; recover its flags.
         let (is_inline, is_no_return) = match self.data.get_call_specs_index(op) {
             Some(idx) => {
@@ -2768,7 +3361,9 @@ truncating the fall-through here"
         }
         // The noreturn flag is also reported straight from the symbol table for
         // envs that carry it only there (the W4-era `query_call_no_return` hook).
-        let no_return = is_no_return || (!entry.is_invalid() && self.env.query_call_no_return(entry));
+        let no_return = is_no_return
+            || (!entry.is_invalid()
+                && (self.env.query_call_no_return(entry) || self.call_site_no_return(op, entry)));
         if no_return {
             let addr = self
                 .data
@@ -2788,6 +3383,19 @@ truncating the fall-through here"
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// [`FlowEnvironment::query_call_no_return_at`] for the decoded instruction
+    /// holding the call `op`.
+    fn call_site_no_return(&self, op: OpId, entry: &Address) -> bool {
+        let Some(call) = self.data.obank().get(op).map(|o| o.get_addr().clone()) else {
+            return false;
+        };
+        let Some(stat) = self.visited.get(&call) else {
+            return false;
+        };
+        let fallthrough = &call + i64::from(stat.size);
+        self.env.query_call_no_return_at(entry, &call, &fallthrough)
     }
 
     /// Set up the FuncCallSpecs for a new CALLIND site (C++ `setupCallindSpecs`,
@@ -2812,6 +3420,9 @@ truncating the fall-through here"
         let mut direct = self.data.get_override().find_indirect_override(&op_addr).cloned();
         if direct.is_none() {
             direct = self.env.msvc_import_slot(&self.data, op);
+        }
+        if direct.is_none() {
+            direct = self.env.noreturn_import_slot(&self.data, op);
         }
 
         // C++ flow.cc:730-731: `if (fc != 0 && fc->getEntryAddress() ==
@@ -2857,6 +3468,15 @@ truncating the fall-through here"
             self.data.op_dead_insert_after(haltop, op);
             return Ok(true);
         }
+        // (kuna #1288) An interrupt that ends an MS-DOS program is a no-return
+        // call. The warning is kept: which service an `INT 21h` asks for is in
+        // AH, which the C does not show.
+        if self.env.is_dos_exit_callind(&self.data, op) {
+            if let Some(idx) = self.data.get_call_specs_index(op) {
+                self.data.get_call_specs_mut(idx).proto_mut().set_no_return(true);
+            }
+            return self.check_for_flow_modification(op, &Address::default());
+        }
         // (kuna `int3pad`) The same lowering over vector 3 is a decoded `int3`:
         // control ran into a breakpoint byte, which the printer otherwise renders
         // as an ordinary call through a pointer.  Name it, and under `int3pad
@@ -2901,6 +3521,30 @@ truncating the fall-through here"
         if callee != entry {
             fc.set_plt_stub(entry.clone());
         }
+        if !indirect && !callee.is_invalid() {
+            fc.set_callee_reg_model(self.env.query_call_register_model(&callee));
+            fc.set_callee_arg_registers(self.env.query_call_arg_registers(&callee));
+            fc.set_callee_purge(self.env.query_call_extra_pop(&callee));
+            fc.set_callee_return_immediate(self.env.query_call_return_immediate_pop(&callee));
+            let call_at = self.data.obank().get(op).map(|o| o.get_addr().clone());
+            if let Some(call_at) = call_at {
+                if crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc).extra_pop().is_some_and(|p| p > 4) {
+                    fc.set_caller_cleanup(self.env.query_call_cleanup(&call_at));
+                }
+                let args = self.env.query_call_stack_arg_bytes(&callee, &call_at);
+                fc.set_callee_stack_arg_bytes(args);
+                if args.is_none() {
+                    fc.set_callee_stack_window(self.env.query_call_stack_window(&callee, &call_at));
+                    fc.set_callee_return_pop(self.env.query_call_return_pop(&callee));
+                }
+            }
+            fc.set_callee_moves_stack(self.env.query_call_moves_stack(&callee));
+        }
+        if indirect {
+            if let Some(call_at) = self.data.obank().get(op).map(|o| o.get_addr().clone()) {
+                fc.set_callind_cleanup(self.env.query_callind_cleanup(&call_at));
+            }
+        }
         // C++ `data.getOverride().applyPrototype(data, *res)` (flow.cc:706 direct /
         // flow.cc:732 indirect, BEFORE `queryCall`): an `override prototype <addr>
         // <decl>` keyed by the call op's address copies its parsed prototype onto
@@ -2927,7 +3571,9 @@ truncating the fall-through here"
         // queryCall: resolve the direct callee symbol's name (W4 proto copy
         // postponed to ActionDefaultParams).
         if !indirect && !entry.is_invalid() {
-            if let Some(name) = self.env.query_call(&entry) {
+            if let Some(name) =
+                self.env.query_call(&entry).or_else(|| self.env.query_call_label(&entry))
+            {
                 let _ = fc.set_funcdata(callee.clone(), &name);
             }
             // C++ queryCall: fspecs.copyFlowEffects(otherfunc->getFuncProto()) —
@@ -3001,7 +3647,6 @@ truncating the fall-through here"
                     }
                     if self.env.msvc_locked_entry(&entry) {
                         crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(
-                            self.data.get_arch().callee_proto_stack,
                             fc.proto_mut(),
                         );
                     }
@@ -3600,6 +4245,7 @@ truncating the fall-through here"
     fn recover_jump_tables(
         &mut self,
         run_pipeline: &mut JtPipelineFn<'_>,
+        unresolved: &mut BTreeSet<OpId>,
     ) -> KunaResult<Vec<usize>> {
         let mut new_tables: Vec<usize> = Vec::new();
         let table_ops: Vec<OpId> = self.tablelist.clone();
@@ -3613,10 +4259,36 @@ truncating the fall-through here"
         // `None` and rebuilt per table when `option jtsharepartial` is off.
         let mut shared_partial: Option<Funcdata> = None;
         for op in table_ops {
-            let at = self.data.obank().get(op).map_or(0, |o| o.get_addr().get_offset());
-            let _scope = crate::decompile_drive::JumpTableScope::enter(at);
-            let mode = if crate::decompile_drive::deadline_passed_in("jump-table recovery") {
+            let Some(site) = self.data.obank().get(op).map(|o| o.get_addr().clone()) else {
+                continue;
+            };
+            let _scope = crate::decompile_drive::JumpTableScope::enter(site.get_offset());
+            if let Some(targets) = self.env.stated_jump_targets(&site) {
+                let table = crate::jumptable::JumpTable::from_stated_targets(op, site.clone(), targets);
+                let idx = if let Some(idx) = self.data.link_jump_table(op) {
+                    self.data.jumpvec_mut()[idx] = table;
+                    idx
+                } else {
+                    let idx = self.data.jumpvec_mut().len();
+                    self.data.jumpvec_mut().push(table);
+                    idx
+                };
+                new_tables.push(idx);
+                continue;
+            }
+            if !for_inline && self.is_stated_tail_call(op) {
+                self.stated_tail_call(op)?;
+                continue;
+            }
+            let retried = self.data.find_jump_table_index(op).filter(|&idx| {
+                self.data.get_jump_table(idx as int4).kuna_keeps_recovered_targets()
+            });
+            let plan = self.lr_branches.and_then(|plans| plans.get(&site))
+                .filter(|_| self.applied_branch_overrides.contains(&site));
+            let mut mode = if crate::decompile_drive::deadline_passed_in("jump-table recovery") {
                 Ok(None)
+            } else if let Some(plan) = plan.filter(|plan| plan.use_proven_targets) {
+                Ok(Some(self.install_lr_table(op, site.clone(), &plan.targets)?))
             } else {
                 let mode = self.data.recover_jump_table_flow(
                     op,
@@ -3628,10 +4300,95 @@ truncating the fall-through here"
                 crate::decompile_drive::deadline_passed_in("jump-table recovery");
                 mode
             };
+            // (kuna `switchextent`) A table nothing bounded: decode the
+            // function's extent once, name its jump tables, and when it has
+            // another table to end this one at, try again with that bound
+            // (`kuna_switchextent.rs`).
+            // A table that is its function's last and whose rows run on asked
+            // for the next functions' tables too, on either attempt.
+            let mut wanted = self.data.kuna_later_wanted.take();
+            let mut rounds = 0;
+            while rounds < 2
+                && matches!(mode, Ok(None) | Err(RecoveryMode::FailNormal))
+                && retried.is_none()
+                && (self.data.kuna_extent_tables.is_none() || wanted.is_some())
+                && self.data.get_arch().switch_extent
+                && !crate::decompile_drive::deadline_passed_in("jump-table recovery")
+            {
+                rounds += 1;
+                let entry = self.data.get_address().clone();
+                let end = self.data.get_arch().function_entry_after(&entry);
+                let mut bounded = false;
+                if self.data.kuna_extent_tables.is_none() {
+                    let arch = self.data.get_arch();
+                    let tables = std::rc::Rc::new(super::kuna_switchextent::function_tables(
+                        self.env.translate(),
+                        self.env.mapped_flow_image(),
+                        &entry,
+                        end,
+                        super::kuna_switchextent::enum_calls(arch, self.env.translate(), &entry).as_ref(),
+                    ));
+                    if let Some(partial) = shared_partial.as_mut() {
+                        partial.kuna_extent_tables = Some(std::rc::Rc::clone(&tables));
+                    }
+                    bounded = tables.tables.len() >= 2 || !tables.cases.is_empty();
+                    self.data.kuna_extent_tables = Some(tables);
+                }
+                if let Some(table) = wanted {
+                    let arch = self.data.get_arch();
+                    let space = entry.get_space().cloned();
+                    let next_entry = |at: u64| {
+                        let s = space.as_ref()?;
+                        arch.function_entry_after(&Address::new(std::rc::Rc::clone(s), at))
+                    };
+                    let later = std::rc::Rc::new(end.map_or_else(Vec::new, |end| {
+                        super::kuna_switchextent::later_tables(
+                            self.env.translate(), self.env.mapped_flow_image(), &entry, end, table, next_entry,
+                        )
+                    }));
+                    if let Some(partial) = shared_partial.as_mut() {
+                        partial.kuna_later_tables = Some(std::rc::Rc::clone(&later));
+                    }
+                    self.data.kuna_later_tables = Some(later);
+                    bounded = true;
+                }
+                if bounded {
+                    mode = self.data.recover_jump_table_flow(
+                        op,
+                        record,
+                        &visited_snapshot,
+                        run_pipeline,
+                        &mut shared_partial,
+                    );
+                }
+                wanted = self.data.kuna_later_wanted.take();
+            }
+            let mode = match (mode, plan, retried) {
+                (Ok(Some(idx)), _, _) => Ok(Some(idx)),
+                (_, Some(plan), _) if !crate::decompile_drive::deadline_passed_in("LR destinations") => {
+                    Ok(Some(self.install_lr_table(op, site.clone(), &plan.targets)?))
+                }
+                (_, _, Some(idx)) => {
+                    self.data.get_jump_table_mut(idx as int4).mark_complete();
+                    unresolved.insert(op);
+                    new_tables.push(idx);
+                    continue;
+                }
+                (mode, _, None) => mode,
+            };
+            if retried.is_some() && matches!(mode, Ok(Some(_))) {
+                unresolved.remove(&op);
+            }
             match mode {
                 Ok(Some(jt_idx)) => {
-                    let tail = (!for_inline).then(|| self.tail_call_table_dest(op, jt_idx));
-                    if let Some(dest) = tail.flatten() {
+                    let tail = (!for_inline && plan.is_none_or(|plan| plan.allow_tail_call))
+                        .then(|| self.tail_call_table_dest(op, jt_idx));
+                    // Injection would erase this call before LR revalidation.
+                    let tail = tail.flatten().filter(|dest| {
+                        plan.is_none()
+                            || (!self.env.query_call_inline(dest) && self.env.query_call_inject_id(dest) < 0)
+                    });
+                    if let Some(dest) = tail {
                         self.data.remove_jump_table(jt_idx);
                         for idx in new_tables.iter_mut().filter(|idx| **idx > jt_idx) {
                             *idx -= 1;
@@ -3663,20 +4420,64 @@ truncating the fall-through here"
         Ok(new_tables)
     }
 
+    /// (kuna `--assert callee`) Is the BRANCHIND `op` a jump the caller stated
+    /// the destination function of? It is a tail call, not a switch.
+    fn is_stated_tail_call(&self, op: OpId) -> bool {
+        self.data
+            .obank()
+            .get(op)
+            .is_some_and(|o| self.env.stated_callee_site(&self.data, o.get_addr()))
+    }
+
+    /// (kuna `--assert callee`) Turn the stated BRANCHIND `op` into a call to the
+    /// stated callee followed by a return, or by nothing when the callee never
+    /// returns, as a direct tail call to it is built.
+    fn stated_tail_call(&mut self, op: OpId) -> KunaResult<()> {
+        self.data.op_set_opcode_code(op, OpCode::CPUI_CALLIND);
+        if self.setup_callind_specs(op)? {
+            return Ok(());
+        }
+        let addr = self.data.obank().get(op).expect("stated tail call: stale op").get_addr().clone();
+        let truncop = self.artificial_halt(&addr, 0)?;
+        self.data.op_dead_insert_after(truncop, op);
+        Ok(())
+    }
+
+    /// Reuse the flow follower's ordinary table edges for exact LR destinations.
+    fn install_lr_table(&mut self, op: OpId, site: Address, targets: &[Address]) -> KunaResult<usize> {
+        let idx = if let Some(idx) = self.data.link_jump_table(op) {
+            if self.data.get_jump_table(idx as int4).is_override() {
+                return Err(KunaError::lowlevel("Cannot replace an explicit jump table"));
+            }
+            idx
+        } else {
+            self.data.install_jump_table(site.clone())?
+        };
+        let table = self.data.get_jump_table_mut(idx as int4);
+        table.set_flow_addresses(targets.to_vec());
+        table.set_indirect_op_addr(op, site);
+        Ok(idx)
+    }
+
     /// Convert a BRANCHIND that could not be recovered into a call or return
     /// (C++ `FlowInfo::truncateIndirectJump`, `flow.cc:745`).
     fn truncate_indirect_jump(&mut self, op: OpId, mode: RecoveryMode) -> KunaResult<()> {
         if mode == RecoveryMode::FailReturn {
             self.data.op_set_opcode_code(op, OpCode::CPUI_RETURN);
-                let addr = self.data.obank().get(op).unwrap().get_addr().clone();
+            let addr = self.data.obank().get(op).unwrap().get_addr().clone();
             self.data.warning("Treating indirect jump as return", &addr);
             return Ok(());
         }
         self.data.op_set_opcode_code(op, OpCode::CPUI_CALLIND);
         self.setup_callind_specs(op)?;
-        // The no-return / thunk fc bookkeeping (fc->setBadJumpTable / setNoReturn /
-        // setInternal) is the W4 FuncCallSpecs surface -- STUB(W4); the op-code
-        // change to CALLIND is the load-bearing CFG effect.
+        if let Some(index) = self.data.get_call_specs_index(op) {
+            let spec = self.data.get_call_specs_mut(index);
+            if matches!(mode, RecoveryMode::FailThunk | RecoveryMode::FailCallother) {
+                spec.mark_silent_jump_fallback();
+            } else {
+                spec.set_bad_jump_table(true);
+            }
+        }
         // Create an artificial return after the call.
         let return_type = if mode == RecoveryMode::FailCallother {
             pcodeop_flags::noreturn
@@ -3684,17 +4485,8 @@ truncating the fall-through here"
             0
         };
         let addr = self.data.obank().get(op).unwrap().get_addr().clone();
-        // C++ flow.cc:766/773 emits a warning in the callother/normal failure modes.
-        match mode {
-            RecoveryMode::FailCallother => {
-                // fc->setNoReturn(true) is the STUB(W4) FuncCallSpecs surface.
-                self.data.warning("Does not return", &addr);
-            }
-            RecoveryMode::FailThunk => {}
-            _ => {
-                // fc->setBadJumpTable(true) is the STUB(W4) FuncCallSpecs surface.
-                self.data.warning("Treating indirect jump as call", &addr);
-            }
+        if mode == RecoveryMode::FailCallother {
+            self.data.warning("Does not return", &addr);
         }
         let truncop = self.artificial_halt(&addr, return_type)?;
         self.data.op_dead_insert_after(truncop, op);
@@ -3917,8 +4709,53 @@ impl<E: FlowEnvironment> PcodeEmit for FlowEmit<'_, '_, E> {
             i += 1;
         }
         crate::kuna_localstackviews::record_native(self.fd, op);
+        if self.fd.get_arch().copied_const
+            && outvar.is_some()
+            && matches!(opc, OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT)
+            && vars.len() == 1
+            && vars[0].space.as_ref().is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
+        {
+            if let Some(o) = self.fd.obank_mut().get_mut(op) {
+                o.set_additional_flag(crate::op::pcodeop_addlflags::kuna_liftconst);
+            }
+        }
         self.emitted.push(op);
     }
+}
+
+/// (kuna `coverage`) The bytes of every instruction in `fd`'s `visited` map,
+/// delay slots included (each entry's size is the step the flow took over it):
+/// engine byte offsets in the entry's space, half-open, ascending and joined
+/// where they touch. An entry whose first op is an artificial halt (a decode
+/// failure, a flow cut, a stub the flow filled in) was never decoded and is left
+/// out.
+#[allow(clippy::mutable_key_type)]
+pub fn decoded_ranges(fd: &Funcdata, visited: &VisitedMap) -> Vec<(u64, u64)> {
+    let space = fd.get_address().get_space();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (addr, stat) in visited {
+        let Some(size) = u64::try_from(stat.size).ok().filter(|&size| size > 0) else {
+            continue;
+        };
+        let halt = fd
+            .obank()
+            .find_op(&stat.seqnum)
+            .and_then(|op| fd.obank().get(op))
+            .is_some_and(|op| op.get_halt_type() != 0);
+        let elsewhere = match (addr.get_space(), space) {
+            (Some(at), Some(entry)) => !std::rc::Rc::ptr_eq(at, entry),
+            (at, entry) => at.is_some() != entry.is_some(),
+        };
+        if halt || elsewhere {
+            continue;
+        }
+        let (start, end) = (addr.get_offset(), addr.get_offset().saturating_add(size));
+        match out.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    out
 }
 
 /// Free-function `FlowInfo::target` over an explicit `(Funcdata, visited)` pair

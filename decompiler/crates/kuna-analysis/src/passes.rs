@@ -18,6 +18,19 @@ use crate::loadimage_object::ObjectLoadImage;
 use crate::pass::{run_analyses, AnalysisCtx, AnalysisOutput, AnalysisPass};
 use crate::sourcelang::Compiler;
 
+pub use kuna_decomp::kuna_loadoptions::{LOAD_OBJC_ENV, LOAD_STRINGS_ENV};
+
+/// Whether the load runs pass `id`: the `objc` and `strings` passes can be
+/// skipped by the load's options.
+fn load_pass_enabled(id: &str) -> bool {
+    use kuna_decomp::kuna_loadoptions::{env, scoped};
+    match id {
+        "objc" => scoped(|o| o.load_objc).unwrap_or_else(env::load_objc),
+        "strings" => scoped(|o| o.load_strings).unwrap_or_else(env::load_strings),
+        _ => true,
+    }
+}
+
 /// The default program-prep passes, in stage order.
 ///
 /// These run at load time over the parsed ELF and produce an additive
@@ -31,7 +44,7 @@ use crate::sourcelang::Compiler;
 pub fn default_passes() -> Vec<Box<dyn AnalysisPass>> {
     // A non-PE/non-Mach-O format (`Elf`): the back-compat entry never carries the
     // PE-only `rtti` pass nor the Mach-O-only `objc` pass. It DOES carry the
-    // ELF-only `itaniumrtti` pass, which is default-off at the commit boundary, so
+    // ELF and Mach-O `itaniumrtti` pass, which is default-off at the commit boundary, so
     // the committed facts are still byte-identical to before that pass.
     passes_for(Compiler::Unknown, object::BinaryFormat::Elf)
 }
@@ -51,9 +64,9 @@ pub fn default_passes() -> Vec<Box<dyn AnalysisPass>> {
 ///   (the Objective-C runtime metadata is a Mach-O concern — `BinaryFormat::MachO`),
 ///   so a non-Mach-O binary's pass set is byte-identical to before this pass existed,
 ///   and
-/// - the Itanium RTTI / vtable pass (`itaniumrtti`), registered ONLY on an ELF image
-///   (the GCC/Clang C++ ABI is an ELF concern — `BinaryFormat::Elf`), so a non-ELF
-///   binary's pass set is byte-identical to before this pass existed.
+/// - the Itanium RTTI / vtable pass (`itaniumrtti`), registered ONLY on an ELF or
+///   Mach-O image (the GCC/Clang C++ ABI), so a PE binary's pass set is
+///   byte-identical to before this pass existed.
 pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<dyn AnalysisPass>> {
     let mut passes: Vec<Box<dyn AnalysisPass>> = vec![
         // S1 loader: known no-return functions (exit/abort/…). Mirrors Ghidra's
@@ -84,9 +97,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // prototypes the 27-entry base table does not carry, ranked out of the frozen
         // decbench C corpus and reduced from the platform headers. Applied only to
         // names the image IMPORTS (see the module docs — a defined `error` is the
-        // image's own function). Registered always; the COMMIT is gated by
-        // `--option libcsigs on|off` via `engine.rs::analysis_pass_enabled`, so `off`
-        // is byte-identical to the base table alone.
+        // image's own function). Registered always.
         Box::new(crate::protos::kuna_libcsigs::LibcSigsPass),
         // S1 libgcc DI-mode contracts (`libgccsigs`): `long long __divdi3(long long,
         // long long)` on SPARC32 BE ELF. Registered always; the COMMIT is gated by
@@ -97,8 +108,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // keyed by ENTRY ADDRESS rather than by name -- a PE import is TWO
         // FunctionSymbols (the IAT slot and the `FF 25` thunk veneer) and the
         // global by-name query answers with the slot, which is not the address a
-        // direct `call` resolves to. Registered always; the COMMIT is gated by
-        // `--option win32sigs on|off` via `engine.rs::analysis_pass_enabled`.
+        // direct `call` resolves to. Registered always.
         Box::new(crate::protos::kuna_win32sigs::Win32SigsPass),
         // S1 entry discovery: find function entry points for stripped targets —
         // ELF e_entry, DT_INIT/DT_FINI + INIT_ARRAY/FINI_ARRAY pointer tables,
@@ -126,14 +136,24 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // instructions are NOT recovered — kuna's S5/S7 frame analysis already
         // recovers the stack frame from the code, so CFI is inherited, not rebuilt.
         Box::new(crate::entry::EhFrameLsdaPass),
+        // (kuna `unwindstarts`) S1 Mach-O `__unwind_info` function-start discovery:
+        // the linker-built second-level pages of `__TEXT,__unwind_info` list every
+        // function the unwinder can describe, by start offset. The section survives
+        // the `strip` that drops `LC_FUNCTION_STARTS`, so on a stripped App-Store app
+        // whose only starts are `LC_MAIN`/exports it recovers the whole `__text`.
+        // Registered always (the facts are cheap and stashed at load), COMMIT gated
+        // by `--option unwindstarts on|off` (default-OFF, output-changing: it ADDS
+        // entries) via `engine.rs::analysis_pass_enabled`, so a default run is
+        // byte-identical and an image carrying `LC_FUNCTION_STARTS` gains nothing
+        // (unwind starts are a strict subset there). After EntryDiscoveryPass.
+        Box::new(crate::entry::kuna_unwindinfo::UnwindInfoStartsPass),
         // (kuna `entrymainproto`) S1 PE CRT entry-function prototype recovery: the
         // function `__scrt_common_main_seh` calls immediately after the named
         // argc/argv/envp CRT accessors gets the prototype that call site
         // establishes, because a `main` that ignores its arguments reads none of the
         // ABI argument registers and body-driven recovery therefore declares it
         // `void(void)`. Registered always (the pass self-gates on a PE image and on
-        // the callee being unnamed, so it emits nothing anywhere else), COMMIT gated
-        // by `--option entrymainproto on|off` via `engine.rs::analysis_pass_enabled`.
+        // the callee being unnamed, so it emits nothing anywhere else).
         // After EntryDiscoveryPass, whose commit installs the `sub_<addr>` name this
         // prototype is parked on.
         Box::new(crate::entry::kuna_entrymainproto::EntryMainProtoPass),
@@ -143,8 +163,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // stripped Mach-O stops reporting its program entry as one more `sub_<addr>`
         // in an inventory of them. Registered always (the pass self-gates on a
         // Mach-O `MH_EXECUTE` carrying `LC_MAIN` whose entry is unnamed, so it emits
-        // nothing anywhere else), COMMIT gated by `--option machomain on|off` via
-        // `engine.rs::analysis_pass_enabled`. After EntryDiscoveryPass, whose commit
+        // nothing anywhere else). After EntryDiscoveryPass, whose commit
         // consults the `entry_names` overlay this pass writes and installs the
         // function the prototype is parked on.
         Box::new(crate::entry::kuna_machomain::MachoMainPass),
@@ -152,8 +171,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // runtime startup calls (MSVC `invoke_main`, MinGW `__tmainCRTStartup`) is
         // named `main`/`wmain`/`WinMain`/`wWinMain`, so a stripped PE stops
         // reporting its program entry as one more `sub_<addr>`. Registered always
-        // (the pass self-gates on a PE whose recovered entry is unnamed), COMMIT
-        // gated by `--option pemain on|off` via `engine.rs::analysis_pass_enabled`.
+        // (the pass self-gates on a PE whose recovered entry is unnamed).
         Box::new(crate::entry::kuna_pemain::PeMainPass),
         // (kuna `armlibcmain`) S1 non-PIE ARM `_start`->`main`: the arm of entry
         // oracle 4 that reads the value crt1 hands `__libc_start_main` out of the
@@ -162,9 +180,8 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // carry, so a stripped ARM binary stops attributing its whole body to
         // whichever entry precedes it. Registered always (the pass self-gates on a
         // 32-bit ARM ELF with an A32 `_start` and a PLT stub named
-        // `__libc_start_main`, so it emits nothing anywhere else), COMMIT gated by
-        // `--option armlibcmain on|off` via `engine.rs::analysis_pass_enabled`.
-        // After EntryDiscoveryPass, whose commit consults the `entry_names`
+        // `__libc_start_main`, so it emits nothing anywhere else). After
+        // EntryDiscoveryPass, whose commit consults the `entry_names`
         // overlay this pass writes.
         Box::new(crate::entry::kuna_armlibcmain::ArmLibcMainPass),
         // (kuna `elfmain`) S1 ELF libc-start `main` naming + prototype: entry
@@ -199,9 +216,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // symbols carry no extent, so every discovery oracle is free to start a
         // `sub_<addr>` inside a body it cannot see — `eh_frame_full`'s landing pads,
         // `aif`'s gap starts and the prologue patterns all do it on ordinary C++
-        // output. Registered always (the facts are computed + stashed at load), the
-        // COMMIT gated by `--option fdeinterior on` (default-ON; `off` restores the
-        // previous discovery set exactly) via `engine.rs::analysis_pass_enabled`.
+        // output. Registered always (the facts are computed + stashed at load).
         // Inert on any image without `.eh_frame` FDEs. LAST of the entry passes: it
         // constrains what the others emit, and the suppression is applied to the
         // fully merged entry set (the deferred Listing consumers included).
@@ -211,9 +226,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // `fde_bodies` channel. An x64 PE's exception directory records
         // `[BeginAddress, EndAddress)` per function, which is the extent kuna's
         // extent-free `FunctionSymbol` never carried, so an entry strictly inside
-        // one is a point inside a function rather than a function. Registered
-        // always, the COMMIT gated by `--option pdatainterior on` (default-ON;
-        // `off` restores the previous discovery set exactly). Inert on ELF, on
+        // one is a point inside a function rather than a function. Inert on ELF, on
         // ARM/ARM64 PE (whose 8-byte records carry no `EndAddress`) and on any
         // image with no exception directory.
         Box::new(crate::entry::kuna_pdatainterior::PdataInteriorPass),
@@ -248,8 +261,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // every other language (its `canAnalyze == processor==MIPS` gate), and the
         // commit boundary additionally swallows a "t9 not found" error, so this is a
         // strict no-op for every non-MIPS binary (the parity gates are structurally
-        // untouched). Always-on, like noreturn/libproto/entry/arm_markers;
-        // `--option mips_gp off` restores the un-tracked (raw `$gp`) rendering.
+        // untouched). Always-on, like noreturn/libproto/entry/arm_markers.
         Box::new(crate::loader::mips_markers::MipsMarkerPass),
         // S1 MIPS16 ISA_MODE decode-mode markers: paint the SLEIGH `ISA_MODE`
         // context variable at each MIPS16e/microMIPS function entry (marked by the
@@ -263,11 +275,12 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // commit boundary additionally swallows an "ISA_MODE not registered" error
         // (the same context-paint arm the ARM `TMode` paints use), so this is a
         // strict no-op for every non-MIPS binary (the parity gates are structurally
-        // untouched). Always-on, like arm_markers/mips_gp; `--option mips_isa off`
-        // restores the un-painted (MIPS32-misdecoded) rendering.
+        // untouched). Always-on, like arm_markers/mips_gp.
         Box::new(crate::loader::mips_markers::MipsIsaModePass),
         // PPC32 ELF relocation metadata; self-gated like the register passes.
         Box::new(crate::loader::kuna_ppc32_imports::PicSlotsPass),
+        // PPC64 ELFv2 `r12 = entry` at global entries; self-gated like mips_gp.
+        Box::new(crate::loader::kuna_ppc64r12::Ppc64GlobalEntryPass),
         // S1 DWARF: recover function/global names and TYPED function signatures
         // from `.debug_*` sections (the kuna analog of Ghidra's `DWARFAnalyzer`).
         // Registered AFTER LibProtoPass so for any name both emit, the DWARF
@@ -321,9 +334,16 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // default-on `CallFixupAnalyzer` (the install half; the flow-repair half is
         // engine-internal at this tier — see callfixup docs). After LibProtoPass
         // (the fixup tags the *callee* function, independent of prototype seeding).
-        // Always-on, like noreturn/libproto/entry; `--option callfixup off` restores
-        // the un-fixed rendering.
+        // Always-on, like noreturn/libproto/entry.
         Box::new(crate::callfixup::CallFixupPass),
+        // (kuna `kernelbug`) A Linux kernel image's `__bug_table`; inert elsewhere.
+        Box::new(crate::kernelbug::KernelBugPass),
+        // (kuna `blobs`) Embedded images and archives, committed unless `blobs off`.
+        Box::new(crate::blobs::BlobPass),
+        // (kuna `thunkentry`) An MSVC incremental-link table's stubs and targets.
+        Box::new(crate::listing::kuna_thunkentry::IncrementalLinkPass),
+        // (kuna) The MSVC x87 one-operand intrinsics take ST0 and return in ST0.
+        Box::new(crate::protos::kuna_x87intrinsics::X87IntrinsicPass),
 
         // S1 address tables (AddrTablePass) is implemented + tested but **disabled
         // by default**, matching Ghidra's `AddressTableAnalyzer.setDefaultEnablement(false)`.
@@ -376,16 +396,32 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
     // name, read the inheritance graph, and walk the `_ZTV…` sub-vtables the
     // typeinfo objects are pointed at from — emitting `<C>::typeinfo` /
     // `<C>::typeinfo_name` / `<C>::vtable` / `<C>::vtable_for_<Base>` labels and one
-    // `<C>::vtable_<i>` function symbol per virtual slot. Ghidra has NO Itanium RTTI
+    // `<C>::vfunc_<i>` function symbol per virtual slot. Ghidra has NO Itanium RTTI
     // analyzer (its `RttiAnalyzer` is MSVC-only and its GCC class recovery is
-    // script-tier), so this is a kuna capability rather than a port. ELF-only:
-    // registered ONLY for `BinaryFormat::Elf`, so every other target's pass set is
-    // byte-identical (the pass ALSO self-gates on ELF in `run`). DEFAULT-OFF: its
+    // script-tier), so this is a kuna capability rather than a port. ELF and
+    // Mach-O (fixup slots resolved first); every other target's pass set is
+    // byte-identical (the pass ALSO self-gates in `run`). DEFAULT-OFF: its
     // facts are computed at load but committed only when `--option itaniumrtti on`
     // (`engine.rs::analysis_pass_enabled` reads `arch.analysis_itaniumrtti`, default
     // false), so a default run is byte-identical.
-    if format == object::BinaryFormat::Elf {
+    if matches!(format, object::BinaryFormat::Elf | object::BinaryFormat::MachO) {
         passes.push(Box::new(crate::rtti::kuna_itaniumrtti::ItaniumRttiPass));
+    }
+
+    // S1 ELF GOT data imports (ElfGotImportPass): name each undefined-symbol
+    // `GLOB_DAT` slot for its import and paint it `externref`, the ELF analog of a
+    // Mach-O `__got` slot, so `importdata` renders a read through it as the import.
+    // Committed only when `importdata` is on.
+    if format == object::BinaryFormat::Elf {
+        passes.push(Box::new(crate::loader::kuna_elfgotimports::ElfGotImportPass));
+    }
+
+    // S1 Mach-O data-import slots (MachODataImportPass): name each symbol-pointer
+    // slot holding a data import (type metadata, a witness table, a class object)
+    // for its import and paint it `externref`, so `importdata` renders a read
+    // through it as the import. Committed only when `importdata` is on.
+    if format == object::BinaryFormat::MachO {
+        passes.push(Box::new(crate::loader::kuna_machodataslots::MachODataImportPass));
     }
 
     // S1 Go pclntab function-name recovery (GoPclntabPass): when the binary is Go
@@ -395,9 +431,8 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
     // package functions render NAMED instead of `sub_<addr>`. The kuna analog of
     // Ghidra's `GolangSymbolAnalyzer` (name-recovery half). Go-only: registered
     // ONLY for `Compiler::Go`, so every non-Go binary's pass set is byte-identical
-    // to before (the no-op is structural, not a runtime check). `--option
-    // gopclntab off` suppresses it; the existing symbol commit arm installs the
-    // facts idempotently (a real `.symtab` name still wins, so only a *stripped*
+    // to before (the no-op is structural, not a runtime check). The existing
+    // symbol commit arm installs the facts idempotently (a real `.symtab` name still wins, so only a *stripped*
     // Go binary's `sub_<addr>` functions take the recovered name).
     if compiler.is_golang() {
         // (kuna `fatstr`) The Go arm of the string-record pass: the same
@@ -413,9 +448,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // facts. Go-only: a structural no-op on every other binary.
         passes.push(Box::new(crate::pclntab::kuna_gonoreturn::GoNoReturnPass));
         // (kuna `gotypes`) The runtime-type harvest — BEFORE `gopclntab`,
-        // preserving that pass's appended-last contract. Env-bridged
-        // (`KUNA_GOTYPES`): the shells are interned at load, so the gate is
-        // read in the pass itself, like `dwarfstructs`.
+        // preserving that pass's appended-last contract.
         passes.push(Box::new(crate::gotypes::GoTypesPass));
         passes.push(Box::new(crate::pclntab::GoPclntabPass));
     }
@@ -427,18 +460,35 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
     // off` drops the facts at the read-symbols boundary.
     if compiler.is_rust() {
         passes.push(Box::new(crate::strings::kuna_strrecords::StrRecordPass::rust()));
+        // (kuna `panicloc`) The panic `Location` records, typed and named.
+        passes.push(Box::new(crate::strings::kuna_panicloc::PanicLocationPass));
     }
 
     // S1 PE/Mach-O import-slot call binding (PeImportCallPass): paint
     // `Varnode::externref` over PE IAT slots and typed Mach-O lazy/non-lazy
     // symbol-pointer entries so `ActionDeindirect` resolves `call [slot]` to the
     // FunctionSymbol already registered at that VA. The Win32 no-return API list
-    // remains strictly PE/COFF. Facts are committed only when `peimportcall` is on.
+    // remains strictly PE/COFF.
     if matches!(
         format,
         object::BinaryFormat::Pe | object::BinaryFormat::Coff | object::BinaryFormat::MachO
     ) {
         passes.push(Box::new(crate::loader::kuna_peimportcall::PeImportCallPass));
+    }
+
+    // S1 arm64e `__auth_ptr` call binding (AuthPtrCallPass): name each chained
+    // bind slot of `__auth_ptr` after its import and paint it `externref`, the
+    // `peimportcall` facts for the one Mach-O import table the indirect-symbol
+    // walk does not cover.
+    if format == object::BinaryFormat::MachO {
+        passes.push(Box::new(crate::loader::kuna_authptrcall::AuthPtrCallPass));
+    }
+
+    // S1 stripped-stub naming (StubBindsPass): a `__stubs` entry whose
+    // indirect-symbol entry is `LOCAL|ABS` is named after the chained bind on
+    // the slot it jumps through. Committed only when `stubbinds` is on.
+    if format == object::BinaryFormat::MachO {
+        passes.push(Box::new(crate::loader::kuna_stubbinds::StubBindsPass));
     }
 
     // S1 MSVC RTTI / vftable recovery (RttiPass): on a Windows PE, parse the
@@ -457,6 +507,17 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
     }
 
 
+    // S1 Mach-O Core Foundation constant strings (CFStringPass): when the binary
+    // is a Mach-O, read each `__cfstring` entry's resolved char pointer and emit
+    // the string so a `CFSTR("...")` reference renders the literal instead of
+    // `dat_<addr>`. Registered ONLY for a Mach-O target (structural no-op
+    // elsewhere). Default-on (`--option cfstrings`): the output is committed only
+    // when the gate is on (`engine.rs::analysis_pass_enabled`), so `off` is
+    // byte-identical to a build without the pass.
+    if format == object::BinaryFormat::MachO {
+        passes.push(Box::new(crate::cfstring::CFStringPass));
+    }
+
     // S1 Mach-O Objective-C metadata recovery (ObjcMetadataPass): when the binary
     // is a Mach-O, walk the `__objc_*` metadata (classlist → class_t → class_ro_t
     // → method_list_t) and rename each IMP function `-[Class sel]` / `+[Class sel]`
@@ -471,6 +532,17 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
     // path (the arm64 + LC_DYLD_CHAINED_FIXUPS resolver is the deferred PR-O0/O2).
     if format == object::BinaryFormat::MachO {
         passes.push(Box::new(crate::objc::ObjcMetadataPass));
+    }
+
+    // (kuna) Swift runtime-metadata recovery (SwiftMetadataPass): on a Swift
+    // image (the `sourcelang` detector saw its `swift5_*` sections, mangled
+    // symbols or runtime imports) in one of the two formats Swift ships in,
+    // read the reflection sections and name the metadata accessors, vtable and
+    // override implementations, protocol witnesses and the descriptor records
+    // themselves. Default-OFF (`--option swiftmetadata`, the objc precedent);
+    // an image without the sections produces nothing.
+    if compiler == Compiler::Swift && matches!(format, object::BinaryFormat::MachO | object::BinaryFormat::Elf) {
+        passes.push(Box::new(crate::swift::SwiftMetadataPass));
     }
 
     // S1 PE PDB metadata recovery (PdbPass): on a Windows PE, read the CodeView
@@ -493,23 +565,26 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         passes.push(Box::new(crate::pdb::PdbPass));
         // S1 PDB-procedure-interior entry suppression (`pdbinterior`): the same
         // `.pdb`'s S_GPROC32/S_LPROC32 code lengths reported on `pdb_bodies`, for
-        // the frameless leaves `.pdata` has no record of. COMMIT gated by
-        // `--option pdbinterior on` AND `pdb` (default-ON).
+        // the frameless leaves `.pdata` has no record of. Committed with `pdb`.
         passes.push(Box::new(crate::pdb::kuna_pdbinterior::PdbInteriorPass));
+        passes.push(Box::new(crate::kuna_cvftrace::CvfTracePass));
+        passes.push(Box::new(crate::kuna_cvftrace::CvfTraceLinesPass));
     }
 
     passes
 }
 
 /// Build the Listing/xref tier's seed set from a parsed object: the union of
-/// the real funcsym entries (`entry::existing_function_addrs`) and the
-/// discovered entry points (`entry::collect_entries`), restricted to
-/// executable sections, sorted and deduped (design §3.1).
+/// the real funcsym entries (`entry::existing_function_addrs`, the code behind
+/// each PowerPC64 ELFv1 descriptor symbol), the code word of every other
+/// validated ELFv1 descriptor (a stripped image keeps those of local functions
+/// whose address is taken) and the discovered entry points
+/// (`entry::collect_entries`), restricted to executable sections, sorted and
+/// deduped (design §3.1).
 ///
-/// Both halves are already exec-section-filtered upstream (`collect_entries`
-/// filters; `existing_function_addrs` are real FUNC syms), but we apply the
-/// `in_executable_section` gate to both to be robust against a funcsym pointing
-/// at a non-exec address.
+/// `collect_entries` filters its own entries and a descriptor's code word lies in
+/// executable code, but a funcsym may point at a non-exec address, so the
+/// `in_executable_section` gate applies to all three.
 ///
 /// Container-derived seeds for callers without a selected decoder. The live
 /// driver uses `listing_seeds_for_language` so explicit decoder overrides also
@@ -530,6 +605,7 @@ fn listing_seeds_for_language(
     };
     let mut seeds: Vec<u64> = crate::entry::existing_function_addrs(file, bytes)
         .into_iter()
+        .chain(crate::loader::elfv1::Descriptors::code_words(file))
         .chain(entries)
         .filter(|&vma| crate::entry::in_executable_section(&execs, vma))
         .collect();
@@ -572,6 +648,20 @@ pub fn run_deferred_entry_passes(
     arch: &Architecture,
     enabled: &dyn Fn(&str) -> bool,
 ) -> Vec<(&'static str, AnalysisOutput)> {
+    run_deferred_entry_passes_without_image(
+        bytes,
+        arch,
+        image_on_disk_path(image),
+        enabled,
+    )
+}
+
+pub fn run_deferred_entry_passes_without_image(
+    bytes: &[u8],
+    arch: &Architecture,
+    image_path: Option<&std::path::Path>,
+    enabled: &dyn Fn(&str) -> bool,
+) -> Vec<(&'static str, AnalysisOutput)> {
     let Ok(raw) = crate::loadimage_object::parse_object(bytes) else {
         return Vec::new();
     };
@@ -580,10 +670,10 @@ pub fn run_deferred_entry_passes(
     let ctx = AnalysisCtx {
         file: &file,
         bytes,
-        image,
+        image: None,
         arch,
         listing: None,
-        image_path: image_on_disk_path(image),
+        image_path,
     };
     let mut split: Vec<(&'static str, AnalysisOutput)> = deferred_entry_passes()
         .iter()
@@ -625,6 +715,13 @@ fn listing_consumer_passes(arch: &Architecture) -> Vec<(bool, Box<dyn AnalysisPa
             Box::new(crate::noreturn_propagate::NoReturnPropagatePass),
         ),
         (arch.analysis_fid, Box::new(crate::fid::FidPass)),
+        // (kuna `itaniumrtti`) Constructor/destructor names from vptr stores: the
+        // vtable half runs at load, this half needs the Listing's data edges.
+        (
+            arch.analysis_itaniumrtti,
+            Box::new(crate::rtti::kuna_itaniumctors::ItaniumCtorsPass),
+        ),
+        (arch.analysis_flirt, Box::new(crate::flirt::FlirtPass)),
         // (kuna `formatstring static`) The load-time format-string resolver: a
         // Listing consumer like the rest, because the call edges are what it
         // walks. `full` runs it too — the decompile-time loop then covers only
@@ -681,7 +778,24 @@ fn dispatch_if_enabled<T>(enabled: bool, run: impl FnOnce() -> T) -> Option<T> {
 #[allow(clippy::too_many_arguments)]
 pub fn run_listing_consumers(
     bytes: &[u8],
-    image: &ObjectLoadImage,
+    _image: &ObjectLoadImage,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    noreturn_seeds: &[u64],
+    callfixup_seeds: &[u64],
+    committed_entries: &[u64],
+    cold_entries: &[u64],
+    plan: &crate::listing::WalkPlan,
+) -> Vec<(&'static str, AnalysisOutput)> {
+    run_listing_consumers_without_image(
+        bytes, arch, translate, noreturn_seeds, callfixup_seeds, committed_entries, cold_entries,
+        plan,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_listing_consumers_without_image(
+    bytes: &[u8],
     arch: &Architecture,
     translate: &dyn Translate,
     noreturn_seeds: &[u64],
@@ -691,7 +805,7 @@ pub fn run_listing_consumers(
     plan: &crate::listing::WalkPlan,
 ) -> Vec<(&'static str, AnalysisOutput)> {
     run_listing_consumers_replaying(
-        bytes, image, arch, translate, noreturn_seeds, callfixup_seeds, committed_entries, cold_entries,
+        bytes, arch, translate, noreturn_seeds, callfixup_seeds, committed_entries, cold_entries,
         plan, None,
     )
 }
@@ -702,7 +816,6 @@ pub fn run_listing_consumers(
 #[allow(clippy::too_many_arguments)]
 pub fn run_listing_consumers_replaying(
     bytes: &[u8],
-    image: &ObjectLoadImage,
     arch: &Architecture,
     translate: &dyn Translate,
     noreturn_seeds: &[u64],
@@ -711,6 +824,26 @@ pub fn run_listing_consumers_replaying(
     cold_entries: &[u64],
     plan: &crate::listing::WalkPlan,
     frames_replay: Option<&crate::aif::kuna_framereplay::ArmFrameReplay>,
+) -> Vec<(&'static str, AnalysisOutput)> {
+    run_listing_consumers_replaying_observed(
+        bytes, arch, translate, noreturn_seeds, callfixup_seeds, committed_entries, cold_entries,
+        plan, frames_replay, None,
+    )
+}
+
+/// Observe the final accepted Listing once, without enabling a consumer or applying its output.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn run_listing_consumers_replaying_observed(
+    bytes: &[u8],
+    arch: &Architecture,
+    translate: &dyn Translate,
+    noreturn_seeds: &[u64],
+    callfixup_seeds: &[u64],
+    committed_entries: &[u64],
+    cold_entries: &[u64],
+    plan: &crate::listing::WalkPlan,
+    frames_replay: Option<&crate::aif::kuna_framereplay::ArmFrameReplay>,
+    observer: Option<&mut dyn FnMut(&object::File<'_>, &crate::listing::Listing)>,
 ) -> Vec<(&'static str, AnalysisOutput)> {
     let Ok(file) = crate::loadimage_object::parse_object(bytes) else {
         return Vec::new();
@@ -728,23 +861,23 @@ pub fn run_listing_consumers_replaying(
         return Vec::new();
     }
     let mut seeds = listing_seeds_for_language(&file, bytes, Some(arch.get_description()));
-    // (kuna `gowalkprune`) The fast inventory walk leaves out the functions a Go
-    // pclntab names, but only where the `gopclntab` pass ran and commits them:
-    // the pass set follows the load-time verdict, not a later `sourcelang` force.
+    let mut vouched: std::collections::BTreeSet<u64> = seeds.iter().copied().collect();
+    vouched.extend(cold_entries.iter().copied());
+    // (kuna) The fast inventory walk leaves out the functions a Go pclntab
+    // names, where the `gopclntab` pass ran and commits them: the pass set
+    // follows the load-time verdict, not a later `sourcelang` force.
     // See `pclntab::function_entries`.
-    if arch.analysis_gowalkprune
-        && arch.analysis_fast_funcdisc
+    if arch.analysis_fast_funcdisc
         && !arch.analysis_listing
-        && arch.analysis_gopclntab
         && arch.source_lang_detected == kuna_decomp::kuna_sourcelang::SourceLang::Go
     {
         let go = crate::pclntab::function_entries(&file);
         seeds.retain(|seed| go.binary_search(seed).is_err());
     }
     let bracket_evidence = std::cell::OnceCell::new();
-    let bracket = |exec: &[(u64, u64)]| arch.analysis_aifbracket.then(|| {
-        bracket_evidence.get_or_init(|| crate::aif::kuna_aifbracket::BracketEvidence::from_object(&file, exec))
-    });
+    let bracket = |exec: &[(u64, u64)]| {
+        Some(bracket_evidence.get_or_init(|| crate::aif::kuna_aifbracket::BracketEvidence::from_object(&file, exec)))
+    };
     // (kuna, recursive-descent discovery) When the prologue-pattern pass is active
     // (`funcstart_patterns`, default-ON for non-x86-64 on `decompile-all`, DIV-20),
     // seed the recursive-descent walk with its `<patternpairs>` function starts too — not
@@ -756,8 +889,11 @@ pub fn run_listing_consumers_replaying(
     // Gated by the same flag, so x86-64 (funcstart_patterns off) is unchanged.
     if arch.analysis_listing && arch.analysis_funcstart_patterns {
         let execs = crate::entry::executable_sections(&file);
+        let patterns = crate::entry::full_pattern_starts(&file);
+        let pattern_set: std::collections::BTreeSet<u64> = patterns.iter().copied().collect();
+        vouched.extend(committed_entries.iter().copied().filter(|vma| !pattern_set.contains(vma)));
         seeds.extend(
-            crate::entry::full_pattern_starts(&file)
+            patterns
                 .into_iter()
                 .filter(|&vma| crate::entry::in_executable_section(&execs, vma)),
         );
@@ -815,9 +951,8 @@ pub fn run_listing_consumers_replaying(
         assembly: arch.analysis_listing,
         refs: arch.analysis_listing,
     };
-    let mut listing = crate::listing::Listing::build_with_meta_planned(
+    let mut listing = crate::listing::Listing::build_with_meta_planned_without_image(
         &file,
-        image,
         arch,
         translate,
         &seeds,
@@ -861,7 +996,9 @@ pub fn run_listing_consumers_replaying(
                 break;
             }
             let before = seeds.len();
-            seeds.extend(accepted.into_iter().take(remaining));
+            let accepted: Vec<u64> = accepted.into_iter().take(remaining).collect();
+            vouched.extend(accepted.iter().copied());
+            seeds.extend(accepted);
             seeds.sort_unstable();
             seeds.dedup();
             let added = seeds.len() - before;
@@ -869,9 +1006,8 @@ pub fn run_listing_consumers_replaying(
                 break;
             }
             callback_roots += added;
-            listing = crate::listing::Listing::build_with_meta_planned(
+            listing = crate::listing::Listing::build_with_meta_planned_without_image(
                 &file,
-                image,
                 arch,
                 translate,
                 &seeds,
@@ -894,6 +1030,7 @@ pub fn run_listing_consumers_replaying(
         if let (Some(evidence), Some(code_space)) = (evidence, arch.manage().get_default_code_space()) {
             for _ in 0..crate::aif::kuna_addrtakenentry::MAX_ROUNDS {
                 let accepted = evidence.accept(&listing, translate, std::rc::Rc::clone(code_space));
+                vouched.extend(accepted.iter().copied());
                 let before = seeds.len();
                 seeds.extend(accepted);
                 seeds.sort_unstable();
@@ -923,7 +1060,7 @@ pub fn run_listing_consumers_replaying(
             let mut frame_cache = match frames_replay {
                 Some(_) => None,
                 None => Some(crate::aif::raw_arm_frames(
-                    &file,
+                    &crate::kuna_imageview::ObjectView::new(&file),
                     &listing,
                     arch,
                     translate,
@@ -955,8 +1092,8 @@ pub fn run_listing_consumers_replaying(
                         &original,
                     );
                     if arch.input_arm_isa_override { modes.retain_decoded_modes(); }
-                    let listing = crate::listing::Listing::build_tracking_frames(
-                        &file, image, arch, translate, &seeds, &funcsym_seeds,
+                    let listing = crate::listing::Listing::build_tracking_frames_without_image(
+                        &file, arch, translate, &seeds, &funcsym_seeds,
                         &seed_names, detail, plan, Some(&mut modes), memo,
                     );
                     (seeds, listing, modes)
@@ -977,8 +1114,8 @@ pub fn run_listing_consumers_replaying(
                     let frame_cache = frame_cache.as_mut().unwrap();
                     let prior = crate::aif::kuna_frameretain::prior_inventory(
                         &file, &original, &seeds,
-                        |seeds| crate::listing::Listing::build_with_meta_planned(
-                            &file, image, arch, translate, seeds, &funcsym_seeds, &seed_names, detail, plan,
+                        |seeds| crate::listing::Listing::build_with_meta_planned_without_image(
+                            &file, arch, translate, seeds, &funcsym_seeds, &seed_names, detail, plan,
                         ),
                         arch, translate, code_space, bracket(original.exec_ranges()), &memo,
                     );
@@ -1021,7 +1158,7 @@ pub fn run_listing_consumers_replaying(
                                 continue;
                             }
                         }
-                        if arch.analysis_aif && frame_aif.is_none() {
+                        if arch.analysis_aif.enabled() && frame_aif.is_none() {
                             let probe = translate.context_scope();
                             if let Some(scope) = &probe { let _ = scope.protect_variable(b"TMode"); }
                             let pointers = if arch.analysis_ptrentry {
@@ -1083,8 +1220,8 @@ pub fn run_listing_consumers_replaying(
                 seeds.sort_unstable();
                 seeds.dedup();
                 if seeds.len() != before {
-                    listing = crate::listing::Listing::build_with_meta_planned(
-                        &file, image, arch, translate, &seeds, &funcsym_seeds,
+                    listing = crate::listing::Listing::build_with_meta_planned_without_image(
+                        &file, arch, translate, &seeds, &funcsym_seeds,
                         &seed_names, detail, plan,
                     );
                 }
@@ -1117,14 +1254,14 @@ pub fn run_listing_consumers_replaying(
                 listing.exec_ranges(),
             );
             if !ptr.is_empty() {
+                vouched.extend(ptr.iter().copied());
                 let before = seeds.len();
                 seeds.extend(ptr);
                 seeds.sort_unstable();
                 seeds.dedup();
                 if seeds.len() != before {
-                    listing = crate::listing::Listing::build_with_meta_planned(
+                    listing = crate::listing::Listing::build_with_meta_planned_without_image(
                         &file,
-                        image,
                         arch,
                         translate,
                         &seeds,
@@ -1154,6 +1291,7 @@ pub fn run_listing_consumers_replaying(
     // absorption. Being purely additive is what makes "never removes an entry" a
     // property of the wiring. ARM-only inside `pointer_entry_seeds`, so every
     // non-ARM object is a strict no-op.
+    vouched.extend(frame_pointers.iter().flatten().copied());
     let mut ptrentry_out: Vec<u64> = Vec::new();
     if let Some(checked) = &frame_aif {
         ptrentry_out.clone_from(&checked.pointer_entries);
@@ -1187,10 +1325,10 @@ pub fn run_listing_consumers_replaying(
     let ctx = AnalysisCtx {
         file: &file,
         bytes,
-        image,
+        image: None,
         arch,
         listing: Some(&listing),
-        image_path: image_on_disk_path(image),
+        image_path: None,
     };
     let mut out: Vec<(&'static str, AnalysisOutput)> = if arch.analysis_listing {
         listing_consumer_passes(arch)
@@ -1211,7 +1349,7 @@ pub fn run_listing_consumers_replaying(
     // is checked before this speculative work; the output keeps the `aif` id for
     // the defensive commit gate. A no-op (empty `entries`) when there is no code
     // space.
-    if arch.analysis_listing && arch.analysis_aif {
+    if arch.analysis_listing && arch.analysis_aif.enabled() {
         if let Some(code_space) = arch.manage().get_default_code_space() {
             let mut aif_out = AnalysisOutput::default();
             let checked = frame_aif.unwrap_or_else(|| crate::aif::kuna_entrychecks::run(
@@ -1219,8 +1357,9 @@ pub fn run_listing_consumers_replaying(
                 bracket(listing.exec_ranges()), None,
             ));
             let bodies = crate::entry::sized_function_bodies(&file);
+            let named = crate::entry::elfv1_named_starts(&file);
             aif_out.entries = checked.entries;
-            aif_out.entries.retain(|&vma| !crate::entry::inside_body(&bodies, vma));
+            aif_out.entries.retain(|&vma| !crate::entry::inside_body(&bodies, vma) || named.binary_search(&vma).is_ok());
             if !checked.pool_entries.is_empty() {
                 let mut pool_out = AnalysisOutput::default();
                 pool_out.entries = checked.pool_entries;
@@ -1247,17 +1386,46 @@ pub fn run_listing_consumers_replaying(
         out.push(("tailcallentry", tce_out));
     }
 
+    // (kuna `calltable`) Call tables add their targets as entries; a discovered
+    // entry on a switch case that nothing calls is not a function.
+    if arch.analysis_listing && arch.analysis_calltable && listing.has_refs() {
+        let tables = crate::listing::kuna_calltable::scan(&file, &listing, arch, translate);
+        let mut ct_out = AnalysisOutput::default();
+        ct_out.entries = tables.entries;
+        ct_out.case_entries = tables.case_entries;
+        out.push(("calltable", ct_out));
+    }
+
     // (kuna `callerreads`) Where each direct call returns to, for the decompile
     // step to read a `void` function's callers from.
-    if arch.analysis_listing && arch.caller_reads && listing.has_refs() {
+    if arch.analysis_listing && listing.has_refs() {
         let mut cr_out = AnalysisOutput::default();
         cr_out.call_returns = crate::listing::kuna_callerreads::call_returns(&listing);
         out.push(("callerreads", cr_out));
     }
 
+    // (kuna `poolextents`) The ARM32 literal pools the Listing's trusted
+    // instructions prove, for the flow walk's `funcboundflow` bound. See
+    // `listing/kuna_poolextents.rs`.
+    if arch.analysis_listing
+        && listing.has_assembly()
+        && crate::loadimage_object::is_arm32_language(&arch.archid)
+    {
+        if let Some(code_space) = arch.manage().get_default_code_space() {
+            let mode = crate::aif::kuna_poolentry::DecodeMode { arch, code_space: std::rc::Rc::clone(code_space) };
+            let mut pe_out = AnalysisOutput::default();
+            pe_out.arm_pool_extents = crate::listing::kuna_poolextents::pool_extents(
+                &listing,
+                &|at, operands| crate::aif::kuna_poolentry::literal_target(at, operands, &mode),
+                &crate::aif::kuna_poolentry::wide,
+            );
+            out.push(("poolextents", pe_out));
+        }
+    }
+
     // (kuna `thunkentry`) The targets of the walk's jump thunks join the walk's own
     // function set wherever that set is committed. See `listing/kuna_thunkentry.rs`.
-    let thunk_targets = if arch.analysis_thunkentry && walk_committed {
+    let thunk_targets = if walk_committed {
         crate::listing::kuna_thunkentry::thunk_entries(&file, &listing)
     } else {
         Vec::new()
@@ -1310,6 +1478,38 @@ pub fn run_listing_consumers_replaying(
         modes.arm_frames = frame_record;
         out.push(("armframes", modes));
     }
+    // (kuna `falseentry`) Every entry another function's code runs into, or that
+    // the entry before it branches to locally, is that function's code. Read off
+    // the finished partition and every entry stream above, so the commit drops
+    // it whichever oracle proposed it. See `listing/kuna_falseentry.rs`.
+    if arch.analysis_listing && arch.analysis_funcstart_patterns {
+        if let Some(code_space) = arch.manage().get_default_code_space() {
+            let mut candidates: std::collections::BTreeSet<u64> =
+                committed_entries.iter().copied().chain(listing.functions().map(|(&vma, _)| vma)).collect();
+            let mut no_return = std::collections::BTreeSet::new();
+            let mut pools = Vec::new();
+            for (id, o) in &out {
+                candidates.extend(o.entries.iter().copied());
+                no_return.extend(o.noreturn.iter().map(|f| f.addr));
+                pools.extend(o.arm_pool_extents.iter().copied());
+                if matches!(*id, "ptrentry" | "calltable") {
+                    vouched.extend(o.entries.iter().copied());
+                }
+            }
+            let verdict = crate::listing::kuna_falseentry::scan(
+                &file, &listing, translate, code_space, &candidates, &vouched, &pools, &no_return,
+            );
+            if !verdict.interior.is_empty() {
+                let mut fe_out = AnalysisOutput::default();
+                fe_out.interior_entries = verdict.interior.into_keys().collect();
+                fe_out.entries = verdict.entries.into_iter().collect();
+                out.push(("falseentry", fe_out));
+            }
+        }
+    }
+    if let Some(observer) = observer {
+        observer(&file, &listing);
+    }
     sanitize_all_names(&mut out);
     out
 }
@@ -1334,7 +1534,6 @@ pub fn run_listing_consumers_replaying(
 /// are structurally untouched.
 pub fn run_operand_refs(
     bytes: &[u8],
-    image: &ObjectLoadImage,
     arch: &Architecture,
 ) -> AnalysisOutput {
     let Ok(raw) = crate::loadimage_object::parse_object(bytes) else {
@@ -1349,10 +1548,10 @@ pub fn run_operand_refs(
     let ctx = AnalysisCtx {
         file: &file,
         bytes,
-        image,
+        image: None,
         arch,
         listing: None,
-        image_path: image_on_disk_path(image),
+        image_path: None,
     };
     let mut out = crate::operand_refs::OperandRefsPass.run(&ctx);
     if let Some(view) = &view {
@@ -1366,7 +1565,7 @@ pub fn run_operand_refs(
 /// `operand_refs` off: the same linear decode [`run_operand_refs`] does, for the
 /// operand targets and table uses the facts weigh, without that pass's own facts.
 /// Takes the same rebased view of a relocatable object.
-pub fn run_wide_strings32(bytes: &[u8], image: &ObjectLoadImage, arch: &Architecture) -> AnalysisOutput {
+pub fn run_wide_strings32(bytes: &[u8], arch: &Architecture) -> AnalysisOutput {
     let Ok(raw) = crate::loadimage_object::parse_object(bytes) else {
         return AnalysisOutput::default();
     };
@@ -1375,10 +1574,10 @@ pub fn run_wide_strings32(bytes: &[u8], image: &ObjectLoadImage, arch: &Architec
     let ctx = AnalysisCtx {
         file: &file,
         bytes,
-        image,
+        image: None,
         arch,
         listing: None,
-        image_path: image_on_disk_path(image),
+        image_path: None,
     };
     let mut out = crate::operand_refs::wide_strings32_alone(&ctx);
     if let Some(view) = &view {
@@ -1407,16 +1606,20 @@ pub fn image_on_disk_path(image: &ObjectLoadImage) -> Option<&std::path::Path> {
 /// Extract `(addr, name)` for every text/function symbol in the object — the name
 /// overlay the Listing seeds its `DiscoveredFunction`s with, so a discovered
 /// callee resolves to its real name (e.g. the static `die` wrapper) instead of
-/// `sub_<addr>`. ASCII/UTF-8 names only (a non-UTF-8 name is skipped).
+/// `sub_<addr>`. `addr` is the code the symbol names, as in the funcsym seeds
+/// (`entry::symbol_code`), so an ELFv1 `.name` code symbol drops out where its
+/// descriptor symbol names the same code. ASCII/UTF-8 names only (a non-UTF-8 name
+/// is skipped).
 fn funcsym_names(file: &object::File) -> Vec<(u64, String)> {
     use object::read::{Object, ObjectSymbol};
     use object::SymbolKind;
+    let descriptors = crate::loader::elfv1::Descriptors::read(file);
     let mut out: Vec<(u64, String)> = Vec::new();
     for sym in file.symbols().chain(file.dynamic_symbols()) {
         if sym.kind() != SymbolKind::Text {
             continue;
         }
-        let addr = sym.address();
+        let addr = crate::entry::symbol_code(file, &descriptors, sym.address());
         if addr == 0 {
             continue;
         }
@@ -1426,6 +1629,8 @@ fn funcsym_names(file: &object::File) -> Vec<(u64, String)> {
             }
         }
     }
+    let named: std::collections::HashSet<(u64, String)> = out.iter().cloned().collect();
+    out.retain(|(addr, name)| !name.strip_prefix('.').is_some_and(|plain| named.contains(&(*addr, plain.to_string()))));
     out
 }
 
@@ -1463,11 +1668,11 @@ pub fn run_default_analyses(
     let seeds = listing_seeds_for_language(&file, bytes, Some(arch.get_description()));
     let listing = arch
         .analysis_listing
-        .then(|| crate::listing::Listing::build(&file, image, arch, translate, &seeds));
+        .then(|| crate::listing::Listing::build_without_image(&file, arch, translate, &seeds));
     let ctx = AnalysisCtx {
         file: &file,
         bytes,
-        image,
+        image: Some(image),
         arch,
         listing: listing.as_ref(),
         image_path: image_on_disk_path(image),
@@ -1514,20 +1719,23 @@ pub fn run_default_analyses_per_pass(
     let seeds = listing_seeds_for_language(&file, bytes, Some(arch.get_description()));
     let listing = arch
         .analysis_listing
-        .then(|| crate::listing::Listing::build(&file, image, arch, translate, &seeds));
+        .then(|| crate::listing::Listing::build_without_image(&file, arch, translate, &seeds));
     let ctx = AnalysisCtx {
         file: &file,
         bytes,
-        image,
+        image: Some(image),
         arch,
         listing: listing.as_ref(),
         image_path: image_on_disk_path(image),
     };
     let format = file.format();
+    let ambiguous = crate::loader::kuna_mipsabi::ambiguous_imports(&file);
     let mut split: Vec<(&'static str, AnalysisOutput)> = passes_for(compiler, format)
         .iter()
+        .filter(|pass| load_pass_enabled(pass.id()))
         .map(|pass| {
             let mut out = pass.run(&ctx);
+            out.exclude_ambiguous_mips_imports(&ambiguous);
             if let Some(view) = &view {
                 crate::loader::kuna_relocrebase::retain_in_image(&mut out, view);
             }
@@ -1558,6 +1766,25 @@ fn sanitize_all_names(split: &mut [(&'static str, AnalysisOutput)]) {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+
+    /// The names the walk's seeds take sit at the code their symbols name: a Thumb symbol's
+    /// value without its mode bit, and an ELFv1 descriptor symbol's code word, where the
+    /// descriptor's name stands for its `.name` code symbol.
+    #[test]
+    fn seed_names_sit_at_the_code_their_symbols_name() {
+        let names = |name: &str| {
+            let bytes = std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            funcsym_names(&object::File::parse(&*bytes).unwrap())
+        };
+        let thumb = names("arm_static_thumb_so_o2_le32");
+        assert!(thumb.contains(&(0x1fc, "thumb_first".into())) && thumb.contains(&(0x204, "arm_export".into())), "{thumb:x?}");
+        for image in ["elfv1_export_roots_be.so", "elfv1_export_roots_le.so"] {
+            let elfv1 = names(image);
+            assert!(elfv1.contains(&(0x268, "caller".into())) && elfv1.contains(&(0x298, "pointer".into())), "{image}: {elfv1:x?}");
+        }
+        let dotted = names("elfv1_symbol_extent_be.so");
+        assert!(dotted.contains(&(0x10cc, "dotted".into())) && !dotted.iter().any(|n| n.1 == ".dotted"), "{dotted:x?}");
+    }
 
     use super::*;
     use crate::pass::AnalysisPass;
@@ -1625,6 +1852,7 @@ mod tests {
         arch.analysis_noreturn_disc = false;
         arch.analysis_noreturn_propagate = true;
         arch.analysis_fid = false;
+        arch.analysis_itaniumrtti = true;
         arch.analysis_formatstring = kuna_decomp::kuna_formatstring::FormatStringMode::Off;
 
         let schedule: Vec<(&str, bool)> = listing_consumer_passes(&arch)
@@ -1638,6 +1866,8 @@ mod tests {
                 ("noreturn_disc", false),
                 ("noreturn_propagate", true),
                 ("fid", false),
+                ("itaniumrtti", true),
+                ("flirt", false),
                 ("formatstring", false)
             ]
         );
@@ -1680,22 +1910,27 @@ mod tests {
 
     /// Compilers with no language pack select the same pass set. Go carries its
     /// two Go-only passes (the next test), and Rust appends `fatstrrecords`
-    /// (the `&str`-record string pass) — exactly one pass, at the end, so the
-    /// base set is byte-identical underneath.
+    /// (the `&str`-record string pass) then `panicloc` (the panic `Location`
+    /// records) — exactly two passes, at the end, so the base set is
+    /// byte-identical underneath.
     #[test]
     fn non_go_compilers_have_same_pass_ids() {
         let base = ids(&passes_for(Compiler::Gcc, NON_PE));
-        for c in [Compiler::Clang, Compiler::Swift, Compiler::Unknown] {
+        for c in [Compiler::Clang, Compiler::Unknown] {
             assert_eq!(ids(&passes_for(c, NON_PE)), base, "{c:?} pass ids must match the base set");
         }
+        // Swift adds its metadata pass after the base (the next test but one).
+        let swift = ids(&passes_for(Compiler::Swift, NON_PE));
+        assert_eq!(&swift[..base.len()], &base[..], "Swift set is the base set + extras");
         let rust = ids(&passes_for(Compiler::Rustc, NON_PE));
         assert_eq!(&rust[..base.len()], &base[..], "Rust set is the base set + extras");
-        assert_eq!(rust.last(), Some(&"fatstrrecords"), "Rust appends the record pass");
-        assert_eq!(rust.len(), base.len() + 1, "Rust adds exactly one pass");
+        assert_eq!(&rust[base.len()..], &["fatstrrecords", "panicloc"], "Rust appends the record and Location passes");
         // No compiler without a string-record arm carries the record pass
-        // (Go carries it too — the next test).
-        for c in [Compiler::Gcc, Compiler::Clang, Compiler::Swift, Compiler::Unknown] {
-            assert!(!ids(&passes_for(c, NON_PE)).contains(&"fatstrrecords"), "{c:?} must not carry fatstrrecords");
+        // (Go carries it too — the next test), and only Rust the Location pass.
+        for c in [Compiler::Gcc, Compiler::Clang, Compiler::Swift, Compiler::Unknown, Compiler::Go] {
+            let set = ids(&passes_for(c, NON_PE));
+            assert!(c == Compiler::Go || !set.contains(&"fatstrrecords"), "{c:?} must not carry fatstrrecords");
+            assert!(!set.contains(&"panicloc"), "{c:?} must not carry panicloc");
         }
     }
 
@@ -1758,21 +1993,21 @@ mod tests {
         assert_eq!(image_on_disk_path(&synthetic), None);
     }
 
-    /// The Itanium RTTI pass (`itaniumrtti`) is registered ONLY on an ELF image —
-    /// the GCC/Clang C++ ABI is an ELF concern, exactly as the Microsoft ABI is a
-    /// PE one — so every non-ELF pass set is byte-identical to before it existed.
+    /// The Itanium RTTI pass (`itaniumrtti`) is registered ONLY on an ELF or
+    /// Mach-O image, the two formats of the GCC/Clang C++ ABI, as the Microsoft
+    /// ABI is a PE one, so a PE or COFF pass set is byte-identical to before it existed.
     /// It precedes the Go `gopclntab` pass so that pass keeps its "appended last"
     /// contract on a Go ELF.
     #[test]
-    fn itaniumrtti_pass_is_elf_gated() {
+    fn itaniumrtti_pass_is_elf_and_macho_gated() {
         for c in [Compiler::Gcc, Compiler::Clang, Compiler::Go, Compiler::Unknown] {
-            let elf = ids(&passes_for(c, object::BinaryFormat::Elf));
-            assert!(elf.contains(&"itaniumrtti"), "{c:?}/Elf must carry itaniumrtti");
-            for fmt in [
-                object::BinaryFormat::Pe,
-                object::BinaryFormat::MachO,
-                object::BinaryFormat::Coff,
-            ] {
+            for fmt in [object::BinaryFormat::Elf, object::BinaryFormat::MachO] {
+                assert!(
+                    ids(&passes_for(c, fmt)).contains(&"itaniumrtti"),
+                    "{c:?}/{fmt:?} must carry itaniumrtti"
+                );
+            }
+            for fmt in [object::BinaryFormat::Pe, object::BinaryFormat::Coff] {
                 assert!(
                     !ids(&passes_for(c, fmt)).contains(&"itaniumrtti"),
                     "{c:?}/{fmt:?} must not carry itaniumrtti"
@@ -1808,16 +2043,16 @@ mod tests {
         }
     }
 
-    /// The PE PDB pass (`pdb`) is registered ONLY on a PE image — never on a non-PE
-    /// one — so a non-PE pass set is byte-identical to before the pass existed (the
-    /// parity-safety contract). It is appended last (after the rtti pass).
+    /// Debug metadata passes stay PE-only; PDB names precede CVF names.
     #[test]
     fn pdb_pass_is_pe_gated() {
-        // PE: the pdb pass is appended last (after the rtti pass), followed only by
-        // `pdbinterior`, which reads the same `.pdb`.
         let pe = ids(&passes_for(Compiler::Clang, object::BinaryFormat::Pe));
         assert!(pe.contains(&"pdb"), "PE pass set must carry the pdb pass");
-        assert_eq!(pe[pe.len() - 2..], ["pdb", "pdbinterior"], "pdb, then pdbinterior, close a PE");
+        assert_eq!(
+            pe[pe.len() - 4..],
+            ["pdb", "pdbinterior", "cvftrace", "cvftrace_lines"],
+            "PDB metadata precedes CVF metadata"
+        );
         // A PE carries BOTH the rtti and pdb metadata passes (rtti then pdb).
         let rtti_i = pe.iter().position(|&p| p == "rtti");
         let pdb_i = pe.iter().position(|&p| p == "pdb");
@@ -1828,6 +2063,8 @@ mod tests {
                 let set = ids(&passes_for(c, fmt));
                 assert!(!set.contains(&"pdb"), "{c:?}/{fmt:?} must not carry pdb");
                 assert!(!set.contains(&"pdbinterior"), "{c:?}/{fmt:?} must not carry pdbinterior");
+                assert!(!set.contains(&"cvftrace"), "{c:?}/{fmt:?} must not carry cvftrace");
+                assert!(!set.contains(&"cvftrace_lines"), "{c:?}/{fmt:?} must not carry cvftrace_lines");
             }
         }
     }
@@ -1842,16 +2079,18 @@ mod tests {
         assert!(!elf.contains(&"objc"), "ELF must not carry the objc pass");
         assert!(macho.contains(&"objc"), "Mach-O must carry the objc pass");
         // Compare the format-neutral base after dropping each format's gated
-        // additions: `itaniumrtti` for ELF and `peimportcall` plus `objc` for
-        // Mach-O.
-        let elf_neutral: Vec<&str> =
-            elf.iter().copied().filter(|&p| p != "itaniumrtti").collect();
+        // additions: `elfgotimports` for ELF and `peimportcall`, `authptrcall`,
+        // `stubbinds`, `cfstrings`, `objc` and `machodataslots` for Mach-O. Both carry `itaniumrtti`.
+        let elf_neutral: Vec<&str> = elf
+            .iter()
+            .copied()
+            .filter(|&p| p != "elfgotimports")
+            .collect();
         let macho_neutral: Vec<&str> = macho
             .iter()
             .copied()
-            .filter(|&p| !matches!(p, "peimportcall" | "objc"))
+            .filter(|&p| !matches!(p, "peimportcall" | "authptrcall" | "stubbinds" | "cfstrings" | "objc" | "machodataslots"))
             .collect();
-        assert!(!elf_neutral.contains(&"itaniumrtti"));
         assert_eq!(
             macho_neutral, elf_neutral,
             "Mach-O and ELF must share the same format-neutral pass base"
@@ -1860,6 +2099,26 @@ mod tests {
         // No non-Mach-O format carries it.
         for f in [object::BinaryFormat::Elf, object::BinaryFormat::Pe, object::BinaryFormat::Coff] {
             assert!(!ids(&passes_for(Compiler::Clang, f)).contains(&"objc"), "{f:?} must not carry objc");
+        }
+    }
+
+    /// The Swift metadata pass is registered only for a Swift image in one of
+    /// the two formats Swift ships in (Mach-O, ELF), after every format block,
+    /// and for no other compiler or format.
+    #[test]
+    fn swiftmetadata_pass_registered_for_swift_macho_and_elf_only() {
+        for f in [object::BinaryFormat::MachO, object::BinaryFormat::Elf] {
+            let swift = ids(&passes_for(Compiler::Swift, f));
+            assert_eq!(swift.last(), Some(&"swiftmetadata"), "{f:?}: swiftmetadata is appended last");
+            let base = ids(&passes_for(Compiler::Clang, f));
+            assert_eq!(&swift[..base.len()], &base[..], "{f:?}: the Swift set is the base set + swiftmetadata");
+            assert_eq!(swift.len(), base.len() + 1);
+        }
+        for f in [object::BinaryFormat::Pe, object::BinaryFormat::Coff] {
+            assert!(!ids(&passes_for(Compiler::Swift, f)).contains(&"swiftmetadata"), "{f:?} must not carry swiftmetadata");
+        }
+        for c in [Compiler::Gcc, Compiler::Clang, Compiler::Rustc, Compiler::Go, Compiler::Unknown] {
+            assert!(!ids(&passes_for(c, NON_PE)).contains(&"swiftmetadata"), "{c:?} must not carry swiftmetadata");
         }
     }
 

@@ -11,6 +11,8 @@ use crate::printc::{op_key, op_token, tokens, PrintC};
 use crate::printlanguage::{Atom, OpToken, SyntaxHighlight, TagType, TokenType};
 use kuna_num::opcodes::OpCode;
 
+pub(crate) use carrier::is_zero_word_carrier;
+
 pub(crate) fn fields(cx: &SpellCtx, ty: &Datatype) -> Option<[Rc<Datatype>; 2]> {
     if ty.get_metatype() != type_metatype::TYPE_STRUCT {
         return None;
@@ -57,11 +59,14 @@ fn call_fields(cx: &SpellCtx, fd: &Funcdata, op: OpId) -> Option<[Rc<Datatype>; 
 }
 
 pub(crate) fn call_projection(fd: &Funcdata, arch: &Architecture, op: OpId) -> Option<usize> {
-    if !arch.analysis_godwarfsig || !arch.analysis_gopairreturns {
+    if !arch.analysis_godwarfsig {
         return None;
     }
     let value = fd.vbank().get(fd.obank().get(op)?.get_out()?)?;
     let proto = fd.get_call_specs(fd.get_call_specs_index(op)?).proto();
+    if !proto.has_store() {
+        return None;
+    }
     let ty = proto.get_output_type()?;
     arch.types()
         .kuna_lang_facet(ty.get_name())?
@@ -116,6 +121,43 @@ fn forwarded_call(
 }
 
 impl PrintC {
+    pub(crate) fn push_go_pair_conversion(
+        &mut self,
+        fd: &Funcdata,
+        value: VarnodeId,
+        op: OpId,
+        source: &Datatype,
+        target: &Datatype,
+    ) -> bool {
+        let Some((source, target)) = fields(&self.rt_ctx, source).zip(fields(&self.rt_ctx, target))
+        else {
+            return false;
+        };
+        let [low, high] = names(&target);
+        if source.iter().chain(&target).any(|field| {
+            !matches!(
+                field.get_metatype(),
+                type_metatype::TYPE_INT | type_metatype::TYPE_UINT
+            )
+        })
+            || names(&source) == [low, high]
+            || fd.vbank().get(value).is_none_or(|node| {
+                node.get_size() != 16 || node.is_constant() || node.is_volatile()
+            })
+        {
+            return false;
+        }
+        let from = storage(&source);
+        let to = storage(&target);
+        self.push_go_call(
+            &format!(
+                "func(v {from}) {to} {{ return {to}{{{low}(v.result0), {high}(v.result1)}} }}"
+            ),
+            op,
+        );
+        true
+    }
+
     pub(crate) fn push_go_pair_extract(
         &mut self,
         fd: &Funcdata,

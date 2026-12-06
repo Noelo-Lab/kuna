@@ -79,7 +79,7 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{ActionGroupList, Rule, RuleSpec};
 use crate::dtype::{type_metatype, BitFieldTriple, Datatype};
 use crate::funcdata::Funcdata;
-use crate::context::VarnodeId;
+use crate::context::{OpId, VarnodeId};
 
 /// `func->getArch()->getDefaultDataSpace()->isBigEndian()` — the endianness the
 /// `BitFieldTransform` base records.  All bitfield rule bodies read it the same
@@ -90,6 +90,39 @@ fn bitfield_big_endian(data: &Funcdata) -> bool {
         .get_default_data_space()
         .map(|s| s.is_big_endian())
         .unwrap_or(false)
+}
+
+/// The integer type a LOAD or STORE moves when its pointer reaches exactly the
+/// whole bytes of one bitfield: the field's type at that width, as if the field
+/// were a plain member. `None` when the access is anything else.
+pub(crate) fn whole_byte_field_value(
+    tlst: &dyn crate::dtype::TypeFactory,
+    pointer: &Datatype,
+    size: int4,
+) -> Option<Rc<Datatype>> {
+    let (mut dt, mut off) = if pointer.is_pointer_rel() {
+        (pointer.get_rel_parent()?, pointer.get_byte_offset()? as i64)
+    } else {
+        (pointer.get_ptr_to()?, 0)
+    };
+    for _ in 0..32 {
+        if off < 0 || off + size as i64 > dt.get_size() as i64 {
+            return None;
+        }
+        if let crate::dtype::DatatypeKind::Struct { bitfield, .. } = &dt.kind {
+            for field in bitfield {
+                let mut bits = field.bits();
+                bits.minimize_container();
+                if bits.byte_offset as i64 == off && bits.byte_size == size && bits.num_bits == 8 * size {
+                    return tlst.resize_integer(Rc::clone(&field.field_type), size).ok();
+                }
+            }
+        }
+        let (Some(sub), next) = dt.get_sub_type(off).ok()? else { return None };
+        dt = sub;
+        off = next;
+    }
+    None
 }
 
 // =============================================================================
@@ -228,33 +261,38 @@ impl BitRange {
     /// no intersection), `2` (this contained in op2), `3` (op2 contained in
     /// this), `4` (partial overlap).
     pub fn overlap_test(&self, op2: &BitRange) -> int4 {
-        let op2_sig = self.translate_lsb(op2);
-        let this_most = self.least_sig_bit + self.num_bits;
-        let op2_most = op2_sig + op2.num_bits;
-        if self.is_big_endian {
-            if self.least_sig_bit >= op2_most {
-                return -1;
-            }
-            if op2_sig >= this_most {
-                return 1;
-            }
+        self.compare_memory_range(&op2.memory_range())
+    }
+
+    /// Occupied bits numbered in increasing memory order, including within a byte.
+    pub(crate) fn memory_range(&self) -> std::ops::Range<i64> {
+        let offset = i64::from(self.byte_offset);
+        let first = i64::from(self.least_sig_bit);
+        let width = i64::from(self.num_bits);
+        let start = if self.is_big_endian {
+            (offset + i64::from(self.byte_size)) * 8 - first - width
         } else {
-            if this_most <= op2_sig {
-                return -1;
-            }
-            if op2_most <= self.least_sig_bit {
-                return 1;
-            }
+            offset * 8 + first
+        };
+        start..start + width
+    }
+
+    pub(crate) fn compare_memory_range(&self, other: &std::ops::Range<i64>) -> int4 {
+        let range = self.memory_range();
+        if range.end <= other.start {
+            return -1;
         }
-        // Reaching here we have some kind of intersection
-        if self.least_sig_bit == op2_sig && this_most == op2_most {
+        if other.end <= range.start {
+            return 1;
+        }
+        if range == *other {
             return 0;
         }
-        if op2_sig <= self.least_sig_bit && op2_most >= this_most {
-            return 2; // this contained in op2
+        if other.start <= range.start && range.end <= other.end {
+            return 2;
         }
-        if self.least_sig_bit <= op2_sig && this_most >= op2_most {
-            return 3; // op2 contained in this
+        if range.start <= other.start && other.end <= range.end {
+            return 3;
         }
         4
     }
@@ -655,6 +693,22 @@ impl BitFieldTransform {
         }
     }
 
+    /// The nonzero storage displacement removed by bitfield expression recovery.
+    /// Other PTRSUBs select an actual structure member and may need a named pointer.
+    fn storage_ptrsub(&self, data: &Funcdata, load: OpId) -> Option<(VarnodeId, OpId)> {
+        if self.initial_offset <= 0 {
+            return None;
+        }
+        let pointer = data.obank().get(load)?.get_in(1)?;
+        let def = data.vbank().get(pointer)?.get_def()?;
+        let op = data.obank().get(def)?;
+        if op.code() != OpCode::CPUI_PTRSUB {
+            return None;
+        }
+        let off = data.vbank().get(op.get_in(1)?)?;
+        (off.is_constant() && off.get_offset() == self.initial_offset as u64).then_some((pointer, def))
+    }
+
     /// Build the worklist for each bitfield overlapped by a given Varnode (C++
     /// `BitFieldTransform::establishFields`, bitfield.cc:57-91).
     ///
@@ -689,8 +743,8 @@ impl BitFieldTransform {
             }
         });
         let mut pos: int4 = 0;
-        for triple in &overlap {
-            // Iterate from least significant to most.
+        for mut triple in overlap {
+            triple.bitfield.byte_offset += triple.offset;
             let field_bits = triple.bitfield.bits();
             let mut field_pos = bitrange.translate_lsb(&field_bits);
             let mut field_end = field_pos + field_bits.num_bits;
@@ -955,12 +1009,27 @@ impl Rule for RuleBitFieldIn {
             Some(v) => v,
             None => return 0,
         };
-        let dt = data.vn_type_read_facing(invn, op);
-        if !dt.has_bitfields() {
+        // (kuna) A constant already is the value of the bits it fills.
+        let Some(root) = data.vbank().get(invn) else { return 0 };
+        if root.is_constant() {
             return 0;
         }
+        let facing = data.vn_type_read_facing(invn, op);
+        if !facing.has_bitfields() {
+            return 0;
+        }
+        // A read of a call result can resolve to a same-sized child. Keep the declared
+        // result type on the call, including when another use passes the whole value.
+        let result = root.get_def()
+            .filter(|&def| data.obank().get(def).is_some_and(|op|
+                matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)))
+            .and_then(|def| data.get_call_specs_index(def))
+            .and_then(|index| data.get_call_specs(index).proto().get_output_type())
+            .filter(|ty| ty.get_metatype() == type_metatype::TYPE_STRUCT
+                && ty.has_bitfields() && ty.get_size() == root.get_size());
+        let dt = result.unwrap_or(&facing);
         let big_endian = bitfield_big_endian(data);
-        let mut transform = match pull::BitFieldPullTransform::new(data, invn, &dt, 0, big_endian) {
+        let mut transform = match pull::BitFieldPullTransform::new(data, invn, dt, 0, big_endian) {
             Some(t) => t,
             None => return 0,
         };

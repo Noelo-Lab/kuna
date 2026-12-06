@@ -1,11 +1,10 @@
-//! Unit tests for the `calleereadarg` option surface, its decision over a callee
+//! Unit tests for the callee-read argument rule: its decision over a callee
 //! entry summary ([`reads_as_argument`]) and the list extension it plans
 //! ([`extension`]).  The end-to-end behaviour is `tests/stages/kuna-calleereadarg.xml`,
 //! `tests/stages/kuna-calleereadarg-arm.xml` and `tests/stages/kuna-pushpadread.xml`.
 
 use super::*;
 
-use crate::p0_knowledge::options::KUNA_OPTION_NAMES;
 use kuna_base::space::{spacetype, AddrSpace};
 use std::rc::Rc;
 
@@ -29,19 +28,6 @@ fn body(reads: &[u64], complete: bool) -> CalleeEntryDead {
     )
 }
 
-#[test]
-fn option_parses_on_and_off() {
-    assert_eq!(OptionCalleeReadArg::NAME, "calleereadarg");
-    assert!(OptionCalleeReadArg.apply("on").unwrap().0);
-    assert!(!OptionCalleeReadArg.apply("off").unwrap().0);
-    assert!(OptionCalleeReadArg.apply("maybe").is_err());
-}
-
-#[test]
-fn option_is_registered() {
-    assert!(KUNA_OPTION_NAMES.contains(&OptionCalleeReadArg::NAME));
-}
-
 /// `getk(int a) { return g * a; }`: the callee reads the first argument
 /// register and nothing else, so the caller's value there is its argument.
 #[test]
@@ -49,7 +35,7 @@ fn a_register_the_callee_reads_is_an_argument() {
     let reg = reg_space();
     let live = body(&[0x38], true);
     let (a, s) = loc(&reg, 0x38);
-    assert!(reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
+    assert!(reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
 }
 
 /// `g(void)`: nothing read, nothing reinstated.
@@ -58,7 +44,7 @@ fn a_register_the_callee_never_reads_is_not() {
     let reg = reg_space();
     let live = body(&[], true);
     let (a, s) = loc(&reg, 0x38);
-    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
+    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
 }
 
 /// A variadic register-save prologue reads every argument register through the
@@ -68,7 +54,7 @@ fn a_callee_that_reads_the_last_register_of_the_class_declines() {
     let reg = reg_space();
     let live = body(&[0x30, 0x10, 0x8, 0x80, 0x88], true);
     let (a, s) = loc(&reg, 0x30);
-    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
+    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
 }
 
 /// A walk that did not cover the body proves no read.
@@ -77,7 +63,7 @@ fn an_incomplete_walk_declines() {
     let reg = reg_space();
     let live = body(&[0x38], false);
     let (a, s) = loc(&reg, 0x38);
-    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
+    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
 }
 
 /// No register entry of the trial's class in the model: no bound, no claim.
@@ -86,7 +72,7 @@ fn no_class_bound_declines() {
     let reg = reg_space();
     let live = body(&[0x38], true);
     let (a, s) = loc(&reg, 0x38);
-    assert!(!reads_as_argument(&live, &a, s, None, true, false));
+    assert!(!reads_as_argument(&live, &a, s, None, true));
 }
 
 /// A distinct arena handle; the extension only carries these.
@@ -182,7 +168,7 @@ fn a_wide_read_past_a_low_byte_write_is_not_an_argument() {
     let live = body(&[0x8], true).with_written_byte(0x8);
     let (a, s) = loc(&reg, 0x8);
     assert!(live.proves_input(&a, s));
-    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
+    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
 }
 
 /// A body the walk could not decode all of (an ARM function decoded as Thumb
@@ -192,7 +178,7 @@ fn a_walk_that_met_bad_instruction_data_declines() {
     let reg = reg_space();
     let live = body(&[0x38], true).with_undecodable();
     let (a, s) = loc(&reg, 0x38);
-    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
+    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
 }
 
 /// gcc AArch64 bounds a variadic callee's register save to the `va_arg` it can
@@ -203,21 +189,53 @@ fn a_register_only_stored_counts_only_where_variadic_calls_are_marked() {
     let reg = reg_space();
     let live = body(&[0x38], true).with_stored_byte(0x38);
     let (a, s) = loc(&reg, 0x38);
-    assert!(reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
-    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), false, false));
+    assert!(reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
+    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), false));
 }
 
 /// gcc pads an odd number of stack arguments with a push of a register it never
 /// set (`push %rdx` before three pushes for `__snprintf_chk`), and the stack
 /// pointer moves back past that slot after the call with nothing reading it:
-/// with `pads` (option `pushpadread`) that push is no read of the register.
+/// that push is no read of the register.
 #[test]
-fn a_register_only_pushed_for_the_next_call_counts_only_without_pads() {
+fn a_register_only_pushed_for_the_next_call_does_not_count() {
     let reg = reg_space();
     let live = body(&[0x10], true).with_padded_byte(0x10);
     let (a, s) = loc(&reg, 0x10);
-    assert!(reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, false));
-    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true, true));
+    assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
     let read = body(&[0x10], true);
-    assert!(reads_as_argument(&read, &a, s, Some(&loc(&reg, 0x88)), true, true));
+    assert!(reads_as_argument(&read, &a, s, Some(&loc(&reg, 0x88)), true));
+}
+
+/// `cliPrintf(const char *, ...)` saves its argument registers in a push of
+/// their own (`push {r0, r1, r2, r3}`), the last one highest: its entry may be
+/// a variadic save. gcc's `push {r3, lr}` stores the last argument register
+/// beneath `lr` to keep the stack 8-byte aligned, which no save does, and a
+/// body that reads the register some other way takes it as a parameter.
+#[test]
+fn a_last_register_pushed_beneath_another_is_no_variadic_save() {
+    let reg = reg_space();
+    let last = loc(&reg, 0x88);
+    let save = body(&[0x80, 0x88], true).with_stored_byte(0x88);
+    assert!(may_save_varargs(&save, &last));
+    let multi = body(&[0x80, 0x88], true).with_written_byte(0x88);
+    assert!(may_save_varargs(&multi, &last));
+    let pad = body(&[0x88], true).with_stored_below_byte(0x88);
+    assert!(!may_save_varargs(&pad, &last));
+    let named = body(&[0x88], true);
+    assert!(!may_save_varargs(&named, &last));
+}
+
+/// clang -Oz reserves stack by pushing dead registers (`sub sp, #12; push {r3,
+/// r4, lr}`) and then saves `r1`-`r3` with `stm r0!, {r1, r2, r3}`, or the
+/// last one alone with `str r3, [sp, #20]`: the pad beside a save is still a
+/// possible variadic save.
+#[test]
+fn a_pad_beside_a_save_of_the_last_register_may_still_be_a_variadic_save() {
+    let reg = reg_space();
+    let last = loc(&reg, 0x88);
+    let stm = body(&[0x80, 0x88], true).with_stored_below_byte(0x88).with_stored_top_byte(0x88);
+    assert!(may_save_varargs(&stm, &last));
+    let str_ = body(&[0x88], true).with_stored_byte(0x88).with_stored_below_byte(0x88);
+    assert!(may_save_varargs(&str_, &last));
 }

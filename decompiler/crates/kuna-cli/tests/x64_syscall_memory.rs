@@ -4,6 +4,7 @@ use crate::common;
 
 use std::path::Path;
 use std::process::Command;
+use crate::common::process::Capped;
 
 const SOURCE: &str = include_str!("fixtures/x64_syscall_memory.c");
 const SCOPE_SOURCE: &str = include_str!("fixtures/x64_syscall_scope.S");
@@ -28,7 +29,7 @@ fn compile(args: &[&str], source: &Path, output: &Path) {
         .arg(source)
         .args(["-o"])
         .arg(output)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         result.status.success(),
@@ -39,7 +40,7 @@ fn compile(args: &[&str], source: &Path, output: &Path) {
 
 #[test]
 fn excluded_abis_preserve_the_register_only_syscall_model() {
-    if Command::new("cc").arg("--version").output().is_err() {
+    if Command::new("cc").arg("--version").capped_output().is_err() {
         return;
     }
     let source = common::scratch_file("x64-syscall-scope", "S");
@@ -140,7 +141,7 @@ fn excluded_abis_preserve_the_register_only_syscall_model() {
                 let printed = common::scratch_file("x64-syscall-excluded", "c");
                 std::fs::write(&printed, format!("#include <unistd.h>\n{text}")).unwrap();
                 for compiler in ["cc", "clang"] {
-                    if Command::new(compiler).arg("--version").output().is_err() {
+                    if Command::new(compiler).arg("--version").capped_output().is_err() {
                         continue;
                     }
                     for optimization in ["-O0", "-O2"] {
@@ -150,7 +151,7 @@ fn excluded_abis_preserve_the_register_only_syscall_model() {
                             .arg(&printed)
                             .arg("-o")
                             .arg(&output)
-                            .output()
+                            .capped_output()
                             .unwrap();
                         assert!(
                             result.status.success(),
@@ -181,7 +182,7 @@ fn excluded_abis_preserve_the_register_only_syscall_model() {
 
 #[test]
 fn caller_metadata_writes_keep_the_physical_pointer_payload() {
-    if Command::new("cc").arg("--version").output().is_err() {
+    if Command::new("cc").arg("--version").capped_output().is_err() {
         return;
     }
     let source = common::scratch_file("x64-syscall-metadata", "S");
@@ -201,7 +202,7 @@ fn caller_metadata_writes_keep_the_physical_pointer_payload() {
     );
     let roundtrip = |printed: &Path| {
         for compiler in ["gcc", "clang"] {
-            if Command::new(compiler).arg("--version").output().is_err() {
+            if Command::new(compiler).arg("--version").capped_output().is_err() {
                 continue;
             }
             for optimization in ["-O0", "-O2"] {
@@ -212,7 +213,7 @@ fn caller_metadata_writes_keep_the_physical_pointer_payload() {
                     .arg(&native)
                     .arg("-o")
                     .arg(&output)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert!(
                     result.status.success(),
@@ -220,7 +221,7 @@ fn caller_metadata_writes_keep_the_physical_pointer_payload() {
                     String::from_utf8_lossy(&result.stderr)
                 );
                 assert!(
-                    Command::new(&output).status().unwrap().success(),
+                    Command::new(&output).capped_status().unwrap().success(),
                     "{compiler} {optimization}: {}",
                     std::fs::read_to_string(printed).unwrap()
                 );
@@ -285,7 +286,7 @@ fn caller_metadata_writes_keep_the_physical_pointer_payload() {
 
 #[test]
 fn returned_lengths_precede_the_post_syscall_buffer_read() {
-    if Command::new("cc").arg("--version").output().is_err() {
+    if Command::new("cc").arg("--version").capped_output().is_err() {
         return;
     }
     let source = common::scratch_file("x64-syscall-lengths", "c");
@@ -341,7 +342,7 @@ int main(void) {{
             std::fs::write(&printed, &program).unwrap();
             compile(&["-O2", native.to_str().unwrap()], &printed, &binary);
             assert!(
-                Command::new(&binary).status().unwrap().success(),
+                Command::new(&binary).capped_status().unwrap().success(),
                 "{optimization} {mode:?}\n{program}"
             );
         }
@@ -380,7 +381,7 @@ fn decompile(object: &Path, mode: Option<&str>) -> Vec<(String, String)> {
 
 #[test]
 fn saved_reads_and_kernel_observed_stores_round_trip_through_linux_pipes() {
-    if Command::new("cc").arg("--version").output().is_err() {
+    if Command::new("cc").arg("--version").capped_output().is_err() {
         return;
     }
     let source = common::scratch_file("x64-syscall-source", "c");
@@ -501,7 +502,7 @@ int main(void) {{
         std::fs::write(&printed, &program).unwrap();
         compile(&["-O2", native.to_str().unwrap()], &printed, &binary);
         assert!(
-            Command::new(&binary).status().unwrap().success(),
+            Command::new(&binary).capped_status().unwrap().success(),
             "mode {mode:?}\n{program}"
         );
     }

@@ -1,5 +1,5 @@
-//! (kuna) `calleereadarg` — keep a call argument the caller also tests when the
-//! callee's own body reads it.
+//! (kuna) Keep a call argument the caller also tests when the callee's own body
+//! reads it.
 //!
 //! # The symptom
 //!
@@ -56,10 +56,20 @@
 //! * the calling function is or may be variadic itself (it reads `al` in its
 //!   entry block other than to store it, as `test %al,%al` does and clang's
 //!   alignment `push %rax` does not, or its own entry reads its last argument
-//!   register): an argument supplied there can be the `va_list` (`cliPrintf`
-//!   handing `cliPrintfva` its saved `r1`-`r3`), and once the save area escapes
-//!   through it the function's own recovery takes every saved register as a
-//!   parameter.
+//!   register only to store it): an argument supplied there can be the
+//!   `va_list` (`cliPrintf` handing `cliPrintfva` its saved `r1`-`r3`), and
+//!   once the save area escapes through it the function's own recovery takes
+//!   every saved register as a parameter. A register-save prologue only stores
+//!   the registers, so an entry that reads the last one some other way (clang's
+//!   `mov %r9d,%r14d` keeping a sixth parameter) takes it as a named parameter.
+//!   A function whose locked prototype states a fixed list (DWARF, a header)
+//!   has no save area, so its store of that register is a spill or gcc's
+//!   `push {r3, lr}` alignment pad, and does not decline the rule. Nor does a
+//!   store of it together with a register above it, which is that pad again:
+//!   a save stores the argument registers on their own, the last one highest,
+//!   beneath the incoming stack arguments (`push {r0, r1, r2, r3}; push
+//!   {lr}`), unless the entry also stores it that way: clang -Oz pads with
+//!   `push {r3, r4, lr}` and saves with `stm r0!, {r1, r2, r3}`.
 //!
 //! Where the walk cannot finish, the callee's `protoorder` statement answers
 //! instead with what its first heritage saw it read, for the registers it
@@ -99,7 +109,6 @@
 use std::collections::HashSet;
 
 use kuna_base::address::Address;
-use kuna_base::error::KunaResult;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
@@ -107,25 +116,7 @@ use crate::context::{OpId, VarnodeId};
 use crate::dtype::type_class;
 use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
-use crate::p0_knowledge::options::on_or_off;
 use crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead;
-
-/// (kuna) Keep a refused argument the callee's body reads:
-/// `calleereadarg on|off`.
-pub struct OptionCalleeReadArg;
-
-impl OptionCalleeReadArg {
-    /// The option name.
-    pub const NAME: &'static str = "calleereadarg";
-
-    /// Resolve the flag and its confirmation message; the caller writes it into
-    /// `Architecture::callee_read_arg`.
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, String)> {
-        let val = on_or_off(p1)?;
-        let prop = if val { "on" } else { "off" };
-        Ok((val, format!("Callee-read argument reinstatement turned {prop}")))
-    }
-}
 
 /// How many entries in a row may stand between the list and the register the
 /// callee reads (upstream `fillinMap`'s `maxchain`).
@@ -173,18 +164,33 @@ fn is_register(addr: &Address) -> bool {
 
 /// Does the callee summary `live` show `[addr, addr+size)` consumed as an
 /// argument: its low byte read on entry, with `last`, the final register of its
-/// storage class, left unread? With `pads`, a register the callee only pushes
-/// for its next call, with nothing reading the slot back, is not read.
+/// storage class, left unread? A register the callee only pushes for its next
+/// call, with nothing reading the slot back, is not read.
 pub(crate) fn reads_as_argument(
     live: &CalleeEntryDead,
     addr: &Address,
     size: int4,
     last: Option<&(Address, int4)>,
     stores: bool,
-    pads: bool,
 ) -> bool {
     let Some((last_addr, last_size)) = last else { return false };
-    live.reads_low_byte(addr, size, stores, pads) && !live.proves_read(last_addr, *last_size)
+    live.reads_low_byte(addr, size, stores, true) && !live.proves_read(last_addr, *last_size)
+}
+
+/// Is the calling function declared with a fixed parameter list: a locked
+/// prototype (DWARF, a header, `--assert prototype`) that is not variadic? Its
+/// entry then saves no register-argument area, so a store of its last
+/// argument register is a spill or a pad (gcc's `push {r3, lr}`).
+fn declared_fixed(data: &Funcdata) -> bool {
+    let proto = data.get_func_proto();
+    proto.is_input_locked() && !proto.is_dotdotdot()
+}
+
+/// May the calling function's own entry `own` be a variadic register save:
+/// does it read `last`, its final argument register, only to store it, other
+/// than only together with a register above it (gcc's `push {r3, lr}` pad)?
+pub(crate) fn may_save_varargs(own: &CalleeEntryDead, (a, s): &(Address, int4)) -> bool {
+    own.proves_read(a, *s) && !own.reads_low_byte(a, *s, false, false) && !own.stores_below_another(a, *s)
 }
 
 /// Record the calls this rule must leave alone, before heritage folds the
@@ -199,9 +205,6 @@ pub(crate) fn reads_as_argument(
 /// Called at the end of `ActionFuncLink`, next to `passthrough`'s own record,
 /// which that option skips in a function that is variadic itself.
 pub fn record_variadic_setups(data: &mut Funcdata) {
-    if !data.get_arch().callee_read_arg {
-        return;
-    }
     let variadic = crate::p4_calls::kuna_passthrough::tests_the_vararg_count(data);
     let ops: Vec<OpId> = (0..data.num_calls())
         .filter(|&i| variadic || crate::p4_calls::kuna_passthrough::set_up_as_variadic(data, i))
@@ -215,16 +218,12 @@ pub fn record_variadic_setups(data: &mut Funcdata) {
 ///
 /// Called from `build_input_from_trials` while the trials and the CALL's
 /// pre-rewrite inputs are both intact. `None` whenever the rule cannot apply:
-/// option off, locked or variadic prototype, a call the caller set up as
+/// locked or variadic prototype, a call the caller set up as
 /// variadic or made from a function that is or may be variadic, not a live
 /// direct CALL to a known entry, no body summary, or no refused register the
 /// callee reads.
 pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
-    if !data.get_arch().callee_read_arg
-        || fc.is_input_locked()
-        || fc.is_dotdotdot()
-        || !fc.proto().has_model()
-    {
+    if fc.is_input_locked() || fc.is_dotdotdot() || !fc.proto().has_model() {
         return None;
     }
     let op = fc.get_op();
@@ -257,9 +256,9 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let last = regs
         .last()
         .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()));
-    let own = data.kuna_callee_entry_dead(data.get_address());
-    if let (Some(own), Some((a, s))) = (own, last.as_ref()) {
-        if own.proves_read(a, *s) {
+    let own = data.kuna_callee_entry_dead(data.get_address()).filter(|_| !declared_fixed(data));
+    if let (Some(own), Some(last)) = (own, last.as_ref()) {
+        if may_save_varargs(own, last) {
             return None;
         }
     }
@@ -276,7 +275,6 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
                 e.get_size(),
             )
     });
-    let pads = data.get_arch().push_pad_read;
     let active = fc.active_input();
     let mut any = false;
     let mut fresh = false;
@@ -294,7 +292,7 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
         let (addr, size) = (t.get_address().clone(), t.get_size());
         let callee_reads = match (live, &seen) {
             (Some(f), _) => {
-                f.reads_low_byte(&addr, size, stores, pads)
+                f.reads_low_byte(&addr, size, stores, true)
                     || (stated(&addr) && crate::kuna_entryreads::overlaps(&passes, &addr, size))
             }
             (None, Some(r)) => stated(&addr) && crate::kuna_entryreads::overlaps(r, &addr, size),
@@ -318,7 +316,7 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             !t.is_used() && !t.is_active() && (t.has_ancestor_realistic() || t.has_ancestor_solid());
         let as_argument = match (live, &seen) {
             (Some(f), _) => {
-                reads_as_argument(f, &addr, size, last.as_ref(), stores, pads)
+                reads_as_argument(f, &addr, size, last.as_ref(), stores)
                     || (stated(&addr)
                         && crate::kuna_entryreads::overlaps(&passes, &addr, size)
                         && last.as_ref().is_some_and(|(a, s)| !f.proves_read(a, *s)))
@@ -330,7 +328,7 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
         };
         let reads = refused && vn.is_some() && as_argument;
         any |= reads;
-        fresh |= reads && !live.is_some_and(|f| reads_as_argument(f, &addr, size, last.as_ref(), stores, pads));
+        fresh |= reads && !live.is_some_and(|f| reads_as_argument(f, &addr, size, last.as_ref(), stores));
         row.push(Some(Slot { index: i, addr, size, width, vn, reads }));
     }
     if fresh {

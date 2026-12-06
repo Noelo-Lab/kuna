@@ -122,26 +122,30 @@ fn w8_fw_universalaction_allgroups_full_order_count_head_tail() {
         "all universalAction passes are ported; UNPORTED_ALLOWLIST must be empty"
     );
     assert_eq!(
-        nonblank, 300,
+        nonblank, 325,
         "full kuna schedule registration count changed"
     );
 
     // These setup passes include groups absent from the decompile snapshot.
-    let head: Vec<&str> = lines.iter().take(16).map(|l| name_of(l)).collect();
+    let head: Vec<&str> = lines.iter().take(18).map(|l| name_of(l)).collect();
     assert_eq!(
         head,
         vec![
             "universal", "start", "constbase", "linuxsyscall", "x64syscall", "syscallregs",
-            "pebnames", "msvcstrappend", "rustprobestack", "normalizesetup", "defaultparams", "extrapopsetup",
+            "pebnames", "msvcstrappend", "rustprobestack", "chkstkdarwin", "tailmerge", "normalizesetup", "defaultparams",
+            "extrapopsetup",
             "prototypetypes", "funclink", "funclink_outonly", "fullloop",
         ]
     );
 
     let tail: Vec<&str> =
-        lines.iter().rev().take(10).map(|l| name_of(l)).collect::<Vec<_>>().into_iter().rev().collect();
+        lines.iter().rev().take(11).map(|l| name_of(l)).collect::<Vec<_>>().into_iter().rev().collect();
     assert_eq!(
         tail,
-        vec!["gotoreduce", "taildup", "ifelseflatten", "crossjumprevert", "dedupitetail", "iteregion", "iteboolean", "paramcopyhoist", "prototypewarnings", "stop"]
+        vec![
+            "fatalchain", "retshape", "tailform", "boolret", "iteregion", "iteboolean", "nestand", "paramcopyhoist",
+            "lowerswitchkeep", "prototypewarnings", "stop",
+        ]
     );
 
     // `directwrite` (protorecovery_b) appears 3x total (protorecovery_a twice +

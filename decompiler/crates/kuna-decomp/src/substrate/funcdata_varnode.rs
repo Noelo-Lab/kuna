@@ -285,6 +285,9 @@ impl Funcdata {
         let ct = Self::type_base_unknown(s);
         let caddr = self.get_arch().get_constant(constant_val);
         let vn = self.vbank_mut().create(s, caddr, ct);
+        if self.get_arch().nullable_literal_values.contains(&constant_val) {
+            self.vbank_mut().get_mut(vn).unwrap().set_synthetic_literal(true);
+        }
         self.assign_high(vn);
         vn
     }
@@ -335,6 +338,9 @@ impl Funcdata {
         }
         // uint4 vflags=0; entry = localmap->queryProperties(...); ...  -- STUB(W4)
         self.set_varnode_properties(vn);
+        if m.is_constant() && self.get_arch().nullable_literal_values.contains(&m.get_offset()) {
+            self.vbank_mut().get_mut(vn).unwrap().set_synthetic_literal(true);
+        }
         vn
     }
 
@@ -574,7 +580,13 @@ impl Funcdata {
         self.varnode_out(s, m, op, false)
     }
 
+    /// (kuna) Constant zero is where a slice of an ABI join's padding piece
+    /// renormalizes: it has no storage, so the output gets a temporary instead.
+    /// Any other constant address keeps upstream's "Assignment to constant".
     fn varnode_out(&mut self, s: int4, m: &Address, op: OpId, laned: bool) -> KunaResult<VarnodeId> {
+        if m.is_constant() && m.get_offset() == 0 {
+            return self.unique_out(s, op, laned);
+        }
         let ct = Self::type_base_unknown(s);
         // Split-borrow: the thunk (holds &mut obank) drops before later &mut self calls.
         let def = self.def_op_info_v(op);
@@ -645,6 +657,9 @@ impl Funcdata {
         let ct = Self::type_base_unknown(1);
         let vn = self.vbank_mut().create(1, m.clone(), ct);
         self.vbank_mut().get_mut(vn).expect("new_code_ref: stale vn").set_annotation();
+        if self.get_arch().nullable_literal_values.contains(&m.get_offset()) {
+            self.vbank_mut().get_mut(vn).unwrap().set_synthetic_literal(true);
+        }
         self.assign_high(vn);
         vn
     }
@@ -812,6 +827,7 @@ impl Funcdata {
             (v.get_size(), v.get_addr().clone(), Rc::clone(v.get_type()), v.get_flags())
         };
         let cloned = self.clone_varnode_fields(size, addr, ct, flags);
+        if self.vbank().get(vn).unwrap().is_synthetic_literal() { self.vbank_mut().get_mut(cloned).unwrap().set_synthetic_literal(true); }
         let transport = self.kuna_is_call_transport(vn);
         self.kuna_inherit_storage(cloned, vn);
         if transport {
@@ -831,6 +847,7 @@ impl Funcdata {
             (v.get_size(), v.get_addr().clone(), Rc::clone(v.get_type()), v.get_flags())
         };
         let cloned = self.clone_varnode_fields(size, addr, ct, flags);
+        if src.vbank().get(vn).unwrap().is_synthetic_literal() { self.vbank_mut().get_mut(cloned).unwrap().set_synthetic_literal(true); }
         self.kuna_extend_storage_sources(cloned, src.kuna_storage_sources(vn).iter().cloned());
         if src.kuna_is_call_transport(vn) {
             self.kuna_mark_call_transport(cloned);
@@ -1139,7 +1156,7 @@ impl Funcdata {
     /// takes.  Shared by [`link_symbol_reference`] (the attach) and
     /// [`name_undefined_spacebase_symbols`] (the namerec rename pre-pass) so the two
     /// passes resolve the identical address.
-    fn resolve_spacebase_ref_addr(&mut self, off_vn: VarnodeId) -> Option<Address> {
+    pub(crate) fn resolve_spacebase_ref_addr(&self, off_vn: VarnodeId) -> Option<Address> {
         // The PTRSUB this constant feeds.
         let op = self.lone_descend(off_vn)?;
         // The spacebase varnode.
@@ -2171,8 +2188,27 @@ impl Funcdata {
 
         if fc.is_input_active() {
             let curtrial = fc.active_input().get_trial_for_input_varnode(j);
+            // (kuna `calleereginputs`) A register the other callee reads is that
+            // call's own argument, so this use is not explained away by it.
+            if crate::p4_calls::kuna_calleereginputs::reads_register(fc, curtrial.get_address(), curtrial.get_size()) {
+                return true;
+            }
             if curtrial.is_checked() {
                 if curtrial.is_active() {
+                    // (kuna) `argkeep`: the value survives this call to reach
+                    // `opmatch`, whose callee reads it, so both calls take it.
+                    if crate::p4_calls::kuna_argkeep::carried(
+                        self,
+                        op,
+                        vn,
+                        curtrial.get_address(),
+                        curtrial.get_size(),
+                        Some(opmatch),
+                    )
+                    .is_some()
+                    {
+                        return true;
+                    }
                     // (kuna) `varargsharedfloat`: see
                     // [`crate::p4_calls::kuna_varargsharedfloat`].
                     return op == opmatch && self.kuna_shared_float_call() == Some(op);
@@ -2182,7 +2218,8 @@ impl Funcdata {
             }
             return true;
         }
-        false
+        // (kuna) `sharedpush`: see [`crate::p4_calls::kuna_sharedpush`].
+        crate::p4_calls::kuna_sharedpush::declared_arm_shares(self, opmatch, op, vn, trial)
     }
 
     /// Test if the given Varnode seems to only be used by `opmatch` as a
@@ -2237,6 +2274,7 @@ impl Funcdata {
         varlist.push((invn, main_flags, None));
         let active_output = self.get_active_output().is_some();
         let forced_return = crate::p4_calls::kuna_voidret::scoring_return(self, opmatch);
+        let call_return = crate::p4_calls::kuna_exclusivecallret::applies(self, opmatch, trial);
         let mut reached_match = false;
         let mut i = 0;
         while i < varlist.len() {
@@ -2254,8 +2292,8 @@ impl Funcdata {
                 if forced.is_some_and(|f| retest::cannot_arrive(self, f, op, &mut reach)) {
                     continue;
                 }
-                // (kuna) `zeroidiomuse` — an `INT_XOR`/`INT_SUB` of a value with
-                // itself is `0` whatever the value is, so it neither observes the
+                // (kuna) An `INT_XOR`/`INT_SUB` of a value with itself is `0`
+                // whatever the value is, so it neither observes the
                 // Varnode nor carries it onward.  See
                 // [`crate::p4_calls::kuna_zeroidiomuse`].
                 if crate::p4_calls::kuna_zeroidiomuse::op_discards_operand(self, op) {
@@ -2278,6 +2316,10 @@ impl Funcdata {
                     }
                 }
                 let mut cur_flags = base_flags;
+                // (kuna) `exclusivecallret` — see [`crate::p4_calls::kuna_exclusivecallret`].
+                if call_return && crate::p4_calls::kuna_exclusivecallret::skips_use(self, opmatch, op, invn, vn) {
+                    continue;
+                }
                 match code {
                     OpCode::CPUI_BRANCH
                     | OpCode::CPUI_CBRANCH
@@ -2926,6 +2968,11 @@ pub(crate) struct AncestorRealistic {
     /// thus an invalid input — that path must `pop_fail`
     /// (funcdata_varnode.cc:2086).
     trial_killed_by_call: bool,
+    /// The op whose input the walk scores (a CALL or a RETURN).
+    reader: Option<OpId>,
+    /// (kuna `tailmerge`) The reader to score for when the walk starts at
+    /// another op's input: one path's value into a merged call's join.
+    reader_for: Option<OpId>,
     /// Accumulated trial mutations (the C++ mutates `trial` in place during the
     /// walk; collected here and applied by the caller after `execute`).
     set_ind_create_formed: bool,
@@ -2953,6 +3000,8 @@ impl AncestorRealistic {
             allow_failing_path: false,
             trial_size: 0,
             trial_killed_by_call: false,
+            reader: None,
+            reader_for: None,
             set_ind_create_formed: false,
             set_cond_exe_effect: false,
             input_fail_reader: None,
@@ -2967,6 +3016,12 @@ impl AncestorRealistic {
     /// movement, read by [`crate::p4_calls::kuna_reloadarg`].
     pub(crate) fn solid_loads(&self) -> &[OpId] {
         &self.solid_loads
+    }
+
+    /// (kuna `tailmerge`) From now on, score the walk's start as an input of
+    /// `reader`.
+    pub(crate) fn read_for(&mut self, reader: OpId) {
+        self.reader_for = Some(reader);
     }
 
     fn solid_at(&mut self, fd: &Funcdata, op: Option<OpId>) -> AncestorCmd {
@@ -3103,7 +3158,11 @@ impl AncestorRealistic {
                     // marks every non-spacebase (register) trial killedbycall, so
                     // a register argument backtracing through a prior call's
                     // clobber INDIRECT is rejected here.
-                    if self.trial_killed_by_call {
+                    if self.trial_killed_by_call
+                        && !self.reader.is_some_and(|reader| {
+                            crate::p4_calls::kuna_calleepreserves::preserved_for_reader(fd, op, reader)
+                        })
+                    {
                         return AncestorCmd::PopFail;
                     }
                 }
@@ -3282,8 +3341,10 @@ impl AncestorRealistic {
     /// node.
     fn upon_pop(&mut self, fd: &Funcdata, mut pop_command: AncestorCmd) -> AncestorCmd {
         let top = self.state_stack.len() - 1;
-        let is_multi = fd.obank().get(self.state_stack[top].op).map(|o| o.code())
-            == Some(OpCode::CPUI_MULTIEQUAL);
+        // (kuna `tailmerge`) A walk may start at one input of a MULTIEQUAL
+        // (`read_for`); that first state is the reader, not a branch point.
+        let is_multi = top > 0
+            && fd.obank().get(self.state_stack[top].op).map(|o| o.code()) == Some(OpCode::CPUI_MULTIEQUAL);
         if is_multi {
             let prev = top - 1;
             if pop_command == AncestorCmd::PopFail {
@@ -3352,6 +3413,7 @@ impl AncestorRealistic {
         self.allow_failing_path = allow_fail;
         self.trial_size = trial_size;
         self.trial_killed_by_call = trial_killed_by_call;
+        self.reader = Some(self.reader_for.unwrap_or(op));
         self.marked_vn.clear();
         self.state_stack.clear();
         self.multi_depth = 0;
@@ -3589,6 +3651,32 @@ mod tests {
         assert_eq!(v.get_offset(), 0x1234);
         assert_eq!(v.get_size(), 4);
         assert_eq!(fd.num_varnodes(), 1);
+    }
+
+    #[test]
+    fn synthetic_import_literals_survive_all_constructors_and_clones() {
+        let mut context = ArchContext::new(build_manager());
+        context.nullable_literal_values = Rc::new([0x402000].into_iter().collect());
+        let ram = context.manage().get_space_by_name("ram").unwrap().clone();
+        let address = Address::new(ram.clone(), 0x1000);
+        let mut fd = Funcdata::new("literal", "literal", Rc::new(context), address,
+            0x10000000, 0x40).unwrap();
+        let constant_address = fd.get_arch().get_constant(0x402000);
+        let a = fd.new_constant(8, 0x402000);
+        let b = fd.new_varnode(8, &constant_address, None);
+        let c = fd.new_code_ref(&Address::new(ram, 0x402000));
+        for original in [a, b, c] {
+            assert!(fd.vbank().get(original).unwrap().is_synthetic_literal());
+            let cloned = fd.clone_varnode(original);
+            assert!(fd.vbank().get(cloned).unwrap().is_synthetic_literal());
+            let mut other = build_fd();
+            let cloned = other.clone_varnode_from(&fd, original);
+            assert!(other.vbank().get(cloned).unwrap().is_synthetic_literal());
+        }
+        let ordinary = fd.new_constant(8, 0x403000);
+        assert!(!fd.vbank().get(ordinary).unwrap().is_synthetic_literal());
+        fd.vbank_mut().get_mut(c).unwrap().set_synthetic_literal(false);
+        assert!(!fd.vbank().get(c).unwrap().is_synthetic_literal());
     }
 
     #[test]
@@ -4010,6 +4098,40 @@ mod tests {
         assert!(fd.kuna_storage_sources(reused).is_empty());
         fd.clear();
         assert!(fd.kuna_storage_sources(second).is_empty());
+    }
+
+    #[test]
+    fn large_storage_merge_preserves_order_and_distinct_write_sites() {
+        use crate::kuna_varsources::StorageSource;
+
+        let mut fd = build_fd();
+        let dst = fd.new_unique(4, None);
+        let ram = ram(&fd);
+        let source = |offset, write: Option<u64>| StorageSource {
+            address: Address::new(Rc::clone(&ram), offset),
+            size: 4,
+            write_address: write.map(|pc| Address::new(Rc::clone(&ram), pc)),
+        };
+        fd.kuna_extend_storage_sources(dst, (0..64).map(|offset| source(offset, None)));
+        fd.kuna_extend_storage_sources(
+            dst,
+            (40..64).map(|offset| source(offset, None)).chain([
+                source(53, Some(0x100)),
+                source(4, Some(0x100)),
+                source(53, Some(0x100)),
+                source(53, Some(0x101)),
+            ]),
+        );
+
+        let mut expected: Vec<_> = (0..64).map(|offset| (offset, None)).collect();
+        expected.extend([(53, Some(0x100)), (4, Some(0x100)), (53, Some(0x101))]);
+        let actual: Vec<_> = fd.kuna_storage_sources(dst).iter().map(|source| {
+            (
+                source.address.get_offset(),
+                source.write_address.as_ref().map(Address::get_offset),
+            )
+        }).collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]

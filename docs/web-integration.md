@@ -60,11 +60,7 @@ new external dependency or wasm-only stage-model option. Like the native file
 front-ends, it resolves the default `auto` mode from the input byte length and
 uses the core `fast_funcdisc` option for rooted whole-image inventory recovery
 with conservative pointer validation.
-`make binaries` builds a
-fixed crate list that does not include it, and
-`check_spec.py` only scans `kuna-decomp`/`kuna-analysis`, so the only gate that touches it
-is `make rust-test` (`cargo test --workspace`), which compiles it natively and
-runs its frontend tests.
+The workspace suite (`make rust-test`) compiles the WASM crate natively and runs its frontend tests.
 
 `kuna_wasm` runs `kuna decompile-all`'s core loop via the **shared decompile-project
 core** — `kuna_console::project` (`decompile_targets` + the `.c`/`.h`/`.asm`/`README.md`
@@ -73,7 +69,8 @@ artifact builders, moved there from `kuna-cli` so wasm32-wasip1 can reach them w
 *exact* engine entry points:
 
 ```
-metadata(binary).len() → resolve_overrides_for_size(...) // <500 KiB aggressive; <2 MiB reliable; else fast; auto adds ctypes=on, partialaccess=on
+metadata(binary).len() → resolve_overrides_for_size(...) // <500 KiB aggressive; <2 MiB reliable; else fast; auto adds ctypes=on
+  → load-time overrides (macho-arm64e, ppc32picimports) into the environment, restored once the program is built
   → bootstrap_from_object(binary, "", [spec_root])   // load image + resolve arch + build translator
   → apply resolved overrides + command-scoped discovery policy + non-conflicting driver injections
   → commit_pending_analysis()                                   // the `read symbols` seam
@@ -148,8 +145,8 @@ document — `{binary, name, count, ok, failed, files:{"<name>.c", "<name>.h", "
 whole binary only). Omitted mode and explicit `--mode auto` use the shared
 native/browser policy: `<500 KiB` selects `aggressive`, `500 KiB–<2 MiB`
 selects `reliable`, and `>=2 MiB` selects `fast`, each with `auto`'s own
-`ctypes=on` and `partialaccess=on`, so the browser prints C type names and C
-partial accesses at every size. Because `project` is
+`ctypes=on`, so the browser prints C type names at every size (C partial
+accesses are the catalog default). Because `project` is
 whole-binary only, the fast selection runs `fast_funcdisc`: the downloaded C/H
 inventory contains directly reached and validated indirect-only internal
 functions while the exhaustive prologue and AIF scans remain off. The page's
@@ -480,7 +477,11 @@ row.
 The landing page and `/dev-viz/` share the Noelo Lab site's palette and typefaces
 (`noelo.org`, BSD-2-Clause; provenance note at the top of `assets/css/site.css`) but not
 its layout: they are tool pages — one display line, then monospace throughout, small
-red-ticked section labels instead of a lab-page rail. `/decompile/` has its own stylesheet
+red-ticked section labels instead of a lab-page rail. The landing page opts into a dark
+theme that follows the reader's system setting (`<html data-theme="auto">`; the dark tokens
+reuse `/decompile/`'s palette, and the header and hero marks swap to `kuna-mark-dark.svg`
+through `<picture>`); `/dev-viz/` stays light, since its charts
+use fixed light colours. `/decompile/` has its own stylesheet
 on the same palette, dark by default (§4.2); `assets/js/highlight-c.js` is the single C
 highlighter shared by the compare panes and the decompiler. The landing
 page is otherwise inert — no wasm, no network — and `compare-samples.js` is pure data, so
@@ -1410,6 +1411,12 @@ skips it as too costly):
    node integrations/web/test/decompile-collab-rtc.mjs
    node integrations/web/test/decompile-collab-rtc.mjs --late 60
    ```
+   **`test/site-theme.mjs`** drives the landing page the same way, served from the source
+   tree with no build: each `<picture>` loads its `-dark.svg` only under a dark system
+   theme and swaps without a reload when the theme changes, every swapped image is served,
+   no width from 320 to 1920 px scrolls sideways in either theme, and `/dev-viz/` stays
+   light. Unlike the five above it runs in CI, in the Tests workflow on every pull request,
+   where a missing Chrome fails it instead of skipping it.
    The filter's DOM half was verified the same way during development (raw CDP): 16
    checks on `sample.elf` — row hiding is `display:none` and not the `.fn` flex rule,
    header and stub-divider counts, the invalid-regex report, `/`-to-focus, `Escape`,

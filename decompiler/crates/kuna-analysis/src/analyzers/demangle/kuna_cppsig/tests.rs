@@ -209,7 +209,7 @@ fn msvc_32bit_thiscall_is_refused_not_misplaced() {
     // `?foo@Bar@@QAEXXZ` = `public: void __thiscall Bar::foo(void)`. The 32-bit
     // MSVC ABI passes `this` in ECX, NOT as ordinary argument 0, so placing it
     // positionally would be wrong. This reading refuses it; the MSVC arm
-    // (`kuna_msvcsig`, `--option msvcsig`) lays it out under `__thiscall`.
+    // (`kuna_msvcsig`) lays it out under `__thiscall`.
     assert!(try_decl("?foo@Bar@@QAEXXZ").is_none());
 }
 
@@ -224,20 +224,44 @@ fn msvc_gate_picks_one_reading_of_an_msvc_name() {
         output_storage: None,
         input_storage: Vec::new(),
         kuna_library_names: None,
+        kuna_library_table: false,
+        void_prototype_source: None,
     };
     let facts = || CppSigFacts {
         proven: vec![(0x10, pieces("itanium"))],
         inferred: Vec::new(),
         msvc: vec![(0x20, pieces("msvc"), Some("__thiscall"))],
-        msvc_legacy: vec![(0x20, pieces("legacy"))],
         msvc_byval: Vec::new(),
         msvc_builders: Vec::new(),
     };
-    let on = select(facts(), false, true);
+    let on = select(facts(), false);
     assert_eq!(on.iter().map(|s| s.pieces.name.as_str()).collect::<Vec<_>>(), ["itanium", "msvc"]);
     assert_eq!(on[1].model, Some("__thiscall"));
     assert!(on[1].msvc && !on[0].msvc);
-    let off = select(facts(), false, false);
-    assert_eq!(off.iter().map(|s| s.pieces.name.as_str()).collect::<Vec<_>>(), ["itanium", "legacy"]);
-    assert!(off.iter().all(|s| s.model.is_none() && !s.msvc));
+}
+
+/// A pointee named by a type the program already defines points at that
+/// definition. An Android image holds the NDK's complete `_JNIEnv`, which an
+/// opaque shell of the same name could not replace, and declining the shell
+/// once dropped every C++ helper that takes a `JNIEnv *`.
+#[test]
+fn a_held_aggregate_is_the_pointee() {
+    let types = kuna_decomp::dtype::TypeFactoryImpl::new();
+    types.set_default_alignment_map();
+    types.set_max_basetype_size(8);
+    types.setup_sizes(Some(8), 8, 4);
+    types.set_core_type("char", 1, type_metatype::TYPE_INT, true).unwrap();
+    types.cache_core_types().unwrap();
+    let shell = types.get_type_struct("_JNIEnv").unwrap();
+    let word = types.get_base(8, type_metatype::TYPE_UINT).unwrap();
+    let field = kuna_decomp::dtype::TypeField::new(0, 0, "functions", word);
+    let env = types
+        .set_fields_struct_raw(&shell, vec![field], Vec::new(), 8, 8, 0)
+        .unwrap();
+    let d = decl("_Z6pbkdf2P7_JNIEnvP7_jclassP11_jbyteArrayS4_iii");
+    let pieces = build_pieces(&d, false, &types, 8, 1).expect("the signature is kept");
+    assert_eq!(pieces.intypes.len(), 7);
+    assert!(Rc::ptr_eq(&pieces.intypes[0].get_ptr_to().unwrap(), &env));
+    let class = pieces.intypes[1].get_ptr_to().unwrap();
+    assert!(class.is_incomplete() && class.get_name() == "_jclass");
 }

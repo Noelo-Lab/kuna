@@ -1,6 +1,7 @@
 //! Mixed-width reads preserve distinct ABI arguments and destination fields.
 use crate::common;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn narrow_sparc_argument_reads_preserve_all_stored_values() {
@@ -76,7 +77,7 @@ int main(void) {{
     let c_path = common::scratch_file("narrow-register-inputs", "c");
     std::fs::write(&c_path, source).unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for optimization in ["-O0", "-O2"] {
@@ -92,14 +93,14 @@ int main(void) {{
                 ])
                 .arg(&c_path)
                 .args(["-o", executable.to_str().unwrap()])
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 build.status.success(),
                 "{compiler} {optimization}: {}",
                 String::from_utf8_lossy(&build.stderr)
             );
-            let run = Command::new(&executable).output().unwrap();
+            let run = Command::new(&executable).capped_output().unwrap();
             assert!(run.status.success(), "{compiler} {optimization}: {run:?}");
             std::fs::remove_file(executable).unwrap();
         }

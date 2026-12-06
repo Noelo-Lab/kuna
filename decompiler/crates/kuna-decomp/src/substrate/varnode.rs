@@ -156,6 +156,13 @@ pub mod addl_flags {
     /// (kuna) A load of a global the value was stored to reads this value instead
     /// (`p3_dataflow/kuna_globalstorekeep.rs`)
     pub const global_load: uint2 = 0x2000;
+    /// (kuna `sitetypelock`) This Varnode's type lock was applied by the
+    /// per-call-site output type lock, so the lock may be retracted if the
+    /// Varnode's HighVariable turns out to span foreign members
+    /// (`p5_types/kuna_sitetypelock.rs`).
+    pub const site_locked: uint2 = 0x4000;
+    /// A program literal that coincides with a synthetic extern display address.
+    pub const synthetic_literal: uint2 = 0x8000;
 }
 
 /// Number of inline `OpId` slots a `descend` list keeps before spilling to the
@@ -845,6 +852,20 @@ impl Varnode {
     pub fn set_global_load(&mut self) {
         self.addlflags |= addl_flags::global_load;
     }
+    /// (kuna `sitetypelock`) Was this Varnode's type lock applied by the
+    /// per-call-site output type lock?
+    pub fn is_site_locked(&self) -> bool {
+        (self.addlflags & addl_flags::site_locked) != 0
+    }
+    /// (kuna `sitetypelock`) Mark that the per-call-site output type lock
+    /// applied this Varnode's type lock.
+    pub fn set_site_locked(&mut self) {
+        self.addlflags |= addl_flags::site_locked;
+    }
+    /// (kuna `sitetypelock`) Clear the per-call-site lock marker (on retract).
+    pub fn clear_site_locked(&mut self) {
+        self.addlflags &= !addl_flags::site_locked;
+    }
 
     // --- Boolean attribute predicates (C++ inline is*/has*) ---------------
 
@@ -956,6 +977,13 @@ impl Varnode {
     /// C++ `isPtrCheck`.
     pub fn is_ptr_check(&self) -> bool {
         (self.addlflags & addl_flags::ptrcheck) != 0
+    }
+    pub(crate) fn is_synthetic_literal(&self) -> bool {
+        self.addlflags & addl_flags::synthetic_literal != 0
+    }
+    pub(crate) fn set_synthetic_literal(&mut self, value: bool) {
+        if value { self.addlflags |= addl_flags::synthetic_literal; }
+        else { self.addlflags &= !addl_flags::synthetic_literal; }
     }
     /// C++ `isPtrFlow`.
     pub fn is_ptr_flow(&self) -> bool {
@@ -1606,6 +1634,9 @@ pub struct VarnodeBank {
     def_tree: BTreeMap<DefKey, VarnodeId>,
     /// The unique space, cached at construction (C++ `uniq_space`)
     uniq_space: Rc<AddrSpace>,
+    /// HighVariables whose member's Cover went stale since the last drain
+    /// (C++ `Varnode::setFlags` forwarding `coverdirty` to `high->coverDirty()`).
+    cover_dirty_highs: Vec<HighVariableId>,
 }
 
 /// Op identity and sequence number supplied by `Funcdata` when a Varnode
@@ -1639,7 +1670,20 @@ impl VarnodeBank {
             loc_tree: BTreeMap::new(),
             def_tree: BTreeMap::new(),
             uniq_space,
+            cover_dirty_highs: Vec::new(),
         })
+    }
+
+    /// Record that `vn`'s Cover went stale, for its HighVariable if it has one.
+    fn note_cover_dirty(&mut self, vn: VarnodeId) {
+        if let Some(h) = self.arena[vn].high {
+            self.cover_dirty_highs.push(h);
+        }
+    }
+
+    /// The HighVariables noted by [`Self::note_cover_dirty`] since the last call.
+    pub fn take_cover_dirty_highs(&mut self) -> Vec<HighVariableId> {
+        std::mem::take(&mut self.cover_dirty_highs)
     }
 
     /// Clear out all Varnodes and reset counters (C++ `clear`).
@@ -1649,6 +1693,7 @@ impl VarnodeBank {
         self.def_tree.clear();
         self.uniqid = self.uniqbase; // Reset counter to base value
         self.create_index = 0; // Reset varnode creation index
+        self.cover_dirty_highs.clear();
     }
 
     /// The base for unique addresses (C++ `uniqbase`).  Used when building a
@@ -1832,6 +1877,7 @@ impl VarnodeBank {
             self.def_tree.remove(&DefKey::from(lk));
         }
         self.arena[vn].set_def(Some(def.id)); // Change the varnode to be defined
+        self.note_cover_dirty(vn);
         let seqnum = SeqKey::of(&def.seqnum);
         let lk = lk.with_class(flag_class_of(varnode_flags::written), seqnum);
         self.xref(vn, lk, replace_reads)
@@ -1846,6 +1892,7 @@ impl VarnodeBank {
         }
 
         self.arena[vn].set_free();
+        self.note_cover_dirty(vn);
 
         // Re-insert as free varnode.
         let seqnum = SeqKey { uniq: self.arena[vn].create_index, ..SeqKey::default() };
@@ -1903,11 +1950,14 @@ impl VarnodeBank {
 
     /// Add `op` to `vn`'s descend list (C++ `vn->addDescend(op)`).
     pub fn add_descend(&mut self, vn: VarnodeId, op: OpId) -> KunaResult<()> {
-        self.arena[vn].add_descend(op)
+        self.arena[vn].add_descend(op)?;
+        self.note_cover_dirty(vn);
+        Ok(())
     }
     /// Erase `op` from `vn`'s descend list (C++ `vn->eraseDescend(op)`).
     pub fn erase_descend(&mut self, vn: VarnodeId, op: OpId) {
         self.arena[vn].erase_descend(op);
+        self.note_cover_dirty(vn);
     }
     /// Clear `vn`'s descend list entirely (C++ `vn->destroyDescend()`).
     pub fn destroy_descend(&mut self, vn: VarnodeId) {

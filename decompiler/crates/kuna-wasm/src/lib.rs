@@ -260,8 +260,7 @@ fn parse_command(cmd: &str, args: &[String], binary: &str) -> Result<Cmd, String
 ///
 /// For the mode, `None` and `Some("auto")` select `aggressive` below 500 KiB,
 /// `reliable` from 500 KiB through just below 2 MiB, and `fast` at 2 MiB and
-/// above, with `auto`'s own overrides (`ctypes`, `partialaccess` on) under
-/// every one of them.
+/// above, with `auto`'s own override (`ctypes` on) under every one of them.
 ///
 /// (kuna outlang) For the language, `None` and `Some("auto")` follow the binary:
 /// a Rust binary renders as Rust. `project` is excluded from that policy -- its
@@ -541,6 +540,10 @@ fn resolve_language(
 /// `readonly` range implies it, the image-scoped ones (byte overlays) before
 /// the analysis commit, the program-scoped ones after it; the function- and
 /// symbol-scoped ones are dispatched by the decompile loop.
+///
+/// The mode's load-time overrides are in the environment while the image
+/// loads, and the load-option environment is restored once the program is
+/// built, so one request's mode never reaches a later request's load.
 fn load_program(
     binary: &str,
     spec_root: &str,
@@ -550,29 +553,39 @@ fn load_program(
     directives: &[Directive],
     discovery: bool,
 ) -> Result<ConsoleProgram, String> {
-    let owns_arm64e = overrides
-        .iter()
-        .any(|(option, _)| *option == "macho-arm64e");
-    let previous_arm64e = std::env::var_os("KUNA_MACHO_ARM64E");
-    if owns_arm64e {
-        std::env::remove_var("KUNA_MACHO_ARM64E");
-    }
-    if overrides
-        .iter()
-        .any(|(option, value)| *option == "macho-arm64e" && *value == "on")
-    {
-        std::env::set_var("KUNA_MACHO_ARM64E", "1");
-    }
-
-    let spec_roots = vec![spec_root.to_string()];
-    let bootstrap = bootstrap_from_image(binary, "", &spec_roots);
-    if owns_arm64e {
-        match previous_arm64e {
-            Some(value) => std::env::set_var("KUNA_MACHO_ARM64E", value),
-            None => std::env::remove_var("KUNA_MACHO_ARM64E"),
+    let environment = kuna_decomp::kuna_loadoptions::EnvSnapshot::capture();
+    for (option, value) in overrides {
+        if let Some(variable) = load_time_env(option) {
+            std::env::set_var(variable, value);
         }
     }
-    let mut prog = bootstrap
+    let loaded =
+        build_program(binary, spec_root, overrides, want_fast_funcdisc, language, directives, discovery);
+    environment.restore();
+    loaded
+}
+
+/// The environment variable the loader reads a load-time mode override from.
+fn load_time_env(option: &str) -> Option<&'static str> {
+    match option {
+        "macho-arm64e" => Some(kuna_decomp::kuna_macho_arm64e::MACHO_ARM64E_ENV),
+        "ppc32picimports" => Some(kuna_decomp::kuna_ppc32picimports::ENV),
+        _ => None,
+    }
+}
+
+/// [`load_program`] with the load-time overrides already in the environment.
+fn build_program(
+    binary: &str,
+    spec_root: &str,
+    overrides: &[(&'static str, &'static str)],
+    want_fast_funcdisc: bool,
+    language: Option<&str>,
+    directives: &[Directive],
+    discovery: bool,
+) -> Result<ConsoleProgram, String> {
+    let spec_roots = vec![spec_root.to_string()];
+    let mut prog = bootstrap_from_image(binary, "", &spec_roots)
         .map_err(|e| format!("could not build an architecture for {binary}: {}", e.explain()))?;
 
     let set = |prog: &mut ConsoleProgram, name: &str, value: &str| {
@@ -723,6 +736,18 @@ fn list_json(
     s
 }
 
+/// A function's `warnings`, each `{kind,message,line,address}`.
+pub(crate) fn warnings_json(warnings: &[kuna_decomp::kuna_functionwarnings::Warning]) -> String {
+    arr(warnings.iter().map(|w| {
+        Obj::new()
+            .str("kind", &w.kind())
+            .str("message", &w.message())
+            .num("line", w.line)
+            .opt_num("address", w.address)
+            .end()
+    }))
+}
+
 /// The `decompile` document (`decompile_all.rs::result_json`'s fields with
 /// `kind` after `address_hex`). `kinds` is parallel to `funcs`.
 fn result_json(
@@ -754,6 +779,7 @@ fn result_json(
         s.push_str(&format!("      \"code\": {},\n", json_opt_str(f.code.as_deref())));
         s.push_str(&format!("      \"error\": {},\n", json_opt_str(f.error.as_deref())));
         s.push_str(&format!("      \"unstructured_gotos\": {},\n", f.unstructured_gotos()));
+        s.push_str(&format!("      \"warnings\": {},\n", warnings_json(&f.warnings)));
         s.push_str(&format!(
             "      \"line_mappings\": {},\n",
             arr(f.line_mappings.iter().map(|m| {

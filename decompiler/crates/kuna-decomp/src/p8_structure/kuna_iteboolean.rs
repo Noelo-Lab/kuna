@@ -229,8 +229,7 @@ pub fn match_ite_boolean(data: &Funcdata, n: BlockId) -> Option<IteBoolMatch> {
     // is 0x100, so `v = (x & 0x100)` would store the wrong number.  (The bare-leaf
     // shape is also the one P3 `RuleConditionalMove` already folds.)
     //
-    // Under `option itecondlist on` the component may be a `BlockList` whose LAST
-    // element is that chain (the structurer concatenates a just-collapsed
+    // The component may be a `BlockList` whose LAST element is that chain (the structurer concatenates a just-collapsed
     // predecessor onto the condition block); the descent applies here, at the
     // `BlockCondition` gate, and NOT inside `cond_terminal_cbranch`, whose leaf
     // arm is only ever reached for the individual clauses of an already-found
@@ -241,6 +240,9 @@ pub fn match_ite_boolean(data: &Funcdata, n: BlockId) -> Option<IteBoolMatch> {
         return None;
     }
     let cbranch = cond_terminal_cbranch(data, cond_tail, 0)?;
+    if crate::p8_structure::kuna_o0select::statement(data, cbranch) {
+        return None;
+    }
 
     let (true_op, dest_true, val_true) = const_bool_arm(data, true_clause)?;
     let (_else_op, dest_else, val_else) = const_bool_arm(data, else_clause)?;
@@ -271,7 +273,7 @@ pub fn match_ite_boolean(data: &Funcdata, n: BlockId) -> Option<IteBoolMatch> {
 /// folded `&&`/`||` chain) *every* clause of which is itself one.  `None` for
 /// anything else — a loop, a nested `if`, or a labelled goto target, none of which
 /// the printer renders inside the `if (...)` header either.
-fn cond_terminal_cbranch(data: &Funcdata, id: BlockId, depth: u32) -> Option<OpId> {
+pub(crate) fn cond_terminal_cbranch(data: &Funcdata, id: BlockId, depth: u32) -> Option<OpId> {
     if depth > MAX_CONDITION_DEPTH {
         return None;
     }

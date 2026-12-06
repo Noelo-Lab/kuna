@@ -4,11 +4,16 @@
 //! `lib.rs` so public paths (`kuna_decomp::<module>`) are unchanged.
 
 pub mod heritage;
+pub(crate) mod kuna_memoryguard;
+pub mod kuna_octeoneffects;
 mod kuna_leafmemory;
 pub(crate) mod kuna_globalcallranges;
 pub(crate) mod kuna_loadguardreads;
 pub(crate) mod kuna_persistcalls;
+pub(crate) mod kuna_deadcascade;
 pub(crate) mod kuna_prunedssa;
+mod kuna_bytestorewidth;
+pub mod kuna_boolbranch;
 pub(crate) mod kuna_renamereads;
 pub mod subflow;
 mod kuna_constantbytes;
@@ -35,7 +40,6 @@ pub mod kuna_booleanmask;
 pub mod kuna_ovlesssimplify;
 pub mod kuna_flagcompare;
 pub mod kuna_arraystride;
-pub mod kuna_condexeplace;
 pub mod kuna_compareform;
 pub mod kuna_segmentize;
 pub mod kuna_indirectanchor; // (kuna) an op inserted after a guard INDIRECT anchors to the op it speaks for
@@ -50,6 +54,10 @@ pub(crate) mod kuna_calleehomes;
 pub(crate) mod kuna_partialglobalload;
 pub(crate) mod kuna_stackstoreguard;
 pub(crate) mod kuna_stackbytecopy;
+pub(crate) mod kuna_repframecopy;
+pub mod kuna_unoptimized;
+pub(crate) mod kuna_spillstate;
+pub(crate) mod kuna_stackalloc;
 pub(crate) mod kuna_spillstoreguard;
 pub mod kuna_tiedstorekeep;
 pub mod kuna_loopcounterstore;
@@ -60,12 +68,17 @@ pub mod kuna_pointeestorekeep;
 pub mod kuna_constspaceload;
 pub mod kuna_simdlane;
 pub mod kuna_x87truncate;
+pub(crate) mod kuna_sdivpow2;
+pub(crate) mod kuna_smodpow2;
+pub mod kuna_opaquepredicate;
 pub mod kuna_cancelbytearithmetic;
 pub mod kuna_wideslice;
 pub mod kuna_devectorize;
 pub mod kuna_strlenscan;
+pub mod kuna_repstring;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width
 pub mod kuna_regnarrow;
+pub mod kuna_flagwidth;
 pub(crate) mod kuna_volatileload;
 pub(crate) mod kuna_floatnegation;
 pub(crate) mod kuna_floatnegpiece;

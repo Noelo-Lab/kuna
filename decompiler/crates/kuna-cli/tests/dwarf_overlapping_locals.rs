@@ -3,6 +3,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 const SOURCE: &str = r#"
 function sample_f(initial) result(answer)
@@ -72,7 +73,7 @@ fn overlapping_debug_views_round_trip_call_writes() {
         .arg(&source)
         .arg("-o")
         .arg(&original)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -190,7 +191,7 @@ int main(void) {{
                 .arg(&original)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 built.status.success(),
@@ -198,7 +199,7 @@ int main(void) {{
                 String::from_utf8_lossy(&built.stderr)
             );
             assert!(
-                Command::new(&executable).status().unwrap().success(),
+                Command::new(&executable).capped_status().unwrap().success(),
                 "{compiler} {level}: overlapping writes were lost"
             );
         }

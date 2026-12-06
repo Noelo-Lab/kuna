@@ -439,7 +439,7 @@ impl Action for ActionSegmentize {
     }
     /// C++ `ActionSegmentize::apply` (coreaction.cc:625): rewrite each live
     /// CALLOTHER of a segment op into `SEGMENTOP(spc, base, inner)`.  The table is
-    /// the per-function snapshot, empty under `option segmentize off`.
+    /// the per-function snapshot, empty when the spec declares no segment op.
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         let glb = Rc::clone(data.get_arch());
         let numops = glb.num_segment_ops();
@@ -792,7 +792,7 @@ impl Action for ActionConstantPtr {
             if offset == 0 {
                 continue; // Never make constant 0 into spacebase
             }
-            if is_ptr_check {
+            if is_ptr_check || data.vbank().get(vn).unwrap().is_synthetic_literal() {
                 continue; // Have we checked this variable before
             }
             if has_no_descend {
@@ -832,6 +832,10 @@ impl Action for ActionConstantPtr {
             // Set check flag AFTER searching for the symbol.
             data.vbank_mut().get_mut(vn).expect("constantptr: stale vn").set_ptr_check();
             if let Some((entry, rampoint)) = resolved {
+                // (kuna) A Swift string object lands 32 bytes before its literal.
+                if crate::kuna_swiftstrobj::is_string_object(data, vn, &rampoint) {
+                    continue;
+                }
                 // (kuna) Mid-string char pointer. `is_pointer` admits a constant
                 // that lands in the MIDDLE of a read-only character array (it
                 // clears `needexacthit` for exactly that case), which is how a
@@ -900,13 +904,13 @@ impl Action for ActionConstantPtr {
 
 /// C++ `ActionConstantPtr::searchForSpaceAttribute` (coreaction.cc:972): from a
 /// constant, walk forward through INT_ADD/COPY/INDIRECT/MULTIEQUAL (up to 3 hops)
-/// looking for a LOAD/STORE whose space-id constant names the access space, or a
-/// pointer data-type carrying a space attribute.  Returns the discovered space or
+/// looking for the address operand of a LOAD or STORE, or a pointer data-type
+/// carrying a space attribute. Returns the discovered space or
 /// `None`.
 fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) -> Option<Rc<AddrSpace>> {
     for _ in 0..3 {
         // If the Varnode is explicitly a pointer carrying a space attribute, use it.
-        let dt = Rc::clone(data.vbank().get(vn)?.get_type());
+        let dt = data.vbank().get(vn)?.get_type();
         if dt.get_metatype() == type_metatype::TYPE_PTR {
             if let Some(spc) = dt.get_pointer_space() {
                 if spc.get_addr_size() as int4 == data.vbank().get(vn)?.get_size() {
@@ -930,34 +934,22 @@ fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) 
                     None => break,
                 }
             }
-            OpCode::CPUI_LOAD => {
-                let in0 = data.obank().get(op)?.get_in(0)?;
-                return Some(space_from_const(data, in0));
-            }
-            OpCode::CPUI_STORE => {
-                let in1 = data.obank().get(op)?.get_in(1)?;
-                if in1 == vn {
-                    let in0 = data.obank().get(op)?.get_in(0)?;
-                    return Some(space_from_const(data, in0));
+            OpCode::CPUI_LOAD | OpCode::CPUI_STORE => {
+                let access = data.obank().get(op)?;
+                if access.get_in(1) != Some(vn) {
+                    return None;
                 }
-                return None;
+                return Some(space_from_const(data, access.get_in(0)?));
             }
             _ => return None,
         }
     }
-    // C++ tail descend scan: any LOAD/STORE reading vn directly.
-    let descend: Vec<OpId> = data.vbank().get(vn)?.descend_iter().collect();
-    for op in descend {
-        let opc = data.obank().get(op)?.code();
-        if opc == OpCode::CPUI_LOAD {
-            let in0 = data.obank().get(op)?.get_in(0)?;
-            return Some(space_from_const(data, in0));
-        } else if opc == OpCode::CPUI_STORE {
-            let in1 = data.obank().get(op)?.get_in(1)?;
-            if in1 == vn {
-                let in0 = data.obank().get(op)?.get_in(0)?;
-                return Some(space_from_const(data, in0));
-            }
+    for op in data.vbank().get(vn)?.descend_iter() {
+        let access = data.obank().get(op)?;
+        if matches!(access.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE)
+            && access.get_in(1) == Some(vn)
+        {
+            return Some(space_from_const(data, access.get_in(0)?));
         }
     }
     None
@@ -1068,6 +1060,45 @@ fn check_call_input(data: &Funcdata, op: OpId, slot: int4) -> bool {
     data.get_arch().infer_pointers()
 }
 
+/// Whether a constant in a word-addressed `spc` has neither an address use in
+/// `spc` nor an exact function entry (accepted on the function-entry escape's
+/// two readings).
+fn lacks_word_address_use(
+    data: &Funcdata,
+    spc: &Rc<AddrSpace>,
+    vn: VarnodeId,
+    op: OpId,
+    opc: OpCode,
+    numeric: &HashSet<uintb>,
+    op_addr: &Address,
+) -> bool {
+    let Some(constant) = data.vbank().get(vn) else {
+        return false;
+    };
+    let (offset, size) = (constant.get_offset(), constant.get_size());
+    search_for_space_attribute(data, vn, op).is_none_or(|access| access.get_index() != spc.get_index())
+        && !(crate::kuna_inferfuncentry::entry_escape_applies(opc, numeric.contains(&offset))
+            && kuna_const_is_function_entry(data, spc, offset, size, op_addr))
+}
+
+/// Whether `op` COPYs into the unlocked stack-base register. That register's
+/// inferred pointer type is not by itself an address use.
+fn copies_to_inferred_stack_base(data: &Funcdata, op: OpId) -> bool {
+    let Some(copy) = data.obank().get(op).filter(|o| o.code() == OpCode::CPUI_COPY) else {
+        return false;
+    };
+    let Some(out) = copy.get_out().and_then(|id| data.vbank().get(id)) else {
+        return false;
+    };
+    let Some(base) = data.get_arch().manage().get_stack_space().and_then(|s| s.get_spacebase(0).ok()) else {
+        return false;
+    };
+    !out.is_type_lock()
+        && out.get_size() as u32 == base.size
+        && out.get_offset() == base.offset
+        && out.get_addr().get_space().zip(base.space.as_ref()).is_some_and(|(a, b)| a.get_index() == b.get_index())
+}
+
 /// C++ `ActionConstantPtr::isPointer` (coreaction.cc:1085): determine if the given
 /// constant Varnode might be a pointer; if so return the global Symbol it points
 /// to and the resolved Address (the C++ `rampoint`).  `full_encoding` receives the
@@ -1088,9 +1119,15 @@ fn is_pointer(
 
     let mut needexacthit;
     let rampoint;
-    // Are we explicitly marked as a pointer?
-    let read_facing_meta = data.vbank().get(vn)?.get_type_read_facing(op).get_metatype();
-    if read_facing_meta == type_metatype::TYPE_PTR {
+    let constant = data.vbank().get(vn)?;
+    if constant.get_type_read_facing(op).get_metatype() == type_metatype::TYPE_PTR {
+        if spc.get_word_size() != 1
+            && !constant.is_type_lock()
+            && copies_to_inferred_stack_base(data, op)
+            && lacks_word_address_use(data, spc, vn, op, OpCode::CPUI_COPY, numeric, &op_addr)
+        {
+            return None;
+        }
         rampoint = glb.resolve_constant(spc, vn_offset, vn_size, &op_addr, full_encoding).ok()?;
         needexacthit = false;
     } else {
@@ -1140,10 +1177,20 @@ fn is_pointer(
                     return None;
                 }
             }
+            OpCode::CPUI_CALLOTHER => {
+                if !glb.rep_string || crate::kuna_repstring::input_type(data, op, slot).is_none() {
+                    return None;
+                }
+            }
             _ => return None,
         }
         // Make sure the constant is in the expected range for a pointer.
-        if spc.get_pointer_lower_bound() > vn_offset {
+        // (kuna `blobs`) The first byte of an embedded file is an address even
+        // in the low page a shared object's read-only data starts in, and
+        // even when its value has the bit pattern of a mask.
+        let blob_start = glb.blob_entries.contains(&vn_offset)
+            && crate::kuna_inferfuncentry::entry_escape_applies(opc, numeric.contains(&vn_offset));
+        if spc.get_pointer_lower_bound() > vn_offset && !blob_start {
             return None;
         }
         if spc.get_pointer_upper_bound() < vn_offset {
@@ -1153,6 +1200,7 @@ fn is_pointer(
         // divergence keeps single-bit values that are EXACT function entries; reuse
         // kuna_is_function_entry (no re-special-casing).
         if bit_transitions(vn_offset, vn_size) < 3
+            && !blob_start
             && !(crate::kuna_inferfuncentry::entry_escape_applies(
                 opc,
                 numeric.contains(&vn_offset),
@@ -1168,6 +1216,9 @@ fn is_pointer(
             _ => true,
         };
         if !declared_ok {
+            return None;
+        }
+        if spc.get_word_size() != 1 && lacks_word_address_use(data, spc, vn, op, opc, numeric, &op_addr) {
             return None;
         }
         rampoint = glb.resolve_constant(spc, vn_offset, vn_size, &op_addr, full_encoding).ok()?;
@@ -1214,10 +1265,6 @@ fn kuna_const_is_function_entry(
     op_addr: &Address,
 ) -> bool {
     let glb = data.get_arch();
-    let gate = glb.infer_funcentry();
-    if !gate {
-        return false;
-    }
     let mut full_encoding: uintb = 0;
     let rampoint = match glb.resolve_constant(spc, vn_offset, vn_size, op_addr, &mut full_encoding) {
         Ok(r) => r,
@@ -1239,7 +1286,7 @@ fn kuna_const_is_function_entry(
             None
         }
     });
-    crate::kuna_inferfuncentry::kuna_is_function_entry(gate, Some(&rampoint), function_entry.as_ref())
+    crate::kuna_inferfuncentry::kuna_is_function_entry(Some(&rampoint), function_entry.as_ref())
 }
 
 // =============================================================================
@@ -1312,6 +1359,7 @@ impl Action for ActionDeindirect {
                 }
             }
 
+            if data.vbank().get(vn).is_some_and(|v| v.is_synthetic_literal()) { continue; }
             let v = match data.vbank().get(vn) {
                 Some(v) => v,
                 None => continue,
@@ -1323,7 +1371,8 @@ impl Action for ActionDeindirect {
             let resolved: Option<(String, Address, std::rc::Rc<crate::fspec::FuncProto>)> =
                 if v.is_persist() && v.is_external_ref() {
                     // Check for a possible external reference.
-                    glb.query_function(v.get_addr())
+                    glb.query_function(v.get_addr()).filter(|(_, _, proto)|
+                        !proto.is_no_return() || crate::kuna_x86gotslot::can_bind_import(data, op, v.get_addr()))
                 } else if v.is_constant() {
                     // Assume the function is in the same space as the calling function;
                     // convert the constant to a byte address in that space.
@@ -1351,6 +1400,17 @@ impl Action for ActionDeindirect {
                 // merge), then re-insert it at the same index to keep `qlst` ordering.
                 let no_return = proto.is_no_return();
                 let inline = proto.is_inline();
+                // (kuna) A declaration the early slot query locked outranks the
+                // symbol's recovered prototype.
+                let proto = if data.get_call_specs(i).proto().is_input_locked() && !proto.is_input_locked() {
+                    let mut declared = crate::fspec::FuncProto::new();
+                    declared.copy(data.get_call_specs(i).proto());
+                    std::rc::Rc::new(declared)
+                } else if v.is_persist() && v.is_external_ref() && !proto.is_input_locked() {
+                    crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name).unwrap_or(proto)
+                } else {
+                    proto
+                };
                 let mut fc = data.replace_call_specs(i);
                 let mut restartlog = crate::kuna_restartlog::RestartLog::new();
                 let r =
@@ -1362,20 +1422,38 @@ impl Action for ActionDeindirect {
             }
 
             if data.has_type_recovery_started() && !data.get_call_specs(i).is_input_locked() {
-                let proto = data
+                let code = data
                     .obank()
                     .get(op)
                     .and_then(|o| o.get_in(0))
                     .and_then(|target| data.vbank().get(target))
                     .map(|target| target.get_type_read_facing(op))
                     .filter(|ty| ty.get_metatype() == type_metatype::TYPE_PTR)
-                    .and_then(|ty| ty.get_ptr_to())
+                    .and_then(|ty| ty.get_ptr_to());
+                let proto = code
+                    .as_ref()
                     .and_then(|ty| ty.get_code_prototype().cloned())
                     .and_then(|proto| crate::kuna_typedcallabi::admit(data, proto));
                 if let Some(proto) = proto {
+                    let proto = crate::p4_calls::kuna_jnigetenv::specialized(data, op, &proto).unwrap_or(proto);
+                    let pending = data.has_restart_pending();
                     let mut fc = data.replace_call_specs(i);
+                    let mut recovered = crate::fspec::FuncProto::new();
+                    recovered.copy(fc.proto());
                     let mut restartlog = crate::kuna_restartlog::RestartLog::new();
                     let result = fc.force_set(data, &proto, &mut restartlog);
+                    // (kuna `valuewitness`) A value witness slot learned this
+                    // late, when the call's inputs no longer fit it, keeps the
+                    // inputs already recovered rather than restart the function.
+                    // See `kuna_valuewitness::call_prototype`.
+                    if !pending
+                        && data.has_restart_pending()
+                        && code.is_some_and(|c| crate::kuna_valuewitness::is_slot_code(data.get_arch(), &c))
+                    {
+                        data.set_restart_pending(false);
+                        fc.proto_mut().copy(&recovered);
+                        fc.proto_mut().set_input_lock(true);
+                    }
                     data.restore_call_specs_at(i, fc);
                     result.expect("ActionDeindirect: forceSet failed");
                     self.base.count += 1;
@@ -1687,9 +1765,12 @@ impl Action for ActionRestructureVarnode {
         // l1->restructureVarnode(aliasyes): re-derive the stack-frame layout from
         // the live (stack, off) Varnodes that RuleLoad/StoreVarnode produced.
         count += data.restructure_varnode(aliasyes);
-        // (kuna `stackstoreguard`) The drive analyzes a function whose layout
-        // spoiled the guard again without it, so this analysis stops here.
-        if data.stack_store_guard_spoiled() && !data.is_jumptable_recovery_on() {
+        // A layout that spoiled stack protection or allocation recovery must
+        // restart without it before later actions can settle this analysis.
+        if (data.stack_store_guard_spoiled()
+            || (!data.stack_alloc_on() && data.stack_alloc_spoiled().is_some()))
+            && !data.is_jumptable_recovery_on()
+        {
             ctx.abandon = true;
         }
         // syncVarnodesWithSymbols(l1, /*updateDatatypes*/false, aliasyes): paint
@@ -2168,6 +2249,31 @@ fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
     }
 }
 
+/// Native SVE CNTB and the scalar word broadcast only define their result.
+fn dc_discardable_call(data: &Funcdata, op: OpId) -> bool {
+    if crate::kuna_roundingops::is_pure_call(data, op) {
+        return true;
+    }
+    let arch = data.get_arch();
+    if arch.sve_cntb_userop.is_none() && arch.sve_dup_s_userop.is_none() {
+        return false;
+    }
+    let o = data.obank().get(op).expect("deadcode: stale op");
+    if o.code() != OpCode::CPUI_CALLOTHER {
+        return false;
+    }
+    let Some(id) = o.get_in(0).and_then(|vn| data.vbank().get(vn)).filter(|vn| vn.is_constant()) else {
+        return false;
+    };
+    let size = o.get_out().and_then(|vn| data.vbank().get(vn)).map(|vn| vn.get_size());
+    let expected = match (o.num_input(), size) {
+        (3, Some(8)) => arch.sve_cntb_userop,
+        (2, Some(32)) if o.get_in(1).and_then(|vn| data.vbank().get(vn)).is_some_and(|vn| vn.get_size() == 4) => arch.sve_dup_s_userop,
+        _ => None,
+    };
+    expected.map(u64::from) == Some(id.get_offset())
+}
+
 /// C++ `ActionDeadCode::neverConsumed` (coreaction.cc:3971): a Varnode none of
 /// whose bits are consumed is eliminated — every reader's input is replaced
 /// with a zero constant, and its defining op is destroyed (calls keep the op
@@ -2189,7 +2295,7 @@ fn dc_never_consumed(data: &mut Funcdata, vn: VarnodeId) -> bool {
         data.op_set_input(op, zero, slot).expect("neverConsumed: opSetInput");
     }
     let op = data.vbank().get(vn).expect("neverConsumed: stale vn").get_def().expect("def");
-    if data.obank().get(op).expect("neverConsumed: stale op").is_call() {
+    if data.obank().get(op).expect("neverConsumed: stale op").is_call() && !dc_discardable_call(data, op) {
         data.op_unset_output(op);
     } else {
         data.op_destroy(op);
@@ -2417,7 +2523,16 @@ fn dc_last_chance_load(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) -> bo
     res
 }
 
+/// How many Varnodes the sweep of [`deadcode_apply`] visits between reads of
+/// the per-function deadline.
+const SWEEP_DEADLINE_STRIDE: usize = 256;
+
 /// C++ `ActionDeadCode::apply` (coreaction.cc:4146).
+///
+/// (kuna decompile-all watchdog) The sweep gives up once the per-function
+/// budget is spent: destroying an operation unlinks it from the reader list of
+/// each input, which is linear in that list, so a function whose dead
+/// operations all read one Varnode sweeps in quadratic time.
 fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
     let mut worklist: Vec<VarnodeId> = Vec::new();
 
@@ -2480,7 +2595,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
         data.obank_mut().get_mut(op).expect("deadcode: stale op").clear_indirect_source();
         let (is_call, is_assignment, opc, n) = {
             let o = data.obank().get(op).expect("deadcode: stale op");
-            (o.is_call(), o.is_assignment(), o.code(), o.num_input())
+            (o.is_call() && !dc_discardable_call(data, op), o.is_assignment(), o.code(), o.num_input())
         };
         if is_call {
             if data.obank().get(op).expect("stale op").is_call_without_spec() {
@@ -2567,9 +2682,10 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
 
     // 6. Sweep: remove dead ops, replace never-consumed values, reconcile.
     let mut total_change = policy_changes;
+    let mut budget_spent = false;
     for spc in &spaces {
         let spc = Rc::clone(spc);
-        if !spc.does_deadcode() {
+        if budget_spent || !spc.does_deadcode() {
             continue;
         }
         if !data.dead_removal_allowed(&spc) {
@@ -2577,7 +2693,13 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
         }
         let ids = data.vbank().loc_space_ids(&spc);
         let mut changecount = 0i32;
-        for vn in ids {
+        for (visited, vn) in ids.into_iter().enumerate() {
+            if visited % SWEEP_DEADLINE_STRIDE == 0
+                && crate::decompile_drive::deadline_passed_in("action deadcode")
+            {
+                budget_spent = true;
+                break;
+            }
             // The varnode may already be gone (a prior neverConsumed/opDestroy
             // in this loop removed it); skip stale ids.
             let written = match data.vbank().get(vn) {
@@ -2597,7 +2719,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
                 // Not even vacuously consumed -> remove the defining op.
                 let op = data.vbank().get(vn).expect("sweep: stale vn").get_def().expect("def");
                 changecount += 1;
-                if data.obank().get(op).expect("sweep: stale op").is_call() {
+                if data.obank().get(op).expect("sweep: stale op").is_call() && !dc_discardable_call(data, op) {
                     data.op_unset_output(op);
                 } else {
                     data.op_destroy(op);
@@ -2774,7 +2896,7 @@ impl Action for ActionUnjustifiedParams {
         // C++ coreaction.cc:5018 — ActionUnjustifiedParams::apply
         //
         // (w10-mixfloatint) The input def-set iteration, `unjustifiedInputParam`,
-        // the GH-9218 `input_varnode_adjust` forward-absorb, and
+        // the GH-9218 forward-absorb, and
         // `adjustInputVarnodes` are now ported.  This recombines a register pair
         // that an earlier heritage `refinement` split into two contiguous
         // sub-size input pieces (e.g. an xmm0 float8 read whose halves split
@@ -2792,8 +2914,6 @@ impl Action for ActionUnjustifiedParams {
         if !data.get_func_proto().has_model() || data.get_func_proto().is_input_locked() {
             return 0;
         }
-        let input_adjust = data.get_arch().input_varnode_adjust;
-
         // The def-set is Address-then-size ordered.
         // Snapshot the input list once; `adjustInputVarnodes` rewrites it, so we
         // re-seek (C++ resets the iterator after each adjustment).
@@ -2842,26 +2962,24 @@ impl Action for ActionUnjustifiedParams {
                             vdata.size = (endpoint.wrapping_sub(vdata.offset)) as u32;
                         }
                     }
-                    if input_adjust {
-                        // (kuna GH-9218) forward scan UPWARD: absorb an input
-                        // that overlaps the container and extends above its end.
-                        for &fvn in inputs[idx..].iter() {
-                            let v = match data.vbank().get(fvn) {
-                                Some(v) => v,
-                                None => continue,
-                            };
-                            if v.get_addr().get_space().map_or(true, |s| !Rc::ptr_eq(s, &vspace)) {
-                                continue;
-                            }
-                            let foff = v.get_addr().get_offset();
-                            if foff >= vdata.offset.wrapping_add(vdata.size as u64) {
-                                break; // past the container; def-set is address-ordered
-                            }
-                            let flast = foff.wrapping_add((v.get_size() - 1) as u64);
-                            if flast >= vdata.offset.wrapping_add(vdata.size as u64) {
-                                overlaps = true;
-                                vdata.size = (flast + 1).wrapping_sub(vdata.offset) as u32;
-                            }
+                    // (kuna GH-9218) forward scan UPWARD: absorb an input
+                    // that overlaps the container and extends above its end.
+                    for &fvn in inputs[idx..].iter() {
+                        let v = match data.vbank().get(fvn) {
+                            Some(v) => v,
+                            None => continue,
+                        };
+                        if v.get_addr().get_space().map_or(true, |s| !Rc::ptr_eq(s, &vspace)) {
+                            continue;
+                        }
+                        let foff = v.get_addr().get_offset();
+                        if foff >= vdata.offset.wrapping_add(vdata.size as u64) {
+                            break; // past the container; def-set is address-ordered
+                        }
+                        let flast = foff.wrapping_add((v.get_size() - 1) as u64);
+                        if flast >= vdata.offset.wrapping_add(vdata.size as u64) {
+                            overlaps = true;
+                            vdata.size = (flast + 1).wrapping_sub(vdata.offset) as u32;
                         }
                     }
                     if !overlaps {

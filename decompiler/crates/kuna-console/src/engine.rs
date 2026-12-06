@@ -30,8 +30,15 @@
 //! function entry the faithful way (the binaryimage's own symbol records, which
 //! is precisely what `readLoaderSymbols` reads).
 
+mod lazy_inventory;
+mod kuna_thunknames;
+mod kuna_signature_names;
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kuna_base::address::Address;
 use kuna_base::error::{KunaError, KunaResult};
@@ -43,29 +50,55 @@ use kuna_base::xml::{DocumentStorage, Element};
 use kuna_decomp::architecture::Architecture;
 use kuna_decomp::options::register_option_elements;
 use kuna_decomp::raw_arch::RawBinaryArchitectureCapability;
+use kuna_decomp::kuna_memoryspecs::{IntoSpecRoot, SpecRoot};
+use kuna_decomp::kuna_loadoptions::LoadOptions;
 use kuna_decomp::sleigh_arch::{register_sleigh_arch_ids, LanguageDatabase, SleighArchitecture};
 use kuna_decomp::xml_arch::XmlArchitectureCapability;
 
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 
+use kuna_sleigh::kuna_mappedimage::{MappedBytes, MappedLoadImage};
 use kuna_sleigh::loadimage::{section_flags, LoadImage, LoadImageFunc, LoadImageSection};
+use kuna_analysis::kuna_imageview::{object_architecture, MappedView};
 use kuna_analysis::loadimage_object::{is_arm32_language, ObjectLoadImage, PE_MACHINES};
 use kuna_analysis::loadimage_mz::{is_mz_dos_image, MzImage, MZ_LANGUAGE};
+use kuna_analysis::flirt::kuna_rustprofiles::{ImageReport as RustProfileReport, Request as RustProfileRequest};
 use kuna_analysis::loadimage_te::{is_te_image, TeLoadImage, TE_PROBE_LEN};
+use kuna_analysis::listing::{kuna_rawdiscover::RawDiscovery, Listing};
 use kuna_sleigh::loadimage_xml::LoadImageXml;
 use kuna_sleigh::loadimage_xml::register_loadimage_xml_ids;
 use kuna_sleigh::translate::register_translate_ids;
 
 use crate::entry_selector::ObjectSectionLocation;
+pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
+pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
 pub use crate::entry_selector::{
     DataName, EntryLookupError, EntryProvenance, EntrySelector, FunctionEntry, NameSuggestion,
     ObjectLocation,
 };
 
+/// Who states a fact about a function: the loader's symbol table, or the
+/// caller, whose declaration outranks it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Declarer {
+    Loader,
+    Caller,
+}
+
+/// A function the caller is about to declare at `entry`, with the byte
+/// extent it states, so its effect on installed facts is checked before it
+/// is made.
+#[derive(Clone, Copy)]
+pub(crate) struct PendingFunction {
+    pub entry: u64,
+    pub size: Option<u64>,
+}
+
 /// One function symbol discovered in the `<binaryimage>` (name → entry address).
 #[derive(Debug, Clone)]
 struct ProgramSymbol {
+    ordinal: u64,
     name: String,
     addr: Address,
     object_location: Option<ObjectLocation>,
@@ -117,7 +150,8 @@ impl SymbolStream {
         stream
     }
 
-    fn push(&mut self, sym: ProgramSymbol) {
+    fn push(&mut self, mut sym: ProgramSymbol) {
+        sym.ordinal = next_revision();
         self.by_name.entry(sym.name.clone()).or_default().push(self.records.len());
         self.records.push(Some(sym));
         self.live += 1;
@@ -252,6 +286,7 @@ pub struct RawPcodeOp {
 }
 
 /// A SLEIGH address-space, offset and byte-size tuple.
+#[derive(PartialEq, Eq)]
 pub struct RawPcodeVarnode {
     pub space: String,
     pub offset: u64,
@@ -527,10 +562,22 @@ pub struct ConsoleProgram {
     /// the `readLoaderSymbols` hook. Object/XML names are collected at load;
     /// synthetic input names are collected after options are applied.
     symbols: SymbolStream,
+    anonymous_entries: Vec<(u64, u64)>,
+    anonymous_symbols: std::cell::OnceCell<Vec<ProgramSymbol>>,
     /// Entry addresses awaiting synthetic names. Raw and TE inputs have no
     /// source names, so their names are generated at `read symbols`, after the
     /// CLI has applied options such as `namestyle`.
     pending_synthetic_entries: Vec<Address>,
+    /// (kuna) Names a memory map gave some of [`Self::pending_synthetic_entries`],
+    /// keyed by entry offset; the rest take generated names.
+    pending_entry_names: BTreeMap<u64, String>,
+    /// (kuna) Auto-generated CMSIS handler names from a memory map's vector
+    /// tables, applied at commit only when no explicit entry name (after
+    /// sanitization) claims the target or the name.
+    pending_table_names: BTreeMap<u64, String>,
+    /// (kuna) Half-open byte spans of declared vector tables excluded from
+    /// raw linear call-target sweeps so pointer words are not decoded as code.
+    raw_excluded_spans: Vec<(u64, u64)>,
     /// Original-to-synthetic section map for relocatable objects.
     object_sections: Vec<ObjectSectionLocation>,
     /// A human-readable description of the loaded program (C++
@@ -542,6 +589,7 @@ pub struct ConsoleProgram {
     /// export. Loaders that do not publish a container entry and named sections
     /// leave this absent.
     image_metadata: Option<ProgramImageMetadata>,
+    selected_fileset_entry: bool,
     /// (kuna) Per-pass analysis facts stashed at load (real-ELF path only),
     /// keyed by `AnalysisPass::id`, awaiting the gated commit at `read symbols`.
     ///
@@ -586,6 +634,15 @@ pub struct ConsoleProgram {
     /// width-stable `void *` signature, exactly as an imported one did. `false`
     /// on every path with no analysis tier.
     libctypes_refused: bool,
+    mips_library_vetoes: BTreeSet<u64>,
+    /// (kuna) What became of each configured `.fid` database at the last
+    /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
+    /// pass did not run or no database was configured.
+    fid_databases: Vec<kuna_analysis::fid::kuna_fidapply::FidDbReport>,
+    rust_profile_request: Option<RustProfileRequest>,
+    rust_profile_apply: bool,
+    rust_profile_image_modified: bool,
+    rust_profile_report: Option<RustProfileReport>,
     /// (kuna) The image bytes + path stashed at load for the **deferred Listing
     /// build** (the Listing/xref PR6 build-timing fix). The Listing is gated on
     /// `--option listing on`, a flag the live CLI sets AFTER `load file` (before
@@ -595,7 +652,8 @@ pub struct ConsoleProgram {
     /// Listing-consumer passes (e.g. discovered-no-return). `None` on the XML
     /// datatest path (no Listing tier), so the gated build is a structural no-op
     /// there. Empty/`None` when the listing flag is off ⇒ zero cost.
-    analysis_image: Option<(String, Vec<u8>, kuna_analysis::loader::ImportProofMemo)>,
+    analysis_image:
+        Option<(String, kuna_analysis::image_bytes::ImageBytes, kuna_analysis::loader::ImportProofMemo)>,
     /// (kuna `armframes`) The whole-image frame recovery: set before the commit,
     /// it is replayed instead of searched; after it, the record that commit made.
     arm_frames: Option<kuna_analysis::aif::kuna_framereplay::ArmFrameReplay>,
@@ -605,12 +663,9 @@ pub struct ConsoleProgram {
     /// [`commit_analysis_output`].
     ///
     /// This is **loader markup**, not an analysis pass: it is the data twin of the
-    /// funcsym stream `read_loader_symbols` already installs. Per the standing
-    /// options contract it is gated by `--option datasyms on|off` (default ON,
-    /// DIV-76), consulted at the commit via `Architecture::analysis_datasyms` —
-    /// the stream is collected at `load file` but committed at `read symbols`,
-    /// after the option lines are applied, so both CLI paths honor the flag with
-    /// no env bridge. It is installed at the analysis commit rather than eagerly
+    /// funcsym stream `read_loader_symbols` already installs. The stream is
+    /// collected at `load file` but committed at `read symbols`. It is
+    /// installed at the analysis commit rather than eagerly
     /// at bootstrap purely for *precedence*: a DWARF-described global and a
     /// detected string literal both claim their address first, and this arm only
     /// fills the addresses neither covered (which is where the imported libc
@@ -622,6 +677,9 @@ pub struct ConsoleProgram {
     /// (kuna `mzsweep`) An MS-DOS executable's relocated module and relocation
     /// words, the evidence its raw-image call sweep reads.
     mz_evidence: Option<kuna_analysis::listing::kuna_mzsweep::MzEvidence>,
+    /// Proven raw-image flow ends, entry VMA -> exclusive end (`kuna_rawextent`).
+    /// They shorten the inventory clip on ARM32 and x86 real-mode raw images.
+    flow_ends: Option<BTreeMap<u64, u64>>,
     data_name_aliases: HashMap<String, u64>,
     /// (kuna) **Caller-declared function extents**, entry VMA → byte size — what
     /// the console `function bounds <start> <end>` and the CLI
@@ -647,6 +705,15 @@ pub struct ConsoleProgram {
     /// that this address IS a function, so it outranks the section-flag test
     /// that list otherwise filters by.
     declared_entries: BTreeSet<u64>,
+    /// Sorted entries of the loader's own function symbols, before discovery
+    /// registers any: the image's declaration of where its functions start.
+    /// ISA bits are cleared.
+    loader_function_entries: Vec<u64>,
+    /// Sorted `(part, parent)` entries of the function parts a compiler
+    /// split off another function, ISA bits cleared.
+    loader_split_parts: Vec<(u64, u64)>,
+    /// The largest function size the symbol table states.
+    loader_max_size: u64,
     /// (kuna) The name `--define-function <start>[-<end>]=<name>` gave each
     /// declared entry, keyed by the same normalized VMA as
     /// [`Self::declared_entries`].
@@ -668,11 +735,16 @@ pub struct ConsoleProgram {
     /// [`Self::function_entries_canonical`] for (symbols revision, declared
     /// revision): name lookups resolve against it without regrouping the image.
     canonical_entries: std::cell::RefCell<Option<(u64, u64, Rc<Vec<FunctionEntry>>)>>,
+    /// The name index over [`Self::canonical_entries`] and `loader_aliases`,
+    /// built on the first name lookup against those entries.
+    entry_names: std::cell::RefCell<Option<(Rc<Vec<FunctionEntry>>, Rc<EntryNames>)>>,
     /// (kuna `--assert`) The caller-supplied assertions this program was loaded
     /// with, in the order they were given -- the one override plane an agent
     /// states facts through (`crate::assertions`).  Empty for every invocation
     /// that passed none, which is what keeps the plane free.
-    assertions: Vec<crate::assertions::Directive>,
+    assertions: Rc<[crate::assertions::Directive]>,
+    function_assertion_slots: Rc<[usize]>,
+    pub(crate) prototype_checks: crate::kuna_prototype_inputs::Checks,
     /// One slot per [`Self::assertions`] entry: what became of that directive.
     /// `None` until something claims it, so a directive no surface reached is
     /// still distinguishable from one that was applied.
@@ -683,8 +755,12 @@ pub struct ConsoleProgram {
     /// the decompile loop, because the drive rebuilds the `Funcdata` and the
     /// symbol-table prototype link does not survive that rebuild.
     pending_prototypes: BTreeMap<String, kuna_decomp::fspec::PrototypePieces>,
+    pending_prototype_entries: BTreeMap<Address, kuna_decomp::fspec::PrototypePieces>,
     /// Raw-input address-unit width and whether bit zero is an ARM state bit.
     raw_address_units: Option<(u64, bool)>,
+    /// (kuna) A memory map's bytes; `None` unless the program was loaded from
+    /// a memory map.
+    memory_map: Option<Arc<MappedBytes>>,
     /// (kuna) The loader's **import pointer slots** as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words, read off
     /// `ObjectLoadImage::import_slot_ranges` at bootstrap.
@@ -694,7 +770,8 @@ pub struct ConsoleProgram {
     /// point of them; the slot is still a pointer word rather than a function
     /// entry, which is what [`Self::function_entries_executable`] reads this for.
     /// Empty on the XML datatest path and for every non-PE image.
-    import_slots: Vec<(u64, u64)>,
+    import_slots: crate::kuna_importslots::ImportSlots,
+    function_address_aliases: BTreeMap<u64, u64>,
     /// (kuna, issue #666) Does this container decorate a C identifier with a
     /// leading `_` in its symbol table?
     ///
@@ -756,7 +833,7 @@ impl ConsoleProgram {
     /// The number of function symbols collected for the `readLoaderSymbols`
     /// hook.
     pub fn num_symbols(&self) -> usize {
-        self.symbols.len()
+        self.symbols.len() + self.anonymous_entries.len()
     }
 
     /// C++ `conf->getDescription()` — the load-success description line.
@@ -768,6 +845,11 @@ impl ConsoleProgram {
         self.image_metadata.as_ref()
     }
 
+    /// Whether loading selected an entry from a Mach-O kernel collection.
+    pub fn selected_fileset_entry(&self) -> bool {
+        self.selected_fileset_entry
+    }
+
     /// The loader's header-tolerance notes for this image (a section table it
     /// dropped, a DOS magic it repaired, a data-directory count it clamped), in
     /// the order they were applied. Empty for a well-formed image.
@@ -775,9 +857,48 @@ impl ConsoleProgram {
         &self.load_notes
     }
 
+    /// What became of each configured `.fid` database (see
+    /// `kuna_analysis::fid::kuna_fidapply`).
+    pub fn fid_databases(&self) -> &[kuna_analysis::fid::kuna_fidapply::FidDbReport] {
+        &self.fid_databases
+    }
+
+    /// Request one read-only observation of the next accepted image Listing.
+    pub fn request_rust_profiles(&mut self, request: RustProfileRequest) {
+        self.rust_profile_apply = false;
+        self.rust_profile_request = Some(request);
+        self.rust_profile_report = Some(RustProfileReport::unavailable());
+    }
+
+    /// Offer caller-verified trusted banks through ordinary name arbitration, once per image.
+    pub fn request_rust_signature_names(&mut self, request: RustProfileRequest) {
+        self.request_rust_profiles(request);
+        self.rust_profile_apply = true;
+    }
+
+    pub fn rust_profile_report(&self) -> Option<&RustProfileReport> {
+        self.rust_profile_report.as_ref()
+    }
+
     /// The loaded image's file name, as the loader reports it.
     fn image_path(&self) -> String {
         self.arch().translate().loader_rc().borrow().get_file_name().to_string()
+    }
+
+    /// (kuna) The image a whole-image walk reads
+    /// ([`kuna_analysis::listing::xrefs::build_in`]) for a program loaded from
+    /// a memory map: its regions, with the language's architecture and byte
+    /// order. `None` for other programs (callers with an `object::File` pass it
+    /// to the object entry points or wrap it in
+    /// [`kuna_analysis::kuna_imageview::ObjectView`]).
+    pub fn image_view(&self) -> Option<MappedView<'_>> {
+        let bytes = self.memory_map.as_ref()?;
+        let translate = self.arch().translate();
+        Some(MappedView::new(
+            bytes,
+            object_architecture(&self.arch().archid),
+            !translate.is_big_endian(),
+        ))
     }
 
     /// Scale a user-facing raw address to the engine's byte offset without
@@ -853,16 +974,23 @@ impl ConsoleProgram {
         }
     }
 
+    /// How many bytes one target address unit is: the code space's word size on
+    /// a raw image, else 1.
+    pub fn code_unit_bytes(&self) -> u64 {
+        self.raw_address_units.map_or(1, |(word_size, _)| word_size)
+    }
+
     /// Resolve a function entry address by symbol name (the `queryFunction`
     /// hook): scan the binaryimage symbols read at load.  `None` if no symbol of
     /// that name exists.
     pub fn lookup_symbol(&self, name: &str) -> Option<Address> {
+        let _load = self.arch().load_scope();
         // (kuna `symbolnamebound`) `self.symbols` carries the bounded spelling,
         // so bound the query too: `load function <name>` must accept both the
         // binary's ORIGINAL name and the one the listing renders. Idempotent, and
         // a no-op for every real name.
         let name = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(name, "::");
-        self.symbols.lookup(name).map(|s| s.addr.clone())
+        self.symbols.lookup(name).map(|s| s.addr.clone()).or_else(|| self.anonymous_address(name))
     }
 
     /// (kuna) Iterate every function symbol kuna knows for the loaded program as
@@ -877,7 +1005,7 @@ impl ConsoleProgram {
     /// caller (the decbench backend's `should_skip_function`), matching the
     /// raw-backend convention — the engine reports every function it found.
     pub fn function_entries(&self) -> impl Iterator<Item = (&str, &Address)> {
-        self.symbols.iter().map(|s| (s.name.as_str(), &s.addr))
+        self.inventory_symbols().map(|s| (s.name.as_str(), &s.addr))
     }
 
     /// (kuna, issue #197) The **canonical** whole-binary function enumeration:
@@ -932,7 +1060,9 @@ impl ConsoleProgram {
                 return Rc::clone(entries);
             }
         }
-        let entries = Rc::new(self.build_function_entries_canonical());
+        let mut entries = self.build_function_entries_canonical();
+        self.append_anonymous_entries(&mut entries);
+        let entries = Rc::new(entries);
         *self.canonical_entries.borrow_mut() = Some((key.0, key.1, Rc::clone(&entries)));
         entries
     }
@@ -940,8 +1070,9 @@ impl ConsoleProgram {
     /// Whether any symbol or loader alias is spelled exactly `name` (the
     /// spelling a name selector would match first). O(1) on the name index.
     pub(crate) fn has_symbol_spelled(&self, name: &str) -> bool {
+        let _load = self.arch().load_scope();
         let name = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(name, "::");
-        self.symbols.lookup(name).is_some()
+        (self.symbols.lookup(name).is_some() || self.anonymous_address(name).is_some())
             || self.loader_aliases.values().any(|names| names.iter().any(|alias| alias == name))
     }
 
@@ -1017,6 +1148,7 @@ impl ConsoleProgram {
             &mut entries,
             &crate::funcextent::spans(&self.sections(), &self.segments()),
         );
+        self.bound_entries_by_flow(&mut entries);
         // A caller-declared extent is an assertion, not a guess: it outranks the
         // clip everywhere the clip is reported (`declared_extents`).
         if self.has_declared_extents() {
@@ -1053,16 +1185,92 @@ impl ConsoleProgram {
         if declared > 0 {
             return declared as u64;
         }
-        let entries: Vec<u64> = self
-            .function_entries_canonical()
-            .iter()
-            .map(|e| e.addr.get_offset())
-            .collect();
-        crate::funcextent::extent_at(
+        if !self.anonymous_entries.is_empty() {
+            return self.bound_by_flow(entry, self.compact_extent_at(entry));
+        }
+        let entries = self.entry_offsets();
+        let clip = crate::funcextent::extent_at(
             entry,
             &entries,
             &crate::funcextent::spans(&self.sections(), &self.segments()),
-        )
+        );
+        self.bound_by_flow(entry, clip)
+    }
+
+    /// (kuna #1288) The clip [`Self::function_extent_at`] reports for `vma`
+    /// when the entry's flow ends before it, with the flow-bounded extent
+    /// first: `(extent, clip)`. `None` when the flow did not shorten it.
+    pub fn extent_cut_by_flow(&self, vma: u64) -> Option<(u64, u64)> {
+        let entry = self.thumb_normalized(vma);
+        if self.flow_ends.is_none() || self.declared_extent(entry) > 0 {
+            return None;
+        }
+        let clip = if self.anonymous_entries.is_empty() {
+            crate::funcextent::extent_at(
+                entry,
+                &self.entry_offsets(),
+                &crate::funcextent::spans(&self.sections(), &self.segments()),
+            )
+        } else {
+            self.compact_extent_at(entry)
+        };
+        let extent = self.bound_by_flow(entry, clip);
+        (extent < clip).then_some((extent, clip))
+    }
+
+    /// (kuna #1288) The function in front of `vma` when `vma` lies past the end
+    /// of that function's flow but short of the next function: the entry and
+    /// where its flow ends. `None` everywhere else, and on every image that
+    /// measured no flow ends.
+    pub fn flow_ended_before(&self, vma: u64) -> Option<(FunctionEntry, u64)> {
+        self.flow_ends.as_ref()?;
+        let vma = self.thumb_normalized(vma);
+        let starts = self.entry_offsets();
+        let owner = starts[..starts.partition_point(|&start| start <= vma)].last().copied()?;
+        let (extent, clip) = self.extent_cut_by_flow(owner)?;
+        let end = owner + extent;
+        if owner == vma || vma < end || vma >= owner + clip {
+            return None;
+        }
+        Some((self.find_entry_at(owner)?, end))
+    }
+
+    /// [`Self::extent_cut_by_flow`] of every entry the flow shortened, entry
+    /// VMA -> `(extent, clip)`, measured in one pass; empty on an image that
+    /// measured no flow ends.
+    pub fn extents_cut_by_flow(&self) -> BTreeMap<u64, (u64, u64)> {
+        let Some(ends) = &self.flow_ends else { return BTreeMap::new() };
+        if !self.anonymous_entries.is_empty() {
+            return ends.keys().filter_map(|&entry| Some((entry, self.extent_cut_by_flow(entry)?))).collect();
+        }
+        let entries = self.entry_offsets();
+        let spans = crate::funcextent::spans(&self.sections(), &self.segments());
+        ends.keys()
+            .filter(|&&entry| self.declared_extent(entry) == 0 && entries.binary_search(&entry).is_ok())
+            .filter_map(|&entry| {
+                let clip = crate::funcextent::extent_at(entry, &entries, &spans);
+                let extent = crate::funcextent::bound_by_flow(entry, clip, Some(entry), ends);
+                (extent < clip).then_some((entry, (extent, clip)))
+            })
+            .collect()
+    }
+
+    /// `clip` bounded by the measured flow ends (`flow_ends`), unchanged on an
+    /// image that measured none.
+    fn bound_by_flow(&self, vma: u64, clip: u64) -> u64 {
+        let Some(ends) = &self.flow_ends else { return clip };
+        let starts = self.entry_offsets();
+        let owner = starts.partition_point(|&start| start <= vma).checked_sub(1).map(|i| starts[i]);
+        crate::funcextent::bound_by_flow(vma, clip, owner, ends)
+    }
+
+    /// [`Self::bound_by_flow`] over an ascending entry list, each its own owner.
+    pub(crate) fn bound_entries_by_flow(&self, entries: &mut [FunctionEntry]) {
+        let Some(ends) = &self.flow_ends else { return };
+        for entry in entries {
+            let vma = entry.addr.get_offset();
+            entry.size = crate::funcextent::bound_by_flow(vma, entry.size, Some(vma), ends);
+        }
     }
 
     /// The canonical entries eligible for automatic whole-binary decompilation.
@@ -1135,9 +1343,9 @@ impl ConsoleProgram {
     ///
     /// The address half of the loader's import resolution
     /// (`ObjectLoadImage::import_slot_ranges`). Always false on the XML datatest
-    /// path, for a raw image, and for every non-PE object.
+    /// path and for a raw image.
     pub fn is_import_slot(&self, vma: u64) -> bool {
-        self.import_slots.iter().any(|&(lo, hi)| vma >= lo && vma < hi)
+        self.import_slots.contains(vma)
     }
 
     /// Whether `vma` may be treated as the start of a function body.
@@ -1170,12 +1378,18 @@ impl ConsoleProgram {
     /// to the raw symbol table when it declines, which on a PE import pair is
     /// the pointer slot rather than the thunk `decompile` would have picked.
     pub fn find_entry_by_name(&self, want: &str) -> Option<FunctionEntry> {
+        let _load = self.arch().load_scope();
         // (kuna `symbolnamebound`) The enumeration reports the bounded spelling,
         // so bound the query too -- a caller holding the binary's ORIGINAL name
         // must still resolve. Idempotent, so the bounded spelling resolves as
         // well, and a no-op for every real name.
         let want = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(want, "::");
-        let matches = self.entries_named(&self.function_entries_canonical(), want);
+        if self.symbols.lookup(want).is_none() {
+            if let Some(addr) = self.anonymous_address(want) {
+                return Some(self.entry_at_or_named(addr.get_offset()));
+            }
+        }
+        let matches = self.entries_named(want);
         // On a miss, the (kuna, RE-need `string-owner-function-name`) placeholder
         // fallback [`Self::resolve_entry`] takes, so the two name lookups answer
         // one name the same way.
@@ -1201,16 +1415,29 @@ impl ConsoleProgram {
     /// The canonical entries spelled `want`, plus the entry at each loader alias
     /// spelled `want` whose address no canonical entry holds yet, so a lookup
     /// sees the same candidates whether or not discovery has named that address.
-    fn entries_named(&self, entries: &[FunctionEntry], want: &str) -> Vec<FunctionEntry> {
-        let mut found = entries_spelled(entries, want);
-        for (&vma, names) in &self.loader_aliases {
-            if names.iter().any(|name| name == want)
-                && !found.iter().any(|entry| entry.addr.get_offset() == vma)
-            {
+    fn entries_named(&self, want: &str) -> Vec<FunctionEntry> {
+        let (entries, names) = self.entry_names();
+        let mut found: Vec<FunctionEntry> =
+            names.spelled(&entries, want).map(|at| entries[at].clone()).collect();
+        for vma in names.aliased(&self.loader_aliases, want) {
+            if !found.iter().any(|entry| entry.addr.get_offset() == vma) {
                 found.push(self.entry_at_or_named(vma));
             }
         }
         found
+    }
+
+    /// The canonical entries with their name index, rebuilt with them.
+    fn entry_names(&self) -> (Rc<Vec<FunctionEntry>>, Rc<EntryNames>) {
+        let entries = self.function_entries_shared();
+        if let Some((indexed, names)) = self.entry_names.borrow().as_ref() {
+            if Rc::ptr_eq(indexed, &entries) {
+                return (entries, Rc::clone(names));
+            }
+        }
+        let names = Rc::new(EntryNames::new(&entries, &self.loader_aliases));
+        *self.entry_names.borrow_mut() = Some((Rc::clone(&entries), Rc::clone(&names)));
+        (entries, names)
     }
 
     /// Drop the candidates `want` reaches only through a loader alias, when any
@@ -1246,11 +1473,21 @@ impl ConsoleProgram {
     /// Deliberately conservative: it only ever returns an entry the enumeration
     /// already knows, so an address that is not a discovered function start is
     /// still `None` and the caller keeps decompiling exactly where it was asked.
+    /// The cached inventory is address-ordered with one record per entry, so this
+    /// is a binary search, not a copy of the list per address (issue #1978).
     pub fn find_entry_at(&self, vma: u64) -> Option<FunctionEntry> {
+        let vma = if self.is_declared_entry(vma) { vma } else {
+            self.function_address_aliases.get(&vma).copied().unwrap_or(vma)
+        };
         let want = self.thumb_normalized(vma);
-        self.function_entries_canonical()
-            .into_iter()
-            .find(|e| e.addr.get_offset() == want)
+        if !self.anonymous_entries.is_empty() {
+            return self.find_compact_entry_at(want);
+        }
+        let entries = self.function_entries_shared();
+        entries
+            .binary_search_by_key(&want, |e| e.addr.get_offset())
+            .ok()
+            .map(|at| entries[at].clone())
     }
 
     /// The address `selector` resolves to: a mapped numeric address with its
@@ -1271,6 +1508,9 @@ impl ConsoleProgram {
     /// no function starting there (`docs/cli.md`, `interior_to`). The inventory
     /// is enumerated once for the whole batch.
     pub fn entries_containing(&self, vmas: &[u64]) -> Vec<Option<FunctionEntry>> {
+        if !self.anonymous_entries.is_empty() {
+            return self.compact_entries_containing(vmas);
+        }
         let entries = self.function_entries_canonical();
         vmas.iter()
             .map(|&vma| {
@@ -1293,6 +1533,7 @@ impl ConsoleProgram {
         &self,
         selector: &EntrySelector,
     ) -> Result<FunctionEntry, EntryLookupError> {
+        let _load = self.arch().load_scope();
         match selector {
             EntrySelector::Name(want) => {
                 // (kuna `symbolnamebound`) The enumeration reports the bounded
@@ -1300,9 +1541,12 @@ impl ConsoleProgram {
                 // binary's ORIGINAL name must still resolve. Idempotent, so the
                 // bounded spelling resolves as well.
                 let want = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(want, "::");
-                let entries = self.function_entries_shared();
-                let entries: &[FunctionEntry] = &entries;
-                let mut candidates = self.entries_named(entries, want);
+                if self.symbols.lookup(want).is_none() {
+                    if let Some(addr) = self.anonymous_address(want) {
+                        return Ok(self.entry_at_or_named(addr.get_offset()));
+                    }
+                }
+                let mut candidates = self.entries_named(want);
                 if candidates.is_empty() {
                     // (kuna, RE-need `string-owner-function-name`) Nothing carries
                     // that name, so read it as the placeholder it looks like: a
@@ -1318,10 +1562,11 @@ impl ConsoleProgram {
                     // image carrying both spellings answers the one it was asked.
                     if self.symbol_underscore_prefix && !want.starts_with('_') {
                         let decorated = format!("_{want}");
-                        candidates = self.entries_named(entries, &decorated);
+                        candidates = self.entries_named(&decorated);
                         self.keep_direct_candidates(&mut candidates, &decorated);
                     }
                     if candidates.is_empty() {
+                        let entries = self.function_entries_shared();
                         return Err(EntryLookupError::NotFound {
                             selector: selector.display(),
                             suggestion: nearest_spelling(&entries, want),
@@ -2148,6 +2393,7 @@ impl ConsoleProgram {
     /// `<Class>::RTTI_*` labels the `rtti` pass emits). The verification hook for
     /// the gated MSVC-RTTI recovery e2e.
     pub fn has_symbol_named(&self, full_name: &str) -> bool {
+        let _load = self.arch().load_scope();
         let db = &self.arch().symboltab;
         let (scope, base) = db.resolve_scope_from_symbol_name(full_name, "::", None);
         match scope {
@@ -2205,13 +2451,15 @@ impl ConsoleProgram {
         &mut self,
         entries: &[(String, Address)],
     ) -> KunaResult<usize> {
+        let _load = self.arch().load_scope();
         self.callwide_changed();
+        self.anonymous_symbols.take();
         let taken: std::collections::HashSet<String> =
             self.symbols.iter().map(|s| s.name.clone()).collect();
         let mut seeded = 0usize;
         for (name, addr) in entries {
             let name = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(name, "::");
-            if taken.contains(name) {
+            if taken.contains(name) || self.anonymous_address(name).is_some() {
                 continue;
             }
             if self.arch().symboltab.find_function_across_scopes(addr).is_some() {
@@ -2219,6 +2467,7 @@ impl ConsoleProgram {
             }
             let object_location = self.object_location_at(addr.get_offset());
             self.symbols.push(ProgramSymbol {
+                ordinal: 0,
                 name: name.to_string(),
                 addr: addr.clone(),
                 provenance: if object_location.is_some() {
@@ -2248,6 +2497,7 @@ impl ConsoleProgram {
     /// the table is skipped (the C++ `addFunction` no-ops on an existing match via
     /// `queryFunction`).
     pub fn read_loader_symbols(&mut self) -> KunaResult<()> {
+        let _load = self.arch().load_scope();
         self.callwide_changed();
         let type_code = self.arch().types().get_type_code()?;
         let min_size = self.arch().min_funcsymbol_size;
@@ -2256,6 +2506,7 @@ impl ConsoleProgram {
         // does not overlap `self.symbols`.
         let records: Vec<(String, Address)> =
             self.symbols.iter().map(|s| (s.name.clone(), s.addr.clone())).collect();
+        let aliases = self.function_address_aliases.clone();
         let arch = self.arch_mut();
         for (name, addr) in records {
             let (scope, basename) = arch
@@ -2266,6 +2517,10 @@ impl ConsoleProgram {
                 continue;
             }
             arch.symboltab.add_function(scope, &addr, &basename, min_size, type_code.clone())?;
+        }
+        let code = arch.manage().get_default_code_space().expect("loaded code space").clone();
+        for (alias, canonical) in aliases {
+            arch.symboltab.add_function_alias(&Address::new(code.clone(), canonical), &Address::new(code.clone(), alias))?;
         }
         Ok(())
     }
@@ -2294,7 +2549,17 @@ impl ConsoleProgram {
     }
 
     fn register_symbol_record(&mut self, name: &str, addr: Address, sole: bool) {
+        let _load = self.arch().load_scope();
         self.callwide_changed();
+        self.anonymous_symbols.take();
+        if let Some(prior) = self.anonymous_address(name) {
+            if sole || prior == addr {
+                let index = self.anonymous_entries.binary_search_by_key(
+                    &prior.get_offset(), |entry| entry.0,
+                ).unwrap();
+                self.anonymous_entries.remove(index);
+            }
+        }
         // (kuna `symbolnamebound`) Same bound as the loader stream above, so an
         // analysis-discovered or hand-mapped name agrees with the scope path the
         // symbol table nests it under.
@@ -2307,6 +2572,7 @@ impl ConsoleProgram {
         }
         let object_location = self.object_location_at(addr.get_offset());
         self.symbols.push(ProgramSymbol {
+            ordinal: 0,
             name: name.to_string(),
             addr,
             provenance: prior.unwrap_or(if object_location.is_some() {
@@ -2338,6 +2604,13 @@ impl ConsoleProgram {
         self.declared_extents.get(&vma).copied().unwrap_or(UNBOUNDED_SIZE)
     }
 
+    /// Borrow the driver and its declared bounds together for an isolated callee probe.
+    pub(crate) fn arch_and_declared_extents(&mut self) -> (&mut Architecture, impl Fn(u64) -> int4 + '_) {
+        let extents = &self.declared_extents;
+        let arch = self.arch.base_mut().expect("ConsoleProgram: Architecture base present after bootstrap");
+        (arch, move |vma| extents.get(&vma).copied().unwrap_or(UNBOUNDED_SIZE))
+    }
+
     /// Is any function extent declared for this program?  Cheap enough to gate a
     /// per-entry lookup in the inventory bulk pass.
     pub fn has_declared_extents(&self) -> bool {
@@ -2348,6 +2621,113 @@ impl ConsoleProgram {
     /// `--define-function`)?
     pub fn is_declared_entry(&self, vma: u64) -> bool {
         self.declared_entries.contains(&self.thumb_normalized(vma))
+    }
+
+    /// Record the loader's function entries and split parts, before
+    /// discovery registers any entry of its own. An undefined import's
+    /// synthetic address is no code entry.
+    fn record_loader_functions(&mut self, symbols: &[ProgramSymbol], split_parts: &[(u64, u64)]) {
+        let mut entries: Vec<u64> = symbols
+            .iter()
+            .filter(|s| s.provenance != EntryProvenance::UndefinedExternal)
+            .map(|s| self.isa_bit_cleared(s.addr.get_offset()))
+            .collect();
+        entries.sort_unstable();
+        entries.dedup();
+        let mut parts: Vec<(u64, u64)> = split_parts
+            .iter()
+            .map(|&(part, parent)| (self.isa_bit_cleared(part), self.isa_bit_cleared(parent)))
+            .collect();
+        parts.sort_unstable();
+        parts.dedup();
+        self.loader_function_entries = entries;
+        self.loader_split_parts = parts;
+    }
+
+    /// The mask that clears the ISA bit an ARM or MIPS code pointer may carry.
+    fn isa_mask(&self) -> u64 {
+        if self.description().starts_with("ARM") || self.arch().archid.starts_with("MIPS:") {
+            !1
+        } else {
+            !0
+        }
+    }
+
+    /// `vma` without the ISA bit an ARM or MIPS code pointer may carry.
+    fn isa_bit_cleared(&self, vma: u64) -> u64 {
+        vma & self.isa_mask()
+    }
+
+    /// Who declares a function at `vma`, counting `pending` as made: the
+    /// caller over the loader's symbol table. Entries discovery added are not
+    /// declarations.
+    pub(crate) fn function_declarer(&self, vma: u64, pending: Option<PendingFunction>) -> Option<Declarer> {
+        if pending.is_some_and(|p| p.entry == vma)
+            || self.declared_entries.iter().any(|&entry| self.isa_bit_cleared(entry) == vma)
+        {
+            Some(Declarer::Caller)
+        } else {
+            self.loader_function_entries.binary_search(&vma).is_ok().then_some(Declarer::Loader)
+        }
+    }
+
+    /// The `(entry, size, declarer of the size)` of every declared function
+    /// whose known extent holds `vma`, counting `pending` as made. A caller's
+    /// extent replaces the symbol table's size; an entry with neither has no
+    /// known extent.
+    ///
+    /// The symbol table's sizes are sorted by entry, so only the entries
+    /// within the largest size below `vma` are visited.
+    pub(crate) fn functions_holding(&self, vma: u64, pending: Option<PendingFunction>) -> Vec<(u64, u64, Declarer)> {
+        let mask = self.isa_mask();
+        let caller_extent = |entry: u64| match pending.filter(|p| p.entry == entry) {
+            Some(p) => p.size,
+            None => [entry, entry | 1]
+                .into_iter()
+                .filter(|&at| at & mask == entry)
+                .find_map(|at| self.declared_extents.get(&at))
+                .map(|&size| size as u64),
+        };
+        let sizes = &self.arch().func_sizes;
+        let loader_size = |entry: u64| {
+            let at = sizes.partition_point(|&(at, _)| at & mask < entry);
+            sizes.get(at).filter(|&&(at, _)| at & mask == entry).map(|&(_, size)| size)
+        };
+        let declared = self
+            .declared_entries
+            .iter()
+            .map(|&entry| entry & mask)
+            .chain(pending.map(|p| p.entry))
+            .filter_map(|entry| match caller_extent(entry) {
+                Some(size) => Some((entry, size, Declarer::Caller)),
+                None => Some((entry, loader_size(entry)?, Declarer::Loader)),
+            });
+        let below = sizes.partition_point(|&(at, _)| at & mask <= vma);
+        let symbols = sizes[..below]
+            .iter()
+            .rev()
+            .map(|&(at, size)| (at & mask, size, Declarer::Loader))
+            .take_while(|&(entry, _, _)| vma - entry < self.loader_max_size)
+            .filter(|&(entry, _, _)| caller_extent(entry).is_none());
+        let mut holders: Vec<(u64, u64, Declarer)> = declared
+            .chain(symbols)
+            .filter(|&(entry, size, _)| entry <= vma && vma - entry < size)
+            .collect();
+        holders.sort_unstable();
+        holders.dedup();
+        holders
+    }
+
+    /// Are the functions entered at `a` and `b` parts of one function: the
+    /// same entry, or split parts of the same parent?
+    pub(crate) fn same_function(&self, a: u64, b: u64) -> bool {
+        let parts = &self.loader_split_parts;
+        let roots = |entry: u64| {
+            let start = parts.partition_point(|&(part, _)| part < entry);
+            let parents = parts[start..].iter().take_while(move |&&(part, _)| part == entry);
+            std::iter::once(entry).chain(parents.map(|&(_, parent)| parent))
+        };
+        roots(a).any(|root| roots(b).any(|other| other == root))
     }
 
     /// (kuna, issue #1438) Every declared entry's byte address and how much of
@@ -2387,20 +2767,35 @@ impl ConsoleProgram {
     /// directive so the report keeps the caller's own order however the
     /// directives are later dispatched.
     pub fn set_assertions(&mut self, directives: Vec<crate::assertions::Directive>) {
+        self.arch_mut().stated_jump_targets.clear();
         if directives.iter().any(|directive| matches!(directive.body,
             crate::assertions::Body::Flow { .. }
+            | crate::assertions::Body::Callee { .. }
+            | crate::assertions::Body::CallProto { .. }
             | crate::assertions::Body::Param { func: None, .. }
             | crate::assertions::Body::Return { func: None, .. }))
         {
             self.callwide_unavailable("selected function flow or storage assertions lack a full image proof");
         }
+        self.prototype_checks = Default::default();
         self.assertion_outcomes = vec![None; directives.len()];
-        self.assertions = directives;
+        self.function_assertion_slots = directives.iter().enumerate()
+            .filter(|(_, d)| d.body.is_function_scoped() && d.body.cross_function_prototype().is_none())
+            .map(|(slot, _)| slot).collect();
+        self.assertions = directives.into();
     }
 
     /// The installed assertions, in the order they were given.
     pub fn assertions(&self) -> &[crate::assertions::Directive] {
         &self.assertions
+    }
+
+    pub(crate) fn local_directives(&self) -> crate::assertions::LocalDirectives {
+        crate::assertions::LocalDirectives { all: self.assertions.clone(), slots: self.function_assertion_slots.clone() }
+    }
+
+    pub(crate) fn assertion_applied(&self, slot: usize) -> bool {
+        self.assertion_outcomes[slot].as_ref().is_some_and(|o| o.status == "applied")
     }
 
     /// Record what became of the `i`-th directive.
@@ -2421,6 +2816,17 @@ impl ConsoleProgram {
             .collect()
     }
 
+    /// The report rows a run that decompiles nothing can settle: every
+    /// directive except the per-function ones only a decompile binds.
+    pub fn image_assertion_outcomes(&self) -> Vec<crate::assertions::Outcome> {
+        self.assertion_outcomes()
+            .into_iter()
+            .enumerate()
+            .filter(|(slot, _)| self.function_assertion_slots.binary_search(slot).is_err())
+            .map(|(_, outcome)| outcome)
+            .collect()
+    }
+
     /// Park a prototype for `func` (an `assert prototype` directive).
     pub fn set_pending_prototype(
         &mut self,
@@ -2432,7 +2838,17 @@ impl ConsoleProgram {
 
     /// The prototype parked for `func`, if any.
     pub fn pending_prototype(&self, func: &str) -> Option<&kuna_decomp::fspec::PrototypePieces> {
-        self.pending_prototypes.get(func)
+        let entry = self.resolve_entry(&EntrySelector::Name(func.to_owned())).ok();
+        self.pending_prototype_at(entry.as_ref().map(|e| &e.addr), func)
+    }
+
+    pub(crate) fn pending_prototype_at(&self, entry: Option<&Address>, name: &str) -> Option<&kuna_decomp::fspec::PrototypePieces> {
+        entry.and_then(|addr| self.pending_prototype_entries.get(addr))
+            .or_else(|| self.pending_prototypes.get(name))
+    }
+
+    pub(crate) fn remember_prototype(&mut self, target: &crate::assertions::ProtoTarget, pieces: kuna_decomp::fspec::PrototypePieces) {
+        crate::kuna_qualifiedstorage::remember(&mut self.pending_prototypes, &mut self.pending_prototype_entries, target, pieces);
     }
 
     /// Declare a function at `addr` — the in-process twin of the console
@@ -2454,12 +2870,16 @@ impl ConsoleProgram {
     /// lands on the address every later resolution of it uses
     /// ([`Self::resolve_entry`] normalizes the same way) rather than on an odd
     /// shadow entry the loads would never find.
+    ///
+    /// A declaration under which an installed `jumptable` destination would
+    /// enter another function is refused before anything changes.
     pub fn declare_function(
         &mut self,
         addr: Address,
         name: Option<&str>,
         size: int4,
     ) -> KunaResult<String> {
+        let _load = self.arch().load_scope();
         let addr = match addr.get_space() {
             Some(space) => Address::new(
                 std::rc::Rc::clone(space),
@@ -2467,6 +2887,12 @@ impl ConsoleProgram {
             ),
             None => addr,
         };
+        let pending = PendingFunction {
+            entry: self.isa_bit_cleared(addr.get_offset()),
+            size: u64::try_from(size).ok().filter(|&size| size > 0),
+        };
+        crate::jump_targets::require_declaration_keeps_cases(self, pending)
+            .map_err(|reason| KunaError::lowlevel(format!("cannot declare a function at {:#x}: {reason}", self.output_code_offset(pending.entry))))?;
         let explicit = name.map(str::to_string).filter(|n| !n.is_empty());
         let name = match &explicit {
             Some(n) => n.clone(),
@@ -2482,6 +2908,7 @@ impl ConsoleProgram {
             Some((sym, _)) => match &explicit {
                 Some(_) => {
                     arch.symboltab.rename_symbol(sym, &basename)?;
+                    install_named_call_fixup(arch, sym, &basename);
                     name
                 }
                 // Nothing asked for: keep the name the image or the analysis gave
@@ -2489,7 +2916,11 @@ impl ConsoleProgram {
                 None => arch.symboltab.symbol(sym).get_display_name().to_string(),
             },
             None => {
-                arch.symboltab.add_function(scope, &addr, &basename, min_size, type_code)?;
+                let sym =
+                    arch.symboltab.add_function(scope, &addr, &basename, min_size, type_code)?;
+                if explicit.is_some() {
+                    install_named_call_fixup(arch, sym, &basename);
+                }
                 name
             }
         };
@@ -2511,10 +2942,51 @@ impl ConsoleProgram {
         Ok(name)
     }
 
+    /// Declare the pointer word at `slot` an import of `name` -- what an import
+    /// table entry tells the loader, stated for an image whose table does not.
+    ///
+    /// The loader's own model of an import slot: a `FunctionSymbol` named `name`
+    /// at the slot, `externref` over the word (so `ActionDeindirect` binds a call
+    /// through it to that symbol), and the slot recorded as a pointer word rather
+    /// than a function body. A symbol already at the slot is renamed; the
+    /// built-in signature for `name` is parked there as `declare_function` does.
+    pub fn declare_import(&mut self, slot: Address, name: &str) -> KunaResult<String> {
+        let _load = self.arch().load_scope();
+        let Some(space) = slot.get_space().cloned() else {
+            return Err(KunaError::lowlevel("import slot has no address space"));
+        };
+        let first = slot.get_offset();
+        let ptr = self.arch().data_org().0 as u64;
+        let end = first.saturating_add(ptr);
+        let flag = kuna_decomp::varnode::varnode_flags::externref;
+        self.arch_mut().symboltab.set_property_range(flag, &slot, &Address::new(Rc::clone(&space), end));
+        crate::assertions::repaint_covered_symbols(self, &space, first, end, flag);
+        let type_code = self.arch().types().get_type_code()?;
+        let min_size = self.arch().min_funcsymbol_size;
+        let num_spaces = self.arch().manage().num_spaces() as int4;
+        let arch = self.arch_mut();
+        let (scope, basename) =
+            arch.symboltab.find_create_scope_from_symbol_name(name, "::", None, num_spaces)?;
+        let sym = match arch.symboltab.find_function_across_scopes(&slot) {
+            Some((sym, _)) => {
+                arch.symboltab.rename_symbol(sym, &basename)?;
+                sym
+            }
+            None => arch.symboltab.add_function(scope, &slot, &basename, min_size, type_code)?,
+        };
+        install_named_call_fixup(arch, sym, &basename);
+        self.import_slots.insert(first, end);
+        self.register_symbol(name, slot.clone());
+        self.declared_revision = next_revision();
+        self.seed_declared_libc_prototype(name, &slot);
+        Ok(name.to_string())
+    }
+
     /// Ensure a `FunctionSymbol` exists at `addr` without asserting that the
     /// address has a body. Used by an addressed CLI run that needs a symbol for
     /// prototype directives before selection.
     pub fn ensure_function_symbol(&mut self, addr: Address) -> KunaResult<String> {
+        let _load = self.arch().load_scope();
         let addr = match addr.get_space() {
             Some(space) => Address::new(
                 std::rc::Rc::clone(space),
@@ -2552,13 +3024,11 @@ impl ConsoleProgram {
     /// by-name query answers out of the global scope, which is the wrong symbol
     /// whenever two share a spelling (an import thunk and its IAT slot).
     ///
-    /// A silent no-op when the option is off, when neither table knows the name, or
-    /// when the declaration named an entry that already carries a locked prototype
-    /// from a stronger source.
+    /// A silent no-op when neither table knows the name, or when the declaration
+    /// named an entry that already carries a locked prototype from a stronger
+    /// source.
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) {
-        if !self.arch().analysis_declaredlibcproto {
-            return;
-        }
+        if self.mips_library_vetoes.contains(&addr.get_offset()) { return; }
         let (_addr_size, word_size) = self.arch().data_org();
         // The layout is the load-time pass's decision, not a fresh one: only an
         // image whose own target gate passed may be handed the glibc field
@@ -2637,6 +3107,7 @@ impl ConsoleProgram {
     /// Add a successfully applied byte overlay to the deferred walk, clipped
     /// to executable mappings. Unwritten virtual tails remain outside its ranges.
     pub(crate) fn note_materialized_bytes(&mut self, addr: &Address, size: usize) {
+        self.rust_profile_image_modified = true;
         self.callwide_unavailable("effective byte overlays require a new complete image proof");
         if self.pending_entry_thumb.is_none()
             || !self.analysis_code_space.as_ref().zip(addr.get_space())
@@ -2663,6 +3134,99 @@ impl ConsoleProgram {
         }
     }
 
+    /// Flag each installed function a no-return fact names.
+    fn mark_no_return(&mut self, facts: &[kuna_analysis::pass::NoReturnFact]) {
+        let Some(code_space) = self.analysis_code_space.clone() else {
+            return;
+        };
+        for fact in facts {
+            let addr = Address::new(Rc::clone(&code_space), fact.addr);
+            let sid = self.arch().symboltab.find_function_across_scopes(&addr).map(|(sid, _)| sid);
+            if let Some(sid) = sid {
+                self.arch_mut().symboltab.set_function_no_return(sid, true);
+            }
+        }
+    }
+
+    fn raw_discovery(
+        &self,
+        code_space: &Rc<AddrSpace>,
+        for_fid: bool,
+        mut assertion_roots: BTreeSet<u64>,
+        declared: &[u64],
+    ) -> RawDiscovery {
+        let exec = subtract_spans(
+            self.sections()
+                .into_iter()
+                .filter(|(_, _, flags)| {
+                    flags & section_flags::CODE != 0 && flags & section_flags::NOLOAD == 0
+                })
+                .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
+                .collect(),
+            &self.raw_excluded_spans,
+        );
+        let seeds: Vec<u64> =
+            self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
+        assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
+        let declared: Vec<u64> = declared.iter().copied()
+            .filter(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)))
+            .collect();
+        let arch = self.arch();
+        let translate = arch.translate();
+        // Keep speculative discovery from changing the context used to hash an
+        // entry. An explicit ARM ISA selects the raw ARM32 path, which decodes
+        // in discarded scopes and returns its modes as paints, so TMode stays
+        // writable for its candidate walk.
+        let _scope = if for_fid { translate.decode_context_scope() } else { None };
+        kuna_analysis::listing::kuna_rawdiscover::discover(
+            arch, translate, code_space, &exec, &seeds, assertion_roots, &declared,
+            self.mz_evidence.as_ref(),
+        )
+    }
+
+    /// Apply raw ARM32 discovery's mode paints in a context scope that drops
+    /// them again, so a read such as FID decodes as the decompiler will.
+    pub fn raw_mode_scope(
+        &self,
+        mode_paints: &[kuna_analysis::pass::ContextPaint],
+    ) -> Option<kuna_sleigh::kuna_contextscope::ContextScope<'_>> {
+        if mode_paints.is_empty() {
+            return None;
+        }
+        let code_space = self.analysis_code_space.as_ref()?;
+        let arch = self.arch();
+        let scope = arch.translate().context_scope()?;
+        for paint in mode_paints {
+            let begin = Address::new(Rc::clone(code_space), paint.addr);
+            let _ = arch.with_context_db_mut(|db| match paint.end {
+                Some(end) => {
+                    let end = Address::new(Rc::clone(code_space), end);
+                    db.set_variable_region(paint.var.as_bytes(), &begin, &end, paint.value)
+                }
+                None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
+            });
+        }
+        Some(scope)
+    }
+
+    /// Obtain the raw discovery partition for read-only FID lookup before commit,
+    /// with the mode paints to hash it under ([`Self::raw_mode_scope`]).
+    pub fn pending_raw_listing_for_fid(
+        &self,
+    ) -> KunaResult<(Listing, Vec<kuna_analysis::pass::ContextPaint>)> {
+        if self.container != ProgramContainer::Raw || self.mz_evidence.is_some()
+            || self.memory_map.is_some()
+        {
+            return Err(KunaError::lowlevel("FID raw discovery requires a headerless image"));
+        }
+        let code_space = self.analysis_code_space.as_ref()
+            .ok_or_else(|| KunaError::lowlevel("no pending raw code space"))?;
+        let found = self.raw_discovery(code_space, true, BTreeSet::new(), &[]);
+        let listing = found.listing
+            .ok_or_else(|| KunaError::lowlevel("no pending raw entries to discover"))?;
+        Ok((listing, found.mode_paints))
+    }
+
     /// (kuna `rawdiscover`) Extend [`Self::pending_synthetic_entries`] with every
     /// function the headerless-image discovery finds: the targets of every direct
     /// call in the executable bytes, plus the direct-call closure of those and
@@ -2672,37 +3236,63 @@ impl ConsoleProgram {
     /// `--entry` addresses, and the synthetic `CODE` section it publishes for
     /// the whole file. A seed is never dropped, so the inventory can only grow;
     /// an image whose bytes hold no direct call returns unchanged.
-    fn discover_raw_entries(&mut self) {
+    ///
+    /// (kuna #1288) The DOS exits of a real-mode image are parked for the flow,
+    /// and the functions they make no-return are returned for the caller to
+    /// mark once the entries are installed.
+    fn discover_raw_entries(
+        &mut self,
+        flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
+        mode_paints: &mut Vec<kuna_analysis::pass::ContextPaint>,
+    ) -> Vec<kuna_analysis::pass::NoReturnFact> {
         let Some(code_space) = self.analysis_code_space.clone() else {
-            return;
+            return Vec::new();
         };
-        let exec: Vec<(u64, u64)> = self
-            .sections()
-            .into_iter()
-            .filter(|(_, _, flags)| flags & section_flags::CODE != 0)
-            .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
+        let fid_db = if self.arch().analysis_listing && self.arch().analysis_fid
+            && self.mz_evidence.is_none()
+            && self.memory_map.is_none()
+        {
+            kuna_analysis::fid::configured_database_path()
+        } else {
+            None
+        };
+        let (assertion_roots, declared) = if is_arm32_language(&self.arch().archid) {
+            crate::assertions::raw_extent_roots(self, flags)
+        } else {
+            (BTreeSet::new(), Vec::new())
+        };
+        let mut found = self.raw_discovery(&code_space, fid_db.is_some(), assertion_roots, &declared);
+        if let Some(path) = fid_db {
+            // Entry-only ARM32 declarations consume the partition for their
+            // extents; FID then hashes the ordinary partition, as `fid query` does.
+            let listing = match found.listing.take() {
+                Some(listing) => Some(listing),
+                None => self.raw_discovery(&code_space, true, BTreeSet::new(), &declared).listing,
+            };
+            if let Some(listing) = listing {
+                let mut out = {
+                    let _modes = self.raw_mode_scope(&found.mode_paints);
+                    kuna_analysis::fid::FidPass::run_raw(self.arch(), &listing, &path)
+                };
+                out.sanitize_names(kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode());
+                self.pending_analysis.push(("fid", out));
+            }
+        }
+        let known: BTreeSet<u64> = self.pending_synthetic_entries.iter()
+            .map(|addr| addr.get_offset())
             .collect();
-        let seeds: Vec<u64> =
-            self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
-        let known: BTreeSet<u64> = seeds.iter().copied().collect();
-        let found = {
-            let arch = self.arch();
-            let mz = self.mz_evidence.as_ref().filter(|_| arch.analysis_mzsweep);
-            kuna_analysis::listing::kuna_rawdiscover::discover(
-                arch,
-                arch.translate(),
-                &code_space,
-                &exec,
-                &seeds,
-                mz,
-            )
-        };
-        for vma in found {
+        for &vma in &found.entries {
             if known.contains(&vma) {
                 continue;
             }
             self.pending_synthetic_entries.push(Address::new(Rc::clone(&code_space), vma));
         }
+        self.flow_ends = found.flow_ends;
+        *mode_paints = found.mode_paints;
+        let arch = self.arch_mut();
+        arch.dos_exit_sites = found.dos_exits.sites;
+        arch.kuna_raw_thumb_call_returns = found.call_returns;
+        found.dos_exits.noreturn
     }
 
     /// (kuna) Commit the stashed per-pass analysis facts, gated by the per-pass
@@ -2727,89 +3317,155 @@ impl ConsoleProgram {
     /// `arch.analysis_listing` is on, the stashed image bytes are re-parsed, the
     /// Listing is built, and the enabled Listing-consumer passes run; their
     /// defensively re-gated facts merge into the same `merged` output committed
-    /// below. With Listing off, this whole block is skipped.
+    /// below. Fast inventory or an explicit Rust profile request can also need
+    /// this Listing while the ordinary Listing-consumer gates remain off.
     pub fn commit_pending_analysis(&mut self) -> KunaResult<()> {
+        self.commit_pending_analysis_with_raw_extent_roots(&mut std::iter::empty())
+    }
+
+    /// Commit, using declared ARM32 raw entry points only to measure otherwise
+    /// unknown natural extents. The caller still applies its declarations
+    /// after commit, in the normal order.
+    pub fn commit_pending_analysis_with_raw_extent_roots(
+        &mut self,
+        flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
+    ) -> KunaResult<()> {
+        let _load = self.arch().load_scope();
+        let rust_profile_request = self.rust_profile_request.take();
+        let apply_rust_names = std::mem::take(&mut self.rust_profile_apply);
+        if apply_rust_names && (self.rust_profile_image_modified || self.analysis_image.is_none()) {
+            return Err(KunaError::lowlevel("Rust signature application requires an unmodified object image before its analysis commit"));
+        }
+        let mut raw_mode_paints = Vec::new();
         if !self.pending_synthetic_entries.is_empty() {
             // (kuna `rawdiscover`) A headerless image reaches this point holding
             // only the `--entry` addresses the caller typed, because the
             // object-file discovery tier below declines without an
             // `object::File`. Discover the rest first, so the entries it finds
             // are named and installed by the same loop.
-            if self.container == ProgramContainer::Raw && self.arch().analysis_rawdiscover {
-                self.discover_raw_entries();
-            }
+            let dos_noreturn = if self.container == ProgramContainer::Raw {
+                self.discover_raw_entries(flags, &mut raw_mode_paints)
+            } else {
+                Vec::new()
+            };
             let entries = std::mem::take(&mut self.pending_synthetic_entries);
-            let symbols = entries
-                .into_iter()
-                .map(|addr| ProgramSymbol {
-                    name: self.arch().name_function(&addr),
+            let raw_names = std::mem::take(&mut self.pending_entry_names);
+            let table_names = std::mem::take(&mut self.pending_table_names);
+            let mut names: BTreeMap<u64, String> = BTreeMap::new();
+            let mut used_names: BTreeMap<String, u64> = BTreeMap::new();
+            if !raw_names.is_empty() || !table_names.is_empty() {
+                let mode = kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode();
+                let sanitize = |raw: &str| {
+                    let clean =
+                        kuna_decomp::kuna_symbolnamechars::sanitize_symbol_name(raw, mode);
+                    kuna_decomp::kuna_symbolnamebound::bound_scope_path(&clean, "::").into_owned()
+                };
+                for (offset, raw) in raw_names {
+                    let bounded = sanitize(&raw);
+                    if let Some(&other) = used_names.get(&bounded) {
+                        return Err(KunaError::lowlevel(format!(
+                            "memory map: entries 0x{:x} and 0x{:x} both sanitize to {bounded:?}",
+                            self.output_code_offset(other),
+                            self.output_code_offset(offset),
+                        )));
+                    }
+                    used_names.insert(bounded.clone(), offset);
+                    names.insert(offset, bounded);
+                }
+                for (offset, raw) in table_names {
+                    let bounded = sanitize(&raw);
+                    if !names.contains_key(&offset) && !used_names.contains_key(&bounded) {
+                        used_names.insert(bounded.clone(), offset);
+                        names.insert(offset, bounded);
+                    }
+                }
+            }
+            let mut symbols = Vec::with_capacity(entries.len());
+            for addr in entries {
+                let offset = addr.get_offset();
+                let name = match names.remove(&offset) {
+                    Some(explicit) => explicit,
+                    None => {
+                        let base = self.arch().name_function(&addr);
+                        let mut candidate = base.clone();
+                        let mut suffix = 2u32;
+                        while used_names.contains_key(&candidate) {
+                            candidate = format!("{base}_{suffix}");
+                            suffix += 1;
+                        }
+                        used_names.insert(candidate.clone(), offset);
+                        candidate
+                    }
+                };
+                symbols.push(ProgramSymbol {
+                    ordinal: 0,
+                    name,
                     addr,
                     object_location: None,
                     binding: None,
                     provenance: EntryProvenance::Mapped,
-                })
-                .collect::<Vec<_>>();
+                });
+            }
             for symbol in symbols {
                 self.symbols.push(symbol);
             }
             self.read_loader_symbols()?;
+            self.mark_no_return(&dos_noreturn);
         }
         // (kuna `entrythumbflow`) The entry-reachable Thumb walk, taken out of
         // the pending slot BEFORE it runs so a failure cannot leave it armed for
         // the next commit. Its paints join the gated stash under their own id.
         if let Some(pending) = self.pending_entry_thumb.take() {
-            if self.arch().analysis_entrythumbflow {
-                let code_space = self.analysis_code_space.clone().ok_or_else(|| {
-                    KunaError::lowlevel("no code space for the deferred entry context walk")
-                })?;
-                // Only enabled load-time passes can supply no-return facts
-                // to this walk, just as at the later Listing and fact commit.
-                let noreturn: Vec<u64> = self
-                    .pending_analysis
-                    .iter()
-                    .filter(|(id, _)| analysis_pass_enabled(self.arch(), id))
-                    .flat_map(|(_, out)| out.noreturn.iter().map(|fact| fact.addr))
-                    .collect();
-                let flow = kuna_analysis::listing::kuna_entrythumbflow::entry_thumb_flow(
-                    self.arch(),
-                    &code_space,
-                    &pending.executable_ranges,
-                    pending.entry,
-                    &noreturn,
-                )?;
-                if flow.truncated {
-                    let path = self.image_path();
-                    kuna_base::notes::say_once(
-                        &path,
-                        &format!(
-                            "[kuna entrythumbflow] {path}: the Thumb context walk from the entry stopped at {} instructions; code it did not reach decodes as A32 (use --isa thumb for a wholly Thumb image)",
-                            kuna_analysis::listing::kuna_entrythumbflow::MAX_INSTRUCTIONS
+            let code_space = self.analysis_code_space.clone().ok_or_else(|| {
+                KunaError::lowlevel("no code space for the deferred entry context walk")
+            })?;
+            // Only enabled load-time passes can supply no-return facts
+            // to this walk, just as at the later Listing and fact commit.
+            let noreturn: Vec<u64> = self
+                .pending_analysis
+                .iter()
+                .filter(|(id, _)| analysis_pass_enabled(self.arch(), id))
+                .flat_map(|(_, out)| out.noreturn.iter().map(|fact| fact.addr))
+                .collect();
+            let flow = kuna_analysis::listing::kuna_entrythumbflow::entry_thumb_flow(
+                self.arch(),
+                &code_space,
+                &pending.executable_ranges,
+                pending.entry,
+                &noreturn,
+            )?;
+            if flow.truncated {
+                let path = self.image_path();
+                kuna_base::notes::say_once(
+                    &path,
+                    &format!(
+                        "[kuna entrythumbflow] {path}: the Thumb context walk from the entry stopped at {} instructions; code it did not reach decodes as A32 (use --isa thumb for a wholly Thumb image)",
+                        kuna_analysis::listing::kuna_entrythumbflow::MAX_INSTRUCTIONS
+                    ),
+                );
+            }
+            if !flow.paints.is_empty() {
+                // Written to the database NOW, not only stashed: the deferred
+                // Listing consumers below decode the same bytes before the
+                // stash is committed, and on a PE they would read Thumb code
+                // as A32. The stash still carries the facts so the commit's
+                // record and replay are complete.
+                for paint in &flow.paints {
+                    let begin = Address::new(Rc::clone(&code_space), paint.addr);
+                    let end = paint.end.map(|end| Address::new(Rc::clone(&code_space), end));
+                    self.arch().with_context_db_mut(|db| match end {
+                        Some(end) => db.set_variable_region(
+                            paint.var.as_bytes(),
+                            &begin,
+                            &end,
+                            paint.value,
                         ),
-                    );
+                        None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
+                    })?;
                 }
-                if !flow.paints.is_empty() {
-                    // Written to the database NOW, not only stashed: the deferred
-                    // Listing consumers below decode the same bytes before the
-                    // stash is committed, and on a PE they would read Thumb code
-                    // as A32. The stash still carries the facts so the commit's
-                    // record and replay are complete.
-                    for paint in &flow.paints {
-                        let begin = Address::new(Rc::clone(&code_space), paint.addr);
-                        let end = paint.end.map(|end| Address::new(Rc::clone(&code_space), end));
-                        self.arch().with_context_db_mut(|db| match end {
-                            Some(end) => db.set_variable_region(
-                                paint.var.as_bytes(),
-                                &begin,
-                                &end,
-                                paint.value,
-                            ),
-                            None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
-                        })?;
-                    }
-                    let mut output = kuna_analysis::pass::AnalysisOutput::default();
-                    output.context_paints = flow.paints;
-                    self.pending_analysis.push(("entrythumbflow", output));
-                }
+                let mut output = kuna_analysis::pass::AnalysisOutput::default();
+                output.context_paints = flow.paints;
+                self.pending_analysis.push(("entrythumbflow", output));
             }
         }
         // A TE image has no `object::File`, so the discovery tier cannot run
@@ -2825,7 +3481,9 @@ impl ConsoleProgram {
                 ),
             );
         }
-        if self.pending_analysis.is_empty() && self.loader_data_objects.is_empty() {
+        if self.pending_analysis.is_empty() && self.loader_data_objects.is_empty()
+            && rust_profile_request.is_none()
+        {
             // Drop the deferred-Listing stash too: nothing to commit against, and
             // a session with no analysis tier (XML path) must not build a Listing.
             self.analysis_image = None;
@@ -2858,6 +3516,7 @@ impl ConsoleProgram {
         // Filter by the per-pass enable flags (default-on, set by the user's
         // `--option <id> on|off`), then merge the survivors in pass order.
         let mut merged = kuna_analysis::pass::AnalysisOutput::default();
+        let mut zero_size_data_names = Vec::new();
         let mut input_context_paints = Vec::new();
         for (id, out) in pending {
             if id == "input_isa" {
@@ -2875,6 +3534,7 @@ impl ConsoleProgram {
         // `--option` flag (now in effect). Default-off (both) ⇒ skipped ⇒ zero cost.
         // Real-object path only (the XML path stashes no image). The stash is consumed
         // once and shared by both deferred passes.
+        let mut android_calls = None;
         let want_listing = self.arch().analysis_listing;
         let want_fast_funcdisc = self.arch().analysis_fast_funcdisc;
         let want_operand_refs = self.arch().analysis_operand_refs;
@@ -2883,39 +3543,40 @@ impl ConsoleProgram {
         // because it decodes, but because its gate is only known now. Registered at
         // load it swept the whole image on every binary and was discarded whenever
         // the gate was off (the default). See `passes::run_deferred_entry_passes`.
-        let want_funcstart_patterns = self.arch().analysis_funcstart_patterns;
-        let want_coldentry = self.arch().analysis_coldentry;
-        if (want_listing
-            || want_fast_funcdisc
-            || want_operand_refs
-            || want_wide32_alone
-            || want_funcstart_patterns
-            || want_coldentry)
-            && self.analysis_image.is_some()
-        {
-            let analysis_target = self.arch.arch_id().to_string();
+        if self.analysis_image.is_some() {
             if let Some((path, bytes, import_proofs)) = self.analysis_image.take() {
+                let profile_request = if rust_profile_request.is_some() {
+                    match RustProfileReport::reject_unsupported(&bytes) {
+                        Some(report) => {
+                            if apply_rust_names {
+                                return Err(KunaError::lowlevel("unsupported image: Rust signature application requires a linked little-endian x86-64 ELF image"));
+                            }
+                            self.rust_profile_report = Some(report);
+                            None
+                        }
+                        None => rust_profile_request.as_ref(),
+                    }
+                } else {
+                    None
+                };
                 let _import_proofs =
                     kuna_analysis::loader::ImportProofScope::resume(&bytes, Some(import_proofs));
-                // A throwaway loadimage just to satisfy the pass contracts (their
-                // `image` arg is unused — the decode reads through `translate`); a
-                // parse failure makes the deferred step a graceful no-op.
-                if let Ok(image) = ObjectLoadImage::from_bytes_silent_with_target(
-                    &path,
-                    &bytes,
-                    &analysis_target,
-                )
-                {
+                if self.arch().android_jni {
+                    android_calls = crate::kuna_androidjni::collect(self.arch(), &bytes, &mut merged)?;
+                }
+                let image_path = std::path::Path::new(&path);
+                let image_path = image_path.exists().then_some(image_path);
                     // Deferred entry-discovery passes FIRST: their entries must be
                     // in `merged` before `committed_entry_seeds` is read below, which
                     // is what hands the load-time inventory to the Listing walk as
                     // extra roots (`armdiscseed`).
-                    if want_funcstart_patterns || want_coldentry {
+                    {
                         let arch = self.arch();
-                        let entry_out = kuna_analysis::passes::run_deferred_entry_passes(
+                        let entry_out =
+                            kuna_analysis::passes::run_deferred_entry_passes_without_image(
                             &bytes,
-                            &image,
                             arch,
+                            image_path,
                             &|id| analysis_pass_enabled(arch, id),
                         );
                         for (_, out) in entry_out {
@@ -2926,7 +3587,7 @@ impl ConsoleProgram {
                     // on the matching option. The call-fixup seed list is the names
                     // the load-time pass flagged resolved to addresses via the
                     // (already installed) symbol table.
-                    if want_listing || want_fast_funcdisc {
+                    if want_listing || want_fast_funcdisc || profile_request.is_some() {
                         let mut committed_entry_seeds = merged.entries.clone();
                         committed_entry_seeds.sort_unstable();
                         committed_entry_seeds.dedup();
@@ -2946,9 +3607,17 @@ impl ConsoleProgram {
                         // share it takes is released with the plan, before any
                         // later writer of the loader's bytes.
                         let plan = kuna_analysis::listing::WalkPlan::from_env(arch);
-                        let consumer_out = kuna_analysis::passes::run_listing_consumers_replaying(
+                        let mut rust_report = None;
+                        let mut observe_rust = |file: &object::File<'_>, listing: &kuna_analysis::listing::Listing| {
+                            if let Some(request) = profile_request {
+                                rust_report = Some(request.evaluate(file, listing));
+                            }
+                        };
+                        let observer = profile_request.map(|_| {
+                            &mut observe_rust as &mut dyn FnMut(&object::File<'_>, &kuna_analysis::listing::Listing)
+                        });
+                        let consumer_out = kuna_analysis::passes::run_listing_consumers_replaying_observed(
                             &bytes,
-                            &image,
                             arch,
                             arch.translate(),
                             &noreturn_seed_addrs,
@@ -2957,7 +3626,20 @@ impl ConsoleProgram {
                             &merged.fde_interior_entries,
                             &plan,
                             self.arm_frames.as_ref(),
+                            observer,
                         );
+                        if profile_request.is_some() {
+                            let report = rust_report.unwrap_or_else(|| RustProfileReport::unavailable_for(&bytes));
+                            if apply_rust_names {
+                                let profile = report.report.as_ref().ok_or_else(|| KunaError::lowlevel(
+                                    report.error.as_deref().unwrap_or("Rust signature profile is unavailable")))?;
+                                let mut names = kuna_analysis::pass::AnalysisOutput::default();
+                                names.fid_names = profile.agreed_names().map_err(KunaError::lowlevel)?;
+                                names.sanitize_names(kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode());
+                                merged.merge(names);
+                            }
+                            self.rust_profile_report = Some(report);
+                        }
                         for (id, mut out) in consumer_out {
                             if let Some(record) = out.arm_frames.take() {
                                 self.arm_frames = Some(record);
@@ -2974,16 +3656,19 @@ impl ConsoleProgram {
                     // data references it needs). Its facts go through the existing
                     // string/readonly commit arms.
                     if want_operand_refs {
-                        let out = kuna_analysis::passes::run_operand_refs(
-                            &bytes,
-                            &image,
-                            self.arch(),
-                        );
+                        let out =
+                            kuna_analysis::passes::run_operand_refs(&bytes, self.arch());
                         merged.merge(out);
                     } else if want_wide32_alone {
-                        merged.merge(kuna_analysis::passes::run_wide_strings32(&bytes, &image, self.arch()));
+                        merged.merge(kuna_analysis::passes::run_wide_strings32(
+                            &bytes,
+                            self.arch(),
+                        ));
                     }
-                }
+                    if merged.fid_names.iter().any(|m| m.by_signature) {
+                        zero_size_data_names =
+                            kuna_analysis::flirt::kuna_elf_data_names::zero_size_data_names(&bytes);
+                    }
             }
         } else {
             // Both deferred passes off: drop the stash (no deferred build).
@@ -3006,6 +3691,7 @@ impl ConsoleProgram {
             &mut merged.entries,
             &fde_bodies,
         );
+        self.arch_mut().kuna_function_bodies = fde_bodies;
         // (kuna, `coldentry`) The FDE-interior entries a multi-entry `.cold`
         // fragment is jumped into at, added past the suppression above.
         let cold_entries = std::mem::take(&mut merged.fde_interior_entries);
@@ -3014,8 +3700,16 @@ impl ConsoleProgram {
         // terms: see `suppress_pdb_interior_entries`.
         suppress_pdb_interior_entries(self.arch(), &code_space, &mut merged);
         merged.context_paints.extend(input_context_paints);
-        let committed = commit_analysis_output(self, &code_space, merged);
+        merged.context_paints.extend(raw_mode_paints);
+        self.fid_databases = std::mem::take(&mut merged.fid_databases);
+        let committed = commit_analysis_output(self, &code_space, merged, zero_size_data_names);
         self.stash_float_scan();
+        if let Some(pending) = android_calls {
+            if committed.is_ok() {
+                let facts = pending.finish(self.arch());
+                self.arch_mut().android_calls = Rc::new(facts);
+            }
+        }
         committed
     }
 
@@ -3051,7 +3745,7 @@ impl ConsoleProgram {
 /// pass emits, or a function already in the symbol table. The walk from that start
 /// decodes through `arch`'s translator and does not fall through a call the
 /// decompiler will treat as no-return: a no-return fact this commit applies, a
-/// function already flagged no-return, or (under `noreturn_extern_match`) a callee
+/// function already flagged no-return, or (under `noreturn_known`) a callee
 /// whose name is on the known no-return list.
 fn suppress_pdb_interior_entries(
     arch: &Architecture,
@@ -3064,8 +3758,7 @@ fn suppress_pdb_interior_entries(
     if bodies.is_empty() {
         return;
     }
-    let cpp_symbols: &[kuna_analysis::pass::SymFact] =
-        if arch.analysis_cppproto { &merged.cpp_dwarf.symbols } else { &[] };
+    let cpp_symbols: &[kuna_analysis::pass::SymFact] = &merged.cpp_dwarf.symbols;
     let mut named: Vec<(u64, String)> = merged
         .symbols
         .iter()
@@ -3089,7 +3782,7 @@ fn suppress_pdb_interior_entries(
     let no_return = |target: u64| {
         noreturn.binary_search(&target).is_ok()
             || arch.symboltab.function_is_no_return_across_scopes(&at(target))
-            || (arch.noreturn_extern_match
+            || (arch.analysis_noreturn_known
                 && (names_at(target).any(is_known_noreturn_name)
                     || arch
                         .symboltab
@@ -3106,17 +3799,15 @@ fn suppress_pdb_interior_entries(
         )
         .ok()?;
         let classified = kuna_analysis::listing::classify::classify(&insn.ops, vma, insn.len);
-        let (calls, jumps) = if classified.flow.is_call {
-            (classified.flows, Vec::new())
-        } else {
-            (Vec::new(), classified.flows)
-        };
+        let fall_through = classified.fall_through;
+        let is_call = classified.flow.is_call;
+        let (calls, jumps) = classified.into_calls_and_branches();
         Some(kuna_analysis::pdb::kuna_pdbinterior::InsnFlow {
             len: insn.len,
-            fall_through: classified.fall_through,
+            fall_through,
             jumps,
             calls,
-            is_call: classified.flow.is_call,
+            is_call,
         })
     };
     kuna_analysis::pdb::kuna_pdbinterior::suppress_owned_interior_entries(
@@ -3128,6 +3819,28 @@ fn suppress_pdb_interior_entries(
     );
 }
 
+/// Tag the function `sid` with the cspec or kuna call-fixup whose `<target>`
+/// matches `name`, unless it already carries one.
+fn install_named_call_fixup(
+    arch: &mut Architecture,
+    sid: kuna_decomp::database::SymbolId,
+    name: &str,
+) {
+    let map = kuna_analysis::callfixup::target_fixup_map(arch);
+    let Some(fixup_name) = kuna_analysis::callfixup::call_fixup_name_for_function(name, &map)
+    else {
+        return;
+    };
+    let injectid = arch
+        .pcodeinjectlib
+        .base
+        .get_payload_id(kuna_decomp::pcodeinject::CALLFIXUP_TYPE, fixup_name.as_bytes());
+    if injectid < 0 || arch.symboltab.function_inject_id_for_symbol(sid) >= 0 {
+        return;
+    }
+    arch.symboltab.set_function_inject_id(sid, injectid);
+}
+
 /// (kuna) Read a `kuna_analysis` pass's per-run enable flag off the
 /// [`Architecture`] by the pass's `AnalysisPass::id`. An unknown id defaults to
 /// enabled (a new pass with no registered gate still runs — fail-open, additive).
@@ -3135,17 +3848,23 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
     match pass_id {
         "armframes" => arch.analysis_listing && arch.analysis_funcstart_patterns && arch.analysis_armframes,
         "noreturn_known" => arch.analysis_noreturn_known,
+        "gonoreturn" => arch.analysis_noreturn_known,
         // (kuna) PE/Mach-O import-slot call binding — typed-slot `externref`
         // paint plus PE-only Win32 no-return names, committed only when enabled.
-        "peimportcall" => arch.analysis_peimportcall,
         // Metadata alone has no output effect; the live flow option gates its use.
         "ppc32_pic_slots" => true,
-        "libproto" => arch.analysis_libproto,
+        // (kuna) ARM32 literal-pool extents: a fact of the Listing, consumed at
+        // flow time only when `funcboundflow` is on, which may be set after the
+        // commit; so the fact is always parked.
+        "poolextents" => true,
+        // (kuna) ELF GOT data imports: the slot names + externref paint exist only
+        // to let `importdata` render a read through the slot, so they share its gate.
+        "elfgotimports" => arch.import_data,
+        "machodataslots" => arch.import_data,
         // (kuna) The measured libc signature extension — the ~200 prototypes the
         // 27-entry base table does not carry, seeded onto IMPORTED names only. The
         // facts are computed at LOAD and COMMITTED only when this gate is on, so
         // `off` renders exactly what the base table alone renders.
-        "libcsigs" => arch.analysis_libcsigs,
         "libgccsigs" => arch.analysis_libgccsigs,
         // (kuna) The LOAD-TIME format-string resolver — a Listing consumer whose
         // per-call-site overrides are computed at the deferred commit point and
@@ -3156,12 +3875,12 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // `.gdt` stand-in, seeded onto IMPORTED API names only and keyed by entry
         // address. Facts computed at LOAD, COMMITTED only when this gate is on, so
         // `off` renders exactly what no Win32 prototype at all renders.
-        "win32sigs" => arch.analysis_win32sigs,
         "strings" => arch.analysis_strings,
         // (kuna `fatstr`) The Rust `&str`-record string pass — gated on the SAME
         // option mode the engine's (ptr,len) literal rule reads, so one option
         // governs both recognizers; `off` (0) drops the bounded facts here.
         "fatstrrecords" => arch.fat_str != 0,
+        "panicloc" => arch.analysis_panicloc,
         "entry_disc" => arch.analysis_entry_disc,
         // (kuna) `.eh_frame` LSDA landing-pad discovery (GccExceptionAnalyzer) — a
         // standalone stashed pass whose facts (the exception landing pads) are
@@ -3169,23 +3888,24 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // (output-changing: adds entries), so a default run never commits them and
         // the discovery set is byte-identical to FDE-pcBegin-only.
         "eh_frame_full" => arch.analysis_eh_frame_full,
+        // (kuna) Mach-O `__unwind_info` function-start discovery — facts computed
+        // at LOAD, COMMITTED only when this gate is on. Default-off (output-
+        // changing: adds entries), so a default run is byte-identical and an image
+        // carrying `LC_FUNCTION_STARTS` gains nothing (the starts are a subset).
+        "unwindstarts" => arch.analysis_unwindstarts,
         // (kuna) PE CRT entry-function prototype recovery — a standalone stashed pass
         // whose one prototype is computed at LOAD but COMMITTED only when this gate
         // is on. Default-ON; off renders the `void(void)` form exactly.
-        "entrymainproto" => arch.analysis_entrymainproto,
         // (kuna) Mach-O `LC_MAIN` entry naming + prototype — a standalone stashed
         // pass whose one name and one prototype are computed at LOAD but COMMITTED
         // only when this gate is on. Default-ON; off renders the `sub_<addr>` /
         // `void(void)` form exactly.
-        "machomain" => arch.analysis_machomain,
         // (kuna) PE user-entry naming — a standalone stashed pass whose one entry
         // and one name are computed at LOAD but COMMITTED only when this gate is
         // on. Default-ON; off restores the `sub_<addr>` inventory exactly.
-        "pemain" => arch.analysis_pemain,
         // (kuna) non-PIE ARM crt1 `_start`->`main` recovery — a standalone stashed
         // pass whose one entry and one name are computed at LOAD but COMMITTED only
         // when this gate is on. Default-ON; off restores the previous inventory.
-        "armlibcmain" => arch.analysis_armlibcmain,
         // (kuna) ELF libc-start `main` naming + prototype — a standalone stashed
         // pass whose one name and one prototype are computed at LOAD but
         // COMMITTED only when this gate is on. Default-ON; off restores the
@@ -3195,12 +3915,9 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // single-function FDE bodies and the commit rejects any discovered entry
         // strictly inside one. Default-ON; with the gate off the fact stream is
         // dropped here and the discovery set is exactly what it was before.
-        "fdeinterior" => arch.analysis_fdeinterior,
-        "coldentry" => arch.analysis_coldentry,
-        "pdatainterior" => arch.analysis_pdatainterior,
         // (kuna) PDB-procedure-interior entry suppression — the extents come out of
         // the `.pdb`, so switching `pdb` off withdraws them too.
-        "pdbinterior" => arch.analysis_pdb && arch.analysis_pdbinterior,
+        "pdbinterior" => arch.analysis_pdb,
         // (kuna) The widened Cortex-M vector-table oracle — a standalone stashed
         // pass whose handler seeds + Thumb region paint are computed at LOAD but
         // COMMITTED only when this gate is on. Default-off (output-changing: adds
@@ -3224,16 +3941,12 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // seeds that feed it (default-OFF; DIV-20 turns it on for non-x86-64 on the
         // decompile-all surface). x86-64 keeps it off ⇒ byte-identical there.
         "funcdisc_recursive" => arch.analysis_funcstart_patterns,
-        "arm_markers" => arch.analysis_arm_markers,
         // (kuna `armfuncmode`) An explicit `--isa` states the mode of the whole
         // image, so the symbol-derived A32 extents yield to it.
-        "armfuncmode" => arch.analysis_armfuncmode && !arch.input_arm_isa_override,
+        "armfuncmode" => !arch.input_arm_isa_override,
         // (kuna) The entry-reachable Thumb context walk. Its paints are computed at
         // the commit (after byte overlays) and stashed under this id, so the gate
         // here is the defensive half of the check that decides whether it runs.
-        "entrythumbflow" => arch.analysis_entrythumbflow,
-        "mips_gp" => arch.analysis_mips_gp,
-        "mips_isa" => arch.analysis_mips_isa,
         "dwarf" => arch.analysis_dwarf,
         // (kuna `cppsig`) The whole-pass gate; WHICH certainty tier survives is a
         // second decision, made on the mode in `commit_analysis_output`.
@@ -3242,7 +3955,8 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // default-OFF (it changes the output), so it must be registered here to be
         // gated by the `analysis_dwarf_lines` flag rather than running by default.
         "dwarf_lines" => arch.analysis_dwarf_lines,
-        "callfixup" => arch.analysis_callfixup,
+        "cvftrace" => arch.analysis_cvftrace,
+        "cvftrace_lines" => arch.analysis_cvftrace_lines,
         "addrtable" => arch.analysis_addrtable,
         "operand_refs" => arch.analysis_operand_refs,
         "listing" => arch.analysis_listing,
@@ -3252,10 +3966,9 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // own — it shapes which callees `noreturn_disc` concludes, which the arm
         // above already gates. Registered here so the fail-open `_ => true` never
         // silently re-enables a pass id that does not exist.
-        "noreturn_discstrict" => arch.analysis_noreturn_discstrict,
         "noreturn_propagate" => arch.analysis_noreturn_propagate,
-        "callerreads" => arch.caller_reads,
         "fid" => arch.analysis_fid,
+        "flirt" => arch.analysis_flirt,
         // (kuna) MSVC RTTI / vftable recovery — a standalone load-time pass whose
         // class-name + RTTI_* labels are computed at LOAD but COMMITTED only when
         // this gate is on. Default-OFF (output-changing: adds named data symbols),
@@ -3269,25 +3982,13 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // + its passes_for registration both self-gate on ELF), so a default run /
         // every non-ELF binary commits nothing here.
         "itaniumrtti" => arch.analysis_itaniumrtti,
-        "aif" => arch.analysis_aif,
-        // (kuna, GH-299) The AIF gap-cursor aligned slide has no fact stream of its
-        // own — it shapes the `aif` accept list inside `run_aif`, which the `aif` arm
-        // above already gates. Registered here so the fail-open `_ => true` never
-        // silently re-enables a pass id that does not exist.
-        "aifstrict" => arch.analysis_aifstrict,
-        // (kuna, GH-313) The AIF accept corroboration test — like `aifstrict` it has
-        // no fact stream of its own, shaping the `aif` accept list inside `run_aif`.
-        // Registered here so the fail-open `_ => true` never silently re-enables a
-        // pass id that does not exist.
-        "aifcorroborate" => arch.analysis_aifcorroborate,
-        // (kuna, GH-299) The AIF bracketed-candidate reject — like `aifstrict` it
-        // has no fact stream of its own, shaping the `aif` accept list inside
-        // `run_aif`. Registered here so the fail-open `_ => true` never silently
-        // re-enables a pass id that does not exist.
-        "aifbracket" => arch.analysis_aifbracket,
+        "aif" => arch.analysis_aif.enabled(),
+        // (kuna, GH-299) The AIF bracketed-candidate reject has no fact stream of
+        // its own -- it shapes the `aif` accept list inside `run_aif`, which the
+        // `aif` arm above already gates. Registered here so the fail-open
+        // `_ => true` never silently re-enables a pass id that does not exist.
         // (kuna, GH-299) The AIF filler reject, shaping the `aif` accept list the
         // same way; registered for the same fail-open reason.
-        "aifnoppad" => arch.analysis_aifnoppad,
         // (kuna, GH-299) The AIF literal-pool slide, shaping the `aif` accept list
         // the same way; registered for the same fail-open reason.
         "aifpoolslide" => arch.analysis_aifpoolslide,
@@ -3295,13 +3996,23 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // functions, so it changes emitted C by construction). Listing consumer;
         // the live gate is the pre-invocation check in `run_listing_consumers`.
         "tailcallentry" => arch.analysis_tailcallentry,
-        "gopclntab" => arch.analysis_gopclntab,
-        "gotypes" => arch.analysis_gotypes,
-        "gonoreturn" => arch.analysis_gonoreturn,
+        "calltable" => arch.analysis_calltable,
+        // (kuna) Stripped Mach-O stub naming from chained binds; default-on,
+        // output-changing (names `sub_` stubs), so `off` really skips it.
+        "stubbinds" => arch.analysis_stubbinds,
         // (kuna) Mach-O Objective-C metadata recovery — default-OFF (output-changing:
         // renames IMP functions + adds class/selector symbols). Registered here so it
         // is gated by `analysis_objc` rather than running by the fail-open default.
         "objc" => arch.analysis_objc,
+        // (kuna) Swift runtime-metadata recovery — default-OFF (output-changing:
+        // names stripped functions and descriptor records).
+        "swiftmetadata" => arch.analysis_swiftmetadata,
+        // (kuna) Mach-O `__cfstring` constant-string recovery — default-on,
+        // output-changing (renders CFString constants as `CFSTR("...")` typed
+        // `CFStringRef`). Registered here so `off` really skips it; `off`
+        // renders the entry exactly as before.
+        "cfstrings" => arch.analysis_cfstrings,
+        "blobs" => arch.analysis_blobs,
         // (kuna) PE PDB metadata recovery — default-OFF (output-changing: renames
         // stripped functions to their real PDB names). PE-only + externally gated on
         // a fingerprint-matching `.pdb` (the `kuna_pdb_path` env var). Registered
@@ -3320,13 +4031,76 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
     }
 }
 
-/// The canonical entries `want` names, by reported name or by alias.
-fn entries_spelled(entries: &[FunctionEntry], want: &str) -> Vec<FunctionEntry> {
-    entries
-        .iter()
-        .filter(|entry| entry.name == want || entry.aliases.iter().any(|alias| alias == want))
-        .cloned()
-        .collect()
+/// Every spelling of the canonical entries and of the loader aliases, keyed by
+/// a hash of the name so one lookup is a binary search rather than a scan of
+/// the whole inventory. A hash collision only adds a candidate the exact
+/// comparison then drops, so answers keep the scan's order and content.
+struct EntryNames {
+    /// (name hash, canonical entry index), sorted.
+    spelled: Vec<(u64, usize)>,
+    /// (name hash, loader-alias entry vma), sorted.
+    aliased: Vec<(u64, u64)>,
+}
+
+impl EntryNames {
+    fn new(entries: &[FunctionEntry], loader_aliases: &BTreeMap<u64, Vec<String>>) -> Self {
+        let mut spelled: Vec<(u64, usize)> = entries
+            .iter()
+            .enumerate()
+            .flat_map(|(at, entry)| {
+                std::iter::once(&entry.name)
+                    .chain(&entry.aliases)
+                    .map(move |name| (name_hash(name), at))
+            })
+            .collect();
+        spelled.sort_unstable();
+        spelled.dedup();
+        let mut aliased: Vec<(u64, u64)> = loader_aliases
+            .iter()
+            .flat_map(|(&vma, names)| names.iter().map(move |name| (name_hash(name), vma)))
+            .collect();
+        aliased.sort_unstable();
+        aliased.dedup();
+        Self { spelled, aliased }
+    }
+
+    /// The indexes of the canonical entries `want` names, by reported name or
+    /// by alias, in inventory order.
+    fn spelled<'a>(
+        &'a self,
+        entries: &'a [FunctionEntry],
+        want: &'a str,
+    ) -> impl Iterator<Item = usize> + 'a {
+        hashed(&self.spelled, want).filter(move |&at| {
+            let entry = &entries[at];
+            entry.name == want || entry.aliases.iter().any(|alias| alias == want)
+        })
+    }
+
+    /// The entry addresses holding a loader alias spelled `want`, ascending.
+    fn aliased<'a>(
+        &'a self,
+        loader_aliases: &'a BTreeMap<u64, Vec<String>>,
+        want: &'a str,
+    ) -> impl Iterator<Item = u64> + 'a {
+        hashed(&self.aliased, want).filter(move |vma| {
+            loader_aliases.get(vma).is_some_and(|names| names.iter().any(|name| name == want))
+        })
+    }
+}
+
+fn name_hash(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn hashed<'a, T: Copy>(index: &'a [(u64, T)], want: &str) -> impl Iterator<Item = T> + 'a {
+    let hash = name_hash(want);
+    let lo = index.partition_point(|&(key, _)| key < hash);
+    let hi = lo + index[lo..].partition_point(|&(key, _)| key == hash);
+    index[lo..hi].iter().map(|&(_, value)| value)
 }
 
 /// (kuna, issue #666) The name the image carries that a caller most likely meant
@@ -3427,9 +4201,22 @@ fn is_structural_entry_name(name: &str) -> bool {
         || is_vtable_slot_name(name)
 }
 
+/// Does the function-symbol fact `name` replace `existing`, the basename the same
+/// scope already gives that address? Only a slot-index name gives way, and only to a
+/// real one.
+fn replaces_slot_name(name: &str, existing: &str) -> bool {
+    let Some((scope, base)) = name.rsplit_once("::") else {
+        return false;
+    };
+    is_vtable_slot_name(&format!("{scope}::{existing}"))
+        && !is_vtable_slot_name(name)
+        && !is_generic_placeholder_name(base)
+}
+
 /// (kuna, `pe-function-inventory-labels`) Is `name` a virtual method the RTTI passes
-/// could only name by its vtable SLOT INDEX — `<Class>::vfunc_<i>` (MSVC `rtti`) or
-/// `<Class>::vtable_<i>` (Itanium `itaniumrtti`)?
+/// could only name by its vtable SLOT INDEX — `<Class>::vfunc_<i>` (MSVC `rtti` and
+/// Itanium `itaniumrtti`), or `<Class>::vfunc_for_<Base>_<i>` for a slot of an Itanium
+/// secondary sub-vtable?
 ///
 /// Neither metadata graph records per-method names, only the class name, so the slot
 /// index is all those passes have. That makes the name structural in exactly the sense
@@ -3439,9 +4226,8 @@ fn is_structural_entry_name(name: &str) -> bool {
 /// tie-break alone decided it, so `showmanyc` reported as `std::basic_stringbuf::vfunc_5`
 /// while its one-byte-shorter neighbour `uflow` kept its real name.
 ///
-/// The unindexed `<Class>::vftable` / `<Class>::vtable` labels are DATA symbols and never
-/// reach this ranking; the digit test excludes descriptive suffixes such as
-/// `Widget::vtable_for_Drawable` as well.
+/// The vtable DATA labels (`<Class>::vftable`, `<Class>_vtable`) never reach this
+/// ranking; the trailing digit test excludes an unindexed `vfunc_for_<Base>` as well.
 fn is_vtable_slot_name(name: &str) -> bool {
     let Some((class, slot)) = name.rsplit_once("::") else {
         return false;
@@ -3449,9 +4235,11 @@ fn is_vtable_slot_name(name: &str) -> bool {
     if class.is_empty() {
         return false;
     }
-    slot.strip_prefix("vfunc_")
-        .or_else(|| slot.strip_prefix("vtable_"))
-        .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+    let Some(rest) = slot.strip_prefix("vfunc_") else {
+        return false;
+    };
+    let index = rest.rsplit_once('_').map_or(rest, |(_, i)| i);
+    !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// (kuna, issue #197) How informative is `name`?  Smaller sorts first when
@@ -3497,14 +4285,108 @@ fn build_registry() -> IdRegistry {
 /// The Python tools pass `-s <specs>` and set `SLEIGHHOME=<specs>`; the bin's
 /// arg parser records the spec roots and hands them here.  The first existing
 /// root wins (mirroring the C++ `scanForSleighDirectories` over the recorded
-/// roots).
-fn scan_language_database(spec_roots: &[String], registry: &IdRegistry) -> KunaResult<LanguageDatabase> {
+/// roots).  A root may also be a tree held in memory
+/// ([`kuna_decomp::kuna_memoryspecs::MemorySpecs`]).
+fn scan_language_database(spec_roots: &[impl IntoSpecRoot], registry: &IdRegistry) -> KunaResult<LanguageDatabase> {
+    let roots: Vec<SpecRoot> = spec_roots.iter().map(IntoSpecRoot::to_spec_root).collect();
+    let key: Option<Vec<std::path::PathBuf>> = roots
+        .iter()
+        .map(|root| match root {
+            SpecRoot::Dir(path) => Some(path.clone()),
+            SpecRoot::Memory(_) => None,
+        })
+        .collect();
+    let reused = |key: &[std::path::PathBuf]| {
+        let scans = REUSED_SCANS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        scans.as_ref()?.iter().find(|(k, _)| k == key).map(|(_, db)| db.clone())
+    };
+    if let Some(db) = key.as_deref().and_then(reused) {
+        return Ok(db);
+    }
     let mut db = LanguageDatabase::new();
-    for root in spec_roots {
-        db.scan_for_sleigh_directories(root);
+    for root in &roots {
+        db.add_spec_root(root);
     }
     db.get_descriptions(registry)?;
+    if let Some(key) = key {
+        let mut scans = REUSED_SCANS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(scans) = scans.as_mut() {
+            scans.push((key, db.clone()));
+        }
+    }
     Ok(db)
+}
+
+type ReusedScans = Vec<(Vec<std::path::PathBuf>, LanguageDatabase)>;
+
+static REUSED_SCANS: std::sync::Mutex<Option<ReusedScans>> = std::sync::Mutex::new(None);
+
+/// From now on, reuse spec work across the bootstraps of this process: each
+/// set of on-disk spec roots is scanned once, and every later bootstrap over
+/// the same roots gets a copy of that scan; and each `.sla` a thread decodes
+/// twice is kept, so later translators from it are copies of the decoded form
+/// ([`kuna_sleigh::kuna_slacache`]). For runners whose spec trees cannot change
+/// while they run and that build many architectures, such as the datatest
+/// harness. A kept `.sla` costs about as much memory as one translator.
+pub fn reuse_specs() {
+    kuna_sleigh::kuna_slacache::enable();
+    REUSED_SCANS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Vec::new);
+}
+
+/// Scan `spec_roots` into a [`LanguageDatabase`] once, for [`Bootstrap`]s to
+/// share. A bootstrap over spec roots scans them again at each load: it lists
+/// their `.ldefs` and parses every one, whichever language the image needs. A
+/// bootstrap over the database builds what the same bootstrap over the roots
+/// builds.
+///
+/// A bootstrap only reads the database, and the database is `Send + Sync`, so
+/// threads may share one (behind an `Arc` or a `&'static`) and load images at
+/// once. It holds the language descriptions and the roots, not the `.sla`,
+/// `.pspec` and `.cspec` contents, which each bootstrap reads and decodes for
+/// its own language.
+pub fn language_database(spec_roots: &[impl IntoSpecRoot]) -> KunaResult<LanguageDatabase> {
+    scan_language_database(spec_roots, &build_registry())
+}
+
+pub(crate) use languages::Languages;
+
+mod languages {
+    use super::*;
+
+    /// Where a bootstrap finds its languages: spec roots it scans when it
+    /// first needs a language, or a database a caller scanned once. Public in
+    /// a private module, so [`crate::engine::LanguageSource`] can name it as a
+    /// supertrait that callers cannot implement.
+    pub trait Languages {
+        fn database(&self, registry: &IdRegistry) -> KunaResult<Cow<'_, LanguageDatabase>>;
+    }
+
+    impl<R: IntoSpecRoot> Languages for [R] {
+        fn database(&self, registry: &IdRegistry) -> KunaResult<Cow<'_, LanguageDatabase>> {
+            scan_language_database(self, registry).map(Cow::Owned)
+        }
+    }
+
+    impl<R: IntoSpecRoot, const N: usize> Languages for [R; N] {
+        fn database(&self, registry: &IdRegistry) -> KunaResult<Cow<'_, LanguageDatabase>> {
+            self.as_slice().database(registry)
+        }
+    }
+
+    impl<R: IntoSpecRoot> Languages for Vec<R> {
+        fn database(&self, registry: &IdRegistry) -> KunaResult<Cow<'_, LanguageDatabase>> {
+            self.as_slice().database(registry)
+        }
+    }
+
+    impl Languages for LanguageDatabase {
+        fn database(&self, _registry: &IdRegistry) -> KunaResult<Cow<'_, LanguageDatabase>> {
+            Ok(Cow::Borrowed(self))
+        }
+    }
 }
 
 /// Find the `<binaryimage>` element inside a parsed document root (which may be a
@@ -3543,7 +4425,7 @@ fn build_engine_and_init(sleigh: &mut SleighArchitecture, db: &LanguageDatabase)
     let resolved_sla = specs
         .slafile
         .ok_or_else(|| KunaError::lowlevel("build_spec_file resolved no .sla"))?;
-    let sla = std::fs::read(&resolved_sla)
+    let sla = db.read_spec(&resolved_sla)
         .map_err(|e| KunaError::lowlevel(format!("read sla {resolved_sla}: {e}")))?;
 
     // The loader is handed to the translator as a dummy first; the real opened
@@ -3566,6 +4448,10 @@ fn build_engine_and_init(sleigh: &mut SleighArchitecture, db: &LanguageDatabase)
         // engine elsewhere means applying them there too
         // (`kuna_decodekit::EngineRecipe`).
         arch.set_decode_truncations(db.truncations(langindex));
+        arch.set_language_families(kuna_decomp::kuna_langfamily::families(db));
+        let requested = arch.archid.rsplit_once(':').map_or(arch.archid.as_str(), |(_, id)| id);
+        let compiler = db.descriptions()[langindex as usize].get_compiler(requested);
+        arch.set_compiler_spec_id(compiler.get_id());
     }
 
     // Hand the resolved compiler-spec (`.cspec`) XML to the architecture so
@@ -3574,11 +4460,11 @@ fn build_engine_and_init(sleigh: &mut SleighArchitecture, db: &LanguageDatabase)
     // A read failure is non-fatal: the architecture falls back to the name-only
     // default model (proto recovery simply won't fire).
     if !specs.compilerfile.is_empty() {
-        if let Ok(cspec) = std::fs::read(&specs.compilerfile) {
+        if let Ok(cspec) = db.read_spec(&specs.compilerfile) {
             sleigh
                 .base_mut()
                 .ok_or_else(|| KunaError::lowlevel("no Architecture base after build_translator"))?
-                .set_cspec_xml(cspec);
+                .set_cspec_xml(cspec.into_owned());
         }
     }
 
@@ -3589,11 +4475,11 @@ fn build_engine_and_init(sleigh: &mut SleighArchitecture, db: &LanguageDatabase)
     // without it x86-64 lifts as 16-bit real mode.  A read failure is non-fatal
     // (the engine keeps the zero-default context).
     if !specs.processorfile.is_empty() {
-        if let Ok(pspec) = std::fs::read(&specs.processorfile) {
+        if let Ok(pspec) = db.read_spec(&specs.processorfile) {
             sleigh
                 .base_mut()
                 .ok_or_else(|| KunaError::lowlevel("no Architecture base after build_translator"))?
-                .set_pspec_xml(pspec);
+                .set_pspec_xml(pspec.into_owned());
         }
     }
 
@@ -3632,6 +4518,15 @@ pub fn bootstrap_program(
     arch_id: &str,
     spec_roots: &[String],
 ) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).xml_image(binaryimage, arch_id)
+}
+
+/// The XML bootstrap behind [`bootstrap_program`].
+pub(crate) fn bootstrap_xml_image(
+    binaryimage: Rc<Element>,
+    arch_id: &str,
+    languages: &(impl Languages + ?Sized),
+) -> KunaResult<ConsoleProgram> {
     let registry = build_registry();
 
     // capa->buildArchitecture(filename,target,...)
@@ -3642,7 +4537,7 @@ pub fn bootstrap_program(
     arch.build_loader(Rc::clone(&binaryimage))?;
 
     // collectSpecFiles + resolveArchitecture (language-id normalization/index).
-    let db = scan_language_database(spec_roots, &registry)?;
+    let db = languages.database(&registry)?;
     arch.sleigh_mut().set_archid(arch_id);
     arch.sleigh_mut().resolve_architecture(&db, arch_id)?;
     if arch.sleigh().language_index() < 0 {
@@ -3702,6 +4597,8 @@ pub fn bootstrap_program(
     // The XML path runs no analysis tier, so no facts are stashed and the gated
     // commit at `read symbols` is a no-op (parity is structurally untouched).
     let mut prog = empty_program(arch.into_sleigh(), registry, ProgramContainer::Xml, description);
+    let split_parts = xml_split_parts(&symbols);
+    prog.record_loader_functions(&symbols, &split_parts);
     prog.symbols = SymbolStream::from_loader(symbols);
     // C++ `conf->readLoaderSymbols("::")` (testfunction.cc:160 / consolemain.cc:104):
     // install the binaryimage symbols as FunctionSymbols so a CALL to one resolves
@@ -3795,12 +4692,12 @@ fn input_isa_paints_for_ranges(
 fn build_sleigh_for_loader(
     path: &str,
     target: &str,
-    spec_roots: &[String],
+    languages: &(impl Languages + ?Sized),
     registry: &IdRegistry,
     arch_type: &str,
     fallback_arch_id: Option<&[u8]>,
 ) -> KunaResult<SleighArchitecture> {
-    let db = scan_language_database(spec_roots, registry)?;
+    let db = languages.database(registry)?;
     let mut sleigh = SleighArchitecture::new(path, target);
     sleigh.resolve_architecture(&db, arch_type)?;
     if sleigh.language_index() < 0 && target.is_empty() {
@@ -3881,47 +4778,91 @@ fn input_isa_stash(
     vec![("input_isa", explicit)]
 }
 
+/// (kuna) A relocatable object's import slots: the GOT entry of each undefined
+/// weak symbol of a MIPS object, which the run-time loader fills. No pass
+/// reports them, so they are stashed under the PE/Mach-O import-binding pass's
+/// id (`peimportcall`) and committed with its facts. A linked image's slots
+/// belong to its own passes and their options.
+fn object_import_slot_stash(
+    relocatable: bool,
+    slots: &[(u64, u64)],
+) -> Option<(&'static str, kuna_analysis::pass::AnalysisOutput)> {
+    (relocatable && !slots.is_empty()).then(|| {
+        let mut output = kuna_analysis::pass::AnalysisOutput::default();
+        output.externref = slots.to_vec();
+        ("peimportcall", output)
+    })
+}
+
 /// A program with nothing loaded beyond the engine: every stash empty, every
-/// declaration absent. Each bootstrap fills in what its loader supplies.
+/// declaration absent. Each bootstrap fills in what its loader supplies. An XML
+/// or raw image runs at the base its caller states, so its code cannot move.
 fn empty_program(
-    arch: SleighArchitecture,
+    mut arch: SleighArchitecture,
     registry: IdRegistry,
     container: ProgramContainer,
     description: String,
 ) -> ConsoleProgram {
+    if matches!(container, ProgramContainer::Xml | ProgramContainer::Raw) {
+        if let Some(base) = arch.base_mut() {
+            base.runtime_code_relocation = false;
+        }
+    }
     ConsoleProgram {
         callwide: Default::default(),
         arch,
         registry,
         symbols: SymbolStream::default(),
         pending_synthetic_entries: Vec::new(),
+        pending_entry_names: BTreeMap::new(),
+        pending_table_names: BTreeMap::new(),
+        raw_excluded_spans: Vec::new(),
         object_sections: Vec::new(),
         description,
         container,
         image_metadata: None,
+        selected_fileset_entry: false,
         pending_analysis: Vec::new(),
         pending_entry_thumb: None,
         analysis_code_space: None,
         dwarf_locals: Vec::new(),
         libctypes_glibc: false,
         libctypes_refused: false,
+        mips_library_vetoes: BTreeSet::new(),
+        fid_databases: Vec::new(),
+        rust_profile_request: None,
+        rust_profile_apply: false,
+        rust_profile_image_modified: false,
+        rust_profile_report: None,
         analysis_image: None,
         arm_frames: None,
         loader_data_objects: Vec::new(),
         loader_data_exports: Vec::new(),
         mz_evidence: None,
+        flow_ends: None,
         data_name_aliases: HashMap::new(),
         declared_extents: BTreeMap::new(),
         declared_entries: BTreeSet::new(),
+        loader_function_entries: Vec::new(),
+        loader_split_parts: Vec::new(),
+        loader_max_size: 0,
         declared_names: BTreeMap::new(),
         declared_bytes: BTreeMap::new(),
         declared_revision: 0,
+        anonymous_entries: Vec::new(),
+        anonymous_symbols: std::cell::OnceCell::new(),
         canonical_entries: std::cell::RefCell::new(None),
-        assertions: Vec::new(),
+        entry_names: std::cell::RefCell::new(None),
+        assertions: Rc::default(),
+        function_assertion_slots: Rc::default(),
+        prototype_checks: Default::default(),
         assertion_outcomes: Vec::new(),
         pending_prototypes: BTreeMap::new(),
+        pending_prototype_entries: BTreeMap::new(),
         raw_address_units: None,
-        import_slots: Vec::new(),
+        memory_map: None,
+        import_slots: Default::default(),
+        function_address_aliases: BTreeMap::new(),
         symbol_underscore_prefix: false,
         load_notes: Vec::new(),
         elf_functions: Default::default(),
@@ -3951,17 +4892,17 @@ pub fn bootstrap_from_raw(
     isa: Option<ArmIsa>,
     spec_roots: &[String],
 ) -> KunaResult<ConsoleProgram> {
-    bootstrap_raw_image(path, target, base, entries, isa, spec_roots, None)
+    Bootstrap::new(spec_roots).target(target).arm_isa(isa).raw(path, base, entries)
 }
 
 /// [`bootstrap_from_raw`] over the file, or over `bytes` built in memory.
-fn bootstrap_raw_image(
+pub(crate) fn bootstrap_raw_image(
     path: &str,
     target: &str,
     base: u64,
-    entries: &[u64],
+    entries: Option<&[u64]>,
     isa: Option<ArmIsa>,
-    spec_roots: &[String],
+    languages: &(impl Languages + ?Sized),
     bytes: Option<Vec<u8>>,
 ) -> KunaResult<ConsoleProgram> {
     if target.trim().is_empty() {
@@ -3969,16 +4910,18 @@ fn bootstrap_raw_image(
             "raw image input requires --target <SLEIGH-language-id>",
         ));
     }
-    if entries.is_empty() {
-        return Err(KunaError::lowlevel(
+    let entries = match entries {
+        Some([]) => return Err(KunaError::lowlevel(
             "raw image input requires at least one --entry or --addr",
-        ));
-    }
+        )),
+        Some(entries) => entries,
+        None => &[],
+    };
 
     let registry = build_registry();
     let capability = RawBinaryArchitectureCapability::new();
     let mut raw = capability.build_architecture(path, target);
-    let db = scan_language_database(spec_roots, &registry)?;
+    let db = languages.database(&registry)?;
     raw.resolve_architecture(&db)?;
     if raw.sleigh().language_index() < 0 {
         return Err(KunaError::lowlevel(format!(
@@ -4089,6 +5032,174 @@ fn bootstrap_raw_image(
     Ok(prog)
 }
 
+/// The memory-map bootstrap behind [`Bootstrap::memory_map`]: each byte-backed
+/// region of `map` loads its bytes at its address, each zero-filled region
+/// reads as unknown memory, and the entries seed function discovery, pending
+/// with their names. A [`MappedLoadImage`] stands in for the raw loader, and
+/// the read-only and volatile regions are marked on the symbol table. `isa`
+/// paints the executable regions as [`bootstrap_from_raw`] paints the whole
+/// image, and a raw ARM32 map needs it just as a raw image does. `label` is
+/// purely a display name; nothing is read from disk.
+pub(crate) fn bootstrap_memory_map(
+    label: &str,
+    target: &str,
+    map: &LoadMap,
+    languages: &(impl Languages + ?Sized),
+    isa: Option<ArmIsa>,
+) -> KunaResult<ConsoleProgram> {
+    if target.trim().is_empty() {
+        return Err(KunaError::lowlevel(
+            "memory-map input requires a SLEIGH language id",
+        ));
+    }
+
+    let registry = build_registry();
+    let capability = RawBinaryArchitectureCapability::new();
+    let mut raw = capability.build_architecture(label, target);
+    let db = languages.database(&registry)?;
+    raw.resolve_architecture(&db)?;
+    if raw.sleigh().language_index() < 0 {
+        return Err(KunaError::lowlevel(format!(
+            "No sleigh specification for architecture {target}"
+        )));
+    }
+    build_engine_and_init(raw.sleigh_mut(), &db)?;
+
+    let code_space = default_code_space(raw.sleigh())?;
+    let word_size = u64::from(code_space.get_word_size());
+    let arch_id = raw.sleigh().arch_id().to_string();
+    let arm32 = is_arm32_language(&arch_id);
+    let table_isa = (arm32
+        && !map.vector_tables.is_empty()
+        && map
+            .vector_tables
+            .iter()
+            .all(|table| matches!(table, VectorTable::CortexM { .. })))
+    .then_some(ArmIsa::Thumb);
+    let effective_isa = isa.or(table_isa);
+    if arm32 && effective_isa.is_none() {
+        return Err(KunaError::lowlevel(
+            "memory-map ARM32 input requires an ISA, arm or thumb",
+        ));
+    }
+    let data_big_endian =
+        db.descriptions()[raw.sleigh().language_index() as usize].is_big_endian();
+    let plan = crate::kuna_memorymap::plan(
+        map,
+        word_size,
+        code_space.get_highest(),
+        arm32,
+        effective_isa == Some(ArmIsa::Thumb),
+        data_big_endian,
+    )
+    .map_err(|e| KunaError::lowlevel(format!("memory map: {e}")))?;
+    let bytes = MappedBytes::new(plan.regions)
+        .map_err(|e| KunaError::lowlevel(format!("memory map: {e}")))?;
+    let mut image = MappedLoadImage::new(label, bytes);
+    image.attach_to_space(Rc::clone(&code_space));
+    let mapped = Arc::clone(image.bytes());
+
+    let input_context_paints = install_input_isa(
+        raw.sleigh_mut().base_mut().unwrap(),
+        &arch_id,
+        &code_space,
+        &plan.executable,
+        effective_isa,
+        isa.is_some(),
+    )?;
+    let real_mode: Vec<(u64, u16)> = plan
+        .executable
+        .iter()
+        .map(|&(start, size)| {
+            (
+                start,
+                kuna_analysis::loader::kuna_realmodecs::raw_image_cs(start, size).unwrap_or(0),
+            )
+        })
+        .collect();
+    if real_mode.iter().any(|&(_, cs)| cs != 0) {
+        kuna_analysis::loader::kuna_realmodecs::paint(
+            raw.sleigh().base().unwrap(),
+            &code_space,
+            &real_mode,
+        );
+    }
+
+    let manager = raw.sleigh().base().unwrap().manage();
+    let readonly_ranges = loader_readonly_ranges(&image, manager);
+    let litpool_const = kuna_decomp::kuna_litpoolconst::code_const_ranges(
+        &image.section_snapshot(),
+        &image.get_segments(),
+    );
+    let mut volatile = kuna_base::address::RangeList::new();
+    for &(start, size) in &plan.volatile {
+        volatile.insert_range(Rc::clone(&code_space), start, start + (size - 1));
+    }
+    let volatile_ranges: Vec<(Address, Address)> = volatile
+        .iter()
+        .map(|range| (range.get_first_addr(), range.get_last_addr_open(manager)))
+        .collect();
+    let description = raw.sleigh().base().unwrap().get_description().to_string();
+    raw.sleigh_mut()
+        .base_mut()
+        .unwrap()
+        .set_loader(Box::new(image));
+
+    let mut prog = empty_program(
+        raw.into_sleigh(),
+        registry,
+        ProgramContainer::Raw,
+        description,
+    );
+    apply_readonly_ranges(&mut prog, &readonly_ranges);
+    prog.arch_mut().litpool_const = Rc::new(litpool_const);
+    for (first, last_open) in &volatile_ranges {
+        prog.arch_mut().symboltab.set_property_range(
+            kuna_decomp::varnode::varnode_flags::volatil,
+            first,
+            last_open,
+        );
+    }
+    prog.pending_synthetic_entries = plan
+        .entries
+        .iter()
+        .map(|&entry| Address::new(Rc::clone(&code_space), entry))
+        .collect();
+    prog.pending_entry_names = plan.names;
+    prog.pending_table_names = plan.table_names;
+    prog.raw_excluded_spans = plan.vector_table_spans;
+    prog.pending_analysis = input_isa_stash(input_context_paints);
+    prog.analysis_code_space = Some(code_space);
+    prog.raw_address_units = Some((word_size, arm32));
+    prog.memory_map = Some(mapped);
+    Ok(prog)
+}
+
+/// Remove every half-open `[cut_lo, cut_hi)` span in `excluded` from the
+/// half-open ranges in `ranges`.
+fn subtract_spans(mut ranges: Vec<(u64, u64)>, excluded: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    for &(cut_lo, cut_hi) in excluded {
+        if cut_lo >= cut_hi {
+            continue;
+        }
+        let mut next = Vec::with_capacity(ranges.len());
+        for (lo, hi) in ranges {
+            if cut_hi <= lo || cut_lo >= hi {
+                next.push((lo, hi));
+            } else {
+                if cut_lo > lo {
+                    next.push((lo, cut_lo));
+                }
+                if cut_hi < hi {
+                    next.push((cut_hi, hi));
+                }
+            }
+        }
+        ranges = next;
+    }
+    ranges
+}
+
 /// Bootstrap a real image on disk — a UEFI TE or an object-format binary —
 /// choosing the loader by the file's own bytes. The one dispatcher the CLI,
 /// the browser front-end, and the console share, so a container one of them
@@ -4101,12 +5212,43 @@ pub fn bootstrap_from_image_with_isa(
     spec_roots: &[String],
     isa: Option<ArmIsa>,
 ) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).target(target).arm_isa(isa).image(path)
+}
+
+/// The image dispatch behind every image bootstrap; `from_env` as in
+/// [`bootstrap_object`].
+pub(crate) fn bootstrap_image(
+    path: &str,
+    target: &str,
+    languages: &(impl Languages + ?Sized),
+    isa: Option<ArmIsa>,
+    options: &LoadOptions,
+    from_env: bool,
+    observe_source: Option<&mut dyn FnMut(&[u8])>,
+) -> KunaResult<ConsoleProgram> {
     if file_is_te_image(path) {
-        bootstrap_from_te(path, target, spec_roots, isa)
+        let _load = enter_load(options, from_env);
+        bootstrap_te(path, target, languages, isa, observe_source)
     } else if let Some(bytes) = file_mz_dos_image(path) {
-        bootstrap_from_mz_bytes(path, &bytes, target, spec_roots, isa)
+        let _load = enter_load(options, from_env);
+        if let Some(observe) = observe_source {
+            observe(&bytes);
+        }
+        bootstrap_mz_bytes(path, &bytes, target, languages, isa)
     } else {
-        bootstrap_from_object_with_isa(path, target, spec_roots, isa)
+        bootstrap_object(ObjectInput::Disk(path, observe_source), target, languages, isa, options, from_env)
+    }
+}
+
+/// Put a load's options in force on this thread: `options` for an
+/// explicit-options load, the live environment for an entry point that takes
+/// none (`options` is then [`LoadOptions::from_env`], read for the bootstrap's
+/// own decisions). The program built under the scope keeps that choice.
+fn enter_load(options: &LoadOptions, from_env: bool) -> kuna_decomp::kuna_loadoptions::LoadScope {
+    if from_env {
+        kuna_decomp::kuna_loadoptions::enter_environment()
+    } else {
+        options.enter()
     }
 }
 
@@ -4147,6 +5289,17 @@ pub fn bootstrap_from_mz_bytes(
     spec_roots: &[String],
     isa: Option<ArmIsa>,
 ) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).target(target).arm_isa(isa).mz_bytes(path, bytes)
+}
+
+/// DOS picks the segment an `MZ` load module runs at, so its code can move.
+pub(crate) fn bootstrap_mz_bytes(
+    path: &str,
+    bytes: &[u8],
+    target: &str,
+    languages: &(impl Languages + ?Sized),
+    isa: Option<ArmIsa>,
+) -> KunaResult<ConsoleProgram> {
     let image = MzImage::parse(bytes)
         .map_err(|error| KunaError::lowlevel(format!("{}; {MZ_RAW_IMAGE_HINT}", error.explain())))?;
     if let Some(packer) = image.packer {
@@ -4183,18 +5336,35 @@ pub fn bootstrap_from_mz_bytes(
         path,
         target,
         image.base,
-        &[entry],
+        Some(&[entry]),
         isa,
-        spec_roots,
-        Some(image.module),
+        languages,
+        Some(image.module.clone()),
     )?;
+    program.arch_mut().runtime_code_relocation = true;
     if let Some(space) = program.analysis_code_space.clone() {
         kuna_analysis::loader::kuna_realmodecs::paint(program.arch(), &space, &image.code_segments);
+        if target.starts_with("x86:LE:16:Real Mode") {
+            let arch = program.arch();
+            let startup = kuna_analysis::loader::kuna_mzdgroup::startup_ds(arch, arch.translate(), &space, &image);
+            program.arch_mut().mz_dgroup = startup.map(|startup| kuna_decomp::kuna_mzdgroup::MzDataSegment {
+                ds: startup.ds,
+                start: image.base,
+                end: image.base + image.module.len() as u64,
+                entry,
+                others: startup.others,
+            });
+            kuna_decomp::kuna_mzdgroup::apply(program.arch());
+        }
     }
     program.arch_mut().fpu_emu_evidence = fpu_emu_evidence;
     kuna_decomp::kuna_fpuemu::apply(program.arch());
     program.image_metadata = Some(ProgramImageMetadata { entry: Some(entry), sections: Vec::new() });
     program.mz_evidence = Some(evidence);
+    let mapped = program.sections();
+    if let Some(space) = program.analysis_code_space.clone() {
+        kuna_analysis::loader::kuna_pcmemory::paint_volatile(program.arch_mut(), &space, &mapped);
+    }
     Ok(program)
 }
 
@@ -4205,13 +5375,7 @@ pub fn bootstrap_from_image(
     target: &str,
     spec_roots: &[String],
 ) -> KunaResult<ConsoleProgram> {
-    let isa = std::env::var(ARM_ISA_ENV)
-        .ok()
-        .map(|value| ArmIsa::parse(&value))
-        .transpose()
-        .map_err(KunaError::lowlevel)?
-        .flatten();
-    bootstrap_from_image_with_isa(path, target, spec_roots, isa)
+    Bootstrap::new(spec_roots).target(target).image(path)
 }
 
 /// Whether the file at `path` opens as a UEFI TE, reading only the bytes the
@@ -4246,10 +5410,23 @@ pub fn bootstrap_from_te(
     spec_roots: &[String],
     isa: Option<ArmIsa>,
 ) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).target(target).arm_isa(isa).te(path)
+}
+
+pub(crate) fn bootstrap_te(
+    path: &str,
+    target: &str,
+    languages: &(impl Languages + ?Sized),
+    isa: Option<ArmIsa>,
+    observe_source: Option<&mut dyn FnMut(&[u8])>,
+) -> KunaResult<ConsoleProgram> {
     let bytes = std::fs::read(path).map_err(|error| {
         KunaError::lowlevel(format!("Unable to open TE image file: {path}: {error}"))
     })?;
-    bootstrap_from_te_bytes(path, &bytes, target, spec_roots, isa)
+    if let Some(observe) = observe_source {
+        observe(&bytes);
+    }
+    bootstrap_te_bytes(path, &bytes, target, languages, isa)
 }
 
 /// [`bootstrap_from_te`] over bytes a caller has already read.
@@ -4260,6 +5437,16 @@ pub fn bootstrap_from_te_bytes(
     spec_roots: &[String],
     isa: Option<ArmIsa>,
 ) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).target(target).arm_isa(isa).te_bytes(path, bytes)
+}
+
+pub(crate) fn bootstrap_te_bytes(
+    path: &str,
+    bytes: &[u8],
+    target: &str,
+    languages: &(impl Languages + ?Sized),
+    isa: Option<ArmIsa>,
+) -> KunaResult<ConsoleProgram> {
     let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
     let registry = build_registry();
     let mut loader = TeLoadImage::from_bytes_with_target(path, bytes, target)?;
@@ -4267,7 +5454,7 @@ pub fn bootstrap_from_te_bytes(
     let mut sleigh = build_sleigh_for_loader(
         path,
         target,
-        spec_roots,
+        languages,
         &registry,
         &arch_type,
         loader.fallback_arch_id(),
@@ -4307,6 +5494,7 @@ pub fn bootstrap_from_te_bytes(
     let entry = loader.entry();
     let image_metadata =
         ProgramImageMetadata { entry: Some(entry), sections: loader.section_metadata() };
+    sleigh.base_mut().unwrap().runtime_code_relocation = loader.runtime_code_relocation();
     sleigh.base_mut().unwrap().set_loader(Box::new(loader));
     let input_context_paints = install_input_isa(
         sleigh.base_mut().unwrap(),
@@ -4357,95 +5545,173 @@ pub fn bootstrap_from_object(
     target: &str,
     spec_roots: &[String],
 ) -> KunaResult<ConsoleProgram> {
-    let isa = std::env::var(ARM_ISA_ENV)
-        .ok()
-        .map(|value| ArmIsa::parse(&value))
-        .transpose()
-        .map_err(KunaError::lowlevel)?
-        .flatten();
-    bootstrap_from_object_with_isa(path, target, spec_roots, isa)
+    Bootstrap::new(spec_roots).target(target).object(path)
 }
 
-/// Explicit-input-context form of [`bootstrap_from_object`]. Front-ends use
-/// this to avoid process-global state; the interactive console wrapper above
-/// retains the environment bridge used by `load file`.
+/// The MIPS t9 entry probe: the PIC-setup seed for `entry`, truncated to the
+/// `register_bytes`-wide t9. It reads the loader's live bytes on each call
+/// rather than holding them, because `adjust_vma` must own them exclusively to
+/// rebase the image; the loader is never mutably borrowed while a function
+/// handle is built.
+fn mips_t9_probe(
+    image: Rc<std::cell::RefCell<Box<dyn kuna_sleigh::loadimage::LoadImage>>>,
+    elf32: bool,
+    little: bool,
+    register_bytes: u32,
+) -> Rc<dyn Fn(&Address) -> Option<u64>> {
+    let mask = kuna_base::address::calc_mask(register_bytes as i32);
+    Rc::new(move |entry| {
+        let loader = image.try_borrow();
+        debug_assert!(loader.is_ok(), "load image mutably borrowed while building a function handle");
+        let bytes = loader.ok()?.shared_bytes()?;
+        Some(kuna_analysis::loader::kuna_mipsentry::value(&*bytes, entry.get_offset(), elf32, little)? & mask)
+    })
+}
+
+/// Explicit-input-context form of [`bootstrap_from_object`]: the ARM decode
+/// mode comes from `isa`, the load-time options from the environment.
+/// [`Bootstrap`] takes both explicitly.
 pub fn bootstrap_from_object_with_isa(
     path: &str,
     target: &str,
     spec_roots: &[String],
     isa: Option<ArmIsa>,
 ) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).target(target).arm_isa(isa).object(path)
+}
+
+pub(crate) enum ObjectInput<'path, 'observe> {
+    Disk(&'path str, Option<&'observe mut dyn FnMut(&[u8])>),
+    Bytes(&'path str, Vec<u8>),
+}
+
+/// The object bootstrap. `from_env` is set by the entry points that take no
+/// options: their load and the program it builds read the environment live, and
+/// they publish the image's Go toolchain version in
+/// [`GOVERSION_ENV`](kuna_decomp::kuna_goreg::GOVERSION_ENV) (cleared for a
+/// non-Go image). An explicit-options load leaves the environment alone and
+/// never reads it. The options are in force from the first byte read.
+pub(crate) fn bootstrap_object(
+    input: ObjectInput<'_, '_>,
+    target: &str,
+    languages: &(impl Languages + ?Sized),
+    isa: Option<ArmIsa>,
+    options: &LoadOptions,
+    from_env: bool,
+) -> KunaResult<ConsoleProgram> {
+    let _caller = enter_load(options, from_env);
     let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
     let registry = build_registry();
+    let (path, read, observe_source) = match input {
+        ObjectInput::Disk(path, observe) => (path, None, observe),
+        ObjectInput::Bytes(path, bytes) => (path, Some(bytes), None),
+    };
 
-    // Read the image bytes once: reused for the loader AND the analysis-pass
-    // object::File view (the analyzers need a parsed object the loader drops).
-    let bytes = std::fs::read(path)
-        .map_err(|e| KunaError::lowlevel(format!("Unable to open image file: {path}: {e}")))?;
-    // (PR-8) Mach-O fat / universal (`0xcafebabe`) peel: `object::File::parse`
-    // is a thin, single-arch view and cannot parse a fat header, so a universal
-    // binary is reduced to ONE arch slice's bytes here — the single, canonical
-    // slice-selection point (design §3.4). Everything downstream (the loader, the
-    // analysis passes, the deferred-Listing stash) then sees the SAME thin slice,
-    // exactly as for a thin Mach-O. The slice preference is `--slice` (env
-    // `KUNA_MACHO_SLICE`) or the `--target` stem, else x86-64 → arm64 → first.
-    // Non-fat input is untouched (the peel returns the bytes verbatim).
-    let bytes = select_macho_slice(bytes, target);
-    // (kuna) ELF section-table tolerance: the second normalization at this same
-    // canonical point. An ELF's section table is link-time metadata, but `object`
-    // validates it eagerly, so one corrupt half-word rejected an image whose
-    // program headers described every loadable byte -- and every kuna surface
-    // exited 1 on a file `readelf -l` reads happily. Clearing the unusable table
-    // here (and only here) means the loader AND the analysis passes below see the
-    // same recovered view. A file with a usable section table is untouched.
-    let (bytes, shdr_note) = kuna_analysis::loader::elf_shdr::tolerate_unusable_section_table(bytes);
-    // (kuna) PE DOS-magic tolerance: an `e_magic` that is not `MZ` in front of an
-    // `e_lfanew` that still reaches `PE\0\0` is rewritten in the loaded copy only,
-    // before the data-directory clamp, which reads the headers behind it.
-    let (bytes, dosmagic_note) = kuna_analysis::loader::pe_dosmagic::tolerate_corrupt_dos_magic(bytes);
-    // (kuna) PE data-directory tolerance: the same normalization one format over.
-    // A PE's `NumberOfRvaAndSizes` is declared separately from the room its own
-    // optional header gives the directory array, and packers overwrite it; Windows
-    // reads whatever fits, `object` insists on the declared count and rejects the
-    // image before any code is mapped. Clamping here (and only here) keeps the
-    // loader and the analysis passes on the same recovered view, and reads the
-    // imports from the real table rather than fabricating one.
-    let (bytes, datadir_note) =
-        kuna_analysis::loader::pe_datadirs::tolerate_oversized_data_directories(bytes);
-    let load_notes: Vec<String> =
-        [shdr_note, dosmagic_note, datadir_note].into_iter().flatten().collect();
+    let mapped = if read.is_none() && observe_source.is_none() {
+        kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)?
+    } else {
+        None
+    };
+    let (bytes, load_notes, selected_fileset_entry) = match mapped {
+        Some(bytes) => (bytes, Vec::new(), false),
+        None => {
+            // Read the image bytes once: reused for the loader AND the analysis-pass
+            // object::File view (the analyzers need a parsed object the loader drops).
+            let bytes = match read {
+                Some(bytes) => bytes,
+                None => match kuna_analysis::loader::kuna_dyldcache::read_selected_image(Path::new(path)) {
+                    Some(image) => image.map_err(|e| KunaError::lowlevel(format!("{path}: {e}")))?,
+                    None => std::fs::read(path)
+                        .map_err(|e| KunaError::lowlevel(format!("Unable to open image file: {path}: {e}")))?,
+                },
+            };
+            if let Some(observe) = observe_source {
+                observe(&bytes);
+            }
+            // (kuna `kernelcache`) IMG4 / IM4P / LZFSE / complzss unwrapping and MH_FILESET
+            // entry selection, ahead of every other normalization.
+            let choice = kuna_decomp::kuna_kernelcache::KernelcacheChoice::in_force();
+            let peeled = kuna_analysis::loader::kuna_kernelcache::peel_file(Path::new(path), bytes, &choice)
+                .map_err(KunaError::lowlevel)?;
+            let selected_fileset_entry = peeled.fileset.is_some();
+            if let Some(note) = &peeled.note {
+                kuna_base::notes::say_once(path, &format!("[kuna] {note}"));
+            }
+            let bytes = peeled.bytes;
+            // (PR-8) Mach-O fat / universal (`0xcafebabe`) peel: `object::File::parse`
+            // is a thin, single-arch view and cannot parse a fat header, so a universal
+            // binary is reduced to ONE arch slice's bytes here — the single, canonical
+            // slice-selection point (design §3.4). Everything downstream (the loader, the
+            // analysis passes, the deferred-Listing stash) then sees the SAME thin slice,
+            // exactly as for a thin Mach-O. The slice preference is `--slice` (env
+            // `KUNA_MACHO_SLICE`) or the `--target` stem, else x86-64 → arm64 → first.
+            // Non-fat input is untouched (the peel returns the bytes verbatim).
+            let bytes = select_macho_slice(bytes, options.macho_slice.as_deref(), target);
+            // (kuna) ELF section-table tolerance: the second normalization at this same
+            // canonical point. An ELF's section table is link-time metadata, but `object`
+            // validates it eagerly, so one corrupt half-word rejected an image whose
+            // program headers described every loadable byte -- and every kuna surface
+            // exited 1 on a file `readelf -l` reads happily. Clearing the unusable table
+            // here (and only here) means the loader AND the analysis passes below see the
+            // same recovered view. A file with a usable section table is untouched.
+            let (bytes, shdr_note) = kuna_analysis::loader::elf_shdr::tolerate_unusable_section_table(bytes);
+            // (kuna) PE DOS-magic tolerance: an `e_magic` that is not `MZ` in front of an
+            // `e_lfanew` that still reaches `PE\0\0` is rewritten in the loaded copy only,
+            // before the data-directory clamp, which reads the headers behind it.
+            let (bytes, dosmagic_note) = kuna_analysis::loader::pe_dosmagic::tolerate_corrupt_dos_magic(bytes);
+            // (kuna) PE data-directory tolerance: the same normalization one format over.
+            // A PE's `NumberOfRvaAndSizes` is declared separately from the room its own
+            // optional header gives the directory array, and packers overwrite it; Windows
+            // reads whatever fits, `object` insists on the declared count and rejects the
+            // image before any code is mapped. Clamping here (and only here) keeps the
+            // loader and the analysis passes on the same recovered view, and reads the
+            // imports from the real table rather than fabricating one.
+            let (bytes, datadir_note) =
+                kuna_analysis::loader::pe_datadirs::tolerate_oversized_data_directories(bytes);
+            let load_notes: Vec<String> =
+                [shdr_note, dosmagic_note, datadir_note].into_iter().flatten().collect();
+            (kuna_analysis::image_bytes::ImageBytes::from(bytes), load_notes, selected_fileset_entry)
+        }
+    };
     for note in &load_notes {
         kuna_base::notes::say_once(path, &format!("[kuna] {note}"));
     }
+    // (kuna goreg) The Go toolchain version is a BUILD-TIME fact: the goreg
+    // shells are interned inside the cspec decode during the sleigh build
+    // below, upstream of every per-image fact write, and their layouts drift
+    // by release (go1.23's g.syscallbp, go1.25's dropped gobuf.ret), and a
+    // release older than the register ABI takes the stack model. It travels
+    // on the load options, which every gate below reads; this scope replaces the
+    // caller's until the load returns.
+    // An environment-reading load takes the version from the image alone: a
+    // stale `KUNA_GOVERSION` must not outlive a non-Go image.
+    let mut options = options.clone();
+    let stated = if from_env { None } else { options.go_version };
+    options.go_version =
+        kuna_analysis::loader::gobuildinfo::go_toolchain_version(&bytes).or(stated);
+    if from_env {
+        match options.go_version {
+            Some((maj, min)) => {
+                std::env::set_var(kuna_decomp::kuna_goreg::GOVERSION_ENV, format!("{maj}.{min}"))
+            }
+            None => std::env::remove_var(kuna_decomp::kuna_goreg::GOVERSION_ENV),
+        }
+    }
+    let _load = enter_load(&options, from_env);
     let explicit_isa = isa.is_some();
     let import_proofs = kuna_analysis::loader::ImportProofScope::enter(&bytes);
     // LoadImageBfd(filename) + open(): parse the ELF (machine, segments, symbols).
-    let mut loader = if target.trim().is_empty() {
-        ObjectLoadImage::from_bytes(path, &bytes)?
-    } else {
-        ObjectLoadImage::from_bytes_with_target(path, &bytes, target)?
-    };
+    let mut loader =
+        ObjectLoadImage::from_image_bytes_with_target(path, bytes.clone(), target)?;
 
     // resolveArchitecture: the arch id is the loader's getArchType() (the object
     // machine → SLEIGH language id), unless an explicit target overrides it;
     // buildSpecFile -> buildTranslator -> the Architecture::init tail follow.
     let arch_type = String::from_utf8_lossy(&loader.get_arch_type()).into_owned();
-    // (kuna goreg) The Go toolchain version is a BUILD-TIME fact: the goreg
-    // shells are interned inside the cspec decode during the sleigh build
-    // below, upstream of every per-image fact write, and their layouts drift
-    // by release (go1.23's g.syscallbp, go1.25's dropped gobuf.ret). Carry it
-    // on the loadtime-env tier; a non-Go image clears the variable so a stale
-    // value from an earlier load in this process cannot leak in.
-    match kuna_analysis::loader::gobuildinfo::go_toolchain_version(&bytes) {
-        Some((maj, min)) => {
-            std::env::set_var(kuna_decomp::kuna_goreg::GOVERSION_ENV, format!("{maj}.{min}"))
-        }
-        None => std::env::remove_var(kuna_decomp::kuna_goreg::GOVERSION_ENV),
-    }
     let mut sleigh = build_sleigh_for_loader(
         path,
         target,
-        spec_roots,
+        languages,
         &registry,
         &arch_type,
         loader.fallback_arch_id(),
@@ -4477,9 +5743,14 @@ pub fn bootstrap_from_object_with_isa(
     // section; an entry that only carries the Thumb bit arms the
     // `entrythumbflow` walk, exactly as a TE with that shape does.
     let arch_id = sleigh.arch_id().to_string();
+    sleigh.base_mut().unwrap().runtime_code_relocation = loader.runtime_code_relocation;
     let parsed = is_arm32_language(&arch_id)
         .then(|| kuna_analysis::loadimage_object::parse_object(&*bytes).ok())
         .flatten();
+    sleigh.base_mut().unwrap().x86_dynamic_elf = arch_id.starts_with("x86:LE:")
+        && bytes.starts_with(b"\x7fELF")
+        && matches!(bytes.get(16..20), Some([3, 0, 62 | 3, 0]));
+    let mips_linkage = loader.mips_linkage().filter(|_| arch_id.starts_with("MIPS:")).cloned();
     let isa = isa.or_else(|| {
         let file = parsed.as_ref()?;
         kuna_analysis::loadimage_object::arm_isa_hint(file, &bytes).map(|thumb| {
@@ -4498,6 +5769,9 @@ pub fn bootstrap_from_object_with_isa(
     drop(parsed);
     sleigh.base_mut().unwrap().mapped_flow_boundary_image =
         kuna_decomp::kuna_mappedflowboundary::eligible_elf(&bytes, &arch_id);
+    // (kuna) A RISC-V header stating the soft- or single-float ABI drops the
+    // hard-float models' direct-field structure rules.
+    kuna_decomp::kuna_riscvfloatabi::apply(sleigh.base_mut().unwrap(), &bytes);
     let input_context_paints = install_input_isa(
         sleigh.base_mut().unwrap(),
         &arch_id,
@@ -4522,6 +5796,7 @@ pub fn bootstrap_from_object_with_isa(
     // conflict #4, analysis-port-log.md). Bound to the real-ELF path ONLY — the
     // XML <binaryimage> bootstrap never runs these, so the datatest parity oracle
     // is structurally untouched.
+    let android_jni = crate::kuna_androidjni::load(sleigh.base().unwrap(), &bytes)?;
     let mut pending_analysis = kuna_analysis::passes::run_default_analyses_per_pass(
         &bytes,
         &loader,
@@ -4532,7 +5807,33 @@ pub fn bootstrap_from_object_with_isa(
         // `Listing::build` can decode through it. Default-off ⇒ unused.
         sleigh.base().unwrap().translate(),
     );
+    if let Some(facts) = android_jni {
+        sleigh.base_mut().unwrap().android_jni = true;
+        pending_analysis.insert(0, ("android_jni", facts));
+    }
     pending_analysis.extend(input_isa_stash(input_context_paints));
+    let mut nullable = std::collections::BTreeMap::<u64, Vec<_>>::new();
+    for record in loader.nullable_relocations() {
+        nullable.entry(record.field).or_default().push(record.clone());
+    }
+    let mut literals = std::collections::BTreeSet::new();
+    for record in loader.nullable_relocations() {
+        literals.extend((0..16).map(|byte| record.symbol.wrapping_add(byte)));
+        if record.slot != 0 { literals.extend((0..record.pointer_size as u64).map(|byte| record.slot + byte)); }
+    }
+    if !loader.reloc_sections().is_empty() {
+        for &(lo, hi) in loader.import_slot_ranges() { literals.extend(lo..hi); }
+        for &(slot, entry) in loader.function_address_aliases() {
+            literals.extend((0..16).map(|byte| entry.wrapping_add(byte)));
+            literals.extend((0..8).map(|byte| slot.wrapping_add(byte)));
+        }
+    }
+    sleigh.base_mut().unwrap().nullable_literal_values = std::rc::Rc::new(literals);
+    sleigh.base_mut().unwrap().nullable_relocations = std::rc::Rc::new(nullable);
+    pending_analysis.extend(object_import_slot_stash(
+        !loader.reloc_sections().is_empty(),
+        loader.import_slot_ranges(),
+    ));
 
     // (kuna `dynrelocs`) The PT_GNU_RELRO-frozen dynamic-relocation slots, read
     // off the same loader while it is still in hand. `readonly_ranges` above
@@ -4547,11 +5848,16 @@ pub fn bootstrap_from_object_with_isa(
     // FunctionSymbol at each of them for call naming, and the whole-binary
     // enumeration needs to know those addresses hold a pointer, not a body.
     let import_slots: Vec<(u64, u64)> = loader.import_slot_ranges().to_vec();
+    let function_address_aliases = loader.function_address_aliases().to_vec();
     // (kuna `pltlocal`) The PLT stubs the image's own relocations bind to a
     // function it defines, so a call through one is built at the definition.
     let plt_local: Vec<(u64, u64)> = loader.plt_local_targets().to_vec();
     let elfv1_tocs = loader.elfv1_descriptors().entry_tocs();
+    let image_elfv1_toc = !loader.elfv1_descriptors().0.is_empty();
     let elf_functions = loader.elf_function_provenance().clone();
+    let call_imports: Vec<u64> = elf_functions.imports.iter().copied()
+        .chain(loader.reloc_symbols().iter().filter(|s| s.undefined).map(|s| s.vma))
+        .collect();
     let loader_aliases = loader.func_symbol_aliases();
 
     // (kuna `litpoolconst`) The image's executable read-only regions, read off the
@@ -4564,6 +5870,12 @@ pub fn bootstrap_from_object_with_isa(
         &kuna_sleigh::loadimage::LoadImage::get_segments(&loader),
     );
     let globalref_ranges: Vec<(u64, u64)> = loader.data_object_ranges().to_vec();
+    let globalref_flash: Vec<(u64, u64)> = loader.flash_object_ranges().to_vec();
+    let section_table = !loader.section_metadata().is_empty();
+    let cstring_ranges: Vec<(u64, u64)> =
+        kuna_decomp::kuna_cstringconst::literal_sections(
+            loader.section_metadata().iter().map(|s| (s.name.as_str(), s.kind.as_str(), s.vma, s.size)),
+        );
 
     // (kuna `bejoin callers`) The exception-table sections, at the addresses
     // the loader maps them to (an object's synthetic layout, relocated), so
@@ -4576,6 +5888,7 @@ pub fn bootstrap_from_object_with_isa(
         .map(|s| (s.name.clone(), s.vma, s.size))
         .collect();
     let func_sizes = loader.func_symbol_sizes();
+    let split_parts = loader.func_split_parts().to_vec();
 
     // readLoaderSymbols (the ELF FUNC symbols) BEFORE handing the loader off.
     let mut symbols = read_loader_symbols_generic(&loader);
@@ -4639,9 +5952,10 @@ pub fn bootstrap_from_object_with_isa(
     // datatest corpus by construction.
     let compiler = kuna_analysis::sourcelang::effective_compiler_bytes(&bytes);
     sleigh.base_mut().unwrap().source_lang_detected = compiler.to_source_lang();
+    let rust_image = compiler == kuna_analysis::sourcelang::Compiler::Rustc;
     sleigh.base_mut().unwrap().rustc_stable_version =
-        kuna_analysis::sourcelang::stable_rustc_version(&bytes);
-    if let Some(layout) = kuna_analysis::sourcelang::fmt_pieces_layout(&bytes) {
+        kuna_analysis::sourcelang::stable_rustc_version(&bytes, rust_image);
+    if let Some(layout) = kuna_analysis::sourcelang::fmt_pieces_layout(&bytes, rust_image) {
         sleigh.base_mut().unwrap().rustc_pieces_layout = true;
         sleigh.base_mut().unwrap().rust_fmt_pieces_relro = layout.relro;
     }
@@ -4662,6 +5976,7 @@ pub fn bootstrap_from_object_with_isa(
         sleigh.base_mut().unwrap().rust_string_writer_methods = metadata.writers.methods;
         sleigh.base_mut().unwrap().rust_fmt_write_relro = metadata.writers.relro;
         sleigh.base_mut().unwrap().rust_io_writer_profiles = metadata.io_writers;
+        sleigh.base_mut().unwrap().rust_fmt_constructors = metadata.constructors;
     }
     // (kuna `pebnames`) The same kind of one-bit image fact: is this a Windows
     // GUI/console PE, whose segment base holds a user-mode TEB?  `option pebnames
@@ -4673,6 +5988,20 @@ pub fn bootstrap_from_object_with_isa(
     // syscallregs auto` acts only when it is.
     sleigh.base_mut().unwrap().image_os_userland =
         kuna_analysis::loader::format::elf_userland::is_os_userland_image(&bytes);
+    // (kuna `linuxsyscall`) And whether it is an ELF built for Linux: `option
+    // linuxsyscall auto` names an x86 `int 0x80` only when it is.
+    sleigh.base_mut().unwrap().image_linux_elf =
+        kuna_analysis::loader::format::elf_userland::is_linux_image(&bytes);
+    let image_family = kuna_analysis::formatstring::kuna_fmtstatic::image_family(&bytes);
+    // (kuna `chkstkdarwin`) And whether it is an Apple container: the Darwin
+    // stack probe is removed only there.
+    sleigh.base_mut().unwrap().image_apple =
+        image_family == kuna_decomp::kuna_formatstring::ImageFamily::Apple;
+    // (kuna `callmechanisms`) And whether the loader validated PPC64 ELFv1
+    // function descriptors (a linked image's or an object's `.opd`), whose ABI
+    // reserves `0x28(r1)` for the TOC save: `option callmechanisms auto`
+    // installs the cspec's TOC-reload return payloads only when it did.
+    sleigh.base_mut().unwrap().image_elfv1_toc = image_elfv1_toc;
     // (kuna `formatstring`) And one more: does this target pass a variadic
     // argument the way it passes a named one? On AArch64 that is the container's
     // answer (Apple puts every vararg on the stack), which only the image knows.
@@ -4685,7 +6014,7 @@ pub fn bootstrap_from_object_with_isa(
     );
     let vararg_abi = kuna_decomp::kuna_formatstring::vararg_abi(
         &sleigh.base().unwrap().archid,
-        Some(kuna_analysis::formatstring::kuna_fmtstatic::image_family(&bytes)),
+        Some(image_family),
     );
     sleigh.base_mut().unwrap().format_vararg_abi = Some(vararg_abi);
 
@@ -4696,10 +6025,28 @@ pub fn bootstrap_from_object_with_isa(
     let description = sleigh.base().unwrap().get_description().to_string();
 
     let mut prog = empty_program(sleigh, registry, ProgramContainer::Object, description);
+    prog.arch_mut().loader_call_imports = Rc::new(call_imports.iter()
+        .map(|&entry| Address::new(Rc::clone(&code_space), entry)).collect());
+    if let Some(linkage) = mips_linkage {
+        let (elf32, little) = (linkage.elf32, linkage.little);
+        prog.arch_mut().loader_transfer_sites = Rc::new(linkage.transfers.into_iter()
+            .map(|(site, _)| Address::new(Rc::clone(&code_space), site)).collect());
+        prog.mips_library_vetoes.extend(elf_functions.ambiguous_mips_stubs.iter().copied());
+        prog.arch_mut().loader_mips_imports = Rc::new(elf_functions.imports.iter()
+            .map(|&entry| Address::new(Rc::clone(&code_space), entry)).collect());
+        prog.arch_mut().loader_glibc_imports = Rc::new(elf_functions.glibc_imports.iter()
+            .map(|(&entry, name)| (Address::new(Rc::clone(&code_space), entry), name.clone())).collect());
+        if let Ok(loc) = prog.arch().get_register_varnode(b"t9") {
+            prog.arch_mut().loader_mips_t9 = Some((loc.clone(), mips_t9_probe(
+                prog.arch().translate().loader_rc(), elf32, little, loc.size)));
+        }
+    }
     prog.load_notes = load_notes;
+    prog.record_loader_functions(&symbols, &split_parts);
     prog.symbols = SymbolStream::from_loader(symbols);
     prog.object_sections = object_sections;
     prog.image_metadata = Some(image_metadata);
+    prog.selected_fileset_entry = selected_fileset_entry;
     // Stash the per-pass analysis facts + the code space for the gated commit
     // at `read symbols` (IfcReadSymbols -> commit_analysis_passes).
     prog.pending_analysis = pending_analysis;
@@ -4718,7 +6065,8 @@ pub fn bootstrap_from_object_with_isa(
     prog.analysis_image = Some((path.to_string(), bytes, proof_memo));
     prog.loader_data_objects = loader_data_objects;
     prog.loader_data_exports = loader_data_exports;
-    prog.import_slots = import_slots;
+    prog.import_slots = crate::kuna_importslots::ImportSlots::new(import_slots);
+    prog.function_address_aliases = function_address_aliases.into_iter().collect();
     prog.symbol_underscore_prefix = symbol_underscore_prefix;
     if let Ok(loc) = prog.arch().get_register_varnode(b"r2") {
         if loc.size == 8 {
@@ -4759,10 +6107,15 @@ pub fn bootstrap_from_object_with_isa(
     // binary-search.
     prog.arch_mut().litpool_const = std::rc::Rc::new(litpool_const);
     prog.arch_mut().eh_sections = Some(std::rc::Rc::new(eh_sections));
+    prog.loader_max_size = func_sizes.iter().map(|&(_, size)| size).max().unwrap_or(0);
     prog.arch_mut().func_sizes = std::rc::Rc::new(func_sizes);
 
     // (kuna `globalref`) ... and the sections a program's data objects live in.
     prog.arch_mut().globalref_ranges = std::rc::Rc::new(globalref_ranges);
+    prog.arch_mut().globalref_flash = std::rc::Rc::new(globalref_flash);
+    prog.arch_mut().section_table = section_table;
+    // (kuna `cstringconst`) ... and the sections that hold only string literals.
+    prog.arch_mut().cstring_ranges = std::rc::Rc::new(cstring_ranges);
 
     // NB: the analysis-pass facts are committed later, gated, in
     // `commit_analysis_passes` (called from `IfcReadSymbols`), after the per-pass
@@ -4778,49 +6131,178 @@ pub fn bootstrap_from_object_with_isa(
 /// overlap check no-ops a duplicate). Bound to the real-ELF path; the XML
 /// `<binaryimage>` path never produces an `AnalysisOutput`, so this never runs
 /// there. See `docs/missing-analyses.md` for the per-fact-kind API rationale.
+/// Bind each fact's function to its named prototype model, recovering its
+/// parameters and those of every direct call to it under that model. A model
+/// the registry does not hold is a silent no-op.
+fn commit_model_facts(
+    prog: &mut ConsoleProgram,
+    code_space: &Rc<AddrSpace>,
+    facts: &[kuna_analysis::pass::ModelFact],
+) {
+    if facts.is_empty() {
+        return;
+    }
+    let mut models = (*prog.arch().loader_proto_models).clone();
+    for fact in facts {
+        let Some(model) = prog.arch().get_model(fact.model).cloned() else { continue };
+        let model = if let Some(inputs) = &fact.leaf_stack_inputs {
+            let Some(limit) = inputs.proven_limit(prog.arch(), fact.func_addr) else { continue };
+            let Some(bounded) = model.kuna_bound_stack_inputs(limit) else { continue };
+            Rc::new(bounded)
+        } else {
+            model
+        };
+        models.insert((code_space.get_index(), fact.func_addr), model);
+    }
+    prog.arch_mut().loader_proto_models = Rc::new(models);
+}
+
+/// Park each fact as an unlocked input hint on its function's entry, the
+/// register resolved through the language (one it does not define is a silent
+/// no-op). A function already hinted keeps the hints it has.
+fn commit_input_hints(
+    prog: &mut ConsoleProgram,
+    code_space: &Rc<AddrSpace>,
+    facts: &[kuna_analysis::pass::InputHintFact],
+) {
+    let mut hints: std::collections::BTreeMap<Address, Vec<kuna_decomp::kuna_inputhints::InputHint>> =
+        std::collections::BTreeMap::new();
+    for fact in facts {
+        let Ok(loc) = prog.arch().get_register_varnode(fact.reg.as_bytes()) else {
+            continue;
+        };
+        let Some(space) = loc.space.clone() else { continue };
+        let entry = Address::new(Rc::clone(code_space), fact.func_addr);
+        hints.entry(entry).or_default().push(kuna_decomp::kuna_inputhints::InputHint {
+            addr: Address::new(space, loc.offset),
+            size: loc.size as i32,
+            name: fact.name.clone(),
+            ct: fact.type_.clone(),
+        });
+    }
+    for (entry, list) in hints {
+        prog.arch_mut().loader_input_hints.entry(entry).or_insert_with(|| Rc::new(list));
+    }
+}
+
 fn commit_analysis_output(
     prog: &mut ConsoleProgram,
     code_space: &Rc<AddrSpace>,
     out: kuna_analysis::pass::AnalysisOutput,
+    zero_size_data_names: Vec<String>,
 ) -> KunaResult<()> {
     use kuna_analysis::pass::SymKind;
 
     let num_spaces = prog.arch().manage().num_spaces();
 
-    // 0. (kuna `cppproto`) The DWARF C++ arm's facts. The producing pass runs at
-    //    `load file`, upstream of the `option` commands, so it stashes them apart
-    //    and the live gate is HERE: on, they fold into the normal symbol/local
-    //    streams below and their address-keyed prototypes are applied at step 5a;
-    //    off, they are dropped and the DWARF recovery is the name-only walk,
-    //    byte-identical to before this arm existed.
+    // 0. (kuna `cppproto`) The DWARF C++ arm's facts, stashed apart by the
+    //    producing pass: they fold into the normal symbol/local streams below and
+    //    their address-keyed prototypes are applied at step 5a.
     let mut out = out;
+    out.apply_mips_import_declarations();
+    for &entry in &out.mips_import_declarations.entries {
+        prog.arch_mut().symboltab.clear_library_prototype_at(&Address::new(Rc::clone(code_space), entry));
+    }
+    prog.mips_library_vetoes.append(&mut out.mips_import_declarations.entries);
+    if let Some(entry) = out.go_chanrecv2 {
+        prog.arch_mut().go_chanrecv2 = Some(entry);
+    }
+    if !out.case_entries.is_empty() || !out.interior_entries.is_empty() {
+        let cases: std::collections::BTreeSet<u64> =
+            out.case_entries.iter().chain(&out.interior_entries).copied().collect();
+        out.entries.retain(|e| !cases.contains(e));
+    }
     for slot in std::mem::take(&mut out.ppc32_pic_slots) {
         prog.arch_mut().ppc32_pic_imports.insert(slot.address, slot);
     }
-    if prog.arch().analysis_cppproto {
-        let cpp = std::mem::take(&mut out.cpp_dwarf);
-        kuna_analysis::dwarf::merge_cpp_symbols(&mut out.symbols, cpp.symbols);
-        out.locals.extend(cpp.locals);
-        out.cpp_dwarf.prototypes = cpp.prototypes;
-    } else {
-        out.cpp_dwarf.prototypes.clear();
-    }
+    let cpp = std::mem::take(&mut out.cpp_dwarf);
+    kuna_analysis::dwarf::merge_cpp_symbols(&mut out.symbols, cpp.symbols);
+    out.locals.extend(cpp.locals);
+    out.cpp_dwarf.prototypes = cpp.prototypes;
     let go_prototypes = if prog.arch().analysis_godwarfsig {
-        out.go_dwarf.iter().flat_map(|facts| facts.materialize(prog.arch())).collect::<Vec<_>>()
+        out.go_dwarf.iter()
+            .flat_map(|facts| facts.materialize(prog.arch(), &out.go_pointer_methods))
+            .collect::<Vec<_>>()
     } else {
         Vec::new()
     };
     out.go_dwarf.clear();
-    out.symbols.extend(go_prototypes.iter().map(|(addr, pieces)| kuna_analysis::pass::SymFact {
-        addr: *addr, name: pieces.name.clone(), kind: SymKind::Function,
+    out.symbols.extend(go_prototypes.iter().map(|fact| kuna_analysis::pass::SymFact {
+        addr: fact.entry, name: fact.pieces.name.clone(), kind: SymKind::Function,
     }));
+    // 0a'. (kuna `swiftobjcthunk`) Off, every function the Swift metadata
+    //      pass named after an `@objc` member takes its positional name back.
+    let positional = std::mem::take(&mut out.swift_positional_names);
+    if !prog.arch().analysis_swiftobjcthunk && !positional.is_empty() {
+        let back: HashMap<u64, (String, String)> =
+            positional.into_iter().map(|(addr, member, slot)| (addr, (member, slot))).collect();
+        let rename = |addr: u64, name: &mut String| {
+            if let Some((_, slot)) = back.get(&addr).filter(|(member, _)| member == name) {
+                *name = slot.clone();
+            }
+        };
+        out.symbols.iter_mut().for_each(|s| rename(s.addr, &mut s.name));
+        out.fid_names.iter_mut().for_each(|f| rename(f.addr, &mut f.name));
+    }
+    // 0b. (kuna `swifttypes`) The Swift type-layout arm's facts, the same
+    //     deferred shape: on, the typed metadata records and the accessor
+    //     prototypes fold into their streams (the register-pinned parameters
+    //     are parked at step 7b); off, all three are dropped.
+    // 0a. (kuna `valuewitness`) The value witness functions' names and
+    //     prototypes, and the tables typed beside the static ones: on, they
+    //     fold into their streams; off, they are dropped.
+    let witnesses = std::mem::take(&mut out.swift_witnesses);
+    if prog.arch().analysis_valuewitness {
+        out.symbols.extend(witnesses.names);
+        out.prototypes_at.extend(witnesses.prototypes);
+        if prog.arch().analysis_swifttypes {
+            out.typed_data.extend(witnesses.typed_data);
+        }
+    }
+    if prog.arch().analysis_swifttypes {
+        let swift = std::mem::take(&mut out.swift_types);
+        out.typed_data.extend(swift.typed_data);
+        out.prototypes.extend(swift.prototypes);
+        out.swift_types.param_locks = swift.param_locks;
+        if prog.arch().analysis_swiftcall {
+            out.swift_types.models = swift.models;
+            out.swift_types.input_hints = swift.input_hints;
+            out.swift_types.no_self = swift.no_self;
+            out.swift_types.regs = swift.regs;
+        }
+    } else {
+        out.swift_types = Default::default();
+    }
+    // (kuna `swifthelpers`) The Swift helper arm's facts, the same deferred
+    // shape: on, they fold into their streams; off, they are dropped.
+    let helpers = std::mem::take(&mut out.swift_helpers);
+    if prog.arch().analysis_swifthelpers {
+        out.symbols.extend(helpers.symbols);
+        out.fid_names.extend(helpers.fid_names);
+        out.typed_data.extend(helpers.typed_data);
+        out.prototypes_at.extend(helpers.prototypes_at);
+    }
+    // 0c. (kuna `gotypeglobals`) A Go image's `_type` descriptors as named,
+    //     typed data globals, the same deferred shape: on, they fold into the
+    //     typed-data stream and commit at arm 4b (`type:main.Point` of shell
+    //     `go.typedesc`, `typelock|namelock`); off, they are dropped whole and
+    //     the image renders exactly what the `gotypes` provider alone renders.
+    if prog.arch().analysis_go_type_globals {
+        let descriptors = std::mem::take(&mut out.go_type_globals);
+        out.typed_data.extend(descriptors);
+        let itabs = std::mem::take(&mut out.go_itabs);
+        out.symbols.extend(itabs);
+    } else {
+        out.go_type_globals = Vec::new();
+        out.go_itabs = Vec::new();
+    }
     // 0a. (kuna `cppsig`) The demangled-signature arm's prototypes. Same deferred
     //     shape as `cppproto` above, but the gate is three-valued, so the mode
     //     selects WHICH certainty tiers survive: `proven` only the prototypes the
     //     mangling entails, `inferred` those plus the class-evidence inferences,
-    //     `off` neither. `msvcsig` picks which reading of an MSVC name applies.
+    //     `off` neither.
     let cppsig_mode = prog.arch().analysis_cppsig;
-    let (msvc_byval, msvc_builders) = if cppsig_mode.enabled() && prog.arch().analysis_msvcsig {
+    let (msvc_byval, msvc_builders) = if cppsig_mode.enabled() {
         (std::mem::take(&mut out.cpp_sig.msvc_byval), std::mem::take(&mut out.cpp_sig.msvc_builders))
     } else {
         (Vec::new(), Vec::new())
@@ -4829,25 +6311,32 @@ fn commit_analysis_output(
         kuna_analysis::demangle::kuna_cppsig::select(
             std::mem::take(&mut out.cpp_sig),
             cppsig_mode.inferred(),
-            prog.arch().analysis_msvcsig,
         )
     } else {
         Vec::new()
     };
     let out = out;
+    let signature_names =
+        kuna_signature_names::SignatureNames::collect(prog, &out, zero_size_data_names);
 
     // Keep lookup identities even when richer debug information wins the map;
-    // a spelling shared by several objects resolves to its lowest address.
-    let data_symbols_enabled = prog.arch().analysis_datasyms;
+    // a spelling shared by several objects resolves to its lowest address. A
+    // data import is looked up by the name of the `externref` slot holding it.
+    let externref_slots: std::collections::HashSet<u64> = out.externref.iter().map(|&(first, _)| first).collect();
     let aliases: Vec<(String, u64)> = prog
         .loader_data_objects
         .iter()
-        .filter(|_| data_symbols_enabled)
         .map(|(address, name, _)| (name.clone(), *address))
-        .chain(prog.loader_data_exports.iter().filter(|_| data_symbols_enabled).map(|(address, name)| (name.clone(), *address)))
+        .chain(prog.loader_data_exports.iter().map(|(address, name)| (name.clone(), *address)))
         .chain(out.symbols.iter().filter(|s| s.kind == SymKind::Data).map(|s| (s.name.clone(), s.addr)))
         .chain(out.data_objects.iter().map(|d| (d.name.clone(), d.addr)))
-        .chain(out.typed_data.iter().filter(|_| data_symbols_enabled).map(|d| (d.name.clone(), d.addr)))
+        .chain(out.typed_data.iter().map(|d| (d.name.clone(), d.addr)))
+        .chain(
+            out.import_slot_names
+                .iter()
+                .filter(|(slot, _)| externref_slots.contains(slot))
+                .map(|(slot, name)| (name.clone(), *slot)),
+        )
         .collect();
     for (name, address) in aliases {
         let slot = prog.data_name_aliases.entry(name).or_insert(address);
@@ -4856,11 +6345,11 @@ fn commit_analysis_output(
 
     let mut data_names = crate::kuna_dataidentifiers::Names::new(
         prog.symbols.iter().map(|s| s.name.clone())
-            .chain(prog.loader_data_objects.iter().filter(|_| data_symbols_enabled).map(|(_,name,_)| name.clone()))
+            .chain(prog.loader_data_objects.iter().map(|(_,name,_)| name.clone()))
             .chain(prog.global_data_symbols().into_iter().map(|(name,_,_)| name))
             .chain(out.symbols.iter().map(|s| s.name.clone()))
             .chain(out.data_objects.iter().map(|d| d.name.clone()))
-            .chain(out.typed_data.iter().filter(|_| data_symbols_enabled).map(|d| d.name.clone())),
+            .chain(out.typed_data.iter().map(|d| d.name.clone())),
         kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode()
             == kuna_decomp::kuna_symbolnamechars::NameChars::Ident,
     );
@@ -4871,6 +6360,35 @@ fn commit_analysis_output(
     //     `load file` of a foreign-arch image clears what the first established.
     prog.libctypes_glibc = out.libctypes_glibc;
     prog.libctypes_refused = out.libctypes_refused;
+
+    // 0c. (kuna `objc`) The Objective-C reference slots the `objc` pass
+    //     reported constant: painted `Varnode::readonly` like 1b below AND added to
+    //     the `dynrelocs` foldable set, so `ActionVarnodeProps` folds a load through
+    //     a selref/classref/superref without the program-wide `option readonly`.
+    //     Painted BEFORE the slots' own `selRef_`/`classRef_` symbols are mapped at
+    //     1a: `Scope::addMap` copies the range property into the SymbolEntry, and
+    //     the per-function snapshot reads the symbol's flags.
+    //     `objcivars` gates the ivar offset variables the same way.
+    let ivars_on = prog.arch().analysis_objcivars;
+    let const_on = |gate: kuna_analysis::pass::ConstGate| match gate {
+        kuna_analysis::pass::ConstGate::ObjcRefs => true,
+        kuna_analysis::pass::ConstGate::ObjcIvars => ivars_on,
+    };
+    if out.const_ranges.iter().any(|r| const_on(r.gate)) {
+        let mut ranges = prog.arch().dynreloc_const.as_ref().clone();
+        for r in out.const_ranges.iter().filter(|r| const_on(r.gate)) {
+            let begin = Address::new(Rc::clone(code_space), r.first);
+            let end = Address::new(Rc::clone(code_space), r.last_open);
+            prog.arch_mut().symboltab.set_property_range(
+                kuna_decomp::varnode::varnode_flags::readonly,
+                &begin,
+                &end,
+            );
+            ranges.push((r.first, r.last_open - 1));
+        }
+        ranges.sort_unstable();
+        prog.arch_mut().dynreloc_const = Rc::new(ranges);
+    }
 
     // 1. Extra symbols a pass discovered. Function symbols install like the
     //    funcsym stream (idempotent); Data symbols (typed string/data objects)
@@ -4887,8 +6405,16 @@ fn commit_analysis_output(
                     let (scope, base) = arch
                         .symboltab
                         .find_create_scope_from_symbol_name(&s.name, "::", None, num_spaces)?;
-                    if arch.symboltab.find_function(scope, &addr).is_none() {
-                        arch.symboltab.add_function(scope, &addr, &base, min_size, type_code)?;
+                    match arch.symboltab.find_function(scope, &addr) {
+                        None => {
+                            arch.symboltab.add_function(scope, &addr, &base, min_size, type_code)?;
+                        }
+                        // A slot-index name only says which vtable slot the function
+                        // fills; a real name a later pass recovers replaces it.
+                        Some(sym) if replaces_slot_name(&s.name, &arch.symboltab.symbol(sym).name) => {
+                            arch.symboltab.rename_symbol(sym, &base)?;
+                        }
+                        Some(_) => {}
                     }
                 }
                 prog.register_overload(&s.name, addr);
@@ -4909,6 +6435,25 @@ fn commit_analysis_output(
             }
         }
     }
+
+    // 1-. (kuna `elfgotimports`) The import a loader import slot holds. A
+    //     `FunctionSymbol` in the symbol table, exactly as the format's own import
+    //     names are, so `query_function` resolves a read or a call through the slot;
+    //     but not registered in the function inventory, because the slot is a
+    //     pointer word, not a function.
+    for (slot, name) in &out.import_slot_names {
+        let addr = Address::new(Rc::clone(code_space), *slot);
+        let type_code = prog.arch().types().get_type_code()?;
+        let min_size = prog.arch().min_funcsymbol_size;
+        let arch = prog.arch_mut();
+        let (scope, base) = arch.symboltab.find_create_scope_from_symbol_name(name, "::", None, num_spaces)?;
+        if arch.symboltab.find_function(scope, &addr).is_none() {
+            arch.symboltab.add_function(scope, &addr, &base, min_size, type_code)?;
+        }
+    }
+    let code_space_index = code_space.get_index();
+    prog.arch_mut().data_import_slots.extend(out.data_import_slots.iter().map(|&slot| (code_space_index, slot)));
+    prog.arch_mut().function_import_slots.extend(out.function_import_slots.iter().map(|&slot| (code_space_index, slot)));
 
     // 1a. Named data globals with a known byte size (`out.data_objects`, the DWARF
     //     top-level variables). Mapped into the global scope with an
@@ -5023,8 +6568,16 @@ fn commit_analysis_output(
     //    site and the printer rendered `sub_<addr>` (DIV-59).
     // (kuna `lazyfuncs`) On, an entry keeps its NAME but no `Function` is created here.
     let lazy_funcs = prog.arch().analysis_lazyfuncs;
+    let jump_thunks = if prog.arch().analysis_thunknames {
+        kuna_thunknames::jump_thunks(prog.arch(), code_space, &out.entries)
+    } else {
+        Default::default()
+    };
     let eager = if lazy_funcs {
-        crate::kuna_lazyfuncs::fact_entries(&out)
+        let mut eager = crate::kuna_lazyfuncs::fact_entries(&out);
+        let named_thunks = kuna_thunknames::thunks_to(&jump_thunks, &eager);
+        eager.extend(named_thunks);
+        eager
     } else {
         std::collections::HashSet::new()
     };
@@ -5032,7 +6585,20 @@ fn commit_analysis_output(
         let starts: Vec<u64> = out.entries.iter().copied().filter(|v| !eager.contains(v)).collect();
         prog.arch_mut().set_lazy_entry_starts(starts);
     }
+    let named_placeholders: std::collections::HashSet<u64> = if lazy_funcs {
+        prog.symbols.iter().filter_map(|s| {
+            u64::from_str_radix(s.name.strip_prefix("sub_")?, 16).ok()
+        }).collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     for &vma in &out.entries {
+        if lazy_funcs && !eager.contains(&vma) && prog.arch().name_style_angr
+            && !named_placeholders.contains(&vma) && prog.thumb_normalized(vma) == vma
+        {
+            prog.anonymous_entries.push((vma, next_revision()));
+            continue;
+        }
         let addr = Address::new(Rc::clone(code_space), vma);
         let name = out
             .entry_names
@@ -5053,6 +6619,11 @@ fn commit_analysis_output(
         }
         prog.register_symbol(&name, addr);
     }
+
+    prog.anonymous_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    prog.anonymous_entries.dedup_by_key(|entry| entry.0);
+    prog.anonymous_symbols.take();
+    prog.symbols.revision = next_revision();
 
     // 3. No-return functions: resolve each matched function and set the no-return
     //    flag (the batch form of OptionNoReturn::apply). A fact with no matching
@@ -5091,9 +6662,17 @@ fn commit_analysis_output(
             prog.arch_mut().symboltab.set_function_no_return(sid, true);
         }
     }
+    // (kuna `elfgotimports`) The import slots now no-return, so the flow makes a
+    // call through one direct (`kuna_msvcimportcall::noreturn_import_slot`).
+    for (slot, _) in &out.import_slot_names {
+        let addr = Address::new(Rc::clone(code_space), *slot);
+        if prog.arch().symboltab.function_is_no_return_across_scopes(&addr) {
+            prog.arch_mut().noreturn_import_slots.insert((code_space.get_index(), *slot));
+        }
+    }
 
     // 3a'. (kuna, Ghidra-gap) Stash the `call error(nonzero,…)` prune list on the arch
-    //      so `decompile-all` applies CALL_RETURN flow overrides per function (prunes the
+    //      so flow applies a site-local no-return halt (prunes the
     //      fall-through Ghidra also prunes). Empty unless the Listing + `noreturn_error`
     //      are on, so the datatest/console parity paths (no Listing) are unaffected.
     if !out.no_fallthru_calls.is_empty() {
@@ -5110,6 +6689,25 @@ fn commit_analysis_output(
         sites.sort_unstable();
         sites.dedup();
         prog.arch_mut().kuna_call_returns = sites;
+    }
+
+    // (kuna `kernelbug`) Park the `__bug_table` sites for the flow, sorted by
+    // trap address. Empty on every image without the table.
+    if !out.kernel_bugs.is_empty() {
+        let mut sites = out.kernel_bugs.clone();
+        sites.sort_by_key(|s| s.addr);
+        sites.dedup_by_key(|s| s.addr);
+        prog.arch_mut().kernel_bug_sites = sites;
+    }
+
+    // (kuna `poolextents`) Park the ARM32 literal-pool extents the Listing's
+    // trusted instructions prove. Empty without the Listing; `funcboundflow`
+    // gates their use at flow time.
+    if !out.arm_pool_extents.is_empty() {
+        let mut runs = out.arm_pool_extents.clone();
+        runs.sort_unstable();
+        runs.dedup();
+        prog.arch_mut().arm_pool_extents = std::rc::Rc::new(runs);
     }
 
     // 3a''. (kuna `formatstring static`) Park the per-call-site printf/scanf
@@ -5144,7 +6742,7 @@ fn commit_analysis_output(
     // for the callee-body probe (not the varargs typing above, so independent of
     // the `formatstring` gate). gcc pushes a format call's stack arguments below
     // an alignment pad, and the probe uses this count to tell the two apart.
-    if prog.arch().push_pad_read && !out.format_sites.is_empty() {
+    if !out.format_sites.is_empty() {
         let model = prog.arch().default_fp().cloned();
         let stack_idx = prog.arch().manage().get_stack_space().map(|sp| sp.get_index());
         if let (Some(model), Some(stack_idx)) = (model, stack_idx) {
@@ -5189,26 +6787,82 @@ fn commit_analysis_output(
     //     binary every function is a placeholder ⇒ FID fires; on a named binary it
     //     defers (the real name wins). A fact with no function at `addr`, or whose
     //     function already carries a real name, is the faithful no-op.
-    let mut fids = out.fid_names.clone();
+    //
+    //     Metadata names (PDB, ObjC, Swift) go first, so a code-signature guess
+    //     (FID, FLIRT) never replaces one. Signature names at one address apply
+    //     only when every one of them agrees; FID and FLIRT disagreeing leaves
+    //     the placeholder. A held name (`signature_vetoes`, a `fid strict`
+    //     match without specific-hash support) joins that check but never
+    //     applies alone.
+    use kuna_analysis::pass::FidMatch;
+    let (mut fids, guesses): (Vec<FidMatch>, Vec<FidMatch>) =
+        out.fid_names.iter().cloned().partition(|m| !m.by_signature);
     fids.sort_by(|a, b| (a.addr, &a.name).cmp(&(b.addr, &b.name)));
     fids.dedup();
+    let mut by_addr: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+    for m in guesses {
+        by_addr.entry(m.addr).or_default().insert(m.name);
+    }
+    for m in &out.signature_vetoes {
+        if let Some(names) = by_addr.get_mut(&m.addr) {
+            names.insert(m.name.clone());
+        }
+    }
+    fids.extend(by_addr.into_iter().filter(|(_, names)| names.len() == 1).filter_map(|(addr, names)| {
+        let name = names.into_iter().next()?;
+        Some(FidMatch { addr, name, by_signature: true })
+    }));
+    let mut signature_renames = Vec::new();
     for m in &fids {
         let addr = Address::new(Rc::clone(code_space), m.addr);
         let sid = prog.arch().symboltab.find_function_across_scopes(&addr).map(|(sid, _)| sid);
         if let Some(sid) = sid {
-            // The label gate: only rename an engine placeholder.
-            let is_placeholder = {
-                let cur = prog.arch().symboltab.symbol(sid).get_name();
-                is_generic_placeholder_name(cur)
-            };
-            if is_placeholder {
-                prog.arch_mut().symboltab.rename_symbol(sid, &m.name)?;
-                // Make the new name resolvable by `load function <name>` (the same
-                // name->addr binding the entry/symbol arms register).
-                prog.register_symbol(&m.name, addr);
+            if !is_generic_placeholder_name(prog.arch().symboltab.symbol(sid).get_name()) {
+                continue;
             }
+            if m.by_signature {
+                if !signature_names.blocks(prog, m.addr, &m.name) {
+                    signature_renames.push((addr, sid, m.name.as_str()));
+                }
+                continue;
+            }
+            prog.arch_mut().symboltab.rename_symbol(sid, &m.name)?;
+            prog.register_symbol(&m.name, addr);
         }
     }
+    let contested = kuna_signature_names::contested_addresses(signature_renames.iter().map(
+        |(addr, _, name)| (prog.thumb_normalized(addr.get_offset()), *name),
+    ));
+    for (addr, sid, name) in signature_renames {
+        if !contested.contains(&prog.thumb_normalized(addr.get_offset())) {
+            prog.arch_mut().symboltab.rename_symbol(sid, name)?;
+            prog.register_symbol(name, addr);
+        }
+    }
+
+    // 3''. Lowest-priority names (`cvftrace`), after every other name source:
+    //      only an existing placeholder is renamed, and never to a name that any
+    //      function, data symbol or registered alias already uses.
+    for m in &out.fallback_names {
+        let addr = Address::new(Rc::clone(code_space), m.addr);
+        let Some((sid, _)) = prog.arch().symboltab.find_function_across_scopes(&addr) else {
+            continue;
+        };
+        let taken = prog.lookup_symbol(&m.name).is_some()
+            || prog.lookup_data_alias(&m.name).is_some()
+            || prog.arch().symboltab.get_global_scope().is_some_and(|global| {
+                !prog.arch().symboltab.find_by_name(global, &m.name).is_empty()
+            });
+        if taken || !is_generic_placeholder_name(prog.arch().symboltab.symbol(sid).get_name()) {
+            continue;
+        }
+        prog.arch_mut().symboltab.rename_symbol(sid, &m.name)?;
+        prog.register_symbol(&m.name, addr);
+    }
+
+    // 3'''. (kuna `thunknames`) A placeholder jump thunk takes its target's name
+    //       behind `j_`, after every other name source has named the targets.
+    let renamed_thunks = kuna_thunknames::commit(prog, code_space, &jump_thunks)?;
 
     // 4. Detected string literals: place a typelocked `char[len]` data symbol at
     //    each (the kuna analog of `DataUtilities.createData` for an ASCII string),
@@ -5241,6 +6895,7 @@ fn commit_analysis_output(
     //    produced for the same address (the measured witness: three adjacent
     //    unterminated literals read back as one 39-byte string). A bounded
     //    fact's `len` is the exact element count — there is no terminator.
+    let blob_extents = crate::kuna_blobdata::Extents::new(&out.blobs);
     let wide = if prog.arch().analysis_widestrings { out.wide_strings.as_slice() } else { &[] };
     let wide32 =
         if prog.arch().analysis_widestrings32 { out.wide_strings32.as_slice() } else { &[] };
@@ -5255,6 +6910,9 @@ fn commit_analysis_output(
         .chain(wide.iter().map(|f| (f, 2u32)))
         .chain(out.strings.iter().map(|f| (f, 1u32)))
     {
+        if blob_extents.contains(fact.addr) {
+            continue;
+        }
         let addr = Address::new(Rc::clone(code_space), fact.addr);
         // Conservative guard: skip an address that already carries a symbol (an
         // existing data/function symbol must not be shadowed). Ghidra likewise
@@ -5309,6 +6967,75 @@ fn commit_analysis_output(
         arch.symboltab.set_attribute(sid, kuna_decomp::varnode::varnode_flags::typelock);
     }
 
+    // 4a'. (kuna `cfstrings`) Mach-O Core Foundation constant strings. Each
+    //     `__cfstring` entry is typed a typelocked opaque `struct __CFString`
+    //     symbol, whose pointer the factory spells `CFStringRef`, so a reference
+    //     to the entry is a `CFStringRef`; AND the StringManager is seeded at the
+    //     entry address with the string its char pointer resolved to, so the
+    //     printer renders the literal (`CFSTR("launch-report")`) instead of
+    //     `dat_<addr>`, across the CFString struct indirection it cannot follow
+    //     on its own. The type spans the entry, never the string: a string-sized
+    //     type would overrun the next entry and hide it behind this one's symbol.
+    //     The seed goes in before the symbol, at char width 1, the width the
+    //     printer reads an entry's string with. The entry ranges were marked
+    //     read-only by the pass (arm 1b), which the route requires. A data
+    //     symbol already on an entry keeps its name, but the entry is still
+    //     seeded, and a symbol inside the entry, mapped before the paint, takes
+    //     the read-only flag. Empty under `--option cfstrings off`.
+    let cfstring_record = match out.cfstrings.first() {
+        Some(fact) => kuna_decomp::kuna_cfstr::declare_types(
+            prog.arch().types(),
+            fact.size as i32,
+            code_space.get_word_size(),
+        )?,
+        None => None,
+    };
+    for fact in &out.cfstrings {
+        let addr = Address::new(Rc::clone(code_space), fact.addr);
+        let (function, holder) = {
+            let arch = prog.arch();
+            match arch.symboltab.get_global_scope() {
+                Some(global) => (
+                    arch.symboltab.find_function(global, &addr).is_some() || arch.is_lazy_entry(addr.get_offset()),
+                    arch.symboltab.find_container(global, &addr, 1, &Address::new_invalid()).map(|e| {
+                        let entry = arch.symboltab.entry(global, e);
+                        let start = entry.addr.get_offset();
+                        let end = start.saturating_add(u64::try_from(entry.size).unwrap_or(u64::MAX));
+                        let inside = start >= fact.addr && end <= fact.addr.saturating_add(u64::from(fact.size));
+                        (entry.symbol, inside)
+                    }),
+                ),
+                None => (false, None),
+            }
+        };
+        if function {
+            continue;
+        }
+        prog.arch().string_manager.borrow_mut().base.register_string_at(&addr, &fact.bytes, 1);
+        let arch = prog.arch_mut();
+        arch.cfstring_entries.insert(fact.addr);
+        if let Some((sid, inside)) = holder {
+            if inside {
+                arch.symboltab.set_attribute(sid, kuna_decomp::varnode::varnode_flags::readonly);
+            }
+            continue;
+        }
+        let ty = match &cfstring_record {
+            Some(record) if record.get_size() == fact.size as i32 => Rc::clone(record),
+            _ => {
+                let ch = prog.arch().types().get_type_char(prog.arch().types().get_size_of_char())?;
+                prog.arch().types().get_type_array(fact.size as i32, ch)?
+            }
+        };
+        let name = format!("s_{:x}", fact.addr);
+        let arch = prog.arch_mut();
+        let (scope, base) =
+            arch.symboltab.find_create_scope_from_symbol_name(&name, "::", None, num_spaces)?;
+        let (sid, _) =
+            arch.symboltab.add_symbol_mapped(scope, &base, ty, &addr, &Address::new_invalid())?;
+        arch.symboltab.set_attribute(sid, kuna_decomp::varnode::varnode_flags::typelock);
+    }
+
     // 4b. (kuna `libctypes`) Data symbols the analysis tier types outright — the
     //     stdio stream slots. Installed `typelock|namelock`: the name so the slot
     //     renders `stdout` rather than `dat_c088`, the TYPE because a dynamic
@@ -5324,27 +7051,27 @@ fn commit_analysis_output(
     //     claim, and the loader's own untyped `undefined8` naming of the same slot
     //     is skipped by its `occupied` guard below. The stream is empty unless the
     //     `libctypes` gate is on (`LibcTypesPass` returns before it collects).
-    //
-    //     It ALSO answers to `datasyms`, whose contract is that `off` restores the
-    //     raw `dat_<addr>` rendering for every global the DWARF pass does not name
-    //     -- to see which names came from the image's own tables, or because a
-    //     hostile one plants misleading ones. A stream slot's name is a `.dynstr`
-    //     string like any other, so naming a data object stays that option's call
-    //     and `libctypes` only decides what the named object IS. There is no half
-    //     of this to keep: the type rides on the symbol, and with no symbol there
-    //     is nothing to lock a type onto.
-    let stream_syms = if prog.arch().analysis_datasyms { out.typed_data.as_slice() } else { &[] };
+    let stream_syms = out.typed_data.as_slice();
     for fact in stream_syms {
         let addr = Address::new(Rc::clone(code_space), fact.addr);
+        // A function symbol on an import slot only carries the import's name; the
+        // slot is still a pointer word whose type the stream declares.
+        let import_slot = prog.is_import_slot(fact.addr);
         let occupied = {
             let arch = prog.arch();
             match arch.symboltab.get_global_scope() {
                 Some(global) => {
-                    arch.symboltab.find_function(global, &addr).is_some()
+                    let names_import = |s: &kuna_decomp::database::Symbol| {
+                        import_slot
+                            && matches!(s.kind, kuna_decomp::database::SymbolKind::Function { .. })
+                    };
+                    (arch.symboltab.find_function(global, &addr).is_some() && !import_slot)
                         || arch.is_lazy_entry(addr.get_offset())
                         || arch
                             .symboltab
-                            .find_container(global, &addr, 1, &Address::new_invalid())
+                            .find_container_matching(global, &addr, 1, &Address::new_invalid(), |s| {
+                                !names_import(s)
+                            })
                             .is_some()
                 }
                 None => false,
@@ -5361,13 +7088,26 @@ fn commit_analysis_output(
             None,
             num_spaces,
         )?;
-        let (sid, _) = arch.symboltab.add_symbol_mapped(
-            scope,
-            &base,
-            Rc::clone(&fact.type_),
-            &addr,
-            &Address::new_invalid(),
-        )?;
+        // An untyped label the load already placed under that name at that
+        // address (an `itaniumrtti` vptr) takes the type instead of a second
+        // symbol beside it.
+        let labelled = arch.symboltab.find_by_name(scope, &base).into_iter().find(|&sid| {
+            let sym = arch.symboltab.symbol(sid);
+            matches!(sym.kind, kuna_decomp::database::SymbolKind::Plain)
+                && (sym.flags & kuna_decomp::varnode::varnode_flags::typelock) == 0
+                && sym.mapentry.first().is_some_and(|&e| arch.symboltab.entry(sym.scope, e).get_addr() == &addr)
+        });
+        let sid = match labelled {
+            Some(sid) => {
+                arch.symboltab.retype_symbol(sid, Rc::clone(&fact.type_))?;
+                sid
+            }
+            None => {
+                arch.symboltab
+                    .add_symbol_mapped(scope, &base, Rc::clone(&fact.type_), &addr, &Address::new_invalid())?
+                    .0
+            }
+        };
         arch.symboltab.set_attribute(
             sid,
             kuna_decomp::varnode::varnode_flags::typelock
@@ -5388,15 +7128,10 @@ fn commit_analysis_output(
     //     `.bss` address and a `.dynsym` entry but no `.debug_info` DIE, so before
     //     this arm it rendered `dat_20a098`. IDA Pro and Ghidra both name data
     //     objects from the symbol table independently of debug info.
-    //     Gated by `--option datasyms on|off` (default ON, DIV-76): the stream is
-    //     collected at `load file` but committed HERE at `read symbols`, after the
-    //     option lines are applied, so the flag needs no env bridge on either CLI
-    //     path. The stash is drained either way (a second `read symbols` must not
-    //     re-commit); off simply drops it and the rendering is exactly pre-DIV-26.
-    let mut loader_data_objects = std::mem::take(&mut prog.loader_data_objects);
-    if !prog.arch().analysis_datasyms {
-        loader_data_objects.clear();
-    }
+    //     The stream is collected at `load file` but committed HERE at `read
+    //     symbols`; the stash is drained so a second `read symbols` does not
+    //     re-commit.
+    let loader_data_objects = std::mem::take(&mut prog.loader_data_objects);
     for (sym_addr, name, size) in &loader_data_objects {
         let addr = Address::new(Rc::clone(code_space), *sym_addr);
         let occupied = {
@@ -5441,6 +7176,10 @@ fn commit_analysis_output(
         arch.symboltab.set_attribute(sid, kuna_decomp::varnode::varnode_flags::namelock);
     }
 
+    // 4c. (kuna `blobs`) Embedded images and archives, last so every named or
+    //     typed claim on the address is kept.
+    crate::kuna_blobdata::commit(prog, code_space, &out.blobs, &mut data_names, num_spaces)?;
+
     // 4b. The C runtime declaration `elfmain` has for an executable's own
     //     `main`. Not parked on the symbol: the drive locks only its `int`
     //     return and names and types the parameters `main`'s own analysis
@@ -5457,7 +7196,16 @@ fn commit_analysis_output(
     //    read-only markup applied above and the StringManager — renders the string
     //    literal `puts("Username: ")`). A name with no matching FunctionSymbol is a
     //    silent no-op.
-    for pieces in out.prototypes {
+    //    (kuna `objcivars`) An Objective-C method whose class has an instance
+    //    struct takes `self` as `Class *` instead of the encoding's `id`.
+    let self_types: std::collections::HashMap<String, Rc<kuna_decomp::dtype::Datatype>> =
+        if prog.arch().analysis_objcivars { out.objc_self_types.into_iter().collect() } else { Default::default() };
+    for mut pieces in out.prototypes {
+        if let Some(st) = self_types.get(&pieces.name) {
+            if let Some(first) = pieces.intypes.first_mut() {
+                *first = Rc::clone(st);
+            }
+        }
         let name = pieces.name.clone();
         prog.arch_mut().set_function_prototype_pieces(&name, pieces);
     }
@@ -5471,7 +7219,14 @@ fn commit_analysis_output(
     //     one the call actually resolves to. Applied after 5 so an address-keyed
     //     signature wins over a by-name one for the same function, and before the
     //     C++ streams below so DWARF ground truth still wins over both.
+    let mut dwarf_prototypes = out.cpp_dwarf.prototypes;
     for (addr, pieces) in out.prototypes_at {
+        // A verified import declaration carries the return type that an
+        // Itanium function name usually omits. Apply it with DWARF in 5a.
+        if pieces.void_prototype_source == Some(kuna_decomp::fspec::VoidPrototypeSource::Declaration) {
+            dwarf_prototypes.push((addr, pieces));
+            continue;
+        }
         let a = Address::new(Rc::clone(code_space), addr);
         prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
     }
@@ -5485,6 +7240,7 @@ fn commit_analysis_output(
     // 5d. A C runtime import is `__cdecl` even where the image's default
     //     convention leaves the cleanup to each callee (`x86win.cspec`'s
     //     `__stdcall`), so its signature must not be read as bytes it pops.
+    //     An x87 math intrinsic (`_CIsin`) keeps the x87 model bound in 7a.
     let default_pop_unknown = prog
         .arch()
         .default_fp()
@@ -5497,6 +7253,9 @@ fn commit_analysis_output(
         .cloned();
     if let (true, Some(cdecl)) = (default_pop_unknown, cdecl) {
         for name in &out.c_runtime_imports {
+            if kuna_decomp::kuna_x87intrinsic::is_intrinsic(name) {
+                continue;
+            }
             prog.arch_mut().set_function_prototype_model(name, Rc::clone(&cdecl));
         }
     }
@@ -5559,13 +7318,19 @@ fn commit_analysis_output(
     //     uses, and the only one that survives C++ (a demangled template name is
     //     normalized to `maxof`; a qualified name lives in a nested scope the
     //     global by-name query never reaches). Empty when the gate is off.
-    for (addr, pieces) in out.cpp_dwarf.prototypes {
+    for (addr, pieces) in dwarf_prototypes {
         let a = Address::new(Rc::clone(code_space), addr);
         prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
     }
-    for (addr, pieces) in go_prototypes {
-        let a = Address::new(Rc::clone(code_space), addr);
-        prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
+    for fact in go_prototypes {
+        let a = Address::new(Rc::clone(code_space), fact.entry);
+        if let Some(site) = fact.status_site {
+            prog.arch_mut().go_chanrecv_status_sites.insert(fact.entry, site);
+        }
+        prog.arch_mut().set_go_dwarf_prototype_at(&a, fact.pieces, fact.string_input);
+        if let Some(receiver) = fact.pointer_receiver {
+            prog.arch_mut().symboltab.attach_go_pointer_receiver(&a, receiver);
+        }
     }
 
     // 6. Processor-context decode-mode paints (the kuna analog of ARM's
@@ -5601,8 +7366,8 @@ fn commit_analysis_output(
     // 7. Tracked register VALUES (the kuna analog of MipsAddressAnalyzer's
     //    per-function register-value seeding / the console `set track <reg> <val>
     //    <start> <end>`). For each fact, resolve the register varnode and seed the
-    //    constant over `[func_addr, func_addr+1)` via `create_set` — the exact
-    //    `IfcSettrackedrange` recipe (ifacedecomp.rs IfcSettrackedrange). The
+    //    constant, truncated to the register's width, over `[func_addr,
+    //    func_addr+1)` via `create_set` — the exact `IfcSettrackedrange` recipe (ifacedecomp.rs IfcSettrackedrange). The
     //    per-function `build_arch_handle` then snapshots the track base into the
     //    per-function ArchContext (`tracked_sets = clone_trackbase()`), and `ActionConstbase` (S3)
     //    emits `COPY #val -> reg` at the entry block, which constant propagation
@@ -5625,7 +7390,7 @@ fn commit_analysis_output(
         // (setRegisterValue(funcAddr, funcAddr, …)); +1 makes the [addr1, addr2)
         // create_set range non-empty (addr2 > addr1, as IfcSettrackedrange requires).
         let end = Address::new(Rc::clone(code_space), fact.func_addr.wrapping_add(1));
-        let val = fact.value;
+        let val = fact.value & kuna_base::address::calc_mask(loc.size as i32);
         prog.arch().with_context_db_mut(|db| {
             // C++ createSet(addr1,addr2); track = def (copy default as base); push —
             // the exact IfcSettrackedrange body for a ranged `set track`.
@@ -5635,6 +7400,87 @@ fn commit_analysis_output(
             track.push(kuna_sleigh::globalcontext::TrackedContext { loc, val });
         });
     }
+    for fact in &out.entry_tracks {
+        let Ok(loc) = prog.arch().get_register_varnode(fact.reg.as_bytes()) else {
+            continue;
+        };
+        let val = fact.value & kuna_base::address::calc_mask(loc.size as i32);
+        let begin = Address::new(Rc::clone(code_space), fact.func_addr);
+        let track = prog.arch_mut().loader_entry_tracks.entry(begin).or_default();
+        if !track.iter().any(|seed| seed.loc == loc) {
+            track.push(kuna_sleigh::globalcontext::TrackedContext { loc, val });
+        }
+    }
+
+    // 7a. A function bound to a named prototype model without a signature: its
+    //     parameters, and those of every direct call to it, are recovered under
+    //     that model.
+    commit_model_facts(prog, code_space, &out.models);
+
+    // 7b. (kuna `swifttypes`) Register-pinned parameters: each resolved through
+    //     the language's register table and parked on the function's entry in
+    //     the shape of a console `map param`, which the decompile drive seeds
+    //     the function's own decompile with. A register the language does not
+    //     define is a silent no-op, as for the tracked registers above.
+    if prog.arch().analysis_swifttypes {
+        for fact in &out.swift_types.param_locks {
+            let Ok(loc) = prog.arch().get_register_varnode(fact.reg.as_bytes()) else {
+                continue;
+            };
+            let Some(space) = loc.space.clone() else { continue };
+            let piece = kuna_decomp::fspec::ParameterPieces {
+                addr: Address::new(space, loc.offset),
+                type_: Some(Rc::clone(&fact.type_)),
+                flags: kuna_decomp::fspec::parameter_pieces_flags::TYPELOCK
+                    | kuna_decomp::fspec::parameter_pieces_flags::NAMELOCK,
+            };
+            let entry = Address::new(Rc::clone(code_space), fact.func_addr);
+            let locks = prog.arch_mut().loader_param_locks.entry(entry).or_default();
+            locks.retain(|(i, _, _)| *i != fact.index);
+            locks.push((fact.index, fact.name.clone(), piece));
+        }
+        // (kuna `swiftcall`) Model-only bindings and the unlocked `self`
+        // hints, the register again resolved through the language.
+        commit_model_facts(prog, code_space, &out.swift_types.models);
+        commit_input_hints(prog, code_space, &out.swift_types.input_hints);
+        let throws = prog.arch().get_model(kuna_decomp::kuna_swiftcall::SWIFTCALL_THROWS).cloned();
+        let reg = |name: &str| {
+            let loc = prog.arch().get_register_varnode(name.as_bytes()).ok()?;
+            Some((Address::new(loc.space.clone()?, loc.offset), loc.size as i32))
+        };
+        let call = prog.arch().get_model(kuna_decomp::kuna_swiftcall::SWIFTCALL).cloned();
+        if let (Some((self_reg, error_reg)), Some(call), Some(throws)) = (out.swift_types.regs, call, throws) {
+            if let (Some(self_reg), Some(error_reg)) = (reg(self_reg), reg(error_reg)) {
+                let maybe_self = out
+                    .swift_types
+                    .models
+                    .iter()
+                    .filter(|f| f.maybe_self)
+                    .map(|f| (code_space.get_index(), f.func_addr))
+                    .collect();
+                let no_self = out.swift_types.no_self.iter().map(|&f| (code_space.get_index(), f)).collect();
+                prog.arch_mut().loader_swift_abi = Some(Rc::new(kuna_decomp::kuna_swiftcall::SwiftAbi {
+                    self_reg,
+                    error_reg,
+                    call,
+                    throws,
+                    maybe_self,
+                    no_self,
+                }));
+            }
+        }
+    }
+
+    // 7c. An Objective-C direct method's `self`, the same unlocked hint; a
+    //     function Swift already hinted keeps that one.
+    commit_input_hints(prog, code_space, &out.objc_self_hints);
+    commit_input_hints(prog, code_space, &out.itanium_this_hints);
+
+    // 7d. (kuna `swiftmetadata`) Each local Swift enum's case count by its
+    //     metadata accessor: the bound of the table its `switch` indexes
+    //     (`p2_lift/kuna_switchextent.rs`).
+    prog.arch_mut().loader_swift_enum_cases =
+        Rc::new(out.swift_enum_cases.iter().copied().collect());
 
     // 8. Call-fixups (the kuna analog of CallFixupAnalyzer's install loop): for
     //    each function the pass matched to a cspec call-fixup `<target>`, tag it
@@ -5647,33 +7493,11 @@ fn commit_analysis_output(
     //    parked, so a hand-applied `fixup apply` is never clobbered. A name with no
     //    registered fixup or no matching FunctionSymbol is a silent no-op.
     if !out.call_fixups.is_empty() {
-        // Rebuild the same target→fixup map the pass used (the fact carries only
-        // the function name; the fixup is re-derived from the live pcodeinjectlib).
-        let map = kuna_analysis::callfixup::target_fixup_map(prog.arch());
         for fact in &out.call_fixups {
-            let Some(fixup_name) =
-                kuna_analysis::callfixup::call_fixup_name_for_function(&fact.func_name, &map)
-            else {
-                continue;
-            };
-            // fixup name → inject id (CALLFIXUP_TYPE); -1 if unknown (no-op).
-            let injectid = prog
-                .arch()
-                .pcodeinjectlib
-                .base
-                .get_payload_id(kuna_decomp::pcodeinject::CALLFIXUP_TYPE, fixup_name.as_bytes());
-            if injectid < 0 {
-                continue;
-            }
-            // function name → FunctionSymbol id; skip if it no longer resolves.
             let Ok(sid) = prog.arch().query_global_function(&fact.func_name) else {
                 continue;
             };
-            // getCallFixup()==null guard: only auto-apply when no fixup is set.
-            if prog.arch().symboltab.function_inject_id_for_symbol(sid) >= 0 {
-                continue;
-            }
-            prog.arch_mut().symboltab.set_function_inject_id(sid, injectid);
+            install_named_call_fixup(prog.arch_mut(), sid, &fact.func_name);
         }
     }
 
@@ -5694,8 +7518,7 @@ fn commit_analysis_output(
             .push((fact.func_addr, fact.name, fact.type_, fact.stack_offset));
     }
 
-    // 9. DWARF SOURCE-LINE comments (the kuna analog of Ghidra's
-    //    `DWARFLineInfoCommentScript`, `.debug_line` → instruction comments).
+    // 9. Source-line comments from the DWARF and CVF trace analyzers.
     //    Each `.debug_line` row's `file:line` is installed into the architecture's
     //    `commentdb` as a `Comment::user2` (the instruction-comment type the C
     //    printer emits as a `/* … */` line at the op's address). The printer reads
@@ -5703,7 +7526,7 @@ fn commit_analysis_output(
     //    in the basic block holding its instruction. `func_addr`/`addr` build their
     //    Address in the code space; a duplicate (same fad,ad,text) is dropped by
     //    `add_comment_no_duplicate` (the script also de-dups via `appendComment`).
-    //    Produced only by the `dwarf_lines` pass (default-off); empty otherwise, so
+    //    Produced by opt-in source-line passes; empty otherwise, so
     //    the default output is byte-identical to before this arm.
     for fact in out.comments {
         let fad = Address::new(Rc::clone(code_space), fact.func_addr);
@@ -5716,6 +7539,10 @@ fn commit_analysis_output(
         );
     }
 
+    // 10. (kuna `thunknames`) A renamed jump thunk takes its target's prototype,
+    //     after every prototype stream above has parked its own.
+    kuna_thunknames::inherit_prototypes(prog, code_space, &jump_thunks, &renamed_thunks);
+
     Ok(())
 }
 
@@ -5723,11 +7550,16 @@ fn commit_analysis_output(
 /// `<decompilertest>` wrapping one), reading the arch id off the
 /// `<binaryimage>` element.  Used by `load file` (path → parse → bootstrap).
 pub fn bootstrap_from_root(root: &Rc<Element>, spec_roots: &[String]) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).xml_root(root)
+}
+
+/// The arch id and `<binaryimage>` a parsed XML document root names.
+pub(crate) fn xml_root_image(root: &Rc<Element>) -> KunaResult<(Rc<Element>, String)> {
     let binaryimage = find_binaryimage(root)
         .ok_or_else(|| KunaError::lowlevel("Could not find binaryimage tag"))?;
     let arch_id = attr(&binaryimage, "arch")
         .ok_or_else(|| KunaError::lowlevel("<binaryimage> has no arch attribute"))?;
-    bootstrap_program(binaryimage, &arch_id, spec_roots)
+    Ok((binaryimage, arch_id))
 }
 
 /// The ELF magic (`\x7fELF`), used to route `load file` to the object path.
@@ -5790,9 +7622,16 @@ fn is_object_binary(bytes: &[u8]) -> bool {
 /// A fat header that cannot be peeled (unparsable, or no usable slice) is left
 /// untouched, so the downstream `object::File::parse` produces the existing
 /// "Unsupported file format" error rather than this silently mis-loading.
-fn select_macho_slice(bytes: Vec<u8>, target: &str) -> Vec<u8> {
+fn select_macho_slice(bytes: Vec<u8>, slice: Option<&str>, target: &str) -> Vec<u8> {
     use kuna_analysis::loader::macho_fat::{peel_fat_image, slice_pref};
-    peel_fat_image(bytes, slice_pref(None, Some(target)))
+    peel_fat_image(bytes, slice_pref(slice, Some(target)))
+}
+
+/// An IMG4 / IM4P / compressed kernelcache, admitted while `kernelcache` is not off.
+fn is_apple_container(bytes: &[u8]) -> bool {
+    kuna_decomp::kuna_kernelcache::KernelcacheChoice::in_force()
+        != kuna_decomp::kuna_kernelcache::KernelcacheChoice::Off
+        && kuna_analysis::loader::kuna_kernelcache::is_container(bytes)
 }
 
 const RAW_IMAGE_INPUT_HINT: &str =
@@ -5819,30 +7658,34 @@ pub fn bootstrap_from_file(
     target: &str,
     spec_roots: &[String],
 ) -> KunaResult<ConsoleProgram> {
+    Bootstrap::new(spec_roots).target(target).file(path)
+}
+
+/// What [`bootstrap_from_file`] found at a path, by its leading bytes.
+pub(crate) enum FileInput {
+    Mz(Vec<u8>),
+    Te(Vec<u8>),
+    Object,
+    Xml(Rc<Element>),
+}
+
+/// Read and classify the file [`bootstrap_from_file`] loads.
+pub(crate) fn classify_file(path: &str) -> KunaResult<FileInput> {
+    if kuna_analysis::loader::kuna_dyldcache::is_dyld_cache_file(Path::new(path))
+        || kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path).ok().flatten().is_some()
+    {
+        return Ok(FileInput::Object);
+    }
     let bytes = std::fs::read(path)
         .map_err(|e| KunaError::lowlevel(format!("Unable to recognize imagefile {path}: {e}")))?;
     if is_mz_dos_image(&bytes) {
-        let isa = std::env::var(ARM_ISA_ENV)
-            .ok()
-            .map(|value| ArmIsa::parse(&value))
-            .transpose()
-            .map_err(KunaError::lowlevel)?
-            .flatten();
-        return bootstrap_from_mz_bytes(path, &bytes, target, spec_roots, isa);
+        return Ok(FileInput::Mz(bytes));
     }
     if is_te_image(&bytes) {
-        let isa = std::env::var(ARM_ISA_ENV)
-            .ok()
-            .map(|value| ArmIsa::parse(&value))
-            .transpose()
-            .map_err(KunaError::lowlevel)?
-            .flatten();
-        return bootstrap_from_te_bytes(path, &bytes, target, spec_roots, isa);
+        return Ok(FileInput::Te(bytes));
     }
-    if is_object_binary(&bytes) {
-        // Real object-format binary (ELF / PE / Mach-O / COFF): drive the
-        // object-crate loader.
-        return bootstrap_from_object(path, target, spec_roots);
+    if is_object_binary(&bytes) || is_apple_container(&bytes) {
+        return Ok(FileInput::Object);
     }
     if !bytes
         .iter()
@@ -5863,7 +7706,18 @@ pub fn bootstrap_from_file(
     if find_binaryimage(&root).is_none() {
         return Err(KunaError::lowlevel(RAW_IMAGE_INPUT_HINT));
     }
-    bootstrap_from_root(&root, spec_roots)
+    Ok(FileInput::Xml(root))
+}
+
+/// The ARM decode mode named by [`ARM_ISA_ENV`], for the entry points that
+/// take none.
+pub(crate) fn arm_isa_from_env() -> KunaResult<Option<ArmIsa>> {
+    std::env::var(ARM_ISA_ENV)
+        .ok()
+        .map(|value| ArmIsa::parse(&value))
+        .transpose()
+        .map_err(KunaError::lowlevel)
+        .map(Option::flatten)
 }
 
 /// Iterate the opened [`LoadImageXml`]'s symbol records (name → address) into a
@@ -5895,6 +7749,7 @@ fn read_loader_symbols_generic(loader: &dyn LoadImage) -> Vec<ProgramSymbol> {
         let name =
             kuna_decomp::kuna_symbolnamebound::bound_scope_path(&name, "::").into_owned();
         out.push(ProgramSymbol {
+            ordinal: 0,
             name,
             addr: record.address,
             object_location: None,
@@ -5903,6 +7758,19 @@ fn read_loader_symbols_generic(loader: &dyn LoadImage) -> Vec<ProgramSymbol> {
         });
     }
     out
+}
+
+/// The `(part, parent)` entries of split function parts among the symbols of
+/// an XML image, whose names are as written.
+fn xml_split_parts(symbols: &[ProgramSymbol]) -> Vec<(u64, u64)> {
+    symbols
+        .iter()
+        .filter_map(|part| {
+            let parent = kuna_analysis::loadimage_object::split_part_parent(part.name.as_bytes())?;
+            Some(symbols.iter().filter(move |s| s.name.as_bytes() == parent).map(move |s| (part.addr.get_offset(), s.addr.get_offset())))
+        })
+        .flatten()
+        .collect()
 }
 
 /// A load image that errors on every read — handed to `build_translator` as the
@@ -5957,13 +7825,72 @@ mod te_probe_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn function_assertion_index_shares_only_the_selected_report_slots() {
+        use crate::assertsyntax::parse_directive;
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut prog = super::bootstrap_from_object(
+            root.join("tests/fixtures/stated-jump/dispatch.elf").to_str().unwrap(), "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        ).unwrap();
+        let jump = parse_directive("jumptable 401009 401020 401030 401050").unwrap();
+        let mut directives = vec![jump; 1000];
+        directives.insert(123, parse_directive("flow dispatch::401009 call").unwrap());
+        prog.set_assertions(directives);
+        let first = prog.local_directives();
+        let next = prog.local_directives();
+        assert_eq!(&*first.slots, &[123]);
+        assert!(std::rc::Rc::ptr_eq(&first.slots, &next.slots));
+        assert!(std::rc::Rc::ptr_eq(&first.all, &next.all));
+        prog.set_assertions(Vec::new());
+        assert!(prog.local_directives().slots.is_empty());
+    }
+
     use std::rc::Rc;
 
     use kuna_base::space::{spacetype, AddrSpace};
     use kuna_num::opcodes::OpCode;
     use kuna_num::pcoderaw::VarnodeData;
 
-    use super::{entry_name_rank, is_vtable_slot_name, FixedRefs, WholeOp};
+    use super::{entry_name_rank, is_vtable_slot_name, replaces_slot_name, FixedRefs, WholeOp};
+
+    /// The analysis commit replaces a slot-index name with a real one, and nothing else.
+    #[test]
+    fn a_real_name_replaces_only_a_slot_index_name() {
+        assert!(replaces_slot_name("shapes::Circle::~Circle", "vfunc_0"));
+        assert!(replaces_slot_name("Box::Box", "vfunc_1"));
+        for (name, existing) in [
+            ("Box::vfunc_2", "vfunc_1"),
+            ("Box::area", "draw"),
+            ("Box::sub_1234", "vfunc_1"),
+            ("area", "vfunc_1"),
+        ] {
+            assert!(!replaces_slot_name(name, existing), "{name} must not replace {existing}");
+        }
+    }
+
+    /// A linked ELF reports its GOT import slots too; only a relocatable
+    /// object's are committed outside the passes that own a linked image's.
+    #[test]
+    fn only_a_relocatable_objects_import_slots_are_stashed() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let linked = format!("{root}/decompiler/crates/kuna-analysis/tests/fixtures/elf_gotdata_x86_64.so");
+        let object = format!("{root}/tests/fixtures/mips-weak-imports/page-64-be.o");
+        for (path, relocatable) in [(linked, false), (object, true)] {
+            let image = kuna_analysis::loadimage_object::ObjectLoadImage::open(&path).unwrap();
+            assert!(!image.import_slot_ranges().is_empty(), "{path}");
+            assert_eq!(!image.reloc_sections().is_empty(), relocatable, "{path}");
+            let stash = super::object_import_slot_stash(
+                !image.reloc_sections().is_empty(),
+                image.import_slot_ranges(),
+            );
+            assert_eq!(stash.is_some(), relocatable, "{path}");
+            if let Some((pass, output)) = stash {
+                assert_eq!(pass, "peimportcall");
+                assert_eq!(output.externref, image.import_slot_ranges());
+            }
+        }
+    }
 
     /// A throwaway `(ram, constant)` space pair; `ram` stands in for the default
     /// data space, exactly as `listing::xrefs`'s own tests build it.
@@ -6097,7 +8024,8 @@ mod tests {
         for (real, slot) in [
             ("std::basic_streambuf::showmanyc", "std::basic_stringbuf::vfunc_5"),
             ("std::basic_streambuf::uflow", "std::basic_stringbuf::vfunc_7"),
-            ("Shape::perimeter", "Circle::vtable_2"),
+            ("Shape::perimeter", "Circle::vfunc_2"),
+            ("Widget::render", "Widget::vfunc_for_Drawable_2"),
             // The real name being much the longer of the two is the whole point.
             ("Widget::an_extremely_long_method_name", "Widget::vfunc_0"),
         ] {
@@ -6113,16 +8041,20 @@ mod tests {
         }
     }
 
-    /// Only `<Class>::v{func,table}_<digits>` is a slot name. The unindexed labels are
-    /// DATA symbols, and a descriptive suffix names a base subobject, not a slot.
+    /// Only `<Class>::vfunc[_for_<Base>]_<digits>` is a slot name. The unindexed labels
+    /// are DATA symbols, and a suffix without an index names a base subobject, not a slot.
     #[test]
     fn only_an_indexed_slot_name_is_structural() {
         assert!(is_vtable_slot_name("Box::vfunc_0"));
-        assert!(is_vtable_slot_name("std::basic_stringbuf::vtable_11"));
+        assert!(is_vtable_slot_name("std::basic_stringbuf::vfunc_11"));
+        assert!(is_vtable_slot_name("shapes::Widget::vfunc_for_Drawable_2"));
+        assert!(is_vtable_slot_name("Widget::vfunc_at_20_0"));
         for not_a_slot in [
             "Box::vftable",
             "Box::vtable",
-            "Widget::vtable_for_Drawable",
+            "Box::vtable_3",
+            "Widget::vfunc_for_Drawable",
+            "Widget::vfunc_for_Drawable_",
             "Box::vfunc_",
             "Box::vfunc_1a",
             "vfunc_0",
@@ -6149,6 +8081,7 @@ mod symbolstream_tests {
 
     fn sym(sp: &Rc<AddrSpace>, name: &str, off: u64) -> ProgramSymbol {
         ProgramSymbol {
+            ordinal: 0,
             name: name.to_string(),
             addr: Address::new(Rc::clone(sp), off),
             object_location: None,

@@ -8,6 +8,7 @@ use kuna_console::ifacedecomp::{
 use kuna_console::ifaceterm::ConsoleCommands;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::common::linux_host::OnLinux;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -71,7 +72,7 @@ fn go_available() -> bool {
 }
 
 fn run(command: &mut Command) {
-    let output = command.output().unwrap();
+    let output = command.on_linux().output().unwrap();
     assert!(
         output.status.success(),
         "{command:?}:\n{}\n{}",
@@ -82,7 +83,28 @@ fn run(command: &mut Command) {
 
 fn execute_body(body: &str, name: &str) {
     let source = common::scratch_file("gobyteview", "go");
-    let check = r#"
+    let header = body.lines().find(|l| l.starts_with("func ")).unwrap_or_default();
+    let imports = |mut packages: Vec<&str>| {
+        if body.contains("unsafe.") {
+            packages.push("unsafe");
+        }
+        packages.iter().map(|p| format!("import \"{p}\"\n")).collect::<String>()
+    };
+    let program = if header.contains(") (") {
+        // A recovered multi-result signature: both words come back as results.
+        let check = r#"
+func check[P ~int64 | ~uint64, R ~int64 | ~uint64](f func(P) (R, R)) {
+  for _, x := range []int64{0,1,-1,-17,0x7fffffffffffffff,-0x8000000000000000} {
+    a, b := f(P(x))
+    if uint64(a) != uint64(x) || uint64(b) != uint64(x)+1 { panic("result words") }
+  }
+}
+func main() { check(recovered) }
+"#;
+        format!("package main\n{}{body}\nvar recovered = {name}\n{check}", imports(vec![]))
+    } else {
+        // The byte-view carrier: both words live in one 16-byte result.
+        let check = r#"
 func main() {
   for _, x := range []int64{0,1,-1,-17,0x7fffffffffffffff,-0x8000000000000000} {
     result := recovered(x)
@@ -91,7 +113,9 @@ func main() {
   }
 }
 "#;
-    std::fs::write(&source, format!("package main\nimport (\"encoding/binary\"; \"unsafe\")\n{body}\nvar recovered = {name}\n{check}")).unwrap();
+        format!("package main\n{}{body}\nvar recovered = {name}\n{check}", imports(vec!["encoding/binary"]))
+    };
+    std::fs::write(&source, program).unwrap();
     run(Command::new("go").arg("run").arg(source));
 }
 
@@ -121,8 +145,8 @@ fn native_go_result_carrier_executes_without_a_signature_assertion() {
     let source = common::scratch_file("gobyteview-native", "go");
     let binary = common::scratch_file("gobyteview-native", "elf");
     std::fs::write(&source, "package main\n//go:noinline\nfunc pair(x int64)(int64,int64){return x,x+1}\nvar a,b int64\nfunc main(){a,b=pair(41)}\n").unwrap();
-    run(Command::new("go")
-        .args(["build", "-trimpath", "-buildvcs=false", "-o"])
+    run(crate::common::linux_host::go_build()
+        .args(["-trimpath", "-buildvcs=false", "-o"])
         .arg(&binary)
         .arg(&source));
     execute_body(&decompile(&binary, "main.pair", true), "pair");

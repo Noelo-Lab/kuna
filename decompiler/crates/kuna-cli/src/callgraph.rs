@@ -108,11 +108,7 @@ impl CallGraph {
             }
         }
         entries.sort_unstable();
-        let plt_local = if prog.arch().plt_local_calls {
-            prog.arch().plt_local.to_vec()
-        } else {
-            Vec::new()
-        };
+        let plt_local = prog.arch().plt_local.to_vec();
         CallGraph { index, entries, plt_local }
     }
 
@@ -316,6 +312,37 @@ impl CallGraph {
         let at = self.entries.partition_point(|(addr, _)| *addr <= vma);
         let (addr, size) = *self.entries.get(at.checked_sub(1)?)?;
         (vma == addr || vma - addr < size).then_some(addr)
+    }
+
+    /// Every inventory function as `(entry, extent)`, ascending by entry.
+    pub(crate) fn entry_extents(&self) -> &[(u64, u64)] {
+        &self.entries
+    }
+
+    /// (kuna `calleereginputs custom`) The direct call sites of `entry` from
+    /// other functions, as `(call instruction, owning entry)`, or `None` when
+    /// its caller set is not a list of direct calls: its address is taken in
+    /// code (a Data/Read/Write reference), another function branches to it, or
+    /// a call to it comes from no known function. Unlike
+    /// [`Self::direct_call_sites`] this does not consult the `open` set, which is
+    /// only populated on x86-64; the caller supplies the data-stored
+    /// address-taken check for 32-bit images separately.
+    pub(crate) fn reg_call_sites(&self, entry: u64) -> Option<Vec<(u64, u64)>> {
+        let mut out = Vec::new();
+        for r in self.index.refs_to(entry) {
+            let owner = match r.kind {
+                XrefKind::Call | XrefKind::Jump => self.owner_of(r.from)?,
+                XrefKind::Data | XrefKind::Read | XrefKind::Write => return None,
+            };
+            if owner == entry {
+                continue;
+            }
+            if r.kind == XrefKind::Jump {
+                return None;
+            }
+            out.push((r.from, owner));
+        }
+        Some(out)
     }
 
     /// Is `vma` an inventory entry?
@@ -622,6 +649,7 @@ mod tests {
                 ("listing", "on"),
                 ("funcstart_patterns", "on"),
                 ("aif", "off"),
+                ("tailcallentry", "off"),
             ] {
                 prog.arch_mut().set_kuna_option(name, value).unwrap();
             }
@@ -681,6 +709,7 @@ mod tests {
                 ("funcstart_patterns", "on"),
                 ("armframes", "on"),
                 ("aif", "off"),
+                ("tailcallentry", "off"),
             ] {
                 prog.arch_mut().set_kuna_option(name, value).unwrap();
             }

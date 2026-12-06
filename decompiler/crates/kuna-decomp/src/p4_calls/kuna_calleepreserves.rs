@@ -91,49 +91,30 @@
 //! * **No argument register on a walk through an ARM or MIPS mode switch.**
 //!   See [`CalleeReturnWrites::proves_untouched_for`](crate::kuna_rustabi::CalleeReturnWrites::proves_untouched_for).
 //!
-//! Default-**on**: it fires only against a decoded body that contradicts the
-//! convention, and only in the direction of keeping a value the caller computed.
-//! Flip `off` to restore the ABI-only answer — the reason to do that is a callee
-//! decoded in the wrong instruction mode (an ARM/Thumb boundary), where the bytes
-//! read are not the instructions that run.
+//! It fires only against a decoded body that contradicts the convention, and
+//! only in the direction of keeping a value the caller computed.
 
 use kuna_base::address::Address;
-use kuna_base::error::KunaResult;
 use kuna_base::marshal::ElementId;
 use kuna_base::space::spacetype;
 use kuna_base::types::int4;
 
+use kuna_num::opcodes::OpCode;
+
+use crate::context::OpId;
 use crate::funcdata::Funcdata;
 use crate::fspec::FuncCallSpecs;
-use crate::p0_knowledge::options::on_or_off;
 
 /// Marshaling element `<calleepreserves>` (kuna 4000+ range; 4146 = the previous
 /// kuna element).
 pub const ELEM_CALLEEPRESERVES: ElementId = ElementId::new("calleepreserves", 4147);
 
-/// (kuna) Narrow a call's killed-register set to the callee's decoded writes:
-/// `calleepreserves on|off`.
-pub struct OptionCalleePreserves;
-
-impl OptionCalleePreserves {
-    /// The option name.
-    pub const NAME: &'static str = "calleepreserves";
-
-    /// Resolve the flag and its confirmation message; the caller writes it into
-    /// `Architecture::callee_preserves`.
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, String)> {
-        let val = on_or_off(p1)?;
-        let prop = if val { "on" } else { "off" };
-        Ok((val, format!("Callee-body killed-register narrowing turned {prop}")))
-    }
-}
-
 /// Take the callee-body write probe for every direct call in `data`, so the
 /// call-guard seam can consult it.
 ///
 /// Shares the per-image cache and the walk with
-/// [`crate::kuna_rustabi::seed_callee_return_writes`]; whichever of the two rules
-/// is live pays for the decode once. Driven from the driver for the same reason
+/// [`crate::kuna_rustabi::seed_callee_return_writes`], so the decode is paid for
+/// once. Driven from the driver for the same reason
 /// that one is — the per-function `ArchContext` the pipeline runs against carries
 /// the load image but no translator, so this is the last point the callee's
 /// instructions can be read at all.
@@ -141,10 +122,8 @@ pub fn seed_callee_preserves(
     arch: &mut crate::architecture::Architecture,
     data: &mut Funcdata,
 ) {
-    if !arch.callee_preserves {
-        return;
-    }
     crate::kuna_rustabi::seed_callee_write_probe(arch, data);
+    crate::p4_calls::kuna_argkeep::seed(arch, data);
 }
 
 /// Does the decoded body of `fc`'s callee prove it never writes
@@ -159,9 +138,6 @@ pub fn callee_preserves_range(
     addr: &Address,
     size: int4,
 ) -> bool {
-    if !data.get_arch().callee_preserves {
-        return false;
-    }
     // Only a register. The probe answers processor-space writes; a callee's
     // memory writes are STOREs through a runtime address it cannot follow.
     match addr.get_space() {
@@ -182,7 +158,77 @@ pub fn callee_preserves_range(
         return false;
     }
     body_departs_from_convention(data, fc, w)
-        || crate::p4_calls::kuna_calleescratchbody::scratch_body_is_a_body(data, w)
+        || crate::p4_calls::kuna_calleescratchbody::scratch_body_is_a_body(
+            data,
+            w,
+            crate::kuna_rustabi::call_model(fc.proto())
+                .and_then(|m| m.input_opt())
+                .is_some_and(|i| i.possible_param(addr, size)),
+        )
+}
+
+/// Does the register value `indop` carries across an earlier direct call reach
+/// `reader` unchanged, as an argument `reader`'s callee takes?
+///
+/// The argument-recovery side of the same evidence. `AncestorRealistic` treats a
+/// register value that reaches a call through an earlier call as clobbered;
+/// gcc's interprocedural register allocation sets an argument register once and
+/// leaves it across calls of a function it knows does not write it. Both bodies
+/// must speak: the earlier callee proves it never writes the register (as
+/// [`callee_preserves_range`] decides, or from its whole call tree,
+/// [`crate::p4_calls::kuna_argkeep::leaves_alone`]), and `reader`'s callee reads
+/// it on entry before writing it
+/// ([`crate::p4_calls::kuna_argkeep::reader_reads`]). A stale register the next
+/// callee never reads stays out.
+pub fn preserved_for_reader(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
+    reader_evidence(data, indop, reader, true).is_some_and(|(shipped, strict)| shipped || strict)
+}
+
+/// [`preserved_for_reader`] on the argkeep evidence alone: the reader's read of
+/// the register is one that consumes it, not the store a variadic callee's
+/// register save makes. What decides whether two calls share one value
+/// (`checkCallDoubleUse`) and whether an earlier call gives a register up
+/// ([`crate::p4_calls::kuna_argkeep::release_carried`]) asks this.
+pub fn preserved_for_reader_strictly(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
+    reader_evidence(data, indop, reader, false).is_some_and(|(_, strict)| strict)
+}
+
+/// Does only the argkeep evidence carry the value of `indop` to `reader`, where
+/// the shipped evidence did not: an argument list the argkeep fix extended?
+pub fn preserved_only_by_argkeep(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
+    reader_evidence(data, indop, reader, false).is_some_and(|(shipped, strict)| strict && !shipped)
+}
+
+/// The two readings of [`preserved_for_reader`]: the shipped one (the reader's
+/// entry walk reads the register, a store included, and the earlier callee's
+/// one-body walk proves it untouched), and argkeep's
+/// ([`crate::p4_calls::kuna_argkeep::reader_reads`] and
+/// [`crate::p4_calls::kuna_argkeep::leaves_alone`]), the latter asked only
+/// where the pre-pipeline scan found `reader` reading the register past the
+/// earlier call ([`crate::p4_calls::kuna_argkeep::seed`]), and not at all when
+/// `shipped_enough` and the shipped reading already holds.
+fn reader_evidence(data: &Funcdata, indop: OpId, reader: OpId, shipped_enough: bool) -> Option<(bool, bool)> {
+    let o = data.obank().get(indop)?;
+    let (out, iop) = (o.get_out()?, o.get_in(1)?);
+    let iop = data.vbank().get(iop).filter(|v| v.get_space().get_type() == spacetype::IPTR_IOP)?;
+    let out = data.vbank().get(out)?;
+    let (addr, size) = (out.get_addr(), out.get_size());
+    let callop = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+    let direct_call = |op: OpId| {
+        data.obank().get(op).filter(|c| c.code() == OpCode::CPUI_CALL)?;
+        data.get_call_specs_index(op).map(|i| data.get_call_specs(i))
+    };
+    let (earlier, later) = (direct_call(callop)?, direct_call(reader)?);
+    let preserves = callee_preserves_range(data, earlier, addr, size);
+    let shipped = preserves
+        && data.kuna_callee_entry_dead(later.get_entry_address()).is_some_and(|d| d.proves_input(addr, size));
+    if shipped && shipped_enough {
+        return Some((true, false));
+    }
+    let strict = crate::p4_calls::kuna_argkeep::scanned_to(data, callop, addr, size, reader)
+        && crate::p4_calls::kuna_argkeep::reader_reads(data, later, addr, size)
+        && (preserves || crate::p4_calls::kuna_argkeep::leaves_alone(data, earlier, addr, size));
+    Some((shipped, strict))
 }
 
 /// Does the decoded body demonstrably depart from the convention the effect list

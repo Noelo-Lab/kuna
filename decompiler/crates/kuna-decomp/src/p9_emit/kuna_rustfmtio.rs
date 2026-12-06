@@ -72,7 +72,7 @@ pub(crate) static WITH_SIGNED_RESULT: OpToken = OpToken {
 };
 
 pub(crate) fn recover(fd: &Funcdata, arch: &Architecture, id: OpId) -> Option<Plan> {
-    if !arch.rust_fmt_io
+    if !arch.rust_fmt.writers()
         || arch.source_lang() != crate::kuna_sourcelang::SourceLang::Rust
         || arch.rustc_stable_version != Some((1, 93, 1))
         || arch.rust_io_writer_profiles.is_empty()
@@ -106,11 +106,8 @@ pub(crate) fn recover(fd: &Funcdata, arch: &Architecture, id: OpId) -> Option<Pl
         type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN => false,
         _ => return None,
     };
-    let literal_bytes = if arch.rust_fmt_literal {
-        super::kuna_rustfmtliteral::literal_bytes(fd, call.get_in(2)?, call.get_in(3)?)
-    } else {
-        None
-    };
+    let literal_bytes =
+        super::kuna_rustfmtliteral::literal_bytes(fd, call.get_in(2)?, call.get_in(3)?);
     if literal_bytes.as_ref().is_some_and(Vec::is_empty) {
         return None;
     }
@@ -153,13 +150,17 @@ pub(crate) fn recover(fd: &Funcdata, arch: &Architecture, id: OpId) -> Option<Pl
 }
 
 fn profile_unchanged(fd: &Funcdata, profile: &WriterProfile) -> bool {
+    spans_unchanged(fd, &profile.protected, profile.relro)
+}
+
+pub(crate) fn spans_unchanged(fd: &Funcdata, spans: &[ImageSpan], relro: Option<(u64, u64)>) -> bool {
     let Some(space) = fd.get_arch().manage().get_default_data_space() else {
         return false;
     };
-    if space.get_addr_size() != 8 || space.is_big_endian() || profile.protected.is_empty() {
+    if space.get_addr_size() != 8 || space.is_big_endian() || spans.is_empty() {
         return false;
     }
-    for span in &profile.protected {
+    for span in spans {
         let Some(end) = span.address.checked_add(span.bytes.len() as u64) else {
             return false;
         };
@@ -169,9 +170,7 @@ fn profile_unchanged(fd: &Funcdata, profile: &WriterProfile) -> bool {
         for offset in span.address..end {
             let address = Address::new(Rc::clone(space), offset);
             let flags = fd.get_arch().query_global_range_properties(&address);
-            let relro = profile
-                .relro
-                .is_some_and(|(lo, hi)| lo <= offset && offset < hi);
+            let relro = relro.is_some_and(|(lo, hi)| lo <= offset && offset < hi);
             if flags & varnode_flags::volatil != 0
                 || (flags & varnode_flags::readonly == 0 && !relro)
             {

@@ -6,10 +6,13 @@ use object::{
     Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
 };
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Byte,
+    Saved,
+    Pushed,
     SecondByte,
     WordRead,
     Disjoint,
@@ -21,11 +24,24 @@ enum Case {
 impl Case {
     fn expected(self) -> &'static str {
         match self {
-            Self::Byte => "(first & 255) != 0",
+            Self::Byte | Self::Saved | Self::Pushed => "(first & 255) != 0",
             Self::WordRead => "(bytes[0] | bytes[1] | bytes[2]) != 0",
             Self::SecondByte => "bytes[1] != 0",
             Self::Direct => "bytes[2] != 0",
             Self::Disjoint | Self::External | Self::Overwritten => "0",
+        }
+    }
+
+    /// The parameters of `inspect_bytes`, the arguments the C passes it after
+    /// the buffer, and the parameters of `helper`. Saved's and Pushed's frames
+    /// hold the second argument above the buffer, and their helper takes the
+    /// byte it tests, which the call leaves in `r0`.
+    fn params(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Saved | Self::Pushed => {
+                ("unsigned char *,unsigned int", ", first", "unsigned int")
+            }
+            _ => ("unsigned char *", "", "void"),
         }
     }
 }
@@ -33,6 +49,9 @@ impl Case {
 fn image(case: Case) -> Vec<u8> {
     // push; reserve; set pointer; zero slot; copy three elements; read slot;
     // test; conditional helper call; restore. scan.s documents the byte form.
+    // Saved stores the incoming r1 in the word above the buffer. Pushed reserves
+    // an 8-byte frame by pushing r0 and r1 instead of `sub sp`, so that word
+    // holds r1 as well.
     let mut words: Vec<u32> = vec![
         0xe92d4010, 0xe24dd010, 0xe1a0100d, 0xe3a02000, 0xe58d2000, 0xe3a03003, 0xe4d02001,
         0xe4c12001, 0xe2533001, 0x1afffffb, 0xe5dd0000, 0xe3500000, 0x0a000000, 0xeb000002,
@@ -48,6 +67,12 @@ fn image(case: Case) -> Vec<u8> {
         Case::Direct => words[7] = 0xe5cd2000,
         Case::External => words[2] = 0xe1a01000,
         Case::Overwritten => words.insert(10, 0xe58d3000),
+        Case::Saved => words.insert(2, 0xe58d1004),
+        Case::Pushed => {
+            words[0] = 0xe92d4013;
+            words[14] = 0xe28dd008;
+            words.remove(1);
+        }
         Case::Byte => (),
     }
     let helper = words.len() as u64 * 4;
@@ -83,6 +108,7 @@ fn indexed_stack_writes_preserve_the_dependent_call() {
     );
     for case in [
         Case::Byte,
+        Case::Saved,
         Case::SecondByte,
         Case::WordRead,
         Case::Disjoint,
@@ -93,11 +119,20 @@ fn indexed_stack_writes_preserve_the_dependent_call() {
         let input = common::scratch_file("indexed-stack-store", "o");
         std::fs::write(&input, image(case)).unwrap();
         for full in [false, true] {
-            if full && !matches!(case, Case::Byte | Case::SecondByte | Case::WordRead) {
+            if full
+                && !matches!(
+                    case,
+                    Case::Byte | Case::Saved | Case::SecondByte | Case::WordRead
+                )
+            {
                 continue;
             }
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuna"));
-            let param = "unsigned char";
+            let (params, args, helper) = case.params();
+            let helper_def = match helper {
+                "void" => "void".to_string(),
+                ty => format!("{ty} byte"),
+            };
             cmd.args([
                 "decompile",
                 input.to_str().unwrap(),
@@ -108,9 +143,9 @@ fn indexed_stack_writes_preserve_the_dependent_call() {
                 "reliable",
                 "--assert-strict",
                 "--assert",
-                &format!("prototype inspect_bytes void inspect_bytes({param} *)"),
+                &format!("prototype inspect_bytes void inspect_bytes({params})"),
                 "--assert",
-                "prototype helper void helper(void)",
+                &format!("prototype helper void helper({helper})"),
             ]);
             if full {
                 cmd.args(["--option", "indexaliasguard", "full"]);
@@ -135,7 +170,7 @@ typedef unsigned short uint2;
 typedef unsigned int uint4;
 typedef int int4;
 static unsigned calls;
-void helper(void) {{ ++calls; }}
+void helper({helper_def}) {{ ++calls; }}
 {printed}
 int main(void) {{
     unsigned extra[] = {{0x100, 0x10000, 0x80000000, 0xffffffff}};
@@ -143,7 +178,7 @@ int main(void) {{
         unsigned first = i < 256 ? i : extra[i - 256];
         {prepare}
         calls = 0;
-        inspect_bytes(bytes);
+        inspect_bytes(bytes{args});
         if (calls != ({expected})) return 1;
     }}
     return 0;
@@ -160,7 +195,7 @@ int main(void) {{
                         .arg(&src)
                         .arg("-o")
                         .arg(&exe)
-                        .output()
+                        .capped_output()
                         .unwrap();
                     assert!(
                         compile.status.success(),
@@ -168,7 +203,7 @@ int main(void) {{
                         String::from_utf8_lossy(&compile.stderr)
                     );
                     assert!(
-                        Command::new(&exe).status().unwrap().success(),
+                        Command::new(&exe).capped_status().unwrap().success(),
                         "{case:?} full={full} {cc} {level}: {printed}"
                     );
                 }
@@ -182,14 +217,10 @@ int main(void) {{
 }
 
 #[test]
-fn the_broad_guard_and_explicit_off_settings_remain_available() {
+fn the_broad_guard_and_off_levels_remain_available() {
     let input = common::scratch_file("stack-store-options", "o");
     std::fs::write(&input, image(Case::Byte)).unwrap();
-    for (level, narrow, call) in [
-        ("load", "off", false),
-        ("off", "on", false),
-        ("full", "off", true),
-    ] {
+    for (level, call) in [("load", true), ("off", false), ("full", true)] {
         let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
             .args([
                 "decompile",
@@ -202,9 +233,6 @@ fn the_broad_guard_and_explicit_off_settings_remain_available() {
                 "--option",
                 "indexaliasguard",
                 level,
-                "--option",
-                "stackstoreguard",
-                narrow,
                 "--assert",
                 "prototype helper void helper(void)",
                 "--assert-strict",
@@ -217,8 +245,43 @@ fn the_broad_guard_and_explicit_off_settings_remain_available() {
             String::from_utf8_lossy(&output.stderr)
         );
         let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(text.contains("helper();"), call, "{level} {narrow}: {text}");
+        assert_eq!(text.contains("helper();"), call, "{level}: {text}");
     }
+    std::fs::remove_file(input).unwrap();
+}
+
+/// The pushed frame's walk shares the push's word pointer, so the C steps it
+/// through an `int4` cast that runs only where pointers are 32 bits wide; the
+/// executed Saved case covers the same layout.
+#[test]
+fn a_pushed_frame_keeps_the_dependent_call() {
+    let input = common::scratch_file("stack-store-pushed", "o");
+    std::fs::write(&input, image(Case::Pushed)).unwrap();
+    let (params, _, helper) = Case::Pushed.params();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args([
+            "decompile",
+            input.to_str().unwrap(),
+            "inspect_bytes",
+            "--isa",
+            "arm",
+            "--mode",
+            "reliable",
+            "--assert-strict",
+            "--assert",
+            &format!("prototype inspect_bytes void inspect_bytes({params})"),
+            "--assert",
+            &format!("prototype helper void helper({helper})"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("helper("), "{text}");
     std::fs::remove_file(input).unwrap();
 }
 
@@ -303,7 +366,7 @@ int main(void) {{
                     .arg(&src)
                     .arg("-o")
                     .arg(&exe)
-                    .output()
+                    .capped_output()
                     .unwrap();
                 assert!(
                     compile.status.success(),
@@ -311,7 +374,7 @@ int main(void) {{
                     String::from_utf8_lossy(&compile.stderr)
                 );
                 assert!(
-                    Command::new(&exe).status().unwrap().success(),
+                    Command::new(&exe).capped_status().unwrap().success(),
                     "{target} {cc} {level}: {printed}"
                 );
             }
@@ -444,8 +507,10 @@ fn word_reads_after_indexed_stores_match_the_x86_64_binary() {
     //   v8 (-O2): U8 u, v; u.q = 0x1122334455667788; v.q = 0x0102030405060708;
     //       u.b[i & 7] = j; v.b[(i >> 3) & 1] = j; U8 *p = (j & 1) ? &u : &v;
     //       return u.h[1] + v.h[3] * 3 + p->b[2];
+    // and gcc and clang -O2, with the same flags, with no mask in the binary:
+    //   s2: unsigned short v = 0x1234; ((u8 *)&v)[i] = j; return v;
     // Each entry carries the mask the caller applies to i.
-    let functions: [(&str, &[u8], u8); 13] = [
+    let functions: [(&str, &[u8], u8); 15] = [
         (
             "f_gcc",
             &[
@@ -579,6 +644,22 @@ fn word_reads_after_indexed_stores_match_the_x86_64_binary() {
             ],
             15,
         ),
+        (
+            "s2_gcc",
+            &[
+                0xb8, 0x34, 0x12, 0x00, 0x00, 0x89, 0xff, 0x66, 0x89, 0x44, 0x24, 0xfe, 0x40, 0x88,
+                0x74, 0x3c, 0xfe, 0x0f, 0xb7, 0x44, 0x24, 0xfe, 0xc3,
+            ],
+            1,
+        ),
+        (
+            "s2_clang",
+            &[
+                0x66, 0xc7, 0x44, 0x24, 0xfe, 0x34, 0x12, 0x89, 0xf8, 0x40, 0x88, 0x74, 0x04, 0xfe,
+                0x0f, 0xb7, 0x44, 0x24, 0xfe, 0xc3,
+            ],
+            1,
+        ),
     ];
     let compilers: Vec<_> = ["gcc", "clang"]
         .into_iter()
@@ -642,7 +723,7 @@ int main(int argc, char **argv) {{
                 .arg(&input)
                 .arg("-o")
                 .arg(&exe)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compile.status.success(),
@@ -655,7 +736,7 @@ int main(int argc, char **argv) {{
                 .filter(|(k, _)| {
                     !Command::new(&exe)
                         .arg(k.to_string())
-                        .status()
+                        .capped_status()
                         .unwrap()
                         .success()
                 })
@@ -664,338 +745,6 @@ int main(int argc, char **argv) {{
             assert!(
                 failing.is_empty(),
                 "{cc} {level}: {failing:?} disagree\n{printed}"
-            );
-        }
-    }
-    for path in [input, src, exe] {
-        std::fs::remove_file(path).unwrap();
-    }
-}
-
-#[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn float_reads_after_indexed_stores_are_no_worse_than_without_the_guard() {
-    // clang -O2 -fno-stack-protector -fcf-protection=none of
-    //   v3: union { unsigned w[2]; unsigned short h[4]; unsigned char b[8];
-    //       float f[2]; } u; u.w[0] = 0x01020304; u.w[1] = 0x40100000;
-    //       u.b[i & 7] = j; return u.h[0] + u.h[1] * 5 + (int)(u.f[1] * 2);
-    //   fb: union { float f[2]; unsigned char b[8]; } u; u.f[0] = (float)j;
-    //       u.f[1] = 2.25f; u.b[i & 7] = j; return (int)(u.f[1] * 8) + (int)u.f[0];
-    // and gcc -O2, with the same flags, of
-    //   w10: union { u64 q; double d; u16 h[4]; u8 b[8]; } u;
-    //       u.q = 0x4010000000000000; u.b[i & 7] = j;
-    //       return (int)u.d + u.h[0] + u.h[3] * 3;
-    // A float read of a byte array prints as an integer piece, and an integer
-    // read of a double local as a conversion, so these functions fall back to
-    // the unguarded analysis.
-    no_worse_than_without_the_guard(
-        "indexed-stack-floats",
-        &[
-            (
-                "v3_clang",
-                16,
-                &[
-                    0x48, 0xb8, 0x04, 0x03, 0x02, 0x01, 0x00, 0x00, 0x10, 0x40, 0x48, 0x89, 0x44,
-                    0x24, 0xf8, 0x83, 0xe7, 0x07, 0x40, 0x88, 0x74, 0x3c, 0xf8, 0x0f, 0xb7, 0x44,
-                    0x24, 0xf8, 0x0f, 0xb7, 0x4c, 0x24, 0xfa, 0x8d, 0x0c, 0x89, 0x01, 0xc1, 0xf3,
-                    0x0f, 0x10, 0x44, 0x24, 0xfc, 0xf3, 0x0f, 0x58, 0xc0, 0xf3, 0x0f, 0x2c, 0xc0,
-                    0x01, 0xc8, 0xc3,
-                ],
-            ),
-            (
-                "fb_clang",
-                16,
-                &[
-                    0xf3, 0x0f, 0x2a, 0xc6, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0xf8, 0xc7, 0x44, 0x24,
-                    0xfc, 0x00, 0x00, 0x10, 0x40, 0x83, 0xe7, 0x07, 0x40, 0x88, 0x74, 0x3c, 0xf8,
-                    0xf3, 0x0f, 0x10, 0x44, 0x24, 0xfc, 0xf3, 0x0f, 0x58, 0xc0, 0xf3, 0x0f, 0x58,
-                    0xc0, 0xf3, 0x0f, 0x58, 0xc0, 0xf3, 0x0f, 0x2c, 0xc8, 0xf3, 0x0f, 0x2c, 0x44,
-                    0x24, 0xf8, 0x01, 0xc8, 0xc3,
-                ],
-            ),
-            (
-                "w10_gcc",
-                16,
-                &[
-                    0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40, 0x83, 0xe7, 0x07,
-                    0x48, 0x89, 0x44, 0x24, 0xf8, 0x40, 0x88, 0x74, 0x3c, 0xf8, 0xf2, 0x0f, 0x2c,
-                    0x44, 0x24, 0xf8, 0x0f, 0xb7, 0x54, 0x24, 0xf8, 0x01, 0xd0, 0x0f, 0xb7, 0x54,
-                    0x24, 0xfe, 0x8d, 0x14, 0x52, 0x01, 0xd0, 0xc3,
-                ],
-            ),
-        ],
-    );
-}
-
-#[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn split_buffers_after_indexed_stores_are_no_worse_than_without_the_guard() {
-    // clang -O0 -fno-stack-protector -fcf-protection=none of
-    //   x6: union { u32 w[2]; u16 h[4]; u8 b[8]; u64 q; } u, v;
-    //       u.q = 0x1122334455667788; v.q = 0x0102030405060708;
-    //       u8 *p = (j & 1) ? u.b : v.b; for (k = 0; k < (i & 3); k++) *p++ = j;
-    //       u.b[i & 7] ^= 1; return u.h[1] + v.h[3] * 3;
-    // The guard keeps v's initializer, but v's bytes are written only by a
-    // walk through a pointer kept in memory, which no guard covers, so the
-    // layout splits v and the function falls back to the unguarded analysis.
-    no_worse_than_without_the_guard(
-        "indexed-stack-splits",
-        &[(
-            "x6_clang",
-            16,
-            &[
-                0x55, 0x48, 0x89, 0xe5, 0x89, 0x7d, 0xfc, 0x89, 0x75, 0xf8, 0x48, 0xb8, 0x88, 0x77,
-                0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89, 0x45, 0xf0, 0x48, 0xb8, 0x08, 0x07,
-                0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0x89, 0x45, 0xe8, 0x8b, 0x45, 0xf8, 0x83,
-                0xe0, 0x01, 0x83, 0xf8, 0x00, 0x0f, 0x84, 0x0d, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x45,
-                0xf0, 0x48, 0x89, 0x45, 0xd0, 0xe9, 0x08, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x45, 0xe8,
-                0x48, 0x89, 0x45, 0xd0, 0x48, 0x8b, 0x45, 0xd0, 0x48, 0x89, 0x45, 0xe0, 0xc7, 0x45,
-                0xdc, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x45, 0xdc, 0x8b, 0x4d, 0xfc, 0x83, 0xe1, 0x03,
-                0x39, 0xc8, 0x0f, 0x8d, 0x24, 0x00, 0x00, 0x00, 0x8b, 0x45, 0xf8, 0x88, 0xc1, 0x48,
-                0x8b, 0x45, 0xe0, 0x48, 0x89, 0xc2, 0x48, 0x83, 0xc2, 0x01, 0x48, 0x89, 0x55, 0xe0,
-                0x88, 0x08, 0x8b, 0x45, 0xdc, 0x83, 0xc0, 0x01, 0x89, 0x45, 0xdc, 0xe9, 0xcb, 0xff,
-                0xff, 0xff, 0x8b, 0x45, 0xfc, 0x83, 0xe0, 0x07, 0x48, 0x98, 0x0f, 0xb6, 0x4c, 0x05,
-                0xf0, 0x83, 0xf1, 0x01, 0x88, 0x4c, 0x05, 0xf0, 0x0f, 0xb7, 0x45, 0xf2, 0x0f, 0xb7,
-                0x4d, 0xee, 0x6b, 0xc9, 0x03, 0x01, 0xc8, 0x5d, 0xc3,
-            ],
-        )],
-    );
-}
-
-#[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn unresolved_and_unbounded_stores_are_no_worse_than_without_the_guard() {
-    // gcc -fno-stack-protector -fcf-protection=none, -O0 of
-    //   y3u: union { u32 w[2]; u16 h[4]; u8 b[8]; u64 q; } u, v;
-    //       u.w[0] = 0x01020304; u.w[1] = 0x05060708; v.q = 0x1111111111111111;
-    //       *(u8 *)((uintptr_t)&v.b[0] | (j & 7)) = 0x55; u.b[i] = j;
-    //       return u.h[0] + u.h[3] * 5 + v.h[1] * 3;   (i < 8)
-    // and -O2 of
-    //   y8: struct { u32 a; u8 b[6]; u16 c; u32 d; } s; s.a = 0x01020304;
-    //       s.b[k] = k + 1 (k < 6); s.c = 0x0707; s.d = 0x08080808;
-    //       ((u8 *)&s)[i] = j; return s.a + s.b[2] + s.c * 3 + (s.d >> 8);
-    // and -O2 of
-    //   b1: union { u8 b[512]; u32 w[128]; } u; u.w[100] = 0x01020304;
-    //       u.b[i & 511] = j; return u.w[100];
-    //   b4: the same union with u.w[1] = 0x0a0b0c0d; u.w[100] = 0x01020304;
-    //       u8 *p = u.b; for (k = 0; k < (i & 511); k++) *p++ = j;
-    //       return u.w[100] + u.w[1] * 3;
-    //   o1: u8 b[12]; for (k = 0; k < 12; k++) b[k] = 0; b[i % 12] = j;
-    //       if (b[0]) ext(b[0]); return b[0];   (its call bound to o1_ext)
-    //   z5: u8 b[24] = {0}; b[i % 24] = j; return b[0] + b[8] * 3;
-    //   v1: u8 b[16] = {0}; for (k = 0; k < (i & 15); k++) b[k] = j;
-    //       return b[1] * 3 + 1;
-    // y3u's OR-formed store does not resolve to stack offsets, and y8's
-    // unmasked index, b1's 512-byte index and b4's walk may write the fields
-    // the layout maps as other locals, so all fall back to the unguarded
-    // analysis. So do o1, whose call keeps the zeroed tail of b as a local
-    // apart from the eight bytes at the store's base, and z5, whose base is
-    // an `undefined16` array that cannot be indexed by byte. v1's fill keeps
-    // one byte array.
-    no_worse_than_without_the_guard(
-        "indexed-stack-unbounded",
-        &[
-            (
-                "y3u_gcc",
-                8,
-                &[
-                    0x55, 0x48, 0x89, 0xe5, 0x89, 0x7d, 0xec, 0x89, 0x75, 0xe8, 0xc7, 0x45, 0xf8,
-                    0x04, 0x03, 0x02, 0x01, 0xc7, 0x45, 0xfc, 0x08, 0x07, 0x06, 0x05, 0x48, 0xb8,
-                    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x48, 0x89, 0x45, 0xf0, 0x48,
-                    0x8d, 0x55, 0xf0, 0x8b, 0x45, 0xe8, 0x48, 0x98, 0x83, 0xe0, 0x07, 0x48, 0x09,
-                    0xd0, 0xc6, 0x00, 0x55, 0x8b, 0x45, 0xe8, 0x89, 0xc2, 0x8b, 0x45, 0xec, 0x48,
-                    0x98, 0x88, 0x54, 0x05, 0xf8, 0x0f, 0xb7, 0x45, 0xf8, 0x0f, 0xb7, 0xc8, 0x0f,
-                    0xb7, 0x45, 0xfe, 0x0f, 0xb7, 0xd0, 0x89, 0xd0, 0xc1, 0xe0, 0x02, 0x01, 0xd0,
-                    0x01, 0xc1, 0x0f, 0xb7, 0x45, 0xf2, 0x0f, 0xb7, 0xd0, 0x89, 0xd0, 0x01, 0xc0,
-                    0x01, 0xd0, 0x01, 0xc8, 0x5d, 0xc3,
-                ],
-            ),
-            (
-                "y8_gcc",
-                16,
-                &[
-                    0xb8, 0x07, 0x07, 0x00, 0x00, 0x48, 0x63, 0xff, 0xc7, 0x44, 0x24, 0xe8, 0x04,
-                    0x03, 0x02, 0x01, 0x66, 0x89, 0x44, 0x24, 0xf2, 0xc6, 0x44, 0x24, 0xee, 0x03,
-                    0xc7, 0x44, 0x24, 0xf4, 0x08, 0x08, 0x08, 0x08, 0x40, 0x88, 0x74, 0x3c, 0xe8,
-                    0x8b, 0x44, 0x24, 0xf4, 0x0f, 0xb6, 0x54, 0x24, 0xee, 0xc1, 0xe8, 0x08, 0x01,
-                    0xd0, 0x0f, 0xb7, 0x54, 0x24, 0xf2, 0x03, 0x44, 0x24, 0xe8, 0x8d, 0x14, 0x52,
-                    0x01, 0xd0, 0xc3,
-                ],
-            ),
-            (
-                "b1_gcc",
-                512,
-                &[
-                    0x48, 0x81, 0xec, 0x90, 0x01, 0x00, 0x00, 0x81, 0xe7, 0xff, 0x01, 0x00, 0x00,
-                    0xc7, 0x84, 0x24, 0x18, 0x01, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01, 0x40, 0x88,
-                    0x74, 0x3c, 0x88, 0x8b, 0x84, 0x24, 0x18, 0x01, 0x00, 0x00, 0x48, 0x81, 0xc4,
-                    0x90, 0x01, 0x00, 0x00, 0xc3,
-                ],
-            ),
-            (
-                "b4_gcc",
-                512,
-                &[
-                    0x48, 0x81, 0xec, 0x90, 0x01, 0x00, 0x00, 0x89, 0xfa, 0xc7, 0x44, 0x24, 0x8c,
-                    0x0d, 0x0c, 0x0b, 0x0a, 0xc7, 0x84, 0x24, 0x18, 0x01, 0x00, 0x00, 0x04, 0x03,
-                    0x02, 0x01, 0x81, 0xe2, 0xff, 0x01, 0x00, 0x00, 0x74, 0x5c, 0x40, 0x0f, 0xb6,
-                    0xf6, 0x48, 0x8d, 0x7c, 0x24, 0x88, 0x83, 0xfa, 0x08, 0x72, 0x1a, 0x48, 0xb9,
-                    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x40, 0x0f, 0xb6, 0xc6, 0x48,
-                    0x0f, 0xaf, 0xc1, 0x89, 0xd1, 0xc1, 0xe9, 0x03, 0xf3, 0x48, 0xab, 0x83, 0xe2,
-                    0x07, 0x74, 0x0f, 0x31, 0xc0, 0x89, 0xc1, 0x83, 0xc0, 0x01, 0x40, 0x88, 0x34,
-                    0x0f, 0x39, 0xd0, 0x72, 0xf3, 0x8b, 0x44, 0x24, 0x8c, 0x8d, 0x04, 0x40, 0x03,
-                    0x84, 0x24, 0x18, 0x01, 0x00, 0x00, 0x48, 0x81, 0xc4, 0x90, 0x01, 0x00, 0x00,
-                    0xc3, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb8, 0x2b,
-                    0x27, 0x23, 0x1f, 0x48, 0x81, 0xc4, 0x90, 0x01, 0x00, 0x00, 0xc3,
-                ],
-            ),
-            (
-                "o1_gcc",
-                24,
-                &[
-                    0x48, 0x63, 0xc7, 0x89, 0xfa, 0x41, 0x54, 0x45, 0x31, 0xe4, 0x48, 0x69, 0xc0,
-                    0xab, 0xaa, 0xaa, 0x2a, 0xc1, 0xfa, 0x1f, 0x48, 0x83, 0xec, 0x10, 0x48, 0xc1,
-                    0xf8, 0x21, 0xc7, 0x44, 0x24, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x44,
-                    0x24, 0x04, 0x00, 0x00, 0x00, 0x00, 0x29, 0xd0, 0x8d, 0x04, 0x40, 0xc1, 0xe0,
-                    0x02, 0x29, 0xc7, 0x48, 0x63, 0xff, 0x40, 0x88, 0x74, 0x3c, 0x04, 0x0f, 0xb6,
-                    0x44, 0x24, 0x04, 0x84, 0xc0, 0x75, 0x10, 0x48, 0x83, 0xc4, 0x10, 0x44, 0x89,
-                    0xe0, 0x41, 0x5c, 0xc3, 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00, 0x44, 0x0f, 0xb6,
-                    0xe0, 0x44, 0x89, 0xe7, 0xe8, 0x1c, 0x00, 0x00, 0x00, 0x48, 0x83, 0xc4, 0x10,
-                    0x44, 0x89, 0xe0, 0x41, 0x5c, 0xc3,
-                ],
-            ),
-            ("o1_ext", 0, &[0x8d, 0x44, 0x7f, 0x01, 0xc3]),
-            (
-                "z5_gcc",
-                48,
-                &[
-                    0x48, 0x63, 0xc7, 0x89, 0xfa, 0x66, 0x0f, 0xef, 0xc0, 0x48, 0x69, 0xc0, 0xab,
-                    0xaa, 0xaa, 0x2a, 0xc1, 0xfa, 0x1f, 0x0f, 0x29, 0x44, 0x24, 0xd8, 0x48, 0xc1,
-                    0xf8, 0x22, 0x29, 0xd0, 0x8d, 0x04, 0x40, 0xc1, 0xe0, 0x03, 0x29, 0xc7, 0x48,
-                    0x63, 0xff, 0x40, 0x88, 0x74, 0x3c, 0xd8, 0x0f, 0xb6, 0x44, 0x24, 0xe0, 0x0f,
-                    0xb6, 0x54, 0x24, 0xd8, 0x8d, 0x04, 0x40, 0x01, 0xd0, 0xc3,
-                ],
-            ),
-            (
-                "v1_gcc",
-                16,
-                &[
-                    0x66, 0x0f, 0xef, 0xc0, 0x89, 0xf9, 0x0f, 0x29, 0x44, 0x24, 0xe8, 0x83, 0xe1,
-                    0x0f, 0x74, 0x60, 0x4c, 0x8d, 0x44, 0x24, 0xe8, 0x40, 0x0f, 0xb6, 0xf6, 0x4c,
-                    0x89, 0xc2, 0x83, 0xf9, 0x08, 0x73, 0x1f, 0x83, 0xe1, 0x07, 0x74, 0x0f, 0x31,
-                    0xc0, 0x89, 0xc7, 0x83, 0xc0, 0x01, 0x40, 0x88, 0x34, 0x3a, 0x39, 0xc8, 0x72,
-                    0xf3, 0x0f, 0xb6, 0x44, 0x24, 0xe9, 0x8d, 0x44, 0x40, 0x01, 0xc3, 0x90, 0x48,
-                    0xb8, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x40, 0x0f, 0xb6, 0xd6,
-                    0x83, 0xe7, 0x08, 0x48, 0x0f, 0xaf, 0xd0, 0x31, 0xc0, 0x41, 0x89, 0xc1, 0x83,
-                    0xc0, 0x08, 0x4b, 0x89, 0x14, 0x08, 0x39, 0xf8, 0x72, 0xf2, 0x49, 0x8d, 0x14,
-                    0x00, 0xeb, 0xb6, 0x0f, 0x1f, 0x44, 0x00, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00,
-                    0xc3,
-                ],
-            ),
-        ],
-    );
-}
-
-/// Each function's guarded print must disagree with the binary on no more
-/// inputs `i < rows`, `j < 256` than its print with `stackstoreguard off`; a
-/// crash or a print that does not compile counts as worse. A function with no
-/// rows is a callee, `int binary_<name>(int)`, placed right after its caller.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn no_worse_than_without_the_guard(stem: &str, functions: &[(&str, u32, &[u8])]) {
-    let compilers: Vec<_> = ["gcc", "clang"]
-        .into_iter()
-        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
-        .collect();
-    assert!(
-        !compilers.is_empty(),
-        "a C compiler is required for semantic validation"
-    );
-    let input = x86_64_object(stem, functions.iter().map(|&(name, _, code)| (name, code)));
-    let mut printed = String::new();
-    let mut checks = String::new();
-    for &(name, rows, _) in functions {
-        if rows == 0 {
-            printed.insert_str(0, &format!("int binary_{name}(int);\n"));
-            continue;
-        }
-        for (arm, options) in [
-            ("guarded", &[][..]),
-            ("unguarded", &["--option", "stackstoreguard", "off"][..]),
-        ] {
-            let text = decompile(&input, name, options);
-            printed.push_str(&text.replace(&format!("binary_{name}("), &format!("{arm}_{name}(")));
-        }
-        checks.push_str(&format!(
-            "int binary_{name}(int, int);\n\
-             static int check_{name}(void) {{\n\
-                 int guarded = 0, unguarded = 0;\n\
-                 for (int i = 0; i < {rows}; ++i)\n\
-                     for (int j = 0; j < 256; ++j) {{\n\
-                         int want = binary_{name}(i, j);\n\
-                         guarded += guarded_{name}(i, j) != want;\n\
-                         unguarded += unguarded_{name}(i, j) != want;\n\
-                     }}\n\
-                 return guarded <= unguarded;\n\
-             }}\n"
-        ));
-    }
-    let checked: Vec<_> = functions.iter().filter(|&&(_, rows, _)| rows > 0).collect();
-    let names: Vec<_> = checked
-        .iter()
-        .map(|(name, _, _)| format!("check_{name}"))
-        .collect();
-    let src = common::scratch_file(stem, "c");
-    let exe = common::scratch_file(stem, "exe");
-    std::fs::write(
-        &src,
-        format!(
-            r#"
-#include <string.h>
-{printed}
-{checks}
-int atoi(const char *);
-unsigned alarm(unsigned);
-int main(int argc, char **argv) {{
-    int (*checks[])(void) = {{{names}}};
-    alarm(20);
-    return !checks[atoi(argv[argc - 1])]();
-}}
-"#,
-            printed = lower_pieces(&printed),
-            names = names.join(", "),
-        ),
-    )
-    .unwrap();
-    for cc in &compilers {
-        for level in ["-O0", "-O2"] {
-            let compile = Command::new(cc)
-                .args(["-std=c11", "-fno-strict-aliasing", level])
-                .arg(&src)
-                .arg(&input)
-                .arg("-o")
-                .arg(&exe)
-                .output()
-                .unwrap();
-            assert!(
-                compile.status.success(),
-                "{cc}: {}\n{printed}",
-                String::from_utf8_lossy(&compile.stderr)
-            );
-            let failing: Vec<_> = checked
-                .iter()
-                .enumerate()
-                .filter(|(k, _)| {
-                    !Command::new(&exe)
-                        .arg(k.to_string())
-                        .status()
-                        .unwrap()
-                        .success()
-                })
-                .map(|(_, (name, _, _))| *name)
-                .collect();
-            assert!(
-                failing.is_empty(),
-                "{cc} {level}: {failing:?} disagree more often with the guard\n{printed}"
             );
         }
     }

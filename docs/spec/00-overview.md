@@ -144,6 +144,11 @@ Every driver therefore emits option lines strictly between `load file` and
 `read symbols` (`decompiler/crates/kuna-cli/src/decompile_all.rs (load_program)`,
 `decompiler/crates/kuna-cli/src/decompile/script.rs (build_script_for_input)`).
 
+Ghidra supplies an already loaded program. Its aggressive preset omits
+`macho-arm64e` (language selection) and `ppc32picimports abi` (file import
+discovery) at registration and on `setOptions`. In a file console session,
+an explicit `mode aggressive` still configures both for the next load.
+
 The commit is also not transactional. Its arms mutate the architecture in place
 and in order, so an arm that fails leaves the earlier ones applied and abandons
 every later one — library and DWARF prototypes, processor-context paints,
@@ -171,6 +176,10 @@ command list use that same table. Help integration tests discover the names
 from the real CLI, reject empty or repeated entries, and exercise both help
 spellings for every advertised command. Version/help aliases remain separate;
 missing or unknown commands retain exit status 2 and diagnostics on stderr.
+
+Catalog search selects options by a case-insensitive substring of their name, aliases,
+summary or symptoms. Text output gives one line per match. JSON returns the same
+full rows as an unfiltered catalog query.
 
 The CLI shares flag-value and option-pair consumption in
 `decompiler/crates/kuna-cli/src/args.rs`. Command-specific parsers retain their
@@ -218,6 +227,23 @@ simultaneous ingests have independent member files. Non-object members are
 still skipped, bootstrap failures retain the archive/member warning, and
 record order and cross-input deduplication remain unchanged.
 
+Archive inputs to the image commands are settled before dispatch by
+`decompiler/crates/kuna-cli/src/armember.rs (resolve)`. An argument that names
+an `ar` archive, alone or as `lib.a:NAME`, is replaced by the path of one
+member: the one `--member NAME` or the `:NAME` suffix names, else the only
+object member, else the only object member defining a symbol that another
+argument spells (a Mach-O name also matches without its leading underscore).
+Any other case is a usage error listing the object members. A name stored
+more than once is selected as `NAME#K`, its K-th occurrence, and an argument
+that is an existing file is never split at a `:`. The member is written under
+an owned temporary directory that is removed when the command returns; a thin
+archive's member is named in place, resolved against the archive's directory,
+and must be a regular file (read on demand, one at a time), with a `note:`
+when its path leaves that directory. `--member` with no name prints the member
+list, and `functions` with no member re-runs itself once per object member
+(`--member=NAME`) and joins the listings with a `member:` prefix on each name.
+Commands never see the archive, so a member loads exactly as its `.o` does.
+
 Text decompilation owns its C and optional region-output files for the entire
 console run, including a discovery retry. Each file is privately created and
 its initial writing handle is closed before launching the console. Scope exit
@@ -237,6 +263,22 @@ Browser smoke tests use `integrations/web/test/cdp-client.mjs` as a checked
 process boundary: spawn, exit and port-deadline failures retain bounded stderr
 diagnostics and clean up the owned profile. Availability skips remain the
 caller's decision; a failed launch is not converted into a skip.
+
+(kuna) **Engine dispatch.** `kuna` decompiles two kinds of input with two engines that
+share nothing below the CLI. Before a subcommand reads its input,
+`decompiler/crates/kuna-cli/src/main.rs` hands the command line to the CLI's non-native
+dispatch, which takes the input operand (the first argument that is neither a flag nor
+a flag's value) and asks `decompiler/managed/kuna-jvm/src/p0_knowledge/kuna_input.rs
+(sniff)` whether it is JVM input: a directory, a class file (`CA FE BA BE` and a
+class-file major version at bytes 6-7, which a fat Mach-O with the same magic does not
+have), a zip archive, a `.jmod`, a jimage or a DEX file, or a `.jar`/`.war`/`.ear`/`.zip`
+whose zip end record follows a launcher stub. A native binary pays one `stat` and one
+eight-byte read for the check, and `--raw-image` and the internal worker flags skip it.
+A JVM input never reaches the native loader, the `kuna-decomp` option tables or
+`decomp_dbg`: the CLI's own JVM argument parsers take it, refuse native-only flags, and
+run the JVM engine (chapter 11). Subcommands that take no input (`test`, `catalog`,
+`docs`, `modes`, `specs`, `install-skill`) are never routed. Everything else in this
+section is the native path.
 
 Four front-ends drive one engine assembly:
 
@@ -303,16 +345,20 @@ Four front-ends drive one engine assembly:
   which renders its one function through the same serializer
   (`decompiler/crates/kuna-cli/src/decompile_all.rs (result_json)`). A caller can
   narrow it with `--omit` (`decompiler/crates/kuna-cli/src/decompile_all/omit.rs`):
-  each named collection (`line_mappings`, `variables` with `stack_objects`,
-  `types`) is absent from every record and listed in a top-level `omitted`, so
-  absence is never read as an examined empty collection; a document that omits
+  each named collection (`aliases`, `line_mappings`, `variables` with
+  `stack_objects`, `types`) is absent from every record and listed in a
+  top-level `omitted`, so absence is never read as an examined empty
+  collection; a document that omits
   nothing carries no `omitted` key and is byte-identical to one rendered without
   the flag. The omission reaches the decompile loop, not just the serializer:
   `--omit variables` skips the variable and stack-object extraction exactly as
   `--no-vars` does, and the markup render behind the line mappings and the
   variables' line evidence (`print_c_with_provenance`) runs only when one of the
   two is still wanted (`decompile_all.rs (Args::wants_provenance)`). `code` is
-  the plain render in every case, so it does not change.
+  the plain render in every case, so it does not change. `aliases` names no
+  decompile work: the list is an inventory fact gathered at load time, so
+  omitting it only shrinks the record of an entry exporting hundreds of names,
+  which keeps its primary `name` and address.
 
   The full callable-symbol inventory these surfaces share is
   `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::function_entries_canonical)`,
@@ -507,7 +553,7 @@ Four front-ends drive one engine assembly:
   `Selected entry has no mapped bytes`; a later byte-load error while decoding
   a mapped entry also remains a failure, as it does in JSON output. Because that
   probe reads through the loader's 512-byte staging window, an unmapped address
-  just past mapped bytes can pass it; on a `mappedflowboundary` image it then
+  just past mapped bytes can pass it; on a mapped-flow-boundary-eligible image it then
   fails in the checked decode with `Instruction bytes at <addr> are not mapped`,
   while an address far from any segment is refused by the CLI selector with
   `address <addr> is not mapped in this input`. A PE IAT slot
@@ -562,14 +608,14 @@ Four front-ends drive one engine assembly:
   (`decompiler/crates/kuna-analysis/src/loader/kuna_dynrelocs.rs (fixup_sites)`):
   its kind (`rebase`, `bind`, `relocation`), the symbol a bind names, the value
   the loader stores where the image determines it, the file's bytes and the
-  image's. What the listed bytes are there is decided by comparing the two, so it
-  holds with `dynrelocs` off too: the file's when they agree (also where the file
+  image's. What the listed bytes are there is decided by comparing the two: the
+  file's when they agree (also where the file
   already holds the loader's value, as a GNU ld x86-64 `RELATIVE` slot or a `REL`
   or `RELR` one does), kuna's zero placeholder for an unvalued bind whose image
   bytes are zero, and the loader's value otherwise. A span that overlaps anything
   but a rebase whose bytes already are its target also gets one note, on stderr
   and in the JSON `notes`, naming up to three slots; a rebase that still holds its
-  chain word or a `RELA` zero (`dynrelocs` off) is named, since those bytes are
+  chain word or a `RELA` zero is named, since those bytes are
   not the pointer. A relocatable object lists no slots (coverage `none`) although
   its bytes are kuna's relocated layout of it.
 
@@ -1046,6 +1092,17 @@ Compiler diagnostics for a constructor resolve its stored source-file index
 and line number. Consistency checks and section finalization share this lookup,
 so included-file diagnostics keep the constructor's location after parsing
 returns to the parent file. No separate constructor-location map is maintained.
+
+Constructor patterns are built one operand at a time, in operand order, and an
+operand whose disassembly action is a bare operand (`[ idx = fld; ]`) takes
+that operand's pattern. When the named operand is the operand itself
+(`[ idx = idx; ]`) or comes later in the order, its pattern does not exist yet,
+so the compiler rejects the constructor with
+`idx: operand is defined as itself or an operand that follows it`, as Ghidra's
+compiler does with `operand idx has an issue`. Listing the source operand first,
+or writing an expression such as `fld + 0`, compiles
+(`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (build_constructor_pattern)`,
+`decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (gen_min_pattern)`).
 
 The consistency checker rejects a temporary that is read exactly once and
 written exactly once in the same semantic section when the read precedes or
@@ -1537,12 +1594,14 @@ printf-heavy whole binary (DIV-66). That cost is the reason the typing now
 happens at load instead, and the reason `full` — the loop — remains a per-run
 opt-in rather than the default.
 
-The step's last drive answers for a function decompiled alone (`callerreads`,
+The step's last drive checks raw caller reads (`kuna_callerreads.rs`,
 chapter [04](04-calls-and-prototypes.md)): when the finished function returns
 `void` and a direct caller reads one of its return registers after the call, the
 step forces that return and drives the function once more, keeping the redo only
-when it returns a value. A batch skips it, since the callers it decompiles settle
-the same question.
+when it returns a value. Only the callee-first driver with a built call graph
+delegates this question to its return settling pass. A batch that visits its
+selection in ordinary order uses the same raw caller evidence as a single
+function, even when the caller is outside the selection.
 
 (kuna) **Surface defaults.** The drivers inject their defaults before the option
 pass, from one shared table
@@ -1623,7 +1682,13 @@ address the written-slot guard guards, every 256 new values a pointer walk of
 (`decompiler/crates/kuna-decomp/src/p6_variables/merge.rs (Merge::budget)`,
 chapter 06), every 1024 seeds the implied-variable walk visits
 (`decompiler/crates/kuna-decomp/src/p6_variables/coreaction_cleanup.rs
-(MARK_IMPLIED_PROBE_STRIDE)`), before each region attempt of region identification (chapter
+(MARK_IMPLIED_PROBE_STRIDE)`), every 256 Varnodes the dead-code sweep visits
+(`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
+(SWEEP_DEADLINE_STRIDE)`: destroying a dead operation unlinks it from each
+input's reader list, which is linear in that list, so a function whose dead
+operations all read one Varnode sweeps in quadratic time and the sweep stops
+where the budget ends, leaving the rest of the dead operations in place),
+before each region attempt of region identification (chapter
 07), before each call-argument trial `ActionActiveParam` scores and every 256
 steps of the trial's use walks (chapter 04), and again after the final layout checks: the drive
 publishes its deadline to
@@ -1633,7 +1698,13 @@ jump-table recovery probes it too, before and after each table's attempt and
 after its basic and default-path models (`decompiler/crates/kuna-decomp/src/p2_lift/flow.rs
 (FlowInfo::recover_jump_tables)`, `decompiler/crates/kuna-decomp/src/p2_lift/jumptable.rs
 (JumpTable::recover_model)`); a table reached past the deadline is not attempted
-and its indirect jump is truncated as an unrecovered one. On expiry the
+and its indirect jump is truncated as an unrecovered one. Inside a model, every
+loop over the values of the switch variable (building the address table,
+checking its rows against the guards, labelling them) advances through
+`decompiler/crates/kuna-decomp/src/p2_lift/jumptable.rs (walk_within_budget)`,
+which fails the walk once a probe sees the budget spent, so a table of any
+length the `jumptablemax` ceiling admits ends with its drive instead of after
+its last row. On expiry the
 containers stop scheduling work and unwind; the driver converts that into the
 function's `error` record (a pass panic after the deadline passed reports the
 same budget error) and the batch continues. The record names where the budget
@@ -1644,7 +1715,8 @@ running when the deadline passed — an action (a rule pool adds the rule that
 applied most since the function's reset, `decompiler/crates/kuna-decomp/src/infra/action.rs
 (ActionPool::budget_site)`), heritage, variable merging, region identification,
 region structuring, `action activeparam`'s trial scoring, a
-store-reachability walk or a jump-table step. A walk that recurses too often
+store-reachability walk or a jump-table step (`jump-table value walk` for
+the loop over a table's values). A walk that recurses too often
 to read the clock at each step probes through
 `decompile_drive.rs (budget_probe)`, which reads it every 256th call and,
 once it has seen the budget spent, answers at once for the rest of the drive;
@@ -1704,7 +1776,7 @@ which were otherwise kept for every call site of every function; an inlined
 callee's handles pass to the function it is inlined into, whose cloned call
 ops still name them
 (`decompiler/crates/kuna-decomp/src/p2_lift/flow.rs (FlowInfo::inline_flow)`), and the
-per-callee summaries a run caches are stored compactly (04, `calleedeadarg`).
+per-callee summaries a run caches are stored compactly (04, `kuna_calleedeadarg.rs`).
 The allocator keeps a function's freed working memory resident, so without
 a release a batch would start every later function at the high-water of the
 largest one before it, and the pages a function cannot reuse would count as
@@ -1733,7 +1805,12 @@ neither it nor the value tree it is rendered from is held whole beside the
 results; built whole, the two took about four times the document's size at
 the end of the run. The release at a drive's start uses glibc's `malloc_trim`
 and happens only on Linux with glibc; elsewhere the drive starts from the
-resident set the allocator left.
+resident set the allocator left. A driver whose drives run on many threads of
+one heap at once turns the start release off
+(`kuna_fnmemory.rs (set_release_before_drives)`): the JVM engine's front end
+does (chapter 11), since there each release trims every thread's heap while
+the others allocate and the resident set it lowers is not the drive's own.
+The native drivers never call it.
 A drive armed only by the limit
 gets a deadline a year out so the probes run. The trip holds for the rest of
 the drive, the function's `error` names the limit, and the drive releases free
@@ -1760,9 +1837,13 @@ that grew by the floor while other workers filled the container can be
 stopped although it would have fit, and which one it is varies from run to
 run, but each such stop usually replaces a worker the kernel would have
 killed outright. A run outside a capped cgroup has no default. The resident set
-is `kuna_hostmem.rs (resident_bytes)`: `VmRSS` on Linux, and on Windows the
-larger of the working set and the private commit; a platform that reports no
-resident set (macOS) refuses a non-zero limit. Printing the function counts
+is `kuna_hostmem.rs (resident_bytes)`: `VmRSS` on Linux, on Windows the
+larger of the working set and the private commit, and on macOS the physical
+footprint (`proc_pid_rusage`'s `ri_phys_footprint`), which, unlike the resident
+size, drops when the allocator marks freed pages reusable, so a function is not
+charged for the freed transients of the one before it although macOS has no
+`malloc_trim`; a platform that reports no resident set refuses a non-zero
+limit. Printing the function counts
 against the same budget: the drive hands back what is left of its deadline
 with the function (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs
 (Funcdata::render_budget)`), and whoever renders it publishes that, counted
@@ -1796,7 +1877,18 @@ asks the ledger which names have been superseded and decompiles again, once,
 exactly the results that spell one. The default callee-first order
 (`protoorder`, chapter [04](04-calls-and-prototypes.md)) runs the same sweep at
 its end, in its own plan order
-(`decompiler/crates/kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`).
+(`decompiler/crates/kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`),
+and within a budget: a redo costs what the function's first decompile cost, so
+the redos are admitted shortest first, charged the lines each first body
+printed, up to 5% of what the whole first pass printed or 2,000 lines,
+whichever is more
+(`decompiler/crates/kuna-cli/src/decompile_all/callee_first.rs (STRUCT_SWEEP_BUDGET_PCT)`),
+and a body of at most 32 lines is always admitted. A function the budget does
+not reach keeps its first body, whose superseded structure is still defined and
+still answers for it. Every other binary measured redoes under 2,000 lines, so
+the budget reaches only outliers: an AutoIt-compiled 1.2 MB image names
+superseded `this` records in 37 bodies of about 1,500 lines, the interior
+entries of one interpreter routine, and redoing them took a fifth of its run.
 
 (kuna) **A result read from a `void` function.** After each function of the
 callee-first plan, the driver decompiles again every function recovered `void`
@@ -2229,6 +2321,41 @@ steady rate. At `--jobs 1` there is no pool thread and the main thread
 alternates decompile batches with sweep steps instead, so a serial streamed run
 starts producing C after its first function and still finishes its `.asm` early.
 
+(kuna) **A selected export's disassembly.** An export narrowed by `--functions` or
+`--addr` has a `.c` of the selected functions only, so its `.asm` sweeps only the
+code that `.c` came from, not every CODE section
+(`decompiler/crates/kuna-console/src/kuna_asmscope.rs (selection_spans)`). For each
+selected function that is its inventory extent, `[entry, entry + size)`, joined with
+the bytes its decompile decoded (`FuncResult::ranges`, chapter
+[01](01-program-prep.md), coverage). Neither is enough alone. The extent holds what
+the flow does not decode, such as a switch table, a literal pool, or the padding to
+the next entry, and it is all a failed decompile has. The ranges hold code the
+extent misses: gcc's `.cold` blocks, which sit away from their function, and tails
+that ARM soft-float helpers share. The union is merged where it touches and
+clipped to the same CODE sections the whole-image sweep walks, so a selected `.asm`
+never disassembles bytes a whole-image one would not. Each stretch is swept by the
+same resumable walk (`project_stream.rs (AsmSweep::over)`) under a `code range`
+line instead of a `code section` line, with only the selected functions labeled.
+The data tail is cut down the same way. A whole-image tail labels every named global
+in the image, which on an unstripped image is most of the file: 61 MB of the
+`.asm` for four functions of `libLLVM-15.so.1`, whose code is 14 KB of it. A
+selected tail keeps a named global only when the `.c` names it
+(`kuna_asmscope.rs (referenced_names)`) or the swept code points into it
+(`kuna_asmscope.rs (TailScope)`). The `.c` names a global the `.h` declares, or a
+token of the C text, found the way the `dat_<hex>` labels already are. The code
+points into a global when a `0x<hex>` constant in an operand of a swept
+instruction falls inside it: that is the address a reader follows from the
+disassembly, and it keeps the label of a string the C prints as a literal. The
+globals a selected tail leaves out still bound a bare `dat_<hex>` label's dump, so
+a label it prints reads as it does in a tail that keeps them all. A streamed
+export gathers the names as each body is written, before it drops the text, and
+the operands as its sweep runs.
+The ranges exist only once the decompile has run, so a selected streamed export
+sweeps during finalization instead of alongside the decompile. Its sweep is still
+the non-stream one without the variable comments, and its `.streaming` reads `asm:
+pending` until then. A whole-image export, streamed or not, is unchanged byte for
+byte.
+
 Owning every artifact also makes the writer the run's failure oracle. A write it
 cannot complete means nothing a reader polls is advancing, so it records its own
 error, publishes the `failed` status itself and raises a stop flag that the
@@ -2330,6 +2457,34 @@ declaration is applied after discovery has had its say, because it is an asserti
 that outranks it. Durability is caller-carried — the `@file` form is the artifact,
 and kuna does not write boundaries back into the image.
 
+(kuna, issue #1978) **Selection lists from a file.** The selection flags take the same
+`@file` form, so a selection is not bounded by what fits in an argument vector: a
+selection of 300,000 addresses is a file, not 600,000 arguments. `--functions`,
+`--addr` and a raw image's `--entry`, in the parser that `decompile-all`,
+`decompile-project`, `decompile-graph` and `functions` share
+(`decompiler/crates/kuna-cli/src/decompile_all.rs (parse_args_with_filters)`), and
+`fid query --addr` read a value that starts with `@` through one reader
+(`decompiler/crates/kuna-cli/src/listfile.rs (ListReader)`). The format is the
+`--define-function` file format: one entry per line, `#` comments, blank lines
+skipped. A line is one whole entry, so a name may hold the spaces and commas the
+inline comma list splits on. In a name list a `#` opens a comment only at the start
+of a line or after a blank, because a name kuna prints can hold one (a Swift
+`vtable#2` thunk, a Rust v0 `{closure#0}`). An address line may also be a
+`--define-function` declaration, which selects its start, so a single boundaries
+file declares and selects.
+Repeated flags add up. `--functions` used to keep only its last occurrence, which a
+second list would have dropped without a word. The escapes keep every earlier value
+spellable. `@@` stands for a literal leading `@`, which a decorated MSVC name needs.
+`@-` is standard input, read once per command line. `kuna decompile`'s single target
+is forwarded to the shared parser with its `@` doubled, so a name stays a name there.
+An empty list is an error rather than an empty selection, because an empty `--addr`
+selection means the whole binary. The selection resolves one entry at a time, which
+is why an address lookup is a binary search of the cached, address-ordered inventory
+(`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::find_entry_at)`)
+rather than a scan of a fresh copy of it. The copy cost every address the size of the
+whole inventory, about 40 ms per address on a 98,598-function library, so a list of
+that library's own entries took over an hour to resolve.
+
 (kuna, issue #1438) **A declaration the image does not map** is still honored:
 the entry enumerates, resolves by name and names its call sites, which is what a
 routine in a boot ROM or another module, called at a fixed address, needs. What
@@ -2380,16 +2535,43 @@ lowering) and applied by
 | `function <start>[-<end>][=<name>]` | `function bounds` | P1, the `--define-function` spelling |
 | `typedef <C declaration>` | `parse line` | P5 type-propagation |
 | `prototype <func> <C declaration>` | `map prototype` | P4 prototype-source |
-| `data <addr> <C typedeclaration>` | `map address` | P5 const-pointer |
+| `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
+| `import <slot> <name>` | `map import` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
 | `comment [<func>::]<addr> <text>` | `comment instruction` | P9 external-refinement |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | `override flow` | P2 flow-classification |
+| `callee [<func>::]<callsite> <name\|address>` | `override indirect` | P2 flow-classification |
+| `callproto [<func>::]<callsite> <C declaration>` | `override prototype` | P4 prototype-source |
 | `name [<func>::]<symbol> <newname>` | `rename` | P9 naming-policy |
 | `type [<func>::]<symbol> <C type>` | `retype` | P5 type-propagation |
+| `format [<func>::]<addr> hex\|dec\|oct\|bin\|char [<value>]` | `force constant` | P9 literal-format |
+| `isolate [<func>::]<symbol>` | `isolate` | P6 merge-aggressiveness |
 | `readonly <addr>+<size>` | `readonly` | P1 code-data-partition |
 | `volatile <addr>+<size>` | `volatile` | P1 code-data-partition |
 | `bytes <addr> <hex\|@FILE>` | `override bytes` | P1 code-data-partition |
+
+(kuna) **A storage token names storage the target has, or the directive is
+rejected.** The console's address parser,
+`decompiler/crates/kuna-base/src/space.rs (AddrSpace::read)`, reads the storage of
+`param` and `return`, as it reads every address in a console command. Upstream's
+`strtoul` fallback read a token that is neither a register name nor a number as
+offset 0 and ignored any text after a name or number, so `no_such_register`, `RAX`
+on AArch64 (both the register at offset 0, `pc`) and `%x0:junk` applied silently and
+`--assert-strict` exited 0. Here such a token is an error that names it, as is
+anything after a name or number other than a complete `:size`, `:size+offset` or
+`+offset` suffix. A name the speculative register probe misses is tried with the
+exact lookup as written, then in upper and lower case, so `rax` is x86's `RAX`. A
+number is still read in C notation (`%4000` is decimal), and its suffix is read
+from where the number ends.
+
+A data assertion with `[space,addr]` resolves the named processor space and
+scales the hexadecimal address by that space's word size before inserting the
+symbol. The mapping and any outer `volatile` qualifier apply only to that
+space. Bare addresses keep the existing default mapping. The console lowering
+is `map address data [space,addr] <C typedeclaration>`, a form `map address`
+recognizes before its machine-address grammar; it always maps a global. An
+unknown space's rejection lists the target's processor spaces.
 
 `map address` retains an object's outer `volatile` qualifier and marks a
 global object's entire byte range volatile, so `--assert 'data 0x20000 volatile int cursor'`
@@ -2433,11 +2615,12 @@ the caller never described; and the loader's analysis passes have already run ov
 the file image, so function discovery does not see a recovered layer — its
 functions are declared with `function`/`--define-function` in the same assertion
 file. **Program-scoped** directives (`function`, `typedef`, `prototype`,
-`data`) are applied right after the analysis commit
+`data`, `import`) are applied right after the analysis commit
 (`ConsoleProgram::set_assertions` + `assertions::apply_program_scoped`, called
 from `decompiler/crates/kuna-cli/src/decompile_all.rs (load_program)`), for the
 same reason a declared boundary is: an assertion outranks discovery.
-**Function-scoped** directives (`param`, `return`, `comment`, `flow`) become
+**Function-scoped** directives (`param`, `return`, `comment`, `flow`,
+`callproto`) become
 decompile SEEDS (`assertions::function_seed`), because a prototype fact is
 consumed at flow time and cannot be applied afterwards. **Symbol-scoped** directives (`name`,
 `type`) can only be applied to an already-decompiled function — the local they
@@ -2450,6 +2633,40 @@ the function, so every run without one costs exactly what it did before. The
 script surface (`decompiler/crates/kuna-cli/src/decompile/script.rs (build_script_for_input)`)
 emits the same facts at the same three slots, with the same conditional second
 `decompile`.
+
+(kuna) **`callproto` states the prototype of one call instruction.** A
+`prototype` describes a function and reaches a call through the callee's symbol;
+a call through a pointer or a register has no such symbol, and a variadic
+callback takes different arguments at each call, so the only place the fact can
+be stated is the call itself. The engine has carried that store since the port
+(`Override::insert_proto_override`, consumed by `FlowInfo::build_call_specs`
+when the call spec is created), reachable only from the console's `override
+prototype`. `decompiler/crates/kuna-console/src/kuna_callproto.rs` is the one
+parser both surfaces use: the declaration is the grammar `prototype` takes, the
+trailing `;` is optional, and a parameter may be followed by `@<storage>` in
+the spelling `param` takes, which rides in the pieces' `input_storage` so the
+model places the remaining parameters around it; a `@<storage>` after the
+parameter list is the return's `output_storage`. The override is built under
+the default model (`build_override_proto`; the pieces carry no model), so a
+declaration naming any other calling convention (`__thiscall`) is rejected
+rather than laid out under the wrong one, while an alias of the default model
+with the same `this` handling (`<modelalias>`: `__cdecl` on x86-64 Windows) is
+the default under another name and is accepted; `@<storage>` states a
+non-default placement.
+Two directives for the same call site keep the later one, and the earlier
+reports `rejected` (`assertions::restated_call_prototypes`, used by both
+surfaces). The in-process surface seeds
+the pieces as the drive's per-call-site overrides (`FunctionSeed::proto_overrides`),
+where a stated one outranks a format-string one discovered at the same address,
+and the script surface lowers to `override prototype` in the function slot. A
+call site is an address at which the followed function has a call spec, which
+includes a tail jump treated as a call; any other address is rejected with `No
+call is made at this address` — by the console command on the script surface,
+and by `assertions::record_unbound_call_prototypes` against the decompiled
+function on the in-process one. Like `flow`, the directive withdraws the
+`callwide` whole-image proof, which did not see it. A stated prototype locks
+the call's inputs, and `calltargettype` (chapter 05) still gives the target of
+such an indirect call the stated type, so the call stays one C can make.
 
 (kuna) **A symbol-scoped directive reaches the register locals too, by mapping a
 Symbol over their storage.** `name`/`type` resolve their target through
@@ -2467,6 +2684,38 @@ printer chose instead of by a hand-written varnode specifier. `linkSymbol`'s
 `query_container_for_link(addr, usepoint)` then binds it on the second pass, and
 `assertions::carried_usepoint_symbols` carries it across the in-process surface's
 IR rebuild.
+
+`format` and `isolate` are symbol-scoped in the same way: each names
+something only a finished decompile has, and takes effect in the second pass.
+`format` names a constant by the address of the instruction that reads it
+(`decompiler/crates/kuna-console/src/kuna_constformat.rs`). The candidates are
+the integer constants the live operations at that address read, leaving out the
+inputs that are not printed as numbers (a LOAD or STORE space id, a user-op
+index, a branch, call or return target, a SUBPIECE truncation, a PTRSUB offset,
+a PTRADD element size) and a constant whose read-facing type is an enum, which
+prints as the enum's names whatever its format; when only such a constant is
+read the rejection says so. One candidate value needs no more; several need the
+directive's `<value>`, and the rejection lists the values so the caller can
+pick. A `char` request is refused for a constant wider than 32 bits whose
+value is not the sign extension of its low 32 bits, since the character
+literal keeps only those bits. Each chosen constant gets
+the EquateSymbol `force varnode` builds (`Funcdata::build_dynamic_symbol`,
+anchored by the constant's dataflow hash) with the display format set and the
+type locked, and `assertions::carried_dynamic_symbols` carries it to the
+second pass, where the dynamic mapping finds the constant by its hash and the
+printer reads the format. After the second pass `assertions::verify_formats`
+looks for a constant at the address that holds a Symbol of that format; when
+there is none the directive is refused, since the C then prints the constant
+as before. The console spelling is `force constant <addr> <format> [<value>]`,
+and its `decompile` prints `Rejected force constant ...` for the same check.
+
+`isolate` resolves its name as `name` does and sets the Symbol's isolated flag
+(`kuna_hightarget.rs (isolate_local)`); the console's `isolate` command is the
+same function. A printed register local gets the isolated, type-locked Symbol
+over its definition that a `type` stating its present type would map, and the
+use-point carry brings it to the second pass. A stack local and a parameter
+are isolated without a type lock, and reach the second pass by their storage
+(chapter 06, `decompiler/crates/kuna-decomp/src/p6_variables/kuna_isolated.rs`).
 
 When a Varnode is created at an isolated local's mapped definition,
 `Funcdata::set_varnode_properties` applies its exact, locked type before
@@ -2576,6 +2825,17 @@ Definitions sharing one native instruction address use a verified dynamic-hash
 anchor; an unresolved or ambiguous anchor still rejects the directive.
 Type seeding uses the definition usepoint, and naming retains the selected SymbolId;
 a storage-only re-query must not attach another lifetime's name or type.
+
+Console `rename` and whole-variable `retype` edits carried by `PriorNames`
+survive switching to another function and returning within the loaded program.
+`IfaceDecompData`
+records the replay after an explicit edit, keyed by the resolved entry address
+and its address space. An untouched function gets its own fresh analysis. The
+replay uses the existing definition identities and numbering context to find
+the edited local. The active function continues to carry its current edits
+directly across rebuilds. Later edits replace the saved replay for that entry,
+and explicitly loading the already-selected entry clears its replay and starts
+a fresh local analysis. Clearing the architecture clears the session records.
 
 (kuna) **A `prototype` directive binds to `<func>`, whatever name its declaration
 carries.** The operand says which function the signature describes; the
@@ -2868,7 +3128,134 @@ wanted, so silence there is the failure this plane exists to end.
 Durability is caller-carried, as it is for boundaries: `--assert @FILE` is the
 artifact.
 
-A `flow` directive is the sharpest of the four function-scoped ones, and the only
+(kuna) **Declarations from a header (`--types`).** A program built against a
+library that kuna carries no table for shows that library's handles and option
+codes as bare integers, and stating each prototype and enum as its own
+`--assert` does not scale to a header. `--types <file.h|dir>` reads a header and
+states its declarations on the same plane. `kuna_cheader::load_types` cuts the
+text into top-level declarations: it blanks comments, skips `#` lines (a
+`# <line> "<file>"` marker re-anchors the position it reports), ends a
+declaration at a `;` outside braces and parentheses, drops a function body, and
+looks through an `extern "C" {` wrapper. Each declaration becomes one
+directive. One that starts with `typedef` is a `typedef` directive. One whose
+first parenthesis outside braces follows an identifier is a `prototype`
+directive for that identifier, so it binds a function or an import of that
+name and parks for a name the image does not have. A `struct`, `union` or
+`enum` declaration states its tag as a `typedef` directive whatever variables
+it also declares: a definition (`struct s { int a; } v;` states `struct s {
+int a; }`) or a standalone forward declaration (`struct s;`). A forward
+declaration declares an incomplete record, as a prototype naming `struct s *`
+does, so its size stays unknown until a definition completes it, and a
+forward `enum` the grammar refuses unless the enum is already defined. Anything
+else (a variable, including one whose record has no tag) states nothing and is
+skipped. Identical declarations are stated once, which is what makes a
+header that several others include harmless.
+
+The C grammar behind `typedef` and `prototype` reads plain declarations only,
+so the front end rewrites the spellings real headers use that it has no
+reading for: compiler decorations are removed, except the ones that set a
+record's layout (below), an enumerator value or array
+bound that is an integer constant expression over literals and earlier
+enumerators is replaced by its value, an unsized array parameter is spelled as
+a pointer, and `__builtin_va_list` is spelled `void *`, the storage every
+supported ABI passes it in. The value is the one C gives the expression: each
+literal takes its C type from its digits and suffix, operands meet under the
+usual arithmetic conversions, unsigned arithmetic wraps at its width, and a
+signed `<<` wraps as GCC and Clang define it. The width of `long` differs
+between targets, so a `long` or `unsigned long` result is kept only while it
+means the same at 32 and 64 bits. A hex or octal `LL` literal above the signed
+64-bit range is unsigned under GCC and Clang but signed under MSVC, so it is
+not folded. The loader reads headers before it knows the target, so `int` is
+32 bits wide: on a target whose `int` is 16 bits (AVR, MSP430) a folded value
+that overflows 16 bits is the 32-bit one. An expression C leaves undefined (a
+signed overflow, including `INT_MIN % -1`, a shift by the width or more, a
+division by zero), one that depends
+on the target, one with a `char` or `short` cast, and one whose value the
+grammar cannot read back (above the signed 64-bit range) is left as written,
+and the grammar refuses its declaration: a declaration is stated with C's
+value or not at all, because an enumerator that is off by a wrap can widen its
+enum and shift every field after it in a record. A single literal the grammar
+reads as C does is left as written; a binary literal and an enumerator name are
+replaced, since the grammar has no reading for either. kuna runs no preprocessor unless `--types-cpp <cc>`
+names one; then each header is piped through `<cc> -E` and the output is what
+is cut.
+
+A decoration that sets a record's layout is kept for the grammar: the `aligned`
+and `packed` entries of an `__attribute__` (the others are removed),
+`_Alignas`, and `__declspec(align(N))` spelled as `aligned(N)`, moved after the
+keyword when it comes before `struct` or `union`, where MSVC reads it as the
+record's (`kuna_cheader.rs (undecorated)`). An alignment written as an integer
+constant expression is folded like an array bound. The grammar reads them after
+`struct` or `union`, after the tag and on a member; after the closing brace it
+reads an `__attribute__` as the record's, and leaves an `_Alignas` there to the
+member or object it aligns, as C does. A record that carries one is laid out as
+C does (`kuna_recordlayout.rs`): a member's alignment is its type's, 1 when the
+record or the member is packed, raised to any alignment the member states; a
+member starts at the next multiple of its alignment; the record's alignment is
+the largest of its members' and its own, and its size is rounded up to it.
+`struct Item { unsigned char tag; _Alignas(16) unsigned int value; }` puts
+`value` at 16 and is 32 bytes, as the compiler lays it out, and a getter reading
+offset 16 prints `p->value`. An alignment is a power of two or the alignment of
+a type, `_Alignof(type)`; GCC's `__alignof__` is a type's preferred alignment,
+which on i386 differs from the one a record uses for `long long` and `double`
+(and arrays of them), and is refused where they differ. A decoration the layout
+has no reading for refuses the declaration rather than giving it the natural
+layout: on a record with bitfields, on an enum, `aligned` without a value (the
+target's largest alignment), on a record larger than 2 GiB, and on a typedef
+whose alignment it would change (a tagged record the typedef defines stays
+defined; an anonymous one is dropped, and a declaration that names the refused
+typedef is refused with it). A decoration on a record named without its body
+before the record is defined (`struct __attribute__((packed)) s;`) is refused
+too: clang lays the later definition out by it and GCC ignores it, so the
+layout depends on the compiler; that definition itself is laid out as GCC lays
+it out. Once the record is defined, or on a parameter, a decoration sets no
+layout and is dropped, as both compilers ignore it. A record with no decoration
+keeps the grammar's own layout. A struct may end with a flexible array member
+(`T data[]`, including as its only member or with fixed inner dimensions such as
+`int rows[][4]`, after bitfield members, and combined with `packed`/`aligned`
+decorations): its offset is
+aligned after the fixed members, its alignment contributes to the struct's
+alignment, it contributes zero bytes to `sizeof`, and the completed struct is
+marked `variable_length` with a one-element trailing array field so offset
+lookups resolve the member name. A flexible array that is not the last member,
+sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
+`void` element type, or stands alone outside a struct is refused.
+`#pragma pack` is a `#` line, which the cut does not read: a record under
+it keeps its natural layout.
+
+The header's directives are placed ahead of the caller's own, whatever the
+order of the flags, and program-scoped directives are applied in order, so an
+`--assert prototype` for the same function is applied last and wins. A header
+prototype is otherwise a `prototype` directive like any other: it outranks the
+signature DWARF and the built-in library tables give the same name, and it is
+not checked against the code, so a header that does not match the binary is
+believed. Types go the other way: the grammar does not redefine a completed
+record or an existing typedef name, so a type that DWARF, a built-in table or
+an earlier header defined keeps its first definition and the header's is a
+`rejected` row. Each
+directive's report row carries `--types <file>:<line>:` and the declaration; a
+declaration the grammar refuses is a `rejected` row and a warning, the others
+still apply, and such a row never fails the run, under `--assert-strict` too:
+a header is loaded as far as it parses.
+
+(kuna) **CMSIS-SVD register layouts (`--svd`).** `kuna_svd` turns one caller-supplied
+device description into program-scoped `data` assertions. It resolves explicit
+`derivedFrom` inheritance, then applies the enclosing register-size defaults.
+Each address is the sum of the peripheral base, enclosing cluster offsets, the
+register offset, and each array index times its stride. The first non-alternate
+definition at an address takes precedence over an alternate definition. Each
+register is a volatile unsigned scalar of its declared size; neither
+read-only access metadata nor a reset value makes it constant. The assertions
+are applied before explicit `--assert` declarations. The loader mapping and
+instruction-level access widths are unchanged.
+Register fields also supply `mmio-mask` assertions keyed by the register's
+address and byte width. Field geometry comes from `bitOffset`/`bitWidth`,
+`lsb`/`msb`, or `[msb:lsb]` and uses bit strides for field arrays. A mask
+described by different field names in one register is not supplied. If
+several register views share an address, their widths and field masks must
+agree before a mask is supplied; the primary register name is still used.
+
+A `flow` directive is the sharpest of the function-scoped ones, and the only
 one that changes which bytes are in the function at all. P2 classifies the flow
 out of each instruction — branch, call, call-that-does-not-return, return — and
 `FlowInfo::process` consults the per-function `Override` store
@@ -2877,11 +3264,9 @@ decides. The directive seeds that store: `assertions::seed_one` resolves the
 address in the default code space, maps the caller's word through
 `Override::string_to_type` (rejecting anything outside `branch`, `call`,
 `callreturn`, `return` with a reason rather than dropping it), and parks the pair
-in `FunctionSeed::flow_overrides`, which
-`decompiler/crates/kuna-console/src/project.rs (decompile_targets)` appends to the
-derived overrides it already carries — the analysis's `call error(nonzero,…)`
-no-return prunes — so a caller-stated fact wins the map insert at an address both
-name. The script surface reaches the same store through the ported console
+in `FunctionSeed::flow_overrides` for the per-function drive. A caller-stated
+flow override takes precedence over an inferred no-return status at the same
+call. The script surface reaches the same store through the ported console
 command (`kuna-console/src/ifacedecomp.rs (IfcFlowOverride)`), whose facts the
 console re-seeds on every IR rebuild; the two surfaces render the same C. Because
 the override is read at flow time, a type the engine cannot honour at that
@@ -2904,6 +3289,54 @@ the same engine in process, exited 1 on the same command. Every per-function abo
 is now stamped onto the retained `Funcdata` (`set_kuna_pipeline_failure`) so that
 shell names its reason, and the script surface reports the raised abort the way it
 already reported the swallowed one.
+
+A `callee` directive states where one indirect call goes. The engine cannot
+derive the destination of `call *(%rax)`, and it already has the store for it:
+the per-function `Override` keeps an indirect-call redirect, which kuna plants
+itself when it resolves a call and restarts. The directive plants the same
+redirect before flow (`decompiler/crates/kuna-console/src/kuna_calleeoverride.rs
+(plant)`). It first decodes the instruction at the call site and accepts an
+indirect call or an indirect jump; a direct call, any other instruction and a
+destination that is not a function entry are rejected with the reason, and
+nothing is planted. A destination is a function name or a `0x` entry address.
+The fact is parked on the architecture under the entry of the function that
+holds the call, and P2 turns the call into a direct call to the callee, or the
+jump into a tail call (02, *Call sites*). The script surface lowers the
+directive to the console command `override indirect <callsite> <name|address>`
+(`kuna-console/src/ifacedecomp.rs (IfcOverrideIndirect)`), which calls the same
+`plant`. A call site the function's flow does not reach cannot be seen before
+flow, so the engine records it on the `Funcdata` after the follow and both
+surfaces turn that record into a `fatal` rejection, as they do for a refused
+`flow` (`assertions::record_rejected_callee_overrides`, and the console's
+`Rejected override indirect ...` line). The planted redirect is consulted before
+any resolution of kuna's own, so the statement outranks a destination kuna
+would have recovered (the import a GOT-slot call loads). Two `callee`
+directives for one call site leave the later one planted; the same function
+reports the earlier one rejected.
+
+An `import` directive states what the loader would have read from an import
+table entry: the pointer word at `<slot>` holds the address of the external
+function `<name>`. It exists for an image whose table no longer says so. A
+protector that rebuilds the import directory keeps the program's slots and their
+references but drops their names (Themida lists one import per DLL); a program
+that fills a table from `GetProcAddress` or `dlsym`, or an image dumped from
+memory, has slots no table describes at all. The fact is committed in the
+loader's own model of an import slot
+(`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::declare_import)`):
+the `externref` property is painted over the word, a `FunctionSymbol` named
+`<name>` is mapped at the slot (renaming one already there), the slot joins the
+import-slot set so the whole-binary inventory does not decompile it as a body,
+and the name's built-in libc signature is parked on the symbol as a declared
+function's is. `ActionDeindirect` then resolves any `CALLIND` whose target is
+the slot's contents through its `isPersist() && isExternalRef()` arm, exactly
+as it does for a slot the PE or Mach-O tables named, so native calls through the
+slot and the calls a devirtualized function makes through it (10, section 10.2)
+both print as calls to `<name>`. A data symbol already covering the slot keeps
+its name for the slot's own reads and writes; the property is ORed into it by
+`Database::kuna_add_range_property`, because upstream's `setAttribute` masks
+`externref` off (only an `ExternRefSymbol` carries it there). The script surface
+lowers the directive to the console command `map import <slot> <name>`
+(`kuna-console/src/ifacedecomp.rs (IfcMapImport)`), which calls the same method.
 
 A `call` (or `callreturn`) override carries one more fact with it: the RET-call
 chain it starts. `push <continuation>; push <target>; ret` is a call spelled
@@ -2949,8 +3382,8 @@ flow-call-override-retain.md`): one directive against a 22-link body, which went
 from `LoadLibraryA(s_40151e);` to the whole self-unpacking sequence.
 
 The same bounded walk recognizes a chain reached from the function entry
-without a directive (`kuna_entry_chain_sites`) when the P2
-`entryretdispatch` option is on (default on, DIV-168). Before the shared
+without a directive (`kuna_entry_chain_sites`; the P2 `entryretdispatch`
+recovery, DIV-168, always on). Before the shared
 decompile step follows flow, every recognized link without an explicit caller
 fact is seeded as `call`. Caller-stated flow classifications own their sites;
 in particular, explicit `flow <site> return` vetoes an automatic CALL and is
@@ -2960,15 +3393,13 @@ through the incoming return-address word, a discarded exact-fall-through push,
 an unrelated exact-fall-through store, and a computed return whose source lacks
 the adjacent in-run store pair produce no sites and keep RETURN semantics. The
 console's prefollowed-IR fast path is declined only when
-the enabled entry scan finds a link, because that IR was followed before the
-derived calls were known. `option entryretdispatch off` restores the first-RET
-termination while leaving explicit `flow <site> call` chain propagation
-available. The site and instruction caps, continuation clearing, opaque-flow
+the entry scan finds a link, because that IR was followed before the
+derived calls were known. The site and instruction caps, continuation clearing, opaque-flow
 stops, and multi-link behavior are the same code as the explicit override path
 rather than a second recognizer.
 
-The same provenance has a separate one-store classification under
-`pushimmediateret` (default on, DIV-170). When RETURN pops the sole current-run
+The same provenance has a separate one-store classification, the
+`pushimmediateret` recovery (DIV-170, always on). When RETURN pops the sole current-run
 stack store and that exact store is an immediate, the shared decompile step
 seeds BRANCH rather than CALL, with no fall-through and without registering the
 target as a function. A second same-stack store declines so the adjacent-pair
@@ -3004,7 +3435,7 @@ in `decompiler/crates/kuna-cli/src/loadtime.rs (binding, settings)`:
 `apply_to_command` configures the console subprocess, and `apply_to_process`
 temporarily configures the in-process loader. Repeated options keep their final
 value. An omitted option leaves the inherited environment alone; an explicit
-disabled `macho-arm64e` removes its variable. `LoadtimeEnv` restores inherited
+`macho-arm64e off` exports the off-token the loader reads. `LoadtimeEnv` restores inherited
 values, including non-Unicode values, when the load returns or unwinds. The
 conversions preserve each loader's accepted tokens and fallback behavior;
 runtime option validation remains separate.
@@ -3020,24 +3451,95 @@ runtime `on_or_off` parser.
 
 | env var | option | read at |
 |---|---|---|
-| `KUNA_RELOC_OBJECTS` | `relocobjects` | relocatable-object (`ET_REL` `.o`, COFF `.obj`) layout + relocation resolution in the loader, `decompiler/crates/kuna-analysis/src/loadimage_object.rs (RELOC_OBJECTS_ENV)` |
-| `KUNA_I386_PIE_PLT` | `i386_pie_plt` | i386 PIE PLT-stub decode, `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_i386_pie_plt.rs (I386_PIE_PLT_ENV)` |
-| `KUNA_DYNRELOCS` | `dynrelocs` | linked-image dynamic-relocation application + the `PT_GNU_RELRO` constant slots, `decompiler/crates/kuna-analysis/src/loader/kuna_dynrelocs.rs (resolve)` |
-| `KUNA_RELOCREBASE` | `relocrebase` | relocatable-object analysis-fact rebase, `decompiler/crates/kuna-analysis/src/loader/kuna_relocrebase.rs (rebased_view)` |
 | `KUNA_IFUNCFPRET` | `ifuncfpret` | x86-64 IFUNC (`R_X86_64_IRELATIVE`) stub naming, `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_ifuncfpret.rs (IFUNCFPRET_ENV)` |
-| `KUNA_TYPEDEPTH` | `typedepth` | DWARF full-depth type resolution, `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_typedepth.rs (TYPEDEPTH_ENV)` |
-| `KUNA_DWARFSTRUCTS` | `dwarfstructs` | DWARF aggregate-layout import (`DW_AT_byte_size` + `DW_TAG_member` walk), `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_dwarfstructs.rs (DWARFSTRUCTS_ENV)` |
-| `KUNA_CALLTARGETTYPE` | `calltargettype` | DWARF `DW_TAG_subroutine_type` import as a function prototype (off unless the option, or the `aggressive` preset, is on, and never for Rust output), `decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs (CALLTARGETTYPE_ENV)` |
-| `KUNA_DWARFVARIANTS` | `dwarfvariants` | DWARF variant-part (discriminated-union) import (`DW_AT_discr` + `DW_TAG_variant` walk), `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_dwarfvariants.rs (DWARFVARIANTS_ENV)` |
-| `KUNA_PDATACHAINED` | `pdatachained` | PE `.pdata` chained-`UNWIND_INFO` entry suppression, `decompiler/crates/kuna-analysis/src/analyzers/entry/pe_entry.rs (pdata_begins)` |
-| `KUNA_REXTHUNK` | `rexthunk` | x86-64 PE import-thunk decode drops the `FF 25` one byte into a REX-prefixed tail jump, `decompiler/crates/kuna-analysis/src/loader/kuna_rexthunk.rs (is_rex_tail)` |
-| `KUNA_PEORDINAL` | `peordinal` | PE import-by-ordinal naming from built-in `OLEAUT32`/`WS2_32`/`WSOCK32`/`MSVBVM60` export tables, `decompiler/crates/kuna-analysis/src/loader/kuna_peordinal.rs (ordinal_name)` |
+| `KUNA_PPCAPU` | `ppcapu` | PowerPC32 ELF selection from APU requirements and the embedded ABI flag, `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_ppcapu.rs (PPCAPU_ENV)` |
+| `KUNA_CALLTARGETTYPE` | `calltargettype` | DWARF `DW_TAG_subroutine_type` import as a function prototype (on unless the option is set off, and never for Rust output), `decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs (CALLTARGETTYPE_ENV)` |
 | `KUNA_MACHO_SLICE` | `--slice` | Mach-O fat-binary slice peel, `decompiler/crates/kuna-console/src/engine.rs (select_macho_slice)` |
-| `KUNA_MACHO_ARM64E` | `macho-arm64e` | arm64e spec selection, `decompiler/crates/kuna-analysis/src/loader/format/macho.rs (MACHO_ARM64E_ENV)` |
+| `KUNA_MACHO_ARM64E` | `macho-arm64e` | arm64e spec selection (on by default), `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_macho_arm64e.rs (MACHO_ARM64E_ENV)` |
 | `KUNA_ARM_ISA` | `--isa` | explicit ARM/Thumb `TMode` selection over the mapped code ranges, `decompiler/crates/kuna-console/src/engine.rs (ARM_ISA_ENV)` |
 
 The matching `option` is still applied afterwards so the run's configuration
 record is honest.
+
+(kuna) **Explicit load options.** The environment is the CLI's channel, not
+the only one.
+`decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_loadoptions.rs (LoadOptions)`
+holds every load-time setting: the load-time catalog options, the fat slice,
+the `.pdb`, `.fid` and FLIRT paths, the Go release, and the `KUNA_LOAD_OBJC`,
+`KUNA_LOAD_STRINGS` and `KUNA_LOAD_MMAP` switches. A library caller passes it
+through `decompiler/crates/kuna-console/src/kuna_bootstrap.rs (Bootstrap)`.
+Each gate first reads the options in force on its thread (`scoped`) and falls
+back to its environment variable only when no options are in force.
+Precedence is per load and never a merge. A load with explicit options reads
+and writes no load-time environment variable: a field left at its default
+means the shipped default, not the environment's value, and an unset ARM ISA
+leaves the image's own evidence to decide instead of reading `KUNA_ARM_ISA`. A load
+without options puts the environment in force on its thread for the whole
+load, whatever another program has in force there, so the CLI and the
+`bootstrap_*` entry points read exactly the variables they read before. The
+built `Architecture` remembers which kind of load built it. An explicit
+program keeps a copy of its options and re-enters them
+(`Architecture::load_scope`) around its analysis commit, decompiles, name
+lookups, assertions and console commands, so a later load with other options
+on the same thread cannot leak into it. An environment program keeps reading
+the variables live. A load-time `option` line updates both the program's copy
+and the environment variable, so a later `load file` in the session still sees
+it. `calltargettype` is the exception: its line sets only the decompile-time
+switch, so its load-time half, the DWARF function-pointer mapping, follows the
+load's options or `KUNA_CALLTARGETTYPE`, never the console line. Scopes belong
+to one thread and nest: the most recently entered live scope is in force, and
+releasing a scope out of order removes only its own options.
+Kuna enters and leaves its scopes inside each synchronous call; a caller that
+enters one itself must not hold it across an `.await` on a shared executor
+thread.
+
+(kuna) **Memory-map loading.** A headerless firmware image can be loaded from a
+caller-supplied memory map through
+`decompiler/crates/kuna-console/src/kuna_bootstrap.rs (Bootstrap)`
+(`Bootstrap::memory_map`) and
+`decompiler/crates/kuna-console/src/kuna_loadmap.rs (LoadMap)`.
+Each backed region carries its own `Arc<[u8]>` bytes so one map can combine
+slices of a file, separate firmware banks, or in-memory buffers without Kuna
+performing filesystem I/O.
+`decompiler/crates/kuna-console/src/kuna_memorymap.rs (plan)` validates the map
+against the target address space: at most 1024 non-empty regions that do not
+overlap in memory, none of them ending on the last byte of a 64-bit space
+(region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
+may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
+though an entry the caller places in one is still decoded, reading zeros);
+at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
+to the default code space (unified-space targets; Harvard architectures with
+separate data spaces are not modeled). Addresses arrive in target address units
+and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
+executable ranges. Read-only and literal-pool folding apply only to byte-backed
+regions without write access, so zero-filled RAM or ROM regions never fold to
+zero, while volatile regions mark their address ranges with `volatil` so every
+peripheral access survives. Entries carry optional names that win over
+generated `sub_<hex>` names at `read symbols`.
+A map may also declare hardware vector tables through
+`decompiler/crates/kuna-console/src/kuna_loadmap.rs (VectorTable)` (`VectorTable::CortexM`),
+accepted only on 32-bit ARM in Thumb mode (omitting `Bootstrap::arm_isa` implies
+Thumb when every declared table is `VectorTable::CortexM`, while explicit
+`ArmIsa::Arm` is refused), decoded in the language's data byte order at unique
+4-byte-aligned start addresses inside byte-backed regions, with any stated slot
+count in `2..=512` fitting within its region and slot 1 holding a valid Thumb
+handler pointer into an executable region. Targets falling inside the table
+itself (`[address, address + slots * 4)` when `slots` is stated, or
+`[address, vma + 4)` on an unstated scan) are rejected in every slot. Each
+table's harvested handlers join the discovery entries, and each declared table's
+byte span is excluded from raw linear call-target sweeps so pointer words are
+not decoded as instructions. Slot 1 takes `Reset_Handler` and other system
+exceptions (slots 2–7, 11–12, 14–15, where slot 7 is ARMv8-M
+`SecureFault_Handler`) take their CMSIS names only when no other slot number
+across any table points at the same handler; explicit `LoadEntry` names win over
+table names even after symbol-name sanitization, and the first table keeps any
+CMSIS name two tables would both claim.
+A memory-map program exposes its regions through
+`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
+the view-based reference and string queries, including
+`decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
+`string_uses_in`, and `data_uses_in`.
 
 ## 0.3 The IR substrate
 
@@ -3153,7 +3655,14 @@ the top of the space by halving the remaining gap, so a block renumbered to end
 near the maximum would run out of room again within a few dozen appends, and
 building a block of tens of thousands of operations would renumber it thousands
 of times. With the upper half free, a renumber is followed by roughly 280
-appends before the next one.
+appends before the next one. That alone still renumbers a growing block once
+per 280 operations, which is quadratic work in a long straight-line block: a
+30,000-instruction block took minutes to build. So an append steps by the
+smaller of the fixed gap (`0x1000000`) and the order space divided by the
+block's operation count. Blocks of up to 255 operations step exactly as
+before; a longer block's gap shrinks as it grows, a renumber then leaves room
+for about as many appends as the block already holds, and the renumbers of a
+block grow with the logarithm of its length.
 
 Deleting a varnode through `Funcdata::delete_varnode` first checks the bank's
 deletion precondition: the node must have neither a defining operation nor any
@@ -3345,20 +3854,15 @@ and an agent writes:
   Non-global scope has empty name` and emits nothing. (Answering with the reason
   attached is what DIV-90 gave the subprocess surface, which until then replaced
   it with a fixed string — so this symptom, which `docs/options.md` publishes as
-  the trigger for flipping `symbolnamerepair`, was unmatchable from the surface an
+  the trigger for the repair, was unmatchable from the surface an
   agent is most likely driving.) Symbol-name bytes are attacker-controlled data
   that no header check
   validates, which makes that a denial-of-analysis primitive a hostile binary can
-  buy for a few `.strtab` bytes. `symbolnamerepair` (on|off, default on;
-  `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_symbolnamerepair.rs`) skips
+  buy for a few `.strtab` bytes. The repair
+  (`decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_symbolnamerepair.rs`) skips
   the degenerate component instead, so the symbol keeps the rest of its scope path
   and the load survives; only the empty component is treated as degenerate, since
-  every other string names a Scope perfectly well however strange it looks. Off
-  restores the hard error, which is what someone investigating a binary's symbol
-  table itself wants to see. Like the other gates consumed inside `load file`
-  (`relocrebase`, `i386_pie_plt`, `typedepth`) it is read through a process
-  environment variable rather than an `Architecture` flag, because `option` is
-  applied downstream of the load it would have to govern.
+  every other string names a Scope perfectly well however strange it looks.
   The scope path is not the only thing a name's bytes reach: the same string is
   printed into emitted C, and nothing on the way validates it.
   `symbolnamechars` (off|safe|ident, default safe;
@@ -3380,7 +3884,7 @@ and an agent writes:
   name a roughly 498-fold input-to-RSS amplifier: 600 KB of `.strtab` in a single
   name cost 292 MB, and the whole-binary path is quadratic in depth on top of
   that, so tens of kilobytes already bought a stall of tens of seconds.
-  `symbolnamebound` (`<n>|off`, default 256;
+  The scope bound (256 components, always on;
   `decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_symbolnamebound.rs`) caps
   the scope-component count, and with it each component's length and the whole
   scope path's length. A name over a limit is **folded**, not truncated: the
@@ -3415,15 +3919,13 @@ and an agent writes:
   the ceiling and none of their scopes can be shared. Closing that needs a cap on
   the total `Scope` population, or a cheaper `Scope`; what this gate closes is
   the reported primitive, one name turning 600 KB of `.strtab` into 292 MB, and
-  the quadratic whole-binary blowup that rode on it. Same loader-tier env
-  bridge as `symbolnamerepair`, and deliberately a
-  separate gate from it: turning the repair off is a debugging affordance for
-  someone inspecting a symbol table, and that must not also remove a resource
-  bound.
+  the quadratic whole-binary blowup that rode on it.
 - **The Override store** (`decompiler/crates/kuna-decomp/src/p0_knowledge/overrides.rs
   (Override)`): per-function commands that override pipeline decisions — flow
   reclassification, direct-call redirects, prototype replacement, multistage
-  jump-table requests, dead-code delays, forced gotos. Its defining property is
+  jump-table requests, dead-code delays, forced gotos, and (kuna) per-call-site
+  output type locks (`insert_output_typelock`, applied by the P5
+  `sitetypelock` action — chapter 05). Its defining property is
   that it **survives `Funcdata::clear`**
   (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (clear)` resets the
   arenas and analysis state but not the override store): a mid-pipeline pass that
@@ -3482,20 +3984,18 @@ and an agent writes:
   catalog or its count/tier gates). Three concrete presets ship:
   **`reliable`** (the shipped defaults, an empty-override alias),
   **`aggressive`** (every off-by-default recovery/analysis pass on, except
-  `v850indirectbranch`, which would mis-decode register-indirect calls off-V850,
   `dwarf_lines`, which annotates rather than recovers and would bury a `-g`
   binary's body in `/* src.c:NNN */` comments; the exclusion list is enforced by an invariant test in
   `decompiler/crates/kuna-decomp/src/p0_knowledge/modes.rs`, so a default-off
   option is either in the preset or listed there with its reason),
   and **`fast`** (`listing`, `funcstart_patterns`, and `aif` off to avoid
-  program-wide decode and speculative discovery, `ctypes` and `partialaccess`
-  on). A fourth frontend
+  program-wide decode and speculative discovery, `ctypes` on). A fourth frontend
   policy, **`auto`**, resolves from the raw input length before the Architecture
   is built: `<500 KiB` selects `aggressive`, `500 KiB–<2 MiB` selects `reliable`,
   and `>=2 MiB` selects `fast`. `auto` also carries its own override list,
-  applied before the selected preset's: `ctypes=on` and `partialaccess=on`, so
-  the C spelling of the core types and of a partial access (chapter
-  [09](09-emission.md) §9.2) does not change with input size.
+  applied before the selected preset's: `ctypes=on`, so the C spelling of the
+  core types (chapter [09](09-emission.md) §9.2) does not change with input
+  size.
   Size selects how much discovery and recovery a run can afford; spelling costs
   nothing and is not part of that trade. An explicit `--mode reliable` stays the
   catalog defaults. One function,
@@ -3571,7 +4071,14 @@ uses stable encounter order for equal-size entries, preserves the effect of the
 exact-size early break, and applies the original use-point validity test.
 Property, naming, container, and callee lookups first isolate the requested
 space, so register, stack, and other non-global varnodes do not scan mappings
-from unrelated spaces.
+from unrelated spaces. Every new varnode also asks the snapshot's property map
+and owned ranges about its storage
+(`decompiler/crates/kuna-decomp/src/substrate/kuna_spaceprops.rs (SpaceProps)`).
+The property map is ordered by space first, so a space holding none of its split
+points reads one value everywhere, that of the last split point below the space,
+and a space holding no owned range is owned nowhere; those answers are taken
+once per space, the first time it is asked about, and dropped if the property
+map is changed.
 
 The copy happens in exactly one place:
 `decompiler/crates/kuna-decomp/src/infra/architecture.rs (build_arch_handle)`,
@@ -3685,12 +4192,37 @@ action loop carries only the IR-boundary handle, not the SLEIGH translator — s
 it hands every restart up (`ActionContext::reflow_requested`) to the outer drive,
 `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (run_pipeline)`,
 which owns `&mut Architecture`: it clears the function (`Funcdata::clear` — the
-Override store survives), re-follows flow, and re-performs the root, bounded at 8
-cross-flow restarts (`MAX_REFLOW`); past the budget it keeps the last analyzed IR
-rather than failing. Restarts are refused outright during jump-table recovery
+Override store survives) and the analysis warnings the previous pass raised for it
+(`refollow_flow`, upstream `Architecture::clearAnalysis` clearing
+`Comment::warning|Comment::warningheader`, both those already published and those
+still buffered on the `Funcdata`), re-follows flow, and re-performs the root,
+bounded at 8 cross-flow restarts (`MAX_REFLOW`); past the budget it keeps the last
+analyzed IR rather than failing. Clearing the warnings is what keeps a comment from
+describing a pass that was thrown away: a `funcboundflow` truncation at a call the
+restart now knows does not return, or a `branch-flip` on a guard the re-run did not
+flip. Restarts are refused outright during jump-table recovery
 (`is_jumptable_recovery_on`, same `apply`). The relocation is behavioral
 plumbing, not semantics: trigger, clear, re-read-P0, re-run are the upstream
 restart contract.
+
+A restarted pass starts from the state the first pass of a fresh drive starts
+from, so what a function prints does not depend on whether it restarted.
+`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (clear)` keeps what the
+drive seeded before the first pass (the Override store, a declared prototype,
+the attempt's withdrawn flags; the callee seeds `run_pipeline` takes again after
+the re-flow) and drops what the passes of one analysis hand to each other: the
+frame slots and stack records `restructure_varnode` collects, the stack objects
+`castobject` reconciles, the joined loop latches and the blocks they were placed
+in, the type-propagation plateau, the `condfold` give-up and the return notes
+kept for callers. The prototype store needs the drive. Upstream's store exists
+from construction; kuna attaches it late in every pass (`ActionOutputPrototype`),
+and `clear()` keeps it with its output cleared, so `run_pipeline` drops it after
+the re-flow unless the drive seeded one with a declared prototype. Before that, a
+restarted pass saw a store from its first action on, and every reader that asks
+whether the function has a prototype store yet answered as no fresh pass does:
+`returndup auto` read the cleared output as the returned register and split the
+shared epilogue of each unoptimized function that restarted to install a
+re-rolled switch.
 
 Two engine details are output-affecting and deliberately preserved
 (`decompiler/crates/kuna-decomp/src/infra/action.rs`): `Action::perform` is a
@@ -3857,7 +4389,9 @@ under `decompiler/crates/kuna-decomp/src` is arranged as `substrate` (the IR
 containers, §0.3), `infra` (scheduler, god object, drive — this chapter),
 `p0_knowledge` (§0.4), and `p1_partition` … `p9_emit`, which map 1:1 onto
 chapters 01–09 of this spec; the program-preparation tier is
-`decompiler/crates/kuna-analysis/src` (chapter 01). Execution order is §0.6's
+`decompiler/crates/kuna-analysis/src` (chapter 01). `deobf` is the
+deobfuscation plane (chapter [10](10-deobfuscation.md)): it is no phase, and
+holds the deobfuscators together with the hooks the phases call them at. Execution order is §0.6's
 tree — when you need to know *when* a pass runs, read
 `decompiler/crates/kuna-decomp/src/infra/universalaction.rs (universal_sched)`
 and search for the pass's constructor, never the folder.
@@ -3933,7 +4467,10 @@ takes the same windowed load. The straight-line walk never guesses: it stops at
 the first instruction that does not lift or that would cross the window or the
 end of mapped memory, and returns the lifted prefix, its exclusive end, the
 failure and exit status 1. A lift that includes a delay slot reports the
-combined byte span and the slot's operations in the same row.
+combined byte span and the slot's operations in the same row. On generic
+PowerPC64, a failed lift of a complete `isel` word within the window names
+the instruction and suggests the byte-order-matched A2ALT target. The error
+stays attached to the failed address in both straight-line and followed walks.
 
 The `--follow` walk (`raw_pcode/flow.rs`) reads each lift's successors with the
 rule `FlowInfo::xrefControlFlow` applies (`p2_lift/flow.rs`): a branch into the

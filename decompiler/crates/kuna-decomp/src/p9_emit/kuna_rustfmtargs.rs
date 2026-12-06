@@ -52,7 +52,7 @@ pub fn formatter_symbols(
 }
 
 pub(crate) fn recover(fd: &Funcdata, arch: &Architecture, id: OpId) -> Option<Plan> {
-    if !arch.rust_fmt_args
+    if !arch.rust_fmt.recovers()
         || arch.source_lang() != crate::kuna_sourcelang::SourceLang::Rust
         || !matches!(arch.rustc_stable_version, Some((1, 93, 0 | 1)))
     {
@@ -89,12 +89,28 @@ pub(crate) fn recover_inputs_at(
     array_slot: i32,
     kind: MacroKind,
 ) -> Option<Plan> {
-    if !arch.rust_fmt_args
+    recover_inputs(fd, arch, id, template_slot, array_slot, kind, false)
+}
+
+pub(crate) fn recover_single_default_at(fd: &Funcdata, arch: &Architecture, id: OpId) -> Option<Plan> {
+    recover_inputs(fd, arch, id, 1, 2, MacroKind::Print(true), true)
+}
+
+fn recover_inputs(
+    fd: &Funcdata,
+    arch: &Architecture,
+    id: OpId,
+    template_slot: i32,
+    array_slot: i32,
+    kind: MacroKind,
+    single_default: bool,
+) -> Option<Plan> {
+    if !arch.rust_fmt.recovers()
         || arch.source_lang() != crate::kuna_sourcelang::SourceLang::Rust
         || !matches!(arch.rustc_stable_version, Some((1, 93, 0 | 1)))
         || (arch.rust_display_formatters.is_empty()
-            && (!arch.rust_fmt_flags || arch.rust_integer_formatters.is_empty())
-            && (!arch.rust_fmt_str || arch.rust_str_display_formatters.is_empty()))
+            && arch.rust_integer_formatters.is_empty()
+            && arch.rust_str_display_formatters.is_empty())
     {
         return None;
     }
@@ -115,7 +131,7 @@ pub(crate) fn recover_inputs_at(
         return None;
     }
     let mut position = 0usize;
-    let decoded = decode_template(arch.rust_fmt_flags, |size| {
+    let decoded = decode_template(true, |size| {
         let end = position.checked_add(size)?;
         if end > MAX_BYTES {
             return None;
@@ -136,6 +152,9 @@ pub(crate) fn recover_inputs_at(
         position = end;
         Some(bytes)
     })?;
+    if single_default && !decoded.is_single_default() {
+        return None;
+    }
     let (arguments, formatters) = primitive_arguments(fd, arch, id, array, decoded.count)?;
     let (name, literal) = decoded.render(kind, &formatters)?;
     Some(Plan {
@@ -161,15 +180,7 @@ pub(crate) fn primitive_arguments(
     for index in 0..count {
         let pointer = cells[index * 2];
         let address = constant_word(fd, cells[index * 2 + 1])?;
-        let formatter = if arch.rust_fmt_flags {
-            arch.rust_integer_formatters.get(&address).copied()
-        } else {
-            arch.rust_display_formatters.get(&address).map(|&primitive| Formatter {
-                primitive,
-                kind: Trait::Display,
-            })
-        };
-        let Some(formatter) = formatter else {
+        let Some(formatter) = arch.rust_integer_formatters.get(&address).copied() else {
             arguments.push(super::kuna_rustfmtstr::recover(fd, arch, id, address, pointer)?);
             formatters.push(Formatter { primitive: "&str", kind: Trait::Display });
             continue;
@@ -402,6 +413,15 @@ fn decode_template(
 }
 
 impl Template {
+    fn is_single_default(&self) -> bool {
+        let mut arguments = self.pieces.iter().filter_map(|piece| match piece {
+            Piece::Argument(index, options) => Some((*index, *options)),
+            Piece::Literal(_) => None,
+        });
+        self.count == 1 && !self.indexed
+            && arguments.next() == Some((0, Options::default())) && arguments.next().is_none()
+    }
+
     fn render(
         mut self,
         kind: MacroKind,
@@ -467,6 +487,18 @@ mod tests {
             bytes = &bytes[n..];
             Some(value)
         })
+    }
+
+    #[test]
+    fn constructor_slice_requires_one_unindexed_default_placeholder() {
+        assert!(decode(b"\x08value = \xc0\x01\n\0").unwrap().is_single_default());
+        assert!(!decode(b"\xc0\xc0\0").unwrap().is_single_default());
+        assert!(!decode(b"\xc8\0\0\0").unwrap().is_single_default());
+        let mut template = decode(b"\xc0\0").unwrap();
+        if let Piece::Argument(_, options) = &mut template.pieces[0] {
+            *options = Options::decode(0xc1, |_| Some(0x6020_0020u32.to_le_bytes().to_vec())).unwrap();
+        }
+        assert!(!template.is_single_default());
     }
 
     #[test]

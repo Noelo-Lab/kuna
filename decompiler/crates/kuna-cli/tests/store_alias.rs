@@ -9,6 +9,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 const FUNCS: &str = "s_param,s_const,s_once,s_plain,s_short,s_byte,s_long,s_narrow,s_branch,s_loop,s_cmp,\
                      l_keep,l_keepc,l_reload,l_twice,w_order,w_order2,r_order,w_inc,r_cond,r_two,r_loop,\
@@ -34,7 +35,9 @@ const WANT: &str = "s_param -4\ns_const 10\ns_once -5\ns_plain 4\ns_short -27\ns
 /// stores to the global before loading through a pointer.  Its own `main` aims
 /// every pointer at the global, so each build's printed functions, compiled by
 /// gcc and clang at -O0 and -O2 with the globals declared as in the source,
-/// must print what the binary prints.
+/// must print what the binary prints. `structheadless` is held off: `e_reg`
+/// reads its array at `a[1]` and `a[3]`, which the default declares a record
+/// this harness has no definition for.
 #[test]
 fn a_global_is_read_where_the_binary_reads_it_around_a_pointer_store() {
     let harness = common::fixture("storealias_x86_64.c");
@@ -53,6 +56,9 @@ fn a_global_is_read_where_the_binary_reads_it_around_a_pointer_store() {
             &common::fixture(fixture),
             "--functions",
             funcs,
+            "--option",
+            "structheadless",
+            "off",
         ]);
         assert_eq!(code, 0, "{fixture}: {stderr}");
         let src = common::scratch_file(fixture, "c");
@@ -68,7 +74,7 @@ fn a_global_is_read_where_the_binary_reads_it_around_a_pointer_store() {
                     .arg(&exe)
                     .arg(&src)
                     .arg(&harness)
-                    .output()
+                    .capped_output()
                     .expect("spawn the C compiler");
                 assert!(
                     out.status.success(),

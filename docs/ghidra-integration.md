@@ -289,7 +289,8 @@ relocated the lazy model to the seams the kuna pipeline actually reads
 - **flushNative** clears everything in the upstream order
   (`Architecture::flush_remote_caches`): the lazy symbol cache + property rollback
   + the per-address tracked-register cache, the non-core types, the comment
-  database, the decoded strings.
+  database, the decoded strings, and the x86-32 callee stack walks (they read
+  the host's names and no-return facts).
 
 ## 6. Response contracts that make the GUI work
 
@@ -340,6 +341,20 @@ path — the kuna binary shipped in the extension's **own** module `os/` dir und
 `decompile` could never work, because the single-arg lookup searches the *calling*
 class's module first and `DecompileProcessFactory` lives in the Decompiler module,
 which ships its own (`Application.java:1013-1026`).
+
+On Linux the release zip carries a second build beside it, `kuna_ghidra_static`, and
+the plugin chooses between the two when it swaps. `kuna_ghidra` is linked against
+glibc, so it starts only where the host's glibc is at least as new as the one on the
+machine that built it and the loader is at its usual path: on Ubuntu 20.04, Debian 11
+or RHEL 8 it stops with ``version `GLIBC_2.34' not found``, and on Alpine or NixOS it
+cannot be executed at all. `kuna_ghidra_static` is the musl build, with no interpreter
+and no needed library, so it starts on any Linux. The plugin runs
+`kuna_ghidra --version` (the one argument the binary takes; it prints the version and
+exits 0) and, when that does not exit 0, installs `kuna_ghidra_static` instead and
+logs that it did. The glibc build stays the first choice because the static one
+decompiles about a fifth slower: musl's allocator and memory routines cost that much
+on this workload, for byte-identical output. A zip built from source carries only the
+host's own build, and the plugin then uses it without a second choice.
 
 Documented fallbacks (no code, release installs): **build/os file-drop** — a binary at
 `<install>/Ghidra/Features/Decompiler/build/os/<platform>/decompile` shadows the stock
@@ -554,8 +569,10 @@ pins now hold the Phase-3 level.
       label-override cache-clearing test.
 - [x] ghidra-mode defaults: the `aggressive` engine-tier preset at registerProgram +
       `FUN_`/`DAT_`/`LAB_` fallback naming (DIV-77); `setOptions` decodes and applies
-      for real with per-element skip-unknown (DIV-76). `calltargettype` is left
-      out: Java decodes its anonymous function-pointer types as `undefined1`.
+      for real with per-element skip-unknown (DIV-76). `calltargettype` is held
+      off: Java decodes its anonymous function-pointer types as `undefined1`.
+      Ghidra loads the image itself, so the preset skips the file-loader
+      overrides for `macho-arm64e` and `ppc32picimports`.
 
 **Phase 4 — the full response encode (branch `feat/ghidra-phase4-encode`).**
 - [x] `Datatype::encodeRef` port (`substrate/dtype.rs` `encode_ref`/`encode`/

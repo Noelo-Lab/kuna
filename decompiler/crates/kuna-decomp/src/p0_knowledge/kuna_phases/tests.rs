@@ -20,31 +20,49 @@ fn catalog_matches_implemented_options() {
 }
 
 #[test]
+fn github_anchor_matches_rendered_heading_text() {
+    let cases = [
+        ("`objc` -- on | off, default `off`", "objc----on--off-default-off"),
+        (
+            "`returnpair` -- pair | single, default `pair` (destructive opt-in)",
+            "returnpair----pair--single-default-pair-destructive-opt-in",
+        ),
+        (
+            "`fooopt` -- off | 0 | 1 | <n>, default `2`",
+            "fooopt----off--0--1---default-2",
+        ),
+    ];
+    for (heading, anchor) in cases {
+        assert_eq!(github_anchor(heading), anchor, "{heading}");
+    }
+}
+
+#[test]
 fn group_count_is_39() {
     assert_eq!(kuna_num_groups(), 39);
     assert_eq!(GROUP_TABLE.len(), 39);
 }
 
 #[test]
-fn subphase_count_is_48() {
-    assert_eq!(kuna_num_subphases(), 48);
-    assert_eq!(SUBPHASE_TABLE.len(), 48);
+fn subphase_count_is_49() {
+    assert_eq!(kuna_num_subphases(), 49);
+    assert_eq!(SUBPHASE_TABLE.len(), 49);
 }
 
 #[test]
-fn surface_count_is_121() {
-    assert_eq!(kuna_num_surfaces(), 121);
-    assert_eq!(SURFACE_TABLE.len(), 121);
+fn surface_count_is_101() {
+    assert_eq!(kuna_num_surfaces(), 101);
+    assert_eq!(SURFACE_TABLE.len(), 101);
 }
 
 #[test]
-fn settable_count_is_378() {
-    assert_eq!(kuna_num_settables(), 378);
-    assert_eq!(SETTABLE_TABLE.len(), 378);
+fn settable_count_is_263() {
+    assert_eq!(kuna_num_settables(), 263);
+    assert_eq!(SETTABLE_TABLE.len(), 263);
 }
 
 #[test]
-fn tier_counts_are_131_core_153_transform_94_analysis() {
+fn tier_counts_are_52_core_145_transform_66_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -56,7 +74,7 @@ fn tier_counts_are_131_core_153_transform_94_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (131, 153, 94));
+    assert_eq!((core, transform, analysis), (52, 145, 66));
 }
 
 #[test]
@@ -246,7 +264,7 @@ fn option_values_set_validates_against_values() {
 }
 
 #[test]
-fn option_values_live_value_present_for_179() {
+fn option_values_live_value_present_for_78() {
     let ov = OptionValues::default();
     // 28 options have a codegen live reader (realtypes + dedupvardecls join the
     // field-backed group; switchguardbound is field-backed via switch_guard_bound;
@@ -257,49 +275,28 @@ fn option_values_live_value_present_for_179() {
     // `noreturn_extern`, whose `live_field` is `noreturn_extern_calls`, opt-in;
     // +1 for `noreturn_externmatch`, field-backed via `noreturn_extern_match`, DIV-13); the
     // live_value returns the current value for them and None for
-    // loweredswitch/stackguard/namestyle/foldcallret/relocobjects PLUS the
-    // 19 analysis/loader-tier gates (which have no `live_field` — their live state
+    // loweredswitch/stackguard/namestyle/foldcallret PLUS the
+    // analysis/loader-tier gates (which have no `live_field` — their live state
     // is read console-side via the hand-written `kuna_live_value` / an env gate,
     // not the codegen `live_value`; +1 for `funcstart_patterns`, the full
-    // byte-pattern function-start pass). `relocobjects` (DIV-8) gates the loader,
-    // not a printer/engine flag, so it too has no codegen live reader.
+    // byte-pattern function-start pass).
     const PASS_GATES: &[&str] = &[
-        // (kuna) Linked-image dynamic-relocation application (DIV-84): a load-time
-        // gate read via the `kuna_dynrelocs` env var (the relocations are applied
-        // while the loader snapshots the image), like `relocrebase`.
-        "dynrelocs",
         "noreturn_known",
-        "libproto",
-        // (kuna) The measured libc signature extension — an analysis-pass gate with
-        // no codegen live reader (read console-side via kuna_live_value), same as
-        // `libproto` above. Default-ON (DIV-65).
-        "libcsigs",
-        // (kuna) Discriminant-value naming -- a load-time env bridge
-        // (`KUNA_VARIANTNAMES`, the dwarfstructs/dwarfvariants pattern) whose
-        // live state is read console-side via `kuna_live_value`, so it has no
-        // codegen live reader.
-        "variantnames",
         // (kuna) The source-language override — a loadtime env bridge
-        // (`KUNA_SOURCELANG`, the rexthunk/relocobjects pattern) whose live
+        // (`KUNA_SOURCELANG`) whose live
         // state is read console-side via `kuna_live_value` (it reports the
         // option, `auto` by default, not the detected fact), so it has no
         // codegen live reader.
         "sourcelang",
-        // (kuna) Swift demangling - a loadtime env bridge (`KUNA_SWIFTDEMANGLE`,
-        // the rexthunk pattern); live state read console-side.
-        "swiftdemangle",
-        // (kuna) golang cspec selection - a loadtime env bridge (`KUNA_GOABI`,
-        // the rexthunk/sourcelang pattern) whose live state is read
+        // (kuna) dyld shared cache image selection and cross-image naming -
+        // loadtime env bridges (`KUNA_DYLD_IMAGE`, `KUNA_DYLDCROSSREFS`).
+        "dyldimage",
+        "dyldcrossrefs",
+        // (kuna) golang cspec selection - a loadtime env bridge (`KUNA_GOABI`)
+        // whose live state is read
         // console-side via `kuna_live_value` (auto|off token), so it has no
         // codegen live reader.
         "goabi",
-        // (kuna) The goroutine-register naming — a load-time env bridge
-        // (`KUNA_GOREG`, the goabi seam), read console-side via kuna_live_value.
-        "goreg",
-        // (kuna) The Go pclntab no-return pass gate - an analysis-pass gate
-        // with no codegen live reader (read console-side via kuna_live_value),
-        // same as `gopclntab`. Default-ON (Go-only pass).
-        "gonoreturn",
         // (kuna) The length-carried literal rule — three-valued, read
         // console-side via `kuna_live_value` (its token), no codegen live
         // reader.
@@ -310,17 +307,21 @@ fn option_values_live_value_present_for_179() {
         // every `option` command), so no codegen live reader. Default-ON
         // (`opaque`).
         "libctypes",
-        // (kuna) The declared-name libc prototype lookup — read console-side at
-        // declaration time (`ConsoleProgram::declare_function`), so it has no
-        // codegen live reader either. Default-ON (DIV-139).
-        "declaredlibcproto",
-        // (kuna) The built-in Win32 API signature table — an analysis-pass gate
-        // with no codegen live reader (read console-side via kuna_live_value),
-        // same as `libcsigs` above. Default-ON (DIV-141).
-        "win32sigs",
         // (kuna) The libgcc `__divdi3` contract -- an analysis-pass gate read
         // console-side via kuna_live_value, like `libcsigs`. Default-off.
         "libgccsigs",
+        // (kuna) The Go `_type` descriptor globals -- an analysis-pass commit
+        // gate (`analysis_go_type_globals`) read console-side via
+        // kuna_live_value, like `libgccsigs`. Default-on.
+        "gotypeglobals",
+        // (kuna) The Go newobject result typing (the sitetypelock client) --
+        // an on/off engine gate read console-side via kuna_live_value, like
+        // `gotypeglobals`. Default-on.
+        "gonewtype",
+        // (kuna) The MS-DOS data segment in DS -- an on/off engine gate
+        // (`Architecture::mz_dgroup_on`) read console-side via kuna_live_value,
+        // like `gonewtype`. Default-on, MZ loads only.
+        "mzdgroup",
         "strings",
         // (kuna) The 2-byte (UTF-16LE) width of the string-literal pass — an
         // analysis-pass gate read at the commit boundary (console-side via
@@ -333,21 +334,10 @@ fn option_values_live_value_present_for_179() {
         // (kuna) `.eh_frame` LSDA landing-pad discovery sub-feature of entry_disc
         // (GccExceptionAnalyzer), default-off; analysis-tier, no codegen live reader.
         "eh_frame_full",
-        // (kuna) `.eh_frame` FDE-interior entry suppression — an analysis-pass gate
-        // with no codegen live reader (read console-side via kuna_live_value), same
-        // as the gates around it. Default-ON (DIV-61).
-        "fdeinterior",
-        // (kuna) Multi-entry `.cold` fragment entries — an analysis-pass gate with
-        // no codegen live reader. Default-ON.
-        "coldentry",
-        // (kuna) `.pdata` RUNTIME_FUNCTION-interior entry suppression — the PE half
-        // of `fdeinterior`, an analysis-pass gate with no codegen live reader.
-        // Default-ON.
-        "pdatainterior",
-        // (kuna) PDB-procedure-interior entry suppression — the PDB half of
-        // `pdatainterior`, an analysis-pass gate with no codegen live reader.
-        // Default-ON.
-        "pdbinterior",
+        // (kuna) Mach-O `__unwind_info` function-start discovery — an analysis-pass
+        // gate with no codegen live reader (read console-side via kuna_live_value),
+        // same as `eh_frame_full` above. Default-off.
+        "unwindstarts",
         // (kuna) The full byte-pattern function-start pass — an analysis-pass gate
         // with no codegen live reader (read console-side via kuna_live_value), same
         // as the gates around it. Default-off.
@@ -361,35 +351,15 @@ fn option_values_live_value_present_for_179() {
         // with no codegen live reader (read console-side via kuna_live_value),
         // same as the gates around it. Default-off.
         "ptrentry",
-        "arm_markers",
-        "mips_gp",
-        "mips_isa",
         "dwarf",
-        // (kuna) ELF data-symbol (`STT_OBJECT`) naming — the loader-collected,
-        // commit-gated data twin of the funcsym stream, with no codegen live
-        // reader (read console-side via kuna_live_value), same as the gates
-        // around it. Default-ON (DIV-76).
-        "datasyms",
         "dwarf_lines",
-        "callfixup",
+        "cvftrace",
         "addrtable",
         "operand_refs",
         "formatstring",
         "listing",
         "fast_funcdisc",
-        // (kuna, DIV-185) Headerless-image function discovery -- an analysis-tier
-        // gate read console-side via kuna_live_value, like the gates around it.
-        // Default-ON, raw-container only.
-        "rawdiscover",
-        // (kuna #1288) The MS-DOS evidence for rawdiscover's call sweep -- an
-        // analysis-tier gate read console-side via kuna_live_value. Default-ON,
-        // MZ loads only.
-        "mzsweep",
         "noreturn_disc",
-        // (kuna, GH-312) The positive-evidence-only tally for `noreturn_disc` -- a
-        // sub-rule gate with no codegen live reader (read console-side via
-        // kuna_live_value), like the analysis gates around it. Default-ON (DIV-92).
-        "noreturn_discstrict",
         "noreturn_propagate",
         // (kuna, decbench F2) The error(nonzero,…)-conditional recognizer — a
         // sub-rule gate of noreturn_propagate with no codegen live reader (read
@@ -404,182 +374,114 @@ fn option_values_live_value_present_for_179() {
         // live_value reader (read console-side via kuna_live_value), like the gates
         // around it. Default-off.
         "fid",
+        // (kuna) FLIRT signature matcher, the same Listing-consumer gate as `fid`;
+        // its signatures come from `KUNA_FLIRT_SIGS`. Default-off.
+        "flirt",
         // (kuna) MSVC RTTI / vftable class-name recovery — a PE-only analysis-pass
         // gate (no `live_field`); its live state is read console-side via
         // kuna_live_value, like the analysis-pass gates around it. Default-off.
         "rtti",
-        // (kuna) PE CRT entry-function prototype recovery -- an analysis-tier gate
-        // with no codegen live reader (read console-side via kuna_live_value), like
-        // the discovery gates around it. Default-ON.
-        "entrymainproto",
-        // (kuna) Mach-O `LC_MAIN` entry naming + prototype -- the Mach-O counterpart
-        // of `entrymainproto` above and the same seam: an analysis-tier gate with no
-        // codegen live reader, read console-side via kuna_live_value. Default-ON.
-        "machomain",
-        // (kuna) PE user-entry naming -- the PE counterpart of `machomain` above
-        // and the same seam. Default-ON.
-        "pemain",
-        // (kuna) non-PIE ARM crt1 `_start`->`main` recovery -- the ARM ELF counterpart
-        // of `machomain` above and the same seam: an analysis-tier gate with no
-        // codegen live reader, read console-side via kuna_live_value. Default-ON.
-        "armlibcmain",
         // (kuna) ELF libc-start `main` naming + prototype -- the ELF counterpart of
         // `machomain` above and the same seam: an analysis-tier gate with no
         // codegen live reader, read console-side via kuna_live_value. Default-ON.
         "elfmain",
-        // (kuna) Unmapped-CALL-target entry suppression -- an analysis-tier gate with
-        // no codegen live reader (read console-side via kuna_live_value), like the
-        // discovery gates around it. Default-ON.
-        "unmappedentry",
-        // (kuna, GH-299) Thumb tbb/tbh switch-table read in the Listing walk --
-        // an analysis-tier gate with no codegen live reader, like `unmappedentry`
-        // above. Default-ON.
-        "thumbswitch",
         "x86listingswitch",
-        // (kuna) Register-chain jump-table reach in the reference walk -- an
-        // analysis-tier gate with no codegen live reader, like `thumbswitch`
-        // above. Default-ON.
-        "switchreach",
-        // (kuna) Jump-thunk target function entries -- an analysis-tier gate with
-        // no codegen live reader (read console-side via kuna_live_value), like
-        // `unmappedentry` above. Default-ON.
-        "thunkentry",
         // (kuna) Address-taken code function entries -- an analysis-tier gate with
         // no codegen live reader (read console-side via kuna_live_value), like
         // `thunkentry` above. Default-ON.
         "addrtakenentry",
-        // (kuna) PPC64 ELFv2 local-entry entry suppression -- an analysis-tier gate
-        // with no codegen live reader (read console-side via kuna_live_value), like
-        // `unmappedentry` above. Default-ON.
-        "ppclocalentry",
-        // (kuna, GH-1289) Go pclntab functions out of the fast inventory walk --
-        // an analysis-tier gate with no codegen live reader (read console-side via
-        // kuna_live_value), like `ppclocalentry` above. Default-ON.
-        "gowalkprune",
         // (kuna, GH-780) ARM flow-proven decode-mode paints -- an analysis-tier
         // gate read console-side via kuna_live_value, like `ppclocalentry` above.
         // Default-ON.
         "flowmode",
-        // (kuna, GH-403) PE chained-`UNWIND_INFO` `.pdata` entry suppression -- an
-        // analysis-tier gate with no codegen live reader (read console-side via
-        // kuna_live_value), like `ppclocalentry` above. Default-ON.
-        "pdatachained",
-        // (kuna) x86-64 PE REX-prefixed import-thunk rejection -- a LOAD-time gate
-        // read from the `KUNA_REXTHUNK` env var, like `pdatachained` above.
-        // Default-ON.
-        "rexthunk",
-        // (kuna) PE import-by-ordinal naming -- a LOAD-time gate read from the
-        // `KUNA_PEORDINAL` env var, like `rexthunk` above. Default-ON.
-        "peordinal",
         "aif",
-        // (kuna, GH-299) The AIF gap-cursor aligned slide — an analysis-tier gate
-        // with no codegen live reader (read console-side via kuna_live_value), like
-        // `aif` above. Default-OFF, carried by the `aggressive` preset.
-        "aifstrict",
-        // (kuna, GH-313) The AIF accept corroboration test — an analysis-tier gate
-        // with no codegen live reader (read console-side via kuna_live_value), like
-        // `aifstrict` above. Default-OFF, carried by the `aggressive` preset.
-        "aifcorroborate",
-        // (kuna, GH-299) The AIF bracketed-candidate reject — an analysis-tier gate
-        // with no codegen live reader (read console-side via kuna_live_value), like
-        // `aifcorroborate` above. Default-ON, inert without `aif`.
-        "aifbracket",
-        // (kuna, GH-299) The AIF filler reject, read console-side like `aifbracket`.
-        "aifnoppad",
-        // (kuna, GH-299) The AIF literal-pool slide, read console-side like `aifnoppad`.
+        // (kuna, GH-299) The AIF literal-pool slide, read console-side like `aif`.
         "aifpoolslide",
         // (kuna) Tail-call function-entry recovery — an analysis-pass gate with no
         // codegen live reader (read console-side via kuna_live_value), same as the
         // gates around it. Default-off, ARM-only.
         "tailcallentry",
+        // (kuna) Call tables: an analysis-pass gate read console-side, like
+        // `tailcallentry` above. Default-on.
+        "calltable",
+        // (kuna) Stripped Mach-O stub naming: an analysis-pass gate read
+        // console-side, like `calltable` above. Default-on.
+        "stubbinds",
+        // (kuna) Jump-thunk naming: a commit gate read console-side, like
+        // `stubbinds` above. Default-on.
+        "thunknames",
         // (kuna) ARM literal-pool inference — an analysis-pass gate with no codegen
         // live reader (read console-side via kuna_live_value), same as
         // `tailcallentry` above. Default-off, ARM-only.
         "poolentry",
-        "gopclntab",
-        // (kuna) The Go runtime-type harvest - a loadtime env bridge
-        // (KUNA_GOTYPES, the dwarfstructs pattern); no codegen live reader.
-        "gotypes",
         // (kuna) Mach-O Objective-C metadata recovery — an analysis-pass gate with
         // no codegen live reader (read console-side via kuna_live_value), like the
         // gates around it. Default-off, Mach-O-only.
         "objc",
+        // (kuna) The Swift runtime-metadata pass gate, the objc precedent.
+        "swiftmetadata",
+        // (kuna) Mach-O __cfstring constant-string recovery — an analysis-pass gate
+        // with no codegen live reader (read console-side via kuna_live_value), like
+        // the gates around it. Default-on, Mach-O-only.
+        "cfstrings",
+        // (kuna) Embedded image and archive data symbols: a commit-side gate.
+        "blobs",
+        // (kuna) The Swift type-layout arm's gate, read inside that pass.
+        "swifttypes",
+        // (kuna) The Swift helper arm's gate, read inside the metadata pass.
+        "swifthelpers",
+        // (kuna) Objective-C instance layouts — same commit-side gate as `objc`.
+        "objcivars",
+        // (kuna) The Swift calling-convention arm's gate, read inside that pass.
+        "swiftcall",
+        // (kuna) The Swift @objc-thunk naming arm's gate, read at the commit.
+        "swiftobjcthunk",
+        // (kuna) The Swift value-witness arm's gate, read inside that pass and
+        // by the decompiler's witness-table vote (`ArchContext`).
+        "valuewitness",
+        // (kuna) The Objective-C SDK header directory — a load-time env bridge
+        // (`KUNA_OBJCSDK`, the sourcelang pattern); no codegen live reader.
+        "objcsdk",
         // (kuna) PE PDB metadata recovery — an analysis-pass gate with no codegen
         // live reader (read console-side via kuna_live_value), like the gates around
         // it. Default-on (DIV-129), PE-only, `.pdb`-sidecar-gated.
         "pdb",
-        // (kuna) loader-tier gate, no codegen live reader (read console-side via
-        // kuna_live_value), same as the analysis-pass gates above.
-        "i386_pie_plt",
         "ppc32picimports",
         // (kuna) x86-64 IFUNC PLT-stub naming: a load-time gate read via the
         // `kuna_ifuncfpret` env var (no codegen live reader), like `i386_pie_plt`.
         "ifuncfpret",
-        // (kuna) Relocatable-object analysis rebase (GH-289): a load-time gate read
-        // via the `kuna_relocrebase` env var (the analyzer tier runs inside `load
-        // file`), like `i386_pie_plt`. Default-ON (DIV-79).
-        "relocrebase",
-        // (kuna) Degenerate-symbol-name repair: a load-time gate read via the
-        // `kuna_symbolnamerepair` env var (the symbol table is installed inside
-        // `load file`), like `relocrebase`. Default-ON.
-        "symbolnamerepair",
+        // (kuna) PowerPC APU-note language selection: a load-time gate read via
+        // the `kuna_ppcapu` env var, like `ifuncfpret`.
+        "ppcapu",
         // (kuna, GH-340) Symbol-name character sanitizing: a load-time gate read
         // via the `kuna_symbolnamechars` env var (names are minted inside `load
         // file`), like `symbolnamerepair`. Three-valued, default `safe`.
         "symbolnamechars",
-        // (kuna, GH-338) Symbol-name scope resource bound: the same load-time
-        // seam, read via the `kuna_symbolnamebound` env var. VALUED (the scope
-        // ceiling is a number), so its live `current` is read console-side via
-        // kuna_live_value. Default 32.
-        "symbolnamebound",
-        // (kuna) MSVC `__real@` FP-constant recovery (DIV-96): a load-time gate
-        // read via the `kuna_msvcfpconst` env var (the decoded bytes are
-        // materialised while the loader lays the object out), like
-        // `symbolnamerepair`. Default-ON.
-        "msvcfpconst",
         // (PR-8) Mach-O arm64e spec selection: a load-time (pre-`option`) gate read
         // from the `KUNA_MACHO_ARM64E` env var, so it too has no codegen live_value.
         "macho-arm64e",
-        // (kuna) DWARF C++ prototype recovery — an analysis-tier gate read at the
-        // analysis COMMIT boundary (console-side via kuna_live_value), like the
-        // analysis-pass gates above. Default-on.
-        "cppproto",
         "godwarfsig",
-        "gopairreturns",
         // (kuna) Demangled C++ signature application — an analysis-tier gate read
         // at the analysis COMMIT boundary (console-side via kuna_live_value), like
         // `cppproto` above. Three-valued, default `proven`.
         "cppsig",
-        // (kuna) The MSVC declaration arm of the demangled signatures -- the same
-        // commit-boundary gate as `cppsig`, read console-side. Default-on.
-        "msvcsig",
-        // (kuna) Full-depth DWARF type resolution — a LOAD-time gate read from the
-        // `KUNA_TYPEDEPTH` env var (the types are mapped inside `load file`), so
-        // like `macho-arm64e` above it has no codegen live_value. Default-on.
-        "typedepth",
         // (kuna) Itanium (GCC/Clang) RTTI + vtable recovery — an analysis-tier gate
         // read at the analysis COMMIT boundary (console-side via kuna_live_value),
-        // like the analysis-pass gates above. Default-off, ELF-only.
+        // like the analysis-pass gates above. Default-on, ELF-only.
         "itaniumrtti",
-        // (kuna) DWARF aggregate-layout import — a LOAD-time gate read from the
-        // `KUNA_DWARFSTRUCTS` env var (the layout is installed on the interned type
-        // inside `load file`), so like `typedepth` above it has no codegen
-        // live_value. Default-on.
-        "dwarfstructs",
-        // (kuna) DWARF variant-part import -- a LOAD-time gate read from the
-        // `KUNA_DWARFVARIANTS` env var (the overlay is installed on the interned
-        // type inside `load file`), the same seam as `dwarfstructs` above.
-        // Default-on.
-        "dwarfvariants",
-        // (kuna) PIC base-register folding in the cross-reference index -- an
-        // analysis-tier gate read by the read-only xref query, console-side via
-        // kuna_live_value like the analysis-pass gates above, so it has no
-        // codegen live_value. Default-on.
-        "picbase",
+        "jniregister",
+        "jnicalls",
+        "ndkbinder",
         // (kuna `lazyfuncs`) The deferred entry commit -- read console-side at
         // `read symbols` (the commit either creates a Function per entry or parks
         // the starts), so it has no codegen live reader. Default-off.
         "lazyfuncs",
+        // (kuna) Apple kernelcache unwrapping + MH_FILESET entry choice -- a
+        // LOAD-time gate read from `KUNA_KERNELCACHE`. Default auto.
+        "kernelcache",
+        // (kuna) Where a kernel collection's linked collections are found -- a
+        // LOAD-time gate read from `KUNA_KERNELCACHE_BOOT`. Default auto.
+        "kernelcache-boot",
     ];
     let mut with_live = 0;
     for i in 0..kuna_num_settables() {
@@ -613,7 +515,6 @@ fn option_values_live_value_present_for_179() {
                             // (kuna) `foldcallretphi` extends `foldcallret`'s
                             // decision and shares its seam, so it reports its
                             // live state the same way its sibling does.
-                            | "foldcallretphi"
                             // (kuna) `indirectonly` gates an engine-side
                             // Varnode flag read by `HighVariable::has_name` and
                             // `Merge::merge_test_adjacent`, not a printer flag;
@@ -623,20 +524,18 @@ fn option_values_live_value_present_for_179() {
                             | "gotoreduce"
                             | "ifelseflatten"
                             | "crossjumprevert"
-                            | "taildup"
                             | "dedupitetail"
                             | "iteregion"
                             | "iteexpr"
                             | "iteboolean"
-                            | "itecondlist"
                             | "returndup"
-                            | "orchain"
                             | "rettriangle"
-                            | "clonephiorder"
+                            // (kuna) `guardfold` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.guard_fold`.
+                            | "guardfold"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
-                            | "relocobjects"
                             | "truthycond"
                             | "braceelide"
                             | "warnstyle"
@@ -656,9 +555,15 @@ fn option_values_live_value_present_for_179() {
                             // (kuna) `persistcalls` takes `off|on|<n>`, a guard
                             // count; its live value is `Architecture::persist_calls`.
                             | "persistcalls"
+                            // (kuna) `deadcascade` takes `off|on|<n>`, a pass
+                            // count; its live value is `Architecture::dead_cascade`.
+                            | "deadcascade"
                             // (kuna) `retsplitlimit` takes `off|<n>`, an op count;
                             // its live value is `Architecture::ret_split_limit`.
                             | "retsplitlimit"
+                            // (kuna) `tailform` takes `off|on|<n>|<void>,<value>`;
+                            // its live value is `Architecture::tail_form`.
+                            | "tailform"
                             // (kuna) `narrowargs` takes `off|on|callers`; its
                             // live value is the pair `Architecture::narrow_args`
                             // and `Architecture::narrow_args_callers`.
@@ -690,11 +595,46 @@ fn option_values_live_value_present_for_179() {
                             // (kuna) `callbacktype` is an enum field the same
                             // way; its live value is `Architecture::callbacktype`.
                             | "callbacktype"
+                            // (kuna `calleereginputs`) three-valued
+                            // (`off|on|custom`), so its live value is read
+                            // console-side from its two engine flags, not a
+                            // single codegen `live_field`.
+                            | "calleereginputs"
                             // (kuna `castwiden`) takes a MODE
                             // (`off|on|literal`) over an enum field, for the
                             // same reason.  Its live value is
                             // `Architecture::cast_widen`.
                             | "castwiden"
+                            // (kuna) `armconstshift` takes a MODE
+                            // (`off|on|all`) over an enum field, for the same
+                            // reason.  Its live value is
+                            // `Architecture::arm_constant_shift`.
+                            | "armconstshift"
+                            // (kuna) `armshiftguard` takes a MODE
+                            // (`always|needed|wide|never`) over an enum field; its
+                            // live value is `Architecture::arm_shift_guard`.
+                            | "armshiftguard"
+                            // (kuna) `rangetest` takes a MODE
+                            // (`merged|split|auto`) over an enum field; its
+                            // live value is `Architecture::range_test`.
+                            | "rangetest"
+                            // (kuna) `chainassoc` takes a MODE (`tree|flat`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::chain_assoc`.
+                            | "chainassoc"
+                            // (kuna) `loopexitcond` takes a MODE (`off|on`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::loop_exit_cond`.
+                            | "loopexitcond"
+                            // (kuna) `constselectjump` takes a MODE
+                            // (`off|reentry|on`) over an enum field, for the
+                            // same reason.  Its live value is
+                            // `Architecture::const_select_jump`.
+                            | "constselectjump"
+                            // (kuna) `looptest` takes a MODE
+                            // (`binary|proven|assume`) over an enum field; its
+                            // live value is `Architecture::loop_test`.
+                            | "looptest"
                             // (kuna) `declorder` takes a MODE (`natural|name`)
                             // over an enum field, for the same reason.  Its live
                             // value is `Architecture::decl_order`.
@@ -709,6 +649,15 @@ fn option_values_live_value_present_for_179() {
                             // same reason.  Its live value is
                             // `Architecture::syscall_regs`.
                             | "syscallregs"
+                            // (kuna) `linuxsyscall` takes the same MODE
+                            // (`off|auto|on`) over an enum field; its live
+                            // value is `Architecture::linux_syscall`.
+                            | "linuxsyscall"
+                            // (kuna) `callmechanisms` takes a MODE
+                            // (`off|auto|on`) over an enum field, for the
+                            // same reason.  Its live value is
+                            // `Architecture::call_mechanism_mode`.
+                            | "callmechanisms"
                             // (kuna) `bejoin` takes a MODE (`off|evidence|on`)
                             // over an enum field, for the same reason.  Its live
                             // value is `Architecture::be_join`.
@@ -716,11 +665,12 @@ fn option_values_live_value_present_for_179() {
                             // (kuna) `bejoinpass` likewise (`off|whole|high`);
                             // its live value is `Architecture::be_join_pass`.
                             | "bejoinpass"
-                            | "arraycoverwidth"
+                            // (kuna) `octeoneffects` likewise
+                            // (`off|atomic|ordered`); its live value is
+                            // `Architecture::octeon_effects`.
+                            | "octeoneffects"
                             | "bytearrayc"
-                            | "emptystrconst"
-                            // (kuna) `structdefs` is a PrintC option like
-                            // `arraycoverwidth`/`emptystrconst` above: its live
+                            // (kuna) `structdefs` is a PrintC option: its live
                             // state is `PrintC::options.struct_defs`, which the
                             // codegen live reader (an `Architecture` bool
                             // member) cannot reach.
@@ -728,26 +678,7 @@ fn option_values_live_value_present_for_179() {
                             // (kuna) `globalref` is a PrintC option too:
                             // `PrintC::options.global_ref`.
                             | "globalref"
-                            | "callsitestackargs"
-                            | "protoranges"
-                            | "varargstackargs"
-                            | "varargforward"
-                            | "calleearity"
-                            | "calleearityfwd"
-                            | "calleearitylive"
-                            | "calleearitybody"
-                            | "calleearitycut"
-                            | "calleearityscratch"
-                            | "calleedeadarg"
-                            | "hiddenretarg"
                             | "mixedtailret"
-                            | "calleereadarg"
-                            | "zerofillreturn"
-                            | "zerocallregs"
-                            | "calleepreserves"
-                            | "calleeretpreserves"
-                            | "calleescratchbody"
-                            | "indirectanchor"
                             | "calloverlap"
                             | "indexaliasguard"
                             // (kuna) `arrayextent` takes a MODE
@@ -769,6 +700,7 @@ fn option_values_live_value_present_for_179() {
                             // `Architecture::go_morestack`.
                             | "gomorestack"
                             | "rustprobestack"
+                            | "rustfmt"
                             // (kuna) `gobool` takes the same MODE shape; its
                             // live value is `Architecture::go_bool`.
                             | "gobool"
@@ -778,6 +710,10 @@ fn option_values_live_value_present_for_179() {
                             // (kuna) `gowritebarrier`: the same MODE shape;
                             // its live value is `Architecture::go_write_barrier`.
                             | "gowritebarrier"
+                            // (kuna) `deobfuscate` takes `auto`, `off` or a
+                            // LIST of technique names; its live value is
+                            // `Architecture::deobfuscate`.
+                            | "deobfuscate"
                             // (kuna) `impliedrefs`/`termdup` take an INTEGER
                             // (`2|3|4|<n>`), which the codegen live reader (a
                             // bool `live_true`/`live_false` pair) cannot
@@ -798,6 +734,22 @@ fn option_values_live_value_present_for_179() {
                             // `warnstyle` and `int3pad` are here.  Its live
                             // value is `Architecture::signedness`.
                             | "signedness"
+                            // (kuna) `boolbranch` takes `fold|keep|return`
+                            // over two fields; its live value is read from
+                            // `Architecture::bool_ret` and `bool_branch_keep`.
+                            | "boolbranch"
+                            // (kuna) `selectarith` takes `keep|ternary|auto`
+                            // over an enum field; its live value is
+                            // `Architecture::select_arith`.
+                            | "selectarith"
+                            // (kuna) `typemerge` takes `on|off|evident` over
+                            // an enum field; its live value is
+                            // `Architecture::type_merge`.
+                            | "typemerge"
+                            // (kuna) `passthrough` takes `on|off|bodies` over
+                            // two fields; its live value is read from
+                            // `Architecture::pass_through` and `pass_through_imports`.
+                            | "passthrough"
                     ) || PASS_GATES.contains(&st.option),
                     "unexpected option with no live reader: {}",
                     st.option
@@ -944,7 +896,54 @@ fn option_values_live_value_present_for_179() {
     // 175 -> 176: +1 for `highsliceguard` (highslice_guard).
     // 176 -> 177: +1 for `mipsunaligned` (mips_unaligned).
     // 177 -> 178: +1 for `gottailcall` (got_tail_call).
-    assert_eq!(with_live, 179);
+    // 179 -> 180: +1 for `copywaves` (pool_copy_waves).
+    // 180 -> 182: +2 for `stubtailcall` (stub_tail_call) and `gotimportproto` (got_import_proto).
+    // 182 -> 183: +1 for `aggregatefields` (aggregate_fields).
+    // 179 -> 180: +1 for `exclusivecallret` (exclusive_call_ret).
+    // 179 -> 178: `callmechanisms` takes `off|auto|on` and has no live_field.
+    // 179 -> 182: +1 for `copywaves` (pool_copy_waves), +2 for `armpltslot` and `armcondskip` (analysis_armpltslot, analysis_armcondskip).
+    // 179 -> 181: +1 for `copywaves` (pool_copy_waves), +1 for `armderef` (analysis_armderef).
+    // 178 -> 179: +1 for `ptrauthtrap` (live_field = ptrauth_trap).
+    // 179 -> 180: +1 for `authptrcall` (live_field = analysis_authptrcall).
+    // 186 -> 187: +1 for `chkstkdarwin` (chkstk_darwin).
+    // 73 -> 74: +1 for `calleereginputs` (live_field = callee_reginputs).
+    // 74 -> 75: +1 for `chkstkdarwin` (live_field = chkstk_darwin).
+    // 75 -> 76: +1 for `calleeargs` (live_field = kuna_calleeargs).
+    // 76 -> 75: `calleereginputs` became three-valued (off|on|custom), so it has
+    // no codegen live reader; its live value is read console-side via
+    // `kuna_live_value`, like `narrowargs`/`protoorder`.
+    // 75 -> 74: `armconstshift` became three-valued (off|on|all) over an enum
+    // field with no `live_field`.
+    // 75 -> 76: +1 for `wrapadd` (live_field = wrap_add).
+    // +1 for `acleintrinsics` (live_field = acle_intrinsics).
+    // +1 for `repstring` (live_field = rep_string).
+    // -1: `constselectjump` became three-valued (off|reentry|on) over an
+    // enum field with no `live_field`.
+    // +1 for `typevote` (live_field = type_vote).
+    // +1 for `gotonext` (live_field = goto_next).
+    // +1 for `postinc` (live_field = post_increment).
+    // +1 for `panicloc` (live_field = analysis_panicloc).
+    // +1 for `opaquepredicate` (live_field = opaque_predicate).
+    // +1 for `calleefilledarg` (live_field = callee_filled_arg).
+    // +1 for `cstringconst` (live_field = cstring_const).
+    // +1 for `switchextent` (live_field = switch_extent).
+    // +1 for `switchmerge` (live_field = switchmerge).
+    // +1 for `cachereturn` (live_field = cache_return).
+    // +1 for `bytestorewidth` (live_field = byte_store_width).
+    // +1 for `varargsave` (live_field = vararg_save).
+    // +1 for `boolbranch` (live_field = bool_branch_keep).
+    // -1: `boolbranch` became three-valued (fold|keep|return) with no `live_field`.
+    // -1: `passthrough` became three-valued (on|off|bodies) with no `live_field`.
+    // +1 for `copiedconst` (live_field = copied_const).
+    // +1 for `flagwidth` (live_field = flag_width).
+    // +1 for `ptrptr` (live_field = ptr_ptr).
+    // +1 for `vcallthis` (live_field = vcall_this).
+    // +1 for `tailmerge` (live_field = tail_merge).
+    // +1 for `nullelse` (live_field = null_else).
+    // +1 for `stackalloc` (live_field = stack_alloc).
+    // +1 for `storesink` (live_field = store_sink).
+    // +1 for `retpop` (live_field = kuna_retpop).
+    assert_eq!(with_live, 97);
 }
 
 #[test]
@@ -964,8 +963,8 @@ fn live_from_arch_matches_cpp_ternaries() {
     assert_eq!(OptionValues::live_from_arch("returnpair", on), Some("single"));
     assert_eq!(OptionValues::live_from_arch("returnpair", off), Some("pair"));
     // a plain on/off option
-    assert_eq!(OptionValues::live_from_arch("thumbfuncptr", on), Some("on"));
-    assert_eq!(OptionValues::live_from_arch("thumbfuncptr", off), Some("off"));
+    assert_eq!(OptionValues::live_from_arch("memsetrecover", on), Some("on"));
+    assert_eq!(OptionValues::live_from_arch("memsetrecover", off), Some("off"));
     // no live reader -> None even with a value-producing closure
     assert_eq!(OptionValues::live_from_arch("namestyle", on), None);
     assert_eq!(OptionValues::live_from_arch("stackguard", on), None);
@@ -1038,7 +1037,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // tailcalljump's, noreturn_extern's, and noreturn_externmatch's S2 rows,
     // branchflip's, regionstructure's, regionlooprefine's, regionedgeorder's,
     // ifelseflatten's,
-    // crossjumprevert's, taildup's, dedupitetail's, returndup's, iteregion's and
+    // crossjumprevert's, dedupitetail's, returndup's, iteregion's and
     // iteboolean's S8 rows,
     // noreturn_error's S1 analysis row, eh_frame_full's S1 row,
     // cortexmvectors' S1 row, ptrentry's S1 row,
@@ -1050,14 +1049,13 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // row, libcsigs' S1 row, funcboundflow's S2 row, poolentry's S1 row, the
     // two P8 ifNoExit rows, calloverlap's P3 row, orchain's S8 row,
     // evalcurrentproto's P4 row, ifuncfpret's P1 row, msvcftol's P2 row and
-    // datasyms' P1 row, loadguardrange's P3 row, relocrebase's P1 row and
-    // aifstrict's P1 row, spillargtrial's P4 row, dynrelocs' P1 row and
+    // datasyms' P1 row, loadguardrange's P3 row, relocrebase's P1 row,
+    // spillargtrial's P4 row, dynrelocs' P1 row and
     // retinputhalf's P4, dwarfstructs' P1, dwarfvariants' P1, rustabi's P4 and
     // symbolnamerepair's P1 rows sit mid-table, so they do not move the tail).
     // noreturn_discstrict's P1 row is mid-table too, so it only bumps the count.
     // retinputhalf's P4, dwarfstructs' P1, dwarfvariants' P1, rustabi's P4,
-    // symbolnamerepair's P1 and aifcorroborate's P1 rows sit mid-table, so they do
-    // not move the tail).
+    // symbolnamerepair's P1 rows sit mid-table, so they do not move the tail).
     // symbolnamerepair's P1 and symbolnamechars' P1 rows sit mid-table, so they
     // do not move the tail).
     // symbolnamerepair's P1 and symbolnamebound's P1 rows sit mid-table, so they
@@ -1170,7 +1168,56 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `switchrunon`; its P2 row sits after `switchsharedcase`.
     // +1 for `bejoinpass`; its P4 row sits after `bejoin`.
     // +1 for `persistcalls`; its P3 row sits after `readonlycalls`.
-    assert_eq!(json.matches("},\n").count(), 377);
+    // +1 for `copywaves`; its P3 row sits after `deadwaves`.
+    // +1 for `deadcascade`; its P3 row sits after `copywaves`.
+    // +1 for `valuewitness`; its P1 row sits after `swiftcall`.
+    // +2 for `stubtailcall` (after `mappedflowboundary`) and `gotimportproto` (after `pltlocal`).
+    // +1 for `aggregatefields`; its P5 row sits after `fieldtype`.
+    // +1 for `ppcapu`; its P1 row sits after `ifuncfpret`.
+    // +1 for `exclusivecallret`; its P4 row sits after `exclusivearguse`.
+    // +1 for `copywaves`, its P3 row after `deadwaves`; +1 for `deadcascade`, its P3 row after `copywaves`;
+    // +2 for `armpltslot` and `armcondskip`, their P1 rows beside `armwalkmode`.
+    // +1 for `armderef`, its P1 row after `armwalkmode`.
+    // +1 for `unwindstarts`; its P1 row sits beside `eh_frame_full`.
+    // +1 for `objcrefconst`; its P1 row sits beside `objc`.
+    // +1 for `ptrauthtrap`; its P2 row sits beside `gowritebarrier`.
+    // +1 for `authptrcall`; its P1 row sits beside `peimportcall`.
+    // +1 for `swiftmetadata`; its P1 row sits beside `objc`.
+    // +1 for `swifttypes`, beside it.
+    // +1 for `kernelcache`; its P1 row sits beside `macho-arm64e`.
+    // +1 for `objcivars`; its P1 row sits beside `objcrefconst`.
+    // +1 for `swiftcall`, beside that.
+    // +1 for `objcsdk`; its P1 row sits beside `objcivars`.
+    // +2 for `dyldimage` and `dyldcrossrefs`; their P1 rows follow `swiftdemangle`.
+    // +1 for `gotypeglobals`; its P1 row sits beside `goabi`.
+    // +1 for `flirt`; its P1 row sits beside `fid`.
+    // +1 for `chkstkdarwin`, its P2 row after `msvcftol`.
+    // +1 for `calleeargs`; its P4 row sits after `argclobber`.
+    // +1 for `acleintrinsics`; its P9 row sits after `cortexmpriv`.
+    // +1 for `kernelcache-boot`; its P1 row sits after `kernelcache`.
+    // +1 for `blobs`; its P1 row sits after `strings`.
+    // +1 for `repstring`; its P3 row sits after `strlenscan`.
+    // +1 for `opaquepredicate`; its P3 row sits after `globalarrayanchor`.
+    // +1 for `calltable`; its P1 row sits after `tailcallentry`.
+    // +1 for `stubbinds`; its P1 row sits after `calltable`.
+    // +1 for `thunknames`; its P1 row sits after `stubbinds`.
+    // +1 for `cstringconst`; its P9 row sits after `globalref`.
+    // +1 for `switchextent`; its P2 row sits after `switchmodbound`.
+    // +1 for `switchmerge`; its P8 row sits after `gotonext`.
+    // +1 for `cachereturn`; its P4 row sits after `mixedtailret`.
+    // +1 for `swiftobjcthunk`; its P1 row sits after `swiftcall`.
+    // +1 each for `swifthelpers` and `valuewitness`.
+    // +1 for `bytestorewidth`; its P3 row sits after `globalarrayanchor`.
+    // +1 for `boolbranch`; its P3 row sits after `bytestorewidth`.
+    // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
+    // +1 for `selectarith`; its P9 row sits after `boolbranch`.
+    // +1 for `vcallthis`; its P4 row sits after `passthrough`.
+    // +1 for `guardfold`; its P8 row sits after `rettriangle`.
+    // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
+    // +1 for `storesink`; its P8 row sits before `iteboolean`.
+    assert_eq!(json.matches("},\n").count(), 262);
+    // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
+    // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
 
 #[test]

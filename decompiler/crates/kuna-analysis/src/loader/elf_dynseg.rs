@@ -27,10 +27,9 @@
 //! [`exec_segments`] returns the executable `PT_LOAD` windows the stubs live in.
 //! The PLT is *not* reconstructed as a range: there is no section name left to
 //! find it by, and guessing a sub-range of an executable segment is how a stub
-//! gets named off by one entry. `elf_plt`'s decoders are already
-//! self-correcting — they emit a name only for a stub whose *decoded* GOT target
-//! is in the map — so the executable segment is handed to them whole and the
-//! relocation slots decide which instructions were stubs.
+//! gets named off by one entry. The fallback checks are
+//! architecture-specific. The x86-64 fallback additionally checks the linker
+//! entry layout and excludes known function bodies before naming a stub.
 //!
 //! Total and non-panicking: a truncated, hostile or simply sectionless-and-static
 //! file yields `None`/empty and leaves the caller's behavior unchanged.
@@ -59,9 +58,14 @@ pub(crate) struct DynImports {
     /// GOT slot VMA → imported symbol name (`@VERSION` stripped), from every
     /// symbol-bearing dynamic relocation.
     pub got_to_name: HashMap<u64, Vec<u8>>,
+    /// JUMP_SLOT and anonymous IRELATIVE slots that identify x86-64 PLT linkage.
+    /// A nonzero JUMP_SLOT addend marks the indirect jump instruction.
+    pub plt_slots: HashMap<u64, u64>,
     /// `DT_PLTGOT` — the GOT base, i.e. `_GLOBAL_OFFSET_TABLE_`. `None` when the
     /// image declares no PLT GOT.
     pub pltgot: Option<u64>,
+    /// The TLS descriptor resolver entry and the GOT slot it jumps through.
+    pub tlsdesc: Option<(u64, u64)>,
 }
 
 /// A parsed ELF header + program-header table, enough to translate a VMA to a
@@ -158,9 +162,13 @@ impl<'a> Image<'a> {
     fn cstr_at(&self, vma: u64) -> Option<&'a [u8]> {
         let off = self.off_of(vma)?;
         let tail = self.bytes.get(off..)?;
-        let end = tail.iter().take(4096).position(|&b| b == 0)?;
-        Some(&tail[..end])
+        bounded_name(tail)
     }
+}
+
+fn bounded_name(tail: &[u8]) -> Option<&[u8]> {
+    let end = memchr::memchr(0, &tail[..tail.len().min(4096)])?;
+    Some(&tail[..end])
 }
 
 /// Executable `PT_LOAD` windows as `(vma, file bytes)`, in program-header order.
@@ -198,8 +206,10 @@ pub(crate) fn dynamic_imports(bytes: &[u8]) -> Option<DynImports> {
 
     let get = |t: u64| tags.iter().rev().find(|&&(tag, _)| tag == t).map(|&(_, v)| v);
     let pltgot = get(DT_PLTGOT);
+    let tlsdesc = get(object::elf::DT_TLSDESC_PLT as u64).zip(get(object::elf::DT_TLSDESC_GOT as u64));
+    let mut plt_slots = HashMap::new();
     let (Some(symtab), Some(strtab)) = (get(DT_SYMTAB), get(DT_STRTAB)) else {
-        return Some(DynImports { got_to_name: HashMap::new(), pltgot });
+        return Some(DynImports { got_to_name: HashMap::new(), plt_slots, pltgot, tlsdesc });
     };
     // `DT_SYMENT` is mandatory alongside `DT_SYMTAB`, and an image that omits it or
     // declares a stride shorter than the symbol it strides over is not readable at
@@ -208,6 +218,45 @@ pub(crate) fn dynamic_imports(bytes: &[u8]) -> Option<DynImports> {
     let syment = get(DT_SYMENT).filter(|&s| s >= abi_syment).unwrap_or(abi_syment);
 
     let mut got_to_name: HashMap<u64, Vec<u8>> = HashMap::new();
+    let x86 = img.u16at(18) == Some(object::elf::EM_X86_64);
+    visit_relocations(&img, &get, |_, r_offset, r_info, addend| {
+        let sym = if img.is64 { r_info >> 32 } else { r_info >> 8 };
+        let kind = if img.is64 { r_info as u32 } else { u32::from(r_info as u8) };
+        if x86 {
+            match (kind, sym) {
+                (object::elf::R_X86_64_IRELATIVE, 0) => { plt_slots.insert(r_offset, 0); }
+                (object::elf::R_X86_64_JUMP_SLOT, 1..) => { plt_slots.insert(r_offset, addend); }
+                _ => {}
+            }
+        }
+        if sym == 0 {
+            return;
+        }
+        let Some(st_off) =
+            sym.checked_mul(syment).and_then(|d| symtab.checked_add(d)).and_then(|v| img.off_of(v))
+        else {
+            return;
+        };
+        let Some(st_name) = img.u32at(st_off) else {
+            return;
+        };
+        if st_name == 0 {
+            return;
+        }
+        let Some(name) = strtab.checked_add(u64::from(st_name)).and_then(|v| img.cstr_at(v)) else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        got_to_name.entry(r_offset).or_insert_with(|| super::elf_plt::strip_version(name));
+
+    });
+    Some(DynImports { got_to_name, plt_slots, pltgot, tlsdesc })
+}
+
+/// Shared REL/RELA traversal for symbol naming and import binding.
+fn visit_relocations(img: &Image, get: &impl Fn(u64) -> Option<u64>, mut visit: impl FnMut(usize, u64, u64, u64)) {
     // `DT_JMPREL` is read first because its `JUMP_SLOT` entries are the stub
     // targets and `DT_RELA`/`DT_REL` may cover the same slots in a `-z now` image
     // whose linker folded the two tables.  `DT_PLTREL` says which of the two entry
@@ -224,10 +273,9 @@ pub(crate) fn dynamic_imports(bytes: &[u8]) -> Option<DynImports> {
         let (Some(base), Some(size)) = (base, size) else {
             continue;
         };
-        read_reloc_table(&img, base, size, rela, symtab, syment, strtab, &mut got_to_name);
+        visit_reloc_table(img, base, size, rela, &mut visit);
     }
 
-    Some(DynImports { got_to_name, pltgot })
 }
 
 /// The `(d_tag, d_un)` pairs of the `PT_DYNAMIC` segment, up to `DT_NULL`.
@@ -250,19 +298,8 @@ fn dynamic_tags(img: &Image) -> Option<Vec<(u64, u64)>> {
     Some(out)
 }
 
-/// Walk one `RELA`/`REL` table, inserting `r_offset → symbol name` for every
-/// entry that names a symbol. Silently stops at the first unreadable entry.
-#[allow(clippy::too_many_arguments)]
-fn read_reloc_table(
-    img: &Image,
-    base: u64,
-    size: u64,
-    rela: bool,
-    symtab: u64,
-    syment: u64,
-    strtab: u64,
-    out: &mut HashMap<u64, Vec<u8>>,
-) {
+/// Visit each complete relocation's file offset, slot, info and explicit addend.
+fn visit_reloc_table(img: &Image, base: u64, size: u64, rela: bool, visit: &mut impl FnMut(usize, u64, u64, u64)) {
     let entsz: u64 = match (img.is64, rela) {
         (true, true) => 24,
         (true, false) => 16,
@@ -283,30 +320,16 @@ fn read_reloc_table(
         else {
             return;
         };
-        let sym = if img.is64 { r_info >> 32 } else { r_info >> 8 };
-        if sym == 0 {
-            continue;
-        }
-        let Some(st_off) =
-            sym.checked_mul(syment).and_then(|d| symtab.checked_add(d)).and_then(|v| img.off_of(v))
-        else {
-            continue;
-        };
-        let Some(st_name) = img.u32at(st_off) else {
-            continue;
-        };
-        if st_name == 0 {
-            continue;
-        }
-        let Some(name) = strtab.checked_add(u64::from(st_name)).and_then(|v| img.cstr_at(v)) else {
-            continue;
-        };
-        if name.is_empty() {
-            continue;
-        }
-        out.entry(r_offset).or_insert_with(|| super::elf_plt::strip_version(name));
+        let addend = if rela {
+            let Some(value) = img.wordat(off + if img.is64 {16} else {8}) else { return };
+            value
+        } else { 0 };
+        visit(off, r_offset, r_info, addend);
     }
 }
+
+mod bindings;
+pub(crate) use bindings::{bindings, Bindings};
 
 #[cfg(test)]
 mod tests;

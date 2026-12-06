@@ -69,10 +69,6 @@
 //! undefined `exit` in a `.o` has always had address 0); it is retained with its
 //! address zeroed so the name path still fires.
 //!
-//! Gated by `--option relocrebase on|off` (default **ON**, DIV-79) through the
-//! [`kuna_decomp::kuna_relocrebase`] env bridge — the analyzer tier runs inside
-//! `load file`, upstream of the per-function option machinery.
-//!
 //! [`RELOC_BASE`]: crate::loader::reloc_object::RELOC_BASE
 //! [`AnalysisOutput`]: crate::pass::AnalysisOutput
 //! [`NoReturnFact`]: crate::pass::NoReturnFact
@@ -104,18 +100,15 @@ impl RebasedView {
 }
 
 /// Build the rebased analyzer-tier view of `file`, or `None` when this object is
-/// not synthetically laid out, the `relocrebase` gate is off, or the image's
-/// headers cannot be patched (in which case the caller keeps today's behavior).
+/// not synthetically laid out or the image's headers cannot be patched (in which
+/// case the caller keeps today's behavior).
 pub fn rebased_view(file: &object::File, bytes: &[u8]) -> Option<RebasedView> {
-    if !kuna_decomp::kuna_relocrebase::relocrebase_enabled() {
-        return None;
-    }
     if !reloc_object::is_synthetically_laid_out(file) {
         return None;
     }
     let fmt = crate::loader::format::detect(file).ok()?;
     let layout = reloc_object::layout_relocatable(file, fmt.as_ref());
-    if layout.section_vma.is_empty() {
+    if layout.section_vma.is_empty() && layout.shortened.is_empty() {
         return None; // nothing was laid out; the loader itself has no image
     }
 
@@ -295,8 +288,9 @@ impl Order {
     }
 }
 
-/// Write each laid-out section's load VMA into its header address field, and (ELF
-/// only) shift each defined symbol's `st_value` by its section's VMA. Returns
+/// Write each laid-out section's load VMA into its header address field, the laid
+/// size of each section the layout shortened into its size field, and (ELF only)
+/// shift each defined symbol's `st_value` by its section's VMA. Returns
 /// `None` for a header shape this cannot patch, so the caller falls back to the
 /// unrebased view rather than emitting a half-patched image.
 fn patch_section_addresses(
@@ -316,6 +310,8 @@ fn patch_section_addresses(
 struct ElfShape {
     /// `sh_addr`'s offset inside a section header.
     sh_addr: usize,
+    /// `sh_size`'s offset inside a section header.
+    sh_size: usize,
     /// `st_value`'s offset inside a symbol table entry.
     st_value: usize,
     /// Width of both fields (4 on ELF32, 8 on ELF64).
@@ -337,9 +333,9 @@ fn patch_elf(file: &object::File, layout: &RelocLayout, out: &mut [u8]) -> Optio
         _ => return None,
     };
     let shape = if is64 {
-        ElfShape { sh_addr: 16, st_value: 8, width: 8 }
+        ElfShape { sh_addr: 16, sh_size: 32, st_value: 8, width: 8 }
     } else {
-        ElfShape { sh_addr: 12, st_value: 4, width: 4 }
+        ElfShape { sh_addr: 12, sh_size: 20, st_value: 4, width: 4 }
     };
     let (e_shoff, e_shentsize, e_shnum) = if is64 {
         (order.read(out, 0x28, 8)?, order.read(out, 0x3a, 2)? as usize, order.read(out, 0x3c, 2)? as usize)
@@ -347,7 +343,7 @@ fn patch_elf(file: &object::File, layout: &RelocLayout, out: &mut [u8]) -> Optio
         (order.read(out, 0x20, 4)?, order.read(out, 0x2e, 2)? as usize, order.read(out, 0x30, 2)? as usize)
     };
     let shoff = usize::try_from(e_shoff).ok()?;
-    if e_shentsize < shape.sh_addr + shape.width {
+    if e_shentsize < shape.sh_size + shape.width {
         return None;
     }
     if shoff.checked_add(e_shnum.checked_mul(e_shentsize)?)? > out.len() {
@@ -362,6 +358,14 @@ fn patch_elf(file: &object::File, layout: &RelocLayout, out: &mut [u8]) -> Optio
         }
         let at = shoff + i * e_shentsize + shape.sh_addr;
         order.write(out.get_mut(at..at + shape.width)?, vma);
+    }
+
+    for &(SectionIndex(i), size) in &layout.shortened {
+        if i >= e_shnum {
+            return None;
+        }
+        let at = shoff + i * e_shentsize + shape.sh_size;
+        order.write(out.get_mut(at..at + shape.width)?, size);
     }
 
     // (4) st_value <- section VMA + st_value, for every symbol defined in a
@@ -417,6 +421,7 @@ fn patch_coff(layout: &RelocLayout, out: &mut [u8]) -> Option<()> {
     const COFF_HEADER: usize = 20;
     const SECTION_HEADER: usize = 40;
     const VIRTUAL_ADDRESS: usize = 12;
+    const SIZE_OF_RAW_DATA: usize = 16;
     if out.len() < COFF_HEADER {
         return None;
     }
@@ -436,6 +441,12 @@ fn patch_coff(layout: &RelocLayout, out: &mut [u8]) -> Option<()> {
         }
         let vma = u32::try_from(vma).ok()?;
         write_uint(out, table + (n - 1) * SECTION_HEADER + VIRTUAL_ADDRESS, 4, vma as u64)?;
+    }
+    for &(SectionIndex(n), size) in &layout.shortened {
+        if n == 0 || n > nsections {
+            return None;
+        }
+        write_uint(out, table + (n - 1) * SECTION_HEADER + SIZE_OF_RAW_DATA, 4, size)?;
     }
     Some(())
 }
@@ -457,6 +468,8 @@ pub fn retain_in_image(out: &mut AnalysisOutput, view: &RebasedView) {
     let keep_range = |&(lo, hi): &(u64, u64)| view.contains(lo) && (hi <= lo || view.contains(hi - 1));
 
     out.symbols.retain(|s| keep(s.addr));
+    out.go_chanrecv2 = out.go_chanrecv2.filter(|&addr| keep(addr));
+    out.go_pointer_methods.retain(|&addr, _| keep(addr));
     out.data_objects.retain(|d| keep(d.addr));
     out.entries.retain(|&a| keep(a));
     out.fde_bodies.retain(keep_range);
@@ -474,16 +487,18 @@ pub fn retain_in_image(out: &mut AnalysisOutput, view: &RebasedView) {
     out.wide_strings32.retain(|s| keep(s.addr));
     out.context_paints.retain(|p| keep(p.addr));
     out.tracked_regs.retain(|t| keep(t.func_addr));
+    out.entry_tracks.retain(|t| keep(t.func_addr));
     out.locals.retain(|l| keep(l.func_addr));
     out.comments.retain(|c| keep(c.func_addr) && keep(c.addr));
     out.fid_names.retain(|f| keep(f.addr));
+    out.signature_vetoes.retain(|f| keep(f.addr));
+    out.fallback_names.retain(|f| keep(f.addr));
     out.cpp_dwarf.symbols.retain(|s| keep(s.addr));
     out.cpp_dwarf.locals.retain(|l| keep(l.func_addr));
     out.cpp_dwarf.prototypes.retain(|(a, _)| keep(*a));
     out.cpp_sig.proven.retain(|(a, _)| keep(*a));
     out.cpp_sig.inferred.retain(|(a, _)| keep(*a));
     out.cpp_sig.msvc.retain(|(a, _, _)| keep(*a));
-    out.cpp_sig.msvc_legacy.retain(|(a, _)| keep(*a));
 }
 
 #[cfg(test)]
@@ -624,22 +639,6 @@ mod tests {
             }
             assert!(any, "{name}: no section was rebased");
         }
-    }
-
-    /// The gate is honoured: `off` yields no view at all, so the analyzer tier
-    /// keeps the pre-fix (pre-link) inputs byte for byte.
-    #[test]
-    fn gate_off_declines() {
-        let _serial = serial();
-        let bytes = fixture("ptx.o");
-        let file = object::File::parse(&*bytes).expect("parse ptx.o");
-        kuna_decomp::kuna_relocrebase::set_relocrebase_env(false);
-        let off = rebased_view(&file, &bytes).is_none();
-        kuna_decomp::kuna_relocrebase::set_relocrebase_env(true);
-        let on = rebased_view(&file, &bytes).is_some();
-        std::env::remove_var(kuna_decomp::kuna_relocrebase::RELOCREBASE_ENV);
-        assert!(off, "`relocrebase off` must decline");
-        assert!(on, "`relocrebase on` must rebase");
     }
 
     /// A linked executable is never touched (the whole feature is a strict no-op

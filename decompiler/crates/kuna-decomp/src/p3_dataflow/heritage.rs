@@ -71,8 +71,7 @@
 //!   * `LoadGuard::establish_range`/`LoadGuard::finalize_range` and
 //!     `Heritage::analyze_new_load_guards`/`handle_new_load_copies` are live
 //!     against the IR-bound value-set solver
-//!     ([`crate::rangeutil::ValueSetSolver`]), gated by
-//!     `option loadguardrange` (default on).
+//!     ([`crate::rangeutil::ValueSetSolver`]).
 //!
 //! The [`Heritage::bump_deadcode_delay`] recorder anchor (the kuna restart
 //! observability hook) is realized against the merged [`Override`] and
@@ -99,7 +98,17 @@ use crate::varnode::varnode_flags;
 /// Container holding the stack system for the renaming algorithm.  Every
 /// disjoint address range (indexed by its initial address) maps to its own
 /// Varnode stack (C++ `typedef map<Address,vector<Varnode *> > VariableStack`).
-pub type VariableStack = BTreeMap<Address, Vec<crate::context::VarnodeId>>;
+/// Renaming only looks stacks up by address, so a hash map serves.
+pub type VariableStack = crate::kuna_fasthash::FxHashMap<Address, Vec<crate::context::VarnodeId>>;
+
+/// A block [`Heritage::rename_recurse`] has entered and not yet left: its
+/// dom-children (`next` is the first not yet walked) and what it pops on exit.
+struct RenameFrame {
+    children: Vec<BlockId>,
+    next: usize,
+    writelist: Vec<crate::context::VarnodeId>,
+    guarded: Vec<Address>,
+}
 
 // =============================================================================
 // LocationMap (heritage.hh:38, heritage.cc:34)
@@ -127,12 +136,29 @@ pub struct LocationMap {
     /// Heritaged addresses mapped to range size and pass number
     /// (C++ `map<Address,SizePass> themap`).
     themap: BTreeMap<Address, SizePass>,
+    /// The element the last [`add`](LocationMap::add) returned, as it still
+    /// stands in `themap`: only `add`, `erase` and `clear` change the map.
+    last: Option<(Address, SizePass)>,
+}
+
+/// The answer [`LocationMap::add`] gives for `(addr,size)` when the element
+/// `(key,entry)` of the map holds it: the walk finds that element first
+/// (elements are disjoint and `addr` is not below `key`), and returns at once.
+fn held_by(addr: &Address, size: int4, pass: int4, key: &Address, entry: &SizePass) -> Option<(Address, int4, int4)> {
+    if addr.get_offset() < key.get_offset() {
+        return None;
+    }
+    let where_ = addr.overlap(0, key, entry.size);
+    if where_ == -1 || where_ + size > entry.size {
+        return None;
+    }
+    Some((key.clone(), if entry.pass < pass { 2 } else { 0 }, entry.size))
 }
 
 impl LocationMap {
     /// New empty map.
     pub fn new() -> LocationMap {
-        LocationMap { themap: BTreeMap::new() }
+        LocationMap { themap: BTreeMap::new(), last: None }
     }
 
     /// Mark a new address as \b heritaged (C++ `LocationMap::add`,
@@ -152,7 +178,21 @@ impl LocationMap {
     /// both of which are already in hand here.  (The size used to be re-looked
     /// through [`get`](LocationMap::get), a second descent per call — this map
     /// takes over a million `add`s on a large function.)
+    ///
+    /// Heritage adds every live Varnode on every pass, so most ranges are
+    /// already held by an element: the one the previous call returned (the
+    /// Varnodes come in address order) or the one starting at `addr`. Either
+    /// answers without the walk.
     pub fn add(&mut self, mut addr: Address, mut size: int4, mut pass: int4) -> (Address, int4, int4) {
+        if let Some(hit) = self.last.as_ref().and_then(|(k, e)| held_by(&addr, size, pass, k, e)) {
+            return hit;
+        }
+        if let Some(&entry) = self.themap.get(&addr) {
+            if let Some(hit) = held_by(&addr, size, pass, &addr, &entry) {
+                self.last = Some((addr, entry));
+                return hit;
+            }
+        }
         // We replicate the C++ map-iterator walk against the ordered keys.
         let mut intersect = 0;
 
@@ -188,6 +228,7 @@ impl LocationMap {
                 if where_ + size <= entry.size {
                     // Completely contained in previous element.
                     intersect = if entry.pass < pass { 2 } else { 0 };
+                    self.last = Some((ck.clone(), entry));
                     return (ck, intersect, entry.size);
                 }
                 addr = ck.clone();
@@ -226,6 +267,7 @@ impl LocationMap {
         }
 
         self.themap.insert(addr.clone(), SizePass { size, pass });
+        self.last = Some((addr.clone(), SizePass { size, pass }));
         (addr, intersect, size)
     }
 
@@ -269,6 +311,7 @@ impl LocationMap {
     /// Remove a particular entry (C++ `LocationMap::erase`).
     pub fn erase(&mut self, addr: &Address) {
         self.themap.remove(addr);
+        self.last = None;
     }
 
     /// Borrow the [`SizePass`] keyed by exactly `addr` (the C++ `(*iter).second`
@@ -285,6 +328,7 @@ impl LocationMap {
     /// Clear the map of heritaged ranges (C++ `LocationMap::clear`).
     pub fn clear(&mut self) {
         self.themap.clear();
+        self.last = None;
     }
 }
 
@@ -621,6 +665,9 @@ pub struct LoadGuard {
     /// register after the function moved it by a non-constant amount, so the
     /// op addresses dynamically allocated stack, not the frame.
     pub dynamic_stack: bool,
+    /// (kuna) The pointer was reloaded from a stack slot it was spilled to
+    /// (`Heritage::discover_indexed_stack_pointers`).
+    pub through_spill: bool,
 }
 
 impl LoadGuard {
@@ -636,6 +683,7 @@ impl LoadGuard {
             step: 0,
             analysis_state: 0,
             dynamic_stack: false,
+            through_spill: false,
         }
     }
 
@@ -881,6 +929,12 @@ pub struct Heritage {
     /// re-declaring the field.
     #[allow(dead_code)]
     load_copy_ops: Vec<crate::context::OpId>,
+    /// (kuna) Stack slots `discover_indexed_stack_pointers` saw a stack
+    /// pointer spilled to: (offset, size).
+    pointer_spills: Vec<(uintb, int4)>,
+    /// (kuna) The offsets of those slots written by a path that did not
+    /// itself pass through a spill.
+    direct_spills: Vec<uintb>,
     /// (kuna) `calleeprotostack` — the local-alias checker this pass answers
     /// "can a pointer reach this stack slot?" with, gathered at most once per
     /// pass.  See [`crate::p4_calls::kuna_calleeprotostack`].
@@ -904,6 +958,9 @@ pub struct Heritage {
     /// it would have guarded, in guard order, those calls and the kept ones.
     #[allow(clippy::type_complexity)]
     persist_skips: Option<(usize, usize, Vec<BlockId>, Vec<crate::context::OpId>, crate::kuna_fasthash::FxHashSet<crate::context::OpId>)>,
+    /// (kuna) This pass's user operations with memory effects
+    /// ([`super::kuna_memoryguard::memory_ops`]), found at most once.
+    memory_ops: Option<Vec<crate::context::OpId>>,
     /// (kuna `haltloopguard`) This pass's exitless loops, found at most once.
     halt_loops: Option<Vec<BlockId>>,
     /// (kuna `haltloopguard`) The ranges to keep alive at each exitless loop
@@ -974,6 +1031,8 @@ impl Heritage {
             indexed_store_bounds: Default::default(),
             deadline: None,
             load_copy_ops: Vec::new(),
+            pointer_spills: Vec::new(),
+            direct_spills: Vec::new(),
             protostack_alias: None,
             protostack_frame_reload: None,
             global_call_ranges: Default::default(),
@@ -982,6 +1041,7 @@ impl Heritage {
             persist_memory: Default::default(),
             persist_pruned: Vec::new(),
             persist_skips: None,
+            memory_ops: None,
             halt_loops: None,
             halt_loop_marks: BTreeMap::new(),
             halt_loop_reach: Vec::new(),
@@ -1075,14 +1135,14 @@ impl Heritage {
     ///
     /// A negative number indicates the number of passes to wait before the
     /// first heritage will occur.  Errors if the space is not heritaged (the
-    /// C++ throws `LowlevelError`).
+    /// C++ throws `LowlevelError`) or the per-space info is not built yet.
     pub fn num_heritage_passes(&self, spc: &Rc<AddrSpace>) -> kuna_base::error::KunaResult<int4> {
-        let info = self.get_info(spc);
-        if !info.is_heritaged() {
+        let info = self.infolist.get(spc.get_index() as usize);
+        let Some(info) = info.filter(|info| info.is_heritaged()) else {
             return Err(kuna_base::error::KunaError::lowlevel(
                 "Trying to calculate passes for non-heritaged space",
             ));
-        }
+        };
         Ok(self.pass - info.delay)
     }
 
@@ -1117,6 +1177,12 @@ impl Heritage {
     /// `deadRemovalAllowed`, `heritage.cc:2833`).
     pub fn dead_removal_allowed(&self, spc: &Rc<AddrSpace>) -> bool {
         self.pass > self.get_info(spc).deadcodedelay
+    }
+
+    /// (kuna) The first pass at which dead code may be removed in every
+    /// heritaged space.
+    pub fn deadcode_settled_pass(&self) -> int4 {
+        self.infolist.iter().filter(|info| info.space.is_some()).map(|info| info.deadcodedelay + 1).max().unwrap_or(0)
     }
 
     /// Check dead-code removal safety and mark removal as happened (C++
@@ -1167,6 +1233,8 @@ impl Heritage {
         self.load_reads.clear();
         self.load_guard.clear();
         self.store_guard.clear();
+        self.pointer_spills.clear();
+        self.direct_spills.clear();
         self.store_frame_unresolved = None;
         self.store_frame_guarded = false;
         self.protostack_frame_reload = None;
@@ -1647,7 +1715,7 @@ impl Heritage {
             // `local_array[10]`.  Net +7 (Partial splitting #15-19, Wayoff array
             // #1, No-for-loop alias #3), regressed-set empty.
             fl |= fd.query_local_properties(addr, size, &usepoint);
-            let live = (self.prunes(fd, fl, addr) && super::kuna_prunedssa::applies_to_calls(fd, addr)).then(|| {
+            let live = (self.prunes(fl, addr) && super::kuna_prunedssa::applies_to_calls(fd, addr)).then(|| {
                 super::kuna_prunedssa::live_calls(
                     fd, fd.call_specs(), addr, size, read, &full_write_ops, &partial_write_ops,
                 )
@@ -1655,10 +1723,9 @@ impl Heritage {
             let sparse = (self.persist_sparse && !revisit && super::kuna_persistcalls::applies(fd, fl, addr))
                 .then_some((&*read, &full_write_ops[..], &partial_write_ops[..]));
             self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse);
-            crate::kuna_syscallregs::guard_memory(fd, fl, addr, size, write);
-            crate::kuna_x64syscall::guard_memory(fd, fl, addr, size, write);
+            super::kuna_memoryguard::guard_memory(fd, &mut self.memory_ops, fl, addr, size, write);
             self.guard_returns(fd, fl, addr, size, write);
-            if fd.get_arch().halt_loop_guard && (fl & varnode_flags::persist) != 0 {
+            if (fl & varnode_flags::persist) != 0 {
                 let heads = self.halt_loops.get_or_insert_with(|| super::kuna_haltloopguard::exitless_loops(fd));
                 super::kuna_haltloopguard::guard(fd, heads, fl, addr, write, &mut self.halt_loop_marks);
             }
@@ -1675,7 +1742,9 @@ impl Heritage {
                     .map(|s| s.get_type() != spacetype::IPTR_INTERNAL)
                     .unwrap_or(false);
             let stack_effects = crate::kuna_stackeffects::enabled_for(fd, addr, size);
-            let mut guarded_stores = if (high_ptr_possible && level >= LEVEL_FULL) || stack_effects {
+            let every_store = (high_ptr_possible && level >= LEVEL_FULL)
+                || crate::kuna_body::guards_every_store(fd, addr);
+            let mut guarded_stores = if every_store || stack_effects {
                 self.guard_stores(fd, addr, size, write, false)
             } else if high_ptr_possible && guard_stack_bytes {
                 self.guard_stores(fd, addr, size, write, true)
@@ -1685,11 +1754,11 @@ impl Heritage {
                 }
                 Vec::new()
             };
-            if high_ptr_possible && level < LEVEL_FULL && guard_stack_indexed && !stack_effects {
+            if high_ptr_possible && !every_store && guard_stack_indexed && !stack_effects {
                 self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
             }
             if high_ptr_possible {
-                if level < LEVEL_FULL && self.spill_store_budget_ok {
+                if !every_store && self.spill_store_budget_ok {
                     super::kuna_spillstoreguard::build(
                         fd, addr, size, &self.spill_stores, &guarded_stores, &self.spill_store_bounds,
                         &mut self.spill_store_guards, write,
@@ -1710,9 +1779,9 @@ impl Heritage {
 
     /// (kuna `prunedssa`) May this pass prune the markers of the range `addr`
     /// with properties `fl`?
-    fn prunes(&self, fd: &crate::funcdata::Funcdata, fl: uint4, addr: &Address) -> bool {
+    fn prunes(&self, fl: uint4, addr: &Address) -> bool {
         addr.get_space().is_some_and(|spc| {
-            super::kuna_prunedssa::applies(fd, fl, addr, self.pass, self.get_info(spc).deadcodedelay)
+            super::kuna_prunedssa::applies(fl, addr, self.pass, self.get_info(spc).deadcodedelay)
         })
     }
 
@@ -1800,7 +1869,7 @@ impl Heritage {
         self.persist_skips = None;
         let readonly = self.readonly_unguarded && (fl & varnode_flags::readonly) != 0 && write.is_empty();
         let mut pruned = false;
-        // (kuna) `option calloverlap off|in|full` — the two upstream partial-range
+        // (kuna) `option calloverlap off|auto|in|full` — the two upstream partial-range
         // overlap guards.  See [`crate::p3_dataflow::kuna_calloverlap`].
         let overlap_level = fd.get_arch().call_overlap;
         // Lift the call specs out so each trial-registering mutation can also take
@@ -1842,7 +1911,8 @@ impl Heritage {
             if own_output {
                 if fc.is_input_active()
                     && tryregister
-                    && crate::kuna_varargretreg::argument_in_own_output(fd, fc, &trans_addr, size)
+                    && (crate::kuna_lockedreturnarg::argument_in_locked_output(fc)
+                        || crate::kuna_varargretreg::argument_in_own_output(fd, fc, &trans_addr, size))
                 {
                     Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level);
                 }
@@ -1855,6 +1925,11 @@ impl Heritage {
             // heritage.cc:1468) because the output-active branch can promote it to
             // `killedbycall`.
             let mut effecttype = fc.proto().has_effect(&trans_addr, size);
+            if effecttype == effect_type::UNKNOWN_EFFECT {
+                if let Some(stated) = crate::kuna_body::call_effect(fd, addr, size) {
+                    effecttype = stated;
+                }
+            }
             if effecttype == effect_type::UNKNOWN_EFFECT
                 && ((super::kuna_leafmemory::preserves(fd, fc, addr, size)
                         && !self.protostack_is_aliased(fd, &spc, addr.get_offset(), 1)
@@ -1876,10 +1951,9 @@ impl Heritage {
                 && spc.get_type() == spacetype::IPTR_SPACEBASE
                 && tryregister
             {
-                if let Some(floor) = crate::p4_calls::kuna_calleeprotostack::declared_caller_frame_floor(
-                    fd.get_arch().callee_proto_stack,
-                    fc.proto(),
-                ) {
+                if let Some(floor) =
+                    crate::p4_calls::kuna_calleeprotostack::declared_caller_frame_floor(fc.proto())
+                {
                     if crate::p4_calls::kuna_calleeprotostack::above_callee_frame(
                         trans_addr.get_offset(),
                         size,
@@ -1895,7 +1969,7 @@ impl Heritage {
                     }
                 }
             }
-            // (kuna) `calleepreserves` — the cspec's `killedbycall` set is a
+            // (kuna) The cspec's `killedbycall` set is a
             // statement about the CONVENTION, not about this callee.  When a
             // bounded decode of the callee's own body proves it never writes
             // this register, downgrade the effect to `unaffected` so the
@@ -1905,20 +1979,18 @@ impl Heritage {
             // never writes cannot be carrying its return value either, so
             // registering an output trial for it would put the clobber straight
             // back.  See [`crate::p4_calls::kuna_calleepreserves`].
-            // (kuna) `calleeretpreserves` — the same evidence, asked of the
-            // call's RETURN storage, where `calleepreserves`'s own
+            // (kuna) The same evidence, asked of the
+            // call's RETURN storage, where the register arm's own
             // positive-evidence gate (the callee must write a register the
             // convention promises is preserved) declines a helper that clobbers
             // only what it is allowed to.  See
             // [`crate::p4_calls::kuna_calleeretpreserves`].
-            let exact_cookie_site = (fd.get_arch().callee_ret_preserves
-                || fd.get_arch().strip_msvc_stack_guard)
-                && fd.get_override().is_msvc_cookie_call(
-                    fd.obank()
-                        .get(op)
-                        .expect("guardCalls: stale call")
-                        .get_addr(),
-                );
+            let exact_cookie_site = fd.get_override().is_msvc_cookie_call(
+                fd.obank()
+                    .get(op)
+                    .expect("guardCalls: stale call")
+                    .get_addr(),
+            );
             let caller_declared_output_slice = fd.get_func_proto().is_output_locked()
                 && matches!(
                     fd.get_func_proto()
@@ -1951,7 +2023,8 @@ impl Heritage {
                     fc,
                     &trans_addr,
                     size,
-                ) || msvc_cookie_return);
+                ) || crate::p4_calls::kuna_argkeep::keeps_for_reader(fd, fc, &trans_addr, size)
+                    || msvc_cookie_return);
             // A locked-void prototype has no concrete output, so its model may
             // identify an 8-byte logical return inside a 16-byte heritaged XMM
             // range. Preserve only that exact slice. The flanking bytes remain
@@ -2020,13 +2093,23 @@ impl Heritage {
                         effecttype = effect_type::KILLEDBYCALL;
                     }
                     if output_character == Containment::ContainedBy {
-                        // tryOutputOverlapGuard (heritage.cc:1249/1293): the heritaged
-                        // range properly contains the return storage, so the return
-                        // entry becomes an INDIRECT creation and the bytes around it
-                        // are PIECEd back on.  Gated by `option calloverlap full`.
-                        if overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
+                        // An explicit slot extension defines the surrounding bytes;
+                        // otherwise use the generic overlap guard (tryOutputOverlapGuard,
+                        // heritage.cc:1249/1293), gated by `option calloverlap full`, or
+                        // `auto` for a narrow scalar slot.
+                        let lane = (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                            || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
+                            .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
+                            .flatten();
+                        if crate::p4_calls::kuna_registerslots::guard_output(
+                            fd, fc, addr, &trans_addr, size, write,
+                        ) || ((lane.is_some()
+                            || overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
+                            || (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                                && (super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
+                                    || super::kuna_calloverlap::auto_float_output(fd, fc, &trans_addr, size))))
                             && self
-                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, write)
+                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write))
                         {
                             // Range is handled, don't do additional guarding.
                             effecttype = effect_type::UNAFFECTED;
@@ -2067,6 +2150,7 @@ impl Heritage {
             if fc.is_input_active()
                 && tryregister
                 && !self.guard_counted_float_input(fd, fc, addr, size)
+                && !self.guard_joined_stack_input(fd, fc, addr, &trans_addr, size)
             {
                 Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level);
             }
@@ -2188,7 +2272,9 @@ impl Heritage {
     /// its inputs, and append its argument Varnode to the CALL op
     /// (`heritage.cc:1496-1510`).  (kuna) Also reached for a range the call's own
     /// output covers exactly, which upstream skips whole, when a variadic call
-    /// passes an argument there ([`crate::kuna_varargretreg`]).  A range the call
+    /// passes an argument there ([`crate::kuna_varargretreg`]), or when a
+    /// non-variadic call's output is locked while its inputs are still recovered
+    /// ([`crate::kuna_lockedreturnarg`]).  A range the call
     /// may not take whole still yields the single-precision pieces its stated
     /// prototype names ([`crate::kuna_armfloatargs`]).
     fn guard_call_input(
@@ -2224,11 +2310,18 @@ impl Heritage {
                 let _ = fd.op_insert_input(op, vn, nin);
             }
         } else if ic == Containment::ContainedBy {
-            let partition = fd.get_arch().multi_reg_args.then(|| {
-                super::kuna_multiregargs::input_partition(
-                    fc.proto(), fd.get_arch().manage(), trans_addr, size,
-                )
-            }).flatten();
+            // A declared slot extension makes the slot the argument the call reads.
+            if let Some((slot, slot_size)) =
+                crate::p4_calls::kuna_registerslots::input_slot(fc, addr, trans_addr, size)
+            {
+                if fc.get_active_input().which_trial(&slot, slot_size) < 0 {
+                    Self::truncated_input_trial(fd, fc, addr, size, &slot, slot_size);
+                }
+                return;
+            }
+            let partition = super::kuna_multiregargs::input_partition(
+                fc.proto(), fd.get_arch().manage(), trans_addr, size,
+            );
             if let Some(pieces) = partition {
                 if pieces.iter().all(|piece| {
                     crate::kuna_armfloatreturn::call_input_allowed(
@@ -2244,9 +2337,35 @@ impl Heritage {
                     return;
                 }
             }
-            if overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_IN {
+            if overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_IN
+                || (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                    && super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), trans_addr, size, false))
+            {
                 Self::guard_call_overlapping_input(fd, fc, addr, trans_addr, size);
+            } else if overlap_level == super::kuna_calloverlap::LEVEL_AUTO {
+                Self::guard_call_read_float_input(fd, fc, addr, trans_addr, size);
             }
+        }
+    }
+
+    /// (kuna) Under `calloverlap auto`, register the trial of the one float slot
+    /// inside the heritaged range that a callee which stated nothing reads, as
+    /// wide as it reads it ([`crate::p4_calls::kuna_calleefloatreads::contained_read`]):
+    /// x86-64 `movss %xmm0,g` takes the low four bytes of an `xmm0` the caller
+    /// wrote whole with `pxor`.
+    fn guard_call_read_float_input(
+        fd: &mut crate::funcdata::Funcdata,
+        fc: &mut crate::fspec::FuncCallSpecs,
+        addr: &Address,
+        trans_addr: &Address,
+        size: int4,
+    ) {
+        let Some((slot, width)) = crate::p4_calls::kuna_calleefloatreads::contained_read(fd, fc, trans_addr, size) else {
+            return;
+        };
+        let trunc_addr = addr + slot.get_offset().wrapping_sub(trans_addr.get_offset()) as i64;
+        if fc.get_active_input().which_trial(&trunc_addr, size) < 0 {
+            Self::truncated_input_trial(fd, fc, addr, size, &trunc_addr, width);
         }
     }
 
@@ -2265,7 +2384,6 @@ impl Heritage {
         addr: &Address,
         size: int4,
     ) -> bool {
-        use kuna_num::opcodes::OpCode;
         let Some(entry) = crate::kuna_varargretreg::counted_float_entry(fd, fc, addr, size) else {
             return false;
         };
@@ -2281,6 +2399,61 @@ impl Heritage {
         if start != estart {
             return false;
         }
+        self.tiled_input_trial(fd, fc, addr, size, &entry, 8)
+    }
+
+    /// (kuna deobf) In a body recovered from an interpreter, a stack range that is only the
+    /// low piece of an argument slot passes the PIECE of the ranges of this
+    /// pass that tile the whole slot.  The interpreter reads and writes its
+    /// stack in halves, so heritage refines the slots the program's arguments
+    /// later occupy, and the ordinary guard would hand the call only the low
+    /// half of each.  Returns false when the range is not such a piece.
+    fn guard_joined_stack_input(
+        &self,
+        fd: &mut crate::funcdata::Funcdata,
+        fc: &mut crate::fspec::FuncCallSpecs,
+        addr: &Address,
+        trans_addr: &Address,
+        size: int4,
+    ) -> bool {
+        use crate::fspec::Containment;
+        use kuna_base::space::spacetype;
+        if !fd.kuna_body().policy.join_stack_inputs {
+            return false;
+        }
+        let Some(spc) = addr.get_space() else { return false };
+        let slot = spc.get_addr_size() as int4;
+        if spc.get_type() != spacetype::IPTR_SPACEBASE
+            || spc.is_big_endian()
+            || size >= slot
+            || trans_addr.get_offset() % slot as u64 != 0
+        {
+            return false;
+        }
+        if fc.proto().characterize_as_input_param(trans_addr, slot) != Containment::ContainsJustified
+            || fc.get_active_input().which_trial(trans_addr, slot) >= 0
+        {
+            return false;
+        }
+        self.tiled_input_trial(fd, fc, addr, size, trans_addr, slot)
+    }
+
+    /// Register the `width`-byte input trial at `entry` (callee perspective)
+    /// whose first piece is the heritaged range `[addr, size)`: the argument is
+    /// the PIECE of that range and the ranges of this pass that follow it up to
+    /// `width` bytes, the last truncated to fit.  False when they leave a gap.
+    fn tiled_input_trial(
+        &self,
+        fd: &mut crate::funcdata::Funcdata,
+        fc: &mut crate::fspec::FuncCallSpecs,
+        addr: &Address,
+        size: int4,
+        entry: &Address,
+        width: int4,
+    ) -> bool {
+        use kuna_num::opcodes::OpCode;
+        let start = addr.get_offset();
+        let eend = start + width as u64;
         let Some(pos) = (0..self.disjoint.len())
             .find(|&i| self.disjoint.get(i).addr == *addr && self.disjoint.get(i).size == size)
         else {
@@ -2306,12 +2479,12 @@ impl Heritage {
             return false;
         }
         let op = fc.get_op();
-        let call_addr = fd.obank().get(op).expect("guardCountedFloatInput: stale call").get_addr().clone();
+        let call_addr = fd.obank().get(op).expect("tiledInputTrial: stale call").get_addr().clone();
         let big = addr.is_big_endian();
         let mut parts = Vec::with_capacity(tiles.len());
         for (taddr, tsize) in tiles {
             let read = fd.new_varnode(tsize, &taddr, None);
-            fd.vbank_mut().get_mut(read).expect("guardCountedFloatInput: read").set_active_heritage();
+            fd.vbank_mut().get_mut(read).expect("tiledInputTrial: read").set_active_heritage();
             let keep = tsize.min((eend - taddr.get_offset()) as int4);
             if keep == tsize {
                 parts.push(read);
@@ -2322,7 +2495,7 @@ impl Heritage {
             let _ = fd.op_set_input(sub, read, 0);
             let c = fd.new_constant(4, if big { (tsize - keep) as u64 } else { 0 });
             let _ = fd.op_set_input(sub, c, 1);
-            let out = fd.new_unique_out(keep, sub).expect("guardCountedFloatInput: subpiece out");
+            let out = fd.new_unique_out(keep, sub).expect("tiledInputTrial: subpiece out");
             fd.op_insert_before(sub, op);
             parts.push(out);
         }
@@ -2331,16 +2504,16 @@ impl Heritage {
         }
         let mut acc = parts[0];
         for &low in &parts[1..] {
-            let width = fd.vbank().get(acc).map(|v| v.get_size()).unwrap_or(0)
+            let joined = fd.vbank().get(acc).map(|v| v.get_size()).unwrap_or(0)
                 + fd.vbank().get(low).map(|v| v.get_size()).unwrap_or(0);
             let piece = fd.new_op(2, call_addr.clone());
             fd.op_set_opcode(piece, typeop_skeleton(OpCode::CPUI_PIECE));
             let _ = fd.op_set_input(piece, acc, 0);
             let _ = fd.op_set_input(piece, low, 1);
-            acc = fd.new_unique_out(width, piece).expect("guardCountedFloatInput: piece out");
+            acc = fd.new_unique_out(joined, piece).expect("tiledInputTrial: piece out");
             fd.op_insert_before(piece, op);
         }
-        fc.get_active_input().register_trial(&entry, 8);
+        fc.get_active_input().register_trial(entry, width);
         let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
         let _ = fd.op_insert_input(op, acc, nin);
         true
@@ -2352,7 +2525,7 @@ impl Heritage {
     ///
     /// An associated function rather than a method so the caller can keep its
     /// `&mut Funcdata` and `&mut FuncCallSpecs` borrows alive across the call.
-    /// Gated by `option calloverlap in|full`.
+    /// Gated by `option calloverlap in|full`, or `auto` for a narrow scalar slot.
     fn guard_call_overlapping_input(
         fd: &mut crate::funcdata::Funcdata,
         fc: &mut crate::fspec::FuncCallSpecs,
@@ -2431,7 +2604,10 @@ impl Heritage {
     ///
     /// Returns `true` when the INDIRECTs were created, in which case the caller
     /// downgrades the range's effect to `unaffected`.  Gated by
-    /// `option calloverlap full`.
+    /// `option calloverlap full`, or `auto` for a narrow scalar slot.  With
+    /// `lane`, the return storage is that many low bytes of the slot: the float
+    /// a callee returns in the low lane of `XMM0_Qa`
+    /// ([`super::kuna_calloverlap::float_lane_output`]).
     fn try_output_overlap_guard(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -2439,6 +2615,7 @@ impl Heritage {
         addr: &Address,
         trans_addr: &Address,
         size: int4,
+        lane: Option<int4>,
         write: &mut Vec<crate::context::VarnodeId>,
     ) -> bool {
         use kuna_num::pcoderaw::VarnodeData;
@@ -2448,6 +2625,9 @@ impl Heritage {
             .get_biggest_contained_output(trans_addr, size, &mut vdata)
         {
             return false;
+        }
+        if let Some(width) = lane {
+            vdata.size = vdata.size.min(width as u32);
         }
         let diff = vdata.offset.wrapping_sub(trans_addr.get_offset());
         let trunc_addr = addr + diff as i64;
@@ -3234,7 +3414,6 @@ impl Heritage {
         if (fl & varnode_flags::addrtied) == 0 {
             return; // If not address tied, don't consider for index alias
         }
-        let reads = super::kuna_loadguardreads::Reads::enabled(fd);
         let mut range = None;
         let mut kept: Vec<LoadGuard> = Vec::with_capacity(self.load_guard.len());
         let guards = std::mem::take(&mut self.load_guard);
@@ -3251,29 +3430,9 @@ impl Heritage {
                 kept.push(guard);
                 continue;
             }
-            if reads {
-                let index = *range.get_or_insert_with(|| self.load_reads.add_range(addr, size));
-                self.load_reads.guard(guard.op, index);
-                crate::p3_dataflow::kuna_stackreadscope::mark_guarded_read(fd, guard.op, addr, size);
-                kept.push(guard);
-                continue;
-            }
-            let guard_addr =
-                fd.obank().get(guard.op).expect("guard_loads: live guard op").get_addr().clone();
-            let copyop = fd.new_op(1, guard_addr);
-            let vn = fd.new_varnode_out(size, addr, copyop).expect("guard_loads: COPY out");
-            {
-                let v = fd.vbank_mut().get_mut(vn).expect("guard_loads: COPY out vn");
-                v.set_active_heritage();
-                v.set_addr_force();
-            }
-            fd.op_set_opcode_code(copyop, OpCode::CPUI_COPY);
-            let invn = fd.new_varnode(size, addr, None);
-            fd.vbank_mut().get_mut(invn).expect("guard_loads: COPY in vn").set_active_heritage();
-            let _ = fd.op_set_input(copyop, invn, 0);
-            fd.op_insert_before(copyop, guard.op);
-            crate::p3_dataflow::kuna_stackreadscope::mark_stack_read(fd, copyop);
-            self.load_copy_ops.push(copyop);
+            let index = *range.get_or_insert_with(|| self.load_reads.add_range(addr, size));
+            self.load_reads.guard(guard.op, index);
+            crate::p3_dataflow::kuna_stackreadscope::mark_guarded_read(fd, guard.op, addr, size);
             kept.push(guard);
         }
         self.load_guard = kept;
@@ -3340,29 +3499,9 @@ impl Heritage {
             });
             return;
         }
-        if super::kuna_loadguardreads::Reads::enabled(fd) {
-            let index = self.load_reads.add_range(addr, size);
-            for op in loads {
-                self.load_reads.guard(op, index);
-            }
-            self.global_load_ranges.push((spc, lo, hi.wrapping_sub(1)));
-            return;
-        }
+        let index = self.load_reads.add_range(addr, size);
         for op in loads {
-            let op_addr = fd.obank().get(op).expect("guard_global_loads: live LOAD").get_addr().clone();
-            let copyop = fd.new_op(1, op_addr);
-            let vn = fd.new_varnode_out(size, addr, copyop).expect("guard_global_loads: COPY out");
-            {
-                let v = fd.vbank_mut().get_mut(vn).expect("guard_global_loads: COPY out vn");
-                v.set_active_heritage();
-                v.set_addr_force();
-            }
-            fd.op_set_opcode_code(copyop, OpCode::CPUI_COPY);
-            let invn = fd.new_varnode(size, addr, None);
-            fd.vbank_mut().get_mut(invn).expect("guard_global_loads: COPY in vn").set_active_heritage();
-            let _ = fd.op_set_input(copyop, invn, 0);
-            fd.op_insert_before(copyop, op);
-            self.load_copy_ops.push(copyop);
+            self.load_reads.guard(op, index);
         }
         self.global_load_ranges.push((spc, lo, hi.wrapping_sub(1)));
     }
@@ -3752,7 +3891,7 @@ impl Heritage {
         &self, fd: &crate::funcdata::Funcdata, addr: &Address, size: int4,
     ) -> Option<Vec<kuna_num::pcoderaw::VarnodeData>> {
         let proto = fd.get_func_proto();
-        if !fd.get_arch().multi_reg_args || !proto.has_model()
+        if !proto.has_model()
             || proto.is_input_locked() || proto.possible_input_param(addr, size)
         { return None; }
         let pieces = super::kuna_multiregargs::input_partition(
@@ -3814,8 +3953,8 @@ impl Heritage {
     /// Fill input holes in a heritaged range (C++ `Heritage::guardInput`,
     /// `heritage.cc:1953`).  When a single input fills the range it links
     /// automatically and we return; otherwise the gaps are filled with input
-    /// Varnodes and concatenated. `multiregargs` rewrites illegal wide entry
-    /// inputs and fills complete ABI holes per slot before concatenation.
+    /// Varnodes and concatenated. The multi-register partition rewrites illegal
+    /// wide entry inputs and fills complete ABI holes per slot before concatenation.
     fn guard_input(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -4031,41 +4170,32 @@ impl Heritage {
                 let leastsize =
                     fd.vbank().get(leasthalf).expect("split_join_write: leasthalf").get_size();
 
-                // First SUBPIECE: mosthalf = curvn >> leastsize.
-                let opaddr = if is_input {
-                    bb_start.clone()
-                } else {
-                    let prevop = op.expect("split_join_write: non-input has a def op");
-                    fd.obank().get(prevop).expect("split_join_write: op").get_addr().clone()
-                };
-                let split = fd.new_op(2, opaddr);
-                fd.op_set_opcode(split, sub_typeop.clone());
-                fd.op_set_output(split, mosthalf).expect("split_join_write: set output most");
-                fd.op_set_input(split, curvn, 0).expect("split_join_write: set in0 most");
-                let c = fd.new_constant(4, leastsize as u64);
-                fd.op_set_input(split, c, 1).expect("split_join_write: set in1 most");
-                match op {
-                    None => fd.op_insert_begin(split, bb),
-                    Some(prevop) => fd.op_insert_after(split, prevop),
+                for (half, offset, high) in [(mosthalf, leastsize, true), (leasthalf, 0, false)] {
+                    if fd.vbank().get(half).is_some_and(|v| v.is_constant()) {
+                        continue;
+                    }
+                    let opaddr = if is_input {
+                        bb_start.clone()
+                    } else {
+                        let prevop = op.expect("split_join_write: non-input has a def op");
+                        fd.obank().get(prevop).expect("split_join_write: op").get_addr().clone()
+                    };
+                    let split = fd.new_op(2, opaddr);
+                    fd.op_set_opcode(split, sub_typeop.clone());
+                    fd.op_set_output(split, half).expect("split_join_write: set output");
+                    fd.op_set_input(split, curvn, 0).expect("split_join_write: set input");
+                    let constant = fd.new_constant(4, offset as u64);
+                    fd.op_set_input(split, constant, 1).expect("split_join_write: set offset");
+                    match op {
+                        None => fd.op_insert_begin(split, bb),
+                        Some(prevop) => fd.op_insert_after(split, prevop),
+                    }
+                    if is_primitive {
+                        let value = fd.vbank_mut().get_mut(half).expect("split_join_write: half");
+                        if high { value.set_precis_hi(); } else { value.set_precis_lo(); }
+                    }
+                    op = Some(split);
                 }
-                op = Some(split); // Keep -op- as the latest op in the split construction
-
-                // Second SUBPIECE: leasthalf = curvn(0).
-                let prevop = op.expect("split_join_write: op anchors second SUBPIECE");
-                let opaddr2 =
-                    fd.obank().get(prevop).expect("split_join_write: op").get_addr().clone();
-                let split2 = fd.new_op(2, opaddr2);
-                fd.op_set_opcode(split2, sub_typeop.clone());
-                fd.op_set_output(split2, leasthalf).expect("split_join_write: set output least");
-                fd.op_set_input(split2, curvn, 0).expect("split_join_write: set in0 least");
-                let c0 = fd.new_constant(4, 0);
-                fd.op_set_input(split2, c0, 1).expect("split_join_write: set in1 least");
-                fd.op_insert_after(split2, prevop);
-                if is_primitive {
-                    fd.vbank_mut().get_mut(mosthalf).expect("split_join_write: mosthalf").set_precis_hi();
-                    fd.vbank_mut().get_mut(leasthalf).expect("split_join_write: leasthalf").set_precis_lo();
-                }
-                op = Some(split2); // latest op in the split construction
             }
             lastcombo = nextlev.into_iter().flatten().collect();
         }
@@ -4225,12 +4355,46 @@ impl Heritage {
     /// The heart of the renaming algorithm (C++ `Heritage::renameRecurse`,
     /// `heritage.cc:2480`).
     ///
-    /// Recursively walks the dominance tree from `bl`; at each block, visits
-    /// ops in execution order, replacing free reads with the top of the
-    /// per-address [`VariableStack`] (creating an input Varnode if the stack is
-    /// empty), pushing writes, threading the INDIRECT "same time" special case,
-    /// filling successor MULTIEQUAL inputs by `getOutRevIndex`, recursing into
-    /// dom-children, then popping this block's writes.
+    /// Walks the dominance tree from `bl` in preorder ([`Self::rename_block`]
+    /// at each block), visiting dom-children in order and popping a block's
+    /// writes once its subtree is done. The walk keeps its own stack of open
+    /// blocks rather than recursing: a large function's dominator tree can be
+    /// tens of thousands of blocks deep.
+    #[allow(clippy::mutable_key_type)]
+    pub fn rename_recurse(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        bl: BlockId,
+        varstack: &mut VariableStack,
+    ) -> KunaResult<()> {
+        let mut open = vec![self.rename_block(fd, bl, varstack)?];
+        while let Some(top) = open.last_mut() {
+            if let Some(&child) = top.children.get(top.next) {
+                top.next += 1;
+                let frame = self.rename_block(fd, child, varstack)?;
+                open.push(frame);
+                continue;
+            }
+            let done = open.pop().expect("rename_recurse: open block");
+            for vnout in done.writelist {
+                let key = fd.vbank().get(vnout).expect("rename_recurse: pop out").get_addr().clone();
+                if let Some(stack) = varstack.get_mut(&key) {
+                    stack.pop();
+                }
+            }
+            for key in done.guarded.iter().rev() {
+                self.load_reads.pop(key);
+            }
+        }
+        Ok(())
+    }
+
+    /// One block of [`Self::rename_recurse`]: visits its ops in execution
+    /// order, replacing free reads with the top of the per-address
+    /// [`VariableStack`] (creating an input Varnode if the stack is empty),
+    /// pushing writes, threading the INDIRECT "same time" special case, and
+    /// filling successor MULTIEQUAL inputs by `getOutRevIndex`. Returns what
+    /// the walk pops after the block's dom-children.
     ///
     /// The input-creation sites use `new_entry_input` for complete ABI slots,
     /// then [`kuna_inputtile::new_tiled_input`](crate::p3_dataflow::kuna_inputtile::new_tiled_input)
@@ -4245,12 +4409,12 @@ impl Heritage {
     // and the offset, neither of which mutates after the key is inserted, so
     // the key ordering is stable — a justified false positive.
     #[allow(clippy::mutable_key_type)]
-    pub fn rename_recurse(
+    fn rename_block(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
         bl: BlockId,
         varstack: &mut VariableStack,
-    ) -> KunaResult<()> {
+    ) -> KunaResult<RenameFrame> {
         use kuna_num::opcodes::OpCode;
         let mut writelist: Vec<crate::context::VarnodeId> = Vec::new();
         let mut guarded: Vec<Address> = Vec::new();
@@ -4433,24 +4597,9 @@ impl Heritage {
             }
         }
 
-        // Recurse into dom-children.
         let i = fd.bblocks_ref().block(bl).get_index() as usize;
         let children: Vec<BlockId> = self.domchild[i].clone();
-        for child in children {
-            self.rename_recurse(fd, child, varstack)?;
-        }
-
-        // Pop this block's writes off the stack.
-        for vnout in writelist {
-            let key = fd.vbank().get(vnout).expect("rename_recurse: pop out").get_addr().clone();
-            if let Some(stack) = varstack.get_mut(&key) {
-                stack.pop();
-            }
-        }
-        for key in guarded.iter().rev() {
-            self.load_reads.pop(key);
-        }
-        Ok(())
+        Ok(RenameFrame { children, next: 0, writelist, guarded })
     }
 
     /// (kuna `loadguardreads`) Read each range guarded at the LOAD `op` as
@@ -4550,13 +4699,13 @@ impl Heritage {
     /// Perform the renaming algorithm for the current address ranges (C++
     /// `Heritage::rename`, `heritage.cc:2591`).  Phi placement must already have
     /// happened.
-    // `mutable_key_type`: see the note on [`rename_recurse`](Heritage::rename_recurse).
+    // `mutable_key_type`: see the note on [`rename_block`](Heritage::rename_block).
     #[allow(clippy::mutable_key_type)]
     pub fn rename(&mut self, fd: &mut crate::funcdata::Funcdata) -> KunaResult<()> {
         let bblocks = fd.bblocks_ref();
         let root = bblocks.root.expect("rename: bblocks root");
         let start = bblocks.block(root).get_block(0);
-        let mut varstack: VariableStack = VariableStack::new();
+        let mut varstack: VariableStack = VariableStack::default();
         self.rename_recurse(fd, start, &mut varstack)?;
         if !self.halt_loop_reach.is_empty() {
             super::kuna_haltloopguard::mark(fd, &std::mem::take(&mut self.halt_loop_reach));
@@ -4572,7 +4721,8 @@ impl Heritage {
     /// least-significant.  The Varnodes become inputs to a chain of PIECE ops
     /// whose final output is `finalvn`.  Returns the final unified Varnode.  When
     /// `insertop` is `None` the chain is inserted at the beginning of the entry
-    /// block; otherwise before `insertop`.
+    /// block; otherwise before `insertop` and (kuna) the INDIRECTs guarding it,
+    /// as `op_insert_before` places it, so a CALL's guard run stays unbroken.
     //
     // `needless_range_loop`: the index `i` selects the last piece (`i == n-1` ->
     // wire `finalvn` as the output) and `vnlist[i]` is the current piece — both
@@ -4656,7 +4806,10 @@ impl Heritage {
                 fd.op_set_input(newop, vn, 0).expect("concat_pieces: set in0");
                 fd.op_set_input(newop, preexist, 1).expect("concat_pieces: set in1");
             }
-            fd.op_insert(newop, bl, before);
+            match insertop {
+                Some(op) => fd.op_insert_before(newop, op),
+                None => fd.op_insert(newop, bl, before),
+            }
             preexist = newvn;
         }
         preexist
@@ -5114,6 +5267,7 @@ impl Heritage {
         self.readonly_unguarded = self.readonly_cross_product(fd);
         self.persist_sparse = self.persist_cross_product(fd);
         self.persist_memory.clear();
+        self.memory_ops = None;
         self.halt_loops = None;
         self.halt_loop_marks.clear();
         self.halt_loop_reach.clear();
@@ -5233,7 +5387,7 @@ impl Heritage {
                     super::kuna_persistcalls::restart_full(fd);
                 }
             }
-            if fl.is_some_and(|fl| !memrange.old_addresses() && self.prunes(fd, fl, &memrange.addr))
+            if fl.is_some_and(|fl| !memrange.old_addresses() && self.prunes(fl, &memrange.addr))
                 && super::kuna_prunedssa::prune_merges(fd, &memrange.addr, size, &mut self.merge)
             {
                 let spc = memrange.addr.get_space().expect("place_multiequals: range space").clone();
@@ -5459,6 +5613,12 @@ impl Heritage {
     /// The C++ holds a live `list<PcodeOp*>::const_iterator` inside each
     /// `StackNode`; here each node snapshots its Varnode's descendant op list
     /// (read-only during the walk) and an index cursor — the same DFS order.
+    ///
+    /// (kuna) A path value written to a slot of the space with no reader yet
+    /// (a spilled stack pointer) continues, once the walk is done, from the
+    /// slot's unlinked reads, which this pass's renaming has not yet tied to
+    /// the write; LOADs reached that way are guarded, STOREs are left to the
+    /// rerun after renaming.
     fn discover_indexed_stack_pointers(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -5476,6 +5636,7 @@ impl Heritage {
             traversals: uint4,
             descend: Vec<crate::context::OpId>,
             iter: usize,
+            spilled: bool,
         }
 
         // We mark Varnodes independently of the depth-first path to avoid
@@ -5483,163 +5644,231 @@ impl Heritage {
         let mut marked_vn: Vec<crate::context::VarnodeId> = Vec::new();
         let mut path: Vec<StackNode> = Vec::new();
         let mut unknown_stack_storage = false;
+        let mut spills: Vec<(uintb, int4, uintb, uint4)> = Vec::new();
+        let mut states = super::kuna_spillstate::SpillStates::default();
+        let found = (self.load_guard.len(), self.pointer_spills.len(), self.direct_spills.len());
 
         let num_sb = spc.num_spacebase();
-        for i in 0..num_sb {
-            let stack_pointer = match spc.get_spacebase(i) {
-                Ok(sp) => sp,
-                Err(_) => continue,
-            };
-            let sp_addr = Address::new(
-                stack_pointer.space.clone().expect("spacebase has space"),
-                stack_pointer.offset,
-            );
-            let sp_input = match fd.find_varnode_input(stack_pointer.size as int4, &sp_addr) {
-                Some(v) => v,
-                None => continue,
-            };
-            let descend: Vec<crate::context::OpId> =
-                fd.vbank().get(sp_input).expect("sp_input vn").descend_iter().collect();
-            path.push(StackNode { vn: sp_input, offset: 0, traversals: 0, descend, iter: 0 });
+        loop {
+            for i in 0..num_sb {
+                let stack_pointer = match spc.get_spacebase(i) {
+                    Ok(sp) => sp,
+                    Err(_) => continue,
+                };
+                let sp_addr = Address::new(
+                    stack_pointer.space.clone().expect("spacebase has space"),
+                    stack_pointer.offset,
+                );
+                let sp_input = match fd.find_varnode_input(stack_pointer.size as int4, &sp_addr) {
+                    Some(v) => v,
+                    None => continue,
+                };
+                let descend: Vec<crate::context::OpId> =
+                    fd.vbank().get(sp_input).expect("sp_input vn").descend_iter().collect();
+                path.push(StackNode { vn: sp_input, offset: 0, traversals: 0, descend, iter: 0, spilled: false });
 
-            while let Some(cur) = path.last_mut() {
-                if cur.iter >= cur.descend.len() {
-                    path.pop();
-                    continue;
-                }
-                let op = cur.descend[cur.iter];
-                cur.iter += 1;
-                let cur_vn = cur.vn;
-                let cur_offset = cur.offset;
-                let cur_traversals = cur.traversals;
-
-                let out_vn = fd.obank().get(op).and_then(|o| o.get_out());
-                if let Some(ov) = out_vn {
-                    let marked = fd.vbank().get(ov).map(|v| v.is_mark()).unwrap_or(false);
-                    if marked {
-                        continue; // Don't revisit Varnodes
-                    }
-                }
-                let code = fd.obank().get(op).expect("discover: stale op").code();
-
-                // Helper to push the next node onto the path (or flag unknown
-                // stack storage if the output has no further descendants but
-                // lands in a spacebase space).
-                macro_rules! descend_into {
-                    ($outvn:expr, $newoff:expr, $newtrav:expr) => {{
-                        let ov = $outvn;
-                        let d: Vec<crate::context::OpId> =
-                            fd.vbank().get(ov).expect("descend_into: stale outvn").descend_iter().collect();
-                        if !d.is_empty() {
-                            fd.vbank_mut().get_mut(ov).expect("descend_into: mark outvn").set_mark();
-                            path.push(StackNode {
-                                vn: ov,
-                                offset: $newoff,
-                                traversals: $newtrav,
-                                descend: d,
-                                iter: 0,
-                            });
-                            marked_vn.push(ov);
-                        } else if fd.vbank().get(ov).map(|v| v.get_space().get_type()).unwrap_or(spacetype::IPTR_CONSTANT)
-                            == spacetype::IPTR_SPACEBASE
-                        {
-                            unknown_stack_storage = true;
-                        }
-                    }};
-                }
-
-                match code {
-                    OpCode::CPUI_INT_ADD => {
-                        let slot = fd.obank().get(op).expect("discover: stale op").get_slot(cur_vn);
-                        let other_vn = fd
-                            .obank()
-                            .get(op)
-                            .and_then(|o| o.get_in(1 - slot))
-                            .expect("INT_ADD other input");
-                        let other_is_const =
-                            fd.vbank().get(other_vn).map(|v| v.is_constant()).unwrap_or(false);
-                        let ov = match out_vn {
-                            Some(v) => v,
-                            None => continue,
-                        };
-                        if other_is_const {
-                            let other_off =
-                                fd.vbank().get(other_vn).expect("INT_ADD const").get_offset();
-                            let new_offset = spc.wrap_offset(cur_offset.wrapping_add(other_off));
-                            descend_into!(ov, new_offset, cur_traversals);
-                        } else {
-                            let moves_sp = fd.vbank().get(ov).is_some_and(|v| {
-                                *v.get_addr() == sp_addr && v.get_size() == stack_pointer.size as int4
-                            });
-                            let dynamic = if moves_sp { stacknode_flags::dynamic_stack } else { 0 };
-                            descend_into!(
-                                ov,
-                                cur_offset,
-                                cur_traversals | stacknode_flags::nonconstant_index | dynamic
-                            );
-                        }
-                    }
-                    OpCode::CPUI_SEGMENTOP => {
-                        // Check that the stackpointer comes in as the inner pointer.
-                        let in2 = fd.obank().get(op).and_then(|o| o.get_in(2));
-                        if in2 != Some(cur_vn) {
-                            continue;
-                        }
-                        // Treat output as having the same offset (fallthru to COPY).
-                        let ov = match out_vn {
-                            Some(v) => v,
-                            None => continue,
-                        };
-                        descend_into!(ov, cur_offset, cur_traversals);
-                    }
-                    OpCode::CPUI_INDIRECT | OpCode::CPUI_COPY => {
-                        let ov = match out_vn {
-                            Some(v) => v,
-                            None => continue,
-                        };
-                        descend_into!(ov, cur_offset, cur_traversals);
-                    }
-                    OpCode::CPUI_MULTIEQUAL => {
-                        let ov = match out_vn {
-                            Some(v) => v,
-                            None => continue,
-                        };
-                        descend_into!(ov, cur_offset, cur_traversals | stacknode_flags::multiequal);
-                    }
-                    OpCode::CPUI_LOAD => {
-                        // If ANY path had a traversal (non-constant ADD or MULTIEQUAL),
-                        // THIS path must too (the other elements have one path through).
-                        if cur_traversals != 0 {
-                            self.generate_load_guard(fd, cur_offset, op, spc);
-                        }
-                    }
-                    OpCode::CPUI_STORE => {
-                        // Make sure the STORE pointer comes from our path.
-                        let in1 = fd.obank().get(op).and_then(|o| o.get_in(1));
-                        if in1 == Some(cur_vn) {
-                            if cur_traversals != 0 {
-                                self.generate_store_guard(fd, cur_offset, op, spc);
-                                if let Some(guard) = self.store_guard.last_mut().filter(|g| g.op == op) {
-                                    guard.dynamic_stack =
-                                        cur_traversals & stacknode_flags::dynamic_stack != 0;
-                                }
-                            } else {
-                                // No traversals: the pointer is the stackpointer plus
-                                // a constant (possibly through an indirect).  Likely
-                                // resolved next heritage pass; keep the spacebaseptr
-                                // mark so the indirects don't get removed.
-                                fd.op_mark_spacebase_ptr(op);
+                while let Some(cur) = path.last_mut() {
+                    if cur.iter >= cur.descend.len() {
+                        path.pop();
+                        while path.is_empty() {
+                            let Some((slot, size, offset, traversals)) = spills.pop() else { break };
+                            if self.pointer_spills.contains(&(slot, size)) {
+                                continue;
+                            }
+                            self.pointer_spills.push((slot, size));
+                            let (offset, traversals) = states.walk((slot, size), (offset, traversals));
+                            let at = Address::new(Rc::clone(spc), slot);
+                            let reads: Vec<crate::context::VarnodeId> = fd
+                                .vbank()
+                                .iter_loc_size_addr(size, &at)
+                                .filter(|&r| fd.vbank().get(r).is_some_and(|v| !v.is_written() && !v.is_mark() && !v.has_no_descend()))
+                                .collect();
+                            for r in reads {
+                                let descend = fd.vbank().get(r).expect("spill read").descend_iter().collect();
+                                fd.vbank_mut().get_mut(r).expect("spill read").set_mark();
+                                marked_vn.push(r);
+                                path.push(StackNode { vn: r, offset, traversals, descend, iter: 0, spilled: true });
                             }
                         }
+                        continue;
                     }
-                    _ => {}
+                    let op = cur.descend[cur.iter];
+                    cur.iter += 1;
+                    let cur_vn = cur.vn;
+                    let cur_offset = cur.offset;
+                    let cur_traversals = cur.traversals;
+                    let cur_spilled = cur.spilled;
+
+                    let out_vn = fd.obank().get(op).and_then(|o| o.get_out());
+                    if let Some(ov) = out_vn {
+                        let marked = fd.vbank().get(ov).map(|v| v.is_mark()).unwrap_or(false);
+                        if marked {
+                            continue; // Don't revisit Varnodes
+                        }
+                    }
+                    let code = fd.obank().get(op).expect("discover: stale op").code();
+
+                    // Helper to push the next node onto the path (or flag unknown
+                    // stack storage if the output has no further descendants but
+                    // lands in a spacebase space).
+                    macro_rules! descend_into {
+                        ($outvn:expr, $newoff:expr, $newtrav:expr) => {{
+                            let ov = $outvn;
+                            let d: Vec<crate::context::OpId> =
+                                fd.vbank().get(ov).expect("descend_into: stale outvn").descend_iter().collect();
+                            if !d.is_empty() {
+                                fd.vbank_mut().get_mut(ov).expect("descend_into: mark outvn").set_mark();
+                                path.push(StackNode {
+                                    vn: ov,
+                                    offset: $newoff,
+                                    traversals: $newtrav,
+                                    descend: d,
+                                    iter: 0,
+                                    spilled: cur_spilled,
+                                });
+                                marked_vn.push(ov);
+                            } else if fd.vbank().get(ov).map(|v| v.get_space().get_type()).unwrap_or(spacetype::IPTR_CONSTANT)
+                                == spacetype::IPTR_SPACEBASE
+                            {
+                                unknown_stack_storage = true;
+                                if let Some(v) = fd.vbank().get(ov).filter(|v| Rc::ptr_eq(v.get_space(), spc)) {
+                                    spills.push((v.get_offset(), v.get_size(), $newoff, $newtrav));
+                                    states.meet((v.get_offset(), v.get_size()), ($newoff, $newtrav));
+                                    if !cur_spilled {
+                                        self.direct_spills.push(v.get_offset());
+                                    }
+                                }
+                            }
+                        }};
+                    }
+
+                    match code {
+                        OpCode::CPUI_INT_ADD => {
+                            let slot = fd.obank().get(op).expect("discover: stale op").get_slot(cur_vn);
+                            let other_vn = fd
+                                .obank()
+                                .get(op)
+                                .and_then(|o| o.get_in(1 - slot))
+                                .expect("INT_ADD other input");
+                            let other_is_const =
+                                fd.vbank().get(other_vn).map(|v| v.is_constant()).unwrap_or(false);
+                            let ov = match out_vn {
+                                Some(v) => v,
+                                None => continue,
+                            };
+                            if other_is_const {
+                                let other_off =
+                                    fd.vbank().get(other_vn).expect("INT_ADD const").get_offset();
+                                let new_offset = spc.wrap_offset(cur_offset.wrapping_add(other_off));
+                                descend_into!(ov, new_offset, cur_traversals);
+                            } else {
+                                let moves_sp = fd.vbank().get(ov).is_some_and(|v| {
+                                    *v.get_addr() == sp_addr && v.get_size() == stack_pointer.size as int4
+                                });
+                                let dynamic = if moves_sp { stacknode_flags::dynamic_stack } else { 0 };
+                                descend_into!(
+                                    ov,
+                                    cur_offset,
+                                    cur_traversals | stacknode_flags::nonconstant_index | dynamic
+                                );
+                            }
+                        }
+                        OpCode::CPUI_INT_OR => {
+                            // (kuna) `p | c` with constant `c` lies in `[p, p+c]` (absent
+                            // wraparound): GCC reads a spilled int's low byte through
+                            // `(fp+off)|3` on SPARC64. Which byte depends on the runtime low
+                            // bits of `p`, so it is an indexed access at `p`'s offset, and the
+                            // LOAD/STORE it reaches needs a guard. An unrefined guard covers
+                            // `[p, p+0x1000)` (`LoadGuard::establish_range`), so a larger `c`
+                            // could only guard slots it cannot reach.
+                            let small_const = fd
+                                .obank()
+                                .get(op)
+                                .and_then(|o| o.get_in(1 - o.get_slot(cur_vn)))
+                                .and_then(|v| fd.vbank().get(v))
+                                .is_some_and(|v| v.is_constant() && v.get_offset() < 0x1000);
+                            let ov = match out_vn {
+                                Some(v) if small_const => v,
+                                _ => continue,
+                            };
+                            descend_into!(ov, cur_offset, cur_traversals | stacknode_flags::nonconstant_index);
+                        }
+                        OpCode::CPUI_SEGMENTOP => {
+                            // Check that the stackpointer comes in as the inner pointer.
+                            let in2 = fd.obank().get(op).and_then(|o| o.get_in(2));
+                            if in2 != Some(cur_vn) {
+                                continue;
+                            }
+                            // Treat output as having the same offset (fallthru to COPY).
+                            let ov = match out_vn {
+                                Some(v) => v,
+                                None => continue,
+                            };
+                            descend_into!(ov, cur_offset, cur_traversals);
+                        }
+                        OpCode::CPUI_INDIRECT | OpCode::CPUI_COPY => {
+                            let ov = match out_vn {
+                                Some(v) => v,
+                                None => continue,
+                            };
+                            descend_into!(ov, cur_offset, cur_traversals);
+                        }
+                        OpCode::CPUI_MULTIEQUAL => {
+                            let ov = match out_vn {
+                                Some(v) => v,
+                                None => continue,
+                            };
+                            descend_into!(ov, cur_offset, cur_traversals | stacknode_flags::multiequal);
+                        }
+                        OpCode::CPUI_LOAD => {
+                            // If ANY path had a traversal (non-constant ADD or MULTIEQUAL),
+                            // THIS path must too (the other elements have one path through).
+                            if cur_traversals != 0 {
+                                let before = self.load_guard.len();
+                                self.generate_load_guard(fd, cur_offset, op, spc);
+                                if self.load_guard.len() > before {
+                                    if let Some(guard) = self.load_guard.last_mut() {
+                                        guard.through_spill = cur_spilled;
+                                    }
+                                }
+                            }
+                        }
+                        OpCode::CPUI_STORE => {
+                            // Make sure the STORE pointer comes from our path.
+                            let in1 = fd.obank().get(op).and_then(|o| o.get_in(1));
+                            if in1 == Some(cur_vn) && !cur_spilled {
+                                if cur_traversals != 0 {
+                                    self.generate_store_guard(fd, cur_offset, op, spc);
+                                    if let Some(guard) = self.store_guard.last_mut().filter(|g| g.op == op) {
+                                        guard.dynamic_stack =
+                                            cur_traversals & stacknode_flags::dynamic_stack != 0;
+                                    }
+                                } else {
+                                    // No traversals: the pointer is the stackpointer plus
+                                    // a constant (possibly through an indirect).  Likely
+                                    // resolved next heritage pass; keep the spacebaseptr
+                                    // mark so the indirects don't get removed.
+                                    fd.op_mark_spacebase_ptr(op);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
-        }
-        for vn in marked_vn {
-            if let Some(v) = fd.vbank_mut().get_mut(vn) {
-                v.clear_mark();
+            for vn in marked_vn.drain(..) {
+                if let Some(v) = fd.vbank_mut().get_mut(vn) {
+                    v.clear_mark();
+                }
             }
+            if !states.repeat() {
+                break;
+            }
+            for guard in self.load_guard.split_off(found.0) {
+                fd.op_clear_spacebase_ptr(guard.op);
+            }
+            self.pointer_spills.truncate(found.1);
+            self.direct_spills.truncate(found.2);
         }
         if unknown_stack_storage && check_free_stores {
             return self.protect_free_stores(fd, spc, free_stores);
@@ -5956,6 +6185,36 @@ impl Heritage {
         fd.op_destroy(op);
     }
 
+    /// (kuna) The last offset whose writes a LOAD guard forces.  A guard
+    /// found through a spilled pointer, in the pass that found it, with no
+    /// range from the value-set analysis, stops below the lowest slot above
+    /// its base that a stack pointer was spilled to: that slot is another
+    /// local, not the object the pointer addresses. In a devirtualized body
+    /// only a slot the walk reached without passing through a spill counts:
+    /// an interpreter's operand-stack slots hold pointers and values in turn,
+    /// so a slot a value is copied into from one is not a pointer.
+    fn spill_guard_maximum(&self, fd: &crate::funcdata::Funcdata, guard: &LoadGuard) -> uintb {
+        if !guard.through_spill || guard.is_range_locked() {
+            return guard.maximum_offset;
+        }
+        let direct = fd.kuna_body().policy.direct_spills;
+        self.pointer_spills
+            .iter()
+            .map(|&(slot, _)| slot)
+            .filter(|slot| !direct || self.direct_spills.contains(slot))
+            .filter(|&slot| slot > guard.minimum_offset)
+            .min()
+            .map_or(guard.maximum_offset, |slot| guard.maximum_offset.min(slot - 1))
+    }
+
+    /// (kuna) After the pass that found them, guards reached through a spill
+    /// force their full range, as the guard upstream finds after renaming.
+    fn end_spill_guards(&mut self) {
+        for guard in self.load_guard.iter_mut() {
+            guard.through_spill = false;
+        }
+    }
+
     /// Mark the boundary of artificial ops introduced by load guards (C++
     /// `Heritage::handleNewLoadCopies`, `heritage.cc:695`).
     ///
@@ -5967,6 +6226,7 @@ impl Heritage {
     /// the sink list is empty and this is the faithful early return.)
     fn handle_new_load_copies(&mut self, fd: &mut crate::funcdata::Funcdata) {
         if self.load_copy_ops.is_empty() {
+            self.end_spill_guards();
             return;
         }
         let mut copy_sinks = std::mem::take(&mut self.load_copy_ops);
@@ -5982,7 +6242,7 @@ impl Heritage {
                 load_ranges.insert_range(
                     Rc::clone(&guard.spc),
                     guard.minimum_offset,
-                    guard.maximum_offset,
+                    self.spill_guard_maximum(fd, guard),
                 );
             }
             for (spc, first, last) in &self.global_load_ranges {
@@ -6013,6 +6273,7 @@ impl Heritage {
             self.propagate_copy_away(fd, op);
         }
         self.load_reads.clear();
+        self.end_spill_guards();
         // (marks on the remaining artificial COPYs die with the local set.)
         // We have handled all the load guard COPY ops (list stays cleared).
     }
@@ -6127,8 +6388,8 @@ impl Heritage {
                 // records for STOREs/LOADs reached through a non-constant ADD or
                 // a MULTIEQUAL.  The store-guard set is the W7 `StackAffectingOps`
                 // cross-call test source.  The initial guard covers the whole
-                // space (`LoadGuard::set`); `analyze_new_load_guards` (option
-                // `loadguardrange`) refines it after renaming completes.
+                // space (`LoadGuard::set`); `analyze_new_load_guards` refines
+                // it after renaming completes.
                 if self.discover_indexed_stack_pointers(fd, &space, &mut free_stores, true) {
                     reprocess_stack_count += 1;
                     stack_space = Some(space.clone());
@@ -6219,9 +6480,7 @@ impl Heritage {
         super::kuna_renamereads::finish(fd, &mut self.rename_reads);
         self.guard_iops.clear();
         renamed?;
-        if super::kuna_loadguardreads::Reads::enabled(fd) {
-            self.place_load_guard_reads(fd);
-        }
+        self.place_load_guard_reads(fd);
         // (kuna w10-chainb-gap1) reprocessFreeStores: re-derive the STORE guards
         // now that this pass completed, dropping spurious INDIRECTs on STOREs
         // that turned out not to need a guard (only reached when discovery saw
@@ -6231,14 +6490,9 @@ impl Heritage {
             self.reprocess_free_stores(fd, &spc, &mut free_stores);
         }
         super::kuna_spillstoreguard::prune(fd, &self.spill_store_guards);
-        // (kuna) `option loadguardrange` — the upstream ValueSet range
-        // refinement of new LOAD/STORE guards (heritage.cc:2753-2754).  Off
-        // reproduces the pre-port behavior: every guard keeps the whole-space
-        // range and `step == 0`, so `MapState::addGuard` never sees an
-        // index bound.
-        if fd.get_arch().load_guard_range {
-            self.analyze_new_load_guards(fd);
-        }
+        // The upstream ValueSet range refinement of new LOAD/STORE guards
+        // (heritage.cc:2753-2754).
+        self.analyze_new_load_guards(fd);
         super::kuna_stackstoreguard::prune_indexed(
             fd,
             &self.store_guard,
@@ -6427,9 +6681,7 @@ mod tests {
                 addrspace_flags::hasphysical, 1, 1,
             ));
             manager.insert_space(register.clone()).unwrap();
-            let mut context = ArchContext::new(manager);
-            context.multi_reg_args = true;
-            let arch = Rc::new(context);
+            let arch = Rc::new(ArchContext::new(manager));
             let entry = Address::new(arch.manage().get_space_by_name("ram").unwrap().clone(), 0x1000);
             let mut fd = Funcdata::new("func", "func", arch, entry.clone(), 0x10000000, 0x40).unwrap();
             let block = build_cfg(&mut fd, 1, &[])[0];
@@ -6473,16 +6725,14 @@ mod tests {
         }
     }
 
-    fn entry_partition_fixture(big: bool, enabled: bool, wide: bool) -> (Funcdata, Address) {
+    fn entry_partition_fixture(big: bool, wide: bool) -> (Funcdata, Address) {
         let mut manager = build_manager();
         let register = Rc::new(AddrSpace::new(
             spacetype::IPTR_PROCESSOR, "register", big, 4, 1, 3,
             addrspace_flags::hasphysical, 1, 1,
         ));
         manager.insert_space(register.clone()).unwrap();
-        let mut context = ArchContext::new(manager);
-        context.multi_reg_args = enabled;
-        let arch = Rc::new(context);
+        let arch = Rc::new(ArchContext::new(manager));
         let entry = Address::new(arch.manage().get_space_by_name("ram").unwrap().clone(), 0x1000);
         let mut fd = Funcdata::new("func", "func", arch, entry, 0x10000000, 0x40).unwrap();
         let block = build_cfg(&mut fd, 1, &[])[0];
@@ -6509,7 +6759,7 @@ mod tests {
     #[test]
     fn entry_partition_reuses_slots_and_replaces_an_illegal_wide_input() {
         for big in [false, true] {
-            let (mut fd, addr) = entry_partition_fixture(big, true, false);
+            let (mut fd, addr) = entry_partition_fixture(big, false);
             let original = fd.new_varnode(8, &addr, None);
             fd.set_input_varnode(original).unwrap();
             let heritage = Heritage::new();
@@ -6531,15 +6781,15 @@ mod tests {
     }
 
     #[test]
-    fn entry_partition_preserves_off_locked_legal_wide_and_partial_inputs() {
-        for (enabled, wide, locked) in [(false, false, false), (true, true, false), (true, false, true)] {
-            let (mut fd, addr) = entry_partition_fixture(true, enabled, wide);
+    fn entry_partition_preserves_locked_legal_wide_and_partial_inputs() {
+        for (wide, locked) in [(true, false), (false, true)] {
+            let (mut fd, addr) = entry_partition_fixture(true, wide);
             fd.get_func_proto_mut().set_input_lock(locked);
             let value = Heritage::new().new_entry_input(&mut fd, 8, &addr).unwrap();
             assert!(fd.vbank().get(value).unwrap().is_input());
             assert_eq!(fd.vbank().get(value).unwrap().get_size(), 8);
         }
-        let (mut fd, addr) = entry_partition_fixture(true, true, false);
+        let (mut fd, addr) = entry_partition_fixture(true, false);
         let partial = fd.new_varnode(2, &addr, None);
         fd.set_input_varnode(partial).unwrap();
         assert!(Heritage::new().entry_partition(&fd, &addr, 8).is_none());
@@ -6550,7 +6800,7 @@ mod tests {
         for flags in [0,
             crate::varnode::varnode_flags::typelock, crate::varnode::varnode_flags::namelock,
             crate::varnode::varnode_flags::persist, crate::varnode::varnode_flags::addrtied] {
-            let (mut fd, addr) = entry_partition_fixture(true, true, false);
+            let (mut fd, addr) = entry_partition_fixture(true, false);
             let whole = fd.new_varnode(8, &addr, None);
             fd.set_input_varnode(whole).unwrap();
             if flags == 0 { fd.vbank_mut().get_mut(whole).unwrap().set_write_mask(); }
@@ -6558,7 +6808,7 @@ mod tests {
             assert!(Heritage::new().entry_partition(&fd, &addr, 8).is_none());
             assert!(fd.vbank().get(whole).unwrap().is_input());
         }
-        let (mut fd, addr) = entry_partition_fixture(true, true, false);
+        let (mut fd, addr) = entry_partition_fixture(true, false);
         let slot = fd.new_varnode(4, &addr, None);
         fd.set_input_varnode(slot).unwrap();
         fd.vbank_mut().get_mut(slot).unwrap().set_flags_pub(crate::varnode::varnode_flags::typelock);
@@ -6567,7 +6817,7 @@ mod tests {
 
     #[test]
     fn entry_partition_preserves_a_partially_locked_prototype() {
-        let (mut fd, addr) = entry_partition_fixture(true, true, false);
+        let (mut fd, addr) = entry_partition_fixture(true, false);
         for i in 0..2 {
             let piece = crate::fspec::ParameterPieces {
                 addr: Address::new(addr.get_space().unwrap().clone(), 0x20 + i as u64 * 4),
@@ -6583,7 +6833,7 @@ mod tests {
     #[test]
     fn guard_input_rewrites_existing_whole_and_tiles_complete_holes() {
         for big in [false, true] {
-            let (mut fd, addr) = entry_partition_fixture(big, true, false);
+            let (mut fd, addr) = entry_partition_fixture(big, false);
             let whole = fd.new_varnode(8, &addr, None);
             fd.set_input_varnode(whole).unwrap();
             let mut heritage = Heritage::new();
@@ -6709,6 +6959,130 @@ mod tests {
         assert_eq!(lm.iter().count(), 1);
         // size grew to at least 0x10
         assert!(lm.get(&key).unwrap().size >= 0x10);
+    }
+
+    /// The upstream `LocationMap::add` walk, without the held-element answers.
+    fn walk_add(map: &mut BTreeMap<Address, SizePass>, mut addr: Address, mut size: int4, mut pass: int4) -> (Address, int4, int4) {
+        let mut intersect = 0;
+        let mut cur = match map.range(..addr.clone()).next_back() {
+            Some((k, v)) => Some((k.clone(), *v)),
+            None => map.range(addr.clone()..).next().map(|(k, v)| (k.clone(), *v)),
+        };
+        if let Some((ck, cv)) = &cur {
+            if addr.overlap(0, ck, cv.size) == -1 {
+                cur = map
+                    .range((std::ops::Bound::Excluded(ck.clone()), std::ops::Bound::Unbounded))
+                    .next()
+                    .map(|(k, v)| (k.clone(), *v));
+            }
+        }
+        if let Some((ck, entry)) = cur {
+            let where_ = addr.overlap(0, &ck, entry.size);
+            if where_ != -1 {
+                if where_ + size <= entry.size {
+                    return (ck, if entry.pass < pass { 2 } else { 0 }, entry.size);
+                }
+                addr = ck.clone();
+                size += where_;
+                if entry.pass < pass {
+                    intersect = 1;
+                    pass = entry.pass;
+                }
+                map.remove(&ck);
+            }
+        }
+        while let Some((nk, nentry)) = map.range(addr.clone()..).next().map(|(k, v)| (k.clone(), *v)) {
+            let where_ = nk.overlap(0, &addr, size);
+            if where_ == -1 {
+                break;
+            }
+            if where_ + nentry.size > size {
+                size = where_ + nentry.size;
+            }
+            if nentry.pass < pass {
+                intersect = 1;
+                pass = nentry.pass;
+            }
+            map.remove(&nk);
+        }
+        map.insert(addr.clone(), SizePass { size, pass });
+        (addr, intersect, size)
+    }
+
+    /// Random adds, passes, refinement-style erase-and-split and clears give the
+    /// same answers and the same map with the held-element answers as without.
+    #[test]
+    fn location_map_add_agrees_with_the_walk() {
+        let mut m = build_manager();
+        m.insert_space(Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR,
+            "tiny",
+            false,
+            1,
+            1,
+            3,
+            addrspace_flags::hasphysical,
+            1,
+            1,
+        )))
+        .unwrap();
+        let ram = Rc::clone(m.get_space_by_name("ram").unwrap());
+        let uniq = Rc::clone(m.get_unique_space().unwrap());
+        let tiny = Rc::clone(m.get_space_by_name("tiny").unwrap());
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut held, mut walked) = (0, 0);
+        for _ in 0..300 {
+            let mut lm = LocationMap::new();
+            let mut reference: BTreeMap<Address, SizePass> = BTreeMap::new();
+            let mut pass = 0;
+            let mut prev = Address::new(Rc::clone(&ram), 0);
+            for _ in 0..400 {
+                match next() % 100 {
+                    0..=79 => {
+                        let addr = match next() % 10 {
+                            0..=4 => &prev + (next() % 4) as i64,
+                            5 | 6 => Address::new(Rc::clone(&ram), next() % 96),
+                            7 | 8 => Address::new(Rc::clone(&uniq), next() % 96),
+                            _ => Address::new(Rc::clone(&tiny), (next() % 40 + 232) % 256),
+                        };
+                        prev = addr.clone();
+                        let size = (next() % 12 + 1) as int4;
+                        let hit = lm.last.as_ref().and_then(|(k, e)| held_by(&addr, size, pass, k, e)).is_some()
+                            || lm.themap.get(&addr).and_then(|e| held_by(&addr, size, pass, &addr, e)).is_some();
+                        if hit { held += 1 } else { walked += 1 }
+                        let want = walk_add(&mut reference, addr.clone(), size, pass);
+                        assert_eq!(lm.add(addr, size, pass), want);
+                    }
+                    80..=87 => pass += 1,
+                    88..=97 if !reference.is_empty() => {
+                        let n = (next() as usize) % reference.len();
+                        let (key, entry) = reference.iter().nth(n).map(|(k, v)| (k.clone(), *v)).unwrap();
+                        let curpass = lm.find_pass(&key);
+                        lm.erase(&key);
+                        reference.remove(&key);
+                        let first = (next() % entry.size.max(1) as u64) as int4 + 1;
+                        let pieces = [(key.clone(), first.min(entry.size)), (&key + i64::from(first), entry.size - first)];
+                        for (at, sz) in pieces.into_iter().filter(|p| p.1 > 0) {
+                            let want = walk_add(&mut reference, at.clone(), sz, curpass);
+                            assert_eq!(lm.add(at, sz, curpass), want);
+                        }
+                    }
+                    98 => {
+                        lm.clear();
+                        reference.clear();
+                    }
+                    _ => {}
+                }
+                assert!(lm.themap == reference);
+            }
+        }
+        assert!(held > 10_000 && walked > 10_000, "held {held} walked {walked}");
     }
 
     // ---- TaskList ---------------------------------------------------------
@@ -7150,7 +7524,7 @@ mod tests {
             let mut h = Heritage::new();
             h.build_info_list(&fd);
             h.build_adt(&fd);
-            let mut stack = VariableStack::new();
+            let mut stack = VariableStack::default();
             match path {
                 "read" | "child" => {
                     append_overflowing_read(&mut fd, blocks[usize::from(path == "child")], &addr);
@@ -7681,6 +8055,54 @@ mod tests {
     // level pushes the Varnode unchanged plus a `None` filler and advances
     // recnum by one — the 2-1 mapping must stay aligned across a 3-piece record
     // whose middle position is consumed exactly.
+    #[test]
+    fn join_padding_is_a_constant_read_and_never_a_written_location() {
+        for write in [false, true] {
+            let mut fd = build_fd_with_join();
+            let blocks = build_cfg(&mut fd, 1, &[]);
+            let ram = ram(&fd);
+            let constant = fd.get_arch().manage().get_constant_space().unwrap().clone();
+            let pieces = [vstore(&ram, 0x40, 4), vstore(&constant, 0, 4), vstore(&ram, 0x50, 8)];
+            let join = fd.get_arch().manage().find_add_join(&pieces, 0).unwrap();
+            let unified = join.get_unified();
+            let address = Address::new(unified.space.clone().unwrap(), unified.offset);
+            let h = Heritage::new();
+            if write {
+                let (_, value) = make_marker(&mut fd, blocks[0], TOpCode::CPUI_COPY, &address, 16, 1);
+                h.split_join_write(&mut fd, value, &join);
+            } else {
+                let (op, _) = make_marker(&mut fd, blocks[0], TOpCode::CPUI_COPY, &Address::new(ram.clone(), 0x100), 16, 1);
+                let value = fd.new_varnode(16, &address, None);
+                fd.op_set_input(op, value, 0).unwrap();
+                h.split_join_read(&mut fd, value, &join);
+            }
+            let mut fields = Vec::new();
+            let mut padding_read = false;
+            for (_, id) in fd.obank().iter_all() {
+                let op = fd.obank().get(id).unwrap();
+                if let Some(out) = op.get_out() {
+                    let value = fd.vbank().get(out).unwrap();
+                    assert!(!value.is_constant());
+                    if write && matches!(value.get_addr().get_offset(), 0x40 | 0x50) {
+                        fields.push((value.get_addr().get_offset(), value.get_size()));
+                    }
+                }
+                if !write && op.code() == TOpCode::CPUI_PIECE {
+                    padding_read |= (0..op.num_input()).any(|slot| {
+                        fd.vbank().get(op.get_in(slot).unwrap()).is_some_and(|v|
+                            v.is_constant() && v.get_size() == 4 && v.get_offset() == 0)
+                    });
+                }
+            }
+            if write {
+                fields.sort_unstable();
+                assert_eq!(fields, vec![(0x40, 4), (0x50, 8)]);
+            } else {
+                assert!(padding_read);
+            }
+        }
+    }
+
     #[test]
     fn w10_proto_cluster_split_join_level_equal_piece_fast_path() {
         let mut fd = build_fd_with_join();

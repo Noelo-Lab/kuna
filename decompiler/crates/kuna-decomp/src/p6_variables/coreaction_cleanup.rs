@@ -34,7 +34,7 @@
 //! | `ActionMarkIndirectOnly` | `"markindirectonly"` | `rule_onceperfunc` | `data.markIndirectOnly()` (stub) |
 //! | `ActionMergeAdjacent` | `"mergeadjacent"` | `rule_onceperfunc` | `merge.mergeAdjacent()` (stub) |
 //! | `ActionMergeType` | `"mergetype"` | `rule_onceperfunc` | `merge.mergeByDatatype(beginLoc,endLoc)` (stub) |
-//! | `ActionHideShadow` | `"hideshadow"` | `rule_onceperfunc` | `coreaction.cc:4976` (option `hideshadow`) |
+//! | `ActionHideShadow` | `"hideshadow"` | `rule_onceperfunc` | `coreaction.cc:4976` |
 //! | `ActionCopyMarker` | `"copymarker"` | `rule_onceperfunc` | `merge.markInternalCopies()` (stub) |
 //! | `ActionNameVars` | `"namevars"` | `rule_onceperfunc` | `coreaction.cc:3076` (stub) |
 //! | `ActionSetCasts` | `"setcasts"` | `rule_onceperfunc` | `coreaction.cc:2812` (stub) |
@@ -731,6 +731,11 @@ fn base_explicit(data: &Funcdata, vn: crate::context::VarnodeId, mut maxref: int
     };
     {
         let dop = data.obank().get(def).expect("baseExplicit: stale def");
+        if crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(data, def)
+            || crate::p3_dataflow::kuna_stackalloc::is_scoped_address_capture(data, def)
+        {
+            return -1;
+        }
         if dop.is_marker() {
             return -1;
         }
@@ -1135,6 +1140,7 @@ impl Action for ActionMarkImplied {
         // each leaf as implied (if its cover permits) or explicit.
         let mut count = 0;
         let stores = StoreBlocks::new(data);
+        let memory_ops = crate::kuna_memoryguard::memory_ops(data);
         // C++ iterates beginLoc()..endLoc(); iter_loc() is the loc-set order.
         let seeds: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
         for (i, seed) in seeds.into_iter().enumerate() {
@@ -1157,7 +1163,7 @@ impl Action for ActionMarkImplied {
                 if idx == descs.len() {
                     // All descendants traced -> classify vncur.
                     count += 1; // will be marked explicit or implied
-                    if check_implied_cover(&mut *data, vncur, &stores) {
+                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops) {
                         // Merge::markImplied — the input cover-dirtying is
                         // load-bearing: Cover::rebuild walks forward through
                         // implied consumers, so an operand's Cover only grows to
@@ -1481,12 +1487,17 @@ fn is_possible_alias(
 ///
 /// The crossing arm compares byte ranges (`is_possible_alias`); the
 /// `inflateTest` arm asks the merge pass (`Merge::inflate_test`).
-fn check_implied_cover(data: &mut Funcdata, vn: crate::context::VarnodeId, stores: &StoreBlocks) -> bool {
+fn check_implied_cover(
+    data: &mut Funcdata,
+    vn: crate::context::VarnodeId,
+    stores: &StoreBlocks,
+    memory_ops: &[crate::context::OpId],
+) -> bool {
     let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
         Some(d) => d,
         None => return true,
     };
-    let opc = data.obank().get(def).expect("checkImpliedCover: stale def").code();
+    let load = crate::bitfield::pull::printed_load(data, def);
 
     // Refresh `vn`'s Cover (C++ `getCover()` lazily calls `updateCover`).  The
     // merge pass allocates the Cover (calcCover); if none was allocated, the
@@ -1497,17 +1508,18 @@ fn check_implied_cover(data: &mut Funcdata, vn: crate::context::VarnodeId, store
     }
     let has_cover = data.vbank().get(vn).map(|v| v.cover().is_some()).unwrap_or(false);
 
-    if opc == OpCode::CPUI_LOAD && has_cover {
+    if let Some(load) = load.filter(|_| has_cover) {
         // Check for loads crossing stores.
         let load_space_off = data
             .obank()
-            .get(def)
+            .get(load)
             .and_then(|o| o.get_in(0))
             .and_then(|s| data.vbank().get(s))
             .map(|s| s.get_offset())
             .unwrap_or(0);
-        let load_ptr = data.obank().get(def).and_then(|o| o.get_in(1));
-        let load_size = data.vbank().get(vn).map(|v| v.get_size()).unwrap_or(1);
+        let load_ptr = data.obank().get(load).and_then(|o| o.get_in(1));
+        let load_size = data.obank().get(load).and_then(|o| o.get_out())
+            .and_then(|v| data.vbank().get(v)).map_or(1, |v| v.get_size());
         let store_ops = data.vbank().get(vn).and_then(|v| v.cover()).map(|c| stores.within(c)).unwrap_or_default();
         for storeop in store_ops {
             let sop = match data.obank().get(storeop) {
@@ -1557,14 +1569,14 @@ fn check_implied_cover(data: &mut Funcdata, vn: crate::context::VarnodeId, store
             }
         }
     }
-    if opc == OpCode::CPUI_LOAD && has_cover
+    if load.is_some() && has_cover
         && crate::p6_variables::kuna_stackloadcover::crosses_write(data, vn)
     {
         return false;
     }
     // (kuna `indexaliasguard global`) a load stays ahead of a store to a global
     // it may read; see [`crate::p3_dataflow::kuna_indexaliasguard`].
-    if opc == OpCode::CPUI_LOAD
+    if load.is_some()
         && has_cover
         && crate::p3_dataflow::kuna_indexaliasguard::load_crosses_global_store(data, vn)
     {
@@ -1578,13 +1590,11 @@ fn check_implied_cover(data: &mut Funcdata, vn: crate::context::VarnodeId, store
     // (kuna syscallregs) a system call's error flag reads like the call it
     // follows, so it is printed ahead of any later call as well.
     if (data.obank().get(def).map(|o| o.is_call()).unwrap_or(false)
-        || opc == OpCode::CPUI_LOAD
+        || load.is_some()
         || crate::kuna_syscallregs::is_error_flag(data, def))
         && has_cover
     {
-        for callop in crate::kuna_syscallregs::memory_calls(data).into_iter()
-            .chain(crate::kuna_x64syscall::memory_calls(data))
-        {
+        for &callop in memory_ops {
             let (blk, point) = op_cover_pair(data, callop);
             if data.vbank().get(vn).and_then(|v| v.cover())
                 .is_some_and(|c| c.contain(blk, point, 2))
@@ -1644,12 +1654,11 @@ fn check_implied_cover(data: &mut Funcdata, vn: crate::context::VarnodeId, store
         let n = o.num_input();
         (0..n).filter_map(|i| o.get_in(i)).collect()
     };
-    // (kuna) foldcallretphi: a call output reaches the arm above only because
+    // (kuna) foldcallret: a call output reaches the arm above only because
     // `foldcallret` let it through `base_explicit`, and what it collides with is
     // usually the call's own INDIRECT effect on an operand -- see
     // `kuna_foldcallretphi` for why that collision is not a reason to refuse.
-    let self_effect_ok = data.get_arch().fold_call_ret_phi
-        && data.get_arch().fold_call_returns
+    let self_effect_ok = data.get_arch().fold_call_returns
         && data.obank().get(def).map(|o| o.is_call()).unwrap_or(false)
         && crate::kuna_callretfold::call_output_foldable(data, vn);
     let use_op = if self_effect_ok { data.lone_descend(vn) } else { None };
@@ -1949,8 +1958,11 @@ impl Action for ActionMergeType {
         // Drive `Merge::merge_by_datatype` over the loc-ordered Varnode slice
         // (`beginLoc()..endLoc()`) via the persistent `covermerge`.
         let range: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
+        let policy = data.get_arch().type_merge;
+        let slots = policy == crate::kuna_typemerge::TypeMerge::Evident
+            && crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data);
         data.with_covermerge(|merge, data| {
-            let _ = merge.merge_by_datatype(data, &range);
+            let _ = merge.merge_by_datatype_as(data, &range, policy, slots);
         });
         0
     }
@@ -1992,12 +2004,6 @@ impl Action for ActionHideShadow {
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:4976 — ActionHideShadow::apply
-        //
-        // (kuna) option `hideshadow`: OFF reproduces the historical stub exactly
-        // (no walk, no change), ON runs the upstream body.
-        if !data.get_arch().hide_shadow {
-            return 0;
-        }
         self.base.count += crate::kuna_hideshadow::hide_shadow_copies(data);
         0
     }
@@ -2630,6 +2636,7 @@ fn name_local_highs_angr(data: &mut Funcdata) {
     // (C++ `ProtoStoreSymbol::setInput` did this at recovery time; the kuna
     // `ProtoStoreInternal` does not, so it is done here before the walk).
     data.link_proto_params();
+    crate::kuna_paramareaslot::map(data);
 
     // C++ `ActionNameVars::apply` (coreaction.cc:3065) opens with
     // `getScopeLocal()->recoverNameRecommendationsForSymbols()`.  Its

@@ -124,6 +124,8 @@ mod kuna_framepool;
 pub(crate) mod kuna_frameflow;
 pub mod kuna_framereplay;
 mod kuna_thumbframes;
+mod kuna_sparcprologue;
+mod kuna_callresume;
 pub(crate) use kuna_framecache::ArmFrames;
 pub mod kuna_ptrentry;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
@@ -200,6 +202,7 @@ struct GapDecoder<'a> {
     code_space: Rc<AddrSpace>,
     exec_ranges: &'a [(u64, u64)],
     prior_partition: Option<&'a Listing>,
+    measure_encoded_len: bool,
     /// `vma -> Some(insn)` on a good decode, `vma -> None` on an undecodable byte
     /// (so a re-probe is cached too).
     cache: BTreeMap<u64, Option<Rc<ProbedInsn>>>,
@@ -270,15 +273,31 @@ impl LinearRun {
 /// A speculatively-decoded instruction (the gap-probe analog of [`crate::listing::Insn`]).
 #[derive(Clone, PartialEq, Eq)]
 struct ProbedInsn {
+    /// Traversal and occupied bytes, including executed delay slots.
     len: u32,
+    /// Width of the first encoding for section-slot admission.
+    encoded_len: u32,
     kind: FlowKind,
     is_call: bool,
     is_terminal: bool,
+    /// All outgoing branch edges require resumption from this instruction's call.
+    post_call_branches: bool,
     fall_through: Option<u64>,
     flows: Vec<u64>,
+    call_count: usize,
     mnemonic: Rc<str>,
     operands: String,
     reusable: Option<Rc<crate::listing::kuna_decodereuse::ReusableDecode>>,
+}
+
+impl ProbedInsn {
+    fn calls(&self) -> &[u64] {
+        &self.flows[..self.call_count]
+    }
+
+    fn branches(&self) -> &[u64] {
+        &self.flows[self.call_count..]
+    }
 }
 
 impl<'a> GapDecoder<'a> {
@@ -289,6 +308,7 @@ impl<'a> GapDecoder<'a> {
     ) -> Self {
         GapDecoder {
             translate, code_space, exec_ranges, prior_partition: None, cache: BTreeMap::new(),
+            measure_encoded_len: translate.translate_base().section_instruction_stride.is_some() && translate.may_have_delay_slots(),
             spare: None, frame_instructions: None, memo: None, full_capture: None, keep_ops: true,
             frame_probe: false, prologue_starts: None, straight_line: None, scratch: Decoded::default(), mnemonics: Vec::new(),
             visited: HashSet::new(), worklist: Vec::new(), linear_run: None, linear_events: VecDeque::new(),
@@ -366,10 +386,13 @@ impl<'a> GapDecoder<'a> {
         }
     }
 
-    fn recorded(&self, at: u64) -> Rc<ProbedInsn> {
+    fn recorded_instruction(&self, at: u64) -> Option<&Rc<ProbedInsn>> {
         self.cache.get(&at).and_then(Option::as_ref)
             .or_else(|| self.frame_instructions.as_ref().and_then(|insns| insns.get(&at)))
-            .cloned().expect("validated instruction has a decode record")
+    }
+
+    fn recorded(&self, at: u64) -> Rc<ProbedInsn> {
+        self.recorded_instruction(at).cloned().expect("validated instruction has a decode record")
     }
 
     /// The shared memo's record for `vma`, in this decoder's form.
@@ -377,12 +400,18 @@ impl<'a> GapDecoder<'a> {
         let memo = Rc::clone(self.memo.as_ref().filter(|_| !self.keep_ops)?);
         let (translate, space) = (self.translate, Rc::clone(&self.code_space));
         memo.recall(translate, &space, vma, |m| {
-            Rc::new(ProbedInsn {
-                len: m.len, kind: m.flow.kind, is_call: m.flow.is_call, is_terminal: m.flow.is_terminal,
+            if !self.frame_probe && kuna_callresume::candidate(m.flow, m.fall_through, m.flows.len() > m.call_count) {
+                return None;
+            }
+            Some(Rc::new(ProbedInsn {
+                // The memo only certifies lifts confined to this instruction.
+                len: m.len, encoded_len: m.len, kind: m.flow.kind, is_call: m.flow.is_call, is_terminal: m.flow.is_terminal,
+                post_call_branches: false,
                 fall_through: m.fall_through, flows: m.flows.to_vec(), mnemonic: self.intern_mnemonic(m.mnemonic),
+                call_count: m.call_count,
                 operands: m.operands.to_string(), reusable: Some(Rc::clone(m.reusable)),
-            })
-        })
+            }))
+        }).flatten()
     }
 
     fn intern_mnemonic(&mut self, text: &str) -> Rc<str> {
@@ -398,6 +427,12 @@ impl<'a> GapDecoder<'a> {
 
     fn decode_uncached(&mut self, vma: u64) -> Option<Rc<ProbedInsn>> {
         if !self.in_exec(vma) { return None; }
+        // Measure in the incoming context, before the lift applies any commits.
+        // Without delay slots the lift already returns the encoded length.
+        let encoded_len = if self.measure_encoded_len {
+            let addr = kuna_base::address::Address::new(Rc::clone(&self.code_space), vma);
+            self.translate.instruction_length(&addr).ok().and_then(|len| u32::try_from(len).ok()).filter(|&len| len != 0)
+        } else { None };
         let mut reusable = if let Some(capture) = &mut self.full_capture {
             crate::listing::kuna_decodereuse::capture(self.translate, vma, &self.code_space,
                 &mut self.scratch, capture, self.keep_ops).ok()?
@@ -407,10 +442,14 @@ impl<'a> GapDecoder<'a> {
         };
         if self.scratch.len == 0 { return None; }
         let c = crate::listing::classify::classify(&self.scratch.ops, vma, self.scratch.len);
+        let call_count = c.calls().len();
+        let post_call_branches = !self.frame_probe
+            && kuna_callresume::candidate(c.flow, c.fall_through, !c.branches().is_empty())
+            && kuna_callresume::all_branches_after_call(&self.scratch.ops);
         if let (Some(memo), Some(certified)) = (self.memo.as_ref().filter(|_| !self.keep_ops), &reusable) {
             let decoded = &self.scratch;
             if let Some(shared) = memo.keep(vma, certified.context(), decoded.len, c.flow, c.fall_through,
-                &c.flows, &decoded.mnemonic, &decoded.operands) {
+                &c.flows, call_count, &decoded.mnemonic, &decoded.operands) {
                 reusable = Some(shared);
             }
         }
@@ -418,23 +457,30 @@ impl<'a> GapDecoder<'a> {
         let mnemonic = self.intern_mnemonic(&text);
         self.scratch.mnemonic = text;
         let decoded = &self.scratch;
+        // The traversal extent is a conservative upper bound if a separate
+        // length could not be obtained.
+        let encoded_len = encoded_len.unwrap_or(decoded.len);
         if let Some(mut spare) = self.spare.take() {
             let record = Rc::get_mut(&mut spare).expect("retired record is exclusively owned");
             record.len = decoded.len;
+            record.encoded_len = encoded_len;
             record.kind = c.flow.kind;
             record.is_call = c.flow.is_call;
             record.is_terminal = c.flow.is_terminal;
+            record.post_call_branches = post_call_branches;
             record.fall_through = c.fall_through;
             record.flows.clone_from(&c.flows);
+            record.call_count = call_count;
             record.mnemonic = mnemonic;
             record.operands.clone_from(&decoded.operands);
             record.reusable = reusable;
             Some(spare)
         } else {
             Some(Rc::new(ProbedInsn {
-                len: decoded.len, kind: c.flow.kind, is_call: c.flow.is_call,
+                len: decoded.len, encoded_len, kind: c.flow.kind, is_call: c.flow.is_call,
                 is_terminal: c.flow.is_terminal, fall_through: c.fall_through,
-                flows: c.flows, mnemonic, operands: decoded.operands.clone(), reusable,
+                post_call_branches,
+                flows: c.flows, call_count, mnemonic, operands: decoded.operands.clone(), reusable,
             }))
         }
     }
@@ -566,7 +612,7 @@ fn check_valid_subroutine(
     gap_lo: u64,
     gap_hi: u64,
 ) -> Option<BTreeSet<u64>> {
-    check_valid_subroutine_with_policy(decoder, listing, entry, gap_lo, gap_hi, false)
+    check_valid_subroutine_with_policy(decoder, listing, entry, gap_lo, gap_hi, false, None)
         .map(|(body, _adds_info)| body)
 }
 
@@ -577,7 +623,7 @@ fn check_valid_subroutine_strict(
     gap_lo: u64,
     gap_hi: u64,
 ) -> Option<BTreeSet<u64>> {
-    check_valid_subroutine_with_policy(decoder, listing, entry, gap_lo, gap_hi, true)
+    check_valid_subroutine_with_policy(decoder, listing, entry, gap_lo, gap_hi, true, None)
         .map(|(body, _adds_info)| body)
 }
 
@@ -629,6 +675,7 @@ fn check_valid_subroutine_with_policy(
     gap_lo: u64,
     gap_hi: u64,
     strict: bool,
+    required_entry: Option<u64>,
 ) -> Option<(BTreeSet<u64>, bool)> {
     let mut body = std::mem::take(&mut decoder.visited);
     let mut worklist = std::mem::take(&mut decoder.worklist);
@@ -659,6 +706,9 @@ fn check_valid_subroutine_with_policy(
     worklist.push(prefix.end);
     let accepted = follow_subroutine(
         decoder, listing, gap_lo, gap_hi, strict, prefix, flags, &mut body, &mut worklist);
+    // A padding run can terminate before reaching the classified destination.
+    // Check the actual instruction starts before materializing a rejected suffix.
+    let accepted = accepted.filter(|_| required_entry.is_none_or(|at| prefix.contains(at) || body.contains(&at)));
     let result = accepted.map(|corroborated| (
         prefix.addresses().chain(body.iter().copied()).collect(), corroborated));
     decoder.visited = body;
@@ -711,7 +761,7 @@ fn follow_subroutine(
             // Outside the gap: if it is decoded code, "adds info"; otherwise (data /
             // undecoded outside the gap) it is a bad flow target → reject.
             if listing.is_instruction_start(vma) {
-                // (kuna `armfuncmode`) A Thumb walk cannot reach code the
+                // (kuna) A Thumb walk cannot reach code the
                 // function symbols state is A32 without an exchange.
                 if thumb_walk && listing.in_a32_symbol_extent(vma) {
                     return None;
@@ -761,7 +811,7 @@ fn follow_subroutine(
         if insn.is_terminal {
             extend_linear = false;
             did_terminate = true;
-            if !decoder.frame_probe {
+            if !decoder.frame_probe && (!insn.is_call || insn.branches().is_empty()) {
                 continue;
             }
         }
@@ -776,35 +826,43 @@ fn follow_subroutine(
         let mut event = RunEvent {
             addr: vma, branches: Vec::new(), adds_info: false, corroborated: false,
         };
-        for &target in &insn.flows {
+        for &target in insn.calls() {
             if !decoder.in_exec(target) {
                 if speculative.contains(&vma) {
                     continue 'follow;
                 }
                 return None; // flow leaves the executable image (`!memory.contains`)
             }
-            if insn.is_call {
-                // Upstream: "calls always add info".
+            // Upstream: "calls always add info".
+            corroborated = true;
+            event.corroborated = true;
+            if !strict || listing.is_instruction_start(target) {
+                adds_info = true;
+                event.adds_info = true;
+            }
+        }
+        if insn.post_call_branches {
+            continue;
+        }
+        for &target in insn.branches() {
+            if !decoder.in_exec(target) {
+                if speculative.contains(&vma) {
+                    continue 'follow;
+                }
+                return None; // flow leaves the executable image (`!memory.contains`)
+            }
+            // Upstream: "jumps must jump to existing code".
+            if listing.is_instruction_start(target) {
                 corroborated = true;
                 event.corroborated = true;
-                if !strict || listing.is_instruction_start(target) {
-                    adds_info = true;
-                    event.adds_info = true;
-                }
-            } else {
-                // Upstream: "jumps must jump to existing code".
-                if listing.is_instruction_start(target) {
-                    corroborated = true;
-                    event.corroborated = true;
-                }
-                if extend_linear { event.branches.push(target); }
-                if speculative.contains(&vma) {
-                    speculative.insert(target);
-                } else {
-                    speculative.remove(&target);
-                }
-                worklist.push(target); // branch target → intra-routine successor
             }
+            if extend_linear { event.branches.push(target); }
+            if speculative.contains(&vma) {
+                speculative.insert(target);
+            } else {
+                speculative.remove(&target);
+            }
+            worklist.push(target); // branch target → intra-routine successor
         }
         if extend_linear {
             let fall = vma.checked_add(u64::from(insn.len));
@@ -851,13 +909,13 @@ fn follow_subroutine(
 /// Bails (returns empty) unless there are ≥ [`MINIMUM_FUNCTION_COUNT`] discovered
 /// functions AND ≥ 1 decoded instruction (Ghidra's `funcCount` /
 /// `getNumInstructions()` gate), or if no fingerprint reaches the threshold.
-/// `aifstrict` (GH-299) adds the structural rejects in [`kuna_aifstrict`]: the gap
+/// `aif strict` (GH-299) adds the structural rejects in [`kuna_aifstrict`]: the gap
 /// cursor slides to the next 4-byte boundary instead of the next byte, probing only
-/// an aligned address or a hole's first byte. `aifcorroborate` (GH-313) restores
+/// an aligned address or a hole's first byte. `aif precise` (GH-313) also restores
 /// upstream's second fingerprint test in [`kuna_aifcorroborate`]: an accept must
 /// either add information or match a prologue 50 discovered functions share.
-/// `aifnoppad` (GH-299) keeps every entry off padding and zero fill in [`kuna_aifnoppad`],
-/// and `aifpoolslide` (GH-299) keeps it off literal-pool words in [`kuna_aifpoolslide`].
+/// [`kuna_aifnoppad`] (GH-299) keeps every entry off padding and zero fill, and
+/// `aifpoolslide` (GH-299) keeps it off literal-pool words in [`kuna_aifpoolslide`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_aif(
     listing: &Listing,
@@ -867,11 +925,10 @@ pub fn run_aif(
     aifstrict: bool,
     aifcorroborate: bool,
     aifbracket: Option<&kuna_aifbracket::BracketEvidence>,
-    aifnoppad: bool,
     aifpoolslide: Option<&kuna_decomp::architecture::Architecture>,
 ) -> Vec<u64> {
     run_aif_sharing(listing, translate, code_space, exec_ranges, aifstrict, aifcorroborate, aifbracket,
-        aifnoppad, aifpoolslide, None)
+        aifpoolslide, None)
 }
 
 /// [`run_aif`] over decodes shared through `memo`.
@@ -884,7 +941,6 @@ pub(crate) fn run_aif_sharing(
     aifstrict: bool,
     aifcorroborate: bool,
     aifbracket: Option<&kuna_aifbracket::BracketEvidence>,
-    aifnoppad: bool,
     aifpoolslide: Option<&kuna_decomp::architecture::Architecture>,
     memo: Option<&Rc<crate::listing::kuna_decodememo::DecodeMemo>>,
 ) -> Vec<u64> {
@@ -893,7 +949,7 @@ pub(crate) fn run_aif_sharing(
     let mut decoder = GapDecoder::new(translate, code_space, exec_ranges);
     decoder.share(memo);
     let policy = GapWalk {
-        strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: aifnoppad,
+        strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: true,
         poolslide,
     };
     aif_candidates(listing, listing, &mut decoder, policy, &BTreeMap::new(), None, None)
@@ -909,7 +965,6 @@ pub(crate) fn run_aif_after_frames(
     aifstrict: bool,
     aifcorroborate: bool,
     aifbracket: Option<&kuna_aifbracket::BracketEvidence>,
-    aifnoppad: bool,
     aifpoolslide: Option<&kuna_decomp::architecture::Architecture>,
     mut straight_line: Option<&mut BTreeSet<u64>>,
     memo: Option<&Rc<crate::listing::kuna_decodememo::DecodeMemo>>,
@@ -921,7 +976,7 @@ pub(crate) fn run_aif_after_frames(
     decoder.prior_partition = Some(prior);
     decoder.straight_line = straight_line.is_some().then(BTreeSet::new);
     let policy = GapWalk {
-        strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: aifnoppad,
+        strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: true,
         poolslide,
     };
     let entries = aif_candidates(listing, listing, &mut decoder, policy, &BTreeMap::new(), None, None);
@@ -947,10 +1002,9 @@ fn run_aif_with_decoder(
     aifstrict: bool,
     aifcorroborate: bool,
     aifbracket: Option<&kuna_aifbracket::BracketEvidence>,
-    aifnoppad: bool,
 ) -> Vec<u64> {
     let gap_walk = GapWalk {
-        strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: aifnoppad,
+        strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: false,
         poolslide: None,
     };
     aif_candidates(listing, listing, decoder, gap_walk, &BTreeMap::new(), None, None)
@@ -964,6 +1018,27 @@ struct GapWalk<'e> {
     bracket: Option<&'e kuna_aifbracket::BracketEvidence>,
     noppad: bool,
     poolslide: Option<(&'e kuna_decomp::architecture::Architecture, Rc<AddrSpace>)>,
+}
+
+/// Disjoint inclusive byte ranges, keyed by their last byte. A candidate slot may
+/// start inside an old instruction or contain the start of one.
+#[derive(Default)]
+struct ClaimedCode(BTreeMap<u64, u64>);
+
+impl ClaimedCode {
+    fn overlaps(&self, first: u64, last: u64) -> bool {
+        self.0.range(first..).next().is_some_and(|(_, &start)| start <= last)
+    }
+
+    fn insert(&mut self, mut first: u64, mut last: u64) {
+        while let Some((&end, &start)) = self.0.range(first.saturating_sub(1)..).next() {
+            if start > last.saturating_add(1) { break; }
+            self.0.remove(&end);
+            first = first.min(start);
+            last = last.max(end);
+        }
+        self.0.insert(last, first);
+    }
 }
 
 /// Frame-prefix probes skip claimed spans and gaps containing no frame roots.
@@ -995,15 +1070,40 @@ fn aif_candidates(
     if !hist.values().any(|&c| c >= FINGERPRINT_THRESHOLD) {
         return Vec::new();
     }
+    let sparc_v9 = roots.is_none() && kuna_sparcprologue::is_v9(decoder);
 
     let mut accepted: BTreeSet<u64> = BTreeSet::new();
-    let mut claimed: BTreeSet<u64> = BTreeSet::new();
+    let mut claimed = ClaimedCode::default();
 
     // Walk every undefined gap: `first_undefined_after(start)` returns the next
     // undefined executable VMA. Probe it, then advance past whatever we resolved
     // (the accepted body, or one byte on a reject) and continue.
     let mut frame_spans = frames.iter().peekable();
-    let mut cursor = listing.first_undefined_after(0);
+    let stride = decoder.translate.translate_base().section_instruction_stride
+        .filter(|_| listing.has_section_origins());
+    if stride.is_some() {
+        // Multiple direct targets may decode overlapping instructions. A short
+        // inner instruction cannot release bytes of an enclosing instruction,
+        // even across a section boundary.
+        for (&at, insn) in listing.instructions() {
+            if insn.len > 0 {
+                claimed.insert(at, at.saturating_add(u64::from(insn.len - 1)));
+            }
+        }
+    }
+    let mut cursor = if stride.is_some() {
+        listing.first_undefined_at_or_after(0)
+    } else {
+        listing.first_undefined_after(0)
+    };
+    // Touching or overlapping decoder windows describe one set of available
+    // bytes. Only an actual section boundary restarts the grid.
+    let restricted = (decoder.exec_ranges != listing.exec_ranges()).then(|| {
+        crate::listing::xrefs::range_union(decoder.exec_ranges.iter().copied()
+            .filter(|&(lo, hi)| lo < hi).collect())
+    });
+    let windows = restricted.as_deref();
+    let mut section_start = 0;
     let mut scan_end = 0;
     let mut gap_hi = u64::MAX;
     while let Some(gap_start) = cursor {
@@ -1025,36 +1125,85 @@ fn aif_candidates(
         // are legitimate.
         if gap_start >= scan_end {
             gap_hi = listing.next_instruction_start_after(gap_start).unwrap_or(u64::MAX);
-            let exec_hi = listing.exec_ranges().iter()
-                .find(|&&(lo, hi)| lo <= gap_start && gap_start < hi)
-                .map(|&(_, hi)| hi).expect("undefined address belongs to an executable range");
-            scan_end = gap_hi.min(exec_hi);
+            // The listing owns the section boundaries. A caller may restrict
+            // speculative decoding to disjoint windows within that listing.
+            let Some((base, section_end)) = listing.range_containing_or_after(gap_start) else { break };
+            let mut end = section_end;
+            if let Some(windows) = windows {
+                let Some((lo, hi)) = next_window(windows, gap_start) else { break };
+                if gap_start < lo {
+                    cursor = listing.first_undefined_at_or_after(lo);
+                    continue;
+                }
+                end = end.min(hi);
+            }
+            section_start = base;
+            scan_end = gap_hi.min(end);
         }
         if roots.is_some_and(|roots| roots.range(gap_start..gap_hi).next().is_none()) {
             cursor = if gap_hi == u64::MAX { None } else { listing.first_undefined_after(gap_hi) };
             continue;
         }
 
-        // (kuna, `aifstrict`) The cursor slides to the next instruction-alignment
+        // (kuna, `aif strict`) The cursor slides to the next instruction-alignment
         // boundary rather than the next byte, and only an aligned address or a
         // hole's first byte is a candidate at all.
-        let mut advanced = if aifstrict {
-            kuna_aifstrict::next_probe_after(gap_start, gap_hi)
+        let (allowed, mut advanced) = if let Some(width) = stride {
+            section_probe(section_start, gap_start, scan_end, width)
+        } else if aifstrict {
+            (kuna_aifstrict::probe_allowed(listing, gap_start),
+             kuna_aifstrict::next_probe_after(gap_start, gap_hi))
         } else {
-            gap_start.saturating_add(1)
+            (true, gap_start.saturating_add(1))
         };
-        let probe_here = (!aifstrict || kuna_aifstrict::probe_allowed(listing, gap_start))
-            && listing.is_undefined(gap_start) && !claimed.contains(&gap_start);
+        let last = stride.map_or(gap_start, |width| gap_start.saturating_add(u64::from(width.get() - 1)));
+        // A trained fingerprint can have the right total length while its first
+        // instruction exceeds the slot. Check before classifying or walking the body.
+        let probe_here = allowed && listing.is_undefined(gap_start) && !claimed.overlaps(gap_start, last)
+            && stride.is_none_or(|width| decoder.probe(gap_start).is_some_and(|insn| insn.encoded_len <= width.get()));
         // (kuna, `aifnoppad`) No entry starts on filler: filler in front of a known
         // function or zero fill is not probed, and an accept moves past padding.
         let filler = match &mut padding {
-            Some(runs) if probe_here => runs.classify(listing, decoder, gap_start),
+            Some(runs) if probe_here => runs.classify(listing, decoder, gap_start, stride.is_some()),
             _ => kuna_aifnoppad::Filler::No,
         };
         if probe_here && filler != kuna_aifnoppad::Filler::Refuse {
+            let entry_allowed = |decoder: &GapDecoder, at| stride.is_none_or(|width| {
+                let slot_available = if (gap_start..scan_end).contains(&at) {
+                    section_probe(section_start, at, scan_end, width).0
+                } else {
+                    at < gap_hi && entry_fits_slot(listing, at, width, windows)
+                };
+                slot_available && !claimed.overlaps(at, at.saturating_add(u64::from(width.get() - 1)))
+                    && decoder.recorded_instruction(at).is_some_and(|insn| insn.encoded_len <= width.get())
+            });
+            let pool_end = literals.as_ref().and_then(|lits| lits.run_end(gap_start));
+            // A padding suffix has the same destination as the whole run. Check it
+            // before constructing its body, unless a literal pool supplies the entry.
+            let padding_entry = match (pool_end, filler) {
+                (None, kuna_aifnoppad::Filler::Before(at)) => Some(at),
+                _ => None,
+            };
+            let probe = if (pool_end.is_none() && filler == kuna_aifnoppad::Filler::Blocked)
+                || padding_entry.is_some_and(|at| !entry_allowed(decoder, at)) {
+                Probe::Reject
+            } else {
+                let trained = probe_gap_start(decoder, listing, &hist, gap_start, gap_hi, aifcorroborate, padding_entry);
+                if matches!(trained, Probe::Reject) && sparc_v9 && padding_entry.is_none()
+                    && kuna_sparcprologue::v9_entry(decoder, gap_start, scan_end)
+                    && !claimed.overlaps(gap_start, gap_start + 11)
+                {
+                    match check_valid_subroutine_with_policy(decoder, listing, gap_start, gap_start, gap_hi, false, None) {
+                        Some((body, true)) => Probe::Accept(body),
+                        _ => trained,
+                    }
+                } else {
+                    trained
+                }
+            };
             // (kuna, `aifbracket`) A fragment of the enclosing known function is
-            // refused but, like an `aifcorroborate` refusal, consumes its body.
-            let probe = match probe_gap_start(decoder, listing, &hist, gap_start, gap_hi, aifcorroborate) {
+            // refused but, like an `aif precise` refusal, consumes its body.
+            let probe = match probe {
                 Probe::Accept(body) if bracket.is_some_and(|evidence| {
                     kuna_aifbracket::rejects(listing, decoder, evidence, gap_start, &body)
                 }) => Probe::Uncorroborated(body),
@@ -1063,8 +1212,7 @@ fn aif_candidates(
             // (kuna, `aifpoolslide`) A candidate on a literal-pool word plants its
             // accept on the code after the pool; it is refused, consuming its body,
             // when that is data, and rejected when its body never decoded there.
-            let pool_end = literals.as_ref().and_then(|lits| lits.run_end(gap_start));
-            let probe = match (probe, pool_end) {
+            let mut probe = match (probe, pool_end) {
                 (Probe::Accept(body), Some(end))
                     if !literals.as_ref().is_some_and(|l| l.may_plant(end)) =>
                 {
@@ -1075,36 +1223,50 @@ fn aif_candidates(
                 (_, Some(_)) => Probe::Reject,
                 (probe, None) => probe,
             };
-            if let (Some(lits), Probe::Accept(body) | Probe::Uncorroborated(body)) = (&mut literals, &probe) {
-                lits.add_body(listing, decoder, body);
+            let mut entry = pool_end.or(padding_entry).unwrap_or(gap_start);
+            if let Probe::Accept(body) = &mut probe {
+                if roots.is_none() && entry == gap_start {
+                    if let Some(prefix) = kuna_sparcprologue::prefix(decoder, listing, &claimed, entry) {
+                        body.extend([prefix, prefix + 4]);
+                        entry = prefix;
+                    }
+                }
+            }
+            // A pool, padding run or reconstructed prologue can move the entry.
+            // Check that new slot before either outcome claims the body.
+            if entry != gap_start && !matches!(probe, Probe::Reject) && !entry_allowed(decoder, entry) {
+                probe = Probe::Reject;
+            }
+            if let Probe::Accept(body) | Probe::Uncorroborated(body) = &probe {
+                if let Some(lits) = &mut literals {
+                    lits.add_body(listing, decoder, body);
+                }
+                for &at in body {
+                    // Without a declared slot width retain the ordinary start-only policy.
+                    let last = stride.map_or(at, |_| at.saturating_add(u64::from(decoder.recorded(at).len - 1)));
+                    claimed.insert(at, last);
+                }
+                advanced = body.last().copied().unwrap_or(gap_start).saturating_add(1);
             }
             match probe
             {
                 Probe::Accept(body) => {
-                    let entry = match (pool_end, filler) {
-                        (Some(end), _) => end,
-                        (None, kuna_aifnoppad::Filler::Before(at)) if body.contains(&at) => at,
-                        _ => gap_start,
-                    };
                     if let Some(bodies) = &mut bodies {
                         bodies.insert(entry, body.iter().copied().filter(|&at| at >= entry)
                             .map(|at| (at, decoder.recorded(at))).collect());
                     }
-                    if decoder.straight_line.is_some() {
-                        let reached: Vec<u64> = body.iter().filter_map(|&at| decoder.probe(at))
-                            .flat_map(|insn| {
-                                let taken = (insn.kind == FlowKind::ConditionalBranch).then(|| insn.flows.clone());
-                                insn.fall_through.into_iter().chain(taken.into_iter().flatten())
-                            })
-                            .collect();
-                        decoder.straight_line.as_mut().unwrap().extend(reached);
+                    if let Some(mut reached) = decoder.straight_line.take() {
+                        for insn in body.iter().filter_map(|&at| decoder.probe(at)) {
+                            reached.extend(insn.fall_through);
+                            if insn.kind == FlowKind::ConditionalBranch {
+                                reached.extend(insn.branches());
+                            }
+                        }
+                        decoder.straight_line = Some(reached);
                     }
                     accepted.insert(entry);
-                    let body_max = body.iter().copied().max().unwrap_or(gap_start);
-                    advanced = body_max.saturating_add(1);
-                    claimed.extend(body);
                 }
-                // (kuna, `aifcorroborate`) An uncorroborated candidate is refused
+                // (kuna, `aif precise`) An uncorroborated candidate is refused
                 // as an ENTRY but still consumes its body. Without that, refusing
                 // an accept hands the cursor back to the interior of the same hole
                 // and it accepts a worse candidate deeper inside — measured on the
@@ -1114,9 +1276,6 @@ fn aif_candidates(
                     if let Some(refused) = &mut decoder.straight_line {
                         refused.extend(body.iter().copied());
                     }
-                    let body_max = body.iter().copied().max().unwrap_or(gap_start);
-                    advanced = body_max.saturating_add(1);
-                    claimed.extend(body);
                 }
                 Probe::Reject => {}
             }
@@ -1126,7 +1285,7 @@ fn aif_candidates(
         cursor = if advanced > gap_start && advanced < scan_end {
             Some(advanced)
         } else {
-            listing.first_undefined_after(advanced.saturating_sub(1))
+            listing.first_undefined_at_or_after(advanced)
                 .filter(|&next| next > gap_start)
         };
     }
@@ -1134,7 +1293,36 @@ fn aif_candidates(
     accepted.into_iter().collect()
 }
 
-/// The outcome of one gap-start probe. `Uncorroborated` is `aifcorroborate`'s
+/// First sorted, disjoint decoder window containing or following `at`.
+fn next_window(windows: &[(u64, u64)], at: u64) -> Option<(u64, u64)> {
+    windows.get(windows.partition_point(|&(_, hi)| hi <= at)).copied()
+}
+
+fn entry_fits_slot(
+    listing: &Listing,
+    at: u64,
+    width: core::num::NonZeroU32,
+    windows: Option<&[(u64, u64)]>,
+) -> bool {
+    let Some((base, mut end)) = listing.range_containing_or_after(at) else { return false };
+    if let Some(windows) = windows {
+        let Some((lo, hi)) = next_window(windows, at) else { return false };
+        if at < lo { return false; }
+        end = end.min(hi);
+    }
+    // A backward prologue can be in a different undefined gap.
+    let gap_end = listing.next_instruction_start_after(at).unwrap_or(u64::MAX);
+    at >= base && listing.is_undefined(at) && section_probe(base, at, end.min(gap_end), width).0
+}
+
+/// Membership and next probe, bounded so adjacent sections restart at their own origin.
+fn section_probe(base: u64, at: u64, end: u64, stride: core::num::NonZeroU32) -> (bool, u64) {
+    let width = u64::from(stride.get());
+    let offset = (at - base) % width;
+    (offset == 0 && end - at >= width, at.saturating_add(width - offset).min(end))
+}
+
+/// The outcome of one gap-start probe. `Uncorroborated` is `aif precise`'s
 /// refusal and exists as its own variant because it is not a plain `Reject`: the
 /// candidate DID disassemble into a valid subroutine, so the cursor must still
 /// consume its body rather than fall back into it.
@@ -1148,7 +1336,7 @@ enum Probe {
 /// fingerprint to match a ≥-threshold histogram entry, and run the valid-subroutine
 /// check.
 ///
-/// `aifcorroborate` (GH-313) additionally applies upstream's SECOND fingerprint
+/// `aif precise` (GH-313) additionally applies upstream's SECOND fingerprint
 /// test here, which is the only frame where both of its inputs exist: the
 /// `startCount` histogram hit computed just above, and the corroboration flag the
 /// validity walk returns. See [`kuna_aifcorroborate`].
@@ -1159,6 +1347,7 @@ fn probe_gap_start(
     gap_start: u64,
     gap_hi: u64,
     aifcorroborate: bool,
+    required_entry: Option<u64>,
 ) -> Probe {
     let Some(fp) = decoder.fingerprint(gap_start) else { return Probe::Reject };
     let count = hist.get(&fp).copied().unwrap_or(0);
@@ -1166,7 +1355,7 @@ fn probe_gap_start(
         return Probe::Reject;
     }
     let Some((body, corroborated)) =
-        check_valid_subroutine_with_policy(decoder, listing, gap_start, gap_start, gap_hi, false)
+        check_valid_subroutine_with_policy(decoder, listing, gap_start, gap_start, gap_hi, false, required_entry)
     else {
         return Probe::Reject;
     };
@@ -1183,6 +1372,11 @@ pub(crate) fn validate_pointer_targets(
     exec_ranges: &[(u64, u64)],
     candidates: impl IntoIterator<Item = u64>,
 ) -> Vec<u64> {
+    let candidates: Vec<u64> =
+        candidates.into_iter().filter(|&target| listing.is_undefined(target)).collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
     let mut decoder = GapDecoder::new(translate, code_space, exec_ranges);
     let hist = build_fingerprint_histogram(listing, &mut decoder);
     if !hist.values().any(|&count| count >= FINGERPRINT_THRESHOLD) {
@@ -1192,7 +1386,7 @@ pub(crate) fn validate_pointer_targets(
     let mut accepted = BTreeSet::new();
     let mut claimed = BTreeSet::new();
     for target in candidates {
-        if !listing.is_undefined(target) || claimed.contains(&target) {
+        if claimed.contains(&target) {
             continue;
         }
         let Some(fp) = decoder.fingerprint(target) else { continue };
@@ -1225,7 +1419,7 @@ pub fn raw_arm_prologue_seeds(
     arch: &kuna_decomp::architecture::Architecture, translate: &dyn Translate,
     code_space: Rc<AddrSpace>, exec_ranges: &[(u64, u64)],
 ) -> Vec<u64> {
-    raw_arm_frames(file, listing, arch, translate, code_space, exec_ranges, false, None).roots
+    raw_arm_frames(&crate::kuna_imageview::ObjectView::new(file), listing, arch, translate, code_space, exec_ranges, false, None).roots
 }
 
 pub fn raw_thumb_prologue_seeds(
@@ -1242,7 +1436,7 @@ pub fn raw_thumb_prologue_seeds(
 /// that recovery; reference walks (`capture_xrefs`) keep replayable p-code.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_arm_frames(
-    file: &object::File,
+    view: &dyn crate::kuna_imageview::ImageView,
     listing: &Listing,
     arch: &kuna_decomp::architecture::Architecture,
     translate: &dyn Translate,
@@ -1251,8 +1445,7 @@ pub(crate) fn raw_arm_frames(
     capture_xrefs: bool,
     memo: Option<&Rc<crate::listing::kuna_decodememo::DecodeMemo>>,
 ) -> ArmFrames {
-    use object::read::Object;
-    if file.architecture() != object::Architecture::Arm {
+    if view.architecture() != object::Architecture::Arm {
         return ArmFrames::default();
     }
 
@@ -1276,18 +1469,33 @@ pub(crate) fn raw_arm_frames(
     // `claimed` body-dedup sees a real function's entry before any prologue-shaped
     // byte-pair in its interior.
     let mut candidates: BTreeSet<u64> = BTreeSet::new();
-    for (sec_addr, _sec_hi, data) in crate::entry::executable_sections(file) {
+    let mut scan = |sec_addr: u64, data: &[u8]| {
         // Snap to the first even (2-byte-aligned) VMA in the section, then stride
         // by two; the mode-aware matcher additionally requires ARM word alignment.
         let mut off = (sec_addr as usize) & 1;
         while off + 1 < data.len() {
             let vma = sec_addr + off as u64;
             if listing.is_undefined(vma)
-                && kuna_armprologue::matches(little, arch, &decoder.code_space, vma, &data, off)
+                && kuna_armprologue::matches(little, arch, &decoder.code_space, vma, data, off)
             {
                 candidates.insert(vma);
             }
             off += 2;
+        }
+    };
+    match view.object() {
+        Some(file) => {
+            for (sec_addr, _sec_hi, data) in crate::entry::executable_sections(file) {
+                scan(sec_addr, &data);
+            }
+        }
+        None => {
+            for region in view.regions().into_iter().filter(|r| r.code) {
+                let data = region.byte_slice();
+                if !data.is_empty() {
+                    scan(region.address, data);
+                }
+            }
         }
     }
     decoder.prologue_starts = Some(Rc::new(candidates.clone()));
@@ -1309,14 +1517,14 @@ pub(crate) fn raw_arm_frames(
             (start, decoder.probe(start).unwrap().len)
         }).collect();
         claimed.extend(spans.iter().copied());
-        if arch.analysis_aif || capture_xrefs {
+        if arch.analysis_aif.enabled() || capture_xrefs {
             frames.validated(vma, spans, &mut decoder);
         } else {
             frames.validated_body(vma, spans);
         }
     }
 
-    if arch.analysis_aif && !accepted.is_empty() && listing.function_count() >= MINIMUM_FUNCTION_COUNT {
+    if arch.analysis_aif.enabled() && !accepted.is_empty() && listing.function_count() >= MINIMUM_FUNCTION_COUNT {
         let policy = kuna_framepool::policy(arch, Rc::clone(&decoder.code_space));
         let replacements = frames.reconcile(listing, listing, &mut decoder, &accepted, &[], policy);
         accepted.retain(|root| !replacements.contains_key(root));
@@ -1341,7 +1549,7 @@ pub(crate) fn arm_frame_prefixes(
     translate: &dyn Translate,
     code_space: Rc<AddrSpace>,
 ) -> BTreeMap<u64, u64> {
-    if !arch.analysis_aif || roots.is_empty() || corpus.function_count() < MINIMUM_FUNCTION_COUNT {
+    if !arch.analysis_aif.enabled() || roots.is_empty() || corpus.function_count() < MINIMUM_FUNCTION_COUNT {
         return BTreeMap::new();
     }
     let context = frame_context.map(|scope| scope.probe_original())
@@ -1635,6 +1843,20 @@ mod tests {
     }
 
     #[test]
+    fn section_grid_restarts_at_each_executable_section() {
+        let stride = core::num::NonZeroU32::new(6).unwrap();
+        assert_eq!(section_probe(0x1000, 0x1000, 0x100b, stride), (true, 0x1006));
+        assert_eq!(section_probe(0x1000, 0x1002, 0x100b, stride), (false, 0x1006));
+        assert_eq!(section_probe(0x1000, 0x1006, 0x100b, stride), (false, 0x100b));
+        assert_eq!(section_probe(0x1000, 0x1006, 0x100c, stride), (true, 0x100c));
+        assert_eq!(section_probe(0x100b, 0x100b, 0x1020, stride), (true, 0x1011));
+        assert_eq!(section_probe(0x100b, 0x1011, 0x1020, stride), (true, 0x1017));
+        assert_eq!(section_probe(u64::MAX - 5, u64::MAX - 5, u64::MAX, stride), (false, u64::MAX));
+        assert_eq!(section_probe(u64::MAX - 6, u64::MAX - 6, u64::MAX, stride), (true, u64::MAX));
+        assert_eq!(section_probe(u64::MAX - 2, u64::MAX - 1, u64::MAX, stride), (false, u64::MAX));
+    }
+
+    #[test]
     fn pass_identity_wiring() {
         let p = AggressiveInstructionFinderPass;
         assert_eq!(p.id(), "aif");
@@ -1702,6 +1924,7 @@ mod tests {
             fall_through: Some(addr + 4),
             flow: Default::default(),
             flows: Vec::new(),
+            call_count: 0,
             mnemonic: mnemonic.to_string().into(),
             operands: String::new(),
             pcode: None,

@@ -62,6 +62,13 @@ use ghidra_sim::{
     ParsedDoc, SessionTrace, QUERY_COMMAND_IDS,
 };
 
+#[test]
+fn ghidra_sim_cli_oracle_resolves_small_ppc32_imports_at_load() {
+    let binary = repo_root().join("decompiler/crates/kuna-cli/tests/fixtures/ppc32-pic-abi.elf");
+    let oracle = SimOracle::bootstrap(&binary);
+    assert_eq!(oracle.prog.function_named_at(0x1800).as_deref(), Some("extra"));
+}
+
 /// One driven ghidra-mode session over a vendored ELF.
 struct SessionRun {
     oracle: SimOracle,
@@ -556,7 +563,13 @@ const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // 0x272a/0x2731, then write 0x6288 before 0x6278 as the binary does at
 // 0x2738/0x273f. The former early 0x6278 assignment and global reread become
 // one local capture; the extra line preserves the actual memory-write order.
-const PIN_FAILLOG_C_LINES: [usize; 3] = [281, 34, 92];
+// sub_3ad0 92 -> 91 with `dedupitetail latch` on by default: the `--root` scan's
+// two copies of `i < argc` join into one latch, so the loop is one `do` loop with
+// the option tests inside instead of a `while( true )` nested in it.
+// sub_2620 279 -> 305 and sub_3ad0 91 -> 102 with `typemerge evident` by
+// default: values the upstream merge joined only because they share a type
+// print as locals of their own, and each new local adds a declaration line.
+const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 34, 102];
 // Tokens Java's `getC()` cleaner REWRITES (`IllegalCharCppTransformer`).
 // Phase 3 measured 57/10/24 (whole rendered declarators like
 // `"unsigned long *"` as single `<type>` tokens, received by scripts/exports
@@ -587,7 +600,7 @@ const PIN_FAILLOG_VARDECL_UNRESOLVED: [usize; 3] = [0, 0, 0];
 // call or return), cached per callee entry for the whole run, and skipped
 // entirely for a function with fewer than two calls — so +243 DISTINCT decoded
 // instructions is the union of the probed prologues in this session, not
-// per-decompile growth.  Flipping `option calleedeadarg off` restores 1314/801.
+// per-decompile growth.
 // (kuna `calleepreserves`, DIV-124) RAISED the total 1613 -> 1862 and left the
 // DISTINCT count at 1044, unmoved.  That pairing is the whole justification: the
 // call-guard seam takes the same bounded body walk, but without
@@ -612,14 +625,27 @@ const PIN_FAILLOG_VARDECL_UNRESOLVED: [usize; 3] = [0, 0, 0];
 // circuits before any decode, so `calltrampoline off` is the 1862 this pin held
 // before the option existed.
 // (kuna `calleereadarg`) RAISED the total 2121 -> 2142 and left the DISTINCT
-// count at 1044, unmoved, with every rendered pin above it unchanged. The option
+// count at 1044, unmoved, with every rendered pin above it unchanged. The rule
 // asks the bounded entry walk of each function's OWN body (one with a call to
 // extend), to tell a variadic caller by its register-save prologue, and the
 // walk is a cache miss for an entry no earlier caller probed. No new
-// instruction address is read. Measured both arms on this tree: the option off
-// by default gives 2121.
-const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2142;
-const PIN_FAILLOG_DECODED_INSTS: usize = 1044;
+// instruction address is read.
+// (kuna `passthrough`) RAISED the total 2142 -> 2146 and the DISTINCT count
+// 1044 -> 1048, with every rendered pin above it unchanged. A callee that
+// stated nothing is now read by its body, and its direct calls' targets are
+// walked too (`reads_through_calls`): four instructions of a target no earlier
+// probe reached.
+// (kuna `dedupitetail latch`) RAISED the total 2146 -> 2382 and left the DISTINCT
+// count at 1048, unmoved. sub_3ad0's joined `--root` loop still prints a goto
+// inside it, so the function is decompiled a second time without the join to
+// compare gotos (the joined form keeps fewer), and that second decompile re-asks
+// the p-code of instructions this session had already decoded.
+// (kuna `callkeep`) RAISED the total 2382 -> 2388 and the DISTINCT count
+// 1048 -> 1049, with every rendered pin above it unchanged. A callee whose own
+// walk stopped at a returning call has its call tree read, past those calls,
+// until a body writes the return storage: one instruction no earlier probe read.
+const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2388;
+const PIN_FAILLOG_DECODED_INSTS: usize = 1049;
 // Whole-session getMappedSymbols traffic: Phase 2 pinned this at 0 (the
 // providers did not exist); Phase 3 pins the real query-through traffic —
 // every distinct global address the pipeline probes, answered once (holes and
@@ -628,7 +654,12 @@ const PIN_FAILLOG_DECODED_INSTS: usize = 1044;
 // strrchr and __ctype_b_loc recur after flushNative; strcmp,
 // __explicit_bzero_chk and fseeko are queried once. The rendered-C and
 // instruction-query pins above stay unchanged.
-const PIN_FAILLOG_GETMAPPED_TOTAL: u64 = 1455;
+// (kuna `tailcalljump` import stubs) RAISED the total 1455 -> 1530, with every
+// rendered and instruction-query pin above unchanged. A conditional jump in a
+// function with no declared extent asks whether its target is a known function
+// entry, an import stub it would call, and each target no earlier probe asked
+// is one query. A target that is not an entry is never decoded.
+const PIN_FAILLOG_GETMAPPED_TOTAL: u64 = 1530;
 
 /// The CLI arm of the differential runs `formatstring off` and `libcnames off`,
 /// like for like with the wire session (see `PIN_FAILLOG_DIFF_FLOOR`).
@@ -1620,4 +1651,114 @@ fn ghidra_sim_home_slot_store_survives_a_declared_callee() {
     let c = &run.docs[0].c_text;
     assert!(c.contains("local_res18[0] = worker_proc;"), "the store into the home slot is gone:\n{c}");
     assert!(c.contains("consume(local_res18);"), "the call is not passed the slot by name:\n{c}");
+}
+
+/// Java sends a component ordinal for a bitfield, including fields sharing a byte.
+fn host_bitfields(oracle: &mut SimOracle, name: &str, fields: &[(&str, i64, i64, i64)]) -> u64 {
+    use kuna_base::address::ATTRIB_FIRST;
+    use kuna_base::marshal::{ATTRIB_ID, ATTRIB_METATYPE, ATTRIB_NAME, ATTRIB_OFFSET, ATTRIB_SIZE};
+    use kuna_decomp::prettyprint::ids::{ELEM_BITFIELD, ELEM_TYPE};
+
+    let host = oracle.prog.arch().types().find_by_name(name).unwrap().unwrap();
+    let id = host.get_unsized_id().unwrap();
+    let mut body = Vec::new();
+    let mut e = PackedEncode::new(&mut body);
+    e.open_element(&ELEM_TYPE);
+    e.write_string(&ATTRIB_NAME, name.as_bytes());
+    e.write_unsigned_integer(&ATTRIB_ID, id);
+    e.write_string(&ATTRIB_METATYPE, b"struct");
+    e.write_signed_integer(&ATTRIB_SIZE, i64::from(host.get_size()));
+    for (ordinal, &(name, offset, first, width)) in fields.iter().enumerate() {
+        e.open_element(&ELEM_BITFIELD);
+        e.write_string(&ATTRIB_NAME, name.as_bytes());
+        e.write_signed_integer(&ATTRIB_ID, ordinal as i64);
+        e.write_signed_integer(&ATTRIB_OFFSET, offset);
+        e.write_signed_integer(&ATTRIB_FIRST, first);
+        e.write_signed_integer(&ATTRIB_SIZE, width);
+        e.open_element(&ELEM_TYPE);
+        e.write_string(&ATTRIB_METATYPE, b"uint");
+        e.write_signed_integer(&ATTRIB_SIZE, 4);
+        e.close_element(&ELEM_TYPE);
+        e.close_element(&ELEM_BITFIELD);
+    }
+    e.close_element(&ELEM_TYPE);
+    oracle.type_overrides.insert(name.to_owned(), body);
+    id
+}
+
+fn assert_bitfield_token(payload: &[u8], owner: &str, id: u64, ordinal: i64) {
+    use kuna_base::marshal::{ATTRIB_ID, ATTRIB_NAME};
+    use kuna_decomp::prettyprint::ids::{ATTRIB_OFF, ELEM_BITFIELD};
+    let mut prefix = Vec::new();
+    let mut e = PackedEncode::new(&mut prefix);
+    e.open_element(&ELEM_BITFIELD);
+    e.write_string(&ATTRIB_NAME, owner.as_bytes());
+    e.write_unsigned_integer(&ATTRIB_ID, id);
+    e.write_signed_integer(&ATTRIB_OFF, ordinal);
+    assert!(payload.windows(prefix.len()).any(|w| w == prefix), "{owner} component {ordinal}");
+}
+
+#[test]
+fn host_bitfield_read_emits_its_member_and_component_ordinal() {
+    let binary = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/dwarf_bitfields_x86_64.o");
+    let mut id = 0;
+    let run = run_session_with(&binary, &["get_c"], |oracle| {
+        id = host_bitfields(oracle, "spill", &[("a", 0, 0, 6), ("c", 0, 6, 4), ("d", 1, 2, 6)]);
+    });
+    let body = &run.docs[0].c_text;
+    assert!(body.contains("->c"), "{body}");
+    assert_bitfield_token(&run.payloads[0], "spill", id, 1);
+    assert_eq!(run.payloads[0], run.repeat_payload, "bitfield recovery changed after flush");
+}
+
+#[test]
+fn whole_object_read_and_store_select_the_nested_bitfield() {
+    let binary = repo_root().join("tests/fixtures/bitfield-byte-pull/nested-dwarf4.o");
+    let mut id = 0;
+    let cases = [
+        ("nested_wide", "returnp->inner.flag"),
+        ("change_wide", "p->inner.flag="),
+        ("nested_value_wide", "returnp.inner.flag"),
+        ("first_read", "returnp->inner.flag"),
+        ("first_write", "p->inner.flag="),
+        ("indexed_read", "returnp[i].inner.flag"),
+        ("returned_read", "returnsnapshotp.inner.w.flag"),
+        ("wrapped_value", "returnp.inner.w.flag"),
+        ("small_return", "returnsmall_snapshotp.w.flag"),
+        ("saved_return", ".flag"),
+        ("shared_pointer", "p->inner"),
+        ("saved_fields", "p->inner"),
+        ("narrowed", "shortsnapshotp.first"),
+        ("saved_wrapper", ".w.flag"),
+    ];
+    let names: Vec<_> = cases.iter().map(|(name, _)| *name).collect();
+    let run = run_session_with(&binary, &names, |oracle| {
+        id = host_bitfields(oracle, "Inner", &[("low", 0, 0, 2), ("flag", 0, 2, 1), ("high", 0, 3, 29)]);
+    });
+    for (i, doc) in run.docs.iter().enumerate() {
+        let text = doc.c_text.replace(['(', ')', ' '], "");
+        assert!(text.contains(cases[i].1), "{}", doc.c_text);
+        if cases[i].0 == "narrowed" {
+            continue;
+        }
+        assert_bitfield_token(&run.payloads[i], "Inner", id, 1);
+        match cases[i].0 {
+            "saved_return" => assert_eq!(doc.c_text.matches("observe(").count(), 1, "{}", doc.c_text),
+            "shared_pointer" => assert_bitfield_token(&run.payloads[i], "Inner", id, 0),
+            "saved_wrapper" => {
+                assert_eq!(doc.c_text.matches("small_snapshot(").count(), 1, "{}", doc.c_text);
+                assert!(!doc.c_text.contains("(Wrap)") && !doc.c_text.contains("(Inner)"), "{}", doc.c_text);
+            }
+            "saved_fields" => {
+                assert_bitfield_token(&run.payloads[i], "Inner", id, 0);
+                let (reads, after_store) = text.split_once("p->inner.w.flag=n;").expect(&doc.c_text);
+                let (assignment, reads) = reads.split_once("=&p->inner.w;").expect(&doc.c_text);
+                let pointer = assignment.lines().last().unwrap();
+                assert!(reads.contains(&format!("={pointer}->low;")), "{}", doc.c_text);
+                assert!(reads.contains(&format!("={pointer}->flag;")), "{}", doc.c_text);
+                assert!(after_store.contains("return"), "{}", doc.c_text);
+            }
+            _ => {}
+        }
+    }
 }

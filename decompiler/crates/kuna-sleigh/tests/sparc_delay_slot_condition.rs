@@ -2,13 +2,14 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use kuna_base::{address::Address, error::KunaResult, space::AddrSpace};
+use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
 use kuna_sleigh::{
     emulate::{BreakTableCallBack, Emulate, EmulatePcodeCache},
     globalcontext::ContextInternal,
     loadimage::LoadImage,
     memstate::{MemoryHashOverlay, MemoryState},
     sleigh::Sleigh,
-    translate::Translate,
+    translate::{PcodeEmit, Translate},
 };
 
 struct Bytes(Vec<u8>);
@@ -33,6 +34,21 @@ impl LoadImage for Bytes {
     }
 }
 
+fn sparc(bits: u32, first: u32, slot: u32) -> Sleigh {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let sla = std::fs::read(root.join(format!(
+        "specs/Ghidra/Processors/Sparc/data/languages/SparcV9_{bits}.sla"
+    )))
+    .unwrap();
+    let bytes = [first, slot, 0x01000000, 0x01000000, 0x01000000]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    let mut sleigh = Sleigh::new(Box::new(Bytes(bytes)), Box::new(ContextInternal::new()));
+    sleigh.initialize_from_sla(&sla).unwrap();
+    sleigh
+}
+
 struct Machine {
     emulator: EmulatePcodeCache,
     state: Rc<RefCell<MemoryState>>,
@@ -41,17 +57,7 @@ struct Machine {
 
 impl Machine {
     fn new(bits: u32, branch: u32, slot: u32) -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let sla = std::fs::read(root.join(format!(
-            "specs/Ghidra/Processors/Sparc/data/languages/SparcV9_{bits}.sla"
-        )))
-        .unwrap();
-        let bytes: Vec<_> = [branch, slot, 0x01000000, 0x01000000, 0x01000000]
-            .into_iter()
-            .flat_map(u32::to_be_bytes)
-            .collect();
-        let mut sleigh = Sleigh::new(Box::new(Bytes(bytes)), Box::new(ContextInternal::new()));
-        sleigh.initialize_from_sla(&sla).unwrap();
+        let sleigh = sparc(bits, branch, slot);
         let manager = sleigh.base().manager_rc();
         let ram = Rc::clone(manager.get_space_by_name("ram").unwrap());
         let trans: Rc<dyn Translate> = Rc::new(sleigh);
@@ -182,6 +188,45 @@ fn register_branches_test_the_register_before_the_delay_slot_rewrites_it() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ExternalBranches(Vec<(OpCode, u64)>);
+
+impl PcodeEmit for ExternalBranches {
+    fn dump(&mut self, _: &Address, op: OpCode, _: Option<&VarnodeData>, args: &[VarnodeData]) {
+        use OpCode::*;
+        if matches!(op, CPUI_CALL | CPUI_BRANCH | CPUI_CBRANCH | CPUI_RETURN)
+            && args[0].space.as_ref().is_some_and(|space| space.get_name() != "const")
+        {
+            self.0.push((op, args[0].offset));
+        }
+    }
+}
+
+#[test]
+fn call_continuation_depends_on_delay_slot_link() {
+    use OpCode::*;
+    for bits in [32, 64] {
+        let link = u64::from(15 * (bits / 8));
+        for (call, slot, expected) in [
+            // call .+16; restore %i0, 2, %o0
+            (0x40000004, 0x91ee2002, &[(CPUI_CALL, 0x1010), (CPUI_RETURN, link)][..]),
+            // call .+16; mov %l0, %o7
+            (0x40000004, 0x9e100010, &[(CPUI_CALL, 0x1010), (CPUI_RETURN, link)]),
+            // call .+16; nop
+            (0x40000004, 0x01000000, &[(CPUI_CALL, 0x1010), (CPUI_CBRANCH, 0x1008), (CPUI_RETURN, link)]),
+            // PIC call .+8; nop
+            (0x40000002, 0x01000000, &[(CPUI_BRANCH, 0x1008)]),
+        ] {
+            let sleigh = sparc(bits, call, slot);
+            let ram = Rc::clone(sleigh.base().manager_rc().get_space_by_name("ram").unwrap());
+            let mut branches = ExternalBranches::default();
+            let len = sleigh.one_instruction(&mut branches, &Address::new(ram, 0x1000)).unwrap();
+            assert_eq!(len, 8);
+            assert_eq!(branches.0, expected, "SPARC{bits} {call:#x} {slot:#x}");
         }
     }
 }

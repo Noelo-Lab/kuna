@@ -5,6 +5,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 /// `(base, memset)` of the four builds of `fixtures/stack_struct.c` in
 /// `tests/stages/kuna-stackstruct.xml`: gcc -O0, gcc -O2, clang -O0, clang -O2.
@@ -50,6 +51,16 @@ fn helpers(base: u64) -> Vec<(String, u64)> {
 }
 
 fn decompile(image: &std::path::Path, base: u64, memset: Option<u64>, mode: &str) -> String {
+    decompile_with(image, base, memset, mode, &[])
+}
+
+fn decompile_with(
+    image: &std::path::Path,
+    base: u64,
+    memset: Option<u64>,
+    mode: &str,
+    off: &[&str],
+) -> String {
     let mut asserts = vec![format!("function 0x{base:x}=parse_header")];
     asserts.extend(helpers(base).into_iter().map(|(n, a)| format!("function 0x{a:x}={n}")));
     asserts.extend(memset.map(|a| format!("function 0x{a:x}=memset")));
@@ -72,6 +83,9 @@ fn decompile(image: &std::path::Path, base: u64, memset: Option<u64>, mode: &str
     ];
     for a in &asserts {
         args.extend(["--assert", a.as_str()]);
+    }
+    for option in off {
+        args.extend(["--option", *option, "off"]);
     }
     let (stdout, stderr, status) = common::run_kuna(&args);
     assert_eq!(status, 0, "{stderr}");
@@ -111,7 +125,7 @@ fn every_build_declares_the_record_and_prints_c() {
                 .args(["-std=gnu11", "-fsyntax-only", "-fno-strict-aliasing"])
                 .args(common::CC_GCC15_DEMOTE)
                 .arg(&source)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compiled.status.success(),
@@ -123,8 +137,8 @@ fn every_build_declares_the_record_and_prints_c() {
 }
 
 #[test]
-fn reliable_keeps_ghidra_notation() {
-    let code = decompile(&image(), 0x401000, None, "reliable");
+fn partialaccess_off_keeps_ghidra_notation() {
+    let code = decompile_with(&image(), 0x401000, None, "reliable", &["partialaccess"]);
     assert!(code.contains("._4_2_ != 3"), "{code}");
     assert!(!code.contains("struct_"), "{code}");
 }
@@ -170,14 +184,14 @@ int main(void) {{
                 .arg(&source)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 compiled.status.success(),
                 "{cc} {optimization}: {}\n{code}",
                 String::from_utf8_lossy(&compiled.stderr)
             );
-            let run = Command::new(&executable).output().unwrap();
+            let run = Command::new(&executable).capped_output().unwrap();
             assert!(run.status.success(), "{cc} {optimization}: {code}");
         }
     }

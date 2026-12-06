@@ -81,8 +81,13 @@ struct StackSolver {
     soln: Vec<Option<int4>>,
     /// Number of variables missing an equation (C++ `missedvariables`).
     missedvariables: int4,
-    /// (kuna) `calleepopslot`: the pops settled so far, by INDIRECT output.
+    /// (kuna) The pops settled so far, by INDIRECT output.
     settled: crate::kuna_calleepopslot::SettledPops,
+    /// (kuna) Variables whose value depends on a runtime amount: the stack
+    /// pointer moved by a non-constant (`sub sp,ax`), and every merge such a
+    /// value reaches. They have no constant solution, so no equation may
+    /// assign one through a merge, and they are never rewritten.
+    dynamic: Vec<bool>,
 }
 
 impl StackSolver {
@@ -95,6 +100,7 @@ impl StackSolver {
             soln: Vec::new(),
             missedvariables: 0,
             settled: crate::kuna_calleepopslot::SettledPops::new(),
+            dynamic: Vec::new(),
         }
     }
 
@@ -201,6 +207,7 @@ impl StackSolver {
             self.companion.push(-1);
         }
         self.missedvariables = 0;
+        self.dynamic = vec![false; self.vnlist.len()];
         if self.vnlist.is_empty() {
             return Ok(());
         }
@@ -209,6 +216,7 @@ impl StackSolver {
             return Err(());
         }
 
+        let mut seeds: Vec<(usize, Option<int4>)> = Vec::new();
         for i in 1..self.vnlist.len() {
             let vn = self.vnlist[i];
             let op = match data.vbank().get(vn).and_then(|v| v.get_def()) {
@@ -225,6 +233,22 @@ impl StackSolver {
                     continue;
                 }
             };
+            // (kuna) Arithmetic moving the stack pointer by a non-constant
+            // amount: a runtime reservation.
+            if matches!(opc, OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB | OpCode::CPUI_INT_AND
+                | OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB)
+                && data.obank().get(op).is_some_and(|o| {
+                    // PTRADD's third input is its element size, not an amount.
+                    let amounts = if opc == OpCode::CPUI_PTRADD { 2 } else { o.num_input() };
+                    (0..o.num_input()).any(|j| Self::addr_is(data, o.get_in(j), &spacebase))
+                        && (0..amounts).any(|j| !Self::addr_is(data, o.get_in(j), &spacebase) && !Self::is_const(data, o.get_in(j)))
+                })
+            {
+                self.dynamic[i] = true;
+                seeds.push((i, data.obank().get(op).and_then(|o| (0..o.num_input())
+                    .find_map(|j| o.get_in(j).filter(|&v| Self::addr_is(data, Some(v), &spacebase)))
+                    .and_then(|v| self.index_of(v)))));
+            }
             match opc {
                 OpCode::CPUI_INT_ADD => {
                     let mut othervn = data.obank().get(op).and_then(|o| o.get_in(0));
@@ -249,6 +273,21 @@ impl StackSolver {
                         }
                     };
                     let rhs = Self::const_off(data, constvn) as int4;
+                    self.eqs.push(StackEqn { var1: i as int4, var2: idx, rhs });
+                }
+                // (kuna) `sub sp,c` is `add sp,-c`: give it its equation, so a
+                // constant reservation on one path of a merge is solved, not
+                // equated with the other path.
+                OpCode::CPUI_INT_SUB
+                    if Self::is_const(data, data.obank().get(op).and_then(|o| o.get_in(1)))
+                        && Self::addr_is(data, data.obank().get(op).and_then(|o| o.get_in(0)), &spacebase) =>
+                {
+                    let othervn = data.obank().get(op).and_then(|o| o.get_in(0));
+                    let Some(idx) = othervn.and_then(|o| self.index_of(o)) else {
+                        self.missedvariables += 1;
+                        continue;
+                    };
+                    let rhs = (Self::const_off(data, data.obank().get(op).and_then(|o| o.get_in(1))) as int4).wrapping_neg();
                     self.eqs.push(StackEqn { var1: i as int4, var2: idx, rhs });
                 }
                 OpCode::CPUI_COPY => {
@@ -317,48 +356,36 @@ impl StackSolver {
                             }
                         }
                     }
-                    // Otherwise make a guess.  (kuna) `calleepop`: upstream's
-                    // constant 4 assumes the callee pops nothing, which is
-                    // wrong for the majority of calls under a spec whose
-                    // default model is `__stdcall extrapop="unknown"`, and is
-                    // the x86-32 return-address size: the call's own pushes are
-                    // the measure.
+                    // Otherwise make a guess.  (kuna) upstream's constant 4
+                    // assumes the callee pops nothing, which is wrong for the
+                    // majority of calls under a spec whose default model is
+                    // `__stdcall extrapop="unknown"`, and is the x86-32
+                    // return-address size: the call's own pushes are the measure.
                     use crate::kuna_calleepop::RETURN_ADDRESS_ONLY;
-                    let ret_bytes = match (data.get_arch().callee_pop, callee) {
-                        (true, Some(fc_idx)) => {
+                    let ret_bytes = callee
+                        .and_then(|fc_idx| {
                             let call = data.get_call_specs(fc_idx).get_op();
                             data.obank().get(call).map(|c| c.get_addr().clone()).and_then(|at| {
                                 crate::kuna_calleepop::return_address_bytes(data, id, &at)
                             })
-                        }
-                        _ => None,
-                    }
-                    .unwrap_or(RETURN_ADDRESS_ONLY);
+                        })
+                        .unwrap_or(RETURN_ADDRESS_ONLY);
                     let mut rhs = RETURN_ADDRESS_ONLY;
-                    if data.get_arch().callee_pop {
-                        let out = data.obank().get(op).and_then(|o| o.get_out());
-                        if let (Some(sp), Some(out), Some(fc_idx)) = (othervn, out, callee) {
-                            let entry = data.get_call_specs(fc_idx).get_entry_address().clone();
-                            let frame = if data.get_arch().callee_pop_frame {
-                                let call = data.get_call_specs(fc_idx).get_op();
-                                crate::kuna_calleepopframe::guess_extra_pop(data, &spacebase, call, sp, out)
-                            } else {
-                                None
-                            };
-                            if let Some(guess) = frame {
-                                rhs = guess;
-                            } else if data.get_arch().callee_pop_slot {
-                                let (guess, settles) = crate::kuna_calleepopslot::guess_extra_pop(
-                                    data, &spacebase, &entry, sp, out, &self.settled,
-                                );
-                                rhs = guess;
-                                if settles {
-                                    self.settled.insert(out, guess);
-                                }
-                            } else {
-                                rhs = crate::kuna_calleepop::guess_extra_pop(
-                                    data, &spacebase, &entry, sp, out,
-                                );
+                    let out = data.obank().get(op).and_then(|o| o.get_out());
+                    if let (Some(sp), Some(out), Some(fc_idx)) = (othervn, out, callee) {
+                        let entry = data.get_call_specs(fc_idx).get_entry_address().clone();
+                        let call = data.get_call_specs(fc_idx).get_op();
+                        if let Some(guess) =
+                            crate::kuna_calleepopframe::guess_extra_pop(data, &spacebase, call, sp, out)
+                        {
+                            rhs = guess;
+                        } else {
+                            let (guess, settles) = crate::kuna_calleepopslot::guess_extra_pop(
+                                data, &spacebase, &entry, sp, out, &self.settled,
+                            );
+                            rhs = guess;
+                            if settles {
+                                self.settled.insert(out, guess);
                             }
                         }
                     }
@@ -413,15 +440,83 @@ impl StackSolver {
                 }
             }
         }
+        self.confirm_dynamic(&seeds);
+        self.spread_dynamic(data);
         Ok(())
     }
 
+    /// (kuna) A non-constant SP adjustment is often a constant the solver has
+    /// not yet seen (`add sp,si` with `si == 2` on that path, popping a pushed
+    /// argument): there the upstream solve implies a nonzero move, a real
+    /// adjustment. Only an adjustment whose solved move is zero, i.e. one the
+    /// merge equation erased, or that stays unsolved, is runtime-sized. This is
+    /// evidence, not proof: a runtime amount the merge equates with another
+    /// path's nonzero constant (`alloca(c ? n : 8)`) keeps upstream's answer,
+    /// as before this change.
+    fn confirm_dynamic(&mut self, seeds: &[(usize, Option<int4>)]) {
+        if seeds.is_empty() {
+            return;
+        }
+        let (eqs, guess) = (self.eqs.clone(), self.guess.clone());
+        self.solve();
+        let soln = std::mem::take(&mut self.soln);
+        (self.eqs, self.guess) = (eqs, guess);
+        for &(i, input) in seeds {
+            let moved = input.and_then(|j| soln[j as usize]).zip(soln[i]).is_some_and(|(before, after)| before != after);
+            if moved {
+                self.dynamic[i] = false;
+            }
+        }
+    }
+
+    /// (kuna) A value computed from a dynamic one is dynamic, transitively;
+    /// then drop every equation equating a dynamic variable with a fixed one. Upstream's merge equation
+    /// would otherwise equate `sp - n` on one path with the constant frame of
+    /// another and rewrite the runtime reservation away.
+    fn spread_dynamic(&mut self, data: &Funcdata) {
+        if !self.dynamic.iter().any(|&d| d) {
+            return;
+        }
+        loop {
+            let mut changed = false;
+            for i in 1..self.vnlist.len() {
+                if self.dynamic[i] {
+                    continue;
+                }
+                let Some(op) = data.vbank().get(self.vnlist[i]).and_then(|v| v.get_def()).and_then(|o| data.obank().get(o)) else { continue };
+                // The value follows its input forward: merges, copies,
+                // constant adjustments and call effects all carry the amount.
+                let forwarded = match op.code() {
+                    OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB | OpCode::CPUI_INT_AND
+                        | OpCode::CPUI_PTRSUB => op.num_input(),
+                    OpCode::CPUI_PTRADD => 2,
+                    OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => 1,
+                    _ => continue,
+                };
+                if (0..forwarded).any(|j| op.get_in(j).and_then(|v| self.index_of(v)).is_some_and(|x| self.dynamic[x as usize])) {
+                    self.dynamic[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Only an equation joining a dynamic value to a fixed one is false;
+        // relations among dynamic values stay, unanchored to entry SP.
+        let dynamic = &self.dynamic;
+        self.eqs.retain(|e| dynamic[e.var1 as usize] == dynamic[e.var2 as usize]);
+        self.guess.retain(|e| dynamic[e.var1 as usize] == dynamic[e.var2 as usize]);
+    }
+
+    /// (kuna) A literal, or a value that evaluates to one (`mov ax,8;
+    /// sub sp,ax`): the adjustment then has its exact equation.
     fn is_const(data: &Funcdata, vn: Option<VarnodeId>) -> bool {
-        vn.and_then(|v| data.vbank().get(v).map(|x| x.is_constant())).unwrap_or(false)
+        vn.and_then(|v| crate::kuna_bejoin::literal_value(data, v, 8)).is_some()
     }
 
     fn const_off(data: &Funcdata, vn: Option<VarnodeId>) -> uintb {
-        vn.and_then(|v| data.vbank().get(v).map(|x| x.get_offset())).unwrap_or(0)
+        vn.and_then(|v| crate::kuna_bejoin::literal_value(data, v, 8)).unwrap_or(0) as uintb
     }
 
     fn addr_is(data: &Funcdata, vn: Option<VarnodeId>, addr: &Address) -> bool {
@@ -736,11 +831,8 @@ pub(crate) fn analyze_extra_pop(
     // stack frame; an Err here mirrors that LowlevelError -> early return.  The
     // cosmetic warning text is routed through the action context elsewhere and is
     // not load-bearing for the analysis result, so it is omitted here.
-    if solver.build(data, stackspace, spcbase).is_err() {
-        return 0;
-    }
-    if solver.vnlist.is_empty() {
-        return 0;
+    if solver.build(data, stackspace, spcbase).is_err() || solver.vnlist.is_empty() {
+        return write_unplaced(data, stackspace, spcbase);
     }
     solver.solve();
 
@@ -748,6 +840,9 @@ pub(crate) fn analyze_extra_pop(
     let mut changed: int4 = 0;
     for i in 1..solver.vnlist.len() {
         let vn = solver.vnlist[i];
+        if solver.dynamic[i] {
+            continue;
+        }
         let Some(soln) = solver.soln[i] else {
             // C++ warns "Unable to track spacebase fully" once here; omitted
             // (cosmetic, see above) — the variable is simply left unsolved.
@@ -767,6 +862,7 @@ pub(crate) fn analyze_extra_pop(
         // (coreaction.cc:226-228) reads getExtraPop() to build the exact equation
         // for the switch index — so L0's INT_ADD/INDIRECT is cleanly solved
         // instead of leaking stack-relative residue into the switch index.
+        let mut native_call_pop = None;
         if data.obank().get(op).map(|o| o.code()) == Some(OpCode::CPUI_INDIRECT) {
             let iopvn = data.obank().get(op).and_then(|o| o.get_in(1));
             let is_iop = iopvn
@@ -784,12 +880,30 @@ pub(crate) fn analyze_extra_pop(
                         let comp = solver.companion[i];
                         let soln2 = if comp >= 0 { solver.soln[comp as usize] } else { Some(0) };
                         if let Some(soln2) = soln2 {
-                            data.get_call_specs_mut(fc_idx)
-                                .set_effective_extra_pop(soln.wrapping_sub(soln2));
+                            let pop = soln.wrapping_sub(soln2);
+                            data.get_call_specs_mut(fc_idx).set_effective_extra_pop(pop);
+                            native_call_pop = data.obank().get(op)
+                                .and_then(|op| op.get_in(0)).map(|input| (input, pop));
                         }
                     }
                 }
             }
+        }
+
+        // Allocation recovery still needs these native definitions, including
+        // loop-carried SP and the decrements reserving saved-frame words.
+        // Keep call-pop facts relative to their native input, never to the
+        // solver's constant-frame approximation.
+        if data.stack_alloc_on() && data.vbank().get(vn).is_some_and(|node| node.is_auto_live_hold()) {
+            if let Some((input, pop)) = native_call_pop {
+                let size = data.vbank().get(vn).unwrap().get_size();
+                let offset = data.new_constant(size, (pop as uintb) & calc_mask(size));
+                data.op_set_opcode_code(op, OpCode::CPUI_INT_ADD);
+                if data.op_set_all_input(op, &[input, offset]).is_ok() {
+                    changed += 1;
+                }
+            }
+            continue;
         }
 
         let sz = data.vbank().get(invn).map(|v| v.get_size()).unwrap_or(0);
@@ -801,5 +915,13 @@ pub(crate) fn analyze_extra_pop(
             changed += 1;
         }
     }
-    changed
+    changed + write_unplaced(data, stackspace, spcbase)
+}
+
+/// (kuna) A stated pop the solve could not place; see
+/// [`crate::p4_calls::kuna_declaredpop::write_unplaced`].
+fn write_unplaced(data: &mut Funcdata, stackspace: &Rc<AddrSpace>, spcbase: int4) -> int4 {
+    let Ok(point) = stackspace.get_spacebase(spcbase) else { return 0 };
+    let Some(space) = point.space.clone() else { return 0 };
+    crate::p4_calls::kuna_declaredpop::write_unplaced(data, &Address::new(space, point.offset))
 }

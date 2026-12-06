@@ -19,6 +19,8 @@
 //!   --assert 'name v2 credbuf'
 //!   --assert 'readonly 0x404028+8'
 //!   --assert 'flow 0x1405 return'
+//!   --assert 'callee 0x147a handle_open'
+//!   --assert 'callproto 0x13b0 void f(char *fmt, char *s, int a, int b)'
 //!   --assert 'volatile 0x50000000+4'
 //!   --assert 'bytes 0x43d0c6 8bd581c21f324000'
 //!   --assert 'bytes 0x43d0c6 @notes/stage1.bin'
@@ -48,6 +50,31 @@ use kuna_console::assertions::{Body, Directive};
 pub(crate) use kuna_console::assertsyntax::parse_directive as parse_one;
 pub(crate) use kuna_console::assertsyntax::parse_directive_flag as parse_flag;
 
+/// Load header declarations and peripheral registers ahead of explicit assertions.
+pub(crate) fn with_imports(
+    types: &[String],
+    cpp: Option<&str>,
+    svd: Option<&str>,
+    mut assertions: Vec<Directive>,
+) -> Result<Vec<Directive>, String> {
+    let mut imported = if types.is_empty() {
+        if cpp.is_some() {
+            return Err("--types-cpp needs a --types <file.h|dir> to preprocess".into());
+        }
+        if svd.is_none() {
+            return Ok(assertions);
+        }
+        Vec::new()
+    } else {
+        kuna_console::kuna_cheader::load_types(types, cpp)?
+    };
+    if let Some(path) = svd {
+        imported.extend(crate::kuna_svd::load(path)?);
+    }
+    imported.append(&mut assertions);
+    Ok(imported)
+}
+
 /// Where a directive's console line goes in the generated script.
 ///
 /// The slots are forced, not stylistic: a `readonly` range must precede `read
@@ -66,6 +93,9 @@ pub(crate) enum Slot {
     Image,
     /// After `read symbols`, before `load function`.
     Program,
+    /// After the program slot: a jump's destinations are checked against the
+    /// functions it declares.
+    Jump,
     /// After `load function`, before the first `decompile`.
     Function,
     /// After the first `decompile` (forcing a second one).
@@ -135,7 +165,17 @@ pub(crate) fn console_form(
         Body::Prototype { func, decl } => {
             (Slot::Program, format!("map prototype {func} {}", semicolon(decl)))
         }
-        Body::Data { addr, decl } => (Slot::Program, format!("map address {addr:#x} {decl}")),
+        Body::Data { addr, space, decl } => {
+            let line = match space {
+                Some(space) => format!("map address data [{space},{addr:#x}] {decl}"),
+                None => format!("map address {addr:#x} {decl}"),
+            };
+            (Slot::Program, line)
+        }
+        Body::Import { addr, name } => (Slot::Program, format!("map import {addr:#x} {name}")),
+        Body::MmioMask { addr, size, mask, name } => {
+            (Slot::Program, format!("map mmio-mask {addr:#x} {size} {mask:#x} {name}"))
+        }
         Body::Param { func, index, storage, decl } => match names_another(func, target) {
             Some(f) => (Slot::Program, format!("map param {f}::{index} {storage} {decl}")),
             None => (Slot::Function, format!("map param {index} {storage} {decl}")),
@@ -148,9 +188,25 @@ pub(crate) fn console_form(
             Some(f) => return Err(unbindable(&f)),
             None => (Slot::Function, format!("comment instruction {addr:#x} {text}")),
         },
+        Body::JumpTable { addr, targets } => {
+            use std::fmt::Write;
+            let mut line = format!("override jumptable {addr:#x}");
+            for target in targets {
+                write!(line, " {target:#x}").unwrap();
+            }
+            (Slot::Jump, line)
+        }
         Body::Flow { func, addr, kind } => match names_another(func, target) {
             Some(f) => return Err(unbindable(&f)),
             None => (Slot::Function, format!("override flow {addr:#x} {kind}")),
+        },
+        Body::Callee { func, addr, callee } => match names_another(func, target) {
+            Some(f) => return Err(unbindable(&f)),
+            None => (Slot::Function, format!("override indirect {addr:#x} {callee}")),
+        },
+        Body::CallProto { func, addr, decl } => match names_another(func, target) {
+            Some(f) => return Err(unbindable(&f)),
+            None => (Slot::Function, format!("override prototype {addr:#x} {}", semicolon(decl))),
         },
         Body::Bytes { addr, data } => {
             let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
@@ -165,6 +221,14 @@ pub(crate) fn console_form(
         Body::Type { func, symbol, decl } => match names_another(func, target) {
             Some(f) => return Err(unbindable(&f)),
             None => (Slot::Symbol, format!("retype {symbol} {decl}")),
+        },
+        Body::Format { func, addr, format, value } => match names_another(func, target) {
+            Some(f) => return Err(unbindable(&f)),
+            None => (Slot::Symbol, kuna_console::kuna_constformat::console_line(*addr, format, *value)),
+        },
+        Body::Isolate { func, symbol } => match names_another(func, target) {
+            Some(f) => return Err(unbindable(&f)),
+            None => (Slot::Symbol, format!("isolate {symbol}")),
         },
     };
     Ok(ConsoleForm { slot, line })
@@ -260,12 +324,31 @@ mod tests {
     fn addresses_are_hex_with_or_without_the_prefix() {
         assert_eq!(
             one("data 0x601040 char *sneaky").body,
-            Body::Data { addr: 0x601040, decl: "char *sneaky".into() }
+            Body::Data { addr: 0x601040, space: None, decl: "char *sneaky".into() }
         );
         assert_eq!(
             one("comment 400699 open the file").body,
             Body::Comment { func: None, addr: 0x400699, text: "open the file".into() }
         );
+    }
+
+    #[test]
+    fn named_data_assertions_keep_the_space_and_lower_in_the_program_slot() {
+        let directive = one("data [CS.reg,a0] volatile unsigned short sample");
+        assert_eq!(
+            directive.body,
+            Body::Data {
+                addr: 0xa0,
+                space: Some("CS.reg".into()),
+                decl: "volatile unsigned short sample".into(),
+            }
+        );
+        let form = console_form(&directive, None).unwrap();
+        assert_eq!(form.slot, Slot::Program);
+        assert_eq!(form.line, "map address data [CS.reg,0xa0] volatile unsigned short sample");
+        for malformed in ["[,0xa0]", "[CS.reg]", "[CS.reg,0xa0", "[CS.reg,z]", "[CS.reg,1,2]"] {
+            assert!(parse_one(&format!("data {malformed} short sample")).is_err(), "{malformed}");
+        }
     }
 
     #[test]
@@ -301,6 +384,23 @@ mod tests {
         );
     }
 
+    /// `callproto` takes a call address and keeps the declaration verbatim,
+    /// storage annotations included.
+    #[test]
+    fn callproto_takes_a_call_address_and_a_declaration() {
+        assert_eq!(
+            one("callproto report::0x13b0 void f(char *, char *s @RSI, int)").body,
+            Body::CallProto {
+                func: Some("report".into()),
+                addr: 0x13b0,
+                decl: "void f(char *, char *s @RSI, int)".into()
+            }
+        );
+        let form = console_form(&one("callproto 13b0 void f(int a)"), Some("report")).unwrap();
+        assert_eq!(form.slot, Slot::Function);
+        assert_eq!(form.line, "override prototype 0x13b0 void f(int a);");
+    }
+
     /// A directive kuna cannot honor must say so rather than be dropped: an
     /// accepted-and-inert assertion is the failure mode this plane exists to end.
     #[test]
@@ -319,6 +419,14 @@ mod tests {
             "flow 0x1405 goto",
             "flow notahex return",
             "flow 0x1405 return extra",
+            "callee 0x147a",
+            "callee notahex handle_open",
+            "callee 0x147a handle_open extra",
+            "callproto 0x13b0",
+            "callproto report void f(void)",
+            "import 0x403064",
+            "import notahex memset",
+            "import 0x403064 memset extra",
         ] {
             let err = parse_one(spec).expect_err("refuses");
             assert!(err.starts_with("--assert"), "got {err:?} for {spec:?}");
@@ -362,6 +470,10 @@ mod tests {
             (Slot::Program, "map address 0x601040 char *sneaky".into())
         );
         assert_eq!(
+            lowered("import 0x403064 memset"),
+            (Slot::Program, "map import 0x403064 memset".into())
+        );
+        assert_eq!(
             lowered("param 0 RDI char *user"),
             (Slot::Function, "map param 0 %RDI char *user".into())
         );
@@ -377,6 +489,10 @@ mod tests {
             lowered("flow 0x1405 return"),
             (Slot::Function, "override flow 0x1405 return".into())
         );
+        assert_eq!(
+            lowered("callee authenticate::0x147a handle_open"),
+            (Slot::Function, "override indirect 0x147a handle_open".into())
+        );
         assert_eq!(lowered("type v2 char[16]"), (Slot::Symbol, "retype v2 char[16]".into()));
         assert_eq!(lowered("name v2 credbuf"), (Slot::Symbol, "rename v2 credbuf".into()));
         assert_eq!(
@@ -391,6 +507,31 @@ mod tests {
             lowered("volatile 0x50000000+4"),
             (Slot::Image, "volatile 0x50000000 4".into())
         );
+    }
+
+    /// `format` names a constant by the instruction that reads it, and by its
+    /// value where that is needed; `isolate` names a local.
+    #[test]
+    fn format_and_isolate_parse_and_lower() {
+        assert_eq!(
+            one("format is_rwx::0x1304 oct").body,
+            Body::Format { func: Some("is_rwx".into()), addr: 0x1304, format: "oct".into(), value: None }
+        );
+        assert_eq!(
+            one("format 1304 char -1").body,
+            Body::Format { func: None, addr: 0x1304, format: "char".into(), value: Some(u64::MAX) }
+        );
+        assert_eq!(one("isolate f::v1").body, Body::Isolate { func: Some("f".into()), symbol: "v1".into() });
+        let lowered = |spec: &str| {
+            let form = console_form(&one(spec), Some("f")).expect("has a console form");
+            (form.slot, form.line)
+        };
+        assert_eq!(lowered("format 0x1304 oct"), (Slot::Symbol, "force constant 0x1304 oct".into()));
+        assert_eq!(lowered("format 0x1304 dec 511"), (Slot::Symbol, "force constant 0x1304 dec 0x1ff".into()));
+        assert_eq!(lowered("isolate v1"), (Slot::Symbol, "isolate v1".into()));
+        for spec in ["format 0x1304", "format 0x1304 roman", "format oct", "format 0x1304 oct x", "format 0x1304 oct 1 2", "isolate", "isolate v1 v2"] {
+            assert!(parse_one(spec).expect_err("refuses").starts_with("--assert"), "{spec:?}");
+        }
     }
 
     /// `readonly`/`volatile` take `<addr>+<size>`; a whitespace-separated size is
@@ -504,8 +645,8 @@ mod tests {
         assert_eq!(form.line, "map return sub_401c50::%EAX int4");
     }
 
-    /// `comment`, `flow`, `name` and `type` describe the inside of one function
-    /// body, so naming a function this run did not decompile cannot be honoured.
+    /// `comment`, `flow`, `callproto`, `name` and `type` describe the inside of one
+    /// function body, so naming a function this run did not decompile cannot be honoured.
     /// Rejecting says so; applying it to the SELECTED function silently is the
     /// bug.
     #[test]
@@ -515,6 +656,7 @@ mod tests {
             "type sub_401c50::v2 char[16]",
             "comment sub_401c50::0x401c60 checks the maze",
             "flow sub_401c50::0x401c60 return",
+            "callproto sub_401c50::0x401c60 void f(void)",
         ] {
             let d = one(spec);
             let detail = console_form(&d, Some("sub_402020")).expect_err("does not bind");

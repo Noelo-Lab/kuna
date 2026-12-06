@@ -73,8 +73,7 @@
 //! - **Aggregate layout is now imported** (`dwarfstructs`, [`kuna_dwarfstructs`]):
 //!   a `DW_TAG_structure_type`/`union_type`/`class_type` carries its
 //!   `DW_AT_byte_size` and its `DW_TAG_member` children (offsets verbatim,
-//!   bitfields included) onto the interned type. With the gate OFF it maps to a
-//!   *named opaque* struct (enough to render `struct foo *`) exactly as before.
+//!   bitfields included) onto the interned type.
 //! - **Discriminated unions are now imported too** (`dwarfvariants`,
 //!   [`kuna_dwarfvariants`]): a `DW_TAG_structure_type` carrying a
 //!   `DW_TAG_variant_part` — a Rust tagged enum, which has no `DW_TAG_member` of
@@ -84,9 +83,8 @@
 //!   discriminant, so a variant NAME is installed only where exactly one variant
 //!   claims those bytes (`Option`'s `Some`); where two do — every `Result` — the
 //!   payload is spelled `field_0x<offset>`, the same rendering the gate off
-//!   gives. The arm EXTENDS
-//!   `dwarfstructs` and is gated on it as well as on its own flag; with either
-//!   off a Rust enum recovers its width and no fields. Needs FULL debug info
+//!   gives. The arm EXTENDS the member walk; where it refuses, a Rust enum
+//!   recovers its width and no fields. Needs FULL debug info
 //!   (`-C debuginfo=2`): a binary whose DWARF carries no type DIEs gains nothing.
 //!
 //! ## PIE / load-bias limitation
@@ -113,6 +111,7 @@ use object::{Object, ObjectSection};
 use kuna_base::types::uint4;
 use kuna_decomp::dtype::{type_metatype, Datatype, TypeFactory};
 use kuna_decomp::fspec::PrototypePieces;
+use kuna_decomp::kuna_symbolnamechars::{sanitize_symbol_name, symbolnamechars_mode, NameChars};
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, SymFact, SymKind};
 
@@ -129,6 +128,7 @@ mod kuna_dwarfbyref;
 mod kuna_dwarflocation;
 pub(crate) mod kuna_dwarfcomplex;
 mod kuna_dwarflinkage;
+mod kuna_mipsimportdecl;
 mod kuna_dwarfsignatures;
 pub mod kuna_godwarfsig;
 mod kuna_goformals;
@@ -203,6 +203,13 @@ fn call_frame_cfa(arch: object::Architecture) -> Option<i64> {
 /// function signatures from the program's `.debug_*` sections.
 pub struct DwarfPass;
 
+#[derive(Clone, Copy, PartialEq)]
+enum ResultOrigin {
+    Direct,
+    Local(usize),
+    Unresolved,
+}
+
 /// A flattened snapshot of one DIE's attributes (the subset this pass reads).
 ///
 /// We snapshot the whole compilation unit into an offset-keyed map up front
@@ -216,6 +223,13 @@ struct DieSnap {
     /// `DW_AT_name`, resolved through `.debug_str`/`.debug_line_str` (may be empty).
     name: String,
     linkage_name: String,
+    has_linkage_name: bool,
+    /// The linkage name is the pre-DWARF-4 `DW_AT_MIPS_linkage_name`, which
+    /// only MIPS import declarations read.
+    legacy_linkage_name: bool,
+    /// Whether the source spelling is unchanged by display-name escaping.
+    verbatim_subprogram_name: bool,
+    file_scope_c_name: bool,
     external: Option<bool>,
     /// `DW_AT_low_pc` resolved to a VMA, if present (marks a *defined* function).
     low_pc: Option<u64>,
@@ -236,8 +250,9 @@ struct DieSnap {
     bit_size: Option<u64>,
     /// (kuna `dwarfstructs`) `DW_AT_bit_offset` — the DWARF 2/3 bitfield spelling:
     /// bits from the MOST significant bit of the container named by
-    /// `DW_AT_byte_size`.
-    bit_offset: Option<u64>,
+    /// `DW_AT_byte_size`. A packed field that extends past its container has a
+    /// negative one ([`signed_bit_offset`]).
+    bit_offset: Option<i64>,
     /// (kuna `dwarfstructs`) `DW_AT_data_bit_offset` — the DWARF 4/5 bitfield
     /// spelling: bits from the start of the aggregate.
     data_bit_offset: Option<u64>,
@@ -265,6 +280,14 @@ struct DieSnap {
     declaration: bool,
     /// (kuna `calltargettype`) `DW_AT_prototyped` on a `DW_TAG_subroutine_type`.
     prototyped: bool,
+    /// Fixed C/C++ declaration with a normal calling convention and no inherited signature.
+    fixed_declaration: bool,
+    /// The local origin of an inherited result, if the reference can be followed.
+    result_origin: ResultOrigin,
+    cpp_declaration: bool,
+    has_type_attribute: bool,
+    /// `DW_AT_decl_file` and a nonzero `DW_AT_decl_line` on a subprogram declaration.
+    source_position: bool,
     /// True if the DIE carries a `DW_AT_location` (a global var has a real address).
     has_location: bool,
     /// `DW_OP_addr` operand of a simple `DW_AT_location`, if that is its form.
@@ -301,6 +324,10 @@ impl DieSnap {
             tag,
             name: String::new(),
             linkage_name: String::new(),
+            has_linkage_name: false,
+            legacy_linkage_name: false,
+            verbatim_subprogram_name: false,
+            file_scope_c_name: false,
             external: None,
             low_pc: None,
             type_ref: None,
@@ -319,6 +346,11 @@ impl DieSnap {
             const_value: None,
             declaration: false,
             prototyped: false,
+            fixed_declaration: false,
+            result_origin: ResultOrigin::Direct,
+            cpp_declaration: false,
+            has_type_attribute: false,
+            source_position: false,
             has_location: false,
             addr_location: None,
             fbreg_location: None,
@@ -330,6 +362,18 @@ impl DieSnap {
             origin_is_spec: false,
             parent: None,
         }
+    }
+}
+
+/// A `DW_AT_name` as the pass carries it: the `symbolnamechars` structural set is
+/// escaped here, where the string is first read, so a struct tag, member,
+/// enumerator or typedef name cannot restructure emitted C any more than a
+/// symbol name can. A unit DIE's name is a path, not an identifier, and is kept.
+fn die_name(raw: &str, depth: isize, escape: bool) -> String {
+    if escape && depth != 0 {
+        sanitize_symbol_name(raw, NameChars::Safe).into_owned()
+    } else {
+        raw.to_string()
     }
 }
 
@@ -349,7 +393,7 @@ fn snapshot_unit_for_abi(
     unit: &gimli::Unit<Reader<'_>>,
     abi: kuna_dwarfbyref::ArgumentAbi,
 ) -> BTreeMap<usize, DieSnap> {
-    snapshot_unit_with_go(dwarf, unit, abi, None)
+    snapshot_unit_with_go(dwarf, unit, abi, None).0
 }
 
 fn snapshot_unit_with_go(
@@ -357,18 +401,22 @@ fn snapshot_unit_with_go(
     unit: &gimli::Unit<Reader<'_>>,
     abi: kuna_dwarfbyref::ArgumentAbi,
     mut go: Option<&mut kuna_godwarfsig::UnitExtras>,
-) -> BTreeMap<usize, DieSnap> {
+) -> (BTreeMap<usize, DieSnap>, bool) {
     let mut map: BTreeMap<usize, DieSnap> = BTreeMap::new();
     // Parent stack of (offset, depth) to attach children to their parent.
     let mut stack: Vec<(usize, isize)> = Vec::new();
     let mut language = None;
+    let mut c_unit = false;
+    let escape_names = symbolnamechars_mode() != NameChars::Off;
     let mut cursor = unit.entries();
     loop {
         let entry = match cursor.next_dfs() {
             Ok(Some(entry)) => entry,
             Ok(None) => {
                 if let Some(go) = go.as_mut() { go.complete = true; }
-                break;
+                // An exhausted unit can still have an unterminated child
+                // list. Its prefix does not establish a function's arity.
+                return (map, cursor.next_depth() == 0);
             }
             Err(_) => break,
         };
@@ -379,6 +427,8 @@ fn snapshot_unit_with_go(
                 Some(gimli::AttributeValue::Language(value)) => Some(value),
                 _ => None,
             };
+            c_unit = matches!(language, Some(gimli::DW_LANG_C | gimli::DW_LANG_C89
+                | gimli::DW_LANG_C99 | gimli::DW_LANG_C11 | gimli::DW_LANG_C17));
         }
 
         // Pop the parent stack back to this DIE's parent level.
@@ -415,14 +465,21 @@ fn snapshot_unit_with_go(
         if let Some(val) = entry.attr_value(gimli::DW_AT_name) {
             if let Ok(s) = dwarf.attr_string(unit, val) {
                 if let Ok(s) = std::str::from_utf8(s.slice()) {
-                    snap.name = s.to_string();
+                    snap.name = die_name(s, depth, escape_names);
+                    snap.verbatim_subprogram_name = snap.tag == gimli::DW_TAG_subprogram && snap.name == s;
+                    snap.file_scope_c_name = snap.verbatim_subprogram_name && c_unit && depth == 1;
                 }
             }
         }
         if let Some(gimli::AttributeValue::Flag(value)) = entry.attr_value(gimli::DW_AT_external) {
             snap.external = Some(value);
         }
-        if let Some(val) = entry.attr_value(gimli::DW_AT_linkage_name) {
+        let standard_linkage = entry.attr_value(gimli::DW_AT_linkage_name);
+        let legacy_linkage = (standard_linkage.is_none() && snap.tag == gimli::DW_TAG_subprogram)
+            .then(|| entry.attr_value(gimli::DW_AT_MIPS_linkage_name)).flatten();
+        snap.legacy_linkage_name = legacy_linkage.is_some();
+        if let Some(val) = standard_linkage.or(legacy_linkage) {
+            snap.has_linkage_name = true;
             if let Ok(s) = dwarf.attr_string(unit, val) {
                 if let Ok(s) = std::str::from_utf8(s.slice()) {
                     snap.linkage_name = s.to_string();
@@ -434,7 +491,9 @@ fn snapshot_unit_with_go(
                 snap.low_pc = Some(a);
             }
         }
-        if let Some(gimli::AttributeValue::UnitRef(o)) = entry.attr_value(gimli::DW_AT_type) {
+        let type_attr = entry.attr_value(gimli::DW_AT_type);
+        snap.has_type_attribute = type_attr.is_some();
+        if let Some(gimli::AttributeValue::UnitRef(o)) = type_attr {
             snap.type_ref = Some(o.0);
         }
         if let Some(v) = entry.attr_value(gimli::DW_AT_byte_size) {
@@ -447,8 +506,8 @@ fn snapshot_unit_with_go(
         if let Some(v) = entry.attr_value(gimli::DW_AT_bit_size) {
             snap.bit_size = v.udata_value();
         }
-        if let Some(v) = entry.attr_value(gimli::DW_AT_bit_offset) {
-            snap.bit_offset = v.udata_value();
+        if let Some(v) = entry.attr_value_raw(gimli::DW_AT_bit_offset) {
+            snap.bit_offset = signed_bit_offset(&v);
         }
         if let Some(v) = entry.attr_value(gimli::DW_AT_data_bit_offset) {
             snap.data_bit_offset = v.udata_value();
@@ -486,12 +545,45 @@ fn snapshot_unit_with_go(
         {
             snap.declaration = true;
         }
-        if matches!(entry.attr_value(gimli::DW_AT_prototyped), Some(gimli::AttributeValue::Flag(true))) {
-            snap.prototyped = true;
+        snap.prototyped = matches!(entry.attr_value(gimli::DW_AT_prototyped),
+            Some(gimli::AttributeValue::Flag(true)));
+        // C++ functions are prototyped by the language. Producers normally
+        // omit the C-specific flag, including for extern "C" declarations.
+        let prototyped_language = match language {
+            _ if c_unit => snap.prototyped,
+            Some(gimli::DW_LANG_C_plus_plus | gimli::DW_LANG_C_plus_plus_03
+                | gimli::DW_LANG_C_plus_plus_11 | gimli::DW_LANG_C_plus_plus_14
+                | gimli::DW_LANG_C_plus_plus_17 | gimli::DW_LANG_C_plus_plus_20) => {
+                snap.cpp_declaration = snap.declaration;
+                true
+            }
+            _ => false,
+        };
+        if snap.tag == gimli::DW_TAG_subprogram {
+            snap.result_origin = match entry.attr_value(gimli::DW_AT_specification)
+                .or_else(|| entry.attr_value(gimli::DW_AT_abstract_origin)) {
+                None => ResultOrigin::Direct,
+                Some(gimli::AttributeValue::UnitRef(off)) => ResultOrigin::Local(off.0),
+                Some(gimli::AttributeValue::DebugInfoRef(off)) => off.to_unit_offset(&unit.header)
+                    .map_or(ResultOrigin::Unresolved, |off| ResultOrigin::Local(off.0)),
+                _ => ResultOrigin::Unresolved,
+            };
         }
+        snap.fixed_declaration = prototyped_language && snap.declaration && snap.tag == gimli::DW_TAG_subprogram
+            && snap.result_origin == ResultOrigin::Direct
+            && matches!(entry.attr_value(gimli::DW_AT_calling_convention),
+                None | Some(gimli::AttributeValue::CallingConvention(gimli::DW_CC_normal)));
+        // Line 0 states no source line: GCC's C front end files a builtin
+        // under `<built-in>` at line 0, its C++ front end under no file.
+        snap.source_position = snap.declaration && snap.tag == gimli::DW_TAG_subprogram
+            && entry.attr_value(gimli::DW_AT_decl_file).is_some()
+            && entry.attr_value(gimli::DW_AT_decl_line)
+                .and_then(|line| line.udata_value())
+                .is_some_and(|line| line != 0);
         if let Some(loc) = entry.attr_value(gimli::DW_AT_location) {
             snap.has_location = true;
-            snap.addr_location = simple_addr_location(&loc, unit.encoding().address_size);
+            snap.addr_location = simple_addr_location(&loc, unit.encoding().address_size)
+                .or_else(|| indexed_addr_location(dwarf, unit, &loc));
             snap.fbreg_location = simple_fbreg_location(&loc);
             if snap.tag == gimli::DW_TAG_formal_parameter && kuna_dwarfbyref::is_fortran(language) {
                 let entry = parent_off
@@ -521,7 +613,7 @@ fn snapshot_unit_with_go(
             stack.push((off, depth));
         }
     }
-    map
+    (map, false)
 }
 
 /// Decode a `DW_AT_location` that is a single `DW_OP_addr <vma>` expression (the
@@ -544,6 +636,31 @@ fn simple_addr_location(loc: &gimli::AttributeValue<Reader<'_>>, address_size: u
         return None;
     }
     gimli::Reader::read_address(&mut expr.0, address_size).ok()
+}
+
+/// Decode a `DW_AT_location` that is a single DWARF 5 `DW_OP_addrx <index>` (or
+/// its GNU split-DWARF predecessor `DW_OP_GNU_addr_index`), returning the VMA
+/// the unit's `.debug_addr` table holds at that index.
+fn indexed_addr_location<'a>(
+    dwarf: &gimli::Dwarf<Reader<'a>>,
+    unit: &gimli::Unit<Reader<'a>>,
+    loc: &gimli::AttributeValue<Reader<'a>>,
+) -> Option<u64> {
+    use gimli::Reader as _;
+    let mut operand = match loc {
+        gimli::AttributeValue::Exprloc(e) => e.0,
+        gimli::AttributeValue::Block(b) => *b,
+        _ => return None,
+    };
+    let opcode = gimli::DwOp(operand.read_u8().ok()?);
+    if opcode != gimli::DW_OP_addrx && opcode != gimli::DW_OP_GNU_addr_index {
+        return None;
+    }
+    let index = usize::try_from(operand.read_uleb128().ok()?).ok()?;
+    if !operand.is_empty() {
+        return None;
+    }
+    dwarf.address(unit, gimli::DebugAddrIndex(index)).ok()
 }
 
 /// DWARF 2 uses a single plus-uconst expression where later versions use a
@@ -603,11 +720,9 @@ fn read_sleb128(buf: &[u8]) -> Option<(i64, usize)> {
 /// piece rather than failing the analysis. `walk` is the recursion guard
 /// ([`kuna_typedepth::TypeWalk`]) and is the whole of the termination argument.
 ///
-/// `cpp` adds the C++-only tag arms (`--option cppproto`, see
-/// [`kuna_cppproto`]): a `DW_TAG_class_type` maps like a structure and a
-/// `DW_TAG_reference_type`/`DW_TAG_rvalue_reference_type` like a pointer. With
-/// `cpp` false and the guard in its budget mode (`--option typedepth off`) the
-/// switch is byte-identical to the pre-`cppproto` mapper.
+/// `cpp` adds the C++-only tag arms (see [`kuna_cppproto`]): a
+/// `DW_TAG_class_type` maps like a structure and a
+/// `DW_TAG_reference_type`/`DW_TAG_rvalue_reference_type` like a pointer.
 fn build_datatype(
     off: Option<usize>,
     dies: &BTreeMap<usize, DieSnap>,
@@ -724,7 +839,7 @@ fn build_datatype_at(
             intern_aggregate(types, die, dies, alias, "anon_union", walk, word_size, cpp, true)
         }
         gimli::DW_TAG_enumeration_type => {
-            let size = die.byte_size.map(|b| b as i32).unwrap_or(4).max(1);
+            let size = enum_width(die, dies).unwrap_or(4);
             let signed = enum_signed(die, dies);
             build_enum(die, dies, types, size, signed)
                 // Anonymous, memberless, or the wrong width for the factory's
@@ -740,10 +855,10 @@ fn build_datatype_at(
 }
 
 /// Intern the aggregate for `die`: its `DW_AT_byte_size` + `DW_TAG_member`
-/// layout under `--option dwarfstructs on` ([`kuna_dwarfstructs`]), else the
-/// pre-`dwarfstructs` NAMED OPAQUE below — interned under [`aggregate_name`] and
-/// falling back to the anonymous `fallback` name when the BORROWED typedef name
-/// is not a name the type factory can hold an aggregate under.
+/// layout ([`kuna_dwarfstructs`]), after the variant-part arm
+/// ([`kuna_dwarfvariants`]) has had its turn. The name falls back to the
+/// anonymous `fallback` when the BORROWED typedef name is not a name the type
+/// factory can hold an aggregate under.
 ///
 /// The alias is a name from another namespace, and it can already be taken: kuna
 /// registers a core type called `code`, and zlib's `inftrees.h` typedefs an
@@ -768,36 +883,18 @@ fn intern_aggregate(
     // (kuna `dwarfvariants`) A `DW_TAG_variant_part` child means the aggregate is
     // a discriminated union, whose layout the member walk below cannot see (there
     // are no `DW_TAG_member` children to walk). `None` here means the arm REFUSED
-    // this DIE -- it fell short of one of its guards -- and the ordinary paths
-    // still get their turn. It is an EXTENSION of `dwarfstructs` and requires it:
-    // with the aggregate-layout gate off, `dwarfstructs off` stays exactly the
-    // pre-DIV-86 name-only mapping, which is what its own catalog row promises.
-    if !union && kuna_dwarfstructs::enabled() && kuna_dwarfvariants::enabled() {
+    // this DIE -- it fell short of one of its guards -- and the member walk
+    // still gets its turn.
+    if !union {
         if let Some(t) = kuna_dwarfvariants::intern_variant_aggregate(
             types, die, dies, alias, fallback, walk, word_size, cpp,
         ) {
             return Some(t);
         }
     }
-    if kuna_dwarfstructs::enabled() {
-        return kuna_dwarfstructs::intern_aggregate(
-            types, die, dies, alias, fallback, walk, word_size, cpp, union,
-        );
-    }
-    let want =
-        if union { type_metatype::TYPE_UNION } else { type_metatype::TYPE_STRUCT };
-    let intern = |n: &str| {
-        let built = if union { types.get_type_union(n) } else { types.get_type_struct(n) };
-        built.ok().filter(|t| t.get_metatype() == want)
-    };
-    let name = aggregate_name(die, alias, fallback);
-    if let Some(t) = intern(name) {
-        return Some(t);
-    }
-    if walk.collapse_qualifiers() && die.name.is_empty() && name != fallback {
-        return intern(fallback);
-    }
-    None
+    kuna_dwarfstructs::intern_aggregate(
+        types, die, dies, alias, fallback, walk, word_size, cpp, union,
+    )
 }
 
 /// (kuna `cppproto`) Follow the transparent qualifier chain
@@ -813,43 +910,35 @@ fn intern_aggregate(
 /// qualified `void`) or exceeds the bound is returned as-is, so the caller's own
 /// arms still handle it.
 fn strip_qualifiers<'a>(
-    mut die: &'a DieSnap,
+    die: &'a DieSnap,
     dies: &'a BTreeMap<usize, DieSnap>,
 ) -> (&'a DieSnap, Option<&'a str>) {
-    let mut alias: Option<&str> = None;
-    for _ in 0..MAX_QUALIFIER_HOPS {
-        if !matches!(
-            die.tag,
-            gimli::DW_TAG_typedef
-                | gimli::DW_TAG_const_type
-                | gimli::DW_TAG_volatile_type
-                | gimli::DW_TAG_restrict_type
-        ) {
-            break;
+    let mut alias = None;
+    let mut base = die;
+    for node in qualifier_chain(die, dies) {
+        if node.tag == gimli::DW_TAG_typedef && !node.name.is_empty() {
+            alias = Some(node.name.as_str());
         }
-        if die.tag == gimli::DW_TAG_typedef && !die.name.is_empty() {
-            alias = Some(&die.name);
-        }
-        match die.type_ref.and_then(|t| dies.get(&t)) {
-            Some(next) => die = next,
-            None => break,
-        }
+        base = node;
     }
-    (die, alias)
+    (base, alias)
+}
+
+/// Includes the terminal type, without following a pointer to its referent.
+fn qualifier_chain<'a>(
+    die: &'a DieSnap,
+    dies: &'a BTreeMap<usize, DieSnap>,
+) -> impl Iterator<Item = &'a DieSnap> {
+    std::iter::successors(Some(die), |node| match node.tag {
+        gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type
+        | gimli::DW_TAG_restrict_type => node.type_ref.and_then(|off| dies.get(&off)),
+        _ => None,
+    })
+    .take(MAX_QUALIFIER_HOPS as usize + 1)
 }
 
 /// Bound on the [`strip_qualifiers`] walk (a real qualifier chain is 1-3 hops).
 const MAX_QUALIFIER_HOPS: u32 = 16;
-
-/// The interned name for an aggregate DIE: its own `DW_AT_name`, else the typedef
-/// it was reached through ([`strip_qualifiers`]), else `fallback`.
-fn aggregate_name<'a>(die: &'a DieSnap, alias: Option<&'a str>, fallback: &'a str) -> &'a str {
-    if !die.name.is_empty() {
-        &die.name
-    } else {
-        alias.unwrap_or(fallback)
-    }
-}
 
 /// A DWARF character base type. `signed char` and `unsigned char` are distinct C
 /// types whose sign is stated, so they become character types of that sign
@@ -891,8 +980,16 @@ fn encoding_signed(encoding: Option<gimli::DwAte>) -> Option<bool> {
     }
 }
 
-/// The sign of an enumeration: its `DW_AT_encoding` (gcc), else that of the
-/// integer its `DW_AT_type` names (clang states only that), else `None`.
+/// An enum can inherit its storage extent from its underlying integer type.
+fn enum_width(die: &DieSnap, dies: &BTreeMap<usize, DieSnap>) -> Option<i32> {
+    let base = die.type_ref.and_then(|offset| dies.get(&offset)).map(|base| strip_qualifiers(base, dies).0)
+        .filter(|base| base.tag == gimli::DW_TAG_base_type && encoding_signed(base.encoding).is_some())
+        .and_then(|base| base.byte_size);
+    if matches!((die.byte_size, base), (Some(a), Some(b)) if a != b) { return None; }
+    i32::try_from(die.byte_size.or(base)?).ok().filter(|&size| size > 0)
+}
+
+/// Signedness from the enumeration or the integer named by its underlying type.
 fn enum_signed(die: &DieSnap, dies: &BTreeMap<usize, DieSnap>) -> Option<bool> {
     encoding_signed(die.encoding).or_else(|| {
         let (base, _) = strip_qualifiers(dies.get(&die.type_ref?)?, dies);
@@ -1029,27 +1126,17 @@ fn build_pieces(
 ) -> Option<PrototypePieces> {
     // Return type: a null DW_AT_type is `void` (build_datatype handles None).
     let mut walk = TypeWalk::new();
-    let outtype = build_datatype(sub.type_ref, dies, types, word_size, &mut walk, false);
+    let outtype = build_datatype(sub.type_ref, dies, types, word_size, &mut walk, sub.cpp_declaration);
 
     let mut intypes = Vec::new();
     let mut innames = Vec::new();
-    let mut first_var_arg_slot: i32 = -1;
-
-    for &coff in &sub.children {
-        let Some(child) = dies.get(&coff) else { continue };
-        match child.tag {
-            gimli::DW_TAG_formal_parameter => {
-                let ty = build_datatype(child.type_ref, dies, types, word_size, &mut walk, false)?;
-                let ty = kuna_dwarfbyref::parameter_type(child, ty, types, word_size)?;
-                intypes.push(ty);
-                innames.push(child.name.clone());
-            }
-            gimli::DW_TAG_unspecified_parameters => {
-                // `...` — variadic from the current fixed-parameter count.
-                first_var_arg_slot = intypes.len() as i32;
-            }
-            _ => {}
-        }
+    let params = kuna_cppproto::formal_parameters(sub, dies);
+    let first_var_arg_slot = kuna_cppproto::var_arg_slot(sub, dies, params.len());
+    for offset in params {
+        let child = dies.get(&offset)?;
+        let ty = build_datatype(child.type_ref, dies, types, word_size, &mut walk, sub.cpp_declaration)?;
+        intypes.push(kuna_dwarfbyref::parameter_type(child, ty, types, word_size)?);
+        innames.push(child.name.clone());
     }
 
     Some(PrototypePieces {
@@ -1061,6 +1148,8 @@ fn build_pieces(
         output_storage: None,
         input_storage: Vec::new(),
         kuna_library_names: None,
+        kuna_library_table: false,
+        void_prototype_source: None,
     })
 }
 
@@ -1124,6 +1213,17 @@ impl AnalysisPass for DwarfPass {
     }
 
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
+        let mut out = Self::run_generic(ctx);
+        if let Some(facts) = kuna_godwarfsig::capture_arm64_compressed(ctx) {
+            out.go_dwarf.push(facts);
+        }
+        out
+    }
+}
+
+impl DwarfPass {
+    #[inline(never)]
+    fn run_generic(ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
         if let Some(facts) = kuna_godwarfsig::capture_compressed(ctx) {
             out.go_dwarf.push(facts);
@@ -1176,6 +1276,13 @@ impl AnalysisPass for DwarfPass {
             kuna_dwarfcomplex::max_size(ctx.file.format(), ctx.file.architecture(), &ctx.arch.archid);
 
         let linkage_imports = kuna_dwarflinkage::imports(ctx);
+        // On MIPS the ELF resolver supplies only lazy stubs for undefined
+        // function symbols from the external GOT. The engine installs its
+        // address set after this preparation pass.
+        let mips_imports = crate::loader::kuna_mipsabi::is_mips(ctx.file.architecture())
+            && !linkage_imports.is_empty();
+        let linked_calls = if mips_imports { kuna_mipsimportdecl::linked_calls(ctx.file) } else { BTreeMap::new() };
+        let mut void_declarations = kuna_mipsimportdecl::Declarations::default();
         let linkage_definitions = kuna_dwarflinkage::definitions(ctx, &linkage_imports);
         let go_target = ctx.file.is_little_endian() && ctx.file.architecture() == object::Architecture::X86_64;
         let mut go_facts = kuna_godwarfsig::Facts::default();
@@ -1183,7 +1290,7 @@ impl AnalysisPass for DwarfPass {
         while let Ok(Some(header)) = units.next() {
             let Ok(unit) = dwarf.unit(header) else { continue };
             let mut go = kuna_godwarfsig::UnitExtras::default();
-            let mut dies = snapshot_unit_with_go(
+            let (mut dies, complete) = snapshot_unit_with_go(
                 &dwarf,
                 &unit,
                 kuna_dwarfbyref::argument_abi(ctx.file.format(), ctx.file.architecture()),
@@ -1197,9 +1304,15 @@ impl AnalysisPass for DwarfPass {
 
             let signatures = kuna_goformals::generic_prototype_allowed(&unit)
                 && kuna_dwarfsignatures::has_signature_information(&dies);
-            for snap in dies.values() {
+            let witnessed = kuna_mipsimportdecl::witnessed(&dwarf, &unit, &linked_calls);
+            for (offset, snap) in &dies {
                 match snap.tag {
                     gimli::DW_TAG_subprogram => {
+                        if snap.declaration {
+                            if let Some(Some(target)) = witnessed.get(offset) {
+                                void_declarations.record(target, snap, &dies, &linkage_imports, ctx, complete);
+                            }
+                        }
                         // Defined function only: DW_AT_low_pc present and not a
                         // declaration-only DIE (DWARFFunction.read body-ranges guard).
                         let Some(low_pc) = snap.low_pc else { continue };
@@ -1242,9 +1355,8 @@ impl AnalysisPass for DwarfPass {
                         // (kuna `cppproto`) The C++ arm: fuse the definition with the
                         // declaration it links to, qualify the name by its
                         // namespace/class ancestry, and key the prototype by entry
-                        // address. Emitted into a SEPARATE fact set so the commit
-                        // boundary can drop it under `--option cppproto off` — the
-                        // pass runs at load, upstream of the `option` commands.
+                        // address. Emitted into a SEPARATE fact set the commit
+                        // boundary merges in its own order.
                         let Some(res) = kuna_cppproto::resolve_subprogram(snap, &dies) else {
                             continue;
                         };
@@ -1315,6 +1427,7 @@ impl AnalysisPass for DwarfPass {
             }
             go_facts.append_unit(dies, go);
         }
+        out.mips_import_declarations = void_declarations.finish(&linkage_imports);
         if !go_facts.is_empty() {
             out.go_dwarf.push(go_facts);
         }
@@ -1322,10 +1435,35 @@ impl AnalysisPass for DwarfPass {
     }
 }
 
+/// A raw (unnormalized) `DW_AT_bit_offset` as a signed bit count. GCC writes a
+/// negative one as `DW_FORM_sdata`; clang writes it as the two's complement in a
+/// `DW_FORM_data8`, which gimli's normalized value would read as a huge
+/// unsigned one, so a fixed-size form is sign-extended from its width.
+fn signed_bit_offset<R: gimli::Reader>(v: &gimli::AttributeValue<R>) -> Option<i64> {
+    v.sdata_value()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kuna_decomp::dtype::TypeFactoryImpl;
+
+    #[test]
+    fn die_names_escape_the_structural_set_below_the_unit() {
+        assert_eq!(die_name("a*/b\n", 1, true), "a_x2a_x2fb_x0a");
+        assert_eq!(die_name("vec<char *>::at", 3, true), "vec<char *>::at");
+        assert_eq!(die_name("a*/b\n", 1, false), "a*/b\n");
+        assert_eq!(die_name("src//unit's.c", 0, true), "src//unit's.c");
+    }
+
+    #[test]
+    fn a_bit_offset_reads_negative_in_either_producer_spelling() {
+        type Value = gimli::AttributeValue<gimli::EndianSlice<'static, gimli::LittleEndian>>;
+        for (value, expected) in [(Value::Sdata(-6), -6), (Value::Data8(0xffff_ffff_ffff_fffa), -6),
+            (Value::Data1(0x18), 24), (Value::Udata(3), 3)] {
+            assert_eq!(signed_bit_offset(&value), Some(expected), "{value:?}");
+        }
+    }
 
     #[test]
     fn constant_locations_keep_the_dwarf_byte_order_and_member_offsets() {
@@ -1422,8 +1560,7 @@ mod tests {
         }
     }
 
-    /// The same forged input under the pre-fix budget (`--option typedepth off`)
-    /// also terminates — the off arm must stay safe, not just reproducible.
+    /// The same forged input under the legacy hop budget also terminates.
     #[test]
     fn forged_type_cycles_terminate_with_the_budget() {
         let types = factory();

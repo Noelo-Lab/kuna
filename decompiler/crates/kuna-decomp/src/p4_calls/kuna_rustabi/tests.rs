@@ -286,12 +286,11 @@ fn without_a_prototype_model_nothing_is_an_incoming_pointer() {
 /// A fixture whose manager carries a register lookup, so
 /// `construct_join_address` can build the pair storage the CALL output needs.
 fn build_call_fd(mode: RustAbiMode) -> Funcdata {
-    build_call_fd_gates(mode, false, true)
+    build_call_fd_gates(mode, true)
 }
 
-/// `build_call_fd` with both gates and the language fact spelled out, for the
-/// tests that are about which gate opened the arm.
-fn build_call_fd_gates(mode: RustAbiMode, call_ret_pair: bool, is_rust: bool) -> Funcdata {
+/// `build_call_fd` with the language fact spelled out.
+fn build_call_fd_gates(mode: RustAbiMode, is_rust: bool) -> Funcdata {
     let mut m = AddrSpaceManager::new();
     m.insert_space(Rc::new(ConstantSpace::new())).unwrap();
     m.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
@@ -316,9 +315,6 @@ fn build_call_fd_gates(mode: RustAbiMode, call_ret_pair: bool, is_rust: bool) ->
     } else {
         crate::kuna_sourcelang::SourceLang::Unknown
     };
-    // `callretpair` reaches the same arm and ships on, so the rustabi tests hold
-    // it off and the callretpair ones turn it on explicitly.
-    ctx.call_ret_pair = call_ret_pair;
     let glb = Rc::new(ctx);
     let ram = Rc::clone(glb.manage().get_space_by_name("ram").unwrap());
     let addr = Address::new(ram, 0x1000);
@@ -391,12 +387,12 @@ fn build_call_with_pair(fd: &mut Funcdata, hi_read: bool) -> (OpId, VarnodeId, V
 
 /// A summary that proves the callee wrote nothing at all.
 fn proves_nothing_written() -> CalleeReturnWrites {
-    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, writes_stack_outside_return: false }
+    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false }
 }
 
 /// A summary the probe could not complete: it proves nothing.
 fn proves_nothing() -> CalleeReturnWrites {
-    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: false, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, writes_stack_outside_return: false }
+    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: false, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false }
 }
 
 fn callee_entry(fd: &Funcdata) -> Address {
@@ -507,7 +503,7 @@ fn a_callee_that_writes_the_payload_still_pairs() {
     let (call, lo, hi) = build_call_with_pair(&mut fd, true);
     let entry = callee_entry(&fd);
     let ram_index = space(&fd, "ram").get_index();
-    let written = CalleeReturnWrites { writes: vec![(ram_index, 0x40, 8)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, writes_stack_outside_return: false };
+    let written = CalleeReturnWrites { writes: vec![(ram_index, 0x40, 8)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false };
     assert!(!written.proves_untouched(&Address::new(space(&fd, "ram"), 0x40), 8));
     fd.kuna_set_callee_ret_writes(&entry, Rc::new(written));
     assert_eq!(
@@ -522,7 +518,7 @@ fn a_callee_that_writes_the_payload_still_pairs() {
 fn a_partial_write_of_the_payload_register_counts() {
     let mut fd = build_call_fd(RustAbiMode::Always);
     let ram = space(&fd, "ram");
-    let w = CalleeReturnWrites { writes: vec![(ram.get_index(), 0x40, 4)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, writes_stack_outside_return: false };
+    let w = CalleeReturnWrites { writes: vec![(ram.get_index(), 0x40, 4)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false };
     assert!(
         !w.proves_untouched(&Address::new(Rc::clone(&ram), 0x40), 8),
         "`lea 0x7(%rdi),%edx` writes four bytes of an eight-byte half",
@@ -534,21 +530,12 @@ fn a_partial_write_of_the_payload_register_counts() {
     let _ = &mut fd;
 }
 
-#[test]
-fn the_call_seam_fails_closed_when_the_option_is_off() {
-    let mut fd = build_call_fd(RustAbiMode::Off);
-    let (call, lo, hi) = build_call_with_pair(&mut fd, true);
-    let entry = callee_entry(&fd);
-    assert!(!build_call_output_pair(call, &mut fd, None, &[lo, hi], Some(&entry), (0, 1)));
-    assert!(fd.obank().get(call).and_then(|o| o.get_out()).is_none());
-}
-
 /// `callretpair` opens the same arm with the language test dropped, which is how
 /// a `gcc`-built image reaches it: `rustabi` is off and `source_is_rust` is
 /// irrelevant.
 #[test]
 fn the_call_seam_builds_the_pair_on_callretpair_alone() {
-    let mut fd = build_call_fd_gates(RustAbiMode::Off, true, false);
+    let mut fd = build_call_fd_gates(RustAbiMode::Off, false);
     let (call, lo, hi) = build_call_with_pair(&mut fd, true);
     let entry = callee_entry(&fd);
     assert!(build_call_output_pair(call, &mut fd, None, &[lo, hi], Some(&entry), (0, 1)));
@@ -560,19 +547,10 @@ fn the_call_seam_builds_the_pair_on_callretpair_alone() {
 /// where `rustabi` does.
 #[test]
 fn callretpair_honours_the_callee_veto() {
-    let mut fd = build_call_fd_gates(RustAbiMode::Off, true, false);
+    let mut fd = build_call_fd_gates(RustAbiMode::Off, false);
     let (call, lo, hi) = build_call_with_pair(&mut fd, true);
     let entry = callee_entry(&fd);
     fd.kuna_set_callee_ret_writes(&entry, Rc::new(proves_nothing_written()));
-    assert!(!build_call_output_pair(call, &mut fd, None, &[lo, hi], Some(&entry), (0, 1)));
-    assert!(fd.obank().get(call).and_then(|o| o.get_out()).is_none());
-}
-
-#[test]
-fn the_call_seam_fails_closed_when_both_gates_are_off() {
-    let mut fd = build_call_fd_gates(RustAbiMode::Off, false, false);
-    let (call, lo, hi) = build_call_with_pair(&mut fd, true);
-    let entry = callee_entry(&fd);
     assert!(!build_call_output_pair(call, &mut fd, None, &[lo, hi], Some(&entry), (0, 1)));
     assert!(fd.obank().get(call).and_then(|o| o.get_out()).is_none());
 }
@@ -639,7 +617,9 @@ fn a_store_into_the_space_defeats_the_proof() {
         return_targets: Vec::new(),
         through_mode_switch: false,
         reads_nonreturn_memory: false,
+        reads_offstack_memory: false,
         writes_stack_outside_return: false,
+        stopped_at_call: false,
     };
     assert!(!w.proves_untouched(&Address::new(Rc::clone(&ram), 0x40), 8));
     let _ = &mut fd;
@@ -662,7 +642,8 @@ fn write_probe_only_stops_at_unconditional_known_terminal_calls() {
         let facts = emit.resolve_calls(&|_| known);
         assert_eq!(facts, vec![(Address::new(space(&fd, "ram"), 0x2000), known)]);
         assert_eq!(emit.ends_flow, known && !conditional);
-        assert_eq!(emit.unresolved, !known || conditional);
+        assert_eq!(emit.unresolved, conditional);
+        assert_eq!(emit.returning_calls.is_empty(), known || conditional, "a returning call is read past or stops the walk");
     }
     let mut relative = ProbeEmit::default();
     relative.dump(&at, OpCode::CPUI_CALL, None, &[branch]);

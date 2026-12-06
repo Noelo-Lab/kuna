@@ -2,7 +2,7 @@
 
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+members = ["crates/*", "managed/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -26,6 +26,7 @@ msvc-demangler = "0.11"
 undname = "2.1"
 gimli = { version = "0.33", default-features = false, features = ["read", "std"] }
 pdb = "0.8"
+flirt-sig = { version = "=0.2.1", default-features = false }
 kuna-base = { path = "crates/kuna-base" }
 kuna-num = { path = "crates/kuna-num" }
 kuna-sleigh = { path = "crates/kuna-sleigh" }
@@ -33,6 +34,9 @@ kuna-decomp = { path = "crates/kuna-decomp" }
 kuna-analysis = { path = "crates/kuna-analysis" }
 kuna-console = { path = "crates/kuna-console" }
 kuna-slacomp = { path = "crates/kuna-slacomp" }
+kuna-jvm = { path = "managed/kuna-jvm" }
+kuna-managed = { path = "managed/kuna-managed" }
+kuna-dex = { path = "managed/kuna-dex" }
 
 [workspace.lints.clippy]
 # Ordered collections keep output decisions deterministic; see clippy.toml.
@@ -43,3 +47,7 @@ disallowed_types = "deny"
 opt-level = 1
 debug-assertions = true
 overflow-checks = true
+
+# Inline across crates and codegen units.
+[profile.release]
+lto = "thin"

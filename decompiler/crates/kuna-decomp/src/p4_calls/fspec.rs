@@ -175,6 +175,8 @@ pub mod param_entry_flags {
     pub const FIRST_STORAGE: uint4 = 0x800;
     /// (kuna) Slots keep the entry's alignment, not the data type's (`stackalign="false"`).
     pub const IGNORE_TYPE_ALIGN: uint4 = 0x1000;
+    /// Stack scalar floats occupy the low-address end of their slot.
+    pub const FLOAT_LEFT: uint4 = 0x2000;
 }
 
 /// Characterization of how a memory range relates to a [`ParamEntry`] (C++
@@ -201,6 +203,8 @@ pub enum Containment {
 /// is non-null when this entry is a logical variable built from joined pieces.
 #[derive(Debug, Clone)]
 pub struct ParamEntry {
+    /// A declared extension beyond the logical parameter slot.
+    pub(crate) register_extension: Option<crate::p4_calls::kuna_registerslots::Extension>,
     /// Boolean properties of the parameter (C++ `flags`).
     flags: uint4,
     /// Data-type storage class that this entry must match (C++ `type`).
@@ -232,6 +236,7 @@ impl ParamEntry {
     /// in by `decode`.
     pub fn new(grp: int4) -> ParamEntry {
         ParamEntry {
+            register_extension: None,
             flags: 0,
             type_: type_class::TYPECLASS_GENERAL,
             group_set: vec![grp],
@@ -327,7 +332,7 @@ impl ParamEntry {
 
     /// Is the logical value left-justified within its container (C++
     /// `isLeftJustified`).
-    fn is_left_justified(&self) -> bool {
+    pub(crate) fn is_left_justified(&self) -> bool {
         (self.flags & param_entry_flags::FORCE_LEFT_JUSTIFY) != 0 || (!self.spaceid().is_big_endian())
     }
 
@@ -632,6 +637,11 @@ impl ParamEntry {
         manager: &AddrSpaceManager,
     ) -> KunaResult<Address> {
         self.get_addr_by_slot_justify(slotnum, sz, type_align, !self.is_left_justified(), manager)
+    }
+
+    pub(crate) fn justify_right_for(&self, ty: &Datatype, default: bool) -> bool {
+        default && !(self.flags & param_entry_flags::FLOAT_LEFT != 0
+            && ty.get_metatype() == type_metatype::TYPE_FLOAT)
     }
 
     /// Calculate the storage address assigned when allocating a parameter of
@@ -989,6 +999,21 @@ pub mod param_trial_flags {
     pub const STACK_ADDRESS: uint4 = 0x800;
     /// (kuna) Solid only through a reload from the caller's frame.
     pub const FRAME_RELOAD: uint4 = 0x1000;
+    /// (kuna) `calleefilledarg`: the callee loads this register itself, so the
+    /// slot is no parameter and no evidence about the slots after it.
+    pub const CALLEE_FILLED: uint4 = 0x2000;
+    /// (kuna) `passthrough`: the caller forwards its own incoming register
+    /// here untouched and the callee takes it, so the slot is filled.
+    pub const FORWARDED: uint4 = 0x4000;
+    /// (kuna) The value at every live RETURN is the register an epilogue pop
+    /// wrote.
+    pub const EPILOGUE_POP: uint4 = 0x8000;
+    /// (kuna) `armfloatargs`: the AAPCS-VFP back-fill slot, holding only what
+    /// the caller left there; no later argument fills it.
+    pub const BACKFILL_HOLE: uint4 = 0x10000;
+    /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
+    /// by a copy out of this one.
+    pub const COPIED_CONST: uint4 = 0x20000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1016,6 +1041,8 @@ pub struct ParamTrial {
     /// Argument position if a fixed arg of a varargs function, else -1 (C++
     /// `fixedPosition`).
     fixed_position: int4,
+    /// (kuna) `copiedconst`: the register the noted constant is copied into.
+    copied_into: Option<Address>,
 }
 
 impl ParamTrial {
@@ -1029,6 +1056,7 @@ impl ParamTrial {
             entry: None,
             offset: -1,
             fixed_position: -1,
+            copied_into: None,
         }
     }
 
@@ -1128,6 +1156,11 @@ impl ParamTrial {
     pub fn is_ind_create_formed(&self) -> bool {
         (self.flags & param_trial_flags::INDCREATE_FORMED) != 0
     }
+    /// (kuna) Take a trial formed by indirect creation as a value of its own:
+    /// the half of a callee's proven pair the function hands back.
+    pub fn clear_ind_create_formed(&mut self) {
+        self.flags &= !param_trial_flags::INDCREATE_FORMED;
+    }
     /// Mark this trial as possibly affected by conditional execution (C++
     /// `setCondExeEffect`).
     pub fn set_cond_exe_effect(&mut self) {
@@ -1156,6 +1189,27 @@ impl ParamTrial {
     pub fn has_stack_address(&self) -> bool { self.flags & param_trial_flags::STACK_ADDRESS != 0 }
     pub fn set_frame_reload(&mut self) { self.flags |= param_trial_flags::FRAME_RELOAD; }
     pub fn has_frame_reload(&self) -> bool { self.flags & param_trial_flags::FRAME_RELOAD != 0 }
+    /// (kuna) `calleefilledarg`: the callee writes this register before it
+    /// could read it, and the caller put nothing in it.
+    pub fn set_callee_filled(&mut self) { self.flags |= param_trial_flags::CALLEE_FILLED; }
+    pub fn is_callee_filled(&self) -> bool { self.flags & param_trial_flags::CALLEE_FILLED != 0 }
+    /// (kuna) `passthrough`: the caller forwards the callee's parameter here.
+    pub fn set_forwarded(&mut self) { self.flags |= param_trial_flags::FORWARDED; }
+    /// (kuna) `copiedconst`: a constant the call also takes in the earlier
+    /// register at `into`.
+    pub fn set_copied_const(&mut self, into: Address) {
+        self.flags |= param_trial_flags::COPIED_CONST;
+        self.copied_into = Some(into);
+    }
+    pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
+    pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
+    pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
+    /// (kuna) The value at every live RETURN is the register an epilogue pop wrote.
+    pub fn set_epilogue_pop(&mut self) { self.flags |= param_trial_flags::EPILOGUE_POP; }
+    pub fn has_epilogue_pop(&self) -> bool { self.flags & param_trial_flags::EPILOGUE_POP != 0 }
+    /// (kuna) `armfloatargs`: this is the back-fill slot below doubles.
+    pub fn set_backfill_hole(&mut self) { self.flags |= param_trial_flags::BACKFILL_HOLE; }
+    pub fn is_backfill_hole(&self) -> bool { self.flags & param_trial_flags::BACKFILL_HOLE != 0 }
 
     /// Does this show solid movement into the Varnode (C++ `hasAncestorSolid`)?
     pub fn has_ancestor_solid(&self) -> bool {
@@ -1323,6 +1377,20 @@ pub struct ParamActive {
     /// SITE's argument list when the next slot is on the stack?  Set by
     /// `ActionActiveParam`; see [`crate::p4_calls::kuna_stackarggap`].
     stack_arg_gap: bool,
+    /// (kuna `calleereginputs`) Does the callee read every register parameter
+    /// of the model these trials are scored against?  Set by
+    /// `ActionActiveParam`; see [`crate::p4_calls::kuna_calleereginputs`].
+    callee_reads_registers: bool,
+    /// (kuna `passthrough`) Does the caller store into the first stack-argument
+    /// slot, so a stack slot past a run of forwarded registers may be an
+    /// argument?  Set by `ActionActiveParam`.
+    forwarded_stack: bool,
+    /// (kuna `passthrough`) The registers the callee takes by passthrough's
+    /// evidence, where a trial is forwarded.  Set by `ActionActiveParam`.
+    forwarded_takes: Vec<Address>,
+    /// (kuna `passthrough`) The argument registers the callee's decode shows it
+    /// never takes, where a trial is forwarded.  Set by `ActionActiveParam`.
+    forwarded_untaken: Vec<Address>,
     /// (kuna) `condexeret`: where the output trials stand with respect to the one
     /// retry pass; see [`crate::p4_calls::kuna_condexeret`].
     cond_exe_retry: crate::p4_calls::kuna_condexeret::CondExeRetry,
@@ -1333,6 +1401,10 @@ pub struct ParamActive {
     /// (kuna) `armfloatargs`: s-registers the function's body reads on entry,
     /// which are parameters even where they would be a back-fill slot.
     read_singles: Vec<Address>,
+    /// (kuna) `calleefilledarg`: the callee's entry-liveness probe, which says
+    /// which argument registers it loads itself; see
+    /// [`crate::p4_calls::kuna_calleefilledarg`].
+    callee_filled: Option<Rc<crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead>>,
 }
 
 impl ParamActive {
@@ -1351,9 +1423,14 @@ impl ParamActive {
             vararg_stack_split: false, // (kuna) varargstackargs
             own_input_gap: false,      // (kuna) inputparamgap
             stack_arg_gap: false,      // (kuna) stackarggap
+            callee_reads_registers: false, // (kuna) calleereginputs
+            forwarded_stack: false,    // (kuna) passthrough
+            forwarded_takes: Vec::new(), // (kuna) passthrough
+            forwarded_untaken: Vec::new(), // (kuna) passthrough
             cond_exe_retry: Default::default(), // (kuna) condexeret
             single_floats: Vec::new(), // (kuna) armfloatargs
             read_singles: Vec::new(),  // (kuna) armfloatargs
+            callee_filled: None,       // (kuna) calleefilledarg
         }
     }
 
@@ -1497,6 +1574,43 @@ impl ParamActive {
         self.stack_arg_gap = val;
     }
 
+    /// (kuna `passthrough`) May a stack slot past a run of forwarded registers
+    /// be an argument?
+    pub fn is_forwarded_stack(&self) -> bool {
+        self.forwarded_stack
+    }
+
+    /// (kuna `passthrough`) Record whether the caller stores into the first
+    /// stack-argument slot, the registers the callee takes and those it never
+    /// takes.
+    pub fn set_forwarded_evidence(&mut self, stored: bool, takes: Vec<Address>, untaken: Vec<Address>) {
+        self.forwarded_stack = stored;
+        self.forwarded_takes = takes;
+        self.forwarded_untaken = untaken;
+    }
+
+    /// (kuna `passthrough`) Does the callee never take the register at `addr`?
+    pub fn is_forwarded_untaken(&self, addr: &Address) -> bool {
+        self.forwarded_untaken.iter().any(|a| a == addr)
+    }
+
+    /// (kuna `passthrough`) Does the callee take the register at `addr`?
+    pub fn is_forwarded_take(&self, addr: &Address) -> bool {
+        self.forwarded_takes.iter().any(|a| a == addr)
+    }
+
+    /// (kuna `calleereginputs`) Does the callee read every register parameter
+    /// of the model?
+    pub fn is_callee_reads_registers(&self) -> bool {
+        self.callee_reads_registers
+    }
+
+    /// (kuna `calleereginputs`) Record whether the callee reads every register
+    /// parameter of the model; a property of the call, kept across `clear()`.
+    pub fn set_callee_reads_registers(&mut self, val: bool) {
+        self.callee_reads_registers = val;
+    }
+
     /// (kuna) `armfloatargs`: record the callee's stated single-precision inputs.
     pub fn set_single_floats(&mut self, addrs: Vec<Address>) {
         self.single_floats = addrs;
@@ -1505,6 +1619,25 @@ impl ParamActive {
     /// (kuna) `armfloatargs`: record the s-registers the body reads on entry.
     pub fn set_read_singles(&mut self, addrs: Vec<Address>) {
         self.read_singles = addrs;
+    }
+
+    /// (kuna) `calleefilledarg`: hand over the callee's entry-liveness probe.
+    pub fn set_callee_filled(
+        &mut self,
+        dead: Option<Rc<crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead>>,
+    ) {
+        self.callee_filled = dead;
+    }
+
+    /// (kuna) `calleefilledarg`: is trial `i` a register slot the callee loads
+    /// itself and the caller never filled?  Either the scoring marked it so
+    /// ([`ParamTrial::is_callee_filled`]), or it is a hole `buildTrialMap`
+    /// backfilled on a register the probe proves written before any read.
+    pub fn is_callee_filled(&self, i: int4) -> bool {
+        let t = self.get_trial(i);
+        t.is_callee_filled()
+            || (t.is_unref()
+                && self.callee_filled.as_ref().is_some_and(|d| d.proves_dead(t.get_address(), t.get_size())))
     }
     /// (kuna) `condexeret`: the state of the retry pass.
     pub fn cond_exe_retry(&self) -> &crate::p4_calls::kuna_condexeret::CondExeRetry {
@@ -2134,6 +2267,9 @@ impl ParamListStandard {
     /// places those doubles past the pair without this slot, so leaving it out
     /// keeps the remaining parameters in the storage the convention assigns. A
     /// slot the body reads on entry, such as one spilled at -O0, is a parameter.
+    /// A later hit counts only through a trial that is active or used: the
+    /// scratch `s13` and `d7` an -O0 caller computes in still hold values at
+    /// the call, and are no arguments.
     fn backfill_hole(&self, active: &ParamActive, hitlist: &[Option<usize>], grp: usize) -> bool {
         if !self.backfill_holes || grp == 0 {
             return false;
@@ -2160,12 +2296,48 @@ impl ParamListStandard {
         if !paired || !hitlist[grp - 1].is_some_and(|e| float(e, 4)) {
             return false;
         }
+        let live = |e: usize| {
+            (0..active.get_num_trials()).any(|t| {
+                let trial = active.get_trial(t);
+                trial.get_entry() == Some(e) && (trial.is_active() || trial.is_used())
+            })
+        };
         let mut later = hitlist[grp + 1..]
             .iter()
             .flatten()
-            .filter(|&&e| self.entry[e].get_type() == type_class::TYPECLASS_FLOAT)
+            .filter(|&&e| self.entry[e].get_type() == type_class::TYPECLASS_FLOAT && live(e))
             .peekable();
         later.peek().is_some() && later.all(|&e| float(e, 8))
+    }
+
+    /// (kuna) `armfloatargs`: a single-precision trial in the back-fill slot
+    /// ([`Self::backfill_hole`]) that holds only what the caller left there, no
+    /// value it wrote for the call, is that hole, which no later argument fills:
+    /// `sink_fd(f, d * 2.0)` passes `f` in s0 and the double in d1, and s1 still
+    /// holding half of the caller's entry d0 is no argument.
+    fn drop_held_backfill(&self, active: &mut ParamActive, hitlist: &mut [Option<usize>]) {
+        if !self.backfill_holes {
+            return;
+        }
+        for grp in 1..hitlist.len() {
+            let Some(e) = hitlist[grp] else { continue };
+            if self.entry[e].get_type() != type_class::TYPECLASS_FLOAT || self.entry[e].get_size() != 4 {
+                continue;
+            }
+            let trials: Vec<int4> =
+                (0..active.get_num_trials()).filter(|&t| active.get_trial(t).get_entry() == Some(e)).collect();
+            if trials.iter().any(|&t| active.get_trial(t).is_active() || active.get_trial(t).is_unref()) {
+                continue;
+            }
+            hitlist[grp] = None;
+            if self.backfill_hole(active, hitlist, grp) {
+                for t in trials {
+                    active.get_trial_mut(t).set_backfill_hole();
+                }
+            } else {
+                hitlist[grp] = Some(e);
+            }
+        }
     }
 
     /// (kuna) `armfloatreturn`: the d-register entry that fills the hole at
@@ -2488,6 +2660,9 @@ impl ParamListStandard {
     /// Get the type of extension and containing parameter for the given storage
     /// (C++ `assumedExtension`).
     pub fn assumed_extension(&self, addr: &Address, size: int4, res: &mut VarnodeData) -> OpCode {
+        if let Some(opcode) = super::kuna_registerslots::assumed(&self.entry, addr, size, res) {
+            return opcode;
+        }
         for e in self.entry.iter() {
             if e.get_min_size() > size {
                 continue;
@@ -2680,10 +2855,11 @@ impl ParamListStandard {
             {
                 continue; // Wrong type
             }
-            param.addr = cur_entry.get_addr_by_slot(
+            param.addr = cur_entry.get_addr_by_slot_justify(
                 &mut status[grp as usize],
                 crate::kuna_floatregister::storage_size(cur_entry, tp, manager),
                 tp.get_alignment(),
+                cur_entry.justify_right_for(tp, !cur_entry.is_left_justified()),
                 manager,
             )?;
             if param.addr.is_invalid() {
@@ -2962,6 +3138,8 @@ impl ParamListStandard {
             }
         }
 
+        self.drop_held_backfill(active, &mut hitlist);
+
         // Fill in unreferenced trials for missing groups.  `i` is the group
         // index (passed to selectUnreferenceEntry), not just a position.
         let mut covered = 0usize;
@@ -3046,6 +3224,42 @@ impl ParamListStandard {
             }
         }
         active.sort_trials(&self.entry);
+        Ok(())
+    }
+
+    /// (kuna `calleereginputs`) Every register parameter the callee reads is an
+    /// argument: its trial is active, a register the caller never wrote included
+    /// (the callee receives the caller's own value). See
+    /// [`crate::p4_calls::kuna_calleereginputs`].
+    fn activate_register_entries(&self, active: &mut ParamActive, manager: &AddrSpaceManager) -> KunaResult<()> {
+        let mut added = false;
+        for (eidx, e) in self.entry.iter().enumerate() {
+            if e.get_space().get_type() != spacetype::IPTR_PROCESSOR {
+                continue;
+            }
+            match (0..active.get_num_trials()).find(|&i| active.get_trial(i).get_entry() == Some(eidx)) {
+                Some(i) => {
+                    if active.get_trial(i).is_unref() {
+                        active.get_trial_mut(i).mark_active();
+                    }
+                }
+                None => {
+                    let sz = if e.is_exclusion() { e.get_size() } else { e.get_align() };
+                    let mut nextslot = 0;
+                    let addr = e.get_addr_by_slot(&mut nextslot, sz, 1, manager)?;
+                    let trialpos = active.get_num_trials();
+                    active.register_trial(&addr, sz);
+                    let pt = active.get_trial_mut(trialpos);
+                    pt.mark_unref();
+                    pt.set_entry(Some(eidx), 0);
+                    pt.mark_active();
+                    added = true;
+                }
+            }
+        }
+        if added {
+            active.sort_trials(&self.entry);
+        }
         Ok(())
     }
 
@@ -3188,6 +3402,11 @@ impl ParamListStandard {
         let mut curgroup = -1;
         let mut alldefnouse = false;
         for i in start..stop {
+            if active.is_callee_filled(i) {
+                // (kuna) `calleefilledarg`: not a slot of this callee.
+                // See [`crate::p4_calls::kuna_calleefilledarg`].
+                continue;
+            }
             let (entry, defnouse) = {
                 let curtrial = active.get_trial(i);
                 (curtrial.get_entry(), curtrial.is_definitely_not_used())
@@ -3227,9 +3446,13 @@ impl ParamListStandard {
     ) {
         let mut seenchain = false;
         let mut chainlength = 0;
+        let mut filled = false;
+        let mut hole = false;
+        let mut over = false;
+        let mut spared = false;
         let mut max = -1;
         for i in start..stop {
-            let (defnouse, is_act, is_unref, addr_is_spacebase, slotgrp, protected) = {
+            let (defnouse, is_act, is_unref, addr_is_spacebase, slotgrp, protected, forwarded, taken, untaken) = {
                 let trial = active.get_trial(i);
                 let addr_sb = trial
                     .get_address()
@@ -3255,12 +3478,24 @@ impl ParamListStandard {
                         trial,
                         &self.entry,
                     ) || crate::p4_calls::kuna_stackaddrargtrial::trial_is_protected(active, trial, &self.entry),
+                    trial.is_forwarded(),
+                    active.is_forwarded_take(trial.get_address()),
+                    active.is_forwarded_untaken(trial.get_address()),
                 )
             };
             if defnouse {
                 continue;
             }
+            // (kuna) `passthrough`: a run of inactive slots that holds a
+            // register the caller forwards to a callee that takes it, and
+            // otherwise only registers the callee takes, is filled; any other
+            // run is a chain as upstream counts it. Past a filled run, a stack
+            // slot needs the caller's own store into the first one, and a
+            // register the callee never takes ends the list.
+            let stored = addr_is_spacebase && active.is_forwarded_stack();
             if !is_act {
+                filled |= forwarded;
+                hole |= !forwarded && !taken && !stored;
                 if is_unref && active.is_recover_subcall() && addr_is_spacebase {
                     seenchain = true;
                 }
@@ -3295,10 +3530,27 @@ impl ParamListStandard {
                     chainlength += slotgrp - prev_slotgrp;
                 }
                 if chainlength > maxchain {
-                    seenchain = true;
+                    if filled {
+                        over = true;
+                    } else {
+                        seenchain = true;
+                    }
                 }
             } else {
+                if over {
+                    if hole {
+                        seenchain = true;
+                    } else {
+                        spared = true;
+                    }
+                }
+                if spared && if addr_is_spacebase { !stored } else { untaken } {
+                    seenchain = true;
+                }
                 chainlength = 0;
+                filled = false;
+                hole = false;
+                over = false;
                 // (kuna) `inputparamgap`: a protected trial is a REGISTER the
                 // function's own body reads before writing, and the chain does
                 // not get to veto it.  Trials sort into parameter order, so
@@ -3317,7 +3569,9 @@ impl ParamListStandard {
                 let trial = active.get_trial(i);
                 (trial.is_definitely_not_used(), trial.is_active())
             };
-            if defnouse {
+            // (kuna) `calleefilledarg`: a hole the callee fills itself is
+            // never materialised as an argument.
+            if defnouse || active.is_callee_filled(i) || active.get_trial(i).is_backfill_hole() {
                 continue;
             }
             if !is_act {
@@ -3356,6 +3610,9 @@ impl ParamListStandard {
             ));
         }
         self.build_trial_map(active, manager)?;
+        if active.is_callee_reads_registers() {
+            self.activate_register_entries(active, manager)?;
+        }
         self.force_exclusion_group(active);
         let mut trial_start: Vec<int4> = Vec::new();
         self.separate_sections(active, &mut trial_start)?;
@@ -3814,7 +4071,8 @@ pub struct PrototypePieces {
     pub intypes: Vec<Rc<Datatype>>,
     /// Identifiers for input types (C++ `innames`).
     pub innames: Vec<String>,
-    /// First position of a variable argument, or -1 if not varargs (C++
+    /// First declared variadic slot, -1 for a fixed list, or
+    /// [`Self::RECOVERED_INPUT_TAIL`] for an inferred prefix (C++
     /// `firstVarArgSlot`).
     pub first_var_arg_slot: int4,
     /// (kuna) Explicit, model-overriding locked output storage, as established by
@@ -3844,6 +4102,30 @@ pub struct PrototypePieces {
     /// signature and the name locks stay as they were; only the naming pass
     /// reads them, and only under `option libcnames`.
     pub kuna_library_names: Option<&'static crate::kuna_libcnames::LibraryNames>,
+    /// (kuna) Whether a built-in library table supplied this declaration,
+    /// rather than the image, a debug-info unit or the caller.
+    pub kuna_library_table: bool,
+    /// (kuna `gotimportproto`) The image's own evidence for a fixed void
+    /// signature at an external-symbol GOT call. A synthesized void alone cannot
+    /// establish the arity of an indirect call.
+    pub void_prototype_source: Option<VoidPrototypeSource>,
+}
+
+/// Evidence for a fixed void signature on a MIPS external-symbol GOT call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoidPrototypeSource {
+    /// A fixed C or C++ DWARF declaration identified by a live call site
+    /// and the linked call's ELF relocations.
+    Declaration,
+}
+
+impl PrototypePieces {
+    /// Further inputs may be recovered at the call, using the ordinary fixed-argument ABI.
+    pub const RECOVERED_INPUT_TAIL: int4 = -2;
+
+    pub fn has_open_input_tail(&self) -> bool {
+        self.first_var_arg_slot >= 0 || self.first_var_arg_slot == Self::RECOVERED_INPUT_TAIL
+    }
 }
 
 // =============================================================================
@@ -3918,10 +4200,6 @@ pub struct ProtoModel {
     localrange: RangeList,
     /// Memory range(s) of space-based parameters (C++ `paramrange`).
     paramrange: RangeList,
-    /// (kuna `protoranges`) `defaultLocalRange`, kept beside a spec's own.
-    default_localrange: RangeList,
-    /// (kuna `protoranges`) `defaultParamRange`, kept beside a spec's own.
-    default_paramrange: RangeList,
     /// `true` if stack parameters have low->high address ordering (C++
     /// `stackgrowsnegative`).
     stackgrowsnegative: bool,
@@ -3991,8 +4269,6 @@ impl ProtoModel {
             inject_upon_return: -1,
             localrange: RangeList::new(),
             paramrange: RangeList::new(),
-            default_localrange: RangeList::new(),
-            default_paramrange: RangeList::new(),
             stackgrowsnegative: true, // Normal stack parameter ordering
             has_this: false,
             is_construct: false,
@@ -4002,8 +4278,6 @@ impl ProtoModel {
         };
         res.default_local_range(manager);
         res.default_param_range(manager);
-        res.default_localrange = res.localrange.clone();
-        res.default_paramrange = res.paramrange.clone();
         res
     }
 
@@ -4067,24 +4341,6 @@ impl ProtoModel {
     /// Get the range of (possible) stack parameters (C++ `getParamRange`).
     pub fn get_param_range(&self) -> &RangeList {
         &self.paramrange
-    }
-    /// The local range `protoranges` selects: the spec's when `spec`, else the
-    /// default.
-    pub fn local_range(&self, spec: bool) -> &RangeList {
-        if spec {
-            &self.localrange
-        } else {
-            &self.default_localrange
-        }
-    }
-    /// The parameter range `protoranges` selects: the spec's when `spec`, else
-    /// the default.
-    pub fn param_range(&self, spec: bool) -> &RangeList {
-        if spec {
-            &self.paramrange
-        } else {
-            &self.default_paramrange
-        }
     }
     /// Replace the default local range with the decoded one (C++ `decode`'s
     /// `localrange` arm).
@@ -4154,6 +4410,19 @@ impl ProtoModel {
     pub fn is_merged(&self) -> bool {
         self.merged.is_some()
     }
+    /// (kuna) A copy without the model rules `drop` selects, or `None` when
+    /// neither resource list holds one.
+    pub(crate) fn kuna_without_rules(&self, drop: impl Fn(&ModelRule) -> bool) -> Option<ProtoModel> {
+        let holds = |list: &Option<ParamListStandard>| list.as_ref().is_some_and(|l| l.model_rules.iter().any(&drop));
+        if !holds(&self.input) && !holds(&self.output) {
+            return None;
+        }
+        let mut copy = self.clone();
+        for list in [copy.input.as_mut(), copy.output.as_mut()].into_iter().flatten() {
+            list.model_rules.retain(|rule| !drop(rule));
+        }
+        Some(copy)
+    }
     /// Is this a placeholder for an unrecognized model name (C++ `isUnknown`).
     pub fn is_unknown(&self) -> bool {
         self.is_unknown
@@ -4171,6 +4440,30 @@ impl ProtoModel {
     /// (kuna) The input resource model, or `None` before `build_param_list`.
     pub fn input_opt(&self) -> Option<&ParamListStandard> {
         self.input.as_ref()
+    }
+
+    /// Restrict a convention with one forward stack resource to a whole-slot frame area.
+    pub fn kuna_bound_stack_inputs(&self, bytes: u32) -> Option<Self> {
+        let input = self.input_opt()?;
+        let [entry] = input.entry.as_slice() else { return None };
+        let bytes = i32::try_from(bytes).ok()?;
+        if entry.get_space().get_type() != spacetype::IPTR_SPACEBASE
+            || entry.is_reverse_stack()
+            || entry.alignment <= 0
+            || bytes <= 0
+            || bytes > entry.size
+            || bytes % entry.alignment != 0
+        {
+            return None;
+        }
+        let mut model = self.clone();
+        let input = model.input_mut();
+        let entry = &mut input.entry[0];
+        entry.size = bytes;
+        entry.minsize = entry.alignment;
+        entry.numslots = bytes / entry.alignment;
+        input.populate_resolver();
+        Some(model)
     }
     /// Borrow the output resource model (panics if not yet built — C++ would
     /// dereference a null `output`).
@@ -4624,8 +4917,6 @@ impl ProtoModel {
             self.likelytrash = model.likelytrash.clone();
             self.localrange = model.localrange.clone();
             self.paramrange = model.paramrange.clone();
-            self.default_localrange = model.default_localrange.clone();
-            self.default_paramrange = model.default_paramrange.clone();
         } else {
             self.input.as_mut().unwrap().fold_in(model.input())?;
             // We assume here that the output models are the same, but we don't check
@@ -4649,14 +4940,6 @@ impl ProtoModel {
             }
             for r in model.paramrange.iter() {
                 self.paramrange
-                    .insert_range(Rc::clone(r.get_space()), r.get_first(), r.get_last());
-            }
-            for r in model.default_localrange.iter() {
-                self.default_localrange
-                    .insert_range(Rc::clone(r.get_space()), r.get_first(), r.get_last());
-            }
-            for r in model.default_paramrange.iter() {
-                self.default_paramrange
                     .insert_range(Rc::clone(r.get_space()), r.get_first(), r.get_last());
             }
         }
@@ -5257,6 +5540,8 @@ pub mod func_proto_flags {
     pub const IS_OVERRIDE: uint4 = 0x1000;
     /// Potential output storage should always be considered killed-by-call.
     pub const AUTO_KILLEDBYCALL: uint4 = 0x2000;
+    /// DOTDOTDOT permits more caller inputs after an inferred fixed prefix.
+    pub const RECOVERED_INPUT_TAIL: uint4 = 0x4000;
 }
 
 /// A function prototype: the parameters and return value for a specific
@@ -5515,6 +5800,11 @@ impl FuncProto {
             self.store = Some(Box::new(ProtoStoreInternal::new(void_type)));
         }
     }
+    /// Drop the backing store, leaving the prototype as it was before any
+    /// store was attached.
+    pub fn detach_store(&mut self) {
+        self.store = None;
+    }
     /// Borrow the store (panics if none).
     fn store(&self) -> &dyn ProtoStore {
         self.store.as_deref().expect("FuncProto::store: null")
@@ -5725,6 +6015,7 @@ impl FuncProto {
     }
     /// Toggle whether this takes variable arguments (C++ `setDotdotdot`).
     pub fn set_dotdotdot(&mut self, val: bool) {
+        self.flags &= !func_proto_flags::RECOVERED_INPUT_TAIL;
         self.flags = if val {
             self.flags | func_proto_flags::DOTDOTDOT
         } else {
@@ -5902,7 +6193,13 @@ impl FuncProto {
                 pieces.innames.push(param.get_name().to_string());
             }
         }
-        pieces.first_var_arg_slot = if self.is_dotdotdot() { num } else { -1 };
+        pieces.first_var_arg_slot = if self.flags & func_proto_flags::RECOVERED_INPUT_TAIL != 0 {
+            PrototypePieces::RECOVERED_INPUT_TAIL
+        } else if self.is_dotdotdot() {
+            num
+        } else {
+            -1
+        };
     }
 
     /// The full prototype is (re)set from a model, names, and data-types (C++
@@ -6002,12 +6299,21 @@ impl FuncProto {
         // unconditionally, so those pieces aborted the process the moment the
         // function was decompiled. The declared type IS the return type — adopt it
         // and the model has something to assign against, after which `set_pieces`
-        // replaces the derived storage with the explicit one as before.
+        // replaces the derived storage with the explicit one as before. With
+        // no stated inputs, leave input recovery open on the rebuilt callee.
         if pieces.outtype.is_none() {
             if let Some(declared) = pieces.output_storage.as_ref().and_then(|p| p.type_.clone()) {
                 let mut typed = pieces.clone();
                 typed.outtype = Some(declared);
-                return self.set_pieces(&typed, Some(defaultfp), typefactory, manager);
+                self.set_pieces(&typed, Some(defaultfp), typefactory, manager)?;
+                if pieces.intypes.is_empty()
+                    && pieces.innames.is_empty()
+                    && pieces.input_storage.is_empty()
+                    && !pieces.has_open_input_tail()
+                {
+                    self.set_input_lock(false);
+                }
+                return Ok(());
             }
         }
         self.set_pieces(pieces, Some(defaultfp), typefactory, manager)
@@ -6028,7 +6334,10 @@ impl FuncProto {
         self.store_mut().clear_all_inputs();
         self.store_mut().clear_output();
         self.flags &= !func_proto_flags::VOIDINPUTLOCK;
-        self.set_dotdotdot(proto.first_var_arg_slot >= 0);
+        self.set_dotdotdot(proto.has_open_input_tail());
+        if proto.first_var_arg_slot == PrototypePieces::RECOVERED_INPUT_TAIL {
+            self.flags |= func_proto_flags::RECOVERED_INPUT_TAIL;
+        }
 
         let mut pieces: Vec<ParameterPieces> = Vec::new();
         let model = self.model().clone();
@@ -6479,14 +6788,6 @@ impl FuncProto {
     pub fn get_param_range(&self) -> &RangeList {
         self.model().get_param_range()
     }
-    /// The local range `protoranges` selects (see [`ProtoModel::local_range`]).
-    pub fn local_range(&self, spec: bool) -> &RangeList {
-        self.model().local_range(spec)
-    }
-    /// The parameter range `protoranges` selects (see [`ProtoModel::param_range`]).
-    pub fn param_range(&self, spec: bool) -> &RangeList {
-        self.model().param_range(spec)
-    }
     /// Return true if the stack grows toward smaller addresses (C++
     /// `isStackGrowsNegative`).
     pub fn is_stack_grows_negative(&self) -> bool {
@@ -6768,6 +7069,13 @@ use crate::funcdata::Funcdata;
 use crate::kuna_restartlog::{KunaRestartReason, RestartLog};
 use crate::context::{OpId, VarnodeId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JumpFallback {
+    None,
+    Silent,
+    Warn,
+}
+
 /// A class for analyzing parameters to a sub-function call (C++
 /// `FuncCallSpecs`, `fspec.hh:1645`).
 ///
@@ -6795,6 +7103,7 @@ pub struct FuncCallSpecs {
     /// Relative offset of the stack-pointer at the time of this call (C++
     /// `stackoffset`).
     stackoffset: uintb,
+    stackoffset_verified: bool,
     /// Slot containing the temporary stack-tracing placeholder, or -1 if unused
     /// (C++ `stackPlaceholderSlot`).
     stack_placeholder_slot: int4,
@@ -6816,9 +7125,8 @@ pub struct FuncCallSpecs {
     /// Are we actively trying to recover output parameters (C++
     /// `isoutputactive`).
     isoutputactive: bool,
-    /// Was the call originally a jump-table we couldn't recover (C++
-    /// `isbadjumptable`).
-    isbadjumptable: bool,
+    /// Jump recovery's fallback to a call, and whether it merits a diagnostic.
+    jump_fallback: JumpFallback,
     /// Do we have a locked output on the stack (C++ `isstackoutputlock`).
     isstackoutputlock: bool,
     /// (kuna) `calleearity`: the storage each recovered argument occupies, in
@@ -6844,6 +7152,37 @@ pub struct FuncCallSpecs {
     /// (kuna `pltlocal`) The PLT stub a call through it was built past, at the
     /// definition the stub is bound to. See [`crate::p4_calls::kuna_pltlocal`].
     plt_stub: Option<Address>,
+    /// (kuna) The model the direct callee's register inputs select. See
+    /// [`crate::p4_calls::kuna_calleereginputs`].
+    callee_reg_model: Option<Rc<ProtoModel>>,
+    /// (kuna) How many of EAX, ECX and EDX the direct callee reads before
+    /// writing them. See [`crate::p4_calls::kuna_calleereginputs`].
+    callee_arg_registers: u8,
+    /// (kuna) The extrapop the direct callee's own returns state. See
+    /// [`crate::p4_calls::kuna_calleepurge`].
+    callee_purge: Option<int4>,
+    callee_return_immediate: Option<int4>,
+    /// (kuna) The stack bytes the caller removes right after the direct call,
+    /// recorded where the callee pops above its return address. See
+    /// [`crate::p4_calls::kuna_calleepurge::shares_cleanup`].
+    caller_cleanup: u32,
+    /// (kuna `calleeargs`) The stack-argument bytes the direct callee reads. See
+    /// [`crate::p4_calls::kuna_calleestackargs`].
+    callee_stack_arg_bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>,
+    /// (kuna `calleeargs`) The direct callee moves its caller's stack pointer.
+    callee_moves_stack: bool,
+    /// (kuna `calleeargs`) For a direct callee with no stated extent, the stack
+    /// bytes its returns pop or the caller removes after the call.
+    callee_stack_window: Option<u32>,
+    /// (kuna `calleeargs`) For a direct callee with no stated extent, the stack
+    /// bytes its own reached returns pop above the return address.
+    callee_return_pop: Option<u32>,
+    /// (kuna `calleereginputs`) The stack bytes the caller removes right after
+    /// this indirect call. See [`crate::p4_calls::kuna_calleereginputs`].
+    callind_cleanup: u32,
+    /// (kuna) For a call through a register, the argument slots its caller
+    /// wrote for it. See [`crate::p4_calls::kuna_slotdeindirect`].
+    register_call_backing: Option<Box<crate::p4_calls::kuna_slotargs::Backing>>,
 }
 
 impl FuncCallSpecs {
@@ -6865,6 +7204,7 @@ impl FuncCallSpecs {
             has_fd: false,
             effective_extrapop: EXTRAPOP_UNKNOWN, // ProtoModel::extrapop_unknown
             stackoffset: OFFSET_UNKNOWN,
+            stackoffset_verified: false,
             stack_placeholder_slot: -1,
             paramshift: 0,
             match_call_count: 0,
@@ -6873,13 +7213,24 @@ impl FuncCallSpecs {
             input_consume: Vec::new(),
             isinputactive: false,
             isoutputactive: false,
-            isbadjumptable: false,
+            jump_fallback: JumpFallback::None,
             isstackoutputlock: false,
             final_input_storage: Vec::new(), // (kuna) calleearity
             zext_trimmed: Vec::new(),        // (kuna) truncarg
             format_arity: None,              // (kuna) formatstring
             jump_target_storage: None,       // (kuna) tailcalljump
             plt_stub: None,                  // (kuna) pltlocal
+            callee_reg_model: None,
+            callee_arg_registers: 0,
+            callee_purge: None,
+            callee_return_immediate: None,
+            caller_cleanup: 0,
+            callee_stack_arg_bytes: None,
+            callee_moves_stack: false,
+            callee_stack_window: None,
+            callee_return_pop: None,
+            callind_cleanup: 0,
+            register_call_backing: None,
         }
     }
 
@@ -6890,7 +7241,7 @@ impl FuncCallSpecs {
     /// to the matching ops of a partial (jump-table recovery) clone.  Copies the
     /// `FuncProto` portion (incl. the effect list that drives the call's INDIRECT
     /// markers, which keep a post-call stack slot symbolic during recovery),
-    /// `effective_extrapop`/`stackoffset`/`paramshift`/`isbadjumptable`, and the
+    /// `effective_extrapop`/`stackoffset`/`paramshift`/`jump_fallback`, and the
     /// entry/name/funcdata identity.  `activeinput`/`activeoutput` are skipped,
     /// exactly as the C++ does.
     pub fn clone_for_op(&self, newop: OpId) -> FuncCallSpecs {
@@ -6907,11 +7258,22 @@ impl FuncCallSpecs {
         res.stackoffset = self.stackoffset;
         res.paramshift = self.paramshift;
         // We are skipping activeinput, activeoutput (per C++).
-        res.isbadjumptable = self.isbadjumptable;
+        res.jump_fallback = self.jump_fallback;
         res.proto.copy(&self.proto); // Copy the FuncProto portion
         res.format_arity = self.format_arity;
         res.jump_target_storage = self.jump_target_storage.clone();
         res.plt_stub = self.plt_stub.clone();
+        res.callee_reg_model = self.callee_reg_model.clone();
+        res.callee_arg_registers = self.callee_arg_registers;
+        res.callee_purge = self.callee_purge;
+        res.callee_return_immediate = self.callee_return_immediate;
+        res.caller_cleanup = self.caller_cleanup;
+        res.callee_stack_arg_bytes = self.callee_stack_arg_bytes;
+        res.callee_moves_stack = self.callee_moves_stack;
+        res.callee_stack_window = self.callee_stack_window;
+        res.callee_return_pop = self.callee_return_pop;
+        res.callind_cleanup = self.callind_cleanup;
+        res.register_call_backing = self.register_call_backing.clone();
         res
     }
 
@@ -6978,6 +7340,11 @@ impl FuncCallSpecs {
     /// `getSpacebaseOffset`).
     pub fn get_spacebase_offset(&self) -> uintb {
         self.stackoffset
+    }
+
+    /// Callee-entry offset resolved successfully in this caller's canonical stack space.
+    pub(crate) fn verified_spacebase_offset(&self) -> Option<uintb> {
+        (self.stackoffset_verified && self.stackoffset != OFFSET_UNKNOWN).then_some(self.stackoffset)
     }
     /// Determine the side-effect of \b this call on a memory range, first
     /// translating a stack address into the callee's spacebase point of view
@@ -7084,15 +7451,22 @@ impl FuncCallSpecs {
     pub fn is_output_active(&self) -> bool {
         self.isoutputactive
     }
-    /// Toggle whether the call site looked like an indirect jump (C++
-    /// `setBadJumpTable`).
+    /// Toggle the diagnostic for an ordinary indirect-jump recovery failure
+    /// (C++ `setBadJumpTable`).
     pub fn set_bad_jump_table(&mut self, val: bool) {
-        self.isbadjumptable = val;
+        self.jump_fallback = if val { JumpFallback::Warn } else { JumpFallback::None };
     }
-    /// True if this call site looked like an indirect jump (C++
-    /// `isBadJumpTable`).
+    /// Does a surviving call require the jump-as-call diagnostic?
     pub fn is_bad_jump_table(&self) -> bool {
-        self.isbadjumptable
+        self.jump_fallback == JumpFallback::Warn
+    }
+    /// Mark a thunk or non-returning fallback that does not use that diagnostic.
+    pub(crate) fn mark_silent_jump_fallback(&mut self) {
+        self.jump_fallback = JumpFallback::Silent;
+    }
+    /// Was this call synthesized from a failed indirect-jump recovery?
+    pub(crate) fn is_jump_fallback(&self) -> bool {
+        self.jump_fallback != JumpFallback::None
     }
     /// Toggle whether output is locked and on the stack (C++ `setStackOutputLock`).
     pub fn set_stack_output_lock(&mut self, val: bool) {
@@ -7266,6 +7640,126 @@ impl FuncCallSpecs {
     /// (kuna `pltlocal`) Record the PLT stub this call was built past.
     pub fn set_plt_stub(&mut self, stub: Address) {
         self.plt_stub = Some(stub);
+    }
+
+    /// The model the direct callee's register inputs select, if read.
+    pub fn callee_reg_model(&self) -> Option<&Rc<ProtoModel>> {
+        self.callee_reg_model.as_ref()
+    }
+
+    /// Record the model the direct callee's register inputs select.
+    pub fn set_callee_reg_model(&mut self, model: Option<Rc<ProtoModel>>) {
+        self.callee_reg_model = model;
+    }
+
+    /// How many of EAX, ECX and EDX the direct callee reads before writing them.
+    pub fn callee_arg_registers(&self) -> u8 {
+        self.callee_arg_registers
+    }
+
+    /// Record how many of EAX, ECX and EDX the direct callee reads before
+    /// writing them.
+    pub fn set_callee_arg_registers(&mut self, count: u8) {
+        self.callee_arg_registers = count;
+    }
+
+    /// The extrapop the direct callee's own returns state, if read.
+    pub fn callee_purge(&self) -> Option<int4> {
+        self.callee_purge
+    }
+
+    /// Record the extrapop the direct callee's own returns state.
+    pub fn set_callee_purge(&mut self, extrapop: Option<int4>) {
+        self.callee_purge = extrapop;
+    }
+
+    /// The extrapop every return the direct callee reaches takes (`ret 0xc`),
+    /// when the walk of its code followed every path, if read: the
+    /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::ReturnImmediate`]
+    /// evidence.
+    pub fn callee_return_immediate(&self) -> Option<int4> {
+        self.callee_return_immediate
+    }
+
+    /// Record the extrapop every reached return of the direct callee takes.
+    pub fn set_callee_return_immediate(&mut self, extrapop: Option<int4>) {
+        self.callee_return_immediate = extrapop;
+    }
+
+    /// Record the stack bytes the caller removes right after the direct call.
+    pub fn set_caller_cleanup(&mut self, bytes: u32) {
+        self.caller_cleanup = bytes;
+    }
+
+    /// The stack bytes the caller removes right after the direct call, where
+    /// the callee pops above its return address.
+    pub fn caller_cleanup(&self) -> u32 {
+        self.caller_cleanup
+    }
+
+    /// The stack-argument bytes the direct callee reads, if measured.
+    pub fn callee_stack_arg_bytes(&self) -> Option<crate::p4_calls::kuna_calleepurge::StackArgs> {
+        self.callee_stack_arg_bytes
+    }
+
+    /// Record the stack-argument bytes the direct callee reads.
+    pub fn set_callee_stack_arg_bytes(&mut self, bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>) {
+        self.callee_stack_arg_bytes = bytes;
+    }
+
+    /// Does the direct callee move its caller's stack pointer?
+    pub fn callee_moves_stack(&self) -> bool {
+        self.callee_moves_stack
+    }
+
+    /// Record whether the direct callee moves its caller's stack pointer.
+    pub fn set_callee_moves_stack(&mut self, moves: bool) {
+        self.callee_moves_stack = moves;
+    }
+
+    /// The stack bytes a direct callee with no stated extent pops or the caller
+    /// removes after the call, if known.
+    pub fn callee_stack_window(&self) -> Option<u32> {
+        self.callee_stack_window
+    }
+
+    /// Record the stack bytes a direct callee with no stated extent pops or the
+    /// caller removes after the call.
+    pub fn set_callee_stack_window(&mut self, window: Option<u32>) {
+        self.callee_stack_window = window;
+    }
+
+    /// The stack bytes the reached returns of a direct callee with no stated
+    /// extent pop above the return address (`ret 0x20`), if any is reached.
+    pub fn callee_return_pop(&self) -> Option<u32> {
+        self.callee_return_pop
+    }
+
+    /// Record what the reached returns of a direct callee with no stated
+    /// extent pop above the return address.
+    pub fn set_callee_return_pop(&mut self, pop: Option<u32>) {
+        self.callee_return_pop = pop;
+    }
+
+    /// The stack bytes the caller removes right after this indirect call.
+    pub fn callind_cleanup(&self) -> u32 {
+        self.callind_cleanup
+    }
+
+    /// Record the stack bytes the caller removes right after this indirect call.
+    pub fn set_callind_cleanup(&mut self, bytes: u32) {
+        self.callind_cleanup = bytes;
+    }
+
+    /// (kuna) The argument slots the caller of this call through a register
+    /// wrote for it. See [`crate::p4_calls::kuna_slotdeindirect`].
+    pub fn register_call_backing(&self) -> Option<&crate::p4_calls::kuna_slotargs::Backing> {
+        self.register_call_backing.as_deref()
+    }
+
+    /// (kuna) Record [`Self::register_call_backing`].
+    pub fn set_register_call_backing(&mut self, backing: crate::p4_calls::kuna_slotargs::Backing) {
+        self.register_call_backing = Some(Box::new(backing));
     }
 
     /// (kuna `tailcalljump`) Record the register that carried this tail call's
@@ -7676,6 +8170,7 @@ impl FuncCallSpecs {
         data: &mut Funcdata,
         phvn: VarnodeId,
     ) -> KunaResult<()> {
+        self.stackoffset_verified = false;
         let refvn_id = {
             let phv = data.vbank().get(phvn).expect("resolveSpacebaseRelative: stale phvn");
             let def = phv.get_def().expect("resolveSpacebaseRelative: phvn not written");
@@ -7687,6 +8182,9 @@ impl FuncCallSpecs {
         };
         let refvn = data.vbank().get(refvn_id).expect("resolveSpacebaseRelative: stale refvn");
         let spacebase = Rc::clone(refvn.get_space());
+        let canonical = spacebase.get_type() == spacetype::IPTR_SPACEBASE
+            && data.get_arch().manage().get_stack_space()
+                .is_some_and(|stack| Rc::ptr_eq(stack, &spacebase));
         // STUB(w6-fspec-3 W4): when spacebase is not IPTR_SPACEBASE the C++ emits
         // data.warningHeader("This function may have set the stack pointer");
         // warningHeader is a W4 Funcdata surface, so the warning is not emitted here.
@@ -7700,6 +8198,7 @@ impl FuncCallSpecs {
                 .get_in(self.stack_placeholder_slot);
             if in_at_slot == Some(phvn) {
                 self.abort_spacebase_relative(data);
+                self.stackoffset_verified = canonical;
                 return Ok(());
             }
         }
@@ -7733,6 +8232,7 @@ impl FuncCallSpecs {
             }
             self.stackoffset = self.stackoffset.wsub(addr.get_offset());
             self.stackoffset = spacebase.wrap_offset(self.stackoffset);
+            self.stackoffset_verified = canonical;
             return Ok(());
         }
         Err(KunaError::lowlevel("Unresolved stack placeholder"))
@@ -7811,8 +8311,9 @@ impl FuncCallSpecs {
     ///
     /// `None` entries in `newinput` indicate stack parameters.  The op-input
     /// reuse path reads the CALL operands (the W3 op, via `data`); the stack
-    /// path needs a spacebase placeholder.  Returns `false` only if a stack
-    /// variable is needed and there is no placeholder.
+    /// path needs a spacebase placeholder.  Returns `false` if a stack
+    /// variable is needed and there is no placeholder, or (kuna) if a reused
+    /// input was narrowed below its parameter since its trial was recorded.
     fn transfer_locked_input(
         &self,
         data: &Funcdata,
@@ -7841,6 +8342,12 @@ impl FuncCallSpecs {
                     .get(self.op)
                     .expect("transferLockedInput: stale call op")
                     .get_in(reuse);
+                let narrowed = vn
+                    .and_then(|vn| data.vbank().get(vn))
+                    .is_some_and(|vn| vn.get_size() < param.get_size());
+                if narrowed {
+                    return Ok(false);
+                }
                 newinput.push(vn);
             } else {
                 if !stackref_resolved {

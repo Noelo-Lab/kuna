@@ -369,17 +369,17 @@ pub fn universal_sched(
         rrow!("doublearithshift", "analysis", crate::ruleaction_2::RuleDoubleArithShift),
         rrow!("concatshift", "analysis", crate::ruleaction_2::RuleConcatShift),
         rrow!("leftright", "analysis", crate::ruleaction_2::RuleLeftRight),
-        rrow!("boolsignshift", "analysis", crate::kuna_booleanmask::RuleBoolSignShift::with_group(false, "analysis")),
-        rrow!("simdshufflelane", "analysis", crate::kuna_simdlane::RuleSimdShuffleLane::with_group(false, "analysis")),
-        rrow!("constspaceload", "analysis", crate::kuna_constspaceload::RuleConstSpaceLoad::with_group(false, "analysis")),
+        rrow!("boolsignshift", "analysis", crate::kuna_booleanmask::RuleBoolSignShift::with_group("analysis")),
+        rrow!("simdshufflelane", "analysis", crate::kuna_simdlane::RuleSimdShuffleLane::with_group("analysis")),
+        rrow!("constspaceload", "analysis", crate::kuna_constspaceload::RuleConstSpaceLoad::with_group("analysis")),
         rrow!("x87truncate", "analysis", crate::kuna_x87truncate::RuleX87Truncate::new("analysis")),
         rrow!("gobool", "analysis", crate::kuna_gobool::RuleGoBoolReturn::with_group(false, "analysis")),
-        rrow!("boolsignless", "analysis", crate::kuna_flagcompare::RuleBoolSignLess::with_group(false, "analysis")),
-        rrow!("sborrowge", "analysis", crate::kuna_flagcompare::RuleSborrowGe::with_group(false, "analysis")),
+        rrow!("boolsignless", "analysis", crate::kuna_flagcompare::RuleBoolSignLess::with_group("analysis")),
+        rrow!("sborrowge", "analysis", crate::kuna_flagcompare::RuleSborrowGe::with_group("analysis")),
         rrow!("shiftcompare", "analysis", crate::ruleaction_2::RuleShiftCompare),
         rrow!("shift2mult", "analysis", crate::ruleaction_3::RuleShift2Mult),
         rrow!("shiftpiece", "analysis", crate::ruleaction_3::RuleShiftPiece),
-        rrow!("addcarrychain", "analysis", crate::kuna_addcarrychain::RuleAddCarryChain::with_group(false, "analysis")),
+        rrow!("addcarrychain", "analysis", crate::kuna_addcarrychain::RuleAddCarryChain::with_group("analysis")),
         rrow!("multicollapse", "analysis", crate::ruleaction_3::RuleMultiCollapse::default()),
         rrow!("indirectcollapse", "analysis", crate::ruleaction_3::RuleIndirectCollapse),
         rrow!("2comp2mult", "analysis", crate::ruleaction_3::Rule2Comp2Mult),
@@ -444,7 +444,8 @@ pub fn universal_sched(
         rrow!("lessnotequal", "analysis", crate::ruleaction_2::RuleLessNotEqual),
         rrow!("lessone", "analysis", crate::ruleaction_1::RuleLessOne::new("analysis")),
         rrow!("rangemeld", "analysis", crate::ruleaction_1::RuleRangeMeld::new("analysis")),
-        rrow!("ovlesssimplify", "analysis", crate::kuna_ovlesssimplify::RuleOvLessSimplify::with_group(false, "analysis")),
+        rrow!("ovlesssimplify", "analysis", crate::kuna_ovlesssimplify::RuleOvLessSimplify::with_group("analysis")),
+        rrow!("opaquepredicate", "analysis", crate::kuna_opaquepredicate::RuleOpaquePredicate::new("analysis")),
         rrow!("floatrange", "analysis", crate::ruleaction_2::RuleFloatRange),
         rrow!("piece2zext", "analysis", crate::ruleaction_1::RulePiece2Zext::new("analysis")),
         rrow!("piece2sext", "analysis", crate::ruleaction_1::RulePiece2Sext::new("analysis")),
@@ -465,6 +466,7 @@ pub fn universal_sched(
         rrow!("subvar_shift", "subvar", crate::subflow::RuleSubvarShift::new("subvar")),
         rrow!("subvar_zext", "subvar", crate::subflow::RuleSubvarZext::new("subvar")),
         rrow!("subvar_sext", "subvar", crate::subflow::RuleSubvarSext::new("subvar")),
+        rrow!("wordreturn", "subvar", crate::kuna_wordreturn::RuleWordReturn::new("subvar")),
         rrow!("negatenegate", "analysis", crate::ruleaction_7::RuleNegateNegate),
         rrow!("conditionalmove", "conditionalexe", crate::ruleaction_7::RuleConditionalMove::new()),
         rrow!("orpredicate", "conditionalexe", crate::condexe::RuleOrPredicate::new("conditionalexe")),
@@ -482,10 +484,12 @@ pub fn universal_sched(
         rrow!("doublestore", "doubleprecis", crate::double::RuleDoubleStore::new("doubleprecis")),
         rrow!("doublein", "doubleprecis", crate::double::RuleDoubleIn::new("doubleprecis")),
         rrow!("doubleout", "doubleprecis", crate::double::RuleDoubleOut::new("doubleprecis")),
-        // (kuna) GH-8017/6858: gated by the live arch flag model_stack_probe_loop,
-        // carried on the ArchContext and read in apply_op; registered `false` so the flag
-        // (default-on, DIV-3) drives both the default and the `stackprobeloop off` toggle.
-        rrow!("stackprobeloop", "analysis", crate::kuna_stackprobeloop::RuleStackProbeLoop::new(false, "analysis")),
+        rrow!("stackprobeloop", "analysis", crate::kuna_stackprobeloop::RuleStackProbeLoop::new("analysis")),
+        // (kuna deobf) residue rules, inert unless the body's policy asks for them.
+        rrow!("residuelogic", "analysis", crate::kuna_residuerules::RuleResidueLogic::new("analysis")),
+        rrow!("residuearith", "analysis", crate::kuna_residuerules::RuleResidueArith::new("analysis")),
+        rrow!("residuepiece", "analysis", crate::kuna_residuerules::RuleResiduePiece::new("analysis")),
+        rrow!("residuecarry", "analysis", crate::kuna_residuerules::RuleResidueCarry::new("analysis")),
     ];
     oppool1_rules.extend(extra_pool_rules);
 
@@ -498,8 +502,8 @@ pub fn universal_sched(
         rrow!("loadvarnode", "stackvars", crate::ruleaction_4::RuleLoadVarnode),
         rrow!("storevarnode", "stackvars", crate::ruleaction_4::RuleStoreVarnode),
         // (kuna) callpush: after storevarnode, so a push in a tracked frame is
-        // that rule's stack COPY first; gated by the live arch flag.
-        rrow!("callpush", "stackvars", crate::kuna_callpush::RuleCallPush::with_group(false, "stackvars")),
+        // that rule's stack COPY first.
+        rrow!("callpush", "stackvars", crate::kuna_callpush::RuleCallPush::with_group("stackvars")),
     ];
 
     // --- cleanup pool -----------------------------------------------------
@@ -536,6 +540,7 @@ pub fn universal_sched(
     // they reference the same inner table.
     let lowered_store = crate::kuna_loweredswitch::new_shared_store();
     let lowered_store_install = lowered_store.clone();
+    let lowered_store_keep = lowered_store.clone();
     let lowered_store_detect = lowered_store;
 
     // --- stackstall (inside mainloop) -------------------------------------
@@ -575,6 +580,7 @@ pub fn universal_sched(
             act!(crate::kuna_gojumpchain::ActionGoJumpChain::boxed("deadcode")),
             act!(crate::p2_lift::kuna_gomorestack::ActionGoMorestack::boxed("deadcode")),
             act!(crate::p2_lift::kuna_gowritebarrier::ActionGoWriteBarrier::boxed("deadcode")),
+            act!(crate::p2_lift::kuna_ptrauthtrap::ActionPtrAuthTrap::boxed("deadcode")),
             // (kuna) outline (option `outline`, default-OFF - destructive, and inert
             // with no region supplied).  Excise a SUPPLIED single-entry region and
             // emit a call to a synthesized pseudofunction in its place.
@@ -606,12 +612,18 @@ pub fn universal_sched(
             act!(ActionDirectWrite::boxed("protorecovery_a", true)),
             act!(ActionDirectWrite::boxed("protorecovery_b", false)),
             act!(ActionActiveParam::boxed("protorecovery")),
+            act!(crate::p3_dataflow::kuna_stackalloc::ActionStackAlloc::boxed()),
             act!(ActionReturnRecovery::boxed("protorecovery")),
             act!(ActionRestrictLocal::boxed("localrecovery")),
             act!(ActionDeadCode::boxed("deadcode")),
             act!(ActionDynamicMapping::boxed("dynamic")),
             act!(ActionSpacebase::boxed("base")),
             act!(ActionNonzeroMask::boxed("analysis")),
+            // (kuna) sitetypelock: pin client-asserted per-call-site output
+            // types onto the call output Varnodes before the first
+            // `buildLocaltypes`, so the lattice seeds from them and neither
+            // propagation nor structsynth can replace them.
+            act!(crate::kuna_sitetypelock::ActionSiteTypeLock::boxed("typerecovery")),
             act!(ActionInferTypes::boxed("typerecovery")),
             // (kuna) structsynth: once propagation has settled, complete a
             // `struct_N` over a pointer parameter dereferenced at two or more
@@ -630,6 +642,7 @@ pub fn universal_sched(
             act!(ActionDeterminedBranch::boxed("unreachable")),
             act!(ActionUnreachable::boxed("unreachable")),
             act!(ActionNodeJoin::boxed("nodejoin")),
+            act!(crate::p8_structure::kuna_latchjoin::ActionLatchJoin::boxed("nodejoin")),
             act!(Box::new(crate::condexe::ActionConditionalExe::new("conditionalexe"))),
             act!(ActionConditionalConst::boxed("analysis")),
         ],
@@ -680,6 +693,16 @@ pub fn universal_sched(
                 false,
                 "returnsplit"
             ))),
+            // (kuna) the post-SSA Go write-barrier arm fold (option
+            // `gowritebarrier`, same judgment as the pre-SSA one-hop fold in
+            // mainloop): shared arms and arms whose call result feeds the join
+            // phis are only provably bookkeeping once SSA is mature, so this
+            // stripper sits with the edge-removal family and lets the repeating
+            // fullloop re-run dead-code and type passes over the reduced graph.
+            act!(Box::new(crate::kuna_gowbphi::ActionGoWriteBarrierPhi::new(
+                false,
+                "returnsplit"
+            ))),
             // (kuna) devectorize (option `devectorize`, default-OFF): re-roll a
             // vectorized integer reduction -- guard, stride loop with one
             // accumulator per lane, fold, scalar remainder loop -- into its scalar
@@ -695,6 +718,10 @@ pub fn universal_sched(
             // passes above: mainloop has settled the count and the searched byte
             // to constants, and the repeating fullloop folds what it leaves.
             act!(Box::new(crate::kuna_strlenscan::ActionStrlenScan::new(false, "returnsplit"))),
+            // (kuna) repstring (option `repstring`): the same loop shape for
+            // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
+            // fill or compare builtin by removing the edge into the body.
+            act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven
@@ -707,6 +734,12 @@ pub fn universal_sched(
             // same merge/naming passes and are re-structured by the next fullloop
             // iteration (and the final ActionBlockStructure).
             act!(crate::p8_structure::kuna_returndup::ActionReturnDup::boxed("returnsplit")),
+            // (kuna) `returndup calls`: split a cross-jumped `call f; return`
+            // block per predecessor.
+            act!(crate::p8_structure::kuna_returndupcalls::ActionReturnDupCalls::boxed("returnsplit")),
+            // (kuna) `tailmerge on`: split a merged tail call back per path when
+            // its paths pass different arguments.
+            act!(crate::p8_structure::kuna_tailmerge::ActionTailMergeSplit::boxed("returnsplit")),
             // (kuna) angr SAILR `ReturnDuplicatorHigh`, per-edge const narrowing (option
             // `earlyreturn`, default-OFF).  Sibling of ActionReturnDup: peels only the
             // CONSTANT arm of a mixed return phi (the guard's `return K`), leaving the
@@ -766,6 +799,16 @@ pub fn universal_sched(
             // LOCKED prototype that ActionFuncLink must materialize.
             act!(crate::p2_lift::kuna_msvcstrappend::ActionMsvcStrAppend::boxed("protorecovery")),
             act!(crate::kuna_rustprobestack::ActionRustProbestack::boxed("protorecovery")),
+            // (kuna) chkstkdarwin (option `chkstkdarwin`, default on): remove the
+            // AArch64 calls to `___chkstk_darwin`.  Here for the reason
+            // rustprobestack is: the call is matched on the RAW p-code and must be
+            // gone before FuncLink gives it trials and heritage kills the argument
+            // registers at it.
+            act!(crate::kuna_chkstkdarwin::ActionChkstkDarwin::boxed("protorecovery")),
+            // (kuna) tailmerge (option `tailmerge`, default on): join the copies
+            // of a tail call the compiler made per path. On the raw p-code,
+            // before FuncLink gives the calls trials, so one call spec survives.
+            act!(crate::p8_structure::kuna_tailmerge::ActionTailMerge::boxed("blockrecovery")),
             act!(ActionNormalizeSetup::boxed("normalanalysis")),
             act!(ActionDefaultParams::boxed("base")),
             SchedNode::Action(Box::new(move || {
@@ -782,6 +825,7 @@ pub fn universal_sched(
             act!(ActionStructureTransform::boxed("blockrecovery", true)),
             act!(ActionNormalizeBranches::boxed("normalizebranches")),
             act!(crate::kuna_armfloatargs::ActionArmFloatArgs::boxed("merge")),
+            act!(crate::p9_emit::kuna_returnselector::ActionReturnSelector::boxed("merge")),
             act!(ActionAssignHigh::boxed("merge")),
             act!(ActionMergeRequired::boxed("merge")),
             act!(ActionMarkExplicit::boxed("merge")),
@@ -795,6 +839,7 @@ pub fn universal_sched(
             act!(ActionMergeType::boxed("merge")),
             act!(ActionHideShadow::boxed("merge")),
             act!(ActionCopyMarker::boxed("merge")),
+            act!(crate::kuna_typevote::ActionTypeVote::boxed("typerecovery")),
             act!(ActionLateDoNothing::boxed("blockrecovery")),
             act!(ActionBlockStructure::boxed("blockrecovery")),
             act!(ActionPreferComplement::boxed("blockrecovery", false)),
@@ -810,21 +855,19 @@ pub fn universal_sched(
             act!(ActionMapGlobals::boxed("fixateglobals")),
             act!(ActionDynamicSymbols::boxed("dynamic")),
             act!(ActionNameVars::boxed("merge")),
-            // (kuna) calltargettype (option `calltargettype`, default-OFF): every
+            // (kuna) calltargettype (option `calltargettype`, default-ON): every
             // high is final here, so an indirect call's target takes the
             // function-pointer type its arguments and output state, just before
             // ActionSetCasts checks every use against it.
             act!(crate::kuna_calltargettype::ActionCallTargetType::boxed("typerecovery")),
             act!(ActionSetCasts::boxed("casts")),
             act!(ActionFinalStructure::boxed("blockrecovery")),
-            // (kuna) angr SAILR return-tail goto-reduction (option `gotoreduce`,
-            // default-OFF).  Runs after the tree is final + goto targets labelled.
+            act!(crate::kuna_postinc::ActionPostIncrement::boxed("blockrecovery")),
+            // (kuna) angr SAILR return-tail goto-reduction (option `gotoreduce`):
+            // call-free return tails at `return`, then return tails with a call
+            // (`free(p); return;`) at `on`.  Runs after the tree is final + goto
+            // targets labelled.
             act!(crate::p8_structure::kuna_gotoreduce::ActionGotoReduce::boxed("blockrecovery")),
-            // (kuna) angr SAILR `ReturnDuplicatorLow` return-tail-with-calls
-            // duplication (option `taildup`, default-OFF).  Sibling of gotoreduce
-            // for the return tail that *contains a call* (e.g. `free(p); return;`),
-            // which gotoreduce rejects and crossjumprevert (non-return) declines.
-            // Runs right after gotoreduce — same return-tail family.
             act!(crate::p8_structure::kuna_taildup::ActionTailDup::boxed("blockrecovery")),
             // (kuna) angr `IfElseFlattener`: after the tree is final + goto
             // targets labelled (and after gotoreduce), drop the `else` arm of a
@@ -842,6 +885,14 @@ pub fn universal_sched(
             // tail (shared prefix/suffix of statement-equivalent leaves across both
             // arms) by hoisting the shared blocks out of the `if`, emitting one copy.
             act!(crate::p8_structure::kuna_dedupitetail::ActionDedupIteTail::boxed("blockrecovery")),
+            // (kuna) tailform: choose the wrapped or guard form of each function-tail
+            // `if` by the size of its conditional tail (print-tree edit only).
+            // (kuna `condfold noreturn`) `if (chain) { R } f();` with `f` not
+            // returning prints as `if (!chain) f(); R`, at any depth.
+            act!(crate::p8_structure::kuna_fatalchain::ActionFatalChain::boxed("blockrecovery")),
+            act!(crate::p8_structure::kuna_retshape::ActionRetShape::boxed("blockrecovery")),
+            act!(crate::p8_structure::kuna_tailform::ActionTailForm::boxed("blockrecovery")),
+            act!(crate::p8_structure::kuna_boolret::ActionBoolRet::boxed("blockrecovery")),
             // (kuna) angr ITERegionConverter (option `iteregion`, default-OFF — a
             // runtime choice).  After the tree is final + goto targets labelled,
             // mark a narrow two-arm assignment diamond (`if (c) v=A; else v=B;`,
@@ -855,6 +906,8 @@ pub fn universal_sched(
             // of the constant if/else P3 RuleConditionalMove cannot fold.
             // Print-only mark; no p-code is touched, so OFF is byte-identical.
             act!(crate::p8_structure::kuna_iteboolean::ActionIteBoolean::boxed("blockrecovery")),
+            // (kuna `condfold auto`) `if (a) { if (b) S }` prints `if (a && b) S`.
+            act!(crate::p8_structure::kuna_nestand::ActionNestAnd::boxed("blockrecovery")),
             // (kuna) paramcopyhoist (option `paramcopyhoist`, default-OFF - a runtime
             // choice).  Re-anchors an unmodified incoming parameter's trim COPY in the
             // entry block so its copy-shadow prints with the other parameter spills.
@@ -863,6 +916,14 @@ pub fn universal_sched(
             // and no merge or structuring decision can be perturbed by the move --
             // only which basic block's statement list holds the COPY changes.
             act!(crate::p6_variables::kuna_paramcopyhoist::ActionParamCopyHoist::boxed("merge")),
+            // (kuna) loweredswitch: once the structure and prototypes are final,
+            // withdraw a re-rolled switch the function prints worse with.
+            SchedNode::Action(Box::new(move || {
+                Box::new(crate::p2_lift::kuna_loweredswitchkeep::ActionLowerSwitchKeep::with_store(
+                    "blockrecovery",
+                    lowered_store_keep.clone(),
+                ))
+            })),
             act!(ActionPrototypeWarnings::boxed("protorecovery")),
             act!(ActionStop::boxed("base")),
         ],

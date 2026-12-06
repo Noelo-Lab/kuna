@@ -101,6 +101,12 @@ pub struct RelocSymbolInfo {
     pub undefined: bool,
 }
 
+/// The most zero-fill one object's layout will allocate for bytes its file does
+/// not hold (`SHT_NOBITS`, or a section extent past the end of the file). A
+/// section header declares that size freely, so it is a claim, not a length.
+/// Code gets none: bytes the file does not hold are not instructions.
+const ZERO_FILL_LIMIT: u64 = 256 << 20;
+
 const DIAGNOSTIC_SAMPLE_LIMIT: usize = 3;
 const DIAGNOSTIC_GROUP_LIMIT: usize = 8;
 
@@ -124,6 +130,16 @@ struct RelocDiagnosticGroup {
 pub struct RelocDiagnostics {
     groups: HashMap<RelocDiagnosticKey, RelocDiagnosticGroup>,
     total: usize,
+    truncated: Vec<TruncatedSection>,
+    truncated_total: usize,
+}
+
+/// A section laid out shorter than its header declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TruncatedSection {
+    pub name: String,
+    pub declared: u64,
+    pub laid: u64,
 }
 
 impl RelocDiagnostics {
@@ -155,8 +171,20 @@ impl RelocDiagnostics {
         }
     }
 
+    fn record_truncated(&mut self, name: &str, declared: u64, laid: u64) {
+        self.truncated_total += 1;
+        if self.truncated.len() < DIAGNOSTIC_GROUP_LIMIT {
+            self.truncated.push(TruncatedSection { name: name.to_string(), declared, laid });
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.total == 0
+        self.total == 0 && self.truncated_total == 0
+    }
+
+    /// The sections laid out short, up to the display limit.
+    pub fn truncated_sections(&self) -> &[TruncatedSection] {
+        &self.truncated
     }
 
     pub fn total(&self) -> usize {
@@ -166,8 +194,25 @@ impl RelocDiagnostics {
     /// Render a fixed-size diagnostic report. The number of relocation records
     /// affects counts only, never the number of emitted stderr lines.
     pub fn report_lines(&self) -> Vec<String> {
-        if self.is_empty() {
-            return Vec::new();
+        let mut lines: Vec<String> = self
+            .truncated
+            .iter()
+            .map(|t| {
+                format!(
+                    "section {:?} declares {:#x} byte(s), more than the file holds; laid out {:#x} \
+                     (code is not zero-filled, data up to {:#x} per object)",
+                    t.name, t.declared, t.laid, ZERO_FILL_LIMIT
+                )
+            })
+            .collect();
+        if self.truncated_total > self.truncated.len() {
+            lines.push(format!(
+                "{} more truncated section(s) suppressed",
+                self.truncated_total - self.truncated.len()
+            ));
+        }
+        if self.total == 0 {
+            return lines;
         }
         let mut groups: Vec<&RelocDiagnosticGroup> = self.groups.values().collect();
         groups.sort_by_key(|group| {
@@ -179,13 +224,13 @@ impl RelocDiagnostics {
         });
         let shown = groups.len().min(DIAGNOSTIC_GROUP_LIMIT);
         let hidden = groups.len() - shown;
-        let mut lines = vec![format!(
+        lines.push(format!(
             "{} relocation(s) skipped in {} group(s); showing {} group(s), {} suppressed",
             self.total,
             groups.len(),
             shown,
             hidden
-        )];
+        ));
         for group in groups.into_iter().take(DIAGNOSTIC_GROUP_LIMIT) {
             let kind = group
                 .key
@@ -244,6 +289,9 @@ pub struct RelocLayout {
     /// (see [`crate::loader::kuna_relocrebase`]) — sections are laid out
     /// non-contiguously, so there is no single global offset.
     pub section_vma: HashMap<SectionIndex, u64>,
+    /// `(section, laid size)` for each section laid out shorter than its header
+    /// declares, a dropped one at size 0.
+    pub shortened: Vec<(SectionIndex, u64)>,
     /// The undefined/COMMON symbol -> synthetic address map, keyed by the parsed
     /// object's own [`SymbolIndex`].  Same purpose as [`Self::section_vma`], for
     /// the externs.
@@ -254,8 +302,22 @@ pub struct RelocLayout {
     /// Half-open extent of allocated ELF COMMON storage, separate from extern slots.
     pub common_range: Option<(u64, u64)>,
     /// Half-open extent of a MIPS object's synthetic GOT: its entries hold what
-    /// the relocations put there and nothing else writes them.
+    /// the relocations put there and nothing else writes them, except its
+    /// [`Self::import_slots`].
     pub got_range: Option<(u64, u64)>,
+    /// A MIPS object's synthetic `$gp`.
+    pub gp: Option<u64>,
+    /// Half-open import slots: an undefined weak symbol's GOT entry or the
+    /// word allocated for its other address forms, which the run-time loader
+    /// fills and which therefore does not fold. Disjoint from the extern slots
+    /// and from [`Self::common_range`].
+    pub import_slots: Vec<(u64, u64)>,
+    /// MIPS weak import words whose symbol has no evidence of being a callee.
+    pub data_slots: Vec<(SymbolIndex, u64)>,
+    pub nullable_relocations: Vec<kuna_decomp::kuna_nullable_reloc::NullableRelocation>,
+    /// Additional addresses of the same logical import, `(alias, canonical)`:
+    /// its import slot, beside the synthetic extern address it is entered at.
+    pub function_address_aliases: Vec<(u64, u64)>,
     /// A PowerPC64 ELFv1 object's function descriptors: `(descriptor, entry,
     /// TOC)`, sorted by descriptor address.
     pub opd: Vec<(u64, u64, Option<u64>)>,
@@ -303,6 +365,8 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
     let mut vma_of: HashMap<SectionIndex, u64> = HashMap::new();
     let mut section_info: Vec<RelocSectionInfo> = Vec::new();
     let mut cursor = RELOC_BASE;
+    let mut zero_fill_left = ZERO_FILL_LIMIT;
+    let mut shortened: Vec<(SectionIndex, u64)> = Vec::new();
     // Not mapped at run time: .rela.*, .symtab, .debug_*, … An empty section
     // occupies no memory; laying it out would alias the next section's VMA (a
     // COFF object carries empty `.text`/`.data`/`.bss` placeholders ahead of its
@@ -334,25 +398,34 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
             cursor = align_up(cursor, 16).wrapping_add(g.size());
             gp = Some(g);
         }
-        let size = sec.size();
+        let declared = sec.size();
         let align = sec.align().max(1);
         let vma = align_up(cursor, align);
-        // PROGBITS bytes verbatim; NOBITS (.bss) zero-filled to its RAM size.
-        let data: Vec<u8> = if matches!(sec.kind(), SectionKind::UninitializedData) {
-            vec![0u8; size as usize]
+        // PROGBITS bytes verbatim; NOBITS (.bss) and a short data extent are
+        // zero-filled to the RAM size, within the object's zero-fill budget.
+        let mut data: Vec<u8> = if matches!(sec.kind(), SectionKind::UninitializedData) {
+            Vec::new()
         } else {
-            match sec.data() {
-                Ok(d) => {
-                    let mut v = d.to_vec();
-                    // A short file extent (rare) is zero-padded to the RAM size.
-                    if (v.len() as u64) < size {
-                        v.resize(size as usize, 0);
-                    }
-                    v
-                }
-                Err(_) => vec![0u8; size as usize],
-            }
+            sec.data().map(|d| d.to_vec()).unwrap_or_default()
         };
+        let held = data.len() as u64;
+        let flags = fmt.section_bits(sec.name().unwrap_or(""), sec.kind(), sec.flags());
+        let code = flags & kuna_sleigh::loadimage::section_flags::CODE != 0
+            || sec.kind() == SectionKind::Text;
+        let fillable = if code { 0 } else { zero_fill_left };
+        let fill = declared.saturating_sub(held).min(fillable);
+        zero_fill_left -= fill;
+        let size = declared.min(held + fill);
+        if fill != 0 {
+            data.resize((held + fill) as usize, 0);
+        }
+        if size < declared {
+            diagnostics.record_truncated(sec.name().unwrap_or(""), declared, size);
+            shortened.push((sec.index(), size));
+            if size == 0 {
+                continue;
+            }
+        }
         vma_of.insert(sec.index(), vma);
         section_info.push(RelocSectionInfo {
             index: sec.index().0,
@@ -364,7 +437,7 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
             index: sec.index(),
             vma,
             size,
-            flags: fmt.section_bits(sec.name().unwrap_or(""), sec.kind(), sec.flags()),
+            flags,
             data,
         });
         cursor = vma.wrapping_add(size);
@@ -374,7 +447,12 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         cursor = align_up(cursor, 16).wrapping_add(g.size());
         gp = Some(g);
     }
-    let got_base = gp.as_ref().map(|g| g.gp().wrapping_sub(kuna_mipsreloc::GP_BIAS));
+    let got_base = gp.as_ref().map(|g| g.base());
+    let input_gp = if mips { kuna_mipsreloc::input_gp(file) } else { Ok(0) };
+    let weak = |target: RelocationTarget| match target {
+        RelocationTarget::Symbol(idx) => file.symbol_by_index(idx).is_ok_and(|s| s.is_undefined() && s.is_weak()),
+        _ => false,
+    };
 
     // Externs (undefined referenced symbols) live in a synthetic area above the
     // laid-out sections — the angr extern-object analog.  Allocated on demand.
@@ -386,6 +464,9 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         file.symbols().filter(|symbol| symbol.section() == SymbolSection::Undefined).count(),
         file.is_64(),
     );
+    let weak_limit = common_allocator
+        .reserve(super::kuna_nullable_reloc::reserved_bytes(file))
+        .unwrap_or(0);
     // Externs reached through a PLT-relative relocation (`R_X86_64_PLT32`) or a
     // branch/call instruction field are *code targets* — even when the undefined
     // symbol is `STT_NOTYPE` (object `SymbolKind::Unknown`), which gcc emits for
@@ -423,10 +504,68 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         // Collect first so the `laid` buffer can be borrowed mutably below.
         let relocs: Vec<(u64, object::Relocation)> = sec.relocations().collect();
         let lo_halves = if mips {
-            kuna_mipsreloc::lo_halves(&relocs, sec.data().unwrap_or(&[]), little_endian)
+            kuna_mipsreloc::lo_halves(file, &relocs, sec.data().unwrap_or(&[]), little_endian)
         } else {
             Vec::new()
         };
+        if let Some(g) = gp.as_mut() {
+            let gp_value = g.gp();
+            let mut resolve = |target: RelocationTarget| {
+                let local = kuna_mipsreloc::is_local(file, target);
+                if let RelocationTarget::Symbol(idx) = target {
+                    if let Some(special) = kuna_mipsreloc::special_symbol(file, idx, gp_value) {
+                        let address = special.unwrap_or(0);
+                        return Some(kuna_mipsreloc::Target { address, local, gp_disp: special.is_none() });
+                    }
+                }
+                let address = match target {
+                    RelocationTarget::Symbol(idx) => {
+                        resolve_symbol(
+                            file,
+                            idx,
+                            &vma_of,
+                            &mut extern_of,
+                            &mut extern_order,
+                            &mut extern_cursor,
+                            &mut common_allocator,
+                            architecture,
+                        )?
+                        .address
+                    }
+                    RelocationTarget::Section(idx) => *vma_of.get(&idx)?,
+                    RelocationTarget::Absolute => 0,
+                    _ => return None,
+                };
+                Some(kuna_mipsreloc::Target { address, local, gp_disp: false })
+            };
+            for (_, reloc) in &relocs {
+                if let (Some(r_type), RelocationTarget::Symbol(idx)) = (kuna_mipsreloc::r_type_of(reloc), reloc.target()) {
+                    if kuna_mipsreloc::targets_code(r_type) {
+                        code_externs.insert(idx);
+                    }
+                }
+            }
+            let applied = g.apply_section(
+                architecture,
+                &mut laid[li].data,
+                sec_vma,
+                &relocs,
+                &lo_halves,
+                input_gp,
+                &weak,
+                &mut resolve,
+            );
+            for (record, reason) in applied.failures {
+                let (offset, reloc) = &relocs[record];
+                diagnostics.record(architecture, kuna_mipsreloc::r_type_of(reloc), reason, sec_vma, *offset);
+            }
+            for callee in applied.callees {
+                if let RelocationTarget::Symbol(idx) = callee {
+                    code_externs.insert(idx);
+                }
+            }
+            continue;
+        }
         if matches!(architecture, Architecture::Sparc | Architecture::Sparc32Plus)
             && sec.kind() == SectionKind::Text
         {
@@ -436,11 +575,8 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
                 little_endian,
             ));
         }
-        for (ri, (offset, reloc)) in relocs.into_iter().enumerate() {
-            let r_type = match reloc.flags() {
-                RelocationFlags::Elf { r_type } => Some(r_type),
-                _ => None,
-            };
+        for (offset, reloc) in relocs {
+            let r_type = kuna_mipsreloc::r_type_of(&reloc);
             let spec = match reloc_apply::classify(architecture, &reloc) {
                 Ok(Some(spec)) => spec,
                 Ok(None) => continue,
@@ -471,12 +607,9 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
                 continue;
             }
             let spec = spec.refine_call_from_field(&laid[li].data[off..end], little_endian);
-            let special = match (&gp, reloc.target()) {
-                (Some(g), RelocationTarget::Symbol(idx)) => {
-                    kuna_mipsreloc::special_symbol(file, idx, g.gp())
-                }
+            let special = match reloc.target() {
                 // `.TOC.`, which ELFv2 code reaches `r2` through, is the linker's.
-                (None, RelocationTarget::Symbol(idx)) if architecture == Architecture::PowerPc64 => toc
+                RelocationTarget::Symbol(idx) if architecture == Architecture::PowerPc64 => toc
                     .filter(|_| {
                         file.symbol_by_index(idx)
                             .is_ok_and(|sym| sym.is_undefined() && sym.name() == Ok(".TOC."))
@@ -556,20 +689,6 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
                 continue;
             };
             let place = sec_vma.wrapping_add(offset);
-            if let (Some(mips_type), Some(g)) = (spec.mips_type(), gp.as_mut()) {
-                let target = kuna_mipsreloc::Target {
-                    address: target.address,
-                    local: kuna_mipsreloc::is_local(file, reloc.target()),
-                    gp_disp: special == Some(None),
-                };
-                let lo = lo_halves.get(ri).copied().flatten();
-                if let Err(reason) =
-                    g.apply(mips_type, &reloc, &mut laid[li].data[off..end], target, place, lo)
-                {
-                    diagnostics.record(architecture, r_type, reason, sec_vma, offset);
-                }
-                continue;
-            }
             if let Err(reason) = reloc_apply::apply(
                 spec,
                 &reloc,
@@ -638,6 +757,50 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
     }
     funcsizes.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     funcsizes.dedup_by_key(|s| s.0);
+    // An undefined weak symbol's import slot: its MIPS GOT entry, or the word
+    // allocated here for its other address forms, which the run-time loader
+    // fills. The function stays at its synthetic extern address, where direct
+    // references reach it, and the slot is another address of that function, so
+    // `(*slot)(x)` calls the import while a test of the slot still reads it.
+    let mut import_slots = Vec::new();
+    let mut function_address_aliases = Vec::new();
+    let weak_storage_start = extern_cursor;
+    let mut nullable_slots: HashMap<_, _> = gp.as_ref()
+        .map(|g| g.imports().collect()).unwrap_or_default();
+    let mut data_slots = Vec::new();
+    let (nullable_relocations, allocated) = super::kuna_nullable_reloc::references(
+        file, &vma_of, &extern_of, &mut nullable_slots, &mut extern_cursor, weak_limit);
+    let pointer_size = if file.is_64() { 8 } else { 4 };
+    for (idx, slot) in gp.iter().flat_map(|g| g.imports()).chain(allocated) {
+        import_slots.push((slot, slot + pointer_size));
+        let Ok(sym) = file.symbol_by_index(idx) else { continue };
+        if !code_externs.contains(&idx) && sym.kind() != SymbolKind::Text {
+            // SymbolKind::Unknown also covers processor-specific ELF types.
+            if mips && matches!(sym.flags(), object::SymbolFlags::Elf { st_info, .. }
+                if matches!(st_info & 0xf, object::elf::STT_OBJECT | object::elf::STT_NOTYPE)) {
+                data_slots.push((idx, slot));
+            }
+            continue;
+        }
+        let Ok(name) = sym.name_bytes() else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(&entry) = extern_of.get(&idx) {
+            function_address_aliases.push((slot, entry));
+            continue;
+        }
+        symbol_info.push(RelocSymbolInfo {
+            name: String::from_utf8_lossy(name).into_owned(),
+            vma: slot,
+            section_index: None,
+            section_name: None,
+            section_offset: None,
+            binding: symbol_binding(&sym),
+            undefined: true,
+        });
+        funcsyms.push((slot, name.to_vec()));
+    }
     // Extern functions: name each external *code target* at its synthetic slot
     // so `call ext` renders by name instead of a bare address. A code target is
     // an undefined symbol reached through a PLT-relative reloc (reliable even for
@@ -671,6 +834,13 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
 
     let mut segments: Vec<(u64, Vec<u8>)> = laid.iter().map(|l| (l.vma, l.data.clone())).collect();
     let mut sections: Vec<(u64, u64, u32)> = laid.iter().map(|l| (l.vma, l.size, l.flags)).collect();
+    if extern_cursor > weak_storage_start {
+        segments.push((weak_storage_start, vec![0; (extern_cursor - weak_storage_start) as usize]));
+        sections.push((weak_storage_start, extern_cursor - weak_storage_start,
+            fmt.section_bits(".kuna.weak", SectionKind::Data, object::SectionFlags::Elf {
+                sh_flags: u64::from(object::elf::SHF_ALLOC | object::elf::SHF_WRITE),
+            })));
+    }
     let got_range = match (&gp, got_base) {
         (Some(g), Some(base)) if g.size() != 0 => {
             segments.push((base, g.bytes()));
@@ -701,10 +871,16 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         funcsizes,
         diagnostics,
         section_vma: vma_of,
+        shortened,
         extern_addr: extern_of,
         extern_range,
         common_range: common_allocator.range(),
         got_range,
+        gp: gp.as_ref().map(kuna_mipsreloc::Gp::gp),
+        import_slots,
+        data_slots,
+        nullable_relocations,
+        function_address_aliases,
         opd: {
             opd_descriptors.sort_unstable();
             opd_descriptors.dedup();
@@ -830,8 +1006,7 @@ fn descriptor_entries(
 /// it seeds `.text`+0x60 rather than the rebased `0x400060`, inventing a phantom
 /// `sub_60` beside the real function. Passes that would do that ask here first.
 pub fn is_synthetically_laid_out(file: &object::File) -> bool {
-    crate::loadimage_object::reloc_objects_enabled()
-        && crate::loader::format::detect(file).is_ok_and(|f| f.relocatable_layout(file))
+    crate::loader::format::detect(file).is_ok_and(|f| f.relocatable_layout(file))
 }
 
 fn relocation_name(architecture: Architecture, r_type: u32) -> &'static str {
@@ -863,6 +1038,8 @@ fn relocation_name(architecture: Architecture, r_type: u32) -> &'static str {
         (Architecture::Sparc | Architecture::Sparc32Plus, object::elf::R_SPARC_LO10) => {
             "R_SPARC_LO10"
         }
+        (Architecture::Bpf, object::elf::R_BPF_64_64) => "R_BPF_64_64",
+        (Architecture::Bpf, object::elf::R_BPF_64_32) => "R_BPF_64_32",
         _ => "ELF relocation",
     }
 }
@@ -883,6 +1060,33 @@ mod tests {
         Architecture, BinaryFormat, Endianness, RelocationFlags, SectionKind, SymbolFlags,
         SymbolKind, SymbolScope,
     };
+
+    #[test]
+    fn arm_thumb_relocations_match_gnu_linked_text() {
+        let object = include_bytes!("../../tests/fixtures/arm_thumb_abi_fixture.o");
+        let linked = include_bytes!("../../tests/fixtures/arm_thumb_abi_linked.elf");
+        let object = object::File::parse(&object[..]).unwrap();
+        let linked = object::File::parse(&linked[..]).unwrap();
+        let loaded = layout_relocatable(&object, &ElfFormat);
+        let diagnostics = loaded.diagnostics.report_lines();
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+        for section in object
+            .sections()
+            .filter(|section| section.kind() == SectionKind::Text && section.size() != 0)
+        {
+            let name = section.name().unwrap();
+            let expected = linked.section_by_name(name).unwrap();
+            let vma = loaded.section_vma[&section.index()];
+            assert_eq!(vma, expected.address(), "{name}");
+            let (_, bytes) = loaded
+                .segments
+                .iter()
+                .find(|(base, _)| *base == vma)
+                .unwrap();
+            assert_eq!(bytes.as_slice(), expected.data().unwrap(), "{name}");
+        }
+    }
 
     /// Hand-assemble a minimal little-endian ELF64 **ET_REL** (no program
     /// headers) with one `.text` (ALLOC|EXEC), one `.data` (ALLOC|WRITE), a
@@ -1193,6 +1397,37 @@ mod tests {
                 },
             )
             .expect("add synthetic ELF relocation");
+    }
+
+    #[test]
+    fn arm_thumb_invalid_relocations_preserve_the_section() {
+        let mut object =
+            write::Object::new(BinaryFormat::Elf, Architecture::Arm, Endianness::Little);
+        let text = object.section_id(write::StandardSection::Text);
+        let original = [
+            0, 0x40, 0xf2, 0, 0, 0, 0xfe, 0xe7, 0, 0xbf, 0x70, 0x47, 0x1e, 0xff, 0x2f, 0xe1,
+        ];
+        object.append_section_data(text, &original, 4);
+        let arm = add_symbol(
+            &mut object, b"arm_target", write::SymbolSection::Section(text), 12, SymbolKind::Text,
+        );
+        add_elf_relocation(&mut object, text, 1, arm, object::elf::R_ARM_THM_MOVW_ABS_NC);
+        add_elf_relocation(&mut object, text, 6, arm, object::elf::R_ARM_THM_PC11);
+        add_elf_relocation(&mut object, text, 8, arm, object::elf::R_ARM_THM_PC11);
+
+        let bytes = object.write().unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let layout = layout_relocatable(&file, &ElfFormat);
+        assert_eq!(layout.diagnostics.total(), 3);
+        let diagnostics = layout.diagnostics.report_lines();
+        for reason in [
+            RelocationFailure::MisalignedSite,
+            RelocationFailure::RequiresVeneer,
+            RelocationFailure::InvalidEncoding,
+        ] {
+            assert!(diagnostics.iter().any(|line| line.contains(reason.label())), "{diagnostics:?}");
+        }
+        assert_eq!(layout.segments[0].1, original);
     }
 
     #[test]
@@ -2117,5 +2352,105 @@ mod tests {
         assert_eq!(word_at(&layout, vma(".opd") + 8, 8), toc);
         let reached = toc as i64 + (half(&layout, vma(".text")) << 16) + half(&layout, vma(".text") + 4);
         assert_eq!(reached as u64, vma(".data") + 0x40);
+    }
+
+    /// `floatparam_x86_64.o` with the `sh_size` of the named section replaced.
+    fn with_section_size(name: &str, size: u64) -> Vec<u8> {
+        with_section_field(include_bytes!("../../tests/fixtures/floatparam_x86_64.o"), name, 0x20, size)
+    }
+
+    /// `image` with one 8-byte section header field of the named section replaced.
+    fn with_section_field(image: &[u8], name: &str, field: usize, value: u64) -> Vec<u8> {
+        let mut bytes = image.to_vec();
+        let index = object::File::parse(image).unwrap().section_by_name(name).unwrap().index().0;
+        let shoff = u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()) as usize;
+        let at = shoff + index * 64 + field;
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        bytes
+    }
+
+    fn laid(bytes: &[u8]) -> RelocLayout {
+        layout_relocatable(&object::File::parse(bytes).unwrap(), &ElfFormat)
+    }
+
+    fn section<'a>(layout: &'a RelocLayout, name: &str) -> Option<&'a RelocSectionInfo> {
+        layout.section_info.iter().find(|s| s.name == name)
+    }
+
+    #[test]
+    fn declared_zero_fill_is_bounded_per_object() {
+        let plain = laid(include_bytes!("../../tests/fixtures/floatparam_x86_64.o"));
+        assert!(plain.diagnostics.is_empty(), "{:?}", plain.diagnostics);
+        assert_eq!(section(&plain, ".bss").unwrap().size, 8);
+
+        let within = laid(&with_section_size(".bss", 1 << 20));
+        assert!(within.diagnostics.is_empty(), "{:?}", within.diagnostics);
+        assert_eq!(section(&within, ".bss").unwrap().size, 1 << 20);
+
+        for declared in [ZERO_FILL_LIMIT + 1, 0x9110_9de2, 0x00ff_ffff_ffff_0000, u64::MAX] {
+            let layout = laid(&with_section_size(".bss", declared));
+            let bss = section(&layout, ".bss").unwrap();
+            assert_eq!(bss.size, ZERO_FILL_LIMIT, "{declared:#x}");
+            assert_eq!(
+                layout.diagnostics.truncated_sections(),
+                [TruncatedSection { name: ".bss".into(), declared, laid: ZERO_FILL_LIMIT }]
+            );
+            let total: usize = layout.segments.iter().map(|(_, data)| data.len()).sum();
+            assert!(total as u64 <= ZERO_FILL_LIMIT + (1 << 20), "{total:#x}");
+            assert_eq!(section(&layout, ".text"), section(&plain, ".text"));
+            assert_eq!(section(&layout, ".data").unwrap().size, 4);
+            assert!(layout.diagnostics.report_lines()[0].contains("\".bss\""));
+        }
+    }
+
+    #[test]
+    fn a_file_backed_extent_past_the_file_is_bounded_and_code_is_never_filled() {
+        let declared = u64::MAX / 2;
+        let layout = laid(&with_section_size(".text", declared));
+        assert!(section(&layout, ".text").is_none());
+        assert_eq!(
+            layout.diagnostics.truncated_sections(),
+            [TruncatedSection { name: ".text".into(), declared, laid: 0 }]
+        );
+        assert_eq!(section(&layout, ".bss").unwrap().size, 8);
+
+        let layout = laid(&with_section_size(".data", declared));
+        assert_eq!(section(&layout, ".bss").unwrap().size, 8);
+        assert_eq!(section(&layout, ".data").unwrap().size, ZERO_FILL_LIMIT - 8);
+        assert_eq!(layout.diagnostics.truncated_sections().len(), 1);
+    }
+
+    #[test]
+    fn the_analyzer_view_carries_the_laid_sizes() {
+        for (name, declared, laid) in [(".text", 1u64 << 40, 0), (".bss", 1 << 40, ZERO_FILL_LIMIT)] {
+            let bytes = with_section_size(name, declared);
+            let file = object::File::parse(&*bytes).unwrap();
+            let view = crate::loader::kuna_relocrebase::rebased_view(&file, &bytes).unwrap();
+            let seen = object::File::parse(&*view.bytes).unwrap();
+            assert_eq!(seen.section_by_name(name).unwrap().size(), laid, "{name}");
+            assert!(view.ranges.iter().all(|&(lo, hi)| hi - lo <= ZERO_FILL_LIMIT));
+        }
+    }
+
+    #[test]
+    fn executable_zero_fill_storage_is_not_filled() {
+        const WRITE_ALLOC_EXEC: u64 = 0x7;
+        let bytes = with_section_field(&with_section_size(".bss", 1 << 40), ".bss", 0x8, WRITE_ALLOC_EXEC);
+        let layout = laid(&bytes);
+        assert!(section(&layout, ".bss").is_none());
+        assert_eq!(layout.diagnostics.truncated_sections()[0].laid, 0);
+    }
+
+    #[test]
+    fn an_object_left_with_no_section_still_gets_the_patched_view() {
+        let mut bytes = with_section_size(".text", 1 << 40);
+        for name in [".rodata.cst4", ".bss", ".data"] {
+            bytes = with_section_field(&bytes, name, 0x20, 0);
+        }
+        let file = object::File::parse(&*bytes).unwrap();
+        assert!(laid(&bytes).section_vma.is_empty());
+        let view = crate::loader::kuna_relocrebase::rebased_view(&file, &bytes).unwrap();
+        let seen = object::File::parse(&*view.bytes).unwrap();
+        assert_eq!(seen.section_by_name(".text").unwrap().size(), 0);
     }
 }

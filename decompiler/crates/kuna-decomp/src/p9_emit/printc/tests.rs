@@ -13,6 +13,40 @@
 use super::*;
 use crate::printlanguage::{parentheses, ReversePolish};
 
+/// The Linux host the C round trips build and run on (kuna-cli's copy).
+#[allow(dead_code)]
+#[path = "../../../../kuna-cli/tests/common/linux_host.rs"]
+mod linux_host;
+
+#[test]
+fn max_line_size_bounds_the_comment_indent_and_survives_markup() {
+    let mut print = PrintC::new();
+    assert!(print.set_line_comment_indent(500).is_ok());
+    assert!(print.set_max_line_size(19).is_err());
+    print.set_max_line_size(40).unwrap();
+    assert!(print.set_line_comment_indent(40).is_err());
+    print.set_line_comment_indent(30).unwrap();
+    print.set_markup(true);
+    assert_eq!(print.emit_mut().get_max_line_size(), -1);
+    print.set_markup(false);
+    assert_eq!(print.emit_mut().get_max_line_size(), 40);
+    print.reset_wire_option_defaults();
+    assert_eq!(print.emit_mut().get_max_line_size(), -1);
+}
+
+#[test]
+fn go_output_never_breaks_lines() {
+    let mut print = PrintC::new();
+    print.set_max_line_size(40).unwrap();
+    print.set_name("go-language");
+    assert_eq!(print.emit_mut().get_max_line_size(), -1);
+    print.set_name("c-language");
+    assert_eq!(print.emit_mut().get_max_line_size(), 40);
+    print.set_name("go-language");
+    print.set_max_line_size(60).unwrap();
+    assert_eq!(print.emit_mut().get_max_line_size(), -1);
+}
+
 #[test]
 fn case_labels_without_ops_keep_their_numeric_value() {
     let mut print = PrintC::new();
@@ -372,6 +406,139 @@ mod stack_pointer_high_leaf {
             partial_high,
             "local"
         ));
+    }
+
+    #[test]
+    fn rust_array_initialization_requires_complete_independent_contiguous_writes() {
+        use crate::dtype::DatatypeKind;
+        use std::process::Command;
+        for (count, mutation) in [2, 5, 8].into_iter().flat_map(|count| (0..10).map(move |m| (count, m))) {
+            let (mut fd, register) = build_fd();
+            fd.get_func_proto_mut().attach_internal_store(Rc::new(
+                Datatype::new(0, type_metatype::TYPE_VOID),
+            ));
+            let root = fd.bblocks_root_pub();
+            let block = fd.bblocks_mut().new_block_basic(root);
+            let word = Rc::new(Datatype::new_with_align(8, 8, type_metatype::TYPE_UINT));
+            let mut array = Datatype::new_with_align(count * 8, 8, type_metatype::TYPE_ARRAY);
+            array.kind = DatatypeKind::Array { arrayof: Rc::clone(&word), arraysize: count };
+            let array = Rc::new(array);
+            let mut outputs = Vec::new();
+            let mut operations = Vec::new();
+            for i in 0..count as u64 {
+                let out = fd.new_varnode(
+                    8,
+                    &Address::new(Rc::clone(&register), 0x20 + i * 8),
+                    Some(Rc::clone(&word)),
+                );
+                let value = fd.new_constant(8, i + 3);
+                let op = fd.new_op(1, Address::new(Rc::clone(&register), 0x1000 + i));
+                fd.op_set_opcode_code(op, OpCode::CPUI_COPY);
+                fd.op_set_input(op, value, 0).unwrap();
+                fd.op_set_output(op, out).unwrap();
+                fd.op_insert_end(op, block);
+                outputs.push(out);
+                operations.push(op);
+            }
+            let input_type = if mutation == 9 {
+                Rc::new(Datatype::new_with_align(8, 8, type_metatype::TYPE_INT))
+            } else {
+                Rc::clone(&word)
+            };
+            let input = fd.new_varnode(
+                8, &Address::new(Rc::clone(&register), if mutation == 8 { 0x20 } else { 0x200 }), Some(input_type),
+            );
+            let input = fd.set_input_varnode(input).unwrap();
+            fd.set_high_level();
+            let high = fd.vbank().get(input).unwrap().get_high().unwrap();
+            fd.high_bank_mut().get_mut(high).unwrap().set_kuna_name("value");
+            for (i, &out) in outputs.iter().enumerate() {
+                let high = fd.vbank().get(out).unwrap().get_high().unwrap();
+                let h = fd.high_bank_mut().get_mut(high).unwrap();
+                h.set_kuna_name(if mutation == 3 && i == 1 { "other" } else { "array" });
+                h.set_symbol_type(Rc::clone(&array));
+                h.set_symbol_offset(if mutation == 1 { 0 } else { i as i32 * 8 });
+            }
+            match mutation {
+                2 => {
+                    fd.op_set_input(operations[1], outputs[0], 0).unwrap();
+                }
+                4 => {
+                    fd.op_uninsert(operations[1]);
+                }
+                5 => {
+                    fd.vbank_mut().get_mut(outputs[0]).unwrap().set_flags_pub(
+                        crate::varnode::varnode_flags::volatil,
+                    );
+                }
+                6 => {
+                    let call = fd.new_op(1, Address::new(register, 0x1002));
+                    fd.op_set_opcode_code(call, OpCode::CPUI_CALL);
+                    let destination = fd.new_constant(8, 0x2000);
+                    fd.op_set_input(call, destination, 0).unwrap();
+                    fd.op_insert_before(call, operations[1]);
+                }
+                7..=9 => {
+                    fd.op_set_input(operations[1], input, 0).unwrap();
+                }
+                _ => {}
+            }
+            let mut printer = PrintC::new();
+            printer.out_lang = crate::kuna_lang::OutLang::Rust;
+            printer.rt_ctx.lang = printer.out_lang;
+            printer.rt_ctx.enabled = true;
+            printer.rt_ctx.long_is_8 = true;
+            printer.rt_ctx.ctypes = true;
+            printer.set_output_stream();
+            printer.emit_basic_block_ops(&fd, &bare_arch(), block, true);
+            let text = printer.emit_mut().output_str();
+            if matches!(mutation, 0 | 7 | 9) {
+                let mut expected: Vec<u64> = (3..count as u64 + 3).collect();
+                let value = if mutation == 9 {
+                    expected[1] = (-4i64) as u64;
+                    "-4i64"
+                } else {
+                    "4u64"
+                };
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let path = std::env::temp_dir().join(format!(
+                    "kuna-rust-array-init-{}-{nonce}.rs", std::process::id(),
+                ));
+                let executable = path.with_extension("exe");
+                std::fs::write(&path, format!(
+                    "fn main() {{ let value={value}; let mut array:[u64;{count}]; {text} println!(\"{{:?}}\",array); }}"
+                )).unwrap();
+                let build = Command::new("rustc")
+                    .args(["--edition=2021", "--crate-name", "recovered_array_init"])
+                    .arg(&path).arg("-o").arg(&executable).output().unwrap();
+                assert!(build.status.success(), "{text}\n{}", String::from_utf8_lossy(&build.stderr));
+                let run = Command::new(&executable).output().unwrap();
+                assert!(run.status.success());
+                assert_eq!(String::from_utf8(run.stdout).unwrap(), format!("{expected:?}\n"));
+                std::fs::remove_file(path).unwrap();
+                std::fs::remove_file(executable).unwrap();
+                assert!(text.contains("array = ["), "{text}");
+                assert!(!text.contains("array["), "{text}");
+                let mut marked = PrintC::new();
+                marked.out_lang = crate::kuna_lang::OutLang::Rust;
+                marked.rt_ctx = printer.rt_ctx.clone();
+                marked.set_markup(true);
+                marked.emit_fd = Some(&fd as *const Funcdata);
+                marked.emit_basic_block_ops(&fd, &bare_arch(), block, true);
+                marked.emit_mut().take_markup_bytes();
+                let provenance = marked.emit_mut().take_markup_provenance();
+                marked.emit_fd = None;
+                let output_ref = fd.vbank().get(outputs[0]).unwrap().get_create_index() as u64;
+                let operation_ref = fd.obank().get(operations[0]).unwrap().get_time() as u64;
+                assert!(provenance.associations.iter().any(|association| {
+                    association.varref == Some(output_ref) && association.opref == Some(operation_ref)
+                }));
+            } else {
+                assert!(!text.contains("array = ["), "mutation {mutation}: {text}");
+                assert!(text.contains("array[0] = 3;"), "mutation {mutation}: {text}");
+            }
+        }
     }
 }
 
@@ -855,6 +1022,44 @@ mod decompile_project_type_render {
         );
     }
 
+    #[test]
+    fn c_type_definition_aliases_keep_qualifiers_and_nested_declarators() {
+        use crate::kuna_typequal::{qualified_type, CONST, VOLATILE};
+
+        let value = named(4, type_metatype::TYPE_UINT, "uint4");
+        let mut element = (*struct_of("elm.tag", 4, &[(0, "value", value)])).clone();
+        element.display_name = "debug.pretty".into();
+        let element = Rc::new(element);
+        let pointer = ptr_to(qualified_type(Rc::clone(&element), CONST));
+        let volatile_pointer = qualified_type(Rc::clone(&pointer), VOLATILE);
+        let mut alias = (*pointer).clone();
+        alias.name = "elm.ref".into();
+        alias.display_name = "debug.pointer".into();
+        alias.id = Datatype::hash_name("elm.ref");
+        alias.typedef_imm = Some(Rc::clone(&volatile_pointer));
+        let alias = Rc::new(alias);
+        let consumer = struct_of(
+            "Holder", 32,
+            &[
+                (0, "p", Rc::clone(&volatile_pointer)),
+                (8, "list", array_of(Rc::clone(&alias), 2)),
+                (24, "table", ptr_to(array_of(Rc::clone(&element), 3))),
+            ],
+        );
+
+        let header = render_type_definitions(&[element, alias, consumer], RealTypeCtx::OFF);
+        assert!(header.contains("typedef struct elm_tag elm_tag;"), "{header}");
+        assert!(header.contains("typedef const elm_tag * volatile elm_ref;"), "{header}");
+        assert!(
+            header.contains("    const elm_tag * volatile p;\n    elm_ref list[2];\n    elm_tag (*table)[3];"),
+            "{header}"
+        );
+        assert_eq!(
+            crate::printc::declaration_text(&volatile_pointer, "local", RealTypeCtx::OFF),
+            "const debug.pretty * volatile local"
+        );
+    }
+
     /// An INCOMPLETE struct emits ONLY the forward declaration, annotated
     /// `/* opaque */` — never a body.  A complete struct gets forward decl
     /// (un-annotated) FIRST, then its body.
@@ -1241,6 +1446,8 @@ fn option_defaults_match_reset_defaults_printc() {
     // (kuna) DIV-37: boolean-context zero comparisons render in truthy form
     // (`option truthycond off` restores the explicit comparisons).
     assert!(o.truthy_cond);
+    // (kuna `truthycond ptrchain`) pointer operands of && / || keep their comparison.
+    assert!(o.truthy_ptr_chain);
     // (kuna) DIV-38: single-statement if bodies drop their braces
     // (`option braceelide off` restores the braced form).
     assert!(o.brace_elide);
@@ -2239,8 +2446,7 @@ mod w10_printc_cast_render {
     }
 
     fn build_fd() -> Funcdata {
-        let manage = build_manager();
-        let glb = Rc::new(ContextArch::new(manage));
+        let glb = Rc::new(ContextArch::new(build_manager()));
         let ram = Rc::clone(glb.manage().get_space_by_name("ram").unwrap());
         let addr = Address::new(ram, 0x1000);
         Funcdata::new("func", "func", glb, addr, 0x1000_0000, 0x40).unwrap()
@@ -2270,6 +2476,30 @@ mod w10_printc_cast_render {
 
     #[path = "rust_integer_assignments.rs"]
     mod rust_integer_assignments;
+
+    #[path = "rust_wrapping_arithmetic.rs"]
+    mod rust_wrapping_arithmetic;
+
+    #[path = "rust_niche_option.rs"]
+    mod rust_niche_option;
+
+    #[path = "rust_boolean_conversions.rs"]
+    mod rust_boolean_conversions;
+
+    #[path = "rust_store_width.rs"]
+    mod rust_store_width;
+
+    #[path = "scalar_call_results.rs"]
+    mod scalar_call_results;
+
+    #[path = "call_argument_extensions.rs"]
+    mod call_argument_extensions;
+
+    #[path = "opaque_operations.rs"]
+    mod opaque_operations;
+
+    #[path = "stack_alloc_counts.rs"]
+    mod stack_alloc_counts;
 
     /// Build a 1-input cast op (`opc`) whose in0 is a constant `k` (renders as a
     /// literal, deterministic) and whose OUTPUT carries the data-type `out_ty`.
@@ -2368,7 +2598,7 @@ mod w10_printc_cast_render {
             for offset in 0..=4 {
                 let shift = fd.new_constant(4, offset);
                 fd.op_set_input(op, shift, 1).unwrap();
-                assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, false, op).is_some());
+                assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, op).is_some());
                 for language in ["c", "rust"] {
                     for nocasts in [false, true] {
                         let mut printer = PrintC::new();
@@ -2413,7 +2643,7 @@ mod w10_printc_cast_render {
             for offset in [5, u64::MAX] {
                 let shift = fd.new_constant(8, offset);
                 fd.op_set_input(op, shift, 1).unwrap();
-                assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, false, op).is_none());
+                assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, op).is_none());
             }
             let zero = fd.new_constant(4, 0);
             fd.op_set_input(op, zero, 1).unwrap();
@@ -2422,14 +2652,14 @@ mod w10_printc_cast_render {
                 4,
                 type_metatype::TYPE_UINT,
             ));
-            assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, false, op).is_none());
+            assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, op).is_none());
             fd.vbank_mut().get_mut(output).unwrap().update_type(named(
                 "float",
                 4,
                 type_metatype::TYPE_FLOAT,
             ));
             fd.op_set_opcode_code(op, OpCode::CPUI_FLOAT_FLOAT2FLOAT);
-            assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, false, op).is_none());
+            assert!(crate::p9_emit::kuna_floatslice::recognize(&fd, op).is_none());
         }
         execute_float_slice_expressions(&cases);
     }
@@ -2481,13 +2711,14 @@ mod w10_printc_cast_render {
             fd.op_set_output(op, output).unwrap();
             fd.set_high_level();
             assert_eq!(
-                crate::p9_emit::kuna_floatslice::recognize(&fd, false, op).is_some(),
+                crate::p9_emit::kuna_floatslice::recognize(&fd, op).is_some(),
                 producer == OpCode::CPUI_LOAD
             );
         }
     }
 
     fn execute_float_slice_expressions(cases: &[(type_metatype, u64, &str, String)]) {
+        use super::linux_host::OnLinux;
         use std::process::Command;
         let stem = std::env::temp_dir().join(format!(
             "kuna-float-slices-{}-{}",
@@ -2540,7 +2771,7 @@ mod w10_printc_cast_render {
                 &["rustc"]
             };
             for compiler in compilers {
-                if Command::new(compiler).arg("--version").output().is_err() {
+                if Command::new(compiler).arg("--version").on_linux().output().is_err() {
                     continue;
                 }
                 for optimized in [false, true] {
@@ -2570,6 +2801,7 @@ mod w10_printc_cast_render {
                         .arg(&file)
                         .arg("-o")
                         .arg(&executable)
+                        .on_linux()
                         .output()
                         .unwrap();
                     assert!(
@@ -2578,7 +2810,7 @@ mod w10_printc_cast_render {
                         String::from_utf8_lossy(&built.stderr)
                     );
                     assert!(
-                        Command::new(&executable).status().unwrap().success(),
+                        Command::new(&executable).on_linux().status().unwrap().success(),
                         "{compiler} optimized={optimized}"
                     );
                     std::fs::remove_file(executable).unwrap();
@@ -2612,7 +2844,7 @@ mod w10_printc_cast_render {
             let output = fd.new_varnode(8, &Address::new(ram(&fd), 0x408), Some(record.clone()));
             fd.op_set_input(op, input, 0).unwrap();
             fd.op_set_output(op, output).unwrap();
-            assert_eq!(crate::kuna_aggregatecast::storage_transfer(&fd, false, op).is_some(), allowed);
+            assert_eq!(crate::kuna_aggregatecast::storage_transfer(&fd, op).is_some(), allowed);
         }
         let mut fd = build_fd();
         let op = mk_op(&mut fd, 1, 0x20, OpCode::CPUI_CAST);
@@ -2621,7 +2853,7 @@ mod w10_printc_cast_render {
         let output = fd.new_varnode(8, &Address::new(ram(&fd), 0x408), Some(named("unsigned long", 8, type_metatype::TYPE_UINT)));
         fd.op_set_input(op, input, 0).unwrap();
         fd.op_set_output(op, output).unwrap();
-        assert!(crate::kuna_aggregatecast::storage_transfer(&fd, false, op).is_none());
+        assert!(crate::kuna_aggregatecast::storage_transfer(&fd, op).is_none());
     }
 
     #[test]
@@ -2693,14 +2925,13 @@ mod w10_printc_cast_render {
                 type_metatype::TYPE_UINT
             );
             assert_eq!(
-                super::super::declared_variable_type(&fd, true, source)
+                super::super::declared_variable_type(&fd, source)
                     .unwrap()
                     .get_metatype(),
                 type_metatype::TYPE_FLOAT
             );
             let mut arch = bare_arch();
-            arch.decl_high_type = true;
-            assert!(crate::kuna_bitcast::truncated_float_storage(&fd, true, op).is_some());
+            assert!(crate::kuna_bitcast::truncated_float_storage(&fd, op).is_some());
             for lang in ["c", "rust"] {
                 let mut printer = PrintC::new();
                 printer.set_name(lang);
@@ -2774,6 +3005,18 @@ mod w10_printc_cast_render {
             let text = printer.emit_mut().output_str();
             assert!(text.starts_with("SUB"), "{text}");
             assert!(!text.contains("union"), "{text}");
+            let lane = fd.new_constant(4, 2);
+            fd.op_set_input(op, lane, 1).unwrap();
+            let mut printer = PrintC::new();
+            printer.set_output_stream();
+            printer.op_push_ir(&fd, &arch, op, None);
+            let text = printer.emit_mut().output_str();
+            let expected = format!(
+                "(short)(((union {{ {} from; {} to; }}){{ .from = workspace }}).to >> 0x10)",
+                if size == 4 { "float" } else { "double" },
+                if size == 4 { "unsigned int" } else { "unsigned long long" }
+            );
+            assert_eq!(text, expected);
             let zero = fd.new_constant(4, 0);
             fd.op_set_input(op, zero, 1).unwrap();
             fd.vbank_mut().get_mut(source).unwrap().update_type(named(
@@ -2785,7 +3028,7 @@ mod w10_printc_cast_render {
             integer.update_type(named("word", size, type_metatype::TYPE_UINT));
             integer.set_flags_pub(crate::varnode::varnode_flags::typelock);
             assert_eq!(
-                super::super::declared_variable_type(&fd, true, source)
+                super::super::declared_variable_type(&fd, source)
                     .unwrap()
                     .get_metatype(),
                 type_metatype::TYPE_UINT
@@ -2797,6 +3040,75 @@ mod w10_printc_cast_render {
             assert!(text.starts_with("SUB"), "{text}");
             assert!(!text.contains("union"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_whole_struct_edge_does_not_append_its_single_field() {
+        use crate::dtype::{DatatypeKind, TypeField};
+        let types = crate::dtype::TypeFactoryImpl::new();
+        let mut record = Datatype::new_with_align(8, 8, type_metatype::TYPE_STRUCT);
+        record.name = "SingleDouble".into();
+        record.id = Datatype::hash_name(&record.name);
+        record.flags |= crate::dtype::flags::needs_resolution;
+        record.kind = DatatypeKind::Struct {
+            field: vec![TypeField::new(0, 0, "d", named("double", 8, type_metatype::TYPE_FLOAT))],
+            bitfield: vec![],
+        };
+        let record = Rc::new(record);
+        for whole in [true, false] {
+            let mut fd = build_fd();
+            let op = mk_op(&mut fd, 1, 0x20, OpCode::CPUI_COPY);
+            let input = fd.new_varnode(8, &Address::new(ram(&fd), 0x400), Some(record.clone()));
+            fd.op_set_input(op, input, 0).unwrap();
+            let resolution = if whole {
+                crate::unionresolve::ResolvedUnion::new(record.clone())
+            } else {
+                crate::unionresolve::ResolvedUnion::new_field(record.clone(), 0, &types).unwrap()
+            };
+            fd.set_union_field(&record, op, 0, resolution);
+            let mut printer = PrintC::new();
+            printer.set_output_stream();
+            let emitted = printer.push_partial_symbol_ir(
+                &fd, &bare_arch(), "x", record.clone(), 0, 8, input, op, 0, true,
+            );
+            let field = !whole;
+            assert_eq!(emitted, field, "whole={whole}");
+            assert_eq!(printer.emit_mut().output_str(), if field { "x.d" } else { "" });
+        }
+    }
+
+    #[test]
+    fn a_nested_struct_walk_stops_at_the_resolved_edge_type() {
+        use crate::dtype::{DatatypeKind, TypeField};
+        let types = crate::dtype::TypeFactoryImpl::new();
+        let mut inner = Datatype::new_with_align(8, 8, type_metatype::TYPE_STRUCT);
+        inner.name = "InnerDouble".into();
+        inner.id = Datatype::hash_name(&inner.name);
+        inner.flags |= crate::dtype::flags::needs_resolution;
+        inner.kind = DatatypeKind::Struct {
+            field: vec![TypeField::new(0, 0, "d", named("double", 8, type_metatype::TYPE_FLOAT))],
+            bitfield: vec![],
+        };
+        let mut outer = Datatype::new_with_align(8, 8, type_metatype::TYPE_STRUCT);
+        outer.name = "OuterDouble".into();
+        outer.id = Datatype::hash_name(&outer.name);
+        outer.flags |= crate::dtype::flags::needs_resolution;
+        outer.kind = DatatypeKind::Struct {
+            field: vec![TypeField::new(0, 0, "a", Rc::new(inner))], bitfield: vec![],
+        };
+        let outer = Rc::new(outer);
+        let mut fd = build_fd();
+        let op = mk_op(&mut fd, 1, 0x20, OpCode::CPUI_COPY);
+        let input = fd.new_varnode(8, &Address::new(ram(&fd), 0x400), Some(outer.clone()));
+        fd.op_set_input(op, input, 0).unwrap();
+        let resolution = crate::unionresolve::ResolvedUnion::new_field(outer.clone(), 0, &types).unwrap();
+        fd.set_union_field(&outer, op, 0, resolution);
+        let mut printer = PrintC::new();
+        printer.set_output_stream();
+        assert!(printer.push_partial_symbol_ir(
+            &fd, &bare_arch(), "x", outer.clone(), 0, 8, input, op, 0, true,
+        ));
+        assert_eq!(printer.emit_mut().output_str(), "x.a");
     }
 
     #[test]
@@ -2834,7 +3146,7 @@ mod w10_printc_cast_render {
         named.set_symbol_offset(0);
         let resolution = crate::unionresolve::ResolvedUnion::new_field(Rc::clone(&backing), 0, types.as_ref()).unwrap();
         fd.set_union_field(&backing, op, 0, resolution);
-        assert_eq!(super::super::declared_variable_type(&fd, true, source).unwrap().get_metatype(), type_metatype::TYPE_FLOAT);
+        assert_eq!(super::super::declared_variable_type(&fd, source).unwrap().get_metatype(), type_metatype::TYPE_FLOAT);
         assert_eq!(crate::kuna_stackviews::access_type(&fd, source, op, 0).unwrap().get_metatype(), type_metatype::TYPE_UINT);
         let mut printer = PrintC::new();
         printer.set_output_stream();
@@ -2908,7 +3220,7 @@ mod w10_printc_cast_render {
         let resolution = crate::unionresolve::ResolvedUnion::new_field(Rc::clone(&piece), 1, types.as_ref()).unwrap();
         fd.set_union_field(&piece, op, 0, resolution);
         assert_eq!(fd.vn_type_read_facing(source, op).get_metatype(), type_metatype::TYPE_FLOAT);
-        assert!(crate::kuna_bitcast::storage_transfer(&fd, false, op, |_, _| None).is_none());
+        assert!(crate::kuna_bitcast::storage_transfer(&fd, op, |_, _| None).is_none());
     }
 
     #[test]
@@ -3200,3 +3512,154 @@ mod pointer_argument_records {
 }
 
 mod rust_literal_atoms;
+
+/// (kuna) An absolute index is resolved against the space the base points into,
+/// not the default data space: a Harvard target whose default space is code must
+/// still find a named object in its word-addressed data space.
+///
+/// The two-space fixture here is the smallest layout that reaches the rule: a
+/// byte-addressed default `code` space and a `wordsize=2` `data` space that is
+/// not the default.  A byte-addressed data space cannot exercise it, because a
+/// constant address that lands inside an object there folds into an
+/// address-exact `PTRSUB` and never reaches `index_offset_names_object`.  The
+/// base is the constant DATA spacebase address zero, so the named address is
+/// the index itself, the narrowed form the byte-stride `PTRADD` rule keeps.
+#[test]
+fn an_absolute_index_finds_an_object_in_a_non_default_word_space() {
+    use std::rc::Rc;
+
+    use kuna_base::address::{Address, RangeList};
+    use kuna_base::partmap::PartMap;
+    use kuna_base::space::{
+        addrspace_flags, spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace,
+    };
+
+    use crate::context::{ArchContext, GlobalEntry, GlobalQuery};
+    use crate::dtype::TypeFactory as _;
+
+    fn fixture(object_size: u64) -> (Funcdata, VarnodeId, VarnodeId, Rc<AddrSpace>, Rc<AddrSpace>) {
+        let mut manage = AddrSpaceManager::new();
+        manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manage.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let code = manage
+            .insert_space(Rc::new(AddrSpace::new(
+                spacetype::IPTR_PROCESSOR,
+                "code",
+                false,
+                4,
+                1,
+                3,
+                addrspace_flags::hasphysical,
+                1,
+                1,
+            )))
+            .unwrap();
+        let data = manage
+            .insert_space(Rc::new(AddrSpace::new(
+                spacetype::IPTR_PROCESSOR,
+                "data",
+                false,
+                2,
+                2,
+                4,
+                addrspace_flags::hasphysical,
+                1,
+                1,
+            )))
+            .unwrap();
+        manage
+            .set_default_code_space(manage.get_space_by_name("code").unwrap().get_index())
+            .unwrap();
+        // No `set_default_data_space`: the default data space stays `code`.
+        assert_eq!(
+            manage.get_default_data_space().unwrap().get_name(),
+            "code",
+            "the fixture needs a Harvard default-space split"
+        );
+
+        let mut ctx = ArchContext::new(manage);
+        ctx.types = Some(Rc::new(crate::dtype::TypeFactoryImpl::new()));
+        let code_space = Rc::clone(ctx.manage().get_space_by_name("code").unwrap());
+        let data_space = Rc::clone(ctx.manage().get_space_by_name("data").unwrap());
+        let types = ctx.types_rc().expect("type factory");
+        types.setup_sizes(Some(4), 8, 8);
+        let bank = Rc::new(crate::dtype::Datatype::new(
+            object_size as int4,
+            crate::dtype::type_metatype::TYPE_UNKNOWN,
+        ));
+        ctx.global_query = Some(Rc::new(GlobalQuery::new(
+            vec![GlobalEntry {
+                space_index: data_space.get_index(),
+                first: 0,
+                last: object_size - 1,
+                size: object_size as int4,
+                all_flags: 0,
+                addrtied: true,
+                uselimit: RangeList::default(),
+                symbol_name: "data_bank".to_owned(),
+                symbol_offset: 0,
+                symbol_type: Some(bank),
+                scope_path: Vec::new(),
+                is_function: false,
+                func_inject_id: -1,
+                func_no_return: false,
+                func_extra_pop: None,
+                symbol_id: 1,
+            }],
+            RangeList::default(),
+            PartMap::default(),
+        )));
+
+        let glb = Rc::new(ctx);
+        let entry = Address::new(Rc::clone(&code_space), 0x1000);
+        let mut fd = Funcdata::new("f", "f", glb, entry, 0x1000_0000, 0x40).unwrap();
+
+        // The base is the DATA spacebase constant: a pointer to the data
+        // space's `TypeSpacebase`, flagged `spacebase`, exactly as
+        // `construct_const_spacebase` builds it.
+        let types = fd.get_arch().types_rc().expect("type factory");
+        let sb = types
+            .get_type_spacebase(Rc::clone(&data_space), &Address::new_invalid())
+            .unwrap();
+        let ptr = types.get_type_pointer(2, sb, 2).unwrap();
+        let base = fd.new_constant(2, 0);
+        fd.vbank_mut()
+            .get_mut(base)
+            .unwrap()
+            .update_type_locked(ptr, true, true);
+        fd.vbank_mut().get_mut(base).unwrap().set_spacebase();
+        let index = fd.new_constant(2, 0x8000);
+        (fd, base, index, code_space, data_space)
+    }
+
+    // `0x8000` is inside a 64 KiB object at data offset 0.  The lookup must run
+    // in `data`; in `code` (the default data space) it would find nothing.
+    let (fd, base, index, _code, _data) = fixture(0x1_0000);
+    assert_eq!(
+        PrintC::pointer_value_space(&fd, base).map(|s| s.get_name().to_owned()),
+        Some("data".to_owned()),
+        "the base names the data space"
+    );
+    assert!(
+        fd.get_arch()
+            .query_container_global(
+                &kuna_base::address::Address::new(std::rc::Rc::clone(&_data), 0x8000),
+                1,
+                &kuna_base::address::Address::new_invalid()
+            )
+            .is_some(),
+        "the object covers 0x8000 in the data space"
+    );
+    assert!(
+        PrintC::index_offset_names_object(&fd, fd.get_arch().manage(), base, index, 2, 0),
+        "0x8000 names data_bank in the data space"
+    );
+
+    // The same bits name no object when the object ends below them, whichever
+    // space is consulted: the rule is a containment test, not a space test.
+    let (fd, base, index, _code, _data) = fixture(0x4000);
+    assert!(
+        !PrintC::index_offset_names_object(&fd, fd.get_arch().manage(), base, index, 2, 0),
+        "0x8000 is past the end of a 16 KiB object"
+    );
+}

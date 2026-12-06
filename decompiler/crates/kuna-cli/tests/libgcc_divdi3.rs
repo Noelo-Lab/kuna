@@ -7,6 +7,7 @@ use object::{
     SymbolScope,
 };
 use std::process::Command;
+use crate::common::process::Capped;
 
 fn caller(low_word: bool) -> Vec<u8> {
     let mut image = write::Object::new(BinaryFormat::Elf, Architecture::Sparc, Endianness::Big);
@@ -65,7 +66,7 @@ fn signed_di_quotient_low_word_survives_an_opaque_call() {
     std::fs::write(&image, caller(true)).unwrap();
     let compilers: Vec<_> = ["gcc", "clang"]
         .into_iter()
-        .filter(|cc| Command::new(cc).arg("--version").output().is_ok())
+        .filter(|cc| Command::new(cc).arg("--version").capped_output().is_ok())
         .collect();
     assert!(!compilers.is_empty(), "a C compiler is required");
     let decompile = |option: Option<&str>| {
@@ -118,13 +119,13 @@ int main(void) {{
     .unwrap();
     for cc in &compilers {
         for opt in ["-O0", "-O2"] {
-            let executable = root.path().join(format!("{cc}-{opt}"));
+            let executable = root.path().join(format!("{cc}-{opt}.exe"));
             let built = Command::new(cc)
                 .args(["-std=c11", opt, "-Werror=uninitialized"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 built.status.success(),
@@ -132,7 +133,7 @@ int main(void) {{
                 String::from_utf8_lossy(&built.stderr)
             );
             assert!(
-                Command::new(&executable).status().unwrap().success(),
+                Command::new(&executable).capped_status().unwrap().success(),
                 "{cc} {opt}: {body}"
             );
         }
@@ -173,7 +174,7 @@ int main(void) {{
 "#)).unwrap();
     let mut checked = 0;
     for cc in ["gcc", "clang"] {
-        if Command::new(cc).arg("--version").output().is_err() {
+        if Command::new(cc).arg("--version").capped_output().is_err() {
             continue;
         }
         let executable = root.path().join(cc);
@@ -182,7 +183,7 @@ int main(void) {{
             .arg(&source)
             .arg("-o")
             .arg(&executable)
-            .output()
+            .capped_output()
             .unwrap();
         assert!(
             built.status.success(),
@@ -190,7 +191,7 @@ int main(void) {{
             String::from_utf8_lossy(&built.stderr)
         );
         assert!(
-            Command::new(&executable).status().unwrap().success(),
+            Command::new(&executable).capped_status().unwrap().success(),
             "{cc}: {body}"
         );
         checked += 1;
@@ -200,7 +201,7 @@ int main(void) {{
 
 #[test]
 fn declared_wide_results_survive_caller_return_recovery() {
-    if Command::new("clang").arg("--version").output().is_err() {
+    if Command::new("clang").arg("--version").capped_output().is_err() {
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -236,9 +237,6 @@ int high(long long a,long long b){return (int)((a/b)>>32);}
                     args.extend(["--option", "libgccsigs", "on"]);
                 } else {
                     args.extend([
-                        "--option",
-                        "libproto",
-                        "off",
                         "--assert",
                         "prototype __divdi3 long long __divdi3(long long a,long long b)",
                     ]);
@@ -291,7 +289,7 @@ int main(void) {{
 }}
 "#)).unwrap();
             for cc in ["gcc", "clang"] {
-                if Command::new(cc).arg("--version").output().is_err() {
+                if Command::new(cc).arg("--version").capped_output().is_err() {
                     continue;
                 }
                 for opt in ["-O0", "-O2"] {
@@ -307,14 +305,14 @@ int main(void) {{
                         .arg(&source)
                         .arg("-o")
                         .arg(&executable)
-                        .output()
+                        .capped_output()
                         .unwrap();
                     assert!(
                         built.status.success(),
                         "{level} explicit={explicit} {cc} {opt}: {}\n{bodies}",
                         String::from_utf8_lossy(&built.stderr)
                     );
-                    let ran = Command::new(&executable).output().unwrap();
+                    let ran = Command::new(&executable).capped_output().unwrap();
                     assert!(
                         ran.status.success(),
                         "{level} explicit={explicit} {cc} {opt}: {:?}\n{}\n{bodies}",
@@ -329,7 +327,7 @@ int main(void) {{
 
 #[test]
 fn a_consumed_wide_result_is_not_a_return() {
-    if Command::new("clang").arg("--version").output().is_err() {
+    if Command::new("clang").arg("--version").capped_output().is_err() {
         return;
     }
     let root = tempfile::tempdir().unwrap();

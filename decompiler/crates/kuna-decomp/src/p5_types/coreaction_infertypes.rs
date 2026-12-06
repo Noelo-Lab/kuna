@@ -70,6 +70,15 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
     // `BUILTIN_STRINGDATA` CALLOTHER reports its char-pointer output token and
     // `ActionSetCasts` inserts no spurious cast around the rendered string literal.
     if o.code() == OpCode::CPUI_CALLOTHER {
+        if let Some(ty) = crate::kuna_octeoneffects::output_type(data, op) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_roundingops::output_type(data, op) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_repstring::output_type(data, op) {
+            return ty;
+        }
         let in0_off = o
             .get_in(0)
             .and_then(|v| data.vbank().get(v))
@@ -92,6 +101,16 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         if in0_off == crate::userop::BUILTIN_STRLEN as u64 {
             if let Some(Ok(t)) = arch.types().map(|t| t.get_base(out_size, type_metatype::TYPE_UINT)) {
                 return t;
+            }
+        }
+        // (kuna `stackalloc`) Runtime stack storage is addressed through a byte
+        // pointer, as the backing is bytes; never an integer of its width.
+        if in0_off == crate::userop::BUILTIN_STACK_ALLOC as u64 && data.get_arch().stack_alloc {
+            if let Some(tlst) = arch.types() {
+                let ws = data.get_arch().manage().get_default_data_space().map(|s| s.get_word_size()).unwrap_or(1);
+                if let Ok(ptr) = tlst.get_type_char(1).and_then(|c| tlst.get_type_pointer(out_size, c, ws)) {
+                    return ptr;
+                }
             }
         }
     }
@@ -148,6 +167,26 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
         }
     }
 
+    // (kuna `loweredswitch`) A re-rolled switch reads its selector the way the
+    // equality and signed compares it replaced did: as a signed integer.
+    if opcode == OpCode::CPUI_BRANCHIND && slot == 0 && crate::kuna_loweredswitch::reads_signed_selector(data, op) {
+        if let Some(t) = arch.types().and_then(|tlst| tlst.get_base(in_size, type_metatype::TYPE_INT).ok()) {
+            return t;
+        }
+    }
+
+    if opcode == OpCode::CPUI_CALLOTHER {
+        if let Some(ty) = crate::kuna_octeoneffects::input_type(data, op, slot) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_roundingops::input_type(data, op, slot) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_repstring::input_type(data, op, slot) {
+            return ty;
+        }
+    }
+
     // (kuna strlenscan) `DatatypeUserOp::getInputLocal` for the `strlen` builtin:
     // its one argument is a `char *`.
     if opcode == OpCode::CPUI_CALLOTHER
@@ -156,6 +195,25 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
             == Some(crate::userop::BUILTIN_STRLEN as u64)
     {
         if let Some(tlst) = arch.types() {
+            let ws = data.get_arch().manage().get_default_data_space().map(|s| s.get_word_size()).unwrap_or(1);
+            if let Ok(ptr) = tlst.get_type_char(1).and_then(|c| tlst.get_type_pointer(in_size, c, ws)) {
+                return ptr;
+            }
+        }
+    }
+
+    // (kuna kernelbug) `__WARN(file,line)`: the file is a `char *`, the line an `int`.
+    if opcode == OpCode::CPUI_CALLOTHER
+        && slot > 0
+        && o.get_in(0).and_then(|v| data.vbank().get(v)).map(|v| v.get_offset())
+            == Some(crate::userop::BUILTIN_KERNEL_WARN as u64)
+    {
+        if let Some(tlst) = arch.types() {
+            if in_size == 4 {
+                if let Ok(t) = tlst.get_base(4, type_metatype::TYPE_INT) {
+                    return t;
+                }
+            }
             let ws = data.get_arch().manage().get_default_data_space().map(|s| s.get_word_size()).unwrap_or(1);
             if let Ok(ptr) = tlst.get_type_char(1).and_then(|c| tlst.get_type_pointer(in_size, c, ws)) {
                 return ptr;
@@ -308,6 +366,17 @@ fn call_input_type_local(
 /// non-VOID, return that return data-type.  `None` falls back to the generic
 /// size-only `getOutputLocal`.
 fn call_output_type_local(data: &Funcdata, op: OpId, opcode: OpCode) -> Option<Rc<Datatype>> {
+    // (kuna `sitetypelock`) A per-call-site locked output IS this call's stated
+    // result type: report it here so the cast plane sees no mismatch with the
+    // output Varnode the lock pinned (same size guard as the apply).
+    if let Some(o) = data.obank().get(op) {
+        if let Some(ct) = data.get_override().find_output_typelock(o.get_addr()) {
+            let out_size = o.get_out().and_then(|v| data.vbank().get(v)).map(|v| v.get_size());
+            if out_size == Some(ct.get_size()) {
+                return Some(Rc::clone(ct));
+            }
+        }
+    }
     // C++ `TypeOpCall`: the prototype lives only when in(0) is an fspec reference;
     // a CALL whose in(0) is not an fspec falls through to the default.
     if opcode == OpCode::CPUI_CALL {
@@ -337,6 +406,7 @@ fn call_output_type_local(data: &Funcdata, op: OpId, opcode: OpCode) -> Option<R
     if !proto.is_output_locked() {
         let size = data.obank().get(op)?.get_out().and_then(|v| data.vbank().get(v)).map(|v| v.get_size())?;
         return crate::p4_calls::kuna_passthrough::tail_return_type(data, op, size)
+            .or_else(|| crate::p4_calls::kuna_slotargs::declared_result_type(data, op, fc, size))
             .or_else(|| crate::p4_calls::kuna_callrettype::stated_return_type(data, op, fc))
             .or_else(|| crate::p4_calls::kuna_narrowret::stated_type(data, op, fc, size))
             .or_else(|| crate::kuna_floatreg::jump_result_type(data, op, size));
@@ -372,8 +442,7 @@ fn get_local_type(data: &Funcdata, vn: VarnodeId) -> (Rc<Datatype>, bool) {
         }
     }
     // for each reading op: newct = op->inputTypeLocal(slot); pick the more specific.
-    let descend: Vec<OpId> = v.descend_iter().collect();
-    for op in descend {
+    for op in v.descend_iter() {
         let slot = data.obank().get(op).map(|o| o.get_slot(vn)).unwrap_or(0);
         let newct = input_type_local(data, op, slot);
         ct = Some(match ct {
@@ -407,6 +476,7 @@ fn build_localtypes(data: &mut Funcdata) {
     if data.get_arch().elem_ptr {
         data.kuna_elemptr_begin_pass();
     }
+    let pass = crate::kuna_votememo::begin(data);
     for vn in order {
         let (vn_addr, vn_size, vn_type_lock);
         {
@@ -456,10 +526,15 @@ fn build_localtypes(data: &mut Funcdata) {
         // (kuna `elfmain`) An executable's own `main` gives the runtime arguments
         // its body reads their runtime types, unlocked. See `kuna_elfmaindecl`.
         let ct = if from_seed { ct } else { crate::kuna_elfmaindecl::input_type(data, vn).unwrap_or(ct) };
+        // (kuna `swiftcall`) A hinted input takes its hinted type, unlocked.
+        let ct = if from_seed { ct } else { crate::kuna_inputhints::input_type(data, vn).unwrap_or(ct) };
         // (kuna `regnarrow`) A narrowed register value nothing else types is unsigned.
         let ct = if from_seed { ct } else { crate::kuna_regnarrow::unsigned_vote(data, vn, &ct).unwrap_or(ct) };
         // (kuna `narrowargs callers`) A parameter its callers narrow takes their extension's type.
         let ct = if from_seed { ct } else { crate::kuna_callerargs::input_vote(data, vn, &ct).unwrap_or(ct) };
+        // (kuna `valuewitness`) The word before Swift type metadata, read at
+        // a table offset, is the value witness table. See `kuna_valuewitness`.
+        let ct = if from_seed { ct } else { crate::kuna_valuewitness::output_vote(data, vn).unwrap_or(ct) };
         // (kuna `ptrfromuse`) A function input whose only memory role is to be a
         // LOAD/STORE base has no pointer candidate in the fold above, because
         // `TypeOpIntAdd` votes `int<N>` for it and refuses to carry the pointer
@@ -538,9 +613,10 @@ fn build_localtypes(data: &mut Funcdata) {
                 .or_else(|| float_bits.vote(data, vn, &ct))
                 .unwrap_or(ct)
         };
-        let ct = if from_seed {
+        let ct = if from_seed || !crate::kuna_zextreturn::returned_integer(data, vn, &ct) {
             ct
         } else {
+            let ct = crate::kuna_zextreturn::signed_word_vote(data, vn, &ct).unwrap_or(ct);
             crate::kuna_zextreturn::unsigned_return_vote(data, vn, &ct).unwrap_or(ct)
         };
         let v = data.vbank_mut().get_mut(vn).expect("build_localtypes: stale vn");
@@ -549,6 +625,7 @@ fn build_localtypes(data: &mut Funcdata) {
         }
         v.set_temp_type(ct);
     }
+    drop(pass);
     // (kuna `elemptr`) A candidate an earlier pass typed is now the index of
     // another base: the IR that pass built around it stays, so start over
     // without it.
@@ -714,6 +791,9 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
     // runtime type, without the type lock that would make it a realistic input
     // to the next call. See `kuna_elfmaindecl`.
     if crate::kuna_elfmaindecl::took_runtime_type(data, outvn, &cur) {
+        return false;
+    }
+    if crate::kuna_inputhints::took_hint_type(data, outvn, &cur) {
         return false;
     }
     if 0 > newtype.type_order(&cur).unwrap_or(0) {
@@ -1099,21 +1179,29 @@ fn propagate_load_store(
             return None;
         }
         let spc = space_from_const(data, op, 0)?;
+        // (kuna `ptrptr`) A pointer moved through an array of pointers types
+        // the array `T **`; see `kuna_ptrptr`.
+        if let Some(ptrptr) =
+            crate::kuna_ptrptr::pointer_to_pointer(data, op, &alttype, out_size, spc.get_word_size())
+        {
+            return Some(ptrptr);
+        }
         propagate_to_pointer(tlst, alttype, out_size, spc.get_word_size() as int4)
     } else {
-        // (kuna `codescalar`) `code` is size 1 only so that `code *` arithmetic
-        // steps one byte; adopting it as the dereferenced VALUE type declares a
-        // scalar with no width.  The test lives here rather than inside the
-        // ported `propagate_from_pointer`, whose C++ body (typeop.cc:207) has no
-        // such case.
-        if data.get_arch().codescalar {
-            if let Some(ptrto) = alttype.get_ptr_to() {
-                if crate::kuna_codescalar::blocks_value_type(&ptrto) {
-                    return None;
-                }
+        // (kuna) `code` is size 1 only so that `code *` arithmetic steps one
+        // byte; adopting it as the dereferenced VALUE type declares a scalar
+        // with no width.  The test lives here rather than inside the ported
+        // `propagate_from_pointer`, whose C++ body (typeop.cc:207) has no such
+        // case.
+        if let Some(ptrto) = alttype.get_ptr_to() {
+            if crate::kuna_codescalar::blocks_value_type(&ptrto) {
+                return None;
             }
         }
-        let value = propagate_from_pointer(tlst, alttype, out_size)?;
+        let value = match propagate_from_pointer(tlst, Rc::clone(&alttype), out_size) {
+            Some(value) if value.get_metatype() != type_metatype::TYPE_UNKNOWN => value,
+            value => crate::bitfield::whole_byte_field_value(tlst, &alttype, out_size).or(value)?,
+        };
         // (kuna `structsynth nest`) A record's pointer to itself names its shell.
         Some(crate::kuna_structsynth::resolve_self_pointer(tlst, &value).unwrap_or(value))
     }
@@ -1350,6 +1438,8 @@ fn propagate_int_add(
         Some(alttype)
     } else if inslot == -1 {
         None // Don't propagate pointer types output -> input
+    } else if crate::kuna_valuewitness::outside_header(data, op, inslot, &alttype) {
+        None
     } else {
         propagate_add_in2_out(data, alttype, op, inslot)
     }
@@ -1583,7 +1673,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // PropagationState: (vn, descend index, op, slot, inslot).
     struct PState {
         vn: VarnodeId,
-        descend: Vec<OpId>,
+        descend: smallvec::SmallVec<[OpId; 4]>,
         d_idx: usize,
         op: Option<OpId>,
         slot: int4,
@@ -1594,7 +1684,7 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
     // the Varnode has descendants start at the first; else start at the def with
     // inslot=-1.
     fn make_state(data: &Funcdata, vn: VarnodeId) -> PState {
-        let descend: Vec<OpId> =
+        let descend: smallvec::SmallVec<[OpId; 4]> =
             data.vbank().get(vn).map(|v| v.descend_iter().collect()).unwrap_or_default();
         let mut st = PState { vn, descend, d_idx: 0, op: None, slot: 0, inslot: -1 };
         if !st.descend.is_empty() {

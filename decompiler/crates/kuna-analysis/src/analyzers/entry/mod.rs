@@ -92,8 +92,10 @@ pub mod kuna_entrymainproto;
 pub mod kuna_armlibcmain;
 pub mod kuna_elfmain;
 pub mod kuna_machomain;
+pub mod kuna_unwindinfo;
 pub mod kuna_pemain;
 pub mod kuna_cortexmvectors;
+pub mod kuna_mapvectors;
 pub mod kuna_coldentry;
 pub mod kuna_fdeinterior;
 pub mod kuna_pdatainterior;
@@ -132,11 +134,13 @@ pub fn image_entry_vma(file: &object::File, bytes: &[u8]) -> Option<u64> {
 
 /// The container's entry as a CODE address: on 32-bit ARM the low bit is
 /// Thumb state, not part of the address, so it is folded off and reported
-/// separately. This container-derived hint uses the effective architecture,
-/// because the neutral parser leaves the ARM PE machine words `Unknown`.
-/// Discovery with a selected decoder uses `collect_entries_for_language`.
+/// separately, and a PowerPC64 ELFv1 entry names a function descriptor, so
+/// its validated code word is used. This container-derived hint uses the
+/// effective architecture, because the neutral parser leaves the ARM PE
+/// machine words `Unknown`. Discovery with a selected decoder uses
+/// `collect_entries_for_language`.
 pub fn image_code_entry(file: &object::File, bytes: &[u8]) -> Option<(u64, bool)> {
-    let vma = image_entry_vma(file, bytes)?;
+    let vma = crate::loader::elfv1::Descriptors::read(file).code_address(image_entry_vma(file, bytes)?);
     let arm = crate::loadimage_object::effective_architecture(file, bytes)
         == object::Architecture::Arm;
     Some(if arm { (vma & !1, vma & 1 != 0) } else { (vma, false) })
@@ -329,6 +333,7 @@ pub fn full_pattern_starts(file: &object::File) -> Vec<u64> {
     let execs = executable_sections(file);
     let funcsyms = existing_function_addrs_for_file(file);
     let bodies = sized_function_bodies(file);
+    let named = elfv1_named_starts(file);
 
     // Sweep every executable section with the full pattern set.
     let mut cand: Vec<u64> = Vec::new();
@@ -344,7 +349,8 @@ pub fn full_pattern_starts(file: &object::File) -> Vec<u64> {
         if !in_executable_section(&execs, vma) {
             continue;
         }
-        if funcsyms.binary_search(&vma).is_ok() || inside_body(&bodies, vma) {
+        let guess_inside = inside_body(&bodies, vma) && named.binary_search(&vma).is_err();
+        if funcsyms.binary_search(&vma).is_ok() || guess_inside {
             continue;
         }
         out.push(vma);
@@ -354,20 +360,63 @@ pub fn full_pattern_starts(file: &object::File) -> Vec<u64> {
     out
 }
 
+/// [`full_pattern_starts`] over any image. A view with no object file has no
+/// symbols, so every pattern start in a code region is new.
+pub(crate) fn full_pattern_starts_in(view: &dyn crate::kuna_imageview::ImageView) -> Vec<u64> {
+    if let Some(file) = view.object() {
+        return full_pattern_starts(file);
+    }
+    let Some(set) = patterns::for_arch(view.architecture(), view.is_little_endian()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<u64> = view
+        .regions()
+        .into_iter()
+        .filter(|r| r.code)
+        .filter_map(|r| {
+            let data = r.byte_slice();
+            (!data.is_empty()).then_some((r.address, data))
+        })
+        .flat_map(|(addr, data)| set.scan(addr, data))
+        .filter(|&vma| vma != 0)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// The extents of every defined function symbol that states its size, as
 /// `(start, furthest end of any extent starting at or before it)` sorted by
 /// start. A prologue shape inside one (a shrink-wrapped prologue after an early
-/// `jr ra`, a loop head) is that function's own code.
+/// `jr ra`, a loop head) is that function's own code. A PowerPC64 ELFv1 symbol
+/// names a descriptor and states the size of the code behind it. Where a sized
+/// symbol at that code states its own, as the `.name` symbols of the dot-symbol
+/// ABI do, the descriptor symbol's size is the descriptor's and is left out, and
+/// so is a descriptor symbol whose code word is not known.
 pub(crate) fn sized_function_bodies(file: &object::File) -> Vec<(u64, u64)> {
-    let mut out: Vec<(u64, u64)> = file
-        .symbols()
-        .chain(file.dynamic_symbols())
-        .filter(|sym| sym.kind() == SymbolKind::Text && !sym.is_undefined() && sym.size() != 0)
-        .map(|sym| {
-            let start = thumb_masked(file, sym.address());
-            (start, start.saturating_add(sym.size()))
+    let descriptors = crate::loader::elfv1::Descriptors::read(file);
+    let opd = file.section_by_name(".opd").map(|s| s.index());
+    let sized = || {
+        file.symbols()
+            .chain(file.dynamic_symbols())
+            .filter(|sym| sym.kind() == SymbolKind::Text && !sym.is_undefined() && sym.size() != 0)
+    };
+    let in_opd = |sym: &object::Symbol| opd.is_some() && sym.section_index() == opd;
+    let coded: std::collections::BTreeSet<u64> =
+        sized().filter(|sym| !in_opd(sym)).map(|sym| thumb_masked(file, sym.address())).collect();
+    let mut out: Vec<(u64, u64)> = sized()
+        .filter_map(|sym| {
+            let symbol = thumb_masked(file, sym.address());
+            let start = descriptors.code_address(symbol);
+            let descriptor = in_opd(&sym);
+            let skip = descriptor && (start == symbol || coded.contains(&start));
+            (!skip).then(|| (start, start.saturating_add(sym.size())))
         })
         .collect();
+    debug_assert!(
+        file.section_by_name(".opd").is_none_or(|s| !out.iter().any(|&(at, _)| (s.address()..s.address() + s.size()).contains(&at))),
+        "a function body starts at a descriptor"
+    );
     out.sort_unstable();
     let mut reach = 0;
     for body in &mut out {
@@ -377,10 +426,62 @@ pub(crate) fn sized_function_bodies(file: &object::File) -> Vec<(u64, u64)> {
     out
 }
 
+/// Every function start a Mach-O states in its load commands and exports
+/// ([`macho_entry::macho_entry_candidates`]), sorted and deduplicated.
+pub(crate) fn macho_function_starts(file: &object::File, bytes: &[u8]) -> Vec<u64> {
+    let mut out = macho_entry::macho_entry_candidates(file, bytes);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The starts that something other than a guess names in a PowerPC64 ELFv1 image, sorted:
+/// the code word of a descriptor at any aligned `.opd` word, and the target of a `bl` in
+/// executable code. The Listing walk starts at those code words, but the passes that run
+/// without it may see these starts only through the guesses that [`inside_body`] drops, so
+/// they are kept.
+pub(crate) fn elfv1_named_starts(file: &object::File) -> Vec<u64> {
+    let mut out = crate::loader::elfv1::Descriptors::code_words(file);
+    if out.is_empty() {
+        return out;
+    }
+    let le = file.is_little_endian();
+    for (addr, _, data) in executable_sections(file) {
+        for (n, word) in data.chunks_exact(4).enumerate() {
+            let word = u32::from_be_bytes(word.try_into().unwrap());
+            let word = if le { word.swap_bytes() } else { word };
+            if word & 0xfc00_0003 == 0x4800_0001 {
+                let offset = ((word & 0x03ff_fffc) << 6) as i32 >> 6;
+                out.push((addr + 4 * n as u64).wrapping_add(offset as i64 as u64));
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Is `vma` strictly inside one of the extents [`sized_function_bodies`] lists?
 pub(crate) fn inside_body(bodies: &[(u64, u64)], vma: u64) -> bool {
     let below = bodies.partition_point(|&(start, _)| start < vma);
     below > 0 && vma < bodies[below - 1].1
+}
+
+/// The function bodies the image states, sorted and merged so each entry
+/// reaches as far as any body starting at or before it: its sized function
+/// symbols and, on ELF, the `.eh_frame` FDEs that describe one function
+/// ([`kuna_fdeinterior::eligible_fde_bodies`]). A point strictly inside one
+/// ([`inside_body`]) is code of that function, not a function of its own.
+pub(crate) fn stated_function_bodies(file: &object::File, bytes: &[u8]) -> Vec<(u64, u64)> {
+    let mut out = sized_function_bodies(file);
+    out.extend(kuna_fdeinterior::eligible_fde_bodies(file, bytes));
+    out.sort_unstable();
+    let mut reach = 0;
+    for body in &mut out {
+        reach = reach.max(body.1);
+        body.1 = reach;
+    }
+    out
 }
 
 /// `existing_function_addrs` over a parsed `object::File` only (the pattern pass
@@ -389,19 +490,27 @@ pub(crate) fn inside_body(bodies: &[(u64, u64)], vma: u64) -> bool {
 /// scan here, and the commit seam's `find_function` overlap check is the final
 /// idempotency guard). Sorted/deduped to support `binary_search`.
 fn existing_function_addrs_for_file(file: &object::File) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
-    for sym in file.symbols().chain(file.dynamic_symbols()) {
-        if sym.kind() != SymbolKind::Text {
-            continue;
-        }
-        let addr = thumb_masked(file, sym.address());
-        if addr != 0 {
-            out.push(addr);
-        }
-    }
+    let mut out = function_symbol_code(file);
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The code address of every defined function symbol ([`symbol_code`]).
+fn function_symbol_code(file: &object::File) -> Vec<u64> {
+    let descriptors = crate::loader::elfv1::Descriptors::read(file);
+    file.symbols()
+        .chain(file.dynamic_symbols())
+        .filter(|sym| sym.kind() == SymbolKind::Text)
+        .map(|sym| symbol_code(file, &descriptors, sym.address()))
+        .filter(|&addr| addr != 0)
+        .collect()
+}
+
+/// The code a function symbol's value names: on PowerPC64 ELFv1 the code word of the
+/// descriptor it names, elsewhere the value with ARM's Thumb bit cleared.
+pub(crate) fn symbol_code(file: &object::File, descriptors: &crate::loader::elfv1::Descriptors, value: u64) -> u64 {
+    descriptors.code_address(thumb_masked(file, value))
 }
 
 // ===========================================================================
@@ -769,21 +878,13 @@ pub(crate) fn thumb_masked(file: &object::File, addr: u64) -> u64 {
     }
 }
 
-/// Sorted VMAs of every already-named function: `.symtab`/`.dynsym` *defined*
-/// FUNC symbols (UND imports have `st_value == 0`) plus PLT import stubs. The
-/// commit seam's `find_function` already no-ops a covered address, but skipping
-/// these here keeps the emitted set to genuinely *new* starts.
+/// Sorted code VMAs of every already-named function: `.symtab`/`.dynsym`
+/// *defined* FUNC symbols (UND imports have `st_value == 0`), on PowerPC64 ELFv1
+/// the code their descriptors name ([`function_symbol_code`]), plus PLT import
+/// stubs. The commit seam's `find_function` already no-ops a covered address, but
+/// skipping these here keeps the emitted set to genuinely *new* starts.
 pub(crate) fn existing_function_addrs(file: &object::File, bytes: &[u8]) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
-    for sym in file.symbols().chain(file.dynamic_symbols()) {
-        if sym.kind() != SymbolKind::Text {
-            continue;
-        }
-        let addr = thumb_masked(file, sym.address());
-        if addr != 0 {
-            out.push(addr);
-        }
-    }
+    let mut out = function_symbol_code(file);
     // Import stubs, through the format seam (ELF: PLT/GOT). `bytes` is unused for
     // ELF; PE/Mach-O re-parse it inside their `resolve_imports`.
     for p in crate::loader::format::resolve_imports(file, bytes) {
@@ -844,8 +945,24 @@ fn dynamic_entry_names(file: &object::File) -> Vec<(u64, String)> {
 /// The dynamic table is read from the `.dynamic` section bytes as `Elf{32,64}_Dyn`
 /// (tag/val) pairs; the array bytes come from whichever section contains the array
 /// vma (the static-image base-0 assumption: a PIE array pointer is already the
-/// file vma, no load bias).
+/// file vma, no load bias). A PowerPC64 ELFv1 pointer names a function descriptor
+/// and is replaced by its validated code word.
 fn dynamic_entry_points_named(file: &object::File) -> Vec<(u64, Option<String>)> {
+    let mut out = dynamic_pointers_named(file);
+    let pointers: Vec<u64> = out.iter().map(|(addr, _)| *addr).collect();
+    let descriptors = crate::loader::elfv1::Descriptors::read_at(file, &pointers);
+    for (addr, _) in &mut out {
+        *addr = descriptors.code_address(*addr);
+    }
+    out
+}
+
+/// The raw `.dynamic` function pointers, before ELFv1 descriptor resolution.
+pub(crate) fn dynamic_function_pointers(file: &object::File) -> Vec<u64> {
+    dynamic_pointers_named(file).into_iter().map(|(addr, _)| addr).collect()
+}
+
+fn dynamic_pointers_named(file: &object::File) -> Vec<(u64, Option<String>)> {
     let mut out: Vec<(u64, Option<String>)> = Vec::new();
 
     let Some(dynsec) = file.section_by_name(".dynamic") else {
@@ -910,6 +1027,8 @@ fn dynamic_entry_points_named(file: &object::File) -> Vec<(u64, Option<String>)>
 /// where `i` is the element's index in the array — note Ghidra increments `i` over
 /// ALL array slots, but a zero pointer is `continue`d, so the named survivors carry
 /// their original array index, which we mirror).
+/// On PowerPC64 an element is the value its dynamic relocation leaves at zero load
+/// bias, and an element that any other relocation writes is left out.
 fn read_pointer_table(
     file: &object::File,
     base: u64,
@@ -924,13 +1043,21 @@ fn read_pointer_table(
     };
     let start = (base - sec_addr) as usize;
     let n = (sz as usize) / ptr;
+    let mut stored = Vec::new();
     for i in 0..n {
         let o = start + i * ptr;
         if o + ptr > data.len() {
             break;
         }
-        let p = if ptr == 8 { read_u64(&data[o..], le) } else { read_u32(&data[o..], le) as u64 };
-        if p != 0 {
+        stored.push(if ptr == 8 { read_u64(&data[o..], le) } else { read_u32(&data[o..], le) as u64 });
+    }
+    let values = if file.architecture() == object::Architecture::PowerPc64 && ptr == 8 {
+        crate::loader::elfv1::relocated_words(file, base, &stored)
+    } else {
+        stored.into_iter().map(Some).collect()
+    };
+    for (i, p) in values.into_iter().enumerate() {
+        if let Some(p) = p.filter(|&p| p != 0) {
             // Ghidra names the element by its array index `i` (`baseName + i`).
             out.push((p, Some(format!("{base_name}{i}"))));
         }
@@ -1459,14 +1586,15 @@ fn harvest_vector_words(
 /// bare-metal table aims most of its vectors at one shared handler, so distinct
 /// addresses undercount the run badly).
 ///
-/// `relocated` (set only on the `cortexmvectors` path) additionally requires the
-/// lowest handler to lie at or above the table's own base before the
-/// start-of-code stop can fire. The stop reads "the scan has walked far enough to
-/// reach real instructions", which is only true when the code follows the table
-/// in the same address region. betaflight links `.isr_vector` into RAM at
-/// `0x2000_0000` while its handlers live in flash at `0x0800_xxxx`, so the
-/// unconditional stop fires on the *second* slot and the table looks one word
-/// long. With `relocated` clear the stop is exactly as shipped.
+/// `relocated` restricts the start-of-code stop's lowest-handler tracker to
+/// handlers lying at or above the table's own base (`target >= sec_addr`). The
+/// stop reads "the scan has walked far enough to reach real instructions",
+/// which is only true when code follows the table. betaflight links
+/// `.isr_vector` into RAM at `0x2000_0000` while its handlers live in flash at
+/// `0x0800_xxxx`, so tracking handlers below `sec_addr` fired on the second
+/// slot; ignoring below-base handlers in the tracker avoids that while still
+/// stopping before code that follows a mixed table. With `relocated` clear the
+/// stop is exactly as shipped.
 fn harvest_vector_slots(
     sec_addr: u64,
     data: &[u8],
@@ -1474,40 +1602,82 @@ fn harvest_vector_slots(
     in_exec: &dyn Fn(u64) -> bool,
     relocated: bool,
 ) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
-    let mut min_target = u64::MAX;
-    let mut i = 1usize; // skip word 0 (the initial SP)
-    while i < CORTEXM_MAX_VECTORS {
-        let off = i * 4;
-        if off + 4 > data.len() {
+    harvest_vector_slot_targets(
+        sec_addr,
+        data,
+        le,
+        in_exec,
+        relocated,
+        CORTEXM_MAX_VECTORS,
+        false,
+        false,
+    )
+    .0
+    .into_iter()
+    .map(|(_, target)| target)
+    .collect()
+}
+
+/// (kuna) [`harvest_vector_slots`] returning `(handlers, consumed_slots)`:
+/// `(slot, target)` pairs in table order and how many 4-byte slots belong to
+/// the table (counting word 0), bounded to `max_slots`. With `fixed_slots`
+/// set, the loop walks all `max_slots` slots within `data`, skipping
+/// non-handler words and ignoring the start-of-code stop. With `exclude_self`
+/// set, targets inside `[sec_addr, sec_addr + max_slots * 4)` (when
+/// `fixed_slots`) or `[sec_addr, vma + 4)` (when scanning) are rejected.
+#[allow(clippy::too_many_arguments)]
+fn harvest_vector_slot_targets(
+    sec_addr: u64,
+    data: &[u8],
+    le: bool,
+    in_exec: &dyn Fn(u64) -> bool,
+    relocated: bool,
+    max_slots: usize,
+    fixed_slots: bool,
+    exclude_self: bool,
+) -> (Vec<(usize, u64)>, usize) {
+    let mut out: Vec<(usize, u64)> = Vec::new();
+    let mut min_target: Option<u64> = None;
+    let fixed_table_end = sec_addr.saturating_add((max_slots as u64).saturating_mul(4));
+    let mut i = 1usize;
+    while i < max_slots {
+        let Some(end) = i.checked_mul(4).and_then(|off| off.checked_add(4)) else {
+            break;
+        };
+        if end > data.len() {
             break;
         }
-        let vma = sec_addr + off as u64;
-        // Once the scan reaches the lowest handler address, the table has ended and
-        // we would be reading real instructions — stop ("up to the start of code").
-        if vma >= min_target && (!relocated || min_target >= sec_addr) {
+        let off = end - 4;
+        let vma = sec_addr.saturating_add(off as u64);
+        if !fixed_slots && min_target.is_some_and(|min| vma >= min) {
             break;
         }
         let word = read_u32(&data[off..], le) as u64;
-        i += 1;
         if word == 0 {
-            // Reserved/unused vector slot: keep scanning (Cortex-M tables embed
-            // zeros between defined handlers).
+            i += 1;
             continue;
         }
-        // A Cortex-M handler is a Thumb function → an odd pointer into executable
-        // memory. Any other nonzero word is not a table entry: the table ended, so
-        // stop (a contiguous {zero | Thumb-handler} run defines the table).
         let target = word & !1;
-        if word & 1 == 0 || !in_exec(target) {
+        let in_self = exclude_self
+            && if fixed_slots {
+                (sec_addr..fixed_table_end).contains(&target)
+            } else {
+                (sec_addr..vma.saturating_add(4)).contains(&target)
+            };
+        if word & 1 == 0 || in_self || !in_exec(target) {
+            if fixed_slots {
+                i += 1;
+                continue;
+            }
             break;
         }
-        if target < min_target {
-            min_target = target;
+        if !relocated || target >= sec_addr {
+            min_target = Some(min_target.map_or(target, |min| min.min(target)));
         }
-        out.push(target);
+        out.push((i, target));
+        i += 1;
     }
-    out
+    (out, i)
 }
 
 /// Decode-mode (`TMode`) region paints for a Cortex-M image: once a vector table
@@ -1733,10 +1903,9 @@ const DW_EH_PE_OMIT: u8 = 0xff;
 /// byte. `cieId != 0` ⇒ FDE — its CIE is at `(o+4) - cieId`
 /// (`createCiePointer`:225); decode `pcBegin` at `o+8` with that CIE's encoding.
 ///
-/// Default ptr size 8 (x86-64) for the absptr format — fixtures are all
-/// `pcrel|sdata4`, so it is unused there.
+/// Native absolute pointer width follows the ELF class.
 pub fn scan_eh_frame_starts(file: &object::File) -> Vec<u64> {
-    scan_eh_frame_starts_sized(file, 8)
+    scan_eh_frame_starts_sized(file, if file.is_64() { 8 } else { 4 })
 }
 
 /// As [`scan_eh_frame_starts`] but with an explicit absptr pointer size.
@@ -1784,7 +1953,7 @@ fn scan_eh_frame_starts_sized(file: &object::File, ptr_size: usize) -> Vec<u64> 
             continue;
         }
         let next = o + 4 + length;
-        if next > data.len() || o + 8 > data.len() {
+        if next > data.len() || length < 4 {
             break;
         }
         let cie_id = read_u32(&data[o + 4..], le);
@@ -1803,7 +1972,7 @@ fn scan_eh_frame_starts_sized(file: &object::File, ptr_size: usize) -> Vec<u64> 
                     // pcBegin field starts at o+8.
                     let field_vma = sec_vma + (o + 8) as u64;
                     if let Some(pc) =
-                        decode_eh_pointer(enc, field_vma, sec_vma, data, o + 8, ptr_size)
+                        decode_eh_pointer_ordered(enc, field_vma, sec_vma, &data[..next], o + 8, ptr_size, le)
                     {
                         out.push(pc);
                     }
@@ -1873,7 +2042,7 @@ struct CieAug {
 /// raw decode (NOT exec-section/funcsym filtered — see
 /// [`collect_landing_pad_entries`] for the filtered entry set).
 pub fn scan_eh_frame_landing_pads(file: &object::File) -> Vec<u64> {
-    scan_eh_frame_landing_pads_sized(file, 8)
+    scan_eh_frame_landing_pads_sized(file, if file.is_64() { 8 } else { 4 })
 }
 
 fn scan_eh_frame_landing_pads_sized(file: &object::File, ptr_size: usize) -> Vec<u64> {
@@ -1927,7 +2096,7 @@ fn scan_eh_frame_landing_pads_sized(file: &object::File, ptr_size: usize) -> Vec
             continue;
         }
         let next = o + 4 + length;
-        if next > data.len() || o + 8 > data.len() {
+        if next > data.len() || length < 4 {
             break;
         }
         let cie_id = read_u32(&data[o + 4..], le);
@@ -1959,7 +2128,7 @@ fn scan_eh_frame_landing_pads_sized(file: &object::File, ptr_size: usize) -> Vec
             let pc_begin_off = o + 8;
             let pc_begin_vma = sec_vma + pc_begin_off as u64;
             let Some(pc_begin) =
-                decode_eh_pointer(aug.fde_enc, pc_begin_vma, sec_vma, data, pc_begin_off, ptr_size)
+                decode_eh_pointer_ordered(aug.fde_enc, pc_begin_vma, sec_vma, &data[..next], pc_begin_off, ptr_size, le)
             else {
                 o = next;
                 continue;
@@ -1977,13 +2146,14 @@ fn scan_eh_frame_landing_pads_sized(file: &object::File, ptr_size: usize) -> Vec
             // CIE's `L` encoding. Its VMA is needed for a pcrel `L` encoding.
             let lsda_field_off = aug_data_off + aug.fde_lsda_off;
             let lsda_field_vma = sec_vma + lsda_field_off as u64;
-            let Some(lsda_ptr) = decode_eh_pointer(
+            let Some(lsda_ptr) = decode_eh_pointer_ordered(
                 aug.lsda_enc,
                 lsda_field_vma,
                 sec_vma,
-                data,
+                &data[..next],
                 lsda_field_off,
                 ptr_size,
+                le,
             ) else {
                 o = next;
                 continue;
@@ -1995,7 +2165,7 @@ fn scan_eh_frame_landing_pads_sized(file: &object::File, ptr_size: usize) -> Vec
             // Decode the `.gcc_except_table` LSDA at `lsda_ptr`. lpStart defaults to
             // the FDE's pcBegin when the LSDA omits its own lpStart.
             decode_lsda_landing_pads(
-                gcc_data, gcc_vma, lsda_ptr, pc_begin, ptr_size, &mut out,
+                gcc_data, gcc_vma, lsda_ptr, pc_begin, ptr_size, le, &mut out,
             );
         }
         o = next;
@@ -2016,6 +2186,7 @@ fn decode_lsda_landing_pads(
     lsda_vma: u64,
     func_pc_begin: u64,
     ptr_size: usize,
+    little: bool,
     out: &mut Vec<u64>,
 ) {
     // Section-relative offset of the LSDA header.
@@ -2038,7 +2209,7 @@ fn decode_lsda_landing_pads(
         func_pc_begin
     } else {
         let field_vma = gcc_vma + p as u64;
-        let Some(v) = decode_eh_pointer(lp_enc, field_vma, gcc_vma, gcc_data, p, ptr_size) else {
+        let Some(v) = decode_eh_pointer_ordered(lp_enc, field_vma, gcc_vma, gcc_data, p, ptr_size, little) else {
             return;
         };
         p += encoded_size(lp_enc, ptr_size, gcc_data.get(p..).unwrap_or(&[]));
@@ -2096,7 +2267,7 @@ fn decode_lsda_landing_pads(
         // in practice `udata4`/`uleb128` with `appl == absptr`, so this is a plain
         // offset; `decode_eh_pointer` applies any `appl` exactly as for a pointer.
         let lp_field_vma = gcc_vma + p as u64;
-        let Some(cs_lp) = decode_eh_pointer(cs_enc, lp_field_vma, gcc_vma, gcc_data, p, ptr_size)
+        let Some(cs_lp) = decode_eh_pointer_ordered(cs_enc, lp_field_vma, gcc_vma, &gcc_data[..table_end], p, ptr_size, little)
         else {
             break;
         };
@@ -2334,13 +2505,14 @@ fn encoded_size(enc: u8, ptr_size: usize, rest: &[u8]) -> usize {
 /// absptr = raw as-is — kuna loads at the file vmas so the image-base adjustment
 /// is 0). `indirect` (enc & 0x80) is unresolvable without a runtime relocation —
 /// skipped as a documented LOSS (never in the fixtures).
-fn decode_eh_pointer(
+fn decode_eh_pointer_ordered(
     enc: u8,
     field_vma: u64,
     section_vma: u64,
     bytes: &[u8],
     field_off: usize,
     ptr_size: usize,
+    little: bool,
 ) -> Option<u64> {
     if enc == DW_EH_PE_OMIT {
         return None;
@@ -2352,20 +2524,28 @@ fn decode_eh_pointer(
     let appl = enc & 0x70;
     let slice = bytes.get(field_off..)?;
 
+    let read16 = || {
+        let value: [u8; 2] = slice.get(..2)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(value)
+        } else {
+            u16::from_be_bytes(value)
+        })
+    };
     let raw: u64 = match format {
         DW_EH_PE_ABSPTR => {
             if ptr_size == 8 {
-                read_u64_opt(slice)?
+                read_u64(slice.get(..8)?, little)
             } else {
-                read_u32_opt(slice)? as u64
+                read_u32(slice.get(..4)?, little) as u64
             }
         }
-        DW_EH_PE_UDATA2 => read_u16_opt(slice)? as u64,
-        DW_EH_PE_SDATA2 => read_u16_opt(slice)? as i16 as i64 as u64,
-        DW_EH_PE_UDATA4 => read_u32_opt(slice)? as u64,
-        DW_EH_PE_SDATA4 => read_u32_opt(slice)? as i32 as i64 as u64,
-        DW_EH_PE_UDATA8 => read_u64_opt(slice)?,
-        DW_EH_PE_SDATA8 => read_u64_opt(slice)?,
+        DW_EH_PE_UDATA2 => read16()? as u64,
+        DW_EH_PE_SDATA2 => read16()? as i16 as i64 as u64,
+        DW_EH_PE_UDATA4 => read_u32(slice.get(..4)?, little) as u64,
+        DW_EH_PE_SDATA4 => read_u32(slice.get(..4)?, little) as i32 as i64 as u64,
+        DW_EH_PE_UDATA8 => read_u64(slice.get(..8)?, little),
+        DW_EH_PE_SDATA8 => read_u64(slice.get(..8)?, little),
         DW_EH_PE_ULEB128 => read_uleb128(bytes, field_off)?.0,
         DW_EH_PE_SLEB128 => read_sleb128(bytes, field_off)?.0 as u64,
         _ => return None,
@@ -2384,10 +2564,6 @@ fn decode_eh_pointer(
 // Little/big-endian + LEB128 byte readers
 // ===========================================================================
 
-fn read_u16_opt(b: &[u8]) -> Option<u16> {
-    Some(u16::from_le_bytes([*b.first()?, *b.get(1)?]))
-}
-
 fn read_u32(b: &[u8], le: bool) -> u32 {
     let a = [b[0], b[1], b[2], b[3]];
     if le {
@@ -2395,10 +2571,6 @@ fn read_u32(b: &[u8], le: bool) -> u32 {
     } else {
         u32::from_be_bytes(a)
     }
-}
-
-fn read_u32_opt(b: &[u8]) -> Option<u32> {
-    Some(u32::from_le_bytes([*b.first()?, *b.get(1)?, *b.get(2)?, *b.get(3)?]))
 }
 
 fn read_u64(b: &[u8], le: bool) -> u64 {
@@ -2495,6 +2667,75 @@ mod tests {
         assert!(!inside_body(&bodies, 0x10), "an extent's own start");
         assert!(inside_body(&bodies, 0x11) && inside_body(&bodies, 0x2f), "strictly inside");
         assert!(!inside_body(&bodies, 0x30) && !inside_body(&bodies, 0x8), "outside");
+    }
+
+    /// An ELFv1 symbol's size is that of the code its descriptor names: `sample` is
+    /// 0x1c bytes at 0x1068 and `exact24` 0x18 at 0x10e4. `dotted` states its
+    /// descriptor's 0x18 bytes and `.dotted` its 8 bytes of code at 0x10cc, so the routine
+    /// at 0x10d4 is outside. A descriptor with no symbol names 0x1144 inside `local`, and
+    /// the uncalled `caller` calls 0x1128 inside `reached`; both are named starts.
+    #[test]
+    fn a_descriptor_symbol_sizes_the_code_behind_it() {
+        for name in ["elfv1_symbol_extent_be.so", "elfv1_symbol_extent_le.so"] {
+            let bytes = fixture(name);
+            let file = object::File::parse(bytes.as_slice()).expect("parse");
+            let bodies = sized_function_bodies(&file);
+            for inside in [0x106c, 0x1074, 0x1080, 0x10e8, 0x10ec, 0x10f8, 0x10d0, 0x1128, 0x1144] {
+                assert!(inside_body(&bodies, inside), "{name}: {inside:#x}");
+            }
+            for outside in [0x1068, 0x1084, 0x10cc, 0x10d4, 0x10e4, 0x10fc] {
+                assert!(!inside_body(&bodies, outside), "{name}: {outside:#x}");
+            }
+            let opd = file.section_by_name(".opd").expect(".opd");
+            let descriptors = opd.address()..opd.address() + opd.size();
+            assert!(!bodies.iter().any(|(start, _)| descriptors.contains(start)), "{name}: no descriptor is a body");
+            let named = elfv1_named_starts(&file);
+            for start in [0x1128, 0x1144, 0x10bc, 0x1068] {
+                assert!(named.binary_search(&start).is_ok(), "{name}: {start:#x}");
+            }
+            for guess in [0x1074, 0x10ec, 0x1084, 0x10d4] {
+                assert!(named.binary_search(&guess).is_err(), "{name}: {guess:#x}");
+            }
+        }
+    }
+
+    /// A descriptor whose code word does not validate sizes nothing: with the relative
+    /// relocation of `sample`'s entry word pointed outside the image, its 28 bytes would
+    /// otherwise be measured from the descriptor itself.
+    #[test]
+    fn an_unvalidated_descriptor_sizes_no_code() {
+        for name in ["elfv1_symbol_extent_be.so", "elfv1_symbol_extent_le.so"] {
+            let mut bytes = fixture(name);
+            let (le, rela, sample) = {
+                let file = object::File::parse(bytes.as_slice()).expect("parse");
+                let rela = file.section_by_name(".rela.dyn").expect(".rela.dyn").file_range().expect("in file");
+                let sample = file.dynamic_symbols().find(|s| s.name() == Ok("sample")).expect("sample").address();
+                (file.is_little_endian(), rela, sample)
+            };
+            let word = |b: &[u8]| {
+                let w: [u8; 8] = b.try_into().unwrap();
+                if le { u64::from_le_bytes(w) } else { u64::from_be_bytes(w) }
+            };
+            let records = rela.0 as usize..(rela.0 + rela.1) as usize;
+            let at = records.step_by(24).find(|&at| word(&bytes[at..at + 8]) == sample).expect("sample's relocation");
+            let outside: u64 = 0x7fff_0000;
+            bytes[at + 16..at + 24].copy_from_slice(&if le { outside.to_le_bytes() } else { outside.to_be_bytes() });
+            let file = object::File::parse(bytes.as_slice()).expect("parse");
+            let bodies = sized_function_bodies(&file);
+            assert!(!bodies.iter().any(|&(start, _)| start == sample), "{name}");
+            assert!(!inside_body(&bodies, 0x1074) && inside_body(&bodies, 0x10ec), "{name}");
+        }
+    }
+
+    /// Off ELFv1 there are no named starts to keep, and no descriptor maps a symbol.
+    #[test]
+    fn only_elfv1_names_starts_inside_bodies() {
+        for name in ["funcstart_shrinkwrap_el.o", "funcstart_shrinkwrap_eb.o", "elfv1_initfini_be"] {
+            let bytes = fixture(name);
+            let file = object::File::parse(bytes.as_slice()).expect("parse");
+            let named = elfv1_named_starts(&file);
+            assert!(name.starts_with("elfv1") || named.is_empty(), "{name}: {named:x?}");
+        }
     }
 
     /// A Mach-O `LC_MAIN` states its entry as a `__TEXT`-relative FILE OFFSET, so
@@ -2739,7 +2980,7 @@ mod tests {
         let func_pc_begin = 0x4012d6u64;
         let mut out: Vec<u64> = Vec::new();
         // gcc_vma=0, lsda_vma=0 (section offset 0), ptr_size 8.
-        decode_lsda_landing_pads(gcc, 0, 0, func_pc_begin, 8, &mut out);
+        decode_lsda_landing_pads(gcc, 0, 0, func_pc_begin, 8, true, &mut out);
         out.sort_unstable();
         out.dedup();
         assert_eq!(
@@ -2765,6 +3006,76 @@ mod tests {
         // INIT_ARRAY (1 ptr @0x3d78 → 0x1240 frame_dummy), FINI_ARRAY (→ 0x1200).
         assert!(eps.contains(&0x1240), "INIT_ARRAY ptr 0x1240 missing from {eps:#x?}");
         assert!(eps.contains(&0x1200), "FINI_ARRAY ptr 0x1200 missing from {eps:#x?}");
+    }
+
+    /// Every function of this stripped ELFv1 PIE is reached through a descriptor:
+    /// the entry, DT_INIT/DT_FINI and one INIT_ARRAY/FINI_ARRAY slot each.
+    #[test]
+    fn elfv1_descriptor_pointers_seed_their_code_in_both_byte_orders() {
+        for name in ["elfv1_initfini_be", "elfv1_initfini_le"] {
+            let bytes = fixture(name);
+            let file = object::File::parse(bytes.as_slice()).expect("parse elfv1_initfini");
+            let entries = collect_entries(&file, &bytes);
+            assert_eq!(entries, [0x350, 0x370, 0x390, 0x3b0, 0x3d0], "{name}: {entries:#x?}");
+            let names = collect_entry_names(&file, &entries);
+            assert_eq!(names, [(0x350, "_FINI_0".to_string()), (0x370, "_INIT_0".to_string()),
+                (0x390, "_DT_INIT".to_string()), (0x3b0, "_DT_FINI".to_string())], "{name}");
+            let image = crate::loadimage_object::ObjectLoadImage::from_bytes_silent(name, &bytes).unwrap();
+            let tocs: Vec<_> = image.elfv1_descriptors().entry_tocs().into_iter().collect();
+            assert_eq!(tocs, entries.iter().map(|&e| (e, 0x9f00)).collect::<Vec<_>>(), "{name}");
+        }
+    }
+
+    /// The array slots carry RELA relative relocations, so the stored words decide nothing,
+    /// and a slot that another relocation writes is left out, also from the descriptors read
+    /// at the `.dynamic` pointers. Every descriptor still names its code and TOC, so the
+    /// loader, which also reads unnamed descriptors, knows all five TOCs.
+    #[test]
+    fn elfv1_array_slots_follow_their_relocations_not_their_stored_words() {
+        for name in ["elfv1_initfini_be", "elfv1_initfini_le"] {
+            let original = fixture(name);
+            let file = object::File::parse(original.as_slice()).expect("parse elfv1_initfini");
+            let le = file.is_little_endian();
+            let get = |b: &[u8], at: usize| {
+                let w: [u8; 8] = b[at..at + 8].try_into().unwrap();
+                if le { u64::from_le_bytes(w) } else { u64::from_be_bytes(w) }
+            };
+            let put = |b: &mut [u8], at: usize, v: u64| {
+                b[at..at + 8].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+            };
+            let at = |section: &str| file.section_by_name(section).unwrap().file_range().unwrap().0 as usize;
+            let (init, fini) = (at(".init_array"), at(".fini_array"));
+            let mut swapped = original.clone();
+            put(&mut swapped, init, get(&original, fini));
+            put(&mut swapped, fini, get(&original, init));
+            let mut zeroed = original.clone();
+            put(&mut zeroed, init, 0);
+            put(&mut zeroed, fini, 0);
+            let (rela, size) = file.section_by_name(".rela.dyn").unwrap().file_range().unwrap();
+            let init_vma = file.section_by_name(".init_array").unwrap().address();
+            let record = (rela as usize..(rela + size) as usize).step_by(24)
+                .find(|&r| get(&original, r) == init_vma).expect("init_array relocation");
+            let mut uncertain = original.clone();
+            put(&mut uncertain, record + 8, u64::from(object::elf::R_PPC64_ADDR64));
+            let all = [(0x350, Some("_FINI_0")), (0x370, Some("_INIT_0")), (0x390, Some("_DT_INIT")),
+                (0x3b0, Some("_DT_FINI")), (0x3d0, None)];
+            for (variant, bytes, missing) in [("swapped", swapped, None), ("zeroed", zeroed, None),
+                ("uncertain", uncertain, Some(0x370))] {
+                let expected: Vec<_> = all.iter().filter(|e| Some(e.0) != missing).collect();
+                let file = object::File::parse(bytes.as_slice()).expect("parse variant");
+                let entries = collect_entries(&file, &bytes);
+                assert_eq!(entries, expected.iter().map(|e| e.0).collect::<Vec<_>>(), "{name} {variant}");
+                let names: Vec<_> = collect_entry_names(&file, &entries).into_iter()
+                    .map(|(a, n)| (a, Some(n))).collect();
+                assert_eq!(names, expected.iter().filter(|e| e.1.is_some())
+                    .map(|e| (e.0, e.1.map(str::to_string))).collect::<Vec<_>>(), "{name} {variant}");
+                let named = crate::loader::elfv1::Descriptors::read_at(&file, &dynamic_function_pointers(&file));
+                assert_eq!(named.entry_tocs().into_keys().collect::<Vec<_>>(), entries, "{name} {variant}");
+                let image = crate::loadimage_object::ObjectLoadImage::from_bytes_silent(name, &bytes).unwrap();
+                let tocs: Vec<_> = image.elfv1_descriptors().entry_tocs().into_keys().collect();
+                assert_eq!(tocs, all.iter().map(|e| e.0).collect::<Vec<_>>(), "{name} {variant}");
+            }
+        }
     }
 
     // -- Oracle 2 naming overlay: Ghidra `_INIT_<i>`/`_FINI_<i>`/`_DT_INIT` --------

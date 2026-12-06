@@ -50,6 +50,9 @@
 <script>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalstore_gcc_O0_x86_64</com>
+  <com>option returndup on</com>
+  <!-- kuna: guardarm defaults to auto; this test pins the out-index arm order -->
+  <com>option guardarm off</com>
   <com>read symbols</com>
   <com>load function w_branch</com>
   <com>decompile</com>
@@ -121,7 +124,7 @@
 <stringmatch name="globalvalue #6: the widening reads the global the binary loads back" min="1" max="1">v[0-9]+ = \(int8\)retsel( \* 0x20001)?;</stringmatch>
 <stringmatch name="globalvalue #7: the conversion reads the value" min="1" max="1">\(float8\)\(a0 \* 3\)</stringmatch>
 <stringmatch name="globalvalue #8: the conversion does not read the global" min="0" max="0">\(float8\)usink</stringmatch>
-<stringmatch name="globalvalue #9: the strtoul result is stored where the binary stores it" min="1" max="1">res = strtoul\(a1,&amp;v[0-9]+,0\);</stringmatch>
+<stringmatch name="globalvalue #9: the strtoul result is stored where the binary stores it" min="1" max="1">res = strtoul\(a1,&amp;endptr,0\);</stringmatch>
 <stringmatch name="globalvalue #10: the byte compare does not read the global" min="0" max="0">csink == </stringmatch>
 <stringmatch name="globalvalue #11: the value read through + keeps its own variable" min="1" max="1">v1 = a0 \* 3 \+ 1 &gt;&gt; 4;</stringmatch>
 <stringmatch name="globalvalue #12: no value read through + is read back through the global" min="0" max="0">usink \+ 1</stringmatch>
@@ -129,7 +132,7 @@
 <stringmatch name="globalvalue #14: the joined value is stored from its own variable" min="1" max="1">usink = a[0-9]+;</stringmatch>
 <stringmatch name="globalvalue #15: a short compare a fold rewrote reads the value" min="3" max="3">v1 = \(int2\)\(a0 \* 3\) == -1;</stringmatch>
 <stringmatch name="globalvalue #16: no short compare reads the global back" min="0" max="0">hsink == </stringmatch>
-<stringmatch name="globalvalue #17: the load after a pointer store reads the global" min="1" max="1">if \(gre &lt;= -1\)</stringmatch>
+<stringmatch name="globalvalue #17: the load after a pointer store reads the global" min="1" max="1">return gre / 0x10;</stringmatch>
 <stringmatch name="globalvalue #18: the register use keeps the value and the load reads the global" min="1" max="1">\(\(uint4\)\(a0 \* 3\) &gt;&gt; 4\) \+ \(\(int4\)gre &gt;&gt; 4\)</stringmatch>
 <stringmatch name="globalvalue #19: the load copied to another global reads the global" min="1" max="1">gre2 = gre;</stringmatch>
 <stringmatch name="globalvalue #21: the range check loads the strtoul result back from the global" min="1" max="1">\(res &lt;= 0xff\)</stringmatch>

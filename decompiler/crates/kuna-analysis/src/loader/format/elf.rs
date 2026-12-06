@@ -51,6 +51,12 @@ pub(crate) fn is_loader_table(name: &str, kind: SectionKind) -> bool {
 /// The ELF object format.
 pub struct ElfFormat;
 
+impl From<crate::loader::elf_plt::PltSym> for ImportSym {
+    fn from(stub: crate::loader::elf_plt::PltSym) -> Self {
+        Self { addr: stub.addr, name: stub.name, kind: super::ImportSymKind::Import }
+    }
+}
+
 impl ObjectFormat for ElfFormat {
     fn kind(&self) -> FormatKind {
         FormatKind::Elf
@@ -126,16 +132,19 @@ impl ObjectFormat for ElfFormat {
         // `elf_plt`'s internals are unchanged; just re-wrap each PltSym.
         crate::loader::elf_plt::resolve_plt_imports(file, bytes)
             .into_iter()
-            .map(|p| ImportSym {
-                addr: p.addr,
-                name: p.name,
-                kind: super::ImportSymKind::Import,
-            })
+            .map(Into::into)
             .collect()
     }
 
     fn local_import_targets(&self, file: &object::File, bytes: &[u8]) -> Vec<(u64, u64)> {
+        if file.dynamic_symbol_table().is_none() {
+            return Vec::new();
+        }
         crate::loader::kuna_pltlocal::bind(file, &crate::loader::elf_plt::resolve_plt_imports(file, bytes))
+    }
+
+    fn import_slots(&self, file: &object::File, _bytes: &[u8]) -> Vec<(u64, u64)> {
+        crate::loader::kuna_elfgotimports::slots(file)
     }
 
     fn const_ranges(&self, file: &object::File, _bytes: &[u8]) -> Vec<(u64, u64)> {

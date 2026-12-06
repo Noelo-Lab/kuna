@@ -37,6 +37,7 @@ struct Machine {
     emulator: EmulatePcodeCache,
     state: Rc<RefCell<MemoryState>>,
     ram: Rc<AddrSpace>,
+    breaks: Rc<RefCell<BreakTableCallBack>>,
 }
 
 impl Machine {
@@ -60,11 +61,12 @@ impl Machine {
         }
         let state = Rc::new(RefCell::new(state));
         let breaks = Rc::new(RefCell::new(BreakTableCallBack::new(Rc::clone(&trans))));
-        let emulator = EmulatePcodeCache::new(trans, manager, Rc::clone(&state), breaks);
+        let emulator = EmulatePcodeCache::new(trans, manager, Rc::clone(&state), breaks.clone());
         Machine {
             emulator,
             state,
             ram,
+            breaks,
         }
     }
 
@@ -99,8 +101,304 @@ fn read_sla(spec: &str) -> Vec<u8> {
 
 const SPECS: [&str; 4] = ["octeonbe", "octeonplusbe", "octeon2be", "octeon3be"];
 
+struct UseropCapture {
+    inputs: Rc<RefCell<Vec<Vec<u64>>>>,
+    old: u64,
+}
+
+impl kuna_sleigh::emulate::BreakCallBack for UseropCapture {
+    fn pcode_callback(
+        &mut self,
+        emulator: &mut dyn kuna_sleigh::emulate::EmulateMemory,
+        op: &kuna_num::pcoderaw::PcodeOpRaw,
+    ) -> KunaResult<bool> {
+        let state = emulator.get_memory_state();
+        let inputs = (1..op.num_input())
+            .map(|i| state.borrow().get_value_data(op.get_input(i))).collect::<KunaResult<Vec<_>>>()?;
+        self.inputs.borrow_mut().push(inputs);
+        if let Some(output) = op.get_output() {
+            state.borrow_mut().set_value_data(output, self.old)?;
+        }
+        Ok(true)
+    }
+}
+
 #[test]
-fn unsupported_atomics_never_decode_as_generic_save_restore() {
+fn kernel_scratch_transfers_preserve_each_selector_and_read_width() {
+    // mtc0/dmtc0 a0,$31,sel followed by mfc0/dmfc0 v0,$31,sel.
+    let value = 0x1234_5678_8000_0017;
+    let other = 0xface_cafe_1122_3344;
+    for spec in ["octeon2be", "octeon3be"] {
+        let registers = ["KScratch1", "KScratch2", "KScratch3", "KScratch4"];
+        let count = if spec == "octeon3be" { 4 } else { 3 };
+        let registers = &registers[..count];
+        let mut inputs: Vec<_> = registers.iter().map(|&name| (name, other)).collect();
+        inputs.extend([("a0", value), ("zero", 37)]);
+        for (index, &written) in registers.iter().enumerate() {
+            let sel = index as u32 + 2;
+            for write in [0x4084_f800, 0x40a4_f800] {
+                for (read, expected) in [(0x4002_f800, 0xffff_ffff_8000_0017), (0x4022_f800, value)]
+                {
+                    let mut machine = Machine::new(spec, write | sel, read | sel);
+                    machine.step(&inputs);
+                    machine.emulator.execute_instruction().unwrap();
+                    for &name in registers {
+                        assert_eq!(machine.read(name), if name == written { value } else { other });
+                    }
+                    assert_eq!(machine.read("v0"), expected);
+                }
+            }
+            // A deliberately nonzero backing slot catches both reading and writing $zero.
+            for read_zero in [0x4000_f800, 0x4020_f800] {
+                let mut machine = Machine::new(spec, read_zero | sel, 0x4080_f800 | sel);
+                machine.step(&inputs);
+                assert_eq!(machine.read("zero"), 37);
+                machine.emulator.execute_instruction().unwrap();
+                for &name in registers {
+                    assert_eq!(machine.read(name), if name == written { 0 } else { other });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exception_pc_transfers_use_the_register_width() {
+    let value = 0x1234_5678_8000_0017;
+    let inputs = [
+        ("a0", value),
+        ("EPC", 0x123),
+        ("ErrorEPC", 0xabc),
+        ("zero", 37),
+    ];
+    for spec in SPECS {
+        for (field, saved, other) in [(0, "EPC", "ErrorEPC"), (0x8000, "ErrorEPC", "EPC")] {
+            for write in [0x4084_7000, 0x40a4_7000] {
+                for (read, expected) in [(0x4002_7000, 0xffff_ffff_8000_0017), (0x4022_7000, value)] {
+                    let mut machine = Machine::new(spec, write | field, read | field);
+                    machine.step(&inputs);
+                    assert_eq!(machine.read(saved), value);
+                    machine.emulator.execute_instruction().unwrap();
+                    assert_eq!(machine.read("v0"), expected);
+                    assert_eq!(machine.read(other), if field == 0 { 0xabc } else { 0x123 });
+                }
+            }
+        }
+        for read_zero in [0x4000_7000, 0x4020_7000] {
+            let mut machine = Machine::new(spec, read_zero, 0x4080_7000);
+            machine.step(&inputs);
+            assert_eq!(machine.read("zero"), 37);
+            machine.emulator.execute_instruction().unwrap();
+            assert_eq!(machine.read("EPC"), 0);
+        }
+    }
+}
+
+#[test]
+fn status_writes_drop_reserved_bits_and_respect_coprocessor_presence() {
+    for (generation, spec) in SPECS.into_iter().enumerate() {
+        for write in [0x4084_6000, 0x40a4_6000] {
+            for (config, expected_fp, expected_cu2) in [(0, false, false), (1, true, false),
+                                                        (0x40, false, true), (0x41, true, true)] {
+                let mut machine = Machine::new(spec, write, 0x4002_6000);
+                machine.step(&[("a0", 0xffff_ffff_e407_0006), ("Config1", config)]);
+                machine.emulator.execute_instruction().unwrap();
+                let mut expected = 6;
+                if generation < 2 || expected_cu2 { expected |= 0x4000_0000; }
+                if generation >= 2 && expected_fp { expected |= 0x2400_0000; }
+                assert_eq!(machine.read("Status"), expected);
+                assert_eq!(machine.read("v0"), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn exception_returns_select_the_saved_pc_and_clear_its_level() {
+    use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
+    use kuna_sleigh::translate::{AssemblyEmit, PcodeEmit};
+
+    #[derive(Default)]
+    struct Mnemonic(String);
+    impl AssemblyEmit for Mnemonic {
+        fn dump(&mut self, _: &Address, mnemonic: &str, _: &str) {
+            self.0 = mnemonic.to_owned();
+        }
+    }
+
+    struct Reads {
+        epc: VarnodeData,
+        count: usize,
+    }
+    impl PcodeEmit for Reads {
+        fn dump(
+            &mut self,
+            _: &Address,
+            _: OpCode,
+            _: Option<&VarnodeData>,
+            inputs: &[VarnodeData],
+        ) {
+            self.count += inputs.iter().filter(|v| **v == self.epc).count();
+        }
+    }
+
+    let words = [0x4200_0018_u32, 0x4200_0058]; // eret, eretnc
+    for spec in SPECS {
+        let bytes = words.into_iter().flat_map(u32::to_be_bytes).collect();
+        let mut sleigh = Sleigh::new(Box::new(Bytes(bytes)), Box::new(ContextInternal::new()));
+        sleigh.initialize_from_sla(&read_sla(spec)).unwrap();
+        let ram = sleigh
+            .base()
+            .manager_rc()
+            .get_space_by_name("ram")
+            .unwrap()
+            .clone();
+        for (i, word) in words.iter().enumerate() {
+            let mut reads = Reads {
+                epc: sleigh.get_register_data("EPC").unwrap(),
+                count: 0,
+            };
+            let addr = Address::new(ram.clone(), 0x1000 + i as u64 * 4);
+            let mut mnemonic = Mnemonic::default();
+            let decoded = sleigh.print_assembly(&mut mnemonic, &addr);
+            let lifted = sleigh.one_instruction(&mut reads, &addr);
+            if i == 1 && spec != "octeon3be" {
+                assert!(decoded.is_err() && lifted.is_err(), "{spec} accepted {word:08x}");
+                continue;
+            }
+            decoded.unwrap();
+            lifted.unwrap();
+            assert_eq!(mnemonic.0, ["eret", "eretnc"][i]);
+            assert_eq!(reads.count, 1, "{spec} {word:08x}");
+
+            let mut machine = Machine::new(spec, *word, 0);
+            machine.breaks.borrow_mut().register_pcode_callback("setISAMode",
+                Rc::new(RefCell::new(UseropCapture {
+                    inputs: Rc::new(RefCell::new(Vec::new())),
+                    old: 0,
+                })),
+            ).unwrap();
+            let epc = 0xffff_ffff_8000_2000;
+            let error_epc = 0xffff_ffff_8000_3000;
+            for (levels, target, remaining) in [
+                (0, epc, 0), (2, epc, 0), (4, error_epc, 0), (6, error_epc, 2),
+            ] {
+                let flags = 0x0040_0001;
+                let next = machine.step(&[("Status", flags | levels),
+                    ("EPC", epc), ("ErrorEPC", error_epc)]);
+                assert_eq!(next, target, "{spec} {word:08x} levels={levels}");
+                assert_eq!(machine.read("Status"), flags | remaining);
+            }
+        }
+    }
+}
+
+#[test]
+fn other_cp0_writes_keep_the_existing_handler() {
+    let value = 0x1234_5678_8000_0017;
+    for (spec, rd, sel) in [
+        ("mips64be", 14, 0),
+        ("octeon2be", 14, 1),
+        ("octeon3be", 30, 1),
+        ("mips64be", 31, 2),
+        ("octeonbe", 31, 2),
+        ("octeonplusbe", 31, 3),
+        ("octeon2be", 31, 0),
+        ("mips64be", 31, 4),
+        ("octeonbe", 31, 4),
+        ("octeonplusbe", 31, 5),
+        ("octeon2be", 31, 5),
+        ("octeon3be", 31, 6),
+        ("octeon3be", 30, 2),
+    ] {
+        let word = 0x4084_0000 | (rd << 11) | sel;
+        let mut machine = Machine::new(spec, word, 0);
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        machine
+            .breaks
+            .borrow_mut()
+            .register_pcode_callback(
+                "setCopReg",
+                Rc::new(RefCell::new(UseropCapture {
+                    inputs: Rc::clone(&inputs),
+                    old: 0,
+                })),
+            )
+            .unwrap();
+        machine.step(&[("a0", value)]);
+        let calls = inputs.borrow();
+        assert_eq!(calls.len(), 1, "{spec} {word:08x}");
+        assert_eq!(calls[0][0], 0);
+        assert_eq!(calls[0][2], value);
+    }
+}
+
+/// GNU Octeon II encoding fields; independent callback results probe the
+/// instruction boundary without implementing the atomic arithmetic again.
+#[test]
+fn atomic_operands_are_captured_before_aliased_outputs_and_word_results_sign_extend() {
+    for spec in ["octeon2be", "octeon3be"] {
+        for (word, name, width, constant) in [
+            (0x7000009fu32, "octeon_fetch_add32", 4, Some(1)),
+            (0x700000df, "octeon_fetch_add64", 8, Some(1)),
+            (0x7000019f, "octeon_fetch_add32", 4, Some(0xffffffff)),
+            (0x700001df, "octeon_fetch_add64", 8, Some(u64::MAX)),
+            (0x7000029f, "octeon_exchange32", 4, Some(0xffffffff)),
+            (0x700002df, "octeon_exchange64", 8, Some(u64::MAX)),
+            (0x7000039f, "octeon_exchange32", 4, Some(0)),
+            (0x700003df, "octeon_exchange64", 8, Some(0)),
+            (0x7000049f, "octeon_fetch_add32", 4, None),
+            (0x700004df, "octeon_fetch_add64", 8, None),
+            (0x7000059f, "octeon_exchange32", 4, None),
+            (0x700005df, "octeon_exchange64", 8, None),
+        ] {
+            for dest in [0u32, 4, 5, 8] {
+                for source in if constant.is_some() { vec![0] } else { vec![0, 4, 5] } {
+                    let mut machine = Machine::new(spec, word | (4 << 21) | (source << 16) | (dest << 11), 0);
+                    let inputs = Rc::new(RefCell::new(Vec::new()));
+                    let old = if width == 4 { 0x80000001 } else { 0x8000000144556677 };
+                    machine.breaks.borrow_mut().register_pcode_callback(name,
+                        Rc::new(RefCell::new(UseropCapture { inputs: Rc::clone(&inputs), old }))).unwrap();
+                    machine.step(&[("zero",37), ("a0",0x2000), ("a1",0xfedcba9876543210), ("t0",99)]);
+                    let operand = constant.unwrap_or(match source { 0 => 0, 4 => 0x2000, _ => 0xfedcba9876543210 });
+                    let operand = if width == 4 { operand & 0xffffffff } else { operand };
+                    assert_eq!(*inputs.borrow(), vec![vec![0x2000, operand]], "{spec} {word:08x}");
+                    let expected = if width == 4 { 0xffffffff80000001 } else { old };
+                    assert_eq!(machine.read("zero"), 37, "architectural zero must discard only the output");
+                    for (reg, number, initial) in [("a0",4,0x2000), ("a1",5,0xfedcba9876543210), ("t0",8,99)] {
+                        assert_eq!(machine.read(reg), if dest == number { expected } else { initial });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reserved_atomic_fields_do_not_acquire_another_instruction_meaning() {
+    use kuna_sleigh::translate::AssemblyEmit;
+    struct Discard;
+    impl AssemblyEmit for Discard {
+        fn dump(&mut self, _: &Address, _: &str, _: &str) {}
+    }
+    for spec in ["octeonplusbe", "octeon2be", "octeon3be"] {
+        for (word, reserved) in [(0x70850018u32, 6..16), (0x70850019, 6..16),
+            (0x7080409f, 16..21), (0x708043df, 16..21),
+            (0x7080071f, 11..21), (0x7080075f, 11..21), (0x10f, 11..26)] {
+            for bit in reserved {
+                let word = word | (1 << bit);
+                let mut sleigh = Sleigh::new(Box::new(Bytes(word.to_be_bytes().to_vec())), Box::new(ContextInternal::new()));
+                sleigh.initialize_from_sla(&read_sla(spec)).unwrap();
+                let ram = Rc::clone(sleigh.base().manager().get_space_by_name("ram").unwrap());
+                assert!(sleigh.print_assembly(&mut Discard, &Address::new(ram, 0x1000)).is_err(),
+                    "{spec} accepted reserved encoding {word:08x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn atomic_generation_gates_never_admit_generic_save_restore() {
     use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
     use kuna_sleigh::translate::{AssemblyEmit, PcodeEmit};
     #[derive(Default)]
@@ -138,6 +436,8 @@ fn unsupported_atomics_never_decode_as_generic_save_restore() {
         0x7080609f,
         0x7085649f,
     ];
+    let mnemonics = ["lai", "laid", "lad", "ladd", "las", "lasd", "lac", "lacd",
+        "laa", "laad", "law", "lawd", "saa", "saad", "lai", "laa"];
     for spec in SPECS {
         let bytes = words.iter().flat_map(|w| w.to_be_bytes()).collect();
         let mut sleigh = Sleigh::new(Box::new(Bytes(bytes)), Box::new(ContextInternal::new()));
@@ -146,6 +446,18 @@ fn unsupported_atomics_never_decode_as_generic_save_restore() {
         for (i, word) in words.iter().enumerate() {
             let addr = Address::new(Rc::clone(&ram), 0x1000 + i as u64 * 4);
             let mut out = Output::default();
+            let supported = if matches!(i, 12 | 13) {
+                spec != "octeonbe"
+            } else {
+                matches!(spec, "octeon2be" | "octeon3be")
+            };
+            if supported {
+                sleigh.print_assembly(&mut out, &addr).unwrap();
+                assert_eq!(out.mnemonic, mnemonics[i], "{spec} {word:08x}");
+                sleigh.one_instruction(&mut out, &addr).unwrap();
+                assert!(out.ops > 0);
+                continue;
+            }
             assert!(
                 sleigh.print_assembly(&mut out, &addr).is_err(),
                 "{spec} {word:08x}: {}",

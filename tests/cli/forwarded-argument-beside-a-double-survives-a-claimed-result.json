@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "keep"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_a64.so",
+    "binary_sha256": "c7948092f3f1a1c11441462feffb4e1c2f88c5b73c8abdc29f6211ff3b7b0b27",
+    "binary_size": 6288,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_a64.so",
+    "selector": "keep",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "setk\\(a0 \\+ a0,a1\\);",
+      "return get\\(\\);"
+    ],
+    "stdout_absent": [
+      "setk\\(a0 \\+ a0\\);"
+    ]
+  },
+  "notes": "keep is `fadd d0,d0,d0; bl setk; b get`: it hands its pointer to setk in x0 beside the double and returns get's unsigned int, claimed in w0. In a single-function decompile setk's statement arrives after the first heritage, so the argument comes from the trial registered for the claimed range at setk's call. Withholding or widening that trial there prints `setk(a0 + a0)`."
+}

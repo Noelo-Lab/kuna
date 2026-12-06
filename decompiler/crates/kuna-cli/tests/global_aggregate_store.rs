@@ -1,6 +1,7 @@
 //! Typed aggregate field stores remain observable by the next call.
 use crate::common;
 use std::process::Command;
+use crate::common::process::Capped;
 
 #[test]
 fn emitted_partial_global_record_preserves_every_field() {
@@ -24,7 +25,7 @@ fn check_record(members: &str, fields: &[&str]) {
     }
     let path = common::scratch_file("global-aggregate-store", "bin");
     std::fs::write(&path, image).unwrap();
-    let run = |option: Option<&str>| {
+    let run = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kuna"));
         command.arg("decompile").arg(&path).args([
             "0x1000",
@@ -52,12 +53,6 @@ fn check_record(members: &str, fields: &[&str]) {
             "--assert-strict",
             "--json",
         ]);
-        if let Some(option) = option {
-            command.args(["--option", "globalfieldstore", option]);
-            if option == "off" {
-                command.args(["--option", "pairrefine", "off"]);
-            }
-        }
         let output = command.output().unwrap();
         assert!(
             output.status.success(),
@@ -68,18 +63,7 @@ fn check_record(members: &str, fields: &[&str]) {
         assert!(document["functions"][0]["error"].is_null(), "{document}");
         document
     };
-    let document = run(None);
-    let enabled = run(Some("on"));
-    let disabled = run(Some("off"));
-    assert_eq!(
-        document["functions"][0]["code"],
-        enabled["functions"][0]["code"]
-    );
-    let legacy = disabled["functions"][0]["code"].as_str().unwrap();
-    assert!(
-        legacy.contains("cache_") || legacy.contains("cache = v"),
-        "{legacy}"
-    );
+    let document = run();
     let body = document["functions"][0]["code"].as_str().unwrap();
     for member in fields {
         assert!(body.contains(&format!("cache.{member} =")), "{body}");
@@ -115,7 +99,7 @@ int main(void) {{
 }}
 "#)).unwrap();
     for compiler in ["gcc", "clang"] {
-        if Command::new(compiler).arg("--version").output().is_err() {
+        if Command::new(compiler).arg("--version").capped_output().is_err() {
             continue;
         }
         for level in ["-O0", "-O2"] {
@@ -125,7 +109,7 @@ int main(void) {{
                 .arg(&source)
                 .arg("-o")
                 .arg(&exe)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 built.status.success(),
@@ -133,7 +117,7 @@ int main(void) {{
                 String::from_utf8_lossy(&built.stderr)
             );
             assert!(
-                Command::new(&exe).status().unwrap().success(),
+                Command::new(&exe).capped_status().unwrap().success(),
                 "{compiler} {level}: {body}"
             );
             let _ = std::fs::remove_file(exe);

@@ -310,7 +310,12 @@ impl Funcdata {
         self.attach_output(op, vn, false)
     }
 
+    /// (kuna) A constant, including a slice of an ABI join's padding piece, is
+    /// never written: attaching one is refused before `op` changes.
     fn attach_output(&mut self, op: OpId, vn: VarnodeId, refresh: bool) -> KunaResult<()> {
+        if self.vbank().get(vn).is_some_and(|v| v.is_constant()) {
+            return Err(KunaError::lowlevel("a constant cannot be an op output"));
+        }
         // Already set to this vn.
         if self.obank().get(op).expect("op_set_output: stale op").get_out() == Some(vn) {
             return Ok(());
@@ -1230,6 +1235,7 @@ impl Funcdata {
                 .expect("cseElimination: op1 has no output (C++ UB)");
             let to = self.obank().get(replace).expect("cse_elimination").get_out()
                 .expect("cseElimination: replace has no output (C++ UB)");
+            self.cse_join_consume(from, to);
             self.total_replace(from, to)?;
             self.op_destroy(op1);
         }
@@ -1238,10 +1244,25 @@ impl Funcdata {
                 .expect("cseElimination: op2 has no output (C++ UB)");
             let to = self.obank().get(replace).expect("cse_elimination").get_out()
                 .expect("cseElimination: replace has no output (C++ UB)");
+            self.cse_join_consume(from, to);
             self.total_replace(from, to)?;
             self.op_destroy(op2);
         }
         Ok(replace)
+    }
+
+    /// (kuna) The Varnode that survives a common-subexpression elimination
+    /// takes the readers of the one it replaces, so it is consumed wherever
+    /// either was.  Upstream leaves its mask as dead-code removal last
+    /// computed it, and until the next pass `RuleOrConsume` and
+    /// `ActionVarnodeProps` could take a bit only the replaced Varnode's
+    /// readers use as unread and drop the value.
+    fn cse_join_consume(&mut self, from: VarnodeId, to: VarnodeId) {
+        let Some(gone) = self.vbank().get(from).map(|v| v.get_consume()) else { return };
+        if let Some(kept) = self.vbank_mut().get_mut(to) {
+            let all = kept.get_consume() | gone;
+            kept.set_consume(all);
+        }
     }
 
     /// Return a unique-space Varnode defined by a COPY of `vn`, usable at `point`
@@ -2044,8 +2065,8 @@ impl Funcdata {
     ///
     /// Asked to insert after an INDIRECT marker, upstream redirects to the CALL
     /// or STORE the marker's iop annotation names, which is what keeps a call's
-    /// guard INDIRECTs one unbroken run — (kuna) `indirectanchor` owns that
-    /// choice; with it off the op is inserted after the INDIRECT itself.
+    /// guard INDIRECTs one unbroken run — (kuna) `kuna_indirectanchor` owns
+    /// that redirect.
     pub fn op_insert_after(&mut self, op: OpId, prev: OpId) {
         let mut prev = prev;
         if let Some(targ) = crate::p3_dataflow::kuna_indirectanchor::anchor_of(self, prev) {
@@ -2293,7 +2314,9 @@ impl Funcdata {
                     .vn_lone_descend(out_vn)
                     .expect("opFlipInPlaceExecute: BOOL_NEGATE out not a lone descendant (C++ UB)");
                 let slot = self.obank().get(otherop).expect("op_flip_in_place_execute: stale otherop").get_slot(out_vn);
-                // Propagate -vn- into otherop.
+                // Move the read before adding it to the consumer: a free
+                // varnode cannot have two readers.
+                self.op_unset_input(op, 0);
                 self.op_set_input(otherop, vn, slot)?;
                 self.op_destroy(op);
             } else if opc == OpCode::CPUI_MAX {

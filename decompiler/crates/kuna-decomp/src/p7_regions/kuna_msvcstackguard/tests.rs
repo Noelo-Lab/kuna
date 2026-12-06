@@ -20,8 +20,7 @@
 //   - the first enabled action pass seeds the exact call site and requests a
 //     restart; the replay removes it.
 //   - with removal off, every locked-void checker is marked in one pass for
-//     `calleeretpreserves` but remains in the function.
-//   - `ActionStripMsvcStackGuard::apply` is inert when both uses are off.
+//     return-storage preservation but remains in the function.
 
 use super::*;
 
@@ -83,21 +82,6 @@ fn build_fd_with_option(on: bool) -> Funcdata {
     manage.add_spacebase_pointer(&stackspc, &sp_data, SP_SIZE, true).unwrap();
     let mut ctx = ArchContext::new(manage);
     ctx.strip_msvc_stack_guard = on;
-    let glb = Rc::new(ctx);
-    let code = Rc::clone(glb.manage().get_space_by_name("ram").unwrap());
-    let entry = Address::new(code, 0x1000);
-    Funcdata::new("func", "func", glb, entry, 0x1000_0000, 0x40).unwrap()
-}
-
-fn build_fd_with_both_options(strip: bool, preserve: bool) -> Funcdata {
-    let manage = build_manager();
-    let regspc = Rc::clone(manage.get_space_by_name("register").unwrap());
-    let stackspc = Rc::clone(manage.get_stack_space().unwrap());
-    let sp_data = VarnodeStorage { space: Some(regspc), offset: SP_OFF, size: SP_SIZE as u32 };
-    manage.add_spacebase_pointer(&stackspc, &sp_data, SP_SIZE, true).unwrap();
-    let mut ctx = ArchContext::new(manage);
-    ctx.strip_msvc_stack_guard = strip;
-    ctx.callee_ret_preserves = preserve;
     let glb = Rc::new(ctx);
     let code = Rc::clone(glb.manage().get_space_by_name("ram").unwrap());
     let entry = Address::new(code, 0x1000);
@@ -360,7 +344,7 @@ fn copy_chain(fd: &mut Funcdata, bl: BlockId, mut value: VarnodeId, count: usize
 
 #[test]
 fn an_over_budget_cookie_call_keeps_its_effects() {
-    let mut fd = build_fd_with_both_options(false, true);
+    let mut fd = build_fd();
     let (arg, _) = build_cancel(&mut fd, -0x48, -0x48);
     let bl = fd
         .obank()
@@ -797,6 +781,32 @@ fn enabled_action_seeds_then_removes_the_exact_call() {
 }
 
 #[test]
+fn duplicated_epilogue_checks_are_marked_and_removed_together() {
+    let mut fd = build_fd_with_option(true);
+    let mut calls = Vec::new();
+    let mut sites = Vec::new();
+    for i in 0..3u64 {
+        let (arg, _) = build_cancel(&mut fd, -0x48, -0x48);
+        let (call, _) = checker_call_at(&mut fd, &[arg], OpCode::CPUI_CALL, 0x30 + i * 0x100);
+        let entry = ram_addr(&fd, 0x2000);
+        fd.push_call_specs(FuncCallSpecs::new(call, entry));
+        sites.push(fd.obank().get(call).unwrap().get_addr().clone());
+        calls.push(call);
+    }
+    let mut act = ActionStripMsvcStackGuard::new(false, "returnsplit");
+    let mut ctx = ActionContext::default();
+
+    assert_eq!(act.apply(&mut fd, &mut ctx), 0);
+    assert!(fd.has_restart_pending());
+    assert!(sites.iter().all(|site| fd.get_override().is_msvc_cookie_call(site)));
+
+    fd.set_restart_pending(false);
+    assert_eq!(act.apply(&mut fd, &mut ctx), 3);
+    assert!(calls.iter().all(|call| fd.obank().get(*call).unwrap().is_dead()));
+    assert_eq!(fd.num_calls(), 0);
+}
+
+#[test]
 fn locked_void_checker_is_marked_but_not_removed_when_stripping_is_off() {
     let mut fd = build_fd();
     let (arg, _) = build_cancel(&mut fd, -0x48, -0x48);
@@ -851,11 +861,3 @@ fn preserve_only_marks_more_than_the_reflow_limit_in_one_restart() {
     assert_eq!(fd.num_calls(), 9);
 }
 
-#[test]
-fn action_is_inert_when_the_option_is_off() {
-    let mut fd = build_fd_with_both_options(false, false);
-    let (_out, _init) = build_cancel(&mut fd, -0x48, -0x48);
-    let mut act = ActionStripMsvcStackGuard::new(false, "returnsplit");
-    let mut ctx = ActionContext::default();
-    assert_eq!(act.apply(&mut fd, &mut ctx), 0);
-}

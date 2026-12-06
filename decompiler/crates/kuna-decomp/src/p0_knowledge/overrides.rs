@@ -252,6 +252,15 @@ pub struct Override {
     /// (kuna `persistcalls`) Guard every persistent global at every call on the
     /// restart re-flow.
     persist_calls_off: bool,
+    /// (kuna `tailmerge on`) Callees whose tail calls the restart keeps apart:
+    /// their merged call passed different arguments on different paths.
+    tail_merge_apart: BTreeSet<Address>,
+    /// (kuna `sitetypelock`) Per-call-site output type lock: the CALL at
+    /// \b call-point has its output Varnode type-locked to the held data-type
+    /// when type recovery starts.  Engine-internal (not marshaled), like
+    /// `msvc_cookie_calls`; survives a decompilation restart like every other
+    /// override, which is what lets a client discovered mid-flow stick.
+    outputtypelock: BTreeMap<Address, std::rc::Rc<crate::dtype::Datatype>>,
 }
 
 impl Override {
@@ -274,6 +283,8 @@ impl Override {
         self.msvc_cookie_calls.clear();
         self.format_calls.clear();
         self.persist_calls_off = false;
+        self.tail_merge_apart.clear();
+        self.outputtypelock.clear();
     }
 
     /// Generate the \e warning message related to a dead-code delay
@@ -369,6 +380,11 @@ impl Override {
         self.flowoverride.insert(addr, type_);
     }
 
+    /// Forget a temporary flow decision after its raw graph has been verified.
+    pub(crate) fn remove_flow_override(&mut self, addr: &Address) {
+        self.flowoverride.remove(addr);
+    }
+
     /// Record an exact `/GS` checker call site for the restart re-flow.
     pub fn insert_msvc_cookie_call(&mut self, addr: Address) {
         self.msvc_cookie_calls.insert(addr);
@@ -398,9 +414,47 @@ impl Override {
         self.persist_calls_off
     }
 
+    /// (kuna `tailmerge on`) Keep the tail calls to `callee` apart from the
+    /// next re-flow on.
+    pub fn set_tail_merge_apart(&mut self, callee: Address) {
+        self.tail_merge_apart.insert(callee);
+    }
+
+    /// (kuna `tailmerge on`) Are the tail calls to `callee` kept apart?
+    pub fn is_tail_merge_apart(&self, callee: &Address) -> bool {
+        self.tail_merge_apart.contains(callee)
+    }
+
     /// Has the late `/GS` recognizer seeded this exact call site?
     pub fn is_msvc_cookie_call(&self, addr: &Address) -> bool {
         self.msvc_cookie_calls.contains(addr)
+    }
+
+    /// (kuna `sitetypelock`) Lock the output of the CALL at `callpoint` to
+    /// `ct`.  Applied by `ActionSiteTypeLock` when type recovery starts; a
+    /// later insert at the same call point replaces the earlier one.
+    pub fn insert_output_typelock(
+        &mut self,
+        callpoint: Address,
+        ct: std::rc::Rc<crate::dtype::Datatype>,
+    ) {
+        self.outputtypelock.insert(callpoint, ct);
+    }
+
+    /// (kuna `sitetypelock`) The output type locked at this call point, if any.
+    pub fn find_output_typelock(
+        &self,
+        callpoint: &Address,
+    ) -> Option<&std::rc::Rc<crate::dtype::Datatype>> {
+        if self.outputtypelock.is_empty() {
+            return None;
+        }
+        self.outputtypelock.get(callpoint)
+    }
+
+    /// (kuna `sitetypelock`) Does any call point hold an output type lock?
+    pub fn has_output_typelocks(&self) -> bool {
+        !self.outputtypelock.is_empty()
     }
 
     /// Look up a function-prototype override at a call point (C++

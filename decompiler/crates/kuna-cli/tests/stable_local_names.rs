@@ -137,15 +137,15 @@ fn renaming_back_to_the_printed_name_changes_nothing() {
 }
 
 /// `v7` is taken, so the local printed as `v7` takes a number past the last;
-/// the number `v3` left stays unused, and nothing else moves.
+/// the number `v4` left stays unused, and nothing else moves.
 #[test]
 fn renaming_onto_another_locals_number_gives_that_local_a_new_one() {
-    renames_only(&["name v3 v7"], &[("v7", "v3"), ("v14", "v7")]);
+    renames_only(&["name v4 v7"], &[("v7", "v4"), ("v14", "v7")]);
     renames_only(&["name v1 c", "name v6 v9"], &[("c", "v1"), ("v9", "v6"), ("v14", "v9")]);
 }
 
-/// A name-only rename names the whole printed variable: `v5` spans four
-/// registers and used to split, leaving the `rax` part behind as a new `v14`;
+/// A name-only rename names the whole printed variable: `v5` spans three
+/// registers and used to split, leaving a part behind as a new `v14`;
 /// `v7` used to come back retyped `unsigned long` with a cast at its compare.
 #[test]
 fn a_rename_neither_splits_nor_retypes_the_variable() {
@@ -260,8 +260,8 @@ fn retypes_only_in(
 /// A retype that keeps a local's width types the whole printed variable:
 /// `type v5 unsigned long` used to split `v5`'s `rax` part off as a new
 /// `v14`, `type v13 long` merged `v12` and `v5` differently and added a
-/// `v14`, and in `handle_intel` `type v6 unsigned long` and `type v9 int` each
-/// added a `v11`.
+/// `v14`, and in `handle_intel` `type v6 unsigned long` and `type v12 int` each
+/// added a local.
 #[test]
 fn a_same_width_retype_types_the_whole_variable() {
     retypes_only_in(
@@ -276,7 +276,7 @@ fn a_same_width_retype_types_the_whole_variable() {
     retypes_only_in("stablenames_x86_64", "mix", &["type v8 unsigned long"], &[], ("  unsigned long v8;", "  long v8;"), &[]);
     let function = "handle_intel.constprop.0";
     retypes_only_in("mcount_x86_64", function, &["type v6 unsigned long"], &[], ("  unsigned long v6;", "  long v6;"), &[]);
-    retypes_only_in("mcount_x86_64", function, &["type v9 int"], &[], ("  int v9;", "  unsigned int v9;"), &["(unsigned int)"]);
+    retypes_only_in("mcount_x86_64", function, &["type v12 int"], &[], ("  int v12;", "  unsigned int v12;"), &["(unsigned int)"]);
 }
 
 /// The page's order: name a local, then retype it under the new name.
@@ -329,15 +329,16 @@ fn a_structure_pointer_retype_prints_fields() {
     assert_eq!(declared(&code), declared(&decompile_in(fixture, "r_rec", &[], &[])));
 }
 
-/// Such a retype types every definition of the variable: `name_len`'s `v1`
-/// holds either call's result, and the type used to reach only one of them,
+/// Such a retype types every definition of the variable: under `typemerge on`,
+/// `name_len`'s `v1` holds either call's result, and the type used to reach only one of them,
 /// splitting the other off as `char *v2`.
 #[test]
 fn a_structure_pointer_retype_keeps_the_variable_whole() {
     let fixture = "callrettype_gcc_O2_x86_64";
     let typedef = "typedef struct S { long f0; long f1; } S;";
-    let code = decompile_in(fixture, "name_len", &[], &[typedef, "type v1 S *"]);
-    assert_eq!(declared(&code), declared(&decompile_in(fixture, "name_len", &[], &[])), "{code}");
+    let merged = ["--option", "typemerge", "on"];
+    let code = decompile_in(fixture, "name_len", &merged, &[typedef, "type v1 S *"]);
+    assert_eq!(declared(&code), declared(&decompile_in(fixture, "name_len", &merged, &[])), "{code}");
     assert_eq!(code.matches("v1 = (S *)").count(), 2, "{code}");
 }
 
@@ -350,7 +351,7 @@ fn a_structure_pointer_retype_keeps_its_name() {
     let fixture = "retypeptr_x86_64";
     let typedef = "typedef struct S { long a; long b; } S;";
     for (function, directive, decl) in
-        [("walk", "type v2 S *v2", "  S *v2;"), ("walk", "type v2 S *", "  S *v2;"), ("squeeze", "type v1 S *v1", "  S *v1;")]
+        [("walk", "type v2 S *v2", "  S *v2;"), ("walk", "type v2 S *", "  S *v2;"), ("squeeze", "type v2 S *v2", "  S *v2;")]
     {
         let code = decompile_in(fixture, function, &[], &[typedef, directive]);
         assert!(code.contains(decl), "{function} {directive}:\n{code}");
@@ -368,6 +369,77 @@ fn a_structure_pointer_retype_locks_only_the_variable() {
     let code = decompile(&[typedef, "type v10 S *v10"]);
     assert!(code.contains("  S *v10;"), "{code}");
     assert_eq!(declared(&code), declared(&decompile(&[])), "{code}");
+}
+
+/// A retype to a pointer to a structure that fits inside the stack array the
+/// local points into keeps the local while inference re-lays the frame around
+/// it. On ARM32 and PowerPC32 the re-laid frame turned the local's definition
+/// into a copy, which was propagated into its readers: the C printed
+/// `consume(&v4)` over the new `Probe v4` and the directive was refused as
+/// `nothing is declared as \`v1\` after it`. A union and an array pointer
+/// re-lay it alike; a pointer retype that does not reach inference is the
+/// control.
+#[test]
+fn a_structure_pointer_retype_into_the_frame_keeps_the_local() {
+    let probe = "typedef struct Probe { unsigned a,b,c,d; };";
+    let object = regex::Regex::new(r"(?m)^  Probe (v[0-9]+); // stack - 0x[0-9a-f]+$").unwrap();
+    for (fixture, local, storage) in [("retypestackptr_arm_le32", "v1", "r4"), ("retypestackptr_ppc32", "v2", "r29")] {
+        for (directive, name) in [(format!("type {local} struct Probe *"), local), (format!("type {local} struct Probe *kept_pointer"), "kept_pointer")] {
+            let code = decompile_in(fixture, "probe", &["--assert-strict"], &[probe, &directive]);
+            assert!(code.contains(&format!("  Probe *{name}; // {storage}\n")), "{fixture} {directive}:\n{code}");
+            let record = &object.captures(&code).unwrap_or_else(|| panic!("{fixture} {directive}: no record:\n{code}"))[1];
+            assert!(code.contains(&format!("  {name} = &{record};\n")), "{fixture} {directive}:\n{code}");
+            assert_eq!(code.matches(&format!("({name});")).count(), 4, "{fixture} {directive}:\n{code}");
+            assert!(!code.contains(&format!("(&{record});")), "{fixture} {directive}:\n{code}");
+        }
+        for (directives, decl) in [
+            (vec!["typedef union U { int a; short b; };".to_string(), format!("type {local} union U *")], format!("  U *{local}; // {storage}\n")),
+            (vec![format!("type {local} char (*)[4]")], format!("  char (*{local})[4]; // {storage}\n")),
+        ] {
+            let directives: Vec<&str> = directives.iter().map(String::as_str).collect();
+            let code = decompile_in(fixture, "probe", &["--assert-strict"], &directives);
+            assert!(code.contains(&decl) && code.contains(&format!("  {local} = &")), "{fixture} {directives:?}:\n{code}");
+            assert_eq!(code.matches(&format!("({local});")).count(), 4, "{fixture} {directives:?}:\n{code}");
+        }
+        let plain = decompile_in(fixture, "probe", &["--assert-strict"], &[]);
+        let code = decompile_in(fixture, "probe", &["--assert-strict"], &[&format!("type {local} unsigned *")]);
+        let uncast = code.replace("unsigned int *", "int *").replace("(int *)", "");
+        assert_eq!(lines_renamed(&uncast, &[]), lines_renamed(&plain, &[]), "{fixture}:\n{plain}\n---\n{code}");
+    }
+}
+
+/// A pointer to a structure declared without a body states no extent, so the
+/// frame is laid out by the pointee the local was printed with: the default
+/// one-byte range it added split `probe`'s stack array on ARM32 and PowerPC32,
+/// the copy that held the address was propagated away, and the directive was
+/// refused (`nothing is declared as \`v1\` after it`, `int *v3; // r4` printed
+/// in its place). `choose`'s `char *` laid out a frame variable at each of its
+/// two targets, which stay for a later directive to name. The type still
+/// reaches type inference, which carries it to `walk`'s parameters.
+#[test]
+fn an_incomplete_structure_pointer_retype_keeps_the_local() {
+    for (fixture, local, storage) in [("retypestackptr_arm_le32", "v1", "r4"), ("retypestackptr_ppc32", "v2", "r29")] {
+        let plain = decompile_in(fixture, "probe", &["--assert-strict"], &[]);
+        assert!(plain.contains(&format!("  int *{local}; // {storage}\n")), "{fixture}:\n{plain}");
+        for (directive, name) in [(format!("type {local} struct Opaque *"), local), (format!("type {local} struct Opaque *kept"), "kept")] {
+            let code = decompile_in(fixture, "probe", &["--assert-strict"], &["typedef struct Opaque;", &directive]);
+            let decl = format!("  Opaque *{name}; // {storage}\n");
+            assert!(code.contains(&decl), "{fixture} {directive}:\n{code}");
+            assert_eq!(code.matches(&format!("({name});")).count(), 4, "{fixture} {directive}:\n{code}");
+            let uncast = code.replacen(&decl, &format!("  int *{name}; // {storage}\n"), 1).replace("(Opaque *)", "");
+            assert_eq!(lines_renamed(&uncast, &[(name, local)]), lines_renamed(&plain, &[]), "{fixture} {directive}:\n{plain}\n---\n{code}");
+        }
+        let (code, rows) = outcomes(fixture, "probe", &["typedef struct Opaque;", "type v99 struct Opaque *"]);
+        assert_eq!(rows[1], ("rejected".to_string(), Some("No symbol named: v99".to_string())), "{fixture}");
+        assert_eq!(code.trim_end(), plain.trim_end(), "{fixture}");
+    }
+    let plain = decompile_in("retypestackchoose_arm_le32", "choose", &["--assert-strict"], &[]);
+    let directives = ["typedef struct Opaque;", "type v1 struct Opaque *", "name v3 first", "name v4 second"];
+    let code = decompile_in("retypestackchoose_arm_le32", "choose", &["--assert-strict"], &directives);
+    let uncast = code.replace("  Opaque *v1; // r4\n", "  char *v1; // r4\n").replace("(Opaque *)", "");
+    assert_eq!(lines_renamed(&uncast, &[("first", "v3"), ("second", "v4")]), lines_renamed(&plain, &[]), "{plain}\n---\n{code}");
+    let code = decompile_in("retypeptr_x86_64", "walk", &[], &["typedef struct Opaque;", "type v2 struct Opaque *"]);
+    assert!(code.contains("  Opaque *v2;") && code.contains("walk(Opaque *a0,Opaque *a1)"), "{code}");
 }
 
 /// A retype to an enumeration also reaches type inference, which is what
@@ -391,7 +463,9 @@ fn an_enumeration_retype_names_its_constants() {
 
 /// A local the function only passes by address (`read`'s buffer) has no
 /// instance to carry a retype to, so its Symbol takes the type: the retype
-/// used to leave `char v1` in place while reporting itself applied.
+/// used to leave `char v1` in place while reporting itself applied. The
+/// buffer prints read's `buf` (`libcnames`); a retype keeps that name, and
+/// one that names the local `v1` gives it that name.
 #[test]
 fn an_address_only_local_takes_its_retype() {
     let fixture = "retypeoutparam_x86_64";
@@ -399,7 +473,8 @@ fn an_address_only_local_takes_its_retype() {
     for (function, directives, decl) in [
         ("rd", &["type v1 unsigned char v1"][..], "  unsigned char v1;"),
         ("rd", &["type v1 bool v1"][..], "  bool v1;"),
-        ("rd", &["type v1 unsigned char"][..], "  unsigned char v1;"),
+        ("rd", &["type v1 unsigned char"][..], "  unsigned char buf;"),
+        ("rd", &["type buf unsigned char"][..], "  unsigned char buf;"),
         ("rd", &["name v1 ch", "type ch unsigned char ch"][..], "  unsigned char ch;"),
         ("rdn", &["type v1 int v1"][..], "  int v1;"),
         ("rdn", &[e4, "type v1 E4 v1"][..], "  E4 v1;"),
@@ -409,16 +484,17 @@ fn an_address_only_local_takes_its_retype() {
     }
 }
 
-/// A stack local read whole and by halves is three locals under one Symbol,
-/// printed by one declaration, and the retype goes to the whole one: a half
-/// that tied with it took the type, and the declaration kept its old one.
+/// A variadic argument saved to its stack slot and read back whole and by
+/// halves is one variable with the parameter it arrived in, and a retype
+/// types the whole variable, not one of its halves.
 #[test]
-fn a_stack_local_read_by_halves_is_retyped_whole() {
+fn a_saved_argument_read_by_halves_is_retyped_whole() {
     let fixture = "retypehalves_x86_64";
     let plain = decompile_in(fixture, "control", &[], &[]);
-    assert!(plain.contains("  unsigned long v6; // rdx | stack - 0x38"), "{plain}");
-    let code = decompile_in(fixture, "control", &[], &["type v6 long"]);
-    assert!(code.contains("  long v6; // rdx | stack - 0x38"), "{code}");
+    assert!(plain.contains("int control(int a0,int a1,unsigned long a2)"), "{plain}");
+    let code = decompile_in(fixture, "control", &[], &["type a2 long"]);
+    assert!(code.contains("int control(int a0,int a1,long a2)"), "{code}");
+    assert!(!code.contains("unsigned long a2"), "{code}");
     assert_eq!(declared(&code), declared(&plain), "{code}");
 }
 
@@ -508,7 +584,7 @@ fn a_suffixed_name_reaches_the_local_shown_under_it() {
     assert!(code.contains("  char ch; // stack - 0x1") && code.contains("read(0,&ch,1)"), "{code}");
 }
 
-/// Of two locals given one name whose storage overlaps (`eax` within `rax`),
+/// Of two locals given one name whose storage overlaps (both in `eax`),
 /// the print a directive reads declares the pair once, so it cannot say which
 /// one the next decompile shows unsuffixed: a directive naming either is
 /// rejected, in either order of the renames, and never reaches the other.
@@ -516,7 +592,7 @@ fn a_suffixed_name_reaches_the_local_shown_under_it() {
 fn a_shared_name_the_print_cannot_tell_apart_is_rejected() {
     for given in [["name v3 dup", "name v2 dup"], ["name v2 dup", "name v3 dup"]] {
         let plain = decompile_in("sharednames_x86_64", "sprint_status", &[], &given);
-        assert!(plain.contains("  unsigned int dup; // eax") && plain.contains("  char *dup_1; // rax"), "{given:?}:\n{plain}");
+        assert!(plain.contains("  unsigned int dup; // eax") && plain.contains("  int dup_1; // eax"), "{given:?}:\n{plain}");
         for shown in ["dup", "dup_1"] {
             let directive = format!("name {shown} zzq");
             let (code, rows) = outcomes("sharednames_x86_64", "sprint_status", &[given[0], given[1], &directive]);

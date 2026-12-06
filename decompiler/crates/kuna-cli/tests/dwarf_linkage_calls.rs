@@ -2,6 +2,7 @@
 use crate::common;
 use common::process;
 use std::process::Command;
+use crate::common::process::Capped;
 
 fn roundtrip(compiler: &str, extension: &str, source: &str, functions: &[&str], driver: &str) {
     if process::optional_output(Command::new(compiler).arg("--version")).is_none() {
@@ -15,7 +16,7 @@ fn roundtrip(compiler: &str, extension: &str, source: &str, functions: &[&str], 
         .arg(&path)
         .arg("-o")
         .arg(&library)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         output.status.success(),
@@ -59,7 +60,7 @@ fn roundtrip(compiler: &str, extension: &str, source: &str, functions: &[&str], 
                 .arg(&library)
                 .arg("-o")
                 .arg(&executable)
-                .output()
+                .capped_output()
                 .unwrap();
             assert!(
                 output.status.success(),
@@ -67,7 +68,7 @@ fn roundtrip(compiler: &str, extension: &str, source: &str, functions: &[&str], 
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(
-                Command::new(&executable).status().unwrap().success(),
+                Command::new(&executable).capped_status().unwrap().success(),
                 "{cc} {opt}\n{code}"
             );
         }
@@ -199,7 +200,7 @@ fn indirect_function_resolver_does_not_retype_its_plt_entry() {
         .arg(&source)
         .arg("-o")
         .arg(&library)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
@@ -234,7 +235,7 @@ fn local_linker_name_collision_does_not_retype_external_call() {
         .arg(&imported)
         .arg("-o")
         .arg(&library)
-        .output()
+        .capped_output()
         .unwrap();
     assert!(
         built.status.success(),
