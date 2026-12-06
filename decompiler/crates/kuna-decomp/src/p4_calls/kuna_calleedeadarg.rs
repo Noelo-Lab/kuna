@@ -624,6 +624,13 @@ impl CalleeEntryDead {
     /// writes is its own business; every other register goes to the real
     /// target untouched. Read by [`crate::p4_calls::kuna_calleefilledarg`].
     pub fn is_trampoline(&self) -> bool {
+        self.only_jumps() && self.reads.is_empty() && self.return_reads.is_empty()
+    }
+
+    /// Does every path this body has leave through an indirect jump, none
+    /// returning, calling or running a user op? A PLT stub that reads its GOT
+    /// register is one; [`Self::is_trampoline`] also asks that it read nothing.
+    pub fn only_jumps(&self) -> bool {
         self.complete
             && !self.lost
             && self.skipped.is_none()
@@ -632,8 +639,6 @@ impl CalleeEntryDead {
             && self.named_cuts.is_empty()
             && self.trap_cuts.is_empty()
             && self.returning_opaque == 0
-            && self.reads.is_empty()
-            && self.return_reads.is_empty()
     }
 
     /// Does some path reach a system call with a byte of `[addr, addr+size)`
@@ -1210,6 +1215,7 @@ pub(crate) fn probe_cached(
             &traps,
             &arch.format_stack_args,
             first.as_ref(),
+            None,
         );
         arch.kuna_callee_dead_cache.insert(key, Rc::new(probed));
     }
@@ -1487,6 +1493,19 @@ pub fn probe_entry<T: kuna_sleigh::translate::Translate + ?Sized>(
     probe_entry_with(tr, entry, reg_idx, follow, &[], &std::collections::BTreeMap::new())
 }
 
+/// Probe a raw call continuation using only instruction starts and byte lengths
+/// admitted by that caller's partition and bounds.
+pub(super) fn probe_entry_raw_caller<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    reg_idx: int4,
+    instruction_len: &dyn Fn(&Address) -> Option<u32>,
+) -> CalleeEntryDead {
+    probe_walk(
+        tr, entry, reg_idx, false, &[], &std::collections::BTreeMap::new(), None, Some(instruction_len),
+    )
+}
+
 /// [`probe_entry`], recording where a path reaches one of the system-call user
 /// ops `traps` ([`CalleeEntryDead::traps_unwritten`]). `stack_args` gives the
 /// stack-argument count of each format call by its VMA, so a register the callee
@@ -1500,11 +1519,12 @@ pub fn probe_entry_with<T: kuna_sleigh::translate::Translate + ?Sized>(
     traps: &[uint4],
     stack_args: &std::collections::BTreeMap<u64, usize>,
 ) -> CalleeEntryDead {
-    probe_walk(tr, entry, reg_idx, follow, traps, stack_args, None)
+    probe_walk(tr, entry, reg_idx, follow, traps, stack_args, None, None)
 }
 
 /// [`probe_entry_with`], also recording, with `first`, each direct call the
 /// path hands a stack argument ([`stackargs`]).
+#[allow(clippy::too_many_arguments)]
 fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
     entry: &Address,
@@ -1513,6 +1533,7 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     traps: &[uint4],
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
+    raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
 ) -> CalleeEntryDead {
     let mut res = CalleeEntryDead { reg_idx, complete: true, ..CalleeEntryDead::default() };
     let Some(entry_space) = entry.get_space() else {
@@ -1531,10 +1552,10 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     }];
     let mut skips = Vec::new();
     let skip_to = if follow { Skips::Aside(&mut skips) } else { Skips::Dropped };
-    walk(tr, &mut res, start, skip_to, traps, stack_args, first);
+    walk(tr, &mut res, start, skip_to, traps, stack_args, first, raw_caller);
     if res.complete && !skips.is_empty() {
         let mut late = CalleeEntryDead { reg_idx, complete: true, ..CalleeEntryDead::default() };
-        walk(tr, &mut late, skips, Skips::Walked, traps, stack_args, first);
+        walk(tr, &mut late, skips, Skips::Walked, traps, stack_args, first, raw_caller);
         res.skipped = Some(Box::new(late));
     }
     if !res.complete {
@@ -1574,6 +1595,7 @@ enum Skips<'a> {
 }
 
 /// Walk every path from `todo` into `res`.
+#[allow(clippy::too_many_arguments)]
 fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
     res: &mut CalleeEntryDead,
@@ -1582,6 +1604,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     traps: &[uint4],
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
+    raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
 ) {
     let mut visited: HashMap<(int4, u64), ByteSet> = HashMap::new();
     let mut budget = MAX_PROBE_INSTRUCTIONS;
@@ -1592,7 +1615,15 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
             res.complete = false;
             break;
         };
-        let key = (sp.get_index(), frame.at.get_offset());
+        let offset = frame.at.get_offset();
+        let expected_len = match raw_caller {
+            Some(instruction_len) => {
+                let Some(len) = instruction_len(&frame.at) else { continue };
+                Some(len)
+            }
+            None => None,
+        };
+        let key = (sp.get_index(), offset);
         // A revisit whose incoming written set is a SUPERSET of one already
         // processed adds nothing: the earlier, more conservative pass recorded
         // at least every read-before-write this one would.
@@ -1620,9 +1651,15 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
                 continue;
             }
         };
+        if expected_len.is_some_and(|expected| len as u32 != expected) {
+            continue;
+        }
         let skip = if follow { Some(&mut found) } else { None };
         let paths = (frame.pushed, frame.stored);
-        match step_instruction(res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first) {
+        match step_instruction(
+            res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first,
+            raw_caller.is_some(),
+        ) {
             Some(next) => todo.extend(next),
             None => break,
         }
@@ -1765,6 +1802,7 @@ fn step_instruction(
     traps: &[uint4],
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
+    raw_caller: bool,
 ) -> Option<Vec<Frame>> {
     let incoming = written.clone();
     let mut cur = written;
@@ -1929,7 +1967,7 @@ fn step_instruction(
                     Some(sp) if sp.get_type() == spacetype::IPTR_CONSTANT => {}
                     Some(sp) => {
                         targets.push(Address::new(Rc::clone(sp), op.ins[0].offset));
-                        if skip.is_some() {
+                        if skip.is_some() || raw_caller {
                             before.push(cur.clone());
                         }
                         if op.opc == OpCode::CPUI_BRANCH {
@@ -1967,9 +2005,16 @@ fn step_instruction(
             }
         }
     }
+    // On a raw Thumb IT skip, the writes after the branch never ran.
+    let mut before = before.into_iter();
     let mut next: Vec<Frame> = targets
         .into_iter()
-        .map(|t| Frame { at: t, written: cur.clone(), pushed: pushed.clone(), stored: stored.clone() })
+        .map(|t| Frame {
+            at: t,
+            written: if raw_caller { before.next().unwrap() } else { cur.clone() },
+            pushed: pushed.clone(),
+            stored: stored.clone(),
+        })
         .collect();
     if !ends_flow {
         next.push(Frame { at: at + len as i64, written: cur, pushed, stored });

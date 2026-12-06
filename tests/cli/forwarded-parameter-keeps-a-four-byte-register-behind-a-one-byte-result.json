@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "has_one"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_arm.so",
+    "binary_sha256": "1cb44e17ade032a37dc42574e6bc24920d53e50dc61261de3982b6ae0373eabc",
+    "binary_size": 2504,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_arm.so",
+    "selector": "has_one",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^bool has_one\\(unsigned int a0,unsigned int a1\\)",
+      "return has\\(a0,1,a1\\); // tail-call"
+    ],
+    "stdout_absent": [
+      "has_one\\(char a0",
+      "^char has_one"
+    ]
+  },
+  "notes": "On ARM has_one is `mov r2,r1; mov r1,#1; b has`. One byte of r0 is not split from the other three, so the call's result reached the RETURN through a copy that `bool` does not propagate across: with the whole-register read alone the single-function run printed `char has_one(unsigned int a0,unsigned int a1)`."
+}

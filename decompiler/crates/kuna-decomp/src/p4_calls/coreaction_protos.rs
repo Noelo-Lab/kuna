@@ -1608,6 +1608,7 @@ impl Action for ActionActiveReturn {
             let trialvn = check_output_trial_use(fc, data);
             let _ = fc.derive_output_map_self(&manager_rc);
             build_output_from_trials(fc, data, &trialvn);
+            crate::p4_calls::kuna_passthrough::return_result_directly(data, fc.get_op());
             crate::kuna_narrowret::narrow_call_output(data, fc, &callees);
             fc.clear_active_output();
             self.base.count += 1;

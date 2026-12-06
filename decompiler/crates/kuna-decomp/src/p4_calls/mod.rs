@@ -35,6 +35,7 @@ pub(crate) mod kuna_calleenoreturn;
 pub mod kuna_calleeretpreserves; // (kuna) the decoded callee's silence answers for the call's return register
 pub mod kuna_calleescratchbody; // (kuna) a scratch-only clobberer is still a body for calleepreserves
 pub mod kuna_callkeep; // (kuna) a callee's call tree answers for the return register a caller keeps across it
+pub mod kuna_preparedreturn; // (kuna) a value prepared for the return is no argument of a callee that takes none
 pub mod kuna_argkeep; // (kuna) an argument register kept across a local callee that never writes it reaches the later call that reads it
 pub mod kuna_callsitestackargs;
 pub mod kuna_dfunaffected;

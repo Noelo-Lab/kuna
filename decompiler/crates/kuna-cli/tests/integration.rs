@@ -131,6 +131,9 @@ mod arm_veneer_tailcall;
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
 
+#[path = "thumb_forwarded_return.rs"]
+mod thumb_forwarded_return;
+
 #[path = "arm_xref_roots.rs"]
 mod arm_xref_roots;
 
@@ -241,6 +244,9 @@ mod dos_exit_cli;
 #[path = "dos_extent_cli.rs"]
 mod dos_extent_cli;
 
+#[path = "raw_thumb_extent.rs"]
+mod raw_thumb_extent;
+
 #[path = "decompile_cli.rs"]
 mod decompile_cli;
 
@@ -305,6 +311,9 @@ mod explicit_branch_assertion_cli;
 
 #[path = "fid_cli.rs"]
 mod fid_cli;
+
+#[path = "bsim_cli.rs"]
+mod bsim_cli;
 
 #[path = "fid_db_status_cli.rs"]
 mod fid_db_status_cli;
@@ -466,6 +475,8 @@ mod passthrough_own_return;
 
 #[path = "pltlocal_cli.rs"]
 mod pltlocal_cli;
+#[path = "prepared_return.rs"]
+mod prepared_return;
 
 #[path = "pointer_table_strings.rs"]
 mod pointer_table_strings;
