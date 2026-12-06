@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "cond_same"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_arm.so",
+    "binary_sha256": "25eb727225208c62d6a9507b46722de98dac9c6c9c4aeb488600a32a78d46e82",
+    "binary_size": 4468,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_arm.so",
+    "selector": "cond_same",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^bool cond_same\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(a1\\)\\n    \\*dat_[0-9a-f]+ = 1;\\n  return same\\(a0\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "^char cond_same",
+      "= same\\("
+    ]
+  },
+  "notes": "cond_same is `if (sel) touched = 1; return same(base);`. The single-function run printed `char cond_same` with the call inside the return statement. The copy the RETURN reads now hands on same's `bool`, and the statement is as it was; giving the RETURN the result itself printed `v1 = same(a0); return v1;`."
+}

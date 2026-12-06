@@ -8967,7 +8967,7 @@ trial for each in address order. Upstream's `whichTrial` returns from inside
 its loop for a one-byte range, after comparing it with the first trial alone,
 so on big-endian AArch64, where the seven-byte rest of `x0` stands before the
 result byte, the result matched no trial and the call lost it (`has(a0,1,a1);
-return v1;`). For a call that was given the whole register, a range that
+return v1;`). For a call whose result the pass claimed, a range that
 lookup misses is matched to the output trial standing on exactly that range
 (`claimed_result_trial`); the upstream lookup itself is unchanged, because
 `kuna_callretpair` builds on what it misses. One byte of a four-byte register
@@ -8975,11 +8975,12 @@ is the split heritage does not make:
 the call kills the whole of `r0`, the RETURN reads its low byte through a
 SUBPIECE, and once `ActionActiveReturn` has given the call its one-byte output
 `RulePullsubIndirect` has left a COPY of it in the same storage for the RETURN
-to read. Copy propagation never enters a RETURN, and `bool` does not propagate
-across a COPY, so the function would print `char has_one` around a `bool`
-callee. Where such a COPY is the only reader of the result of a call that was
-given the whole register, its readers read the result itself and the COPY goes
-(`return_result_directly`).
+to read. Copy propagation never enters a RETURN, so the COPY would stay. Where
+such a COPY is the only reader of the result of a call that was given the
+whole register, its readers read the result itself and the COPY goes
+(`return_result_directly`). That changes only how the statement is laid out:
+the type the function returns comes from the hand-off described below, with
+the COPY or without it.
 The register then reaches every producer as the function's own input,
 heritage visits it whole in the pass that first sees it, the trial is the one
 the call gets around an 8-byte callee, left inactive as above, and the
@@ -9003,6 +9004,39 @@ at the result's width (`setk(a0 + a0,a1)` with `unsigned int a1`). A callee
 that states a parameter of that same narrow width (`unsigned mix(unsigned
 seed, ...)`, whose body adds `w0`) owns an argument trial for the range, and
 the forwarded parameter stays four bytes.
+The call need not have been given the register. A callee that reads the
+forwarded argument (`_Bool chk(struct node *b, ...) { return b->kind == ...;
+}` behind `mov w2,w1; mov w1,#1; b chk`) owns an argument trial for it, the
+pass plants no read, and the call reads the register as the argument it is:
+the split, the trial order and the COPY are the same. `chk_one` lost its
+result on big-endian AArch64 and, decompiled alone, printed `char` on ARM,
+Thumb and PPC32, and so did a wrapper that hands on a narrow first argument
+(`return below(x, 7)`), on AArch64 too. The lookup therefore serves any result
+the pass claimed for the call, since it only finds a trial the upstream one
+misses. The COPY is not taken away for these calls. It is what lets a call
+print inside the return statement after a store to a global or beside a read
+of one (`touched = 1; return flagged(base);`, `return same(step(base, pool +
+11))`), and taking it away wherever the register reaches the call as the
+function's own input printed a temporary and a second statement for each such
+tail call on ARM, Thumb and PPC32, whatever the callee returns. A COPY of a
+claimed tail call's result into the same storage instead has the callee's
+return type as its local type (`copied_result_type`), as the CALL's output
+has, so the function returns `bool` where the register was not split, where
+another call can precede the producer (`same_step`), and on x86-64, where the
+result lies in no argument register.
+Both hand-offs give `bool` only where every producer of the claim states it.
+A producer on a path removed as unreachable has no call left and no say
+(`dead_arm` in `fwddead.c`, pinned by
+`tests/cli/claimed-bool-result-beside-an-unreachable-tail-call-stays-bool.json`).
+It is the one type that says more than the result's width and it outranks the
+others where the paths meet, so a function that tail-calls `_Bool same()` on
+one path and `unsigned char uc()` on the other (`pick`) was declared `bool`
+and printed `return (bool)uc(a0);`. There the `bool` call's result is left
+untyped, the other producers hand on their types as before, and `pick` prints
+both calls in their `return` statements: as `unsigned char pick` on ARM, Thumb
+and PPC32, as it did, and as `char pick` on AArch64 and x86-64, where the
+`bool` reached the RETURN through the CALL's own output before this rule and
+on big-endian AArch64 both results were lost.
 The float registers are left as they were: a `double` handed on in `d0` beside
 a claimed `float` result still prints at the result's width (`float
 fthird(unsigned int a0,double a1)`). The rule has no target gate: it applies
@@ -9013,11 +9047,15 @@ and PPC32 (`unsigned short flag_s(...)` behind `mov r2,r1; mov r1,#1; b
 flag_s` gave `enabled_s(unsigned short a0,unsigned int a1)` and now gives
 `unsigned int a0`). An AArch64 callee that extends an `unsigned char` or
 `short` result states it at four bytes. The x86-64 and i386 stack conventions
-return in a register that carries no argument, and RISC-V callees state their
-return at the whole register. Pinned by
+return in a register that carries no argument. A RISC-V callee states a
+`bool` or `unsigned char` result at one byte of `a0`, which is also the first
+argument register, so the rule's conditions are met there too; no test pins
+that target. Pinned by
 `tests/stages/kuna-passthrough-narrowret.xml` on AArch64 and ARM for a result
 of half the register, by `tests/stages/kuna-passthrough-byteret.xml` on
-AArch64 in both byte orders, ARM and PPC32 for one byte, and by
+AArch64 in both byte orders, ARM and PPC32 for one byte, by
+`tests/stages/kuna-passthrough-readret.xml` on the same targets, Thumb and
+x86-64 for a callee that reads the forwarded argument, and by
 `tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`
 on PowerPC64 for one and two bytes of eight. Once a type is asserted for the
 widened parameter, its locked
