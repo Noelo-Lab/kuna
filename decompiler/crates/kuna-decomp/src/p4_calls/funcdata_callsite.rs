@@ -630,7 +630,10 @@ fn collect_output_trial_varnodes(fc: &mut FuncCallSpecs, data: &mut Funcdata) ->
                         }
                     }
                 };
-                let index = fc.get_active_output().which_trial(&vaddr, vsize);
+                let mut index = fc.get_active_output().which_trial(&vaddr, vsize);
+                if index < 0 {
+                    index = crate::p4_calls::kuna_passthrough::claimed_result_trial(data, op, fc.get_active_output(), &vaddr, vsize);
+                }
                 if index >= 0 {
                     trialvn[index as usize] = Some(vn);
                     // the exact varnode may have changed, reset the trial address
