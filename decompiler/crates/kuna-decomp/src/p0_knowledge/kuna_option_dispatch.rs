@@ -194,6 +194,12 @@ kuna_options! { self, p1;
     },
     "chkstkdarwin" => on_off!(chkstk_darwin, "Darwin stack-probe call removal"),
     "typevote" => on_off!(type_vote, "Type vote for leftover undefined variables"),
+    "tailmerge" => {
+        let (merge, split, msg) = crate::p8_structure::kuna_tailmerge::mode(p1)?;
+        self.tail_merge = merge;
+        self.tail_merge_split = split;
+        Ok(msg.to_string())
+    },
     "tailcalljump" => {
         let (jumps, tables, msg) = crate::kuna_tailcalljump::tail_call_mode(p1)?;
         self.tail_call_jumps = jumps;
@@ -407,6 +413,7 @@ kuna_options! { self, p1;
         self.kuna_calleeargs = val;
         Ok(msg)
     },
+    "retpop" => on_off!(kuna_retpop, "Callee pops stated by their returns' constants"),
     "argclobber" => {
         let (val, msg) = crate::p4_calls::kuna_argclobber::OptionArgClobber.apply(p1)?;
         self.arg_clobber = val;

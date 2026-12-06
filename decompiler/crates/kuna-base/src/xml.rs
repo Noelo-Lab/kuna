@@ -2424,6 +2424,7 @@ mod tests {
         // and kuna-passthrough-byteret / the same behind a one-byte result, in both byte orders and in a four-byte register
         // and kuna-gotslotnoreturn / a wrapper of a no-return import called through its GOT slot is no-return
         // and kuna-preparedreturn / a value prepared for the return is no argument of a callee that takes none
+        // and kuna-tailmerge / the copies of a tail call made per path are one call (option tailmerge)
         // and kuna-mipsimportdecl / a linked MIPS call site identifies its import's declaration
         // and kuna-loopexitcond / the exit tests that open a loop print as its condition (option loopexitcond)
         // and kuna-nullelse / a null default set before a test prints as its else arm (option nullelse)
@@ -2431,9 +2432,10 @@ mod tests {
         // and kuna-guardfold / a computed limit test joins the identical-return guard before it (option guardfold)
         // and kuna-stackalloc / a runtime stack reservation lowers to __builtin_alloca under stackalloc on
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
+        // and kuna-smodpow2-thumb / gcc's Thumb conditional-negate signed remainder by a power of two
         // and kuna-dwarfpop / a MinGW DWARF-declared callee pops what its returns prove
         // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
-        assert_eq!(count, 1047, "corpus file count drifted");
+        assert_eq!(count, 1049, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

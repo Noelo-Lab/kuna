@@ -743,13 +743,14 @@ impl Action for ActionExtraPopSetup {
         let sb_size = point.size as int4;
 
         let exact = crate::p4_calls::kuna_calleepurge::every_pop_settled(data);
-        let defer = crate::p4_calls::kuna_declaredpop::allowed(data, exact);
+        let proven = crate::p4_calls::kuna_calleepurge::every_pop_proven(data);
+        let defer = crate::p4_calls::kuna_declaredpop::allowed(data, proven);
         for i in 0..data.num_calls() {
             let mut extrapop = data.get_call_specs(i).get_extra_pop();
             if extrapop == EXTRAPOP_UNKNOWN && exact {
                 // (kuna) A pop the callee's own returns prove; see
                 // [`crate::p4_calls::kuna_calleepurge`].
-                if let Some(ep) = data.get_call_specs(i).callee_purge() {
+                if let Some(ep) = crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(data.get_call_specs(i)).extra_pop() {
                     data.get_call_specs_mut(i).proto_mut().set_extra_pop(ep);
                     extrapop = ep;
                 }
@@ -1374,6 +1375,9 @@ impl Action for ActionActiveParam {
         // C++ coreaction.cc:1769 — ActionActiveParam::apply: per sub-function, run
         // input-parameter recovery over its active trials.
         use crate::funcdata_callsite::{build_input_from_trials, final_input_check};
+        // (kuna `tailmerge`) A merged tail call's trials, before one verdict
+        // over the join drops an argument only some paths pass.
+        crate::p8_structure::kuna_tailmerge::keep_apart_dropped_trials(data);
         // aliascheck.gather(&data, getStackSpace(), true): deferred local-alias
         // checker for the spacebase-parameter branch.
         let mut aliascheck = data.build_alias_checker_deferred();

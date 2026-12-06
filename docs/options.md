@@ -211,6 +211,9 @@ Three tiers:
 | an inner this-only call takes an argument pushed for the outer virtual call after it | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
 | the outer call after an inner call is missing its last stack argument | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
 | an indirect or import call takes a trailing argument that is a local of its caller (the /GS cookie, a zero-initialised buffer) | [`calleeargs`](#calleeargs----on--off-default-on-destructive-opt-in) |
+| a function returns its first parameter where the code returns its second after a call to a __stdcall callee that calls through a pointer | [`retpop`](#retpop----on--off-default-off-destructive-opt-in) |
+| a by-value block is copied from the return address after such a call | [`retpop`](#retpop----on--off-default-off-destructive-opt-in) |
+| a parameter read after such a call reads the slot below it | [`retpop`](#retpop----on--off-default-off-destructive-opt-in) |
 | a virtual call renders with no arguments, e.g. (**(code **)(*a0 + 0x10))() where a0 is the object the table is loaded from | [`vcallthis`](#vcallthis----on--off-default-on) |
 | a tail jump through an object's table passes nothing | [`vcallthis`](#vcallthis----on--off-default-on) |
 | an ops-table call such as (**(code **)(*a0->fd + 0x28))() drops the file object and every argument after it | [`vcallthis`](#vcallthis----on--off-default-on) |
@@ -300,6 +303,9 @@ Three tiers:
 | goto into the middle of a sibling branch's arm (compiler cross-jumping) | [`crossjumprevert`](#crossjumprevert----on--off-default-on) |
 | shared non-return tail reached by goto from an else-if chain | [`crossjumprevert`](#crossjumprevert----on--off-default-on) |
 | label planted inside an else block targeted from another branch | [`crossjumprevert`](#crossjumprevert----on--off-default-on) |
+| the same call followed by `return;` ends several branches of an -O2 function | [`tailmerge`](#tailmerge----on--all--off-default-on) |
+| an if/else that ends in one call prints as early returns, each repeating the call | [`tailmerge`](#tailmerge----on--all--off-default-on) |
+| `// tail-call` on several identical calls in one function | [`tailmerge`](#tailmerge----on--all--off-default-on) |
 | the same run of dat_<addr> = ... statements is emitted two or three times in one function | [`retsplitglobal`](#retsplitglobal----on--off-default-on) |
 | a long global-filling epilogue is duplicated once per path that reaches the return | [`retsplitglobal`](#retsplitglobal----on--off-default-on) |
 | option returndup off does not stop a shared epilogue from being cloned | [`retsplitglobal`](#retsplitglobal----on--off-default-on) |
@@ -1469,6 +1475,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P4/active-input-trial-scoring · ghidra · new-analysis · GH-1562
 - **Example:** `option calleeargs off`
 
+### `retpop` -- on | off, default `off` (destructive opt-in)
+
+- **Symptoms:** a function returns its first parameter where the code returns its second after a call to a __stdcall callee that calls through a pointer; a by-value block is copied from the return address after such a call; a parameter read after such a call reads the slot below it.
+- **What it does:** On x86-32 under a model that leaves the callee's pop unknown (the x86 Windows models), take a direct callee's pop from the constant its returns add (ret 4) where the walk that proves pops (kuna_calleepurge) cannot place the stack pointer at those returns, because a call through a pointer or into an import comes first. Every return the walk reaches must add the same constant, every path must have been followed, and no path may have run into int3 padding or fallen through into another known function. Such a pop settles a function only once every call in it has a stated, proven or return-stated pop, and not where a direct call's callee pops above its return address while the caller removes more right after the call (Delphi frame links, GCC before 4.7 sret). Default off: the pops it states are right, but the right offsets drop arguments the solver's guessed offsets keep. In a GCC SjLj function the stack pointer the unwind context stores makes every argument slot at the frame bottom an alias, and in an MSVC function that passes a double the double's 8-byte slots absorb other calls' 4-byte arguments. Inert on every other target.
+- **When to flip:** Turn on for x86-32 Windows code (MSVC /O2 without a frame pointer, clang-cl) when a call to a __stdcall or __thiscall callee that itself calls through a pointer or an import before its ret N is followed by reads of the caller's own parameters or locals one slot low: a function returns its first parameter where the code returns its second, or a by-value block is copied from the return address. Leave it off for GCC SjLj (MinGW C++) code, for Delphi code and for MSVC functions that pass double arguments, where it drops arguments the default prints.
+- **Where / provenance:** P4/extrapop · ghidra · opt-in-tool · GH-1888
+- **Example:** `option retpop on`
+
 ### `vcallthis` -- on | off, default `on`
 
 - **Symptoms:** a virtual call renders with no arguments, e.g. (**(code **)(*a0 + 0x10))() where a0 is the object the table is loaded from; a tail jump through an object's table passes nothing; an ops-table call such as (**(code **)(*a0->fd + 0x28))() drops the file object and every argument after it.
@@ -1628,6 +1642,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Set on when kuna emits 1+ gotos to a shared, condensed *non-return* tail that angr's CrossJumpReverter renders goto-free (e.g. `else if (c) { f(); goto label; } ... else { label: v = *p; } if (v == 2) ...`). On by default (DIV-14); flip OFF to restore the upstream goto rendering. On, the bounded (one tail block, <=8 printed ops, no STORE, <=1 call) cross-jump tail is duplicated back into the goto source so both paths fall straight through and the goto/label vanish. Each duplication is logged (`crossjumprevert:`). Runs after gotoreduce (last deoptimization).
 - **Where / provenance:** P8/goto-quality · angr · structure-recovery · angr-CrossJumpReverter
 - **Example:** `option crossjumprevert on`
+
+### `tailmerge` -- on | all | off, default `on`
+
+- **Symptoms:** the same call followed by `return;` ends several branches of an -O2 function; an if/else that ends in one call prints as early returns, each repeating the call; `// tail-call` on several identical calls in one function.
+- **What it does:** Merge the copies of a tail call that an optimizing compiler made for each path reaching it. gcc -O2 duplicates a function's final call into every block that ends there, so `lock(p); if (a) f(p); else g(p); unlock(p);` compiles to blocks that each `jmp unlock`, and the structurer printed `if (a) { f(p); unlock(p); return; } g(p); unlock(p);`. On the raw p-code, before SSA and before call recovery gives a call its parameter trials, the pass finds every direct tail call (a CALL that ends its block, followed by the RETURN block the flow planted at the same address) and groups them by callee. Each group of two or more becomes one CALL and RETURN in the RETURN block of the lowest-addressed site, reached from every former site, so the paths join before the call and heritage merges the argument registers with MULTIEQUALs. The same instructions run on whatever machine state reaches them, so the program is unchanged. Under `on`, once prototype recovery has settled the call (the returnsplit group, after `returndup calls`), a merged call whose arguments still read a MULTIEQUAL of the join restarts the function with that callee's copies left apart, so they print exactly as under `off`, because a source that passes different arguments usually wrote a call in each branch; an argument that is, on every path, the value of a global whose own MULTIEQUAL sits in the join (`if (!g) g = make(); use(g);`) reads that global and stays merged. A join the check cannot read is kept apart the same way, and so is a callee one of whose parameter trials some path fills with an argument while another path leaves it unrealistic, scored path by path before ActionActiveParam would drop it for every path. `all` keeps every merge. The surviving call keeps its call spec and its `tail-call` warning; the merged sites lose theirs.
+- **When to flip:** On by default: an -O2 function whose branches each end in the same call with the same arguments (a release, an unlock, a final `add(v, table)`) prints one call after the if/else, as the source wrote it, instead of the call and a `return;` per branch. Set `all` to merge copies whose arguments differ too, printing one call after an if/else that sets them (`if (c) x = a; else x = b; f(x);`), though a variadic call there can lose an argument only some paths pass; set `off` for the binary's layout, one call per path. The source may have written the same call in each branch (`if (c) f(p); else f(p);`), which compiles to the same code, so `off` is right there.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-tailmerge
+- **Example:** `option tailmerge off`
 
 ### `retsplitglobal` -- on | off, default `on`
 

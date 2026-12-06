@@ -128,7 +128,7 @@ fn evidence_replaced(data: &crate::funcdata::Funcdata, i: int4) -> Option<int4> 
     {
         return None;
     }
-    if PopEvidence::of_call(fc).extra_pop() != Some(ep)
+    if PopEvidence::of_declared(fc).extra_pop() != Some(ep)
         || data.get_arch().query_function_extra_pop(fc.get_entry_address()).is_some()
     {
         return None;
@@ -166,7 +166,7 @@ fn pop_exact(data: &crate::funcdata::Funcdata, i: int4) -> bool {
         || crate::p6_variables::kuna_calleepop::is_imported(data, entry)
         || (fc.proto().has_model() && fc.get_model_extra_pop() != EXTRAPOP_UNKNOWN)
         || data.get_arch().query_function_extra_pop(entry).is_some()
-        || PopEvidence::of_call(fc).extra_pop() == Some(ep)
+        || PopEvidence::of_declared(fc).extra_pop() == Some(ep)
 }
 
 /// Give back the declared pops of the calls that took their callee's own pop

@@ -7162,6 +7162,14 @@ pub struct FuncCallSpecs {
     /// [`crate::p4_calls::kuna_calleepurge`].
     callee_purge: Option<int4>,
     callee_return_immediate: Option<int4>,
+    /// (kuna) The same pop, recorded whatever `option retpop` says, for a
+    /// declared callee. See
+    /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared`].
+    declared_return_immediate: Option<int4>,
+    /// (kuna) The stack bytes the caller removes right after the direct call,
+    /// recorded where the callee pops above its return address. See
+    /// [`crate::p4_calls::kuna_calleepurge::shares_cleanup`].
+    caller_cleanup: u32,
     /// (kuna `calleeargs`) The stack-argument bytes the direct callee reads. See
     /// [`crate::p4_calls::kuna_calleestackargs`].
     callee_stack_arg_bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>,
@@ -7220,6 +7228,8 @@ impl FuncCallSpecs {
             callee_arg_registers: 0,
             callee_purge: None,
             callee_return_immediate: None,
+            declared_return_immediate: None,
+            caller_cleanup: 0,
             callee_stack_arg_bytes: None,
             callee_moves_stack: false,
             callee_stack_window: None,
@@ -7262,6 +7272,8 @@ impl FuncCallSpecs {
         res.callee_arg_registers = self.callee_arg_registers;
         res.callee_purge = self.callee_purge;
         res.callee_return_immediate = self.callee_return_immediate;
+        res.declared_return_immediate = self.declared_return_immediate;
+        res.caller_cleanup = self.caller_cleanup;
         res.callee_stack_arg_bytes = self.callee_stack_arg_bytes;
         res.callee_moves_stack = self.callee_moves_stack;
         res.callee_stack_window = self.callee_stack_window;
@@ -7678,6 +7690,29 @@ impl FuncCallSpecs {
     /// Record the extrapop every reached return of the direct callee takes.
     pub fn set_callee_return_immediate(&mut self, extrapop: Option<int4>) {
         self.callee_return_immediate = extrapop;
+    }
+
+    /// The extrapop every reached return of the direct callee takes, for a
+    /// declared callee.
+    pub fn declared_return_immediate(&self) -> Option<int4> {
+        self.declared_return_immediate
+    }
+
+    /// Record the extrapop every reached return of the direct callee takes,
+    /// for a declared callee.
+    pub fn set_declared_return_immediate(&mut self, extrapop: Option<int4>) {
+        self.declared_return_immediate = extrapop;
+    }
+
+    /// Record the stack bytes the caller removes right after the direct call.
+    pub fn set_caller_cleanup(&mut self, bytes: u32) {
+        self.caller_cleanup = bytes;
+    }
+
+    /// The stack bytes the caller removes right after the direct call, where
+    /// the callee pops above its return address.
+    pub fn caller_cleanup(&self) -> u32 {
+        self.caller_cleanup
     }
 
     /// The stack-argument bytes the direct callee reads, if measured.

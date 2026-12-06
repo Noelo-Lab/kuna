@@ -223,7 +223,19 @@ impl FlowEnvironment for ArchFlowEnv {
         crate::p4_calls::kuna_calleepurge::callee_extra_pop(self.arch(), entry)
     }
     fn query_call_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
+        if !self.arch().kuna_retpop {
+            return None;
+        }
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
+    }
+    fn query_declared_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
+        crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
+    }
+    fn query_call_cleanup(&self, call_at: &Address) -> u32 {
+        if !self.arch().kuna_retpop {
+            return 0;
+        }
+        crate::p4_calls::kuna_calleepurge::call_cleanup(self.arch(), call_at)
     }
     fn query_callind_cleanup(&self, call_at: &Address) -> u32 {
         crate::p4_calls::kuna_calleereginputs::callind_cleanup(self.arch(), call_at)
@@ -1689,6 +1701,14 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
+    if !fd.kuna_tailmerge_dropped.is_empty() {
+        let dropped = &fd.kuna_tailmerge_dropped;
+        arch.commentdb.retain_comments(|c| {
+            c.func_addr != func_addr
+                || !dropped.iter().any(|ad| crate::funcdata::is_tail_call_warning(c.tp, &c.addr, &c.text, ad))
+        });
+    }
     for call in fd.call_specs().iter().filter(|call| call.is_bad_jump_table()) {
         let Some(op) = fd.obank().get(call.get_op()) else { continue; };
         if !op.is_dead() && matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {

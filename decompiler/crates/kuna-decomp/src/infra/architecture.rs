@@ -605,6 +605,12 @@ pub struct Architecture {
     /// (kuna `typevote`) A variable left `undefinedN` takes the type the ops
     /// on it vote for (`p5_types/kuna_typevote.rs`). Default on.
     pub type_vote: bool,
+    /// (kuna `tailmerge`) Merge the copies of a tail call to one callee into one
+    /// block before SSA (`p8_structure/kuna_tailmerge.rs`).
+    pub tail_merge: bool,
+    /// (kuna `tailmerge on`) Keep apart the copies of a tail call whose paths
+    /// pass different arguments; `all` leaves this off.
+    pub tail_merge_split: bool,
     /// (kuna `gotonext`) Leave out a `goto` whose target is the block that runs
     /// next anyway, print one to the block after the enclosing loop or switch as
     /// `break;`, and keep switch fall-thru chains in case order
@@ -1535,6 +1541,9 @@ pub struct Architecture {
     /// (kuna `calleeargs`) Bound a call's stack arguments by what its callee
     /// reads.
     pub kuna_calleeargs: bool,
+    /// (kuna `retpop`) Take a direct x86-32 callee's pop from its returns'
+    /// constants where its own code does not prove it.
+    pub kuna_retpop: bool,
     /// (kuna `callbacktype`) The whole-binary run's record of the constants
     /// declared callback slots carried.
     pub kuna_callbacktype: crate::kuna_callbacktype::Ledger,
@@ -2622,6 +2631,8 @@ impl Architecture {
             image_windows_user: false, // (kuna) a load-time fact; set by the console's `load file`
             chkstk_darwin: false, // (kuna) option chkstkdarwin; reset_defaults sets the shipped default
             type_vote: false, // (kuna) option typevote; reset_defaults sets the shipped default
+            tail_merge: false, // (kuna) option tailmerge; reset_defaults sets the shipped default
+            tail_merge_split: false,
             tail_call_jumps: false,
             tail_call_tables: false, // (kuna) option tailcalljump; reset_defaults sets the shipped default
             tail_call_frame: false, // (kuna) option tailcallframe; reset_defaults sets the shipped default
@@ -2818,6 +2829,7 @@ impl Architecture {
             kuna_custom_reg_calls: std::collections::HashMap::new(),
             kuna_callee_purge: RefCell::new(crate::kuna_calleepurge::Cache::default()),
             kuna_calleeargs: true,
+            kuna_retpop: false,
             kuna_callbacktype: crate::kuna_callbacktype::Ledger::default(),
             kuna_calleevote: crate::kuna_calleevote::Ledger::default(),
             kuna_callerargs: crate::kuna_callerargs::Ledger::default(),
@@ -3021,6 +3033,8 @@ impl Architecture {
         self.struct_headless = crate::kuna_structheadless::StructHeadlessMode::Any; // (kuna) structheadless default `any`: a parameter read at two or more constant offsets, none of them zero, is declared `struct_N *` with filler over the bytes before its first access; `closed` keeps it to functions whose callers are all known, `off` restores upstream
         self.chkstk_darwin = true; // (kuna) default-on, Darwin AArch64 only (`image_apple` and an AArch64 language): inert unless a call reaches `___chkstk_darwin`; 0/675 datatests
         self.type_vote = true; // (kuna) default-on: presentation only, types variables that would print undefinedN; signatures unchanged; 0/675 datatests
+        self.tail_merge = true; // (kuna) default `on`: one call for the copies of a tail call that every path passes the same arguments; 675/675 datatests
+        self.tail_merge_split = true;
         self.tail_call_jumps = true; // (kuna) DIV-13 default-on (angr tail-call recovery; per-test opt-out on Long double #1/#2)
         self.tail_call_tables = true; // (kuna) GH-781 default `tailcalljump on`: a veneer whose one destination is another function's entry is a tail call when the destination is outside a declared extent, or the callee's prototype is stated and its return value (if any) reaches a stated output. 0/675 byte-identical on the datatest corpus; `option tailcalljump direct` restores the flow into the destination
         self.tail_call_frame = true; // (kuna) DIV-109 default-on: REMOVES CODE. A direct jmp preceded by a teardown of exactly the entry block's frame is a tail call even when the callee was never discovered. Byte-identical (0/675) on the datatest corpus; restore the flow-into-the-callee decode with `option tailcallframe off`
@@ -3173,6 +3187,7 @@ impl Architecture {
         self.cache_return = true; // (kuna) option cachereturn default-on: a lazy accessor's cache-cell return, Swift images only; 0/675 datatests
         self.mixed_tail_ret = false; // (kuna) option mixedtailret default-off: a void guard that leaves the value it tested in the return register beside a tail call compiles to the same bytes; see the phases.toml row
         self.kuna_calleeargs = true;
+        self.kuna_retpop = false; // (kuna) option retpop default-off: the right pops it states move outgoing argument slots into a stored stack pointer's alias range (GCC SjLj) or into another call's 8-byte slots, which drops arguments the guessed pops keep; see the phases.toml row
         self.arg_clobber = true; // (kuna) option argclobber default-on: the drop now needs the callee's own RECOVERED prototype to say the register is free (`protoorder` parks it), so it is inert wherever no callee was decompiled first; 0/675 datatest assertions, PARITY OK on stages, no scored type_match change, measured in docs/features/argclobber/record.json
         self.char_byte = true; // (kuna) option charbyte default-on: a byte read through a `char *` whose only unsigned vote is the zero-extension is seeded `char`; 0/675 datatests, PARITY OK on stages, measured in docs/features/charbyte/record.json
         self.cast_arith = true; // (kuna) option castarith default-on: a pointer plus whole elements prints as ((T *)p)[k] instead of *(T *)((long)p + K); 0/675 datatest assertions moved, 16 stage assertions moved to the new form, 444-slice typesweep identical, speed within budget; docs/features/castarith/record.json
@@ -3840,6 +3855,8 @@ impl Architecture {
         ctx.x86_dynamic_elf = self.x86_dynamic_elf;
         ctx.chkstk_darwin = self.chkstk_darwin && self.image_apple && crate::kuna_chkstkdarwin::applies_to(&self.archid);
         ctx.type_vote = self.type_vote;
+        ctx.tail_merge = self.tail_merge;
+        ctx.tail_merge_split = self.tail_merge_split;
         ctx.go_bool = self.go_bool;
         ctx.go_write_barrier = self.go_write_barrier;
         ctx.go_new_type = self.go_new_type;
