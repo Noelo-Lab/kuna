@@ -115,6 +115,100 @@ fn a_return_claim_the_body_touches_leaves_call_site_trials_to_scoring() {
     assert!(holds_trials(&[touched], &r0, 4), "a forwarded argument always holds its trials");
 }
 
+#[test]
+fn a_range_claimed_for_a_result_alone_has_nothing_else_reading_it() {
+    let sp = reg_space();
+    let rax = Address::new(Rc::clone(&sp), RAX);
+    assert!(result_alone(&[], false, false, &rax, 4));
+    assert!(result_alone(&[claim(&sp, RAX, 4, &[], &[7])], false, false, &rax, 4), "another result claim owns no argument");
+    assert!(result_alone(&[claim(&sp, RDI, 4, &[3], &[])], false, false, &rax, 4), "nor does an argument elsewhere");
+    assert!(!result_alone(&[claim(&sp, RAX, 4, &[3], &[])], false, false, &rax, 4), "a callee that takes it narrow owns the trial");
+    assert!(!result_alone(&[claim(&sp, RAX, 8, &[3], &[])], false, false, &rax, 4), "and one that takes the whole register names it already");
+    assert!(!result_alone(&[], true, false, &rax, 4), "the body's own read makes the range visible anyway");
+    assert!(!result_alone(&[], false, true, &rax, 4), "a RETURN that hands back the function's own value reads it narrow");
+}
+
+#[test]
+fn only_the_low_half_of_one_general_register_names_the_whole_register() {
+    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_GENERAL};
+    use crate::fspec::ParamEntry;
+    use kuna_base::space::{AddrSpaceManager, ConstantSpace, JoinSpace, VarnodeStorage};
+    const X0: u64 = 0x4000;
+    const X1: u64 = 0x4008;
+    const X2: u64 = 0x4010;
+    const X3: u64 = 0x4018;
+    const D0: u64 = 0x5000;
+    const WIN: u64 = 0x6000;
+    for big in [false, true] {
+        let sp = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "register", big, 8, 1, REG, 0, 0, 0));
+        let mut manage = AddrSpaceManager::new();
+        manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manage.insert_space(Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", big, 8, 1, 1, 0, 0, 0))).unwrap();
+        manage.insert_space(Rc::new(JoinSpace::new(2, big))).unwrap();
+        manage.insert_space(Rc::clone(&sp)).unwrap();
+        let piece = |off| VarnodeStorage { space: Some(Rc::clone(&sp)), offset: off, size: 8 };
+        let pair = manage.find_add_join(&[piece(X3), piece(X2)], 0).unwrap().get_unified().get_addr();
+        let join = Rc::clone(pair.get_space().unwrap());
+        let mut entries: Vec<ParamEntry> = Vec::new();
+        for (group, (class, space, base, size, align)) in [
+            (TYPECLASS_FLOAT, &sp, D0, 8, 0),
+            (TYPECLASS_GENERAL, &sp, WIN, 8, 4),
+            (TYPECLASS_GENERAL, &sp, X0, 8, 0),
+            (TYPECLASS_GENERAL, &sp, X1, 8, 0),
+            (TYPECLASS_GENERAL, &sp, X2, 8, 0),
+            (TYPECLASS_GENERAL, &sp, X3, 8, 0),
+            (TYPECLASS_GENERAL, &join, pair.get_offset(), 16, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let e = ParamEntry::seed(group as int4, class, Rc::clone(space), base, size, 1, align, 0, true, false, &entries, &manage)
+                .unwrap();
+            entries.push(e);
+        }
+        let at = |off: u64| Address::new(Rc::clone(&sp), off);
+        let (low, high) = if big { (4, 0) } else { (0, 4) };
+        assert_eq!(wider_register(&entries, &at(X0 + low), 4), Some((at(X0), 8)), "w0 is the low half of x0");
+        assert_eq!(wider_register(&entries, &at(X1 + low), 4), Some((at(X1), 8)), "and w1 of x1");
+        assert_eq!(wider_register(&entries, &at(X0), 8), None, "the whole register is no wider than itself");
+        assert_eq!(wider_register(&entries, &at(X0 + if big { 6 } else { 0 }), 2), None, "a quarter leaves a rest that is no storage");
+        assert_eq!(wider_register(&entries, &at(X0 + high), 4), None, "the high half is not what a narrow value occupies");
+        assert_eq!(wider_register(&entries, &at(D0 + low), 4), None, "a float register is left alone");
+        assert_eq!(wider_register(&entries, &at(WIN + low), 4), None, "an entry of two slots is no single register");
+        assert_eq!(entries[6].justified_contain(&at(X2), 8), 0, "the pair's entry holds its low register justified");
+        assert_eq!(wider_register(&entries, &at(X2), 8), None, "a joined pair is no single register");
+    }
+}
+
+#[test]
+fn a_call_whose_inputs_are_settled_gets_no_whole_register_read() {
+    use crate::context::{ArchContext, TypeOp};
+    use kuna_base::space::{AddrSpaceManager, ConstantSpace, UniqueSpace};
+
+    let mut manage = AddrSpaceManager::new();
+    manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+    manage.insert_space(Rc::new(UniqueSpace::new(2, 0, false))).unwrap();
+    let ram = ram_space();
+    let reg = reg_space();
+    manage.insert_space(Rc::clone(&ram)).unwrap();
+    manage.insert_space(Rc::clone(&reg)).unwrap();
+    let mut data = Funcdata::new("f", "f", Rc::new(ArchContext::new(manage)), Address::new(ram, 0x1000), 0x10000000, 0).unwrap();
+    let target = data.new_constant(8, 0x2000);
+    let call = data.new_op(1, data.get_address().clone());
+    data.op_set_opcode(call, TypeOp::new(OpCode::CPUI_CALL, 0, "call".to_string()));
+    data.op_set_input(call, target, 0).unwrap();
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    data.op_insert(call, block, None);
+    let entry = data.get_address().clone();
+    data.push_call_specs(FuncCallSpecs::new(call, entry));
+    let rdi = Address::new(Rc::clone(&reg), RDI);
+
+    read_whole_register(&mut data, call, &rdi, 8);
+    assert_eq!(data.obank().get(call).unwrap().num_input(), 1, "a settled list is not added to");
+    assert_eq!(data.get_call_specs(0).active_input().get_num_trials(), 0);
+}
+
 fn facts(reads: Vec<(int4, u64, int4)>) -> CalleeEntryDead {
     CalleeEntryDead::from_parts(REG, reads, vec![vec![]], true)
 }
