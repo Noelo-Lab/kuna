@@ -3014,13 +3014,13 @@ Used by `tests/stages/kuna-varargstale.xml`.
 
 ### `varargstale_ld_x86_64` — a stack-passed long double on x86-64, off target
 
-`varargstale_ld_x86_64` (18,096 bytes, x86-64 PIE with DWARF, dynamically linked
+`varargstale_ld_x86_64` (18,168 bytes, x86-64 PIE with DWARF, dynamically linked
 against glibc, SHA-256
-`33fbf4057fb0929603a6ad42dfe19a8d867f43dd6f6d5b8b2e3ac4304f5075cb`) is built from
+`bf56df87c705fe259428769600d159df3dd2108174d14e5e54d3c1b1b5d430c6`) is built from
 `varargstale_ld_x86_64.c` with Ubuntu GCC 11.4.0 (build line in the source). `human`
-passes `sprintf` a `long double` on the stack, the shape of coreutils
-`human_readable`. The x86-32 variadic-slot rules must leave it as on main. Used by
-`tests/stages/kuna-varargstale.xml`.
+passes `sprintf` the `long double` `adjust_value` returns, on the stack where
+`adjust_value`'s own argument was, the shape of coreutils `human_readable`. The x86-32
+variadic-slot rules must not run there. Used by `tests/stages/kuna-varargstale.xml`.
 
 ### `dwarfpop_settle_pe_i386.exe` — declared MinGW callees among guessed pops
 

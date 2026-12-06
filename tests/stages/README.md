@@ -535,8 +535,8 @@ stays one argument instead of a 4-byte and a 6-byte piece. `strlist` passes
 `vjoin`, which walks a NULL-terminated list of strings and has no format, the
 strings `"%lld"`, `s` and `NULL`; `s` and `NULL` stay two arguments. The last
 assertion loads an x86-64 ELF, `varargstale_ld_x86_64`, whose `human` passes
-`sprintf` a stack `long double` like coreutils `human_readable`, and pins main's
-output there: the rules are x86-32 only. Every assertion but the eighth, which
+`sprintf` a stack `long double` like coreutils `human_readable`, and checks that
+no `sprintf` there takes two arguments for it: the rules are x86-32 only. Every assertion but the eighth, which
 pins the `double`, fails without the guards.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
