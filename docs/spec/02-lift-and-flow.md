@@ -4550,7 +4550,9 @@ and one for a quadword, and the remaining bits are ignored. The lift shifts
 the 128-bit source right by the index times the element width and writes the
 low element, zero-extended, to a register destination; in 64-bit mode a
 32-bit destination clears the upper half of its 64-bit register. A memory
-destination receives exactly the element. None of these is a user-op.
+destination receives exactly the element; in the EVEX encoding an 8-bit
+displacement is scaled by the element size (Tuple1 Scalar), not by 16. None of
+these is a user-op.
 `EXTRACTPS` is still one in every encoding. Exercised by
 `tests/stages/kuna-x86-vector-extract.xml`.
 

@@ -150,3 +150,34 @@ fn extracts_write_one_32_bit_register_outside_64_bit_mode() {
     check(false, &[0xc4, 0xe3, 0x79, 0x15, 0xcf, 0x05], "VPEXTRW EDI, XMM1, 0x5", &["EDI"], 0x7);
     check(false, &[0xc5, 0xf9, 0xc5, 0xf9, 0x05], "VPEXTRW EDI, XMM1, 0x5", &["EDI"], 0x7);
 }
+
+/// The EVEX memory forms scale a one-byte displacement by the element size
+/// (Tuple1 Scalar), and the store writes one element there.
+fn check_store(longmode: bool, bytes: &[u8], text: &str, disp: u64, size: u32) {
+    let d = decode(longmode, bytes);
+    assert_eq!(d.length as usize, bytes.len(), "{bytes:02x?}");
+    assert_eq!(d.text, text, "{bytes:02x?}");
+    let adds: Vec<u64> = d
+        .ops
+        .iter()
+        .filter(|(op, _, ins)| *op == OpCode::CPUI_INT_ADD && ins[1].space.as_ref().is_some_and(|s| s.get_name() == "const"))
+        .map(|(_, _, ins)| ins[1].offset)
+        .collect();
+    assert!(adds.contains(&disp), "{text}: {:?}", d.ops);
+    let stores: Vec<u32> = d.ops.iter().filter(|(op, _, _)| *op == OpCode::CPUI_STORE).map(|(_, _, ins)| ins[2].size).collect();
+    assert_eq!(stores, [size], "{text}: {:?}", d.ops);
+}
+
+#[test]
+fn evex_memory_extracts_scale_disp8_by_the_element_size() {
+    // {evex} vpextrb $9,%xmm1,1(%rsi) / vpextrw $5,%xmm1,2(%rsi) / vpextrd $2,%xmm1,4(%rsi)
+    check_store(true, &[0x62, 0xf3, 0x7d, 0x08, 0x14, 0x4e, 0x01, 0x09], "VPEXTRB byte ptr [RSI + 0x1], XMM1, 0x9", 1, 1);
+    check_store(true, &[0x62, 0xf3, 0x7d, 0x08, 0x15, 0x4e, 0x01, 0x05], "VPEXTRW word ptr [RSI + 0x2], XMM1, 0x5", 2, 2);
+    check_store(true, &[0x62, 0xf3, 0x7d, 0x08, 0x16, 0x4e, 0x01, 0x02], "VPEXTRD dword ptr [RSI + 0x4], XMM1, 0x2", 4, 4);
+    // {evex} vpextrq $1,%xmm1,8(%rsi) and -8(%rsi)
+    check_store(true, &[0x62, 0xf3, 0xfd, 0x08, 0x16, 0x4e, 0x01, 0x01], "VPEXTRQ qword ptr [RSI + 0x8], XMM1, 0x1", 8, 8);
+    check_store(true, &[0x62, 0xf3, 0xfd, 0x08, 0x16, 0x4e, 0xff, 0x01], "VPEXTRQ qword ptr [RSI + -0x8], XMM1, 0x1", (-8i64) as u64, 8);
+    // EVEX.W1 byte extract: the byte tuple ignores W; {evex} vpextrw $5,%xmm6,2(%esi) outside 64-bit mode
+    check_store(true, &[0x62, 0xf3, 0xfd, 0x08, 0x14, 0x4e, 0x01, 0x09], "VPEXTRB byte ptr [RSI + 0x1], XMM1, 0x9", 1, 1);
+    check_store(false, &[0x62, 0xf3, 0x7d, 0x08, 0x15, 0x76, 0x01, 0x05], "VPEXTRW word ptr [ESI + 0x2], XMM6, 0x5", 2, 2);
+}

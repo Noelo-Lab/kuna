@@ -97,6 +97,10 @@ VEX and EVEX element extracts (`VPEXTRB/W/D/Q`) took their general register
 from the ModRM field that names it and their element from the low bits of the
 immediate. That compiler reproduces all three previous digests on the previous
 sources, and `slacomp` produces the same three new digests.
+They were regenerated again when the EVEX memory forms of those extracts gained
+their Tuple1 Scalar displacement scale, with Ghidra 12.1's C++ `sleigh_opt`. It
+reproduces the previous three digests on the previous sources, and `slacomp`
+produces the same three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four

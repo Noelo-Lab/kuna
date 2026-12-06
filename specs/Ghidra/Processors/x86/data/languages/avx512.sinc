@@ -3158,6 +3158,7 @@ define pcodeop vpcmpgtq_avx512f ;
 }
 
 :VPEXTRB m8, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG); byte=0x14; XmmReg1 ... & m8; imm8
+[ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
 	local tmp = XmmReg1 >> ((imm8 & 0xf)*8);
 	m8 = tmp[0,8];
@@ -3172,6 +3173,7 @@ define pcodeop vpcmpgtq_avx512f ;
 }
 
 :VPEXTRD m32, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x16; XmmReg1 ... & m32; imm8
+[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
 	local tmp = XmmReg1 >> ((imm8 & 0x3)*32);
 	m32 = tmp[0,32];
@@ -3180,6 +3182,7 @@ define pcodeop vpcmpgtq_avx512f ;
 # PEXTRB/PEXTRD/PEXTRQ 4-274 PAGE 1394 LINE 72343
 @ifdef IA64
 :VPEXTRQ rm64, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1); byte=0x16; XmmReg1 ... & rm64; imm8
+[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
 	local tmp = XmmReg1 >> ((imm8 & 0x1)*64);
 	rm64 = tmp[0,64];
@@ -3203,6 +3206,7 @@ define pcodeop vpcmpgtq_avx512f ;
 }
 
 :VPEXTRW m16, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG); byte=0x15; XmmReg1 ... & m16; imm8
+[ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
 	local tmp = XmmReg1 >> ((imm8 & 0x7)*16);
 	m16 = tmp[0,16];
