@@ -193,7 +193,14 @@ pub fn check_input_trial_use(
                     realistic,
                     solid,
                 );
-                if realistic || solid {
+                if (realistic || solid)
+                    && crate::p4_calls::kuna_varargstale::is_tail_trial(data, idx, trial_start)
+                    && crate::p4_calls::kuna_varargstale::stale(data, vn)
+                {
+                    // (kuna) `varargstale`: an earlier call's argument left in a
+                    // variadic call's tail slot is not this call's.
+                    data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+                } else if realistic || solid {
                     // Clone the trial across `ancestor_op_use` (it needs `&mut
                     // data`, and its walk reads the populated qlst); write the
                     // mutated trial back afterward.

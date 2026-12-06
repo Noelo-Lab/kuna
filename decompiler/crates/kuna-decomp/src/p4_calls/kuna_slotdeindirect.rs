@@ -56,6 +56,9 @@ pub(crate) fn seed(
     let types = arch.types()?;
     let void_ty = types.get_type_void().ok()?;
     let dfp = arch.default_fp()?.clone();
+    let named = callee_model.is_some();
+    let evidence =
+        crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared_call(data.get_call_specs(i), named);
     let seed_model = callee_model
         .or_else(|| {
             crate::kuna_armfloatreturn::declared_helper_model(arch, &pieces.name)
@@ -66,7 +69,7 @@ pub(crate) fn seed(
         .unwrap_or(dfp);
     let mut fp = FuncProto::new();
     fp.seed_locked_from_pieces(pieces, seed_model, void_ty, types, arch.manage()).ok()?;
-    crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(&mut fp);
+    crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(&mut fp, evidence, named);
     Some(fp)
 }
 
@@ -92,6 +95,66 @@ pub fn note_backing(data: &mut Funcdata, i: int4) {
         let backing = crate::p4_calls::kuna_slotargs::backing(data, op, fc.proto());
         data.get_call_specs_mut(i).set_register_call_backing(backing);
     }
+}
+
+/// The memory slot the register a CALLIND `call_op` jumps through was last
+/// loaded from in the call's own block, through register and temporary
+/// copies: gcc -O0's `mov eax,[__imp_X]; call eax`. Reads raw p-code.
+pub(crate) fn register_slot(data: &Funcdata, call_op: crate::context::OpId) -> Option<Address> {
+    use kuna_num::opcodes::OpCode;
+    let (target, size, _) = crate::p4_calls::coreaction_protos::indirect_target_slot(data, call_op)?;
+    let arch = data.get_arch();
+    let ram = arch.manage().get_default_data_space()?.get_index();
+    let (mut at, mut size) = (target, size);
+    let mut first = call_op;
+    let call_addr = data.obank().get(call_op)?.get_addr().clone();
+    while let Some(prev) = data.obank().get(first)?.basic_neighbours().0 {
+        if data.obank().get(prev)?.get_addr() != &call_addr {
+            break;
+        }
+        first = prev;
+    }
+    let mut cur = data.obank().get(first)?.basic_neighbours().0;
+    for _ in 0..64 {
+        let op = data.obank().get(cur?)?;
+        cur = op.basic_neighbours().0;
+        if matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER) {
+            return None;
+        }
+        let Some(out) = op.get_out().and_then(|v| data.vbank().get(v)) else { continue };
+        let same_space = out.get_space().get_index() == at.get_space()?.get_index();
+        let (lo, hi) = (out.get_offset(), out.get_offset().wrapping_add(out.get_size() as u64));
+        if !same_space || hi <= at.get_offset() || at.get_offset().wrapping_add(size as u64) <= lo {
+            continue;
+        }
+        if out.get_addr() != &at || out.get_size() != size {
+            return None;
+        }
+        match op.code() {
+            OpCode::CPUI_COPY => {
+                let src = data.vbank().get(op.get_in(0)?)?;
+                if src.is_constant() {
+                    return None;
+                }
+                if src.get_space().get_index() == ram {
+                    return Some(src.get_addr().clone());
+                }
+                (at, size) = (src.get_addr().clone(), src.get_size());
+            }
+            OpCode::CPUI_LOAD => {
+                let space_id = data.vbank().get(op.get_in(0)?)?;
+                let pointer = data.vbank().get(op.get_in(1)?)?;
+                if !space_id.is_constant() || !pointer.is_constant() {
+                    return None;
+                }
+                let space = Rc::clone(arch.manage().get_space(space_id.get_offset() as int4)?);
+                let offset = space.wrap_offset(pointer.get_offset());
+                return Some(Address::new(space, offset));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The declaration of the import at `slot` that call spec `i`, an unlocked

@@ -2989,6 +2989,49 @@ its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
 `tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
 
+### `dwarfpop_vararg_pe_i386.exe` — variadic slots and a cleanup pop once every pop is right
+
+`dwarfpop_vararg_pe_i386.exe` (20,723 bytes, PE32/i386 with DWARF, SHA-256
+`3948b609b3173d203d474d8c67ce5bffd9cf9a05dd4112c528663045cc6e9206`) is built from
+`dwarfpop_vararg_pe_i386.c` with MinGW-w64 GCC 15.2.0 (build line in the source).
+`setfuncs`@`0x401390` passes `checkversion` a `double` across two outgoing slots and then
+the variadic `error` an argument in the upper one. `errorfb`@`0x401000` and
+`lexerror`@`0x4010d0` (both `-O0`) leave an earlier call's argument in a slot a later
+`pushfstring` does not use. `conv`@`0x40116a` is assembly without debug information that
+calls `ctor`, frees its argument with `pop edx` and returns its own in EAX.
+`next1`@`0x401184` (regparm, like lua's `check_next1`) and `pcallk`@`0x4011ab`
+(like lua's `finishpcall`) are assembly too: their epilogue's `pop edx` frees the
+slot that held their last call's argument. `tempo`@`0x4014f0` passes the variadic
+`trace` two pointers in the slots its next call writes a `double` across.
+`wide`@`0x401580` passes `trace` a `double` (`%f`) and a `long long` (`%lld`, `%I64d`)
+from a struct, each after `takes_d` wrote a `double` across the same slots.
+`setloc`@`0x4011d0` (`-O0`, like lua's `os_setlocale`) calls the msvcrt `setlocale`
+import through EAX after `optstring` and `checkoption`, whose returns prove they pop
+nothing. `wide_ld`@`0x4016e0` passes `trace` a `long double` (`%Lf`) after
+`takes_d2` wrote a `double` across its first slot, and `strlist`@`0x401760` passes
+`vjoin`, which walks a NULL-terminated list of strings, a first string `"%lld"`.
+Used by `tests/stages/kuna-varargstale.xml`.
+
+### `varargstale_ld_x86_64` — a stack-passed long double on x86-64, off target
+
+`varargstale_ld_x86_64` (18,168 bytes, x86-64 PIE with DWARF, dynamically linked
+against glibc, SHA-256
+`bf56df87c705fe259428769600d159df3dd2108174d14e5e54d3c1b1b5d430c6`) is built from
+`varargstale_ld_x86_64.c` with Ubuntu GCC 11.4.0 (build line in the source). `human`
+passes `sprintf` the `long double` `adjust_value` returns, on the stack where
+`adjust_value`'s own argument was, the shape of coreutils `human_readable`. The x86-32
+variadic-slot rules must not run there. Used by `tests/stages/kuna-varargstale.xml`.
+
+### `dwarfpop_settle_pe_i386.exe` — declared MinGW callees among guessed pops
+
+`dwarfpop_settle_pe_i386.exe` (15,963 bytes, PE32/i386 with DWARF, SHA-256
+`18a3dcf4c194c7a2dc2417673d161635dd7dd5329fa0b83e6d4d381533225529`) is built from `dwarfpop_settle_pe_i386.c` with
+MinGW-w64 GCC 15.2.0 (build line in the source). `smtp_send`@`0x401060` calls `lstrcpyA`
+and `htons` through registers and the GCC-local `resolve` and `send_server`, which take
+their arguments in EAX/EDX/ECX. `setfuncs`@`0x401220` calls `checkstack`@`0x401000`,
+assembly without debug information that reads three arguments and pops none, between
+declared callees. Used by `tests/stages/kuna-dwarfpopsettle.xml`.
+
 ### `vcmp_carry_a32.o` — ARM conditions on the carry after `vcmp`
 
 `vcmp_carry_a32.o` (620 bytes, ELF32 little-endian ARM relocatable, SHA-256

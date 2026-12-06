@@ -87,6 +87,13 @@ pub struct PushedRegisters {
     saved: Vec<RegLoc>,
     /// Every register any lifted op in the function writes.
     written: Vec<RegLoc>,
+    /// Registers a stack-adjusting load writes (the pop), with the address of
+    /// the instruction.
+    popped: Vec<(RegLoc, u64)>,
+    /// Registers an instruction that is not a pop writes.
+    written_plain: Vec<RegLoc>,
+    /// The fall-through addresses of the instructions that push a value.
+    after_pushes: Vec<u64>,
 }
 
 /// Do two register locations overlap?
@@ -101,6 +108,27 @@ impl PushedRegisters {
         let probe: RegLoc = (sp.get_index(), addr.get_offset(), size);
         self.saved.iter().any(|s| overlaps(s, &probe))
             && !self.written.iter().any(|w| overlaps(w, &probe))
+    }
+
+    /// Is `addr`/`size` a register the function writes only with pops, none
+    /// directly after a push, and never pushes? Such a pop frees stack space:
+    /// GCC's `call f; pop edx` frees the call's argument and `-Os`'s
+    /// `pop edx; pop ecx` before `ret` frees the frame, so the register holds
+    /// whatever the slot held, not a value the function returns in it. A
+    /// `push 1; pop eax` sets its register and is not one.
+    pub fn is_cleanup_pop(&self, addr: &Address, size: i32) -> bool {
+        let Some(sp) = addr.get_space() else { return false };
+        let probe: RegLoc = (sp.get_index(), addr.get_offset(), size);
+        let mut pops = self.popped.iter().filter(|(p, _)| overlaps(p, &probe)).peekable();
+        pops.peek().is_some()
+            && pops.all(|(_, at)| !self.after_pushes.contains(at))
+            && !self.written_plain.iter().any(|w| overlaps(w, &probe))
+            && !self.saved.iter().any(|s| overlaps(s, &probe))
+    }
+
+    /// Record that an instruction that pushes a value falls through to `at`.
+    pub fn note_push_fallthrough(&mut self, at: u64) {
+        self.after_pushes.push(at);
     }
 }
 
@@ -156,6 +184,52 @@ fn reg_loc(data: &Funcdata, vn: VarnodeId) -> Option<RegLoc> {
     Some((addr.get_space()?.get_index(), addr.get_offset(), v.get_size()))
 }
 
+/// The register a single-register pop writes: the ops LOAD through the stack
+/// pointer, add the loaded width to it, and put the loaded value in one
+/// register, directly or through the instruction's temporary.
+fn popped_register(data: &Funcdata, ops: &[OpId], sploc: &RegLoc) -> Option<RegLoc> {
+    let get = |o: &OpId| data.obank().get(*o);
+    let load = ops.iter().filter_map(get).find(|o| {
+        o.code() == OpCode::CPUI_LOAD && o.get_in(1).and_then(|p| reg_loc(data, p)).is_some_and(|p| p == *sploc)
+    })?;
+    let out = load.get_out()?;
+    let width = data.vbank().get(out)?.get_size();
+    let advances = ops.iter().filter_map(get).any(|o| {
+        o.code() == OpCode::CPUI_INT_ADD
+            && o.get_out().and_then(|v| reg_loc(data, v)) == Some(*sploc)
+            && o.get_in(0).and_then(|v| reg_loc(data, v)) == Some(*sploc)
+            && o.get_in(1).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.is_constant() && c.get_offset() == width as u64)
+    });
+    if !advances {
+        return None;
+    }
+    if let Some(loc) = reg_loc(data, out) {
+        return Some(loc);
+    }
+    let tmp = vn_loc(data, out)?;
+    ops.iter().filter_map(get).find_map(|o| {
+        (o.code() == OpCode::CPUI_COPY && o.get_in(0).and_then(|v| vn_loc(data, v)) == Some(tmp))
+            .then(|| o.get_out().and_then(|v| reg_loc(data, v)))
+            .flatten()
+    })
+}
+
+/// Do the ops of one machine instruction push a value: store through the
+/// stack pointer and move it, without being a call (whose store is the
+/// return address)?
+pub fn pushes_value(data: &Funcdata, ops: &[OpId]) -> bool {
+    let Some(stackspc) = data.get_arch().manage().get_stack_space().cloned() else { return false };
+    let Ok(spreg) = stackspc.get_spacebase(0) else { return false };
+    let Some(spspace) = spreg.space.as_ref() else { return false };
+    let sploc: RegLoc = (spspace.get_index(), spreg.offset, spreg.size as i32);
+    let ops: Vec<_> = ops.iter().filter_map(|&o| data.obank().get(o)).collect();
+    !ops.iter().any(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+        && ops.iter().any(|o| {
+            o.code() == OpCode::CPUI_STORE && o.get_in(1).and_then(|p| reg_loc(data, p)) == Some(sploc)
+        })
+        && ops.iter().any(|o| o.get_out().and_then(|v| reg_loc(data, v)) == Some(sploc))
+}
+
 /// Record what the ops just emitted for one machine instruction say about
 /// saved-only registers (see the module docs).
 ///
@@ -177,6 +251,15 @@ pub fn observe_instruction(data: &mut Funcdata, ops: &[OpId]) {
             adjusts_sp = true;
         }
         written.push(loc);
+    }
+    let popped = popped_register(data, ops, &sploc);
+    let at = ops.first().and_then(|&o| data.obank().get(o)).map(|o| o.get_addr().get_offset());
+    let regs = data.kuna_pushed_registers_mut();
+    for w in written.iter().filter(|w| !overlaps(w, &sploc)) {
+        match (popped, at) {
+            (Some(p), Some(at)) if p == *w => regs.popped.push((p, at)),
+            _ => regs.written_plain.push(*w),
+        }
     }
 
     let mut saved: Vec<RegLoc> = Vec::new();

@@ -585,6 +585,14 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The extrapop every return of the function at the direct-call `entry`
+    /// takes, whether or not `option retpop` hands it to the solver; read only
+    /// where the callee is declared. See
+    /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared`].
+    fn query_declared_return_immediate_pop(&self, _entry: &Address) -> Option<int4> {
+        None
+    }
+
     /// The stack bytes the caller removes right after the direct call at
     /// `call_at`. See [`crate::p4_calls::kuna_calleepurge`].
     fn query_call_cleanup(&self, _call_at: &Address) -> u32 {
@@ -2241,6 +2249,10 @@ truncating the fall-through here"
                 insn_ops.push(next);
             }
             crate::kuna_retpushedhalf::observe_instruction(&mut self.data, &insn_ops);
+            if crate::kuna_retpushedhalf::pushes_value(&self.data, &insn_ops) {
+                let fallthrough = (curaddr + step as i64).get_offset();
+                self.data.kuna_pushed_registers_mut().note_push_fallthrough(fallthrough);
+            }
             if flowoverride == crate::overrides::flow_type::NONE {
                 super::kuna_atomicxadd::observe(&mut self.data, &insn_ops);
             }
@@ -3526,6 +3538,7 @@ truncating the fall-through here"
             fc.set_callee_arg_registers(self.env.query_call_arg_registers(&callee));
             fc.set_callee_purge(self.env.query_call_extra_pop(&callee));
             fc.set_callee_return_immediate(self.env.query_call_return_immediate_pop(&callee));
+            fc.set_declared_return_immediate(self.env.query_declared_return_immediate_pop(&callee));
             let call_at = self.data.obank().get(op).map(|o| o.get_addr().clone());
             if let Some(call_at) = call_at {
                 if crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc).extra_pop().is_some_and(|p| p > 4) {
@@ -3646,8 +3659,11 @@ truncating the fall-through here"
                         }
                     }
                     if self.env.msvc_locked_entry(&entry) {
+                        let evidence = crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc);
                         crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(
                             fc.proto_mut(),
+                            evidence,
+                            true,
                         );
                     }
                 }

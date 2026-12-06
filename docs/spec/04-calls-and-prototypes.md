@@ -5273,6 +5273,136 @@ reference in the caller, so the solver keeps such a call. A call to
 a call to `void observe(float,float)` keeps the cleanup the solver reads off the
 caller.
 
+A declaration states a parameter list, not what the callee's code does with the
+stack, so at a direct call whose callee's own returns prove its pop (the walk of
+`kuna_calleepurge.rs`, recorded on the call spec at flow) the proven pop is taken
+instead of the one the parameter list implies
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(resolve_declared_extra_pop)`). This matters for the parked pieces the DWARF pass
+gives a MinGW i386 PE's own functions: GCC's DWARF names no calling convention,
+so a `__cdecl` function is laid out under the default `__stdcall` model, and
+reading its three parameters as twelve popped bytes moves every later stack
+reference in the caller by twelve. A `memset` called on one of two paths that
+merge then leaves the merged block reading a `memcpy` source from a slot nothing
+wrote, and the outgoing arguments and return addresses of later calls print as
+stores into a local struct. The `ret` of such a callee proves a pop of 4, and the
+call takes it. A callee that itself calls an import (`call puts`, through its
+`jmp [IAT]` thunk) cannot be read that far: the import's pop is unknown, so a
+callee built without a frame pointer reaches its `ret` with the stack pointer
+known only as a range, and nothing is proven.
+
+The pop is therefore taken by the strength of what states it
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepurge.rs (PopEvidence)`),
+strongest first. *Proven*: the walk found the stack pointer exactly at its entry
+value at every return. *Return immediate*: every return the walk reaches adds the
+same amount (`ret` is 4, `ret 0xc` is 16), the walk followed every path, reached
+no `int3` and fell through into no other function, and the stack pointer at each
+return is imprecise only through calls the walk could not read. If the
+imprecision is the callee's own doing (`sub esp,eax`, a stack pointer loaded from
+memory, a return reached at a known offset other than entry), the callee is a
+stack mover and states nothing. *Declared*: what the parameter list implies.
+A proven pop is taken for every declaration. A return immediate is taken only for
+a declaration that names no convention, whose default-model layout says nothing
+about cleanup, and is read for it with `retpop` off as well
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepurge.rs (of_declared)`):
+the call then has a declared pop either way, so the solver guesses nothing
+more. A declaration that names its convention, `__stdcall` included, keeps its
+declared pop (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(resolve_declared_extra_pop)`). A callee whose returns disagree, or whose walk
+ran into an indirect jump (a return through a popped return address included),
+keeps the declaration's pop, and a model that states its own extrapop is left
+alone as before.
+
+A declaration that names no convention, for a callee that reads EAX, ECX or
+EDX before writing them, keeps its declared pop
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepurge.rs
+(of_declared_call)`). It lays the register parameters out on the stack: GCC
+passes a local function's arguments in registers (`regparm`), and with the
+callee's true pop those phantom slots line up with another call's outgoing
+arguments.
+
+A pop taken over a declaration then stays only where it leaves the caller's
+stack model exact
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(settle_declared_pops)`): every other call has a locked prototype that does
+not return, or whose pop its model, an import's or a pointer's declaration, an
+`extrapop` option, or its callee's agreeing returns state. Otherwise every
+call that took its callee's pop gets the declared one back. The solver's
+guesses for the other calls, and the arguments an undeclared callee reads,
+were made against the declared pops: a GCC frame writes outgoing arguments at
+fixed offsets, so one corrected pop among guessed ones moves where their
+arguments are read. In a MinGW function that calls `lstrcpyA` and `htons`
+through registers, `lstrcpyA` lost both its arguments, and a callee without
+debug information read the last two of its three as one. This is the rule
+`calleepurge` already applies to its own proven pops (`every_pop_settled`).
+A call through a register that its own block loads from an import's slot
+(gcc -O0's `mov eax,[__imp_X]; call eax`) counts as exact when the import's
+declaration, which `ActionDeindirect` gives it later, states its pop
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(declared_import_call)`, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
+(register_slot)`). Without it lua's -O0 `os_setlocale` gave
+`luaL_optlstring` its declared 20-byte pop back, while the slots `setlocale`
+reads had been judged under the returns' pops, and the call read
+`luaL_checkoption`'s `2` as its `locale`.
+
+With every pop right, a GCC frame's outgoing slots line up from one call to
+the next, and two readings of a variadic call depend on that. A stack slot
+past a locked variadic call's named parameters is not this call's argument
+when, on some path back from the call, its value reaches the call through an
+earlier call's INDIRECT and that call owns the slot: it is one of the earlier
+call's named stack parameters, or the earlier call is variadic too and the
+caller wrote the slot for it after the call before it
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs (stale)`). A
+call without a locked prototype owns nothing here. The walk reads the slot at
+its own offset through the wider ranges heritage joins it into, and both
+readings apply only in a function whose every pop is exact
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(every_pop_exact)`); where one pop is guessed, one path's slots can sit against
+another's and a slot the caller wrote would read as stale. lua's
+`luaO_pushfstring(L,"%s near %s",msg,tok)` after
+`luaO_pushfstring(L,"%s:%d: %s",buff,line,msg)` no longer reads the first
+call's fifth argument as its own, nor `lua_pushfstring(L," in main chunk")`
+an earlier call's third argument. And where heritage joins a
+slot past the named parameters with a named one into one range (an earlier
+call's `double` was written across both), the range yields a trial for each
+whole slot past the named ones, the SUBPIECE of the range
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/heritage.rs
+(guard_vararg_tail_input)`). Without it `luaL_error(L,"stack overflow
+(%s)",msg)` after `luaL_checkversion_(L,502.0)` lost `msg`, which overlaps the
+`double`'s upper half. The same join leaves a tail trial wider than a slot when the
+range lies wholly past the named parameters. `ActionParamDouble` splits such a
+trial at its low piece when its value is a PIECE of what the caller wrote
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs
+(split_tail_pieces)`), the first arm of upstream `ActionParamDouble` limited to
+a locked variadic call's tail: wine's `TRACE("%p, %p\n",iface,stream)`
+printed the two pointers as one `CONCAT44` once a later call's `double` joined
+their slots. The other way round, heritage refines a `double` or a 64-bit
+integer into two slot-sized writes when an earlier call's `double` covered one
+of its slots, and the call gets a trial per slot. `ActionParamDouble` joins two
+such adjacent tail trials back into one
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs
+(join_tail_halves)`), the join arm of upstream `ActionParamDouble`. Where the
+call's format is a constant, immutable printf string, its conversions decide
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs
+(format_layout)`): `%f`, `%g`, `%lld` and msvcrt's `%I64d` take 8 bytes, the
+join is made at those, and the split is not made inside them. The last named
+`char *` is read as a format only on evidence: the callee's name contains
+`printf`, or its declaration names the parameter `fmt` or `format`. An
+`execl`-style `vjoin("%lld",s,NULL)` walks a list of strings, and reading its
+first one as a format printed `s` and `NULL` as one 64-bit argument. A format
+that may name a long double (`%Lf`) is not read, since its size depends on the
+C library. Without a format to read, only consecutive pieces of one value
+(SUBPIECEs of it at consecutive offsets, of any size) join, and they do not
+split; a `%Lf` long double arrives as a 4-byte and a 6-byte piece. The slot
+rules (`stale`, the heritage guard, the split and the join) run only on x86-32
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs (lined_up)`),
+where callee pops decide whether the slots line up. On x86-64 every pop is known
+already, and joining a stack-passed long double's 8- and 2-byte pieces changed
+coreutils `human_readable` (`sprintf(buf,"%.1Lf",v14,v16)` at -O0).
+`mylog(0,"%f %d\n",s[k].d,k)` after `takes_d(k,s->d)` printed the `double` as
+`SUB84(s[k].d,0)` and its shifted high half, and `sprintf(buf,"%I64d|%d",x +
+1,a)` printed `x + 1` as two words.
+
 The same park is read a second time, at de-indirection. `ActionDefaultParams`
 runs once at the head of the function, when a `call dword ptr [IAT slot]` is
 still a CALLIND with no callee to ask about, so a parked signature reached such a
@@ -6452,6 +6582,29 @@ it pushed. What it cannot separate is a function that pushes an argument registe
 purely to preserve it across a call and pops it into a *different* register that
 it then returns; nothing local distinguishes that from the alignment idiom, and
 this rule reads it as maintenance.
+
+The same record holds the registers the function writes only with pops, none
+directly after a push, and never pushes
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_retpushedhalf.rs
+(is_cleanup_pop)`). Such a pop frees stack space: GCC frees a four-byte argument
+with `call f; pop edx`, and `-Os` frees its frame with `pop edx; pop ecx` before
+`ret`, so the register holds whatever the slot held. A returned high half in
+such a register is not placed, and neither is one read back from a stack slot
+that some call in the function takes as a named stack parameter, which the
+callee owns (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_returnuncomputed.rs
+(strip_uncomputed_return_piece)`). An old MinGW
+`std::messages::_M_convert_from_char` calls `std::string::string(this)`, pops
+`edx` and returns `this` in `eax`; once the constructor's pop is right, the
+popped `edx` is `this` as well and the function returned `CONCAT44(this,this)`
+as an `unsigned long long`. lua's regparm `check_next1`, whose `edx` is also
+written before the call, popped the slot that held `luaZ_fill(z)`'s argument
+and returned `CONCAT44(z,1)`. A `push 1; pop edx` sets its register and keeps
+its value. The rule is a heuristic and reads only the function itself: a
+hand-written `push ecx; call g; ...; pop edx; ret` whose caller reads EDX as
+the high half of a 64-bit result is the same instructions, and it loses that
+half and the parameter that fed it. No compiler output in the corpora has
+that shape, while Delphi's and GCC's 32-bit functions use it to free stack
+space, so the rule takes the common reading.
 
 #### (kuna) The register an epilogue pops to release the frame (`kuna_epiloguepop.rs`)
 

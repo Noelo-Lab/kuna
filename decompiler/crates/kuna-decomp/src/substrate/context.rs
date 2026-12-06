@@ -1290,6 +1290,9 @@ pub struct ArchContext {
     /// (kuna) The language is x86-64, whose float return is the low lane of
     /// `xmm0` (`p4_calls/kuna_floatlane.rs`).
     pub x64_float_lane: bool,
+    /// (kuna) The language is x86-32, where callee pops decide whether a GCC
+    /// frame's outgoing slots line up (`p4_calls/kuna_varargstale.rs`).
+    pub x86_32_slots: bool,
     /// (kuna) The language is x86-64 or AArch64, where every write of a
     /// general register's low 32 bits zeroes the rest
     /// (`p4_calls/kuna_wordreturn.rs`).
@@ -1920,6 +1923,7 @@ impl ArchContext {
             x64_syscall: crate::p2_lift::kuna_x64syscall::X64SyscallMode::Off, // x64syscall (Architecture::reset_defaults sets the shipped default: on)
             x64_syscall_memory_target: false,
             x64_float_lane: false,
+            x86_32_slots: false,
             zext_word_writes: false,
             x64_syscall_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
