@@ -95,8 +95,16 @@ fn remainder(data: &Funcdata, phi: OpId) -> Option<(VarnodeId, u32)> {
     if p.num_input() != 2 {
         return None;
     }
-    let join = p.get_parent()?;
     let ins = [p.get_in(0)?, p.get_in(1)?];
+    // Cheap reject first: one input a mask, the other a negation.
+    let code = |vn: VarnodeId| data.vbank().get(vn)?.get_def().and_then(|op| Some(data.obank().get(op)?.code()));
+    let is_neg = |c: Option<OpCode>| matches!(c, Some(OpCode::CPUI_INT_2COMP | OpCode::CPUI_INT_MULT));
+    let (c0, c1) = (code(ins[0]), code(ins[1]));
+    let and = Some(OpCode::CPUI_INT_AND);
+    if !(c0 == and && is_neg(c1) || is_neg(c0) && c1 == and) {
+        return None;
+    }
+    let join = p.get_parent()?;
     let sz = size(data, ins[0]);
     if !(1..=8).contains(&sz) || size(data, ins[1]) != sz || p.get_out().map(|o| size(data, o)) != Some(sz) {
         return None;
