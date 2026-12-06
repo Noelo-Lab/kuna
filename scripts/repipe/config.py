@@ -29,7 +29,7 @@ def state_dir() -> Path:
 
 
 def needs_dir() -> Path:
-    """The durable, COMMITTED backlog. No gate reads it (check_spec.py walks docs/spec/ only)."""
+    """The committed backlog."""
     return repo_root() / "docs" / "re-needs"
 
 
