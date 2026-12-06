@@ -2234,6 +2234,90 @@ default because the source often wrote the merged form as a ternary argument
 (`lua_pushstring(L, isint ? "integer" : "float")`), and the binary cannot tell
 the two apart.
 
+### tailmerge — one call for a tail call the compiler copied per path
+
+gcc `-O2` copies a function's final call into every block that reaches it, so
+`lock(p); if (a) f(p); else if (b) g(p); unlock(p);` compiles to three blocks
+that each end in `jmp unlock`. Each copy is its own exit, and the structurer
+printed `if (a) { f(p); unlock(p); return; }` and so on, one early return per
+copy. `decompiler/crates/kuna-decomp/src/p8_structure/kuna_tailmerge.rs
+(ActionTailMerge)` (`option tailmerge`, default `on`) joins the copies before
+anything else sees them. It runs once in the start group, after
+`chkstkdarwin` and before `ActionNormalizeSetup`, `ActionExtraPopSetup` and
+`ActionFuncLink`, on the raw p-code (heritage pass 0): a call there has only
+its fspec input, and the flow has left a recovered tail call as a block ending
+in a direct `CALL` whose one successor holds only the `RETURN` planted at the
+same address. Sites with the same callee and the same constant `RETURN` inputs
+(no inline, inject or no-return callee) form a group. The `RETURN` block of the
+lowest-addressed site takes its own `CALL` at its head; every other site's
+`CALL` and `RETURN` are destroyed, its call spec removed, and its block's edge
+moved to that `RETURN` block, whose orphaned copies the unreachable sweep
+removes. Heritage then joins each argument register at the new merge point
+with a MULTIEQUAL, so the paths meet before one call: `if (a) f(p); else if
+(b) g(p); unlock(p);`. The same `jmp` runs on whatever state reaches it, so
+the program is unchanged. The removed sites' `tail-call` warnings are dropped
+(`Funcdata::kuna_drop_tail_call_warning`, and `drain_pipeline_comments` for
+the ones flow already published), so the merged call carries one.
+
+The binary cannot say whether the source wrote one call after the join or one
+in each branch, but the arguments are strong evidence: a source that passes
+different arguments on each path (`if (c) report(p, 1); else report(q, 7);`)
+almost always wrote the calls apart. So under `on`,
+`kuna_tailmerge.rs (ActionTailMergeSplit)` revisits each merged call in the
+`returnsplit` group, after `returndup calls`, once prototype recovery has
+settled its inputs (its call spec has no input trial left to score, and every
+input's space has been heritaged; an INDIRECT in the block that creates what a
+void callee leaves in a return register does not hold it back). An argument that is a MULTIEQUAL of the join
+is first compared with the MULTIEQUALs of globals in the same block: when, edge
+by edge, its input is the global's input or one is a COPY of the other, the
+argument is that global's value at the join and the call reads the global
+instead (`if (!table) table = make(8); add(v, table);`). When the call still
+reads (directly or through at most four in-block ops) a MULTIEQUAL that is not
+a global's value, the callee goes into the function's overrides
+(`Override::set_tail_merge_apart`) and the function restarts; on the re-flow
+`ActionTailMerge` skips that callee, so its copies print exactly as under
+`off`. Every merged call settled at that point is checked before the restart,
+so the callees to keep apart share one restart of the function's budget of
+eight.
+
+A join the check cannot read is kept apart the same way: one with more than
+16 predecessors, another call or a branch, or an argument whose chain of
+in-block ops runs deeper than four or past 48 ops, or reaches a Varnode
+heritage never wrote. The merge stays only where every path is shown to pass
+the same arguments, since a merged variadic call there keeps only the
+arguments its trials agree on and drops those only some paths pass (bash
+`print_redirection`'s `cprintf ("%d<&%d", ...)`). The check counts only the
+ops it follows back from the call, so the MULTIEQUAL and INDIRECT each global
+leaves in the join cost nothing: bash `initialize_traps` updates many globals
+before its no-argument tail call and keeps the merge.
+
+A trial dropped before that check runs leaves no input to read, so it is
+caught earlier. At the top of `ActionActiveParam`,
+`kuna_tailmerge.rs (keep_apart_dropped_trials)` takes each merged call's
+unscored input trials. For one that reads a MULTIEQUAL of the join and that
+the one verdict over the join (`AncestorRealistic` from the call) fails, it
+scores each incoming value as that path's own call would: `AncestorRealistic`
+from that MULTIEQUAL input, read for the call, then `ancestorOpUse`. When one
+path's value would be an argument and another's is unrealistic (clobbered by
+an earlier call), the trial would fail on every path and the merged call
+would lose the argument (`if (k) { printf(fmt, x, y + 1); return; } prep();
+printf(fmt, x);` printed `__printf_chk(1,a0,a1)`). So the callee is kept
+apart and the function restarts at once. A path whose value is the
+function's own untouched input never counts as dropping it: the verdict over
+the join already takes such a value as realistic (`if (a) f(); unlock(p);`
+stays one call). At a variadic call that path counts as passing it when
+`ancestorOpUse` accepts the declared input, as `kuna_varargforward.rs` does for
+one call: `if (k) { fprintf(f, fmt, x); return; } prep(); fprintf(f, fmt);`
+keeps `x`, and a `printf` keeps the double it was handed in `xmm0`. `all`
+skips both checks and keeps every merge, with that loss.
+`tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock, two calls
+with different arguments and a lazily created global under each value, ten
+callees kept apart in one restart, eighteen variadic copies behind a wide
+join, a variadic argument only one path passes, a no-argument call behind
+sixteen global updates, a function declared to return what its void tail
+callee leaves in `rax`, an unlock one path reaches with its input untouched,
+and two variadic calls only one path hands a declared input.
+
 ### orchain — the split that must not happen (decbench)
 
 `returndup` is right about a *guard clause* and wrong about the *operand chain

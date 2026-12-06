@@ -500,6 +500,11 @@ pub struct Funcdata {
     /// `(comment_type, placement_address, text)`; the function address is
     /// `baseaddr`.
     pending_comments: Vec<(kuna_base::types::uint4, Address, String)>,
+    /// (kuna `tailmerge`) The tail-call sites whose call was merged into
+    /// another site's; the drive drops their published `tail-call` warnings.
+    pub(crate) kuna_tailmerge_dropped: Vec<Address>,
+    /// (kuna `tailmerge`) The surviving CALL of each merge, for the argument check.
+    pub(crate) kuna_tailmerge_calls: Vec<OpId>,
     /// (kuna `structsynth`) Did the last `ActionInferTypes` pass reach the
     /// lattice fixpoint -- i.e. run a full propagation that changed nothing?
     ///
@@ -1019,6 +1024,8 @@ impl Funcdata {
             stack_frame_published: None,
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
+            kuna_tailmerge_dropped: Vec::new(),
+            kuna_tailmerge_calls: Vec::new(),
             kuna_infertypes_settled: false,
             kuna_headless: None,
             kuna_call_target_types: std::collections::HashMap::new(),
@@ -2580,6 +2587,22 @@ impl Funcdata {
     pub fn delete_call_spec(&mut self, index: int4) {
         self.affecting_ops_changed();
         self.qlst.remove(index as usize);
+    }
+
+    /// (kuna `tailmerge`) Remove `op`'s call spec without recording a dropped
+    /// call: the merged call still runs, through another site.
+    pub(crate) fn kuna_forget_call_specs(&mut self, op: OpId) {
+        if let Some(idx) = self.qlst.iter().position(|fc| fc.get_op() == op) {
+            self.affecting_ops_changed();
+            self.qlst.remove(idx);
+        }
+    }
+
+    /// (kuna `tailmerge`) Drop the recovered-tail-call warning planted at `ad`,
+    /// whether still buffered or already published by the drive.
+    pub(crate) fn kuna_drop_tail_call_warning(&mut self, ad: &Address) {
+        self.pending_comments.retain(|(tp, a, txt)| !is_tail_call_warning(*tp, a, txt, ad));
+        self.kuna_tailmerge_dropped.push(ad.clone());
     }
 
     /// Remove the call spec associated with the given CALL op (C++
@@ -4995,6 +5018,8 @@ impl Funcdata {
     /// (`stackalloc`) until a later pass re-proves or withdraws it.
     pub fn clear(&mut self) {
         self.kuna_atomic_xadds.clear();
+        self.kuna_tailmerge_dropped.clear();
+        self.kuna_tailmerge_calls.clear();
         self.ppc32_pic_calls.clear();
         self.kuna_noreturn_notes.clear();
         self.kuna_regnarrow_runs = 0;
@@ -7691,4 +7716,9 @@ mod tests {
         assert!(!fd.varnode_partial_copy_shadow(low8, low16, 8));
         assert!(!fd.varnode_partial_copy_shadow(low8, zero16, 8));
     }
+}
+
+/// (kuna `tailmerge`) Is this the `tailcalljump` warning planted at `ad`?
+pub(crate) fn is_tail_call_warning(tp: kuna_base::types::uint4, a: &Address, txt: &str, ad: &Address) -> bool {
+    tp == crate::architecture::comment_type::warning && a == ad && txt.contains(": recovered tail call -> introduced call to ")
 }
