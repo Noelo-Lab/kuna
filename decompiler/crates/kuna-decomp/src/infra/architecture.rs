@@ -441,6 +441,8 @@ pub struct Architecture {
     /// (kuna `callerreads`) Every direct call the Listing walked, as `(callee
     /// entry, address the call returns to)`, sorted. Empty without the Listing.
     pub kuna_call_returns: Vec<(u64, u64)>,
+    /// Decoded raw Thumb calls and their uniquely owned caller instructions.
+    pub kuna_raw_thumb_call_returns: crate::kuna_callerreads::RawThumbCallReturns,
     /// (kuna `boolbyte`) Offer `bool` as a `getLocalType` candidate for a byte
     /// whose every read is a truth test.  Implementation:
     /// [`kuna_boolbyte`](crate::p5_types::kuna_boolbyte).
@@ -1926,9 +1928,9 @@ pub struct Architecture {
     /// byte-identical (real-ELF path only). Default **on** (DIV-19).
     pub analysis_noreturn_reach: bool,
     /// (kuna, Ghidra-gap) `call error(nonzero,…)` call-site addresses whose fall-through
-    /// the decompile stage must prune (as `CALL_RETURN` flow overrides). Populated at the
+    /// flow ends with a no-return halt. Populated at the
     /// analysis commit from `AnalysisOutput::no_fallthru_calls` (empty unless `listing` +
-    /// `noreturn_known` are on); read by `decompile-all` per function. glibc `error()`
+    /// `noreturn_known` are on); read during call setup. glibc `error()`
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,
@@ -2565,6 +2567,7 @@ impl Architecture {
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
             kuna_call_returns: Vec::new(),
+            kuna_raw_thumb_call_returns: Default::default(),
             bool_byte: true, // (kuna) option boolbyte; reset_defaults sets the shipped default
             arm_constant_shift: crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off,
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default

@@ -1720,7 +1720,7 @@ $ kuna functions fw.bin --json --raw-image \
 `decompile-all` decompiles the discovered inventory, not just the seed. `--addr`
 still does both, so it remains the way to narrow a raw run to named addresses.
 A function no direct call reaches and no seed names is still undiscovered;
-`--define-function` asserts it. Named `--functions`, section-relative selectors,
+`--define-function` or `--assert function` declares it. Named `--functions`, section-relative selectors,
 `--slice`, `--summary`, and `--reachable-from` are rejected. `decompile-graph`,
 `xrefs`, and `strings` still require object metadata. A headerless file used
 without `--raw-image` reports the required raw-image command shape, including when its first byte is
@@ -1729,6 +1729,11 @@ console filenames preserve paths containing whitespace; the interactive spelling
 is `load raw <target> <base> <entry[,entry...]> <filename>`, where the target may
 be quoted too, as the DOS target needs: `load raw "x86:LE:16:Real Mode:default"
 0x0 0x70 dazzle.exe`.
+
+On raw Thumb, an unconditional direct call whose decoded caller reads `r0`
+can help recover the wrapper's return value even when only the wrapper is
+selected. A call found only by the sweep is not evidence, and explicit
+prototypes and bounds still take precedence.
 
 **Failure contract (DIV-45).** A function whose decompile pipeline aborts is
 *loud*:
@@ -2401,7 +2406,17 @@ sectionless ELF; a corrupt one the loader recovers from the program headers) is 
 against its executable load segments instead, so the last entry of a segment runs to
 the end of that segment rather than to the end of a `.text` — looser, but still an
 upper bound, where every entry used to report `0` and `--min-size 1` discarded the
-whole binary. An MS-DOS executable or a `--raw-image` x86 real-mode program has no
+whole binary.
+
+On a 32-bit ARM raw image, a complete decoded walk can shorten the clip to
+the last reached instruction inside it, including any gaps. The extent also
+includes the literal pool bytes (and their preceding padding) that the function
+loads or addresses, up to the clip. An unresolved path or an exhausted walk
+budget keeps the clip. Mapped entry-only declarations can get the same
+measurement without seeding the ordinary function inventory. Explicit
+extents take precedence.
+
+An MS-DOS executable or a `--raw-image` x86 real-mode program has no
 section table, and its one CODE range is the whole load module, data segments
 included, so there the extent ends where the function's flow does: from the entry to
 the end of the last instruction reached from it before the next entry, calls not

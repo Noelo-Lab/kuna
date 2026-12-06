@@ -93,7 +93,7 @@ that only ever overwrites an engine `sub_*`/`func_*`/`FUN_*`/`LAB_*` placeholder
 kinds are not installed globally: DWARF stack locals are parked per function and
 re-seeded into each freshly-rebuilt `Funcdata`'s `ScopeLocal` at decompile time (the
 `map addr`/`seed_mapped_symbols` path), and the `error(nonzero,…)` call-site list is
-stashed on the `Architecture` for the per-function flow override (§1.7).
+stashed on the `Architecture` for the call-site no-return check (§1.7).
 
 The console dispatcher in `decompiler/crates/kuna-console/src/engine.rs
 (bootstrap_from_file)` releases its format-probe buffer before entering the
@@ -3066,6 +3066,49 @@ pointer slot the zero exists for, and choosing a segment for it would hand a bod
 to exactly those. The analyzer tier already degrades this way for entry point
 discovery, which is where the shape comes from.
 
+(kuna) **On a 32-bit ARM raw image the extent ends where the function's flow
+and its literal pool do** (always on;
+`decompiler/crates/kuna-analysis/src/listing/kuna_rawextent.rs (measure)`). The
+one synthetic CODE range contains both code and data. Using instruction
+lengths and successors already retained by the raw `PARTITION_ONLY` Listing,
+the walk follows direct branches and fall-throughs, including paths that leave
+the clip and come back. A call contributes its continuation, not its callee.
+A completed walk ends at the last reached instruction inside the clip,
+including any gaps. An unresolved jump (even with a known conditional skip),
+a missing or truncated instruction, or a successor outside the mapped bytes
+keeps the clip, as do the per-entry limit of 16,384 visits and the shared limit
+of four times the Listing's decoded instruction count.
+
+A measured end then extends over PC-relative references made by the
+function's reached instructions before that end. A load or `adr` address at
+or past the end, within 8 KiB of its instruction, retains the literal and its
+preceding alignment padding, capped at the clip. A 16-bit Thumb `ldr` or
+`adr` is read directly from its encoding; a 32-bit candidate is lifted again
+and used only if its decoded length agrees with the Listing. The p-code
+reader handles direct memory operands and constant address arithmetic for
+loads such as `vldr`, `ldrd`, `ldrh`, `ldrsh` and `ldrsb`. Only a recognized
+PC-relative `adr` encoding can turn a constant assignment into a reference:
+the `adr` ahead of `ldrd` retains up to a doubleword, but a `mov` immediate
+does not count even if its value is mapped. A shared pool can include
+undiscovered code between the function and the pool; an exception landing
+pad with no decoded path to it is not itself evidence for a larger extent.
+Other raw architectures keep the clip except x86 real mode, and object-backed
+extents are unchanged.
+
+The pool-aware trim in [PR #1897](https://github.com/Noelo-Lab/kuna/pull/1897#issuecomment-7329325524)
+increased exact ELF symbol-size matches from 16,829 to 18,869 of 19,110
+functions across 16 raw ARM firmware images. In a separate comparison of this
+split against main `b71f54cba`, the entry sets were identical on Debian 12
+armhf `ldconfig` text and QEMU ARM U-Boot 2023.01 under either explicit ISA.
+The median of three warm single-CPU runs ranged from 3.3% faster to 3.5%
+slower in the Cargo test profile.
+
+After the ordinary ARM32 partition, a mapped entry-only `--define-function`
+or `--assert function` declaration can be walked privately to measure its
+natural extent. The declaration does not seed ordinary discovery, add other
+entries, or publish context changes. The ordinary declaration replay still
+installs its name in order, and a declared end overrides measurement.
+
 (kuna #1288) **On an x86 real-mode raw image the extent ends where the function's
 flow does** (always on;
 `decompiler/crates/kuna-analysis/src/listing/kuna_rawextent.rs (measure)`). An
@@ -3110,11 +3153,8 @@ bounded by it, so the C is unchanged. Over 72 DOS executables (MS-DOS 1.25 to
 4.0 tools, FreeDOS, DAZZLE) 3,112 of 7,956 functions shrink, none grows, and
 965,898 bytes are no longer attributed to a function whose flow reaches none of
 them; for every shrunk function, no address of the decompiler's own p-code for
-it lies between the new end and the clip. It is x86 real mode only: an image with a section table
-already says which bytes are code (over stripped x86-64 ELF the clip's overshoot
-is alignment padding, 694 of 1,093 functions; MSVC lays a switch table out after
-its function in `.text`, and ARM a literal pool, both bytes of the function), and
-another raw language would need its own table and literal-pool readers.
+it lies between the new end and the clip. The DOS exit and indirect-table rules
+are specific to x86 real mode.
 
 (kuna `coverage`) **A decompile reports the exact body beside the bound**
 (always on; `decompiler/crates/kuna-console/src/kuna_coverage.rs (output_ranges)`).
@@ -12316,6 +12356,19 @@ Known no-return stub (`exit`, `abort`, `__stack_chk_fail`) no-return, then the
 stub in front of that one, and so on. Ordinary imports such as `memcpy`,
 `fopen64` and `pthread_once` then truncated every caller at the call.
 
+An x86 ELF near indirect call or tail jump can reach a Known no-return import
+through a protected `GLOB_DAT` slot. Both propagation rules check the encoded
+memory operand against the import slot. On x86-64, a RIP-relative displacement
+moves with its slot. A fixed executable may also address its slot directly.
+An absolute reference in a shared image, a register-relative operand, or a
+writable slot leaves the transfer unresolved. Only a proven slot jump is
+exempt from the strict rule's computed-jump refusal. A static skip edge on a
+predicated indirect jump leaves its taken target unknown. A symbol-bound GOT or PLT slot in an
+x86 shared image can select a different implementation of a default-visible
+function. Such a call retains the symbol's name. Inferring a global no-return
+prototype from that definition's body could discard live code after the call,
+so both discovery and propagation skip its entry. Explicit no-return facts still apply.
+
 The deferred analysis commit also seeds the Listing from function symbols already
 marked no-return, including `option noreturn <name>` applied before `read symbols`.
 These explicit facts must reach propagation before caller flow is constructed;
@@ -12331,27 +12384,22 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
 
 - **The `error(nonzero,…)` value rule** (DIV-16, under `noreturn_known`): glibc `error()`
   and `error_at_line()` exit when `status != 0` but return for `status == 0`, so
-  `error` can never be a Known name. The recognizer resolves the `error` entry
-  addresses, then per call site backward-scans the straight-line predecessors for
-  the defining write of the first integer-argument register (x86-64 SysV
-  `EDI`/`RDI`): only a literal `MOV` of a nonzero constant accepts; `XOR EDI,EDI`,
-  any non-constant definition, an intervening call or branch all reject — a false
-  positive would delete live caller code. A qualifying *tail* call concludes the
-  wrapper no-return (GNU `pfatal_with_name`), and independently *every* qualifying
-  call site is emitted as a `no_fallthru_calls` fact that the drivers apply as a
-  per-site CALL_RETURN flow override
-  (`decompiler/crates/kuna-cli/src/decompile_all.rs`) — the fall-through prune that
-  stops the flow-follower from absorbing the next function.
+  the recognizer matches the exact ELF names on x86-64 SysV. A direct call to
+  the function or its PLT entry, or a call through its proven import slot,
+  requires a reaching literal definition of EDI or RDI with a nonzero low
+  32-bit word. Each predecessor must fall through directly, within the
+  function, with no other incoming control-flow edge. The scan stops at
+  partial writes, calls, branches, and instructions whose writes it cannot
+  account for, including secondary and implicit register destinations.
+  It passes x87 instructions and vector instructions whose destination is a
+  vector register or memory, so a floating argument stored after the status
+  does not hide it. A vector instruction with a general destination stops the
+  scan, because the EVEX `VPEXTRB`/`VPEXTRW` decoders display the wrong general
+  register. A qualifying tail call can conclude a wrapper no-return. At a
+  qualifying call site, flow inserts the same no-return halt used for a known terminal
+  callee. Only this call's prototype receives the site fact. The enclosing
+  function derives its return value from its reachable returns.
 
-  These scans read through a borrowed view of the existing Listing, bounded to
-  `[function entry, next function entry)`, instead of copying each function's
-  instructions into temporary collections. The strict call-site scan keeps its
-  address-order predecessor rule: a gap between decoded instructions does not by
-  itself stop the scan, but instructions from the preceding function are out of
-  bounds. The reachability scan keeps the stricter straight-line rule from its
-  former predecessor window: every step must have an explicit fall-through to
-  the next instruction, so a gap breaks the argument proof. Both reject an
-  intervening call, branch, or terminal instruction before accepting a constant.
 - **CFG reachability** (`noreturn_reach`, DIV-19; the
   `targetOnlyCallsNoReturn` rule of Ghidra's discovered analyzer,
   `function_reaches_only_noreturn`): the tail rule is a subset — it cannot conclude

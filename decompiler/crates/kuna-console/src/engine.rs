@@ -675,10 +675,8 @@ pub struct ConsoleProgram {
     /// (kuna `mzsweep`) An MS-DOS executable's relocated module and relocation
     /// words, the evidence its raw-image call sweep reads.
     mz_evidence: Option<kuna_analysis::listing::kuna_mzsweep::MzEvidence>,
-    /// (kuna #1288) An x86 real-mode raw image's flow ends, entry VMA ->
-    /// exclusive end (`kuna_rawextent`): what bounds [`crate::funcextent`]'s
-    /// clip where the one CODE range holds the program's data too. `None` on
-    /// every other image.
+    /// Proven raw-image flow ends, entry VMA -> exclusive end (`kuna_rawextent`).
+    /// They shorten the inventory clip on ARM32 and x86 real-mode raw images.
     flow_ends: Option<BTreeMap<u64, u64>>,
     data_name_aliases: HashMap<String, u64>,
     /// (kuna) **Caller-declared function extents**, entry VMA → byte size — what
@@ -2599,6 +2597,13 @@ impl ConsoleProgram {
         self.declared_extents.get(&vma).copied().unwrap_or(UNBOUNDED_SIZE)
     }
 
+    /// Borrow the driver and its declared bounds together for an isolated callee probe.
+    pub(crate) fn arch_and_declared_extents(&mut self) -> (&mut Architecture, impl Fn(u64) -> int4 + '_) {
+        let extents = &self.declared_extents;
+        let arch = self.arch.base_mut().expect("ConsoleProgram: Architecture base present after bootstrap");
+        (arch, move |vma| extents.get(&vma).copied().unwrap_or(UNBOUNDED_SIZE))
+    }
+
     /// Is any function extent declared for this program?  Cheap enough to gate a
     /// per-entry lookup in the inventory bulk pass.
     pub fn has_declared_extents(&self) -> bool {
@@ -3135,7 +3140,12 @@ impl ConsoleProgram {
         }
     }
 
-    fn raw_discovery(&self, code_space: &Rc<AddrSpace>, for_fid: bool) -> RawDiscovery {
+    fn raw_discovery(
+        &self,
+        code_space: &Rc<AddrSpace>,
+        for_fid: bool,
+        mut assertion_roots: BTreeSet<u64>,
+    ) -> RawDiscovery {
         let exec = subtract_spans(
             self.sections()
                 .into_iter()
@@ -3148,6 +3158,7 @@ impl ConsoleProgram {
         );
         let seeds: Vec<u64> =
             self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
+        assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
         let arch = self.arch();
         let translate = arch.translate();
         // Keep speculative discovery from changing the context used to hash an
@@ -3159,7 +3170,7 @@ impl ConsoleProgram {
             }
         }
         kuna_analysis::listing::kuna_rawdiscover::discover(
-            arch, translate, code_space, &exec, &seeds, self.mz_evidence.as_ref(),
+            arch, translate, code_space, &exec, &seeds, assertion_roots, self.mz_evidence.as_ref(),
         )
     }
 
@@ -3172,7 +3183,7 @@ impl ConsoleProgram {
         }
         let code_space = self.analysis_code_space.as_ref()
             .ok_or_else(|| KunaError::lowlevel("no pending raw code space"))?;
-        self.raw_discovery(code_space, true).listing
+        self.raw_discovery(code_space, true, BTreeSet::new()).listing
             .ok_or_else(|| KunaError::lowlevel("no pending raw entries to discover"))
     }
 
@@ -3189,7 +3200,10 @@ impl ConsoleProgram {
     /// (kuna #1288) The DOS exits of a real-mode image are parked for the flow,
     /// and the functions they make no-return are returned for the caller to
     /// mark once the entries are installed.
-    fn discover_raw_entries(&mut self) -> Vec<kuna_analysis::pass::NoReturnFact> {
+    fn discover_raw_entries(
+        &mut self,
+        flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
+    ) -> Vec<kuna_analysis::pass::NoReturnFact> {
         let Some(code_space) = self.analysis_code_space.clone() else {
             return Vec::new();
         };
@@ -3201,11 +3215,24 @@ impl ConsoleProgram {
         } else {
             None
         };
-        let found = self.raw_discovery(&code_space, fid_db.is_some());
-        if let (Some(listing), Some(path)) = (found.listing, fid_db) {
-            let mut out = kuna_analysis::fid::FidPass::run_raw(self.arch(), &listing, &path);
-            out.sanitize_names(kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode());
-            self.pending_analysis.push(("fid", out));
+        let assertion_roots = if is_arm32_language(&self.arch().archid) {
+            crate::assertions::raw_extent_roots(self, flags)
+        } else {
+            BTreeSet::new()
+        };
+        let found = self.raw_discovery(&code_space, fid_db.is_some(), assertion_roots);
+        if let Some(path) = fid_db {
+            // Entry-only ARM32 declarations consume the partition for their
+            // extents; FID then hashes the ordinary partition, as `fid query` does.
+            let listing = match found.listing {
+                Some(listing) => Some(listing),
+                None => self.raw_discovery(&code_space, true, BTreeSet::new()).listing,
+            };
+            if let Some(listing) = listing {
+                let mut out = kuna_analysis::fid::FidPass::run_raw(self.arch(), &listing, &path);
+                out.sanitize_names(kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode());
+                self.pending_analysis.push(("fid", out));
+            }
         }
         let known: BTreeSet<u64> = self.pending_synthetic_entries.iter()
             .map(|addr| addr.get_offset())
@@ -3217,7 +3244,9 @@ impl ConsoleProgram {
             self.pending_synthetic_entries.push(Address::new(Rc::clone(&code_space), vma));
         }
         self.flow_ends = found.flow_ends;
-        self.arch_mut().dos_exit_sites = found.dos_exits.sites;
+        let arch = self.arch_mut();
+        arch.dos_exit_sites = found.dos_exits.sites;
+        arch.kuna_raw_thumb_call_returns = found.call_returns;
         found.dos_exits.noreturn
     }
 
@@ -3246,6 +3275,16 @@ impl ConsoleProgram {
     /// below. Fast inventory or an explicit Rust profile request can also need
     /// this Listing while the ordinary Listing-consumer gates remain off.
     pub fn commit_pending_analysis(&mut self) -> KunaResult<()> {
+        self.commit_pending_analysis_with_raw_extent_roots(&mut std::iter::empty())
+    }
+
+    /// Commit, using declared ARM32 raw entry points only to measure otherwise
+    /// unknown natural extents. The caller still applies its declarations
+    /// after commit, in the normal order.
+    pub fn commit_pending_analysis_with_raw_extent_roots(
+        &mut self,
+        flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
+    ) -> KunaResult<()> {
         let _load = self.arch().load_scope();
         let rust_profile_request = self.rust_profile_request.take();
         let apply_rust_names = std::mem::take(&mut self.rust_profile_apply);
@@ -3259,7 +3298,7 @@ impl ConsoleProgram {
             // `object::File`. Discover the rest first, so the entries it finds
             // are named and installed by the same loop.
             let dos_noreturn = if self.container == ProgramContainer::Raw {
-                self.discover_raw_entries()
+                self.discover_raw_entries(flags)
             } else {
                 Vec::new()
             };
@@ -6555,7 +6594,7 @@ fn commit_analysis_output(
     }
 
     // 3a'. (kuna, Ghidra-gap) Stash the `call error(nonzero,…)` prune list on the arch
-    //      so `decompile-all` applies CALL_RETURN flow overrides per function (prunes the
+    //      so flow applies a site-local no-return halt (prunes the
     //      fall-through Ghidra also prunes). Empty unless the Listing + `noreturn_error`
     //      are on, so the datatest/console parity paths (no Listing) are unaffected.
     if !out.no_fallthru_calls.is_empty() {
