@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6366,
-    6366
+    6371,
+    6371
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3220,6 +3220,11 @@
     "data:SLOTDEINDIRECT #6: i386 __cdecl free through ESI takes one argument per call",
     "data:SLOTDEINDIRECT #7: the second free reads the second parameter",
     "data:SLOTDEINDIRECT #8: a call that pushes two of four declared arguments keeps its two",
+    "data:SMODPOW2 THUMB #1: an it pl; rsbpl of the masked negation prints as the remainder",
+    "data:SMODPOW2 THUMB #2: the remainder of an offset dividend",
+    "data:SMODPOW2 THUMB #3: a negate taken for the wrong sign or of another mask keeps its branch",
+    "data:SMODPOW2 THUMB #4: only those three are remainders",
+    "data:SMODPOW2 THUMB #5: a byte stored from the remainder of its own sum",
     "data:SPARC call gap: the hidden caller's frame is recovered by AIF",
     "data:SPARC call gap: the previous call does not consume the next frame",
     "data:SPARC call roles: actual callee is discovered",
