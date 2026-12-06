@@ -119,6 +119,32 @@ impl PopEvidence {
             (None, None) => PopEvidence::Unknown,
         }
     }
+
+    /// The evidence the callee's own code gives for call spec `fc` whose
+    /// callee is declared: [`Self::of_call`], with the pop every return takes
+    /// read whether or not `option retpop` records it for the solver.
+    pub fn of_declared(fc: &crate::fspec::FuncCallSpecs) -> PopEvidence {
+        match (fc.callee_purge(), fc.declared_return_immediate()) {
+            (Some(ep), _) => PopEvidence::Proven(ep),
+            (None, Some(ep)) => PopEvidence::ReturnImmediate(ep),
+            (None, None) => PopEvidence::Unknown,
+        }
+    }
+
+    /// [`Self::of_declared`] for a declaration that can take it (`named` when
+    /// it states its convention); [`Self::Unknown`], so the declared pop
+    /// stays, for a callee that reads EAX, ECX or EDX before writing them
+    /// under a declaration that names no convention. Such a declaration lays
+    /// the register parameters (GCC's `regparm` for a local function, a MinGW
+    /// `__thiscall` member) out on the stack, where no caller writes them, and
+    /// with the callee's true pop those slots line up with another call's
+    /// arguments.
+    pub fn of_declared_call(fc: &crate::fspec::FuncCallSpecs, named: bool) -> PopEvidence {
+        if !named && fc.callee_arg_registers() > 0 {
+            return PopEvidence::Unknown;
+        }
+        PopEvidence::of_declared(fc)
+    }
 }
 
 /// The extrapop (`4 + purge`) of the direct call target `entry`, when the

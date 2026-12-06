@@ -644,8 +644,11 @@ impl Action for ActionDefaultParams {
                     }
                 }
             } else if arch.callee_proto_model(data.get_call_specs(i).get_entry_address()).is_some() {
+                let evidence = crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(data.get_call_specs(i));
                 crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(
                     data.get_call_specs_mut(i).proto_mut(),
+                    evidence,
+                    true,
                 );
             }
             if let Err(error) = crate::kuna_callmechanisms::apply_return(data, i) {
@@ -653,6 +656,9 @@ impl Action for ActionDefaultParams {
                 return 0;
             }
         }
+        // (kuna) `calleeprotostack`: a pop callee evidence gave a declared
+        // callee stays only where every pop in the function is then exact.
+        crate::p4_calls::kuna_calleeprotostack::settle_declared_pops(data);
         // (kuna) `msvcbyval`: size an MSVC `__cdecl` import's by-value class at
         // each call, now that every call's pop is known.  See
         // [`crate::p4_calls::kuna_msvcbyval`].
@@ -1242,7 +1248,11 @@ impl Action for ActionParamDouble {
         }
         Some(Box::new(ActionParamDouble { base: self.base.clone() }))
     }
-    fn apply(&mut self, _data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+    fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+        // (kuna) `varargstale`: both arms below, for the variadic tail of a
+        // locked call in a function whose every pop is exact.
+        self.base.count += crate::p4_calls::kuna_varargstale::split_tail_pieces(data);
+        self.base.count += crate::p4_calls::kuna_varargstale::join_tail_halves(data);
         // C++ coreaction.cc:1641 — ActionParamDouble::apply. Over each call spec:
         //   - when fc->isInputActive(): walk active trials; for a checked,
         //     stack-relative, PIECE-written trial, splitTrial + reorder op inputs
@@ -1259,6 +1269,7 @@ impl Action for ActionParamDouble {
         // `Funcdata::funcp` (the empty `context::FuncProto` placeholder, not the
         // real `fspec::FuncProto`).  Deferred (count stays 0).  `isDoublePrecisOn`
         // IS realized on `Funcdata` but is only a guard for the stubbed work.
+        // Only the kuna arm above runs.
         0
     }
 }
