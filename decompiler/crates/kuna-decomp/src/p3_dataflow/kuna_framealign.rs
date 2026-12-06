@@ -2,19 +2,21 @@
 //!
 //! Upstream gave the stack-pointer input a non-zero mask with its low byte
 //! clear, so any rounding of a stack address to 256 bytes or less folded into
-//! a frame offset. That is false for a buffer rounded up inside the frame,
-//! `(sp + 0x3f) & -0x40`, while the stack pointer keeps its own value. The input
-//! now has the alignment the call guarantees ([`entry_alignment`]), and the AND
-//! rules take the 256-byte reading ([`and_operand_nz_mask`]) only for an AND
-//! that realigns the frame ([`record`]): a prologue's `and rsp,-0x40`, after
-//! which every frame offset is measured from the realigned pointer. That reading
-//! keeps loads and stores consistent but gives a false constant to the
-//! difference of the entry and the realigned stack pointer (`rbp - rsp`), so a
-//! function that computes it keeps the mask.
+//! a frame offset. That is false for a buffer rounded up inside the frame by a
+//! runtime size, `(sp - n + 0x3f) & -0x40`, while the stack pointer keeps its
+//! own value. The input now has the alignment the call guarantees
+//! ([`entry_alignment`]), and a rounding of a stack address folds by
+//! [`fold_frame_and`]: exactly where the ABI fixes the bits (x86-64's
+//! [`entry_push`]), as upstream did for an AND that realigns the frame
+//! ([`record`]) or an over-aligned object at a constant offset, and not at all
+//! for a runtime-sized buffer. The realigned reading keeps loads and stores
+//! consistent but gives a false constant to the difference of the entry and
+//! the realigned stack pointer (`rbp - rsp`), so a function that computes it
+//! keeps the mask.
 
 use std::rc::Rc;
 
-use kuna_base::address::Address;
+use kuna_base::address::{calc_mask, Address};
 use kuna_base::types::{int4, uintb};
 
 use crate::context::{OpId, VarnodeId};
@@ -67,6 +69,150 @@ pub(crate) fn abi_stack_align(archid: &str) -> uintb {
     }
 }
 
+/// The bytes a call pushes on a target whose ABI keeps the stack pointer
+/// 16-aligned at every call ([`CALL_ALIGN`]), so the entry stack pointer plus
+/// this is a multiple of 16: 8 on x86-64 (SysV and Win64), 0 elsewhere, where
+/// [`entry_alignment`] says all that is known.
+pub(crate) fn entry_push(archid: &str) -> uintb {
+    if archid.starts_with("x86:LE:64:") { 8 } else { 0 }
+}
+
+/// The alignment of the stack pointer at a call where [`entry_push`] is not 0.
+const CALL_ALIGN: uintb = 16;
+
+/// How an `INT_AND` that rounds a stack address down folds, from
+/// [`fold_frame_and`].
+pub(crate) enum FrameAnd {
+    /// The rounded value is not the stack-pointer input plus an offset.
+    NotFrame,
+    /// It is the stack-pointer input plus this offset.
+    Fold(uintb),
+    /// The rounding depends on bits of the entry stack pointer nothing fixes.
+    Keep,
+}
+
+/// Fold `(value + c) & mask` where `value` is the stack-pointer input `sp`, or
+/// `sp + n` with an `n` the mask keeps whole, or (`whole_term`) where a value
+/// the mask keeps whole is added besides, as in `sp - n`, an `n` rounded to
+/// the alignment. An AND that realigns the frame ([`record`]) reads `sp` as
+/// 256-aligned, as upstream did. A rounding the ABI fixes ([`entry_alignment`],
+/// or 16 with [`entry_push`]) folds exactly. Any other rounding of a constant
+/// offset places an over-aligned object inside the bytes reserved for it, and
+/// folds as upstream did, so the object is a frame variable of its own size
+/// wherever the entry stack pointer lies. A runtime-sized one keeps its mask.
+pub(crate) fn fold_frame_and(
+    data: &Funcdata, value: VarnodeId, c: uintb, mask: uintb, andop: OpId, whole_term: bool,
+) -> FrameAnd {
+    let is_sp = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|v| v.is_input() && v.is_spacebase());
+    let (base, constant) = if is_sp(value) {
+        (value, !whole_term)
+    } else {
+        let def = data.vbank().get(value).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d));
+        let Some(op) = def.filter(|op| op.code() == OpCode::CPUI_INT_ADD) else {
+            return FrameAnd::NotFrame;
+        };
+        let (Some(a), Some(b)) = (op.get_in(0), op.get_in(1)) else {
+            return FrameAnd::NotFrame;
+        };
+        let whole = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|v| v.get_nz_mask() & mask == v.get_nz_mask());
+        match (is_sp(a), is_sp(b)) {
+            (true, false) if whole(b) => (a, false),
+            (false, true) if whole(a) => (b, false),
+            _ => return FrameAnd::NotFrame,
+        }
+    };
+    let size = data.vbank().get(base).map_or(0, |v| v.get_size());
+    let full = calc_mask(size);
+    let align = (!mask & full).wrapping_add(1);
+    if !align.is_power_of_two() {
+        return FrameAnd::Keep;
+    }
+    let push = data.get_arch().stack_entry_push;
+    let known = if push != 0 { CALL_ALIGN } else { entry_alignment(data, size) };
+    if recorded(data, andop) && data.kuna_frame_bases_subtracted {
+        return FrameAnd::Keep;
+    }
+    if realigns_frame(data, andop) || (constant && align > known && align <= MAX_OBJECT_ALIGN) {
+        if align > FRAME_ALIGN_BITS + 1 {
+            return FrameAnd::Keep;
+        }
+        FrameAnd::Fold(c & mask)
+    } else if align <= known {
+        FrameAnd::Fold((c.wrapping_add(push) & mask).wrapping_sub(push) & full)
+    } else {
+        FrameAnd::Keep
+    }
+}
+
+/// The widest alignment [`fold_frame_and`] takes for an object at a constant
+/// frame offset; clearing a stack address's low byte sets a byte register.
+const MAX_OBJECT_ALIGN: uintb = 128;
+
+/// The pad that rounds a frame address up, `-(sp + c) & (A - 1)` with `vn` the
+/// negated address and `low` the mask, as [`fold_frame_and`] reads the frame
+/// at a constant offset: exact where the ABI fixes the bits, else with `sp`
+/// read as upstream did, so the rounded address stays inside its object.
+pub(crate) fn frame_pad(data: &Funcdata, vn: VarnodeId, low: uintb) -> Option<uintb> {
+    let align = low.checked_add(1).filter(|a| a.is_power_of_two() && *a > 1)?;
+    let (coef, c) = linear_in_sp(data, vn, 8)?;
+    if coef != -1 {
+        return None;
+    }
+    let size = data.vbank().get(vn)?.get_size();
+    let push = data.get_arch().stack_entry_push;
+    let known = if push != 0 { CALL_ALIGN } else { entry_alignment(data, size) };
+    // -(sp + c) with sp = -push modulo `known`, or 0 under the upstream reading.
+    let sp_low = if align <= known {
+        push.wrapping_neg()
+    } else if align <= MAX_OBJECT_ALIGN {
+        0
+    } else {
+        return None;
+    };
+    Some(sp_low.wrapping_neg().wrapping_add(c) & low)
+}
+
+/// `vn` as `coef * sp + c` with `coef` 1 or -1 and `sp` the stack-pointer
+/// input, through copies, constant offsets and negation.
+fn linear_in_sp(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<(i8, uintb)> {
+    let v = data.vbank().get(vn)?;
+    if v.is_input() && v.is_spacebase() {
+        return Some((1, 0));
+    }
+    if depth == 0 {
+        return None;
+    }
+    let op = data.obank().get(v.get_def()?)?;
+    let konst = |slot: int4| {
+        op.get_in(slot).and_then(|k| data.vbank().get(k)).filter(|k| k.is_constant()).map(|k| k.get_offset())
+    };
+    let full = calc_mask(v.get_size());
+    let neg = |(coef, c): (i8, uintb)| (-coef, c.wrapping_neg() & full);
+    match op.code() {
+        OpCode::CPUI_COPY => linear_in_sp(data, op.get_in(0)?, depth - 1),
+        OpCode::CPUI_INT_2COMP => linear_in_sp(data, op.get_in(0)?, depth - 1).map(neg),
+        OpCode::CPUI_INT_MULT if konst(1) == Some(full) => linear_in_sp(data, op.get_in(0)?, depth - 1).map(neg),
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {
+            let (k, x) = match (konst(0), konst(1)) {
+                (_, Some(k)) => (k, op.get_in(0)?),
+                (Some(k), None) if op.code() == OpCode::CPUI_INT_ADD => (k, op.get_in(1)?),
+                _ => return None,
+            };
+            let (coef, c) = linear_in_sp(data, x, depth - 1)?;
+            let k = if op.code() == OpCode::CPUI_INT_SUB { k.wrapping_neg() } else { k };
+            Some((coef, c.wrapping_add(k) & full))
+        }
+        _ => None,
+    }
+}
+
+/// Does `INT_AND` `andop` with `mask` leave `vn` whole, reading the
+/// stack-pointer input as [`and_operand_nz_mask`] does?
+pub(crate) fn kept_whole(data: &Funcdata, vn: VarnodeId, mask: uintb, andop: OpId) -> bool {
+    let m = and_operand_nz_mask(data, vn, andop);
+    m & mask == m
+}
+
 /// The register x86 code addresses a realigned frame through while the stack
 /// pointer keeps its own value (MSVC's `lea rbp,[rsp+0x40]; and rbp,-0x20`), or
 /// `""` where a frame realigns only through the stack pointer.
@@ -95,6 +241,12 @@ pub(crate) fn and_operand_nz_mask(data: &Funcdata, vn: VarnodeId, andop: OpId) -
 
 /// Did [`record`] find that the instruction of `andop` realigns the frame?
 fn realigns_frame(data: &Funcdata, andop: OpId) -> bool {
+    recorded(data, andop) && !data.kuna_frame_bases_subtracted
+}
+
+/// Did [`record`] find `andop`'s instruction among the frame's realignments,
+/// whether or not they keep their masks?
+fn recorded(data: &Funcdata, andop: OpId) -> bool {
     data.obank()
         .get(andop)
         .is_some_and(|op| data.kuna_frame_realigns.contains(op.get_addr()))
@@ -112,15 +264,13 @@ const MAX_FORWARD: usize = 16;
 /// ([`frame_register`]), through which MSVC addresses an over-aligned frame.
 /// Later passes see the copy propagated away, so this is decided once. A
 /// function that subtracts one stack pointer from the other
-/// ([`subtracts_bases`]) records none and keeps every mask.
+/// ([`subtracts_bases`]) keeps their masks.
 pub(crate) fn record(data: &mut Funcdata) {
     if data.get_heritage_pass() != 1 {
         return;
     }
-    let mut found = realigning_ands(data);
-    if !found.is_empty() && subtracts_bases(data, &found) {
-        found.clear();
-    }
+    let found = realigning_ands(data);
+    data.kuna_frame_bases_subtracted = !found.is_empty() && subtracts_bases(data, &found);
     data.kuna_frame_realigns = found;
 }
 

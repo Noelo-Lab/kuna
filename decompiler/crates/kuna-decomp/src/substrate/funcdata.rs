@@ -196,6 +196,9 @@ pub struct Funcdata {
     /// (kuna) The instructions whose `INT_AND` realigns the frame, recorded at
     /// the first heritage pass (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_frame_realigns: Vec<Address>,
+    /// (kuna) Whether the function subtracts the entry stack pointer from the
+    /// realigned one, so [`Self::kuna_frame_realigns`] keep their masks.
+    pub(crate) kuna_frame_bases_subtracted: bool,
     /// (kuna `coverage`) The bytes of every instruction the flow decoded
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
@@ -942,6 +945,7 @@ impl Funcdata {
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
             kuna_frame_realigns: Vec::new(),
+            kuna_frame_bases_subtracted: false,
             kuna_flow_ranges: Vec::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
@@ -5046,6 +5050,7 @@ impl Funcdata {
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
         self.kuna_frame_realigns.clear();
+        self.kuna_frame_bases_subtracted = false;
         self.kuna_flow_ranges.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;

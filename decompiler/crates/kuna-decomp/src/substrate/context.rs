@@ -820,6 +820,10 @@ pub struct ArchContext {
     /// (kuna) The register an x86 frame realigns through besides the stack
     /// pointer, `""` for none; read by [`crate::p3_dataflow::kuna_framealign`].
     pub stack_frame_register: &'static str,
+    /// (kuna) The bytes a call pushes on a target whose ABI keeps the stack
+    /// 16-aligned at calls, 0 for none; read by
+    /// [`crate::p3_dataflow::kuna_framealign`].
+    pub stack_entry_push: u64,
     pub x86_dynamic_elf: bool,
     /// (kuna) `option typevote`; read by [`crate::p5_types::kuna_typevote`].
     pub type_vote: bool,
@@ -1780,6 +1784,7 @@ impl ArchContext {
             chkstk_darwin: false,
             stack_abi_align: 0,
             stack_frame_register: "",
+            stack_entry_push: 0,
             type_vote: false,
             tail_merge: false,
             tail_merge_split: false,

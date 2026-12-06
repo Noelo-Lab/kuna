@@ -56,6 +56,23 @@
     statemachine is the same state loop in x86-64, its table relative:
     eax held a stack address (lea rax,[rsp+0x8]) before xor eax,eax, and
     reading the xor's mask as the address's kept every eighth case.
+
+    salloca rounds a constant-size alloca to 16 (gcc 11 -O2
+    -fno-stack-protector -fno-stack-clash-protection -fcf-protection=none):
+
+        struct pair { long a; char *b; };
+        long salloca(char *s, int n) {
+            struct pair *q = __builtin_alloca(sizeof *q);
+            q->a = n; q->b = s; use(q, n);
+            return q->a + q->b[0];
+        }
+
+        0x100610  push rbp; movsxd rax,esi; mov rbp,rsp; push rbx; sub rsp,0x28
+        0x10061c  lea rbx,[rsp+0xf]; and rbx,-0x10
+
+    The ABI calls with rsp 16-aligned, so rsp + 8 is at entry and the
+    rounding lands exactly on entry - 0x38. Keeping its mask lost the types
+    of q's fields and of s.
 -->
 <bytechunk space="ram" offset="0x100000">
 554889e55350b8ff010000480347184883c840482540feffff4889e14889
@@ -87,6 +104,11 @@ ff7e634989c0b908000000488d751031c031dbeb129089ca83c00183c108
 00ebb485f6740eb807000000eba983f80a7402eba2488b4424304883c440
 5bc36690b1ffffffc4ffffffceffffffd5ffffffb1ffffffc4ffffffceff
 ffffd5ffffffb1ffffffc4ffffffceffffffd5ffffff
+</bytechunk>
+<bytechunk space="ram" offset="0x100600" readonly="true">
+c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
+5c240f4883e3f048890348897b084889dfe8ccffffff488b4308480fbe00
+480303488b5df8c9c3
 </bytechunk>
 </binaryimage>
 <script>
@@ -125,6 +147,11 @@ ffffd5ffffffb1ffffffc4ffffffceffffffd5ffffff
   <com>lo fu statemachine</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map function r0x100600 use16</com>
+  <com>map function r0x100610 salloca</com>
+  <com>lo fu salloca</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
@@ -138,6 +165,9 @@ ffffd5ffffffb1ffffffc4ffffffceffffffd5ffffff
 <stringmatch name="Stack align buffer #10: the rbp frame's buffer is a local" min="1" max="1">^  char v1 \[8\]; // stack - 0x60$</stringmatch>
 <stringmatch name="Stack align buffer #11: a state loop keeps every case of its table" min="12" max="12">^ *case (0x)?[0-9a-f]+:$</stringmatch>
 <stringmatch name="Stack align buffer #12: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
+<stringmatch name="Stack align buffer #13: an alloca rounded to 16 keeps its pointer's type" min="1" max="1">^[a-z0-9 ]+ salloca\(char \*[a-z0-9]+,</stringmatch>
+<stringmatch name="Stack align buffer #14: the ABI's rounding to 16 is folded" min="0" max="0">0xfffffffffffffff0</stringmatch>
+<stringmatch name="Stack align buffer #15: the rounded alloca lands where the machine puts it" min="1" max="1">^  int8 v1; // rax \| stack - 0x38$</stringmatch>
 <stringmatch name="Stack align buffer #4: the realigned frame keeps its local" min="1" max="1">^  char v1 \[5\]; // stack - 0xc0$</stringmatch>
 <stringmatch name="Stack align buffer #5: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
 </decompilertest>

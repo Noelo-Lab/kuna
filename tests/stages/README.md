@@ -172,6 +172,11 @@ or subtracts them, and when clang-cl realigns a copy of `esp` in `edi`.
 `mov r4,sp; bfc r4,#0,#6; mov sp,r4`. Both x86 files also pin a state loop
 whose index register held a stack address before `xor eax,eax`: its table
 keeps all 12 cases rather than the multiples of the stack's alignment.
+The x86-64 file's `salloca` rounds a constant `alloca(16)` with
+`and rbx,-16`, which x86-64's 16-aligned calls make exact: the struct stays
+typed at `stack - 0x38`. The Thumb file's `big` is gcc's `_Alignas(32)` array
+at a constant offset, rounded inside 31 spare bytes: it stays one `int4 [68]`
+local, not a smaller one read through `& 0xffffffe0`.
 
 `kuna-o0detect.xml` checks the unoptimized-function detector
 (`p3_dataflow/kuna_unoptimized.rs`, no option of its own) on four x86-64

@@ -2298,12 +2298,23 @@ an i386 `main`, `bfc sp,#0,#6` on ARM) or through copies and constant offsets
 and edi,-16; mov esp,edi`), or on x86 becomes the frame pointer
 (`frame_register`), through which MSVC addresses an over-aligned frame
 (`lea rbp,[rsp+0x40]; and rbp,-0x20`). Later passes no longer see those
-copies. Any other rounding past the entry alignment keeps its mask. A buffer
-rounded up inside the frame while the stack pointer stays unaligned, as
-U-Boot's `ALLOC_CACHE_ALIGN_BUFFER` does with `(sp + 0x3f) & ~0x3f` into a
-general register, used to print as `&Stack0 - n`, which is the machine's
-address only when the entry stack pointer is a multiple of 64. It now prints
-the rounding:
+copies. Every other rounding of a stack address goes through
+`kuna_framealign.rs (fold_frame_and)`. x86-64 calls with the stack pointer
+16-aligned and pushes 8 bytes (`entry_push`), so a rounding to 16 or less
+folds exactly: gcc's constant `alloca(16)` as `lea rbx,[rsp+0xf]; and
+rbx,-16` lands on `entry - 0x38` where upstream said `entry - 0x30`. An
+over-aligned object at a constant frame offset (`_Alignas(32)` on AArch64 or
+Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to
+128 bytes) folds as upstream read it: wherever the entry stack pointer lies,
+the rounded pointer starts inside the spare bytes, so the object is a frame
+variable of its own size. Keeping the mask there printed a smaller local at
+the unrounded address that the object ran past. A pad that rounds such an
+address up, `-(sp + c) & 0xf` (`frame_pad`), folds the same way. A buffer
+rounded up inside the frame by a runtime size while the stack pointer stays
+unaligned, as U-Boot's `ALLOC_CACHE_ALIGN_BUFFER` does with
+`(sp - n + 0x3f) & ~0x3f` into a general register, keeps its mask: it used to
+print as `&Stack0 - n`, which is the machine's address only when the entry
+stack pointer is a multiple of 64. It now prints the rounding:
 `(uint8)&((char *)__builtin_dwarf_cfa() + 0x1f)[-n] & 0xffffffffffffffc0`.
 The realigned reading keeps every load and store consistent, since the frame
 below the realigned pointer and the one above the entry pointer never
@@ -2313,7 +2324,7 @@ register save area and the caller's frame) keeps its meaning. It gives a
 false constant only to a difference of the two stack pointers: `push rbp;
 mov rbp,rsp; and rsp,-32; sub rsp,32; mov rax,rbp; sub rax,rsp` printed
 `return 0x38;`, where the machine gives 0x20 or 0x30 by the entry stack
-pointer. So `record` lists nothing, and the function keeps the mask, when an
+pointer. So the realigning ANDs keep their masks when an
 `INT_SUB` takes the entry and the realigned stack pointer, each as the value
 of the stack-pointer or the frame register (`subtracts_bases`). A difference
 of two addresses inside the frames, such as `(char *)&a - loc`, prints as a
