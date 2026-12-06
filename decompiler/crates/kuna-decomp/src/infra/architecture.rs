@@ -441,6 +441,8 @@ pub struct Architecture {
     /// (kuna `callerreads`) Every direct call the Listing walked, as `(callee
     /// entry, address the call returns to)`, sorted. Empty without the Listing.
     pub kuna_call_returns: Vec<(u64, u64)>,
+    /// Decoded raw Thumb calls and their uniquely owned caller instructions.
+    pub kuna_raw_thumb_call_returns: crate::kuna_callerreads::RawThumbCallReturns,
     /// (kuna `boolbyte`) Offer `bool` as a `getLocalType` candidate for a byte
     /// whose every read is a truth test.  Implementation:
     /// [`kuna_boolbyte`](crate::p5_types::kuna_boolbyte).
@@ -2566,6 +2568,7 @@ impl Architecture {
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
             kuna_call_returns: Vec::new(),
+            kuna_raw_thumb_call_returns: Default::default(),
             bool_byte: true, // (kuna) option boolbyte; reset_defaults sets the shipped default
             arm_constant_shift: crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off,
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default

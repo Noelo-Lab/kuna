@@ -84,6 +84,7 @@ use super::kuna_pcform::{Formed, PcForm};
 use super::kuna_picbase::{self, Ctx as PicCtx, PicBase};
 use super::kuna_picpool::{self, GotImage, Insn, PicPool};
 use super::kuna_pltstub::PltStubs;
+use super::kuna_ppcgotbase;
 use super::kuna_poolref::PoolImage;
 use super::kuna_regcarry::{self, Machine as CarryMachine};
 use super::kuna_calltable;
@@ -1025,6 +1026,11 @@ fn descend(
         pool.as_ref(),
         ptr_width,
     );
+    let got_machine = pool.as_ref().filter(|pool| ptr_width == 4 && view.architecture() == object::Architecture::PowerPc && kuna_ppcgotbase::applies(pool, got.as_ref())).and_then(|pool| {
+        let extents = view.object().map(kuna_ppcgotbase::function_extents).unwrap_or_default();
+        kuna_ppcgotbase::Machine::new(arch.manage().get_space_by_name("register").cloned(), translate.get_register_data("r30").ok(), data_space.as_ref(), &preserved, pool, got.as_ref(), &mapped, extents)
+    });
+    let mut gotbase = kuna_ppcgotbase::GotBase::default();
     // (kuna) `picpool`: odd composed addresses held for the Thumb-bit decision.
     let mut thumb_refs: Vec<(u64, u64, XrefKind, String)> = Vec::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
@@ -1241,6 +1247,7 @@ fn descend(
                             !sections_are_runtime || in_range(&exec_set, s)
                         }).collect();
                         st = State::new(&seed_set, measure || preserve_bodies);
+                        gotbase.reset();
                         waiting.clear();
                         call_sites.clear();
                         func_queue = seed_set.iter().copied().collect();
@@ -1404,6 +1411,9 @@ fn descend(
                 let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
                 st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
                 picpool.cases(vma, &read.cases);
+                if got_machine.is_some() {
+                    gotbase.cases(vma, &read.cases);
+                }
                 insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
             }
             insn_queue.pop_front()
@@ -1530,6 +1540,9 @@ fn descend(
                 };
                 picpool.step(img, insn, || insn_queue.iter().map(|&(at, _)| at).collect())
             });
+            if let Some(m) = &got_machine {
+                gotbase.step(m, vma, len as u32, c.fall_through, c.branches(), cap.ops());
+            }
             let pointer = seeded.and_then(|word| {
                 let i = drefs.iter().position(|&r| r == (word, XrefKind::Data))?;
                 Some(drefs.remove(i).0)
@@ -1694,6 +1707,9 @@ fn descend(
                     } else if !unbounded {
                         st.take_switch(vma, entry, &cases, stated, max_entries, &text);
                         picpool.cases(vma, &cases);
+                        if got_machine.is_some() {
+                            gotbase.cases(vma, &cases);
+                        }
                         insn_queue.extend(cases.iter().map(|&target| (target, mode)));
                     }
                     let unread = !call_table && (unbounded || cases.is_empty());
@@ -1808,6 +1824,11 @@ fn descend(
             thumb_refs.push((vma, to, kind, text));
         } else {
             st.file(vma, to, kind, &text);
+        }
+    }
+    if let Some(m) = &got_machine {
+        for (vma, to, kind) in gotbase.finish(m, &st.funcs) {
+            st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
     let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
