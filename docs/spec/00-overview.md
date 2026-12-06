@@ -144,6 +144,11 @@ Every driver therefore emits option lines strictly between `load file` and
 `read symbols` (`decompiler/crates/kuna-cli/src/decompile_all.rs (load_program)`,
 `decompiler/crates/kuna-cli/src/decompile/script.rs (build_script_for_input)`).
 
+Ghidra supplies an already loaded program. Its aggressive preset omits
+`macho-arm64e` (language selection) and `ppc32picimports abi` (file import
+discovery) at registration and on `setOptions`. In a file console session,
+an explicit `mode aggressive` still configures both for the next load.
+
 The commit is also not transactional. Its arms mutate the architecture in place
 and in order, so an arm that fails leaves the earlier ones applied and abandons
 every later one — library and DWARF prototypes, processor-context paints,
@@ -171,6 +176,10 @@ command list use that same table. Help integration tests discover the names
 from the real CLI, reject empty or repeated entries, and exercise both help
 spellings for every advertised command. Version/help aliases remain separate;
 missing or unknown commands retain exit status 2 and diagnostics on stderr.
+
+Catalog search selects options by a case-insensitive substring of their name, aliases,
+summary or symptoms. Text output gives one line per match. JSON returns the same
+full rows as an unfiltered catalog query.
 
 The CLI shares flag-value and option-pair consumption in
 `decompiler/crates/kuna-cli/src/args.rs`. Command-specific parsers retain their
@@ -254,6 +263,22 @@ Browser smoke tests use `integrations/web/test/cdp-client.mjs` as a checked
 process boundary: spawn, exit and port-deadline failures retain bounded stderr
 diagnostics and clean up the owned profile. Availability skips remain the
 caller's decision; a failed launch is not converted into a skip.
+
+(kuna) **Engine dispatch.** `kuna` decompiles two kinds of input with two engines that
+share nothing below the CLI. Before a subcommand reads its input,
+`decompiler/crates/kuna-cli/src/main.rs` hands the command line to the CLI's non-native
+dispatch, which takes the input operand (the first argument that is neither a flag nor
+a flag's value) and asks `decompiler/managed/kuna-jvm/src/p0_knowledge/kuna_input.rs
+(sniff)` whether it is JVM input: a directory, a class file (`CA FE BA BE` and a
+class-file major version at bytes 6-7, which a fat Mach-O with the same magic does not
+have), a zip archive, a `.jmod`, a jimage or a DEX file, or a `.jar`/`.war`/`.ear`/`.zip`
+whose zip end record follows a launcher stub. A native binary pays one `stat` and one
+eight-byte read for the check, and `--raw-image` and the internal worker flags skip it.
+A JVM input never reaches the native loader, the `kuna-decomp` option tables or
+`decomp_dbg`: the CLI's own JVM argument parsers take it, refuse native-only flags, and
+run the JVM engine (chapter 11). Subcommands that take no input (`test`, `catalog`,
+`docs`, `modes`, `specs`, `install-skill`) are never routed. Everything else in this
+section is the native path.
 
 Four front-ends drive one engine assembly:
 
@@ -1780,7 +1805,12 @@ neither it nor the value tree it is rendered from is held whole beside the
 results; built whole, the two took about four times the document's size at
 the end of the run. The release at a drive's start uses glibc's `malloc_trim`
 and happens only on Linux with glibc; elsewhere the drive starts from the
-resident set the allocator left.
+resident set the allocator left. A driver whose drives run on many threads of
+one heap at once turns the start release off
+(`kuna_fnmemory.rs (set_release_before_drives)`): the JVM engine's front end
+does (chapter 11), since there each release trims every thread's heap while
+the others allocate and the resident set it lowers is not the drive's own.
+The native drivers never call it.
 A drive armed only by the limit
 gets a deadline a year out so the probes run. The trip holds for the rest of
 the drive, the function's `error` names the limit, and the drive releases free
@@ -3180,7 +3210,17 @@ too: clang lays the later definition out by it and GCC ignores it, so the
 layout depends on the compiler; that definition itself is laid out as GCC lays
 it out. Once the record is defined, or on a parameter, a decoration sets no
 layout and is dropped, as both compilers ignore it. A record with no decoration
-keeps the grammar's own layout. `#pragma pack` is a `#` line, which the cut does not read: a record under
+keeps the grammar's own layout. A struct may end with a flexible array member
+(`T data[]`, including as its only member or with fixed inner dimensions such as
+`int rows[][4]`, after bitfield members, and combined with `packed`/`aligned`
+decorations): its offset is
+aligned after the fixed members, its alignment contributes to the struct's
+alignment, it contributes zero bytes to `sizeof`, and the completed struct is
+marked `variable_length` with a one-element trailing array field so offset
+lookups resolve the member name. A flexible array that is not the last member,
+sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
+`void` element type, or stands alone outside a struct is refused.
+`#pragma pack` is a `#` line, which the cut does not read: a record under
 it keeps its natural layout.
 
 The header's directives are placed ahead of the caller's own, whatever the
@@ -3469,7 +3509,7 @@ overlap in memory, none of them ending on the last byte of a 64-bit space
 (region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
 though an entry the caller places in one is still decoded, reading zeros);
-at least one executable region is present; and at least one entry seeds discovery. All regions attach
+at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
 to the default code space (unified-space targets; Harvard architectures with
 separate data spaces are not modeled). Addresses arrive in target address units
 and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
@@ -3479,6 +3519,24 @@ regions without write access, so zero-filled RAM or ROM regions never fold to
 zero, while volatile regions mark their address ranges with `volatil` so every
 peripheral access survives. Entries carry optional names that win over
 generated `sub_<hex>` names at `read symbols`.
+A map may also declare hardware vector tables through
+`decompiler/crates/kuna-console/src/kuna_loadmap.rs (VectorTable)` (`VectorTable::CortexM`),
+accepted only on 32-bit ARM in Thumb mode (omitting `Bootstrap::arm_isa` implies
+Thumb when every declared table is `VectorTable::CortexM`, while explicit
+`ArmIsa::Arm` is refused), decoded in the language's data byte order at unique
+4-byte-aligned start addresses inside byte-backed regions, with any stated slot
+count in `2..=512` fitting within its region and slot 1 holding a valid Thumb
+handler pointer into an executable region. Targets falling inside the table
+itself (`[address, address + slots * 4)` when `slots` is stated, or
+`[address, vma + 4)` on an unstated scan) are rejected in every slot. Each
+table's harvested handlers join the discovery entries, and each declared table's
+byte span is excluded from raw linear call-target sweeps so pointer words are
+not decoded as instructions. Slot 1 takes `Reset_Handler` and other system
+exceptions (slots 2–7, 11–12, 14–15, where slot 7 is ARMv8-M
+`SecureFault_Handler`) take their CMSIS names only when no other slot number
+across any table points at the same handler; explicit `LoadEntry` names win over
+table names even after symbol-name sanitization, and the first table keeps any
+CMSIS name two tables would both claim.
 A memory-map program exposes its regions through
 `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
 the view-based reference and string queries, including

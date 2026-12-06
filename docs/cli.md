@@ -11,6 +11,12 @@ document — and exits `0` before anything is loaded, so it needs neither an inp
 nor a compiled `.sla`. `kuna --help` lists the subcommands. Help goes to stderr, as
 every usage block in this CLI does.
 
+**JVM class files, jars, directories, DEX files and APKs** are inputs too: the commands that take an input
+recognize them and decompile them to Java (and Kotlin classes to Kotlin) with a separate
+engine. Where this reference
+says *binary*, read *native binary*; everything specific to JVM inputs is in *JVM inputs*
+below.
+
 All command output goes through a fallible stdout boundary. A downstream reader that closes
 the pipe early is a normal terminal condition, not the `println!` panic (exit `101`) it used
 to be: no panic text, no broken-pipe diagnostic. It suppresses the *diagnostic*, not the
@@ -171,7 +177,25 @@ kuna test --all --baseline docs/baseline.json          # expect: PARITY OK
 kuna test --datatests --json                           # machine-readable
 kuna test --datatests --datatests-dir tests/stages \
     --baseline docs/baseline-stages.json               # the stage-issue corpus (= make test-stages)
+kuna test --jvm                                        # the JVM engine's corpus (= make test-jvm)
 ```
+
+`--jvm` runs the JVM engine's regression corpus (`decompiler/managed/kuna-jvm/corpus/cases.tsv`, `decompiler/managed/kuna-jvm/corpus/README.md`)
+in process: each case decompiles its class files with its pinned options and must print
+its pinned text, by a digest of kuna's text or by an expected file of kuna's reviewed text.
+It has no baseline: every case must match, and
+`--baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
+keys, and it needs neither the SLEIGH specs nor a JDK. `--name N` keeps the cases whose id
+contains `N`, `--jobs N|auto` sets how many run at once (default: the core count, at most
+16), `--manifest FILE` runs another manifest, `--out DIR` (new or empty) writes each run's compared text as
+`DIR/<id>.java` or `.kt`, and `--save-digests` re-records in the manifest the `kuna`
+digest of each run it made, once a change of kuna's text is reviewed. A digest
+mismatch prints both digests; `decompiler/managed/kuna-jvm/corpus/README.md`, "Running a case and investigating a
+red one", has the commands. The datatest flags (`--all`, `--unittests`,
+`--datatests`, `--datatests-dir`, `--binary`, `--sleighpath`) are refused next to it, and
+`--jobs`, `--manifest`, `--out` and `--save-digests` without it (exit `2`). The summary line reads
+`jvm: 985/985 cases matched (0 mismatch, 0 error) in 5.2 s`. `--all`
+stays unit tests plus datatests.
 
 `kuna test` parses the harness's two streams separately (unit results on **stderr**,
 datatest results on **stdout**) and exits nonzero on any failure or baseline regression.
@@ -1393,10 +1417,13 @@ declaration is reported as rejected; an unsized array parameter (`char *argv[]`)
 is stated without the variable, and a forward declaration (`struct s;`) gets
 its own row: an incomplete record until a definition completes it, and for an
 `enum` (C has no incomplete enum) a rejection unless the enum is already
-defined. Not read,
-and reported as rejected: `sizeof` in a constant expression, a flexible array
-member, an anonymous struct or union member, and an empty parameter list
-(`int f()`). Accepted wherever `--assert` is, with its limits: not with
+defined. A struct may end in a flexible array member (`char data[];`): it is
+laid out as C lays it out, adds nothing to the struct's size, and an indexed
+read of it prints as `p->data[i]`. Not read, and reported as rejected: `sizeof` in a
+constant expression, a flexible array member that is not a struct's last
+member or sits in a union, GNU's zero-length array (`data[0]`), an anonymous
+struct or union member,
+and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
 
 **`--svd <device.svd>`** names and types memory-mapped peripheral registers in
@@ -3033,7 +3060,7 @@ act on and is answered; see below.
 | `call` | A CALL to the target (a call site): a direct `CALL 0x1030`, or a `CALL qword ptr [slot]` that reads its destination out of a fixed slot — the shape every imported Windows API call has. The slot is where the edge lands, because the slot is what carries the import's name. Also a call through a register an earlier instruction loaded from such a slot — `adrp x16,_malloc@GOTPAGE; ldr x16,[x16,…]; blr x16`, `mov rax,[rip+slot]; call rax` — filed from the call; the load is its own `read` row of the slot. |
 | `jump` | A direct branch to it: a tail call, a PLT thunk. Intra-function branches are control flow, not references, and are omitted from `--from`. |
 | `data` | The target's address is materialized as a value — address-taken: a function pointer, a string pointer, a global's address. Also the value of a **literal pool** word an instruction loads (`ldr r0,[0x86e4]` where 0x86e4 holds the string's address), which is how an ARM literal gets an owning function at all; the pool word itself is a separate `read` row from the same instruction. Only pointer-sized reads of *non-writable* memory are followed. Also an address a **register pair** forms across instructions (`adrp x0,…; add x0,x0,#0x488`, `lui a0,…; addi a0,a0,0x25`), filed from the instruction that completes it. |
-| `read` | The target is loaded from — including through a register an earlier instruction set to (part of) the address (`adrp x8,…; ldr w0,[x8,#0x1d0]`, `lui a1,…; lw a1,0x1d0(a1)`). |
+| `read` | The target is loaded from — including through a register an earlier instruction set to (part of) the address (`adrp x8,…; ldr w0,[x8,#0x1d0]`, `lui a1,…; lw a1,0x1d0(a1)`), and a GOT slot position-independent 32-bit code reads through an address it computes from its own location: ARM's `ldr r0,[pc,r0]` after a literal load and Thumb's `add r0,pc; ldr r0,[r0]`, and PPC32's `lwz r9,-0x8000(r30)` where every path into the load derives r30 from `bcl 20,31,$+4; mflr r30` or from a call to the `blrl` before the GOT. The row is the slot; an import's slot names nothing further. |
 | `write` | The target is stored to, likewise. |
 
 ### Addresses formed in two instructions
@@ -4554,7 +4581,9 @@ measures it, with the NUL bytes no function lifted left out of the total:
 A share short of 100% never rounds up to it. The clause is left out when the
 image publishes no executable bytes.
 
-Writes a project folder — default `<binary-filename>.kuna/` next to the binary,
+On a JVM input the export is a source tree instead, one `.java` file (`.kt` for a class
+written as Kotlin) per root class under its package path (*JVM inputs* below). For a native binary it writes a
+project folder — default `<binary-filename>.kuna/` next to the binary,
 `-o/--output DIR` overrides — of four artifacts designed so a human or LLM can study the
 binary and attempt recompilation:
 
@@ -5060,6 +5089,106 @@ module-qualified callee — the loader retains no library-module mapping.
 
 Design notes and the reasoning behind each rule: spec §9.7.
 
+## JVM inputs — class files, jars, directories, DEX files and APKs
+
+```sh
+kuna functions app.jar --filter 'Main\.check' --json
+kuna decompile app.jar 'com.ex.Main.check(Ljava/lang/String;)Z'
+kuna decompile-project app.apk -o out
+```
+
+The JVM engine recognizes class files, jars (including war, ear and zip), directories,
+DEX versions 035–039 and APKs. It distinguishes class files from fat Mach-O by the
+class-file version and recognizes executable jars with a launcher prefix. An archive
+uses its class files if present, otherwise its root `classes*.dex` entries in order.
+The first DEX definition of a class wins. Multi-release jar variants are skipped and
+nested jars stay unopened. A directory must contain classes. Jmod, jimage, malformed
+DEX and archives without classes or DEX produce an input error. Use `--raw-image`
+to select native processing explicitly.
+
+For Android translation limits, JDK selection, Kotlin output and engine diagnostics,
+run `kuna docs jvm`. [JVM engine manual](jvm.md)
+
+### Commands and selectors
+
+| Command | JVM output and selection |
+|---|---|
+| `decompile INPUT [TARGET]` | A class's compilation unit, a nested class's declaration or one or more methods. Only a single class file may omit the target. |
+| `decompile-all INPUT` | One compilation unit per root class. `--functions A,B` selects classes or methods. A method selection or triage flag prints methods with source paths and lines. An explicitly selected whole class still prints as a unit. |
+| `decompile-project INPUT [-o DIR]` | Package-relative `.java` and `.kt` files under `DIR` (default `<input>.kuna/`). Nested classes share their outer class's file. Accepts `--functions A,B`. |
+| `functions INPUT` | Class and method inventory read directly from the input. Includes synthetic methods even when they have no source declaration. |
+
+Use a dotted or slashed class name, optionally ending in `.class`; a simple name
+must be unique. Both `Outer$Inner` and `Outer.Inner` select nested classes.
+`Class.method` and `Class#method` select all overloads in source order. Append the
+JVM descriptor to select one. Use `<init>` and `<clinit>` for constructors and
+static initializers. On a single class file the method name alone suffices.
+
+Kotlin selections use class-file names from `functions`. Select a property by its
+getter or setter, a companion method on `Outer$Companion`, and a top-level function
+on the file class (such as `CountersKt`) or the multifile part class. Methods folded
+into another declaration have no selectable Kotlin text. Methods sharing a Kotlin
+declaration print together in text and have separate JSON records.
+
+### Flags
+
+- `--filter REGEX`, `--min-size N`, `--max-size N`, `--sort addr|size|name` and
+  `--limit N` apply to `functions` and `decompile-all`. Filter on the qualified
+  method name including descriptor. Size is bytecode length. Address order is
+  class-file order. A limited selection skips synthetic and bridge methods.
+- `--language auto|java` selects the source language. The default writes Kotlin
+  for Kotlin classes and Java otherwise. `java` sets `jvm_kt_enable off` and
+  conflicts with explicitly turning that option on.
+- `--option NAME VALUE` uses the names and value types in `kuna catalog --engine jvm`.
+  Accepted `--mode` presets all use the JVM defaults. Repeat `--lib PATH` to add
+  classes, archives or directories as type context. Pin the runtime with
+  `--option jvm_include_runtime /path/to/jdk` or disable it with `off`.
+- `--jobs N|auto` sets the worker count. Decompilation commands accept
+  `--max-fn-seconds N` per method and `--max-fn-memory MiB` for the shared process.
+  The time limit defaults to 120 seconds. Zero disables it.
+- Native image, address, assertion, SLEIGH and worker-tuning flags are usage
+  errors. JVM inventory lacks the native `--summary` and `--reachable-from` modes.
+
+### The JSON documents
+
+`decompile --json` and `decompile-all --json` use the native decompilation schema
+with these changes.
+
+| Field | JVM value |
+|---|---|
+| `engine`, `language`, `runtime` | `"jvm"`, the units' language (`java`, `kotlin`, `mixed` or null for none), and the context JDK as `{path, version}` or null. |
+| `omitted` | Always includes `variables`, `types` and `stack_objects`. Use `--omit line_mappings,classes` to omit either or both additional collections. |
+| `count`, `total` | Emitted methods, and the full input's method count when a method selection or triage flag narrows the result. Folded or hidden methods have no record. |
+| `functions[]` | Native method keys plus `class`, `method`, `descriptor`, `access`, `path`, `language`, `line`, `nested_errors` and `warnings`. Addresses and `object_location` are null, aliases empty and `unstructured_gotos` zero. `size` is bytecode length. Line mapping addresses are bytecode offsets within the method. `line` locates the declaration in its source file. |
+| `classes[]` | One record per class selected whole, with `name`, `path`, `language`, `size`, `code`, `status`, `error`, `note` and `nested_errors`. Size counts the input class-file bytes for the unit. Status is `decompiled`, `failed` (error comment or null code), or `hidden` (null path, code and error, with the reason in `note`). A method-only selection produces an empty array. |
+
+`functions --json` returns `binary`, `engine`, `count`, `total`, `error`,
+`functions` and `classes`. Its method records contain `name`, `address`, `address_hex`,
+`aliases`, `object_location`, `size`, `class`, `method`, `descriptor` and `access`.
+Class records contain `name`, `outer` (null for a top-level class), `source_file`,
+`size` in bytes and `access`. Inventory requires no decompilation.
+
+### Failures and warnings
+
+A failed method body appears as a comment in the source and sets the method record's
+`error`. Each failed body printed inside it also appears in `nested_errors` as
+`{body, error}`. When only nested bodies failed, the method's error is
+`in <body>: <message>` for each, joined with `; `. Failures outside methods belong
+to the class's `nested_errors`. Flagged writer comments such as `Could not resugar
+all assert statements!` appear in `warnings` and leave a successful method's
+`error` null. `decompile` reports these warnings and failed bodies on stderr.
+
+`decompile-project` writes partial units and gives a failed class without output
+a one-line stub at its expected Java path. The summary reports file counts by
+language, bytes, successful and failed classes and methods, and any failed bodies
+outside methods. A method counts once even if several bodies inside it failed.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Successful selection or inventory. Batch and project output succeeded for at least one class, possibly with failed methods. |
+| `1` | Input or selection error, unsupported command, all selected methods failed, selected class failed, or no class could be decompiled in a batch. |
+| `2` | Invalid flag, option, value or command syntax. |
+
 ## `kuna docs` — the manual, inside the binary
 
 ```bash
@@ -5081,6 +5210,8 @@ it needs to drive it.
 | `agents` | `docs/agents.md` | the repo rulebook and the doc map |
 | `phases` | `docs/phases.md` | the P0–P9 model, for reasoning about *which* decision to flip |
 | `modes` | `docs/modes.md` | the `--mode` presets and the size thresholds `auto` selects on |
+| `jvm` | `docs/jvm.md` | the JVM engine: its inputs, the JDK it reads, the options worth knowing, Kotlin output, failures, its limits |
+| `options-jvm` | `docs/options-jvm.md` | the generated `jvm_*` option catalog |
 
 `docs/options.md` is generated (`kuna catalog --markdown > docs/options.md`) and dominates
 the embedded bytes at ~281 KB. A test asserts the embedded copy is byte-identical to the file
@@ -5117,38 +5248,39 @@ kept, `2` usage error or no agent config directory found.
 
 ## `kuna catalog` — option discovery (the LLM control API)
 
-```bash
-kuna catalog --json              # the flippable assertion list, for an agent
-kuna catalog --markdown          # regenerate docs/options.md
-kuna catalog --check             # fail on catalog/registration drift (CI)
-kuna catalog --tier transform    # filter to the transform-tier control surface
+```sh
+kuna catalog --engine all --search "jump table"    # find candidates across engines
+kuna catalog --option jumptablemax --json         # inspect one option
+kuna catalog --engine jvm --search bridge --json
 ```
 
-By default, reads the static catalog directly from the linked engine library, without
-starting `decomp_dbg` or loading SLEIGH specs. The single source of truth is
-`settableTable`, generated from `decompiler/crates/kuna-decomp/phases.toml`; the console's
-`phase catalog` command uses the same emitter. `--json` emits a JSON **array** with one
-object per option —
-`[{option,values,default,destructive_as_default,phase,subphase,strength,rewind,issue,summary,
-use_when,example,source_decompiler,inspiration,change_kind,tier,symptoms}]` — and `--option
-NAME` keeps that shape with one element, so a consumer reads both the same way. `--tier`
-filters the array exactly as it filters the table. It and
-`kuna docs --json` (`[{topic,title,summary,bytes}]`) are the two array-rooted documents;
-every other subcommand's `--json` is an object (`{binary,...}`, `{modes:[...]}`), and each
-`--help` names its root. `--markdown` output is tier-grouped and symptom-indexed; `--check`
-cross-checks the selected catalog against this `kuna` build's
-`kuna_decomp::options::KUNA_OPTION_NAMES` in-process.
+Search matches a case-insensitive substring in the option name, aliases, summary
+or symptoms. Text search prints one line per match with its name, values, default,
+phase and tier. Add `--json` for the complete matching rows, or `--tier` to
+restrict either output to `transform`, `analysis` or `core`.
 
-`--decomp-dbg PATH`, or a non-empty `KUNA_DECOMP_DBG` when that flag is absent, opts
-text, JSON and check modes into the existing external console query. The flag takes
-precedence over the environment; a missing explicitly selected binary is an error,
-not a fallback to the local catalog. Build-identity warnings stay on stderr.
-`--sleighpath` and `--engine` remain accepted for compatibility; neither selects an
-external query on its own, and only that route uses their engine/specs configuration.
-`--markdown` always describes this `kuna` build, even with an external override.
+JSON always returns an array, including for an exact `--option NAME` lookup.
+Each row contains `option`, `values`, `default`, `destructive_as_default`,
+`phase`, `subphase`, `strength`, `rewind`, `issue`, `summary`, `use_when`,
+`example`, `source_decompiler`, `inspiration`, `change_kind`, `tier` and
+`symptoms`. A search with no matches returns an empty array. An unknown exact
+option is an error.
 
-The rendered catalog is `docs/options.md`; the model behind it is `docs/phases.md` /
-`docs/spec/`; the defaults are recorded in `docs/history.md`.
+The default listing covers native options. An exact lookup also resolves a JVM
+option such as `jvm_decompile_finally`. Select `--engine native|jvm|all` to
+include `engine` and `aliases` fields. The combined listing puts native rows
+first. The legacy engine spellings `cpp` and `rust` use the default listing.
+
+`--markdown` renders the native manual and `--markdown --engine jvm` renders
+the JVM manual. Each uses the registry compiled into the binary. Markdown
+requires a single engine. `--check` verifies catalog registration and reports
+drift via a nonzero exit status.
+
+Catalog queries normally work offline without processor specs. For native text,
+JSON and validation queries, `--decomp-dbg PATH` takes precedence over a nonempty
+`KUNA_DECOMP_DBG` to select an external console. A missing selected executable
+is an error. `--sleighpath` supplies its spec directory. Identity warnings go
+to stderr.
 
 ## `kuna specs` — the SLEIGH compiler
 
@@ -5178,6 +5310,10 @@ It applies to every surface that reads the image — `decompile`, `functions`,
 `decompile-project` — so an inventory, its `--summary`, and a string scan of the
 same file all describe the same slice.
 
+A JVM class file starts with the same `CA FE BA BE` magic. It is told apart by bytes
+6-7, which hold its major version (45 or more) where a fat header holds the low half of
+its architecture count, and goes to the JVM engine, which refuses `--slice`.
+
 ## `--image NAME` — one image of a dyld shared cache
 
 A dyld shared cache (`dyld_shared_cache_arm64e` and the sub-caches beside it)
@@ -5206,7 +5342,8 @@ slot the cache builder coalesced. `--option dyldcrossrefs off` shows the raw
 island addresses instead. `--image` is global: it applies to every subcommand
 and is passed to the `decomp_dbg` subprocess through `KUNA_DYLD_IMAGE`. The
 console spells it `option dyldimage NAME`, given before `load file`; it is
-accepted before any image is loaded.
+accepted before any image is loaded. A JVM input goes to the JVM engine, which
+refuses `--image` and `--image=NAME` (exit `2`), as it refuses `--slice`.
 
 ### Several images, and `--follow-images N`
 

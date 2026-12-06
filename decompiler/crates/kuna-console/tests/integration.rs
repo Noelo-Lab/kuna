@@ -1,6 +1,14 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
 mod common;
 
+/// Apply the aggressive preset to a fixture already loaded into this process.
+fn apply_aggressive_to_program(arch: &mut kuna_decomp::architecture::Architecture) {
+    let overrides = kuna_decomp::modes::mode_overrides("aggressive").unwrap();
+    for (name, value) in kuna_decomp::modes::loaded_program_overrides(overrides) {
+        arch.set_kuna_option(name, value).expect("aggressive preset option");
+    }
+}
+
 #[path = "verify_goextensions.rs"]
 mod verify_goextensions;
 
@@ -29,6 +37,8 @@ mod setup_commands;
 
 #[path = "verify_memory_map.rs"]
 mod verify_memory_map;
+#[path = "verify_map_vectors.rs"]
+mod verify_map_vectors;
 #[path = "verify_language_database.rs"]
 mod verify_language_database;
 #[path = "verify_memoryspecs.rs"]

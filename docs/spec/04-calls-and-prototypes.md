@@ -827,11 +827,16 @@ return pointer. The `float-field-struct` filter applies field-count and size
 limits without recursive flattening and excludes structs containing integer
 bitfields. Their ordinary direct double fields still use FPR argument slots;
 the mixed aggregate return uses GPRs. `join_per_primitive directfields="true"`
-allocates each direct field and preserves its declared offset, including internal
-and trailing padding. Zero join pieces represent unspecified padding without
-inventing a physical register dependency; heritage discards writes to them.
-This form is restricted
-to output resources. The opt-in implementation is in
+allocates each direct field its own register and preserves its declared offset,
+including internal and trailing padding. A floating field takes the floating
+class and any other field the action's `storage` class, general when absent
+(`kuna_aggregateabi.rs (assign_fields)`). The join succeeds only when every field
+gets a register: a field no free register of its class can hold, or one the
+fallback would place on the stack, fails the rule without consuming anything, so
+the next rule applies. Zero join pieces represent unspecified padding without
+inventing a physical register dependency; heritage discards writes to them and
+reads them as constants, so the form serves argument and output resources alike.
+The opt-in implementation is in
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_aggregateabi.rs`. N32 preserves even f20..f30 and N64 preserves
 f24..f31; other FPRs and v0/v1 are call-clobbered. Original GCC 7.3 and 4.7
 fixtures cover both hard-float ABIs without a compiler dependency in CI.
@@ -842,6 +847,45 @@ contradictory. Typed-call recovery and the narrow-extension rule classify these
 compiler IDs through one table
 (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_octeonid.rs (hard_float)`),
 so two IDs naming the same compiler spec cannot disagree.
+
+The RISC-V hard-float models (`riscv64-fp.cspec` for lp64d, `riscv32-fp.cspec`
+for ilp32d) follow the psABI hardware floating-point convention for small
+structures, which classifies a structure field by field rather than by
+register-sized chunk. After the homogeneous-float-aggregate rule, both list two
+direct-field rules for arguments and results alike. `float-field-struct` with
+`maxprimitives="2"` passes two floating fields of differing precision,
+`struct { float a; double b; }`, in fa0 + fa1. The kuna `float-integer-struct`
+filter selects a structure of exactly one direct floating field and one direct
+integer field (`int`, `uint` or `bool` metatype), in either order, with no
+bitfields (`kuna_aggregateabi.rs (float_integer_fields)`). Its
+`join_per_primitive directfields="true"` passes each field in its own class, in
+field order: `struct { long a; double b; }` in a0 + fa0, and
+`struct { float a; int b; }` in fa0 + a0 although it fits one GPR. A
+field wider than its class's registers (an ilp32d `long long`, a `long double`),
+or no free GPR or FPR, fails both rules and the structure takes the integer
+convention, as the psABI requires: with fa0..fa7 taken, a `{ long, double }`
+argument uses a0 + a1. On ilp32d the rules precede the by-reference rule for
+structures over eight bytes, so `struct { int a; double b; }` is passed and
+returned in a0 + fa0, its padding bytes 4..7 a constant piece. The generic join
+had placed every such structure in GPRs on lp64d (a0, or a1:a0) and behind a
+pointer on ilp32d, so a callee read the floating field from an unassigned FPR
+and a caller stored a stray a1 into it. Pointer and union fields keep the integer convention, as in
+the psABI. Nested structures, arrays and bitfields also keep it, although the
+psABI flattens nested structures and arrays and counts a bitfield as an integer
+field. Variadic arguments match the earlier `varargs` join and keep the integer
+convention. `tests/stages/kuna-riscv64-int-float-struct.xml` and
+`tests/stages/kuna-riscv32-int-float-struct.xml` pin both models.
+The RISC-V language definitions name only these hard-float models, so a
+soft-float (lp64, ilp32) or single-float (lp64f, ilp32f) image is laid out
+under them too. When an ELF header states such a float ABI, the loader drops
+both direct-field rules from the image's models
+(`kuna_riscvfloatabi.rs (apply)`), and these structures keep the integer
+convention they had before the rules: a soft-float image passes them in
+integer registers, and a single-float one passes a `double` field there. A
+single-float `{ int, float }`, which that ABI passes in fa0 + a0, is not
+modeled. An image with no ELF header keeps the rules.
+`tests/stages/kuna-riscv-narrow-float-struct.xml` covers lp64, lp64f and lp64d
+images.
 
 Both models declare the entire v0/v1 return registers call-clobbered. A caller
 may use v0 for an indirect-call target before the call and then read its new
@@ -6991,6 +7035,15 @@ is refused outright wherever the caller holds evidence the fold cannot weigh
   node pointer `int8`. The refusal is kept to headless records: applied to every
   synthesized record it also refused offset-0 records a function was right to
   take (grep `-O2` `kwsprep` printed eight more casts).
+- **Under `structheadless`, the caller reads bytes a headless record leaves as
+  filler.** An access through the family that overlaps an `undefined1` filler
+  member of a callee's headless record refuses the record
+  (`kuna_structheadless::reads_filler`). A one-byte read there lands on one
+  element of the filler array and passes the member rule above, but the record
+  never claimed those bytes -- most often they are the first member, which no
+  headless record has -- and taking it printed betaflight's `SCSI_ProcessCmd`
+  `switch(*a2)`, on the command byte its handlers read past, as
+  `switch(a2->field_0x0[0])`.
   The same option adds the one fallback in this list: a callee's headless
   record refused for any reason is offered again as `void *`, held to every
   refusal above (`kuna_structheadless::bare_pointer_for`). A headless record is
@@ -8295,6 +8348,50 @@ the import's value while 22 are source `void`, most of them `memcpy` or
 `memset` wrappers whose callers already hold the destination; on the decbench
 corpus it changed 10 functions, 3 right and 7 source `void`.
 
+### (kuna) `vcallthis` — the object an indirect call dispatches on
+
+(kuna) `vcallthis` (default `on`,
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_vcallthis.rs (receiver)`) gives
+an indirect call the object it dispatches on. A virtual call, or a C ops-table
+call, loads its target from a slot of a table the object's own first word points
+to, and passes the object as the first argument: `mov rax,[rdi]; call
+[rax+0x10]` on x86-64, `ldr x8,[x0]; ldr x8,[x8,#16]; blr x8` on AArch64, and
+the same with a tail `jmp`/`br`. The first argument register is read by the
+table load as well as by the call, so `only_op_use` (`funcdata_varnode.cc`
+`onlyOpUse`) rejects its trial, and a register the function only hands on is
+rejected by the ancestor walk anyway; with no active trial the call takes
+nothing, and `obj->vfn(obj)` printed as `(**(code **)(*a0 + 0x10))()`. Decision
+rule, asked in `check_input_trial_use` before the ancestor walk: at a CALLIND
+whose target is loaded, through copies, additions and pointer arithmetic, from a
+slot of a table that is itself loaded from exactly where the call model's first
+general-purpose argument register points at the call (`kuna_swiftcall.rs
+(dispatches_on)`, the walk `swiftcall` uses for `obj->isa[k](obj)`), that
+register's trial is active, realistic and solid. The register is the first entry
+of the model's general-purpose input list (`kuna_passthrough.rs
+(general_arg_registers)`): rdi under SysV and x0 under AAPCS64, which
+`tests/stages/kuna-vcallthis.xml` and `tests/stages/kuna-vcallthis-a64.xml`
+cover, and by the same rule rcx under Win64 and r0 under AAPCS. The registers
+after it are scored as before: a later argument the caller sets is kept once the
+object is (`xRead(fd,buf,n,off)`), and one the function only hands on is still
+dropped (`xSync`'s flags). Not matched: a call through one load (`s->cb()`), and
+a call whose first register holds something other than the object the table is
+loaded from (`o->vt->a(db)`, sqlite3's `pMod->pModule->xCreate(db,...)`). A
+convention with no register parameter is inert; an x86-32 call that
+`calleereginputs` gave `__thiscall` (above) takes ECX the same way it already
+does. It is its own option rather than a `calleereginputs` value because it
+works on the trial, under any convention that passes arguments in registers,
+where `calleereginputs` assigns a model on x86-32 Windows. It is a judgement: a
+two-level table of callbacks that take no argument, called while the object
+happens to sit in the first argument register (`o->ops->reset()` with `o` in
+rdi), gains an argument the callee does not read, and on PPC64 ELFv1, where an
+indirect call loads its entry from a function descriptor, a one-level `s->cb()`
+whose pointer sits at offset 0 has the same two-load shape. On by default
+because it moves no datatest or stage assertion, and on a stripped -O2 x86-64
+sqlite3 build it changes 18 of 1,585 functions: 17 calls through
+`sqlite3_io_methods` and one (`callFinaliser`) through an `sqlite3_vtab`'s
+`sqlite3_module`, whose methods all take their object first. `option vcallthis
+off` restores upstream's scoring.
+
 ### (kuna) A call through a stub the image binds to its own definition (`kuna_pltlocal.rs`)
 
 A shared library calls its own default-visibility functions through
@@ -9409,7 +9506,7 @@ refusals below that read the pointee's members have nothing to read, so a
 (`--option libctypes glibc`). Two types are the same when they are
 one factory entry or have the same name and shape down the pointer chain; a
 layout comparison alone would equate two records that merely have the same size.
-Under `structheadless closed` a record the callee synthesized from reads past
+Under `structheadless` a record the callee synthesized from reads past
 its start is a candidate too, but only for a type the callers state from
 outside the recovery -- a `char *`, a `char **`, a record a program declares --
 and never for another function's synthesized record, which is one more partial
@@ -9666,6 +9763,27 @@ a statement `calleevote` skips as a no-op into a charged redo, which is how
 openssh -O2 `ssh`'s `load_hostkeys_command` lost its two `char *` parameters to
 the budget in an earlier arm.
 
+A statement that is not of that kind and whose new committed types are all
+pointers to records read only past their start (`structheadless`, chapter
+[05](05-types.md); `CallerTypes::headless_only`) is charged to a third budget,
+`HEADLESS_VOTE_BUDGET_PCT` (2) percent, under the same rules. Those records are
+new candidates the default added; charged to `calleevote`'s 5%, the shorter of
+them were admitted first and the redos a statement without them needed were
+declined: dpkg -O0 lost a `char *` parameter that way. The records also move
+what the other two queues hold -- a statement that was a `long *` is now a
+record, a caller's record member gives a callee a new `char *` -- and with
+budgets carried across rounds a queue that changed shape can leave a later
+round short: openssh -O2 -fno-inline `sftp`'s first round spent the room two
+departed candidates left on two longer functions, and the second had 32 lines
+for the 34 of `hpdelim2`, whose `char **` the batch then lost. So what the third
+budget has left after its own queue goes, shortest first, to the statements the
+other two declined in that round; under `structheadless off` the third budget is
+zero and the batch admits what it always did. Over sixteen binaries (coreutils,
+tar, bash, openssh, dpkg, e2fsck, betaflight at the three levels) the batch
+without that step declined three functions `off` admits and admitted 29 it
+declines; with it, one and 45 (dpkg -O0's `0x23e57`, a statement of pointer
+votes alone in the third round, after the leftover went to earlier rounds).
+
 What it changes in a body is the parameter's spelling and what follows from it.
 An integer use of the value prints its cast (`p[1] = (unsigned long)a0;`,
 `a1 == (void *)*v3`); a field access over a `void *` keeps its byte arithmetic
@@ -9913,6 +10031,36 @@ a1) = sub_805bb84(..)` beside `float sub_805bb84(..)`, which C converts by value
 corpus (27,954 functions, most of them ARM firmware) print
 `*(float *)`.
 
+A caller that refused the statement, or had it withdrawn, but holds the result
+at exactly the type the callee states takes its own type as the token, in every
+output language (`kuna_callrettype.rs (converts_implicitly)`); the listing
+declares the callee's return whether or not this caller took it. In C output so
+does one that assigns the result to a variable as a pointer to an object where
+the callee states `void *`, or as a `void *` where the callee states a pointer
+to an object, because C converts those on assignment. dash -O2-noinline's
+`setpwd` ties its variable to a global, which refuses the vote, and printed
+`v2 = (char *)sub_deb0(a0)` beside `char * sub_deb0(char *a0)`; a caller that
+offsets an allocator's `void *` printed `v1 = (long *)xalloc(0x18)` beside
+`void * xalloc(unsigned long a0)`. Both now print without the cast. The `void *`
+case needs an assignment: a result read in place, `*(long *)xalloc(8)`, keeps
+the cast C needs to dereference it. It is C's alone: Rust and Go convert
+neither way on assignment, so `v1 = xalloc(0x18) as *mut i64` and
+`v1 = (*int64)(unsafe.Pointer(uintptr(xalloc(0x18))))` keep theirs. Nor does it
+reach an arm of a conditional expression `iteregion` prints
+(`kuna_iteregion.rs (is_arm)`): C brings the two arms to one type before the
+assignment, so `v2 = (a0 & 1) ? (void *)mk_str(a0) : (void *)mk_pt(a0)` keeps
+both casts where a `char *` arm beside a `struct_0 *` arm would not compile.
+The caller's variable keeps its type, so nothing it computes changes. A cast
+that spelled another type than the variable's (bash -O0's
+`v8 = (char *)get_variable_value(a0)` into a `long *v8`, beside `long *
+get_variable_value(..)`) is dropped too. Over the decbench corpus (87,514
+functions at -O0, -O2 and -O2-noinline) casts go from 469,295 to 465,343, in
+2,532 functions, none gaining one; the type score is unchanged. Where such a
+cast was the only reason `iteregion` took an arm, because it does not take a
+bare call outside an unoptimized function's recorded conditional value, the
+arm is now the call itself, so 14 assignments in 10 functions print as
+`if`/`else`.
+
 Measured on the 45-binary cast corpus (coreutils fmt/ls/sort/du/cp/tail/wc,
 grep, gzip, diffutils cmp/diff/diff3/sdiff, tar, find at -O0, -O2 and
 -O2-noinline), casts on the 4,815 functions kuna and IDA both emit go from
@@ -10155,6 +10303,75 @@ single `double` and leaves that value unused (an asm-forced evaluation, as in
 a floating output entry that a narrow write fills, so the rule changes nothing
 elsewhere. The stage test
 `tests/stages/gh873-zerofillreturn-a64.xml` runs clang and gcc AArch64 code.
+
+### (kuna) A constant word returned in the 64-bit return register (`kuna_wordreturn.rs`)
+
+x86-64 and AArch64 write the low 32 bits of a general register by zeroing the
+rest: `mov $0xffffffff,%eax`, `xor %eax,%eax` and `mov w0,#-1` leave a word in
+`rax` or `x0`. A function that returns a 4-byte value through such writes
+recovers the 8-byte register as its output trial, and upstream narrows the
+RETURN to the word with the return pull of `SubvariableFlow` (chapter
+[03](03-ssa-and-simplification.md)), which starts at an op that makes the
+narrow value: the `INT_ZEXT` of `mov 0x10(%rdi),%eax`, a mask, a `SUBPIECE`.
+A constant leaves none. x86-64 lifts `mov $imm32,%eax` as one COPY of the
+8-byte constant, and the folding rules turn every other way of writing a
+constant word into the same COPY, so a function whose every RETURN hands back a
+constant kept the whole register and typed it by the unknown 8 bytes:
+`int status(..) { .. return -1; .. return 0; .. return 7; }` printed as
+`unsigned long status(..)` with `return 0xffffffff;`, while the same function
+with one computed path was narrowed to the word.
+
+`RuleWordReturn` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_wordreturn.rs`,
+in the `subvar` rule group, always on) starts the same pull at a RETURN of an
+8-byte general output register of the model, once return recovery is done and
+the output is not locked, when the register's upper half is known zero and
+unconsumed, every value every live RETURN hands back, through COPYs and
+MULTIEQUALs, is a COPY of a constant below 2^32, and one of those constants
+sets bit 31. That constant is what the instructions decide: a 64-bit `-1` is
+`mov $-1,%rax`, so a `0xffffffff` written through the low word is a 32-bit
+value, while `return 0;` and `return 7;` compile to the same `mov $7,%eax` for
+an `int` and a `long`. A function that returns only such small constants keeps
+the register, as before; e2fsprogs' `errcode_t` functions return `0` or a
+positive error number, and trimming them only to have every caller read all
+of `rax` back would decompile each caller twice. A compiler writes a constant
+through the low word, the shorter encoding, unless it is an address, so a
+constant that could be one keeps the register: one at or above 0x1000 that
+the image maps (a non-PIE `mov $global,%eax` is a 32-bit write of an
+address), and one below it only when it starts an embedded file (`blobs`).
+`lea` and `adrp` write the whole register, and below the first page a
+shared object's string can sit where a small integer would, so before heritage
+`seed` reads the instruction of each COPY of a constant from 1 to 0xfff into an
+8-byte return register and marks it (`pcodeop_addlflags::kuna_widecopy`) when
+the assembly names the whole register as its destination (`LEA RAX,[0x3a0]`,
+where `MOV EAX,0x3a0` names `EAX`); `RulePropagateCopy` carries the mark to a
+COPY that takes the marked COPY's constant, as the block duplication of a
+shared return does. It reads the instruction of a COPY or an OR of a constant
+that sets bit 31 the same way: gcc writes an AArch64 `unsigned long`'s
+`0xffffffff` as `mov x0,#0xffffffff` (an ORR from `xzr`) and its `0x80000000`
+as `mov x0,#0x80000000`, where an `int`'s `-1` is `mov w0,#-1`, so a constant
+an instruction writes through `x0` keeps the register. x86-64 and clang's
+AArch64 code write both through the low word. A value any RETURN computes, loads or receives from a call
+leaves the function to upstream's own trims. The pull itself is upstream's: it
+takes every RETURN to the word or none, it checks the dead-code consumption of
+each, and `kuna_zextreturn::zero_extended_word` (chapter
+[05](05-types.md)) keeps the whole register where the callers compute with
+it. In `decompile-all` the function's callers then settle what the binary
+cannot: `long f(..) { .. return 4294967295; }` compiles to the same
+`mov $0xffffffff,%eax`, and a caller adding the result in 64 bits makes
+`voidret` decompile it again with the register kept
+(`Funcdata::kuna_wide_return`). The rule runs only where a
+32-bit write zero-extends (`ArchContext::zext_word_writes`, x86-64 and
+AArch64): MIPS64 and RISC-V sign-extend a 32-bit result, so a zero-extended
+`0xffffffff` built there by `daddiu; dsll32; daddiu` is a 64-bit value. Go
+and Rust keep the register as well: their `int` and `usize` are eight bytes,
+and Rust returns a `None` reference or slice as a constant zero in `rax`.
+
+A callback slot that declares a wider return than the trimmed word
+(`pthread_create`'s `void *(*)(void *)` over a start routine that returns
+`NULL` through `xor %eax,%eax`) needs the bytes above the word zero at every
+RETURN (`callbacktype`); the trim's own record of a zero-extended word
+(`Funcdata::kuna_zext_word`, `OwnFacts::zero_above`) proves it where the walk
+over the instructions stops at an indirect jump.
 
 ### (kuna) A float returned in the low lane of `xmm0` (`kuna_floatlane.rs`)
 

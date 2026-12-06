@@ -3077,7 +3077,7 @@ fn a_nan_returned_in_s0_round_trips() {
     for want in [
         "float qnanf_(void)",
         "return NAN;",
-        "v1 = qnanf_();",
+        "v2 = qnanf_();",
         "float qp(void)",
         ".from = 0x7fc00123 }).to;",
         ".from = 0x7fa00000 }).to;",
@@ -3093,8 +3093,10 @@ fn a_nan_returned_in_s0_round_trips() {
     assert!(stdout.contains("*(float *)(a1 + a2 * 4) = core(a0);"), "put stores core's float:\n{stdout}");
     let printed = printed_functions(&stdout, &["qnanf_ ", "core ", "logish ", "use ", "qp ", "sn ", "nn ", "put2 "]);
     let src = format!(
-        "#include <stdio.h>\n#include <string.h>\n#include <math.h>\n{BITS}int dat_0;\n{printed}\n\
+        "#include <stdio.h>\n#include <string.h>\n#include <math.h>\n{BITS}int err;\n{printed}\n\
          int main(void) {{\n  float out[4] = {{0}};\n  put2(3.0f, out);\n  \
+         logish(0.0f);\n  if (err != 0x22) return 1;\n  \
+         logish(-3.0f);\n  if (err != 0x21) return 1;\n  \
          printf(\"%f %f %f %f %llx %llx %llx %llx\\n\", use(-3.0f), use(0.0f), use(4.0f), logish(-3.0f), \
          BITS(qp()), BITS(sn()), BITS(nn()), BITS(out[2]));\n  return 0;\n}}\n"
     );
@@ -7012,7 +7014,10 @@ fn castsign_leaves_a_locked_declaration_alone() {
 /// indexes of 2^31 elements or more, which keep it too: C reads the literal
 /// `0x80000000` as an `unsigned int`, so `p[-0x80000000]` would point forward.
 /// `main` reads those through a 48 GiB `MAP_NORESERVE` map, and prints the same
-/// line in the binary and the round trip when the map is refused.
+/// line in the binary and the round trip when the map is refused. The two arms
+/// hold `structheadless` off, since a base read only past its start is a record
+/// under its default; a third arm takes that default with the option on and
+/// round-trips the records it declares.
 #[test]
 fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     let fx = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
@@ -7036,11 +7041,13 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
     for build in ["gcc_O0", "clang_O0", "gcc_O2"] {
         let bin = fx.join(format!("castarith_{build}_x86_64"));
         let bin = bin.to_str().unwrap();
-        for arm in ["on", "off"] {
+        for (arm, headless) in [("on", "off"), ("off", "off"), ("on", "any")] {
             let args = [
                 "decompile-all", bin, "--sleighpath", sp.as_str(),
                 "--option", "structdefs", "on", "--option", "castarith", arm,
+                "--option", "structheadless", headless,
             ];
+            let arm = format!("{arm}, structheadless {headless}");
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
             let mut body = String::new();
@@ -7053,7 +7060,9 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
                 }
             }
             assert_eq!(seen, tested.len(), "{build} {arm}: missing a tested function\n{stdout}");
-            let want: &[&str] = if arm == "on" {
+            let want: &[&str] = if headless == "any" {
+                &["a0->field_0x11);", "a0->field_0x13 < a1", "((short *)a0)[-0xd]"]
+            } else if arm.starts_with("on") {
                 &[
                     "((short *)a0)[-0xd]",
                     "take(&((unsigned int *)a0)[4]);",
@@ -7093,7 +7102,7 @@ fn a_pointer_plus_whole_elements_round_trips_through_the_printed_c() {
             }
             let expected = process::required_output(&mut Command::new(bin));
             let dir = std::env::temp_dir()
-                .join(format!("kuna-castarith-rt-{}-{build}-{arm}", std::process::id()));
+                .join(format!("kuna-castarith-rt-{}-{build}-{}", std::process::id(), arm.replace([',', ' '], "")));
             std::fs::create_dir_all(&dir).unwrap();
             let c = dir.join("rt.c");
             let exe = dir.join("rt");
@@ -7383,7 +7392,9 @@ fn an_enum_element_keeps_the_integer_form_and_round_trips() {
 /// cover a record, two scalars, a table and its one-past-the-end, a `void *`
 /// libc argument, a pointer compare and a `char *` that is not a string; four
 /// controls keep the cast (storage also read directly at another width or
-/// type, twice, and a value also ordered or divided as a number, twice).
+/// type, twice, and a value also ordered or divided as a number, twice), and
+/// the one whose callee states a synthesized record names the global under it
+/// (`put((struct_0 *)&dat_30004060)`).
 #[test]
 fn a_constant_address_named_as_a_global_round_trips_through_the_printed_c() {
     check_globalref_round_trip(cfg!(all(target_os = "linux", target_arch = "x86_64")));
@@ -7395,14 +7406,11 @@ fn globalref_spellings_are_checked_without_native_execution() {
 }
 
 fn check_globalref_round_trip(run_native: bool) {
-    let fixtures = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
-    let bin = fixtures.join("globalref_x86_64");
-    let sp = specs();
     let witnesses = [
         "w_struct", "w_scalar", "w_range", "w_buffer", "w_compare", "w_glyph", "w_direct", "w_numeric", "w_width",
         "w_count",
     ];
-    let arms: [(&str, &[&str], &[&str]); 2] = [
+    let arms: [(&str, &[&str], &[&str]); 3] = [
         (
             "on",
             &[
@@ -7412,7 +7420,7 @@ fn check_globalref_round_trip(run_native: bool) {
                 "memset(&dat_300040c0,0x78,8);",
                 "a0 == &dat_30004060",
                 "return strlen(&dat_30002034) + 1;",
-                "return put((struct_0 *)0x30004060) + v1;",
+                "return put((struct_0 *)&dat_30004060) + v1;",
                 "setbits((unsigned int *)0x30004090,&dat_30004098);",
                 "return dat_300040a0 + strlen((char *)0x300040a0);",
                 "memset((void *)0x300040c0,0,4);",
@@ -7429,11 +7437,115 @@ fn check_globalref_round_trip(run_native: bool) {
             ],
             &[],
         ),
+        (
+            "views",
+            &[
+                "return put(&dat_30004070) + 1;",
+                "return sum(&dat_30002020,&dat_30002030) + 1;",
+                "setbits((unsigned int *)0x30004090,&dat_30004098);",
+                "return dat_300040a0 + strlen((char *)&dat_300040a0);",
+                "memset((void *)0x300040c0,0,4);",
+            ],
+            &["extern struct_0 dat_30004070;", "extern long dat_300040a0;"],
+        ),
     ];
+    globalref_round_trip(
+        run_native,
+        "globalref_x86_64",
+        &witnesses,
+        &arms,
+        GLOBALREF_HARNESS,
+        "210 21 27 121 1 0 4 229 1 -8608764254683430263 2",
+        &["dat_300040c3"],
+    );
+}
+
+/// (`globalref views`) The same round trip over a fixture whose addresses are
+/// read at two types, or at another type than the storage is read at directly,
+/// plus the end bound of a pointer walk, which `on` prints as the object after
+/// the array and `views` keeps as its address. Four witnesses read storage
+/// directly beside a view of another type, and compute with the type the
+/// header declares: the low word of a long another function adds to, an
+/// unsigned int passed on as a long, an unsigned short slot of an indexed
+/// table, and (not run) a table's first element read as a scalar. Each is
+/// declared at its direct access's own type, or not at all.
+#[test]
+fn an_address_read_at_two_types_round_trips_through_the_printed_c() {
+    let witnesses = ["v_two", "v_shift", "v_flags", "v_bound", "v_after", "v_wide", "v_narrow", "v_carg", "v_tick"];
+    let arms: [(&str, &[&str], &[&str]); 2] = [
+        (
+            "on",
+            &[
+                "zero((char *)0x30004030,0xc);",
+                "dbl((int *)0x3000403c);",
+                "setc((char *)0x30004040,a0);",
+                "v2 != &dat_30004060;",
+                "return addl(&dat_30004060,a0);",
+                "seti((unsigned int *)0x30004068,a0);",
+                "bumpi((int *)0x30004070);",
+            ],
+            &["extern long dat_30004060; /* also used as: int dat_30004060 */"],
+        ),
+        (
+            "views",
+            &[
+                "zero((char *)&dat_30004030,0xc);",
+                "seti((unsigned int *)&dat_30004030,a0);",
+                "dbl((int *)&dat_3000403c);",
+                "setc((char *)&dat_30004040,a0);",
+                "v2 != (int *)0x30004060;",
+                "return addl(&dat_30004060,a0);",
+                "seti((unsigned int *)&dat_30004068,a0);",
+                "return dat_30004068 == 0;",
+                "bumpi((int *)&dat_30004070);",
+                "take(dat_30004070);",
+                "((short *)0x30004092)[a2 & 1] = a0 - a1;",
+                "seti((unsigned int *)&dat_30004080,a0);",
+            ],
+            &[
+                "extern int dat_30004030;",
+                "extern unsigned int dat_3000403c;",
+                "extern unsigned char dat_30004040;",
+                "extern long dat_30004060;\n",
+                "extern int dat_30004068; /* also used as: long dat_30004068 */",
+                "extern unsigned int dat_30004070;\n",
+                "extern unsigned short dat_30004092;\n",
+                "/* dat_30004080 is read at two types, so it is not declared",
+            ],
+        ),
+    ];
+    globalref_round_trip(
+        cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        "globalref_views_x86_64",
+        &witnesses,
+        &arms,
+        GLOBALREF_VIEWS_HARNESS,
+        "7 2 4 1 0 10 110\n1 0 12884901843 12884901846 150 66",
+        &[],
+    );
+}
+
+/// Export `fixture` under each arm's `globalref` value, check the spellings and
+/// header lines, and (with `run_native`) compile the witnesses as printed
+/// against the export's header with gcc and clang, link them with every
+/// `dat_<addr>` placed at `<addr>`, and require `harness` to print `want`.
+/// `chars` are the names the header leaves undeclared that are bytes.
+fn globalref_round_trip(
+    run_native: bool,
+    fixture: &str,
+    witnesses: &[&str],
+    arms: &[(&str, &[&str], &[&str])],
+    harness_text: &str,
+    want: &str,
+    chars: &[&str],
+) {
+    let fixtures = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures");
+    let bin = fixtures.join(fixture);
+    let sp = specs();
     let expected = run_native.then(|| {
         let output = process::required_output(&mut Command::new(&bin));
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        assert_eq!(text, "210 21 27 121 1 0 4 229 1 -8608764254683430263 2", "the fixture itself");
+        assert_eq!(text, want, "the fixture itself");
         text
     });
     if !run_native {
@@ -7442,8 +7554,9 @@ fn check_globalref_round_trip(run_native: bool) {
     let dir = common::scratch_file("globalref-round-trip", "dir");
     std::fs::create_dir(&dir).unwrap();
     let harness = dir.join("main.c");
-    std::fs::write(&harness, GLOBALREF_HARNESS.replace("@FIXTURE@", bin.to_str().unwrap())).unwrap();
-    for (arm, want, decls) in arms {
+    let main = format!("{GLOBALREF_MAP}{harness_text}");
+    std::fs::write(&harness, main.replace("@FIXTURE@", bin.to_str().unwrap())).unwrap();
+    for &(arm, spellings, decls) in arms {
         let out = dir.join(arm);
         let (_, stderr, ok) = run_kuna(&[
             "decompile-project",
@@ -7457,9 +7570,9 @@ fn check_globalref_round_trip(run_native: bool) {
             arm,
         ]);
         assert!(ok, "kuna decompile-project failed: {stderr}");
-        let header = std::fs::read_to_string(out.join("globalref_x86_64.h")).unwrap();
-        let code = std::fs::read_to_string(out.join("globalref_x86_64.c")).unwrap();
-        for w in want {
+        let header = std::fs::read_to_string(out.join(format!("{fixture}.h"))).unwrap();
+        let code = std::fs::read_to_string(out.join(format!("{fixture}.c"))).unwrap();
+        for w in spellings {
             assert!(code.contains(w), "{arm}: missing `{w}`:\n{code}");
         }
         for d in decls {
@@ -7468,7 +7581,7 @@ fn check_globalref_round_trip(run_native: bool) {
         if arm == "off" {
             assert!(!header.contains("globals the code names by address"), "{header}");
         }
-        let mut printed = String::from("#include \"globalref_x86_64.h\"\n");
+        let mut printed = format!("#include \"{fixture}.h\"\n");
         for w in witnesses {
             let head = format!("// Function: {w} @ ");
             let at = code.find(&head).unwrap_or_else(|| panic!("{arm}: no `{w}` in the export"));
@@ -7486,9 +7599,9 @@ fn check_globalref_round_trip(run_native: bool) {
         let undeclared: String = names
             .iter()
             .filter(|n| !header.contains(&format!(" {n};")))
-            .map(|n| match n.as_str() {
-                "dat_300040c3" => format!("extern char {n};\n"),
-                _ => format!("extern long {n};\n"),
+            .map(|n| match chars.contains(&n.as_str()) {
+                true => format!("extern char {n};\n"),
+                false => format!("extern long {n};\n"),
             })
             .collect();
         printed.insert_str(printed.find('\n').unwrap() + 1, &undeclared);
@@ -7515,7 +7628,7 @@ fn check_globalref_round_trip(run_native: bool) {
             args.push(exe.to_str().unwrap().to_string());
             args.push(harness.to_str().unwrap().to_string());
             args.push(out.join("printed.c").to_str().unwrap().to_string());
-            args.push(fixtures.join("globalref_x86_64.c").to_str().unwrap().to_string());
+            args.push(fixtures.join(format!("{fixture}.c")).to_str().unwrap().to_string());
             for n in &names {
                 args.push(format!("-Wl,--defsym,{n}=0x{}", &n[4..]));
             }
@@ -7538,19 +7651,15 @@ fn check_globalref_round_trip(run_native: bool) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The `globalref` round trip's `main`: map the fixture's non-executable load
-/// segments at their own addresses, then call the printed witnesses in the
-/// order the fixture's own `main` does.
-const GLOBALREF_HARNESS: &str = r#"#include <elf.h>
+/// The `globalref` round trips' loader: map the fixture's non-executable load
+/// segments at their own addresses.
+const GLOBALREF_MAP: &str = r#"#include <elf.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
-long w_struct(void); long w_scalar(void); long w_range(void); int w_buffer(void);
-unsigned long w_compare(void *); long w_glyph(void); long w_direct(void); _Bool w_numeric(unsigned long);
-long w_width(void); unsigned long w_count(unsigned long);
-int main(void) {
+static int map_fixture(void) {
   int fd = open("@FIXTURE@", O_RDONLY);
   Elf64_Ehdr eh; pread(fd, &eh, sizeof eh, 0);
   for (int i = 0; i < eh.e_phnum; i++) {
@@ -7560,11 +7669,40 @@ int main(void) {
     if (mmap((void *)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != (void *)lo) return 2;
     pread(fd, (void *)ph.p_vaddr, ph.p_filesz, ph.p_offset);
   }
+  return 0;
+}
+"#;
+
+/// The `globalref` round trip's `main`: map the fixture's non-executable load
+/// segments at their own addresses (`GLOBALREF_MAP`), then call the printed
+/// witnesses in the order the fixture's own `main` does.
+const GLOBALREF_HARNESS: &str = r#"long w_struct(void); long w_scalar(void); long w_range(void); int w_buffer(void);
+unsigned long w_compare(void *); long w_glyph(void); long w_direct(void); _Bool w_numeric(unsigned long);
+long w_width(void); unsigned long w_count(unsigned long);
+int main(void) {
+  if (map_fixture()) return 2;
   long a = w_struct(); long b = w_scalar(); long c = w_range(); int d = w_buffer();
   int e = (int)w_compare((void *)0x30004060); int f = (int)w_compare((void *)0x30004070);
   long g = w_glyph(); long h = w_direct(); long i = w_numeric(1); long j = w_width();
   long k = (long)w_count(0x7fffffff);
   printf("%ld %ld %ld %d %d %d %ld %ld %ld %ld %ld\n", a, b, c, d, e, f, g, h, i, j, k);
+  return 0;
+}
+"#;
+
+/// The `globalref views` round trip's `main`, in the order of the fixture's.
+const GLOBALREF_VIEWS_HARNESS: &str = r#"int v_two(int); unsigned int v_shift(void); int v_flags(int);
+long v_bound(void); long v_after(long); void v_wide(void); _Bool v_narrow(int); long v_carg(void);
+unsigned int v_tick(unsigned short, unsigned short, unsigned int);
+int main(void) {
+  if (map_fixture()) return 2;
+  int a = v_two(7); unsigned int b = v_shift(); unsigned int c = v_shift();
+  int d = v_flags(-1); int e = v_flags(5); long f = v_bound(); long g = v_after(f);
+  printf("%d %u %u %d %d %ld %ld\n", a, b, c, d, e, f, g);
+  v_wide();
+  unsigned int h = v_narrow(0); unsigned int i = v_narrow(3); long j = v_carg(); long k = v_carg();
+  unsigned int l = v_tick(40000, 1, 0); unsigned int m = v_tick(50000, 2, 1);
+  printf("%u %u %ld %ld %u %u\n", h, i, j, k, l, m);
   return 0;
 }
 "#;
@@ -8082,9 +8220,9 @@ int main(void) {
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
                 "(unsigned int)hash_of(a0) % 7",
                 "  mark(a0);\n",
-                "unsigned long cached(long *a0,unsigned long a1)",
+                "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup((long *)*a0,a1);",
+                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",
@@ -8120,8 +8258,8 @@ int main(void) {
             O2_MAIN,
             O2_WANT,
             &[
-                ("v1 = (char *)after_colon(a0);", "v1 = after_colon(a0);"),
-                ("v1 = (char *)fallback_name();", "v1 = fallback_name();"),
+                ("s = (char *)after_colon(a0);", "s = after_colon(a0);"),
+                ("s_2 = (char *)fallback_name();", "s_2 = fallback_name();"),
                 ("stream = (FILE *)pick_stream(a0);", "stream = pick_stream(a0);"),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
                 ("v1 = (char *)skip_blanks(a0);", "v1 = skip_blanks(a0);"),
@@ -8164,6 +8302,9 @@ int main(void) {
                 assert!(stdout.contains(k), "{fixture} option {opt} lost `{k}`:\n{stdout}");
             }
             let printed = callrettype_functions(&stdout, funcs);
+            let records: std::collections::BTreeSet<&str> =
+                regex::Regex::new(r"struct_\d+").unwrap().find_iter(&printed).map(|m| m.as_str()).collect();
+            let records: String = records.iter().map(|r| format!("typedef struct {r} {r};\n")).collect();
             for cc in &compilers {
                 for level in ["-O0", "-O2"] {
                     let dir = std::env::temp_dir()
@@ -8180,7 +8321,7 @@ int main(void) {
                              char *g_fallback = \"fallback\";\nvolatile int g_ticks;\n\
                              long *table_of(long *c) {{ return c[1] ? &c[2] : NULL; }}\n\
                              unsigned long lookup(long *t, unsigned long k) {{ return (unsigned long)t[0] + k; }}\n\
-                             {printed}\n{main}"
+                             {records}{printed}\n{main}"
                         ),
                     )
                     .unwrap();
@@ -8222,6 +8363,141 @@ int main(void) {
                 reads(&listings[1], callee),
                 "{fixture}: option callrettype changed how often the result of the void function {callee} is read"
             );
+        }
+    }
+}
+
+/// (kuna `callrettype`) A caller that refuses its callee's statement but holds
+/// the result at the type the callee returns, or assigns it as a pointer to an
+/// object where the callee returns `void *` (or as a `void *` where it returns
+/// a `char *`), prints no cast: `v1 = xalloc(0x18)` beside `void * xalloc(..)`.
+/// The controls keep theirs: a `void *` result read in place, a result kept as
+/// a pointer to another type, and the arms of a `?:`. Each fixture is decompiled with the option off
+/// and on; the printed functions, compiled with gcc and clang at -O0 and -O2
+/// with every implicit pointer conversion C rejects an error, must print what
+/// the binary prints.
+#[test]
+fn a_call_result_held_at_its_callees_return_prints_no_cast() {
+    const FUNCS: &[&str] = &[
+        "dup_str", "set_dir", "xalloc", "push", "sum_nodes", "fill_squares", "fresh_word", "long_slot", "low_byte",
+    ];
+    const WANT: &str = "|tmp . 46\n40 30\n7 -3 12\n";
+    const MAIN: &str = r#"
+#define CALLL(f, ...) ((long (*)())(f))(__VA_ARGS__)
+#define CALLP(f, ...) ((void *(*)())(f))(__VA_ARGS__)
+#define CALLI(f, ...) ((int (*)())(f))(__VA_ARGS__)
+int main(void) {
+  void *h = NULL;
+  for (long k = 1; k <= 4; k++)
+    h = CALLP(push, h, k);
+  long arr[3] = {0x0102, 0x0304, 0x0506};
+  long w1 = CALLL(fresh_word, 7L);
+  long w2 = CALLL(fresh_word, -3L);
+  printf("%s ", (char *)CALLP(set_dir, "/tmp"));
+  printf("%s ", (char *)CALLP(set_dir, (void *)0));
+  printf("%d\n", cur_dir[0]);
+  printf("%ld %ld\n", CALLL(sum_nodes, h), CALLL(fill_squares, 5L));
+  printf("%ld %ld %d\n", w1, w2, CALLI(low_byte, arr, 2L));
+  return 0;
+}
+"#;
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+    let cases: [Case; 3] = [
+        (
+            "callretconv_gcc_O0_x86_64",
+            &[
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (void *)xalloc(a0 << 3);", "ptr = xalloc(a0 << 3);"),
+            ],
+            &[
+                "v1 = *(long *)xalloc(8);",
+                "v1 = (unsigned char *)long_slot(a0,a1);",
+                "v2 = (a0) ? (void *)dup_str(a0) : (void *)dup_str(\".\");",
+            ],
+        ),
+        (
+            "callretconv_gcc_O2_x86_64",
+            &[
+                ("v2 = (void *)dup_str(a0);", "v2 = dup_str(a0);"),
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (long *)xalloc(a0 * 8);", "ptr = xalloc(a0 * 8);"),
+            ],
+            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+        ),
+        (
+            "callretconv_clang_O0_x86_64",
+            &[
+                ("v1 = (long *)xalloc(0x18);", "v1 = xalloc(0x18);"),
+                ("ptr = (void *)xalloc(a0 << 3);", "ptr = xalloc(a0 << 3);"),
+            ],
+            &["v1 = *(long *)xalloc(8);", "v1 = (unsigned char *)long_slot(a0,a1);"],
+        ),
+    ];
+    let sp = specs();
+    let compilers: Vec<&str> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
+        .collect();
+    assert!(!compilers.is_empty(), "callrettype round trip requires a C compiler");
+    for (fixture, lines, kept) in cases {
+        let bin = repo_root()
+            .join("decompiler/crates/kuna-analysis/tests/fixtures")
+            .join(fixture)
+            .to_str()
+            .unwrap()
+            .to_string();
+        for opt in ["off", "on"] {
+            let args = [
+                "decompile-all", bin.as_str(), "--sleighpath", sp.as_str(), "--option", "callrettype", opt,
+                "--option", "returndup", "on",
+            ];
+            let (stdout, stderr, ok) = run_kuna(&args);
+            assert!(ok, "kuna decompile-all failed: {stderr}");
+            for (off, on) in lines {
+                let want = if opt == "on" { on } else { off };
+                assert!(stdout.contains(want), "{fixture} option {opt} does not print `{want}`:\n{stdout}");
+            }
+            for k in kept {
+                assert!(stdout.contains(k), "{fixture} option {opt} lost `{k}`:\n{stdout}");
+            }
+            let printed = callrettype_functions(&stdout, FUNCS);
+            let records: std::collections::BTreeSet<&str> =
+                regex::Regex::new(r"struct_\d+").unwrap().find_iter(&printed).map(|m| m.as_str()).collect();
+            let records: String = records.iter().map(|r| format!("typedef struct {r} {r};\n")).collect();
+            for cc in &compilers {
+                for level in ["-O0", "-O2"] {
+                    let dir = std::env::temp_dir()
+                        .join(format!("kuna-callretconv-rt-{}-{fixture}-{opt}-{cc}{level}", std::process::id()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let src = dir.join("rt.c");
+                    let exe = dir.join("rt");
+                    std::fs::write(
+                        &src,
+                        format!(
+                            "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+                             char *cur_dir;\n{records}{printed}\n{MAIN}"
+                        ),
+                    )
+                    .unwrap();
+                    let out = Command::new(cc)
+                        .args(["-std=gnu11", level, "-Werror=int-conversion", "-Werror=incompatible-pointer-types"])
+                        .args(["-o", exe.to_str().unwrap(), src.to_str().unwrap()])
+                        .capped_output()
+                        .expect("spawn the C compiler");
+                    assert!(
+                        out.status.success(),
+                        "{cc} {level} rejected the printed C ({fixture}, option {opt}):\n{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let run = process::required_output(&mut Command::new(&exe));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    assert_eq!(
+                        String::from_utf8_lossy(&run.stdout),
+                        WANT,
+                        "{fixture} printed with option {opt} and built by {cc} {level} computes a different value:\n{printed}"
+                    );
+                }
+            }
         }
     }
 }

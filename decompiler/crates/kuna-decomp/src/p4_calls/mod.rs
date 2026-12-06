@@ -9,6 +9,7 @@ pub(crate) mod kuna_jnigetenv;
 pub(crate) mod kuna_joincalloutput;
 pub mod modelrules;
 mod kuna_aggregateabi;
+pub mod kuna_riscvfloatabi; // (kuna) a soft- or single-float RISC-V image drops the direct-field structure rules
 pub mod coreaction_protos;
 pub mod kuna_calleedeadarg;
 pub mod kuna_hiddenretarg; // (kuna) a value left in the hidden-return register is no argument a callee cannot take
@@ -93,6 +94,7 @@ pub mod kuna_armfloatreturn; // (kuna) an ARM hard-float function returns and ta
 pub mod kuna_x87return;
 pub mod kuna_narrowext; // (kuna) a narrow integer argument or return value is extended as the ABI states
 pub mod kuna_narrowret; // (kuna) a call reads the narrow value its callee returns zero-extended
+pub mod kuna_wordreturn; // (kuna) a constant a 32-bit write leaves in the 64-bit return register is the returned word
 pub mod kuna_narrowargs; // (kuna) a parameter whose body reads only its low bytes is declared that narrow
 pub mod kuna_entryreads; // (kuna) the incoming registers a function's own body reads
 pub mod kuna_callerargs; // (kuna) a 32-bit ARM parameter every caller passes narrow is declared that narrow
@@ -120,6 +122,7 @@ pub mod kuna_x87emptyreturn;
 pub(crate) mod kuna_inputstorage;
 pub mod kuna_inputhints; // (kuna) unlocked names and types for recovered inputs
 pub mod kuna_swiftcall; // (kuna) Swift calls that may throw, and stale swiftself arguments
+pub mod kuna_vcallthis; // (kuna) an indirect call through the table of the object in the first argument register passes it
 pub mod kuna_floatregister;
 pub mod kuna_x87free;
 

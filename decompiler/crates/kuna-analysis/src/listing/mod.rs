@@ -57,6 +57,7 @@ pub(crate) mod kuna_decodereuse;
 mod kuna_pcform;
 mod kuna_picbase;
 mod kuna_picpool;
+mod kuna_ppcgotbase;
 pub(crate) mod kuna_poolref;
 mod kuna_gotcall;
 mod kuna_regcarry;
