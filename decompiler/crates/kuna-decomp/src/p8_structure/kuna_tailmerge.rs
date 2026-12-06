@@ -26,7 +26,9 @@
 //! same arguments. [`keep_apart_dropped_trials`] does the same, before
 //! `ActionActiveParam` scores them, for a trial that one path fills with an
 //! argument and another leaves unrealistic, as one verdict over the join
-//! would drop it for every path. `all` keeps every merge.
+//! would drop it for every path. A path that leaves the function's own input
+//! in place drops nothing, since that verdict takes it as an argument. `all`
+//! keeps every merge.
 
 use std::collections::BTreeMap;
 
@@ -275,10 +277,10 @@ fn keep_apart(data: &mut Funcdata, callees: Vec<Address>) {
 /// Before `ActionActiveParam` scores the input trials of the merged calls
 /// (`option tailmerge on`): keep apart each callee one of whose trials reads a
 /// MULTIEQUAL of the join that some path fills with a value its own call would
-/// pass and another path leaves unrealistic (clobbered by an earlier call, or
-/// never written). Scored once over the join, such a trial is dropped for
-/// every path, so an argument only some paths pass would vanish without
-/// leaving a merged input for [`ActionTailMergeSplit`] to see.
+/// pass and another path leaves unrealistic (clobbered by an earlier call).
+/// Scored once over the join, such a trial is dropped for every path, so an
+/// argument only some paths pass would vanish without leaving a merged input
+/// for [`ActionTailMergeSplit`] to see.
 pub(crate) fn keep_apart_dropped_trials(data: &mut Funcdata) {
     if !data.get_arch().tail_merge_split || data.kuna_tailmerge_calls.is_empty() {
         return;
@@ -318,6 +320,7 @@ pub(crate) fn keep_apart_dropped_trials(data: &mut Funcdata) {
 
 /// Does some path into the join MULTIEQUAL `m` hand `call` a value its own
 /// call would take for `trial`, while another path's value is unrealistic?
+/// Only a trial the one walk over the join fails can be lost.
 fn paths_disagree(data: &mut Funcdata, call: OpId, m: OpId, trial: &crate::fspec::ParamTrial) -> bool {
     let maxancestor = data.get_arch().trim_recurse_max;
     let stack = data
@@ -326,9 +329,30 @@ fn paths_disagree(data: &mut Funcdata, call: OpId, m: OpId, trial: &crate::fspec
         .and_then(|o| o.get_in(trial.get_slot()))
         .and_then(|v| data.vbank().get(v))
         .is_some_and(|v| v.get_space().get_type() == spacetype::IPTR_SPACEBASE);
+    let mut whole = crate::funcdata_varnode::AncestorRealistic::new();
+    let (realistic, solid) =
+        whole.execute(data, call, trial.get_slot(), trial.get_size(), false, trial.is_killed_by_call(), false);
+    if realistic || solid {
+        return false;
+    }
+    let dotdotdot =
+        data.get_call_specs_index(call).is_some_and(|x| data.get_call_specs(x).is_dotdotdot());
     let n = data.obank().get(m).map(|o| o.num_input()).unwrap_or(0);
     let (mut passes, mut drops) = (false, false);
     for i in 0..n {
+        // A path that leaves the function's own input in place drops nothing:
+        // the walk over the join takes it as realistic. A variadic copy passes
+        // it when `ancestorOpUse` accepts it as declared (`varargforward`).
+        let input = data
+            .obank()
+            .get(m)
+            .and_then(|o| o.get_in(i))
+            .filter(|&v| data.vbank().get(v).is_some_and(|x| x.is_input()));
+        if let Some(v) = input {
+            let mut t = trial.clone();
+            passes |= dotdotdot && data.ancestor_op_use(maxancestor, v, call, &mut t, 0, 0);
+            continue;
+        }
         let mut walk = crate::funcdata_varnode::AncestorRealistic::new();
         walk.read_for(call);
         let (realistic, solid) =

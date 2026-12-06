@@ -1402,6 +1402,9 @@ Two `__printf_chk` copies, only one of which passes a third value, stay
 apart so that path keeps it, and a no-argument call after sixteen global
 updates stays one call. `extra`, declared to return `int8` over a void tail
 callee, still has its two copies with different arguments kept apart.
+`unl`'s two `unlock(p)` copies, one reached with `p` untouched in `rdi`,
+stay one call, and `f_fp` and `f_flt` keep the declared `x` and double `d`
+that only their first path passes on to a variadic callee.
 
 `kuna-mips-exception-pc.xml` checks Octeon EPC readback, the sign-extended
 word and full doubleword stores, consecutive writes, and a write from zero.

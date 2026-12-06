@@ -2236,21 +2236,29 @@ before its no-argument tail call and keeps the merge.
 A trial dropped before that check runs leaves no input to read, so it is
 caught earlier. At the top of `ActionActiveParam`,
 `kuna_tailmerge.rs (keep_apart_dropped_trials)` takes each merged call's
-unscored input trials. For one that reads a MULTIEQUAL of the join, it scores
-each incoming value as that path's own call would: `AncestorRealistic` from
-that MULTIEQUAL input, read for the call, then `ancestorOpUse`. When one
+unscored input trials. For one that reads a MULTIEQUAL of the join and that
+the one verdict over the join (`AncestorRealistic` from the call) fails, it
+scores each incoming value as that path's own call would: `AncestorRealistic`
+from that MULTIEQUAL input, read for the call, then `ancestorOpUse`. When one
 path's value would be an argument and another's is unrealistic (clobbered by
-an earlier call, or the function's untouched input), the one verdict over the
-join fails the trial on every path and the merged call loses the argument
-(`if (k) { printf(fmt, x, y + 1); return; } prep(); printf(fmt, x);` printed
-`__printf_chk(1,a0,a1)`). So the callee is kept apart and the function
-restarts at once. `all` skips both checks and keeps every merge, with that
-loss. `tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock, two
-calls with different arguments and a lazily created global under each value,
-ten callees kept apart in one restart, eighteen variadic copies behind a wide
+an earlier call), the trial would fail on every path and the merged call
+would lose the argument (`if (k) { printf(fmt, x, y + 1); return; } prep();
+printf(fmt, x);` printed `__printf_chk(1,a0,a1)`). So the callee is kept
+apart and the function restarts at once. A path whose value is the
+function's own untouched input never counts as dropping it: the verdict over
+the join already takes such a value as realistic (`if (a) f(); unlock(p);`
+stays one call). At a variadic call that path counts as passing it when
+`ancestorOpUse` accepts the declared input, as `kuna_varargforward.rs` does for
+one call: `if (k) { fprintf(f, fmt, x); return; } prep(); fprintf(f, fmt);`
+keeps `x`, and a `printf` keeps the double it was handed in `xmm0`. `all`
+skips both checks and keeps every merge, with that loss.
+`tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock, two calls
+with different arguments and a lazily created global under each value, ten
+callees kept apart in one restart, eighteen variadic copies behind a wide
 join, a variadic argument only one path passes, a no-argument call behind
-sixteen global updates, and a function declared to return what its void tail
-callee leaves in `rax`.
+sixteen global updates, a function declared to return what its void tail
+callee leaves in `rax`, an unlock one path reaches with its input untouched,
+and two variadic calls only one path hands a declared input.
 
 ### orchain — the split that must not happen (decbench)
 

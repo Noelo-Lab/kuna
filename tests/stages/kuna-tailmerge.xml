@@ -103,6 +103,34 @@
     value for good. The check no longer waits on it: once the call's input
     trials are scored it reads the arguments, finds a + 1 and a * 3 merged,
     and keeps the two copies apart (#13).
+
+    unl, f_fp and f_flt (gcc 11 -O2 -fno-inline, f_fp with
+    -D_FORTIFY_SOURCE=0 and f_flt with -D_FORTIFY_SOURCE=2, linked at
+    0x150000 with an -O2 stub of tick; setup, fprintf and f_flt's
+    __printf_chk, here print_chk, are bare addresses at 0x150a00, 0x150a10
+    and 0x150a20) are
+        void unl(void *p, int a) { if (a) tick(); unlock(p); }
+        void f_fp(FILE *f, const char *fmt, long x, int k)
+        {
+          if (k) { fprintf(f, fmt, x); return; }
+          setup();
+          fprintf(f, fmt);
+        }
+        void f_flt(const char *fmt, long x, double d, int k)
+        {
+          if (k) { printf(fmt, x, d); return; }
+          setup();
+          printf(fmt, x);
+        }
+    unl's path that skips tick leaves p in rdi untouched, and the path
+    through tick restores it from the stack. A path that passes the
+    function's own input on untouched drops nothing: the walk over the join
+    takes it as an argument, so the two unlocks stay one call (#14). In f_fp
+    and f_flt the path with k set leaves x in rdx and d in xmm0 as they
+    arrived, and the other path's register is what setup left. A variadic
+    call passes such a declared input when only that call reads it, so the
+    copies are kept apart and each first path keeps its extra argument
+    (#15, #16).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">554889fde8c40000008b550485d275288b450885c075094889ef5de9b80000004889efe8c60000004889ef5de9a70000000f1f80000000004889efe8a30000004889ef5de98f0000000f1f8000000000558b47044889fd85c07415e8830000008b750c4889ef5de98d0000000f1f4000e879000000488d7d10be070000005de97500000066662e0f1f84000000000090488b3569ff0f00554889fd4885f674104889ef5de96c0000000f1f8000000000bf08000000e84d0000004889ef5d4889c648890538ff0f00e948000000554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df88975f4905dc3554889e5897dfcb8000000005dc3554889e548897df8488975f0905dc3</bytechunk>
 <symbol space="ram" offset="0x100000" name="janitor"/>
@@ -141,6 +169,14 @@
 <symbol space="ram" offset="0x140000" name="extra"/>
 <symbol space="ram" offset="0x140800" name="vsink"/>
 <symbol space="ram" offset="0x140810" name="vside"/>
+<bytechunk space="ram" offset="0x150000" readonly="true">85f6750ce9cf00fbff0f1f80000000004883ec1848897c2408e8a2000000488b7c24084883c418e9ac00fbff0f1f400041544989f4554889fd4883ec0885c9751fe8ba0900004883c4084c89e64889ef31c05d415ce9b6090000660f1f4400004883c40831c05d415ce9a2090000669041544989f4554889fd4883ec0885d2751fe87a0900004883c4084c89e24889eebf010000005d31c0415ce981090000904883c4084889f2b8010000004889fe5dbf01000000415ce9640900000f1f4000c3</bytechunk>
+<symbol space="ram" offset="0x150000" name="unl"/>
+<symbol space="ram" offset="0x150030" name="f_fp"/>
+<symbol space="ram" offset="0x150070" name="f_flt"/>
+<symbol space="ram" offset="0x1500c0" name="tick"/>
+<symbol space="ram" offset="0x150a00" name="setup"/>
+<symbol space="ram" offset="0x150a10" name="fprintf"/>
+<symbol space="ram" offset="0x150a20" name="print_chk"/>
 <bytechunk space="ram" offset="0x200000" readonly="false">0000000000000000</bytechunk>
 <bytechunk space="ram" offset="0x230000" readonly="false">0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
 </binaryimage>
@@ -155,6 +191,21 @@
   <com>decompile</com>
   <com>print C</com>
   <com>lo fu bump</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern void tick(void);</com>
+  <com>parse line extern void setup(void);</com>
+  <com>parse line extern int4 fprintf(void *f,char *fmt,...);</com>
+  <com>parse line extern int4 print_chk(int4 flag,char *fmt,...);</com>
+  <com>parse line extern void f_fp(void *f,char *fmt,int8 x,int4 k);</com>
+  <com>parse line extern void f_flt(char *fmt,int8 x,float8 d,int4 k);</com>
+  <com>lo fu unl</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_fp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_flt</com>
   <com>decompile</com>
   <com>print C</com>
   <com>lo fu fan</com>
@@ -211,4 +262,9 @@
 <stringmatch name="TAILMERGE #12: on, bump's two done copies stay one call behind sixteen globals (pass 1)" min="1" max="1">^ +done\(\); // tail-call$</stringmatch>
 <stringmatch name="TAILMERGE #13: on, extra keeps a call per path behind its returned rax (pass 1)" min="1" max="1">^    vsink\(p,a \* 3\); // tail-call$
 ^    return v1;$</stringmatch>
+<stringmatch name="TAILMERGE #14: on, unl's two unlocks are one call after tick (pass 1)" min="1" max="1">^  if \(a1\)$
+^    tick\(\);$
+^  unlock\(a0\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #15: on, f_fp's first path passes the x it was given (pass 1)" min="1" max="1">^  fprintf\(f,fmt,x\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #16: on, f_flt's first path passes the double d it was given (pass 1)" min="1" max="1">^  print_chk\(1,fmt,d,x\); // tail-call$</stringmatch>
 </decompilertest>
