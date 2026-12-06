@@ -7232,6 +7232,34 @@ every other binary's pass list is byte-identical to before the pass existed):
   as decompression makes progress, and accepts a deflate stream only at its
   declared length. Stored members borrow the input. The cap limits inflated
   payload bytes, not the compressed input or the lookup index.
+
+- **BSim** (`decompiler/crates/kuna-analysis/src/analyzers/bsim/`): function
+  similarity rather than identification. The CLI loads through the decompiling
+  driver and enumerates its canonical function inventory, excluding entries
+  without local mapped bodies, including undefined object externals and import
+  pointer slots. `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (normalize_function)`
+  lifts each selected function and runs the `normalize` action before
+  `kuna_decomp::signature` extracts the feature list. The standard profiles use
+  signature settings `0x49`; the size-independent profile uses `0x4d`. Kuna
+  bundles the default weight data; explicit overrides take precedence.
+  `lshweights.rs` validates the TF/IDF tables and stores the IDF values in
+  Ghidra's open-addressing probe table (the smallest power of two at least the
+  table size, doubled). `lsh.rs` builds the sparse weighted vectors and
+  calculates significance with flip and size-difference penalties.
+  `corpus.rs` writes `KBSM` version 2 with one weights profile and settings
+  word per corpus. Ingest records the MD5 of the bytes actually read by the
+  loader before normalization. It rejects Mach-O fileset selections because
+  entries in one collection can share a digest and language. It resumes incomplete
+  entries by address and replaces the corpus atomically under a stable sidecar lock.
+  On Unix it syncs the containing directory after replacement, keeps an
+  existing corpus's mode, and creates a new corpus with the umask default.
+  Local queries exclude undefined scores and clamp finite cosine scores to
+  `[0, 1]` before filtering and ranking; this removes round-off without changing
+  significance. The scores measure shape, not identity.
+  `decompiler/crates/kuna-cli/src/bsim/reference.rs` independently decompiles
+  two local entries to C and produces a unified diff only when both outputs
+  are complete. An unmapped external's declaration comment is not a body and
+  cannot be diffed. A diff does not establish equivalence.
 - **FLIRT** (`flirt`, default-off, Listing-gated, signatures via `KUNA_FLIRT_SIGS`;
   `decompiler/crates/kuna-analysis/src/analyzers/flirt/mod.rs (FlirtPass)`): names
   library functions from IDA FLIRT `.sig` files (versions 5 to 11; raw, deflate,

@@ -312,6 +312,9 @@ mod explicit_branch_assertion_cli;
 #[path = "fid_cli.rs"]
 mod fid_cli;
 
+#[path = "bsim_cli.rs"]
+mod bsim_cli;
+
 #[path = "fid_db_status_cli.rs"]
 mod fid_db_status_cli;
 
@@ -472,6 +475,8 @@ mod passthrough_own_return;
 
 #[path = "pltlocal_cli.rs"]
 mod pltlocal_cli;
+#[path = "prepared_return.rs"]
+mod prepared_return;
 
 #[path = "pointer_table_strings.rs"]
 mod pointer_table_strings;

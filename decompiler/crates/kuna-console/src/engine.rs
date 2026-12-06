@@ -589,6 +589,7 @@ pub struct ConsoleProgram {
     /// export. Loaders that do not publish a container entry and named sections
     /// leave this absent.
     image_metadata: Option<ProgramImageMetadata>,
+    selected_fileset_entry: bool,
     /// (kuna) Per-pass analysis facts stashed at load (real-ELF path only),
     /// keyed by `AnalysisPass::id`, awaiting the gated commit at `read symbols`.
     ///
@@ -841,6 +842,11 @@ impl ConsoleProgram {
 
     pub fn image_metadata(&self) -> Option<&ProgramImageMetadata> {
         self.image_metadata.as_ref()
+    }
+
+    /// Whether loading selected an entry from a Mach-O kernel collection.
+    pub fn selected_fileset_entry(&self) -> bool {
+        self.selected_fileset_entry
     }
 
     /// The loader's header-tolerance notes for this image (a section table it
@@ -4402,6 +4408,9 @@ fn build_engine_and_init(sleigh: &mut SleighArchitecture, db: &LanguageDatabase)
         // (`kuna_decodekit::EngineRecipe`).
         arch.set_decode_truncations(db.truncations(langindex));
         arch.set_language_families(kuna_decomp::kuna_langfamily::families(db));
+        let requested = arch.archid.rsplit_once(':').map_or(arch.archid.as_str(), |(_, id)| id);
+        let compiler = db.descriptions()[langindex as usize].get_compiler(requested);
+        arch.set_compiler_spec_id(compiler.get_id());
     }
 
     // Hand the resolved compiler-spec (`.cspec`) XML to the architecture so
@@ -4771,6 +4780,7 @@ fn empty_program(
         description,
         container,
         image_metadata: None,
+        selected_fileset_entry: false,
         pending_analysis: Vec::new(),
         pending_entry_thumb: None,
         analysis_code_space: None,
@@ -5172,15 +5182,19 @@ pub(crate) fn bootstrap_image(
     isa: Option<ArmIsa>,
     options: &LoadOptions,
     from_env: bool,
+    observe_source: Option<&mut dyn FnMut(&[u8])>,
 ) -> KunaResult<ConsoleProgram> {
     if file_is_te_image(path) {
         let _load = enter_load(options, from_env);
-        bootstrap_te(path, target, languages, isa)
+        bootstrap_te(path, target, languages, isa, observe_source)
     } else if let Some(bytes) = file_mz_dos_image(path) {
         let _load = enter_load(options, from_env);
+        if let Some(observe) = observe_source {
+            observe(&bytes);
+        }
         bootstrap_mz_bytes(path, &bytes, target, languages, isa)
     } else {
-        bootstrap_object(path, None, target, languages, isa, options, from_env)
+        bootstrap_object(ObjectInput::Disk(path, observe_source), target, languages, isa, options, from_env)
     }
 }
 
@@ -5362,10 +5376,14 @@ pub(crate) fn bootstrap_te(
     target: &str,
     languages: &(impl Languages + ?Sized),
     isa: Option<ArmIsa>,
+    observe_source: Option<&mut dyn FnMut(&[u8])>,
 ) -> KunaResult<ConsoleProgram> {
     let bytes = std::fs::read(path).map_err(|error| {
         KunaError::lowlevel(format!("Unable to open TE image file: {path}: {error}"))
     })?;
+    if let Some(observe) = observe_source {
+        observe(&bytes);
+    }
     bootstrap_te_bytes(path, &bytes, target, languages, isa)
 }
 
@@ -5520,17 +5538,19 @@ pub fn bootstrap_from_object_with_isa(
     Bootstrap::new(spec_roots).target(target).arm_isa(isa).object(path)
 }
 
+pub(crate) enum ObjectInput<'path, 'observe> {
+    Disk(&'path str, Option<&'observe mut dyn FnMut(&[u8])>),
+    Bytes(&'path str, Vec<u8>),
+}
+
 /// The object bootstrap. `from_env` is set by the entry points that take no
 /// options: their load and the program it builds read the environment live, and
 /// they publish the image's Go toolchain version in
 /// [`GOVERSION_ENV`](kuna_decomp::kuna_goreg::GOVERSION_ENV) (cleared for a
 /// non-Go image). An explicit-options load leaves the environment alone and
-/// never reads it. The options are in force from the first byte read. `read`
-/// is the file's bytes when the caller already holds them; `path` then only
-/// names the image.
+/// never reads it. The options are in force from the first byte read.
 pub(crate) fn bootstrap_object(
-    path: &str,
-    read: Option<Vec<u8>>,
+    input: ObjectInput<'_, '_>,
     target: &str,
     languages: &(impl Languages + ?Sized),
     isa: Option<ArmIsa>,
@@ -5540,13 +5560,18 @@ pub(crate) fn bootstrap_object(
     let _caller = enter_load(options, from_env);
     let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
     let registry = build_registry();
-
-    let mapped = match read {
-        Some(_) => None,
-        None => kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)?,
+    let (path, read, observe_source) = match input {
+        ObjectInput::Disk(path, observe) => (path, None, observe),
+        ObjectInput::Bytes(path, bytes) => (path, Some(bytes), None),
     };
-    let (bytes, load_notes) = match mapped {
-        Some(bytes) => (bytes, Vec::new()),
+
+    let mapped = if read.is_none() && observe_source.is_none() {
+        kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)?
+    } else {
+        None
+    };
+    let (bytes, load_notes, selected_fileset_entry) = match mapped {
+        Some(bytes) => (bytes, Vec::new(), false),
         None => {
             // Read the image bytes once: reused for the loader AND the analysis-pass
             // object::File view (the analyzers need a parsed object the loader drops).
@@ -5558,11 +5583,15 @@ pub(crate) fn bootstrap_object(
                         .map_err(|e| KunaError::lowlevel(format!("Unable to open image file: {path}: {e}")))?,
                 },
             };
+            if let Some(observe) = observe_source {
+                observe(&bytes);
+            }
             // (kuna `kernelcache`) IMG4 / IM4P / LZFSE / complzss unwrapping and MH_FILESET
             // entry selection, ahead of every other normalization.
             let choice = kuna_decomp::kuna_kernelcache::KernelcacheChoice::in_force();
             let peeled = kuna_analysis::loader::kuna_kernelcache::peel_file(Path::new(path), bytes, &choice)
                 .map_err(KunaError::lowlevel)?;
+            let selected_fileset_entry = peeled.fileset.is_some();
             if let Some(note) = &peeled.note {
                 kuna_base::notes::say_once(path, &format!("[kuna] {note}"));
             }
@@ -5599,7 +5628,7 @@ pub(crate) fn bootstrap_object(
                 kuna_analysis::loader::pe_datadirs::tolerate_oversized_data_directories(bytes);
             let load_notes: Vec<String> =
                 [shdr_note, dosmagic_note, datadir_note].into_iter().flatten().collect();
-            (kuna_analysis::image_bytes::ImageBytes::from(bytes), load_notes)
+            (kuna_analysis::image_bytes::ImageBytes::from(bytes), load_notes, selected_fileset_entry)
         }
     };
     for note in &load_notes {
@@ -5974,6 +6003,7 @@ pub(crate) fn bootstrap_object(
     prog.symbols = SymbolStream::from_loader(symbols);
     prog.object_sections = object_sections;
     prog.image_metadata = Some(image_metadata);
+    prog.selected_fileset_entry = selected_fileset_entry;
     // Stash the per-pass analysis facts + the code space for the gated commit
     // at `read symbols` (IfcReadSymbols -> commit_analysis_passes).
     prog.pending_analysis = pending_analysis;
