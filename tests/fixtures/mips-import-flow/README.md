@@ -138,3 +138,20 @@ prototypes of `memcpy` and `strlen` in place while `api::record` still binds.
 | --- | --- |
 | `builtins.cc` | `b781c1856ebf738f15b5fb18d2a60d4d185394f4423b78adce0b5ba3c2590890` |
 | `libbuiltins.so` | `ca3370ac624e106b9ed49d5b31141a537eaf93be50c7af8786b140c5e4002cc1` |
+
+`n64/libcbuiltins.so` is built from `n64/cbuiltins.c` with
+`mips64-linux-gnuabi64-gcc-12` from the same packages, flags and command,
+replacing the source and output names. GCC's C front end files
+`__builtin_memcpy` and `__builtin_strlen` under `<built-in>` at line 0, again
+with no parameters or result type. `copy` checks that they leave the library
+prototypes of `memcpy` and `strlen` in place. The `__asm__` labels give
+`record`, `flush` and `legacy` linkage names. The prototyped `record` and
+`flush` on real source lines still bind two integers and no arguments.
+The old-style `legacy` states no parameters.
+
+| Input, tool or output | SHA-256 |
+| --- | --- |
+| `cbuiltins.c` | `cdb81f8b4e63a96b5d4d81d679bc7680de53bf589e6de904e5be62c52e3c685e` |
+| GCC driver | `ff0ae0f8bc909cccc807588c751579ed56860509ede1a3abbd9d557e5eff11da` |
+| cc1 | `ca09fba4b68641d51cada485ff9b5dd00c050d8ba8c08ccb804b038c6a5b6495` |
+| `libcbuiltins.so` | `78a7ecac6a77653df548edd44667073e08dcb2839670120e667577dd091c0e15` |
