@@ -620,6 +620,11 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// Does analysis prove this particular call has no fall-through?
+    fn terminal_call_site(&self, _site: &Address) -> bool {
+        false
+    }
+
     /// (kuna `noreturn_known`) Is this one direct call to `entry`, the instruction
     /// at `call` falling through to `fallthrough`, no-return although the callee
     /// is not? See
@@ -3293,6 +3298,15 @@ truncating the fall-through here"
     /// (invalid for an indirect call); the inline/noreturn flow effects were
     /// already copied onto the fspec by [`build_call_specs`].
     fn check_for_flow_modification(&mut self, op: OpId, entry: &Address) -> KunaResult<bool> {
+        if let Some(site) = self.data.obank().get(op).map(|o| o.get_addr()) {
+            if self.env.terminal_call_site(site)
+                && self.data.get_override().get_flow_override(site) == crate::overrides::flow_type::NONE
+            {
+                if let Some(idx) = self.data.get_call_specs_index(op) {
+                    self.data.get_call_specs_mut(idx).proto_mut().set_no_return(true);
+                }
+            }
+        }
         // The flow effects live on the just-built fspec; recover its flags.
         let (is_inline, is_no_return) = match self.data.get_call_specs_index(op) {
             Some(idx) => {
@@ -4405,15 +4419,20 @@ truncating the fall-through here"
     fn truncate_indirect_jump(&mut self, op: OpId, mode: RecoveryMode) -> KunaResult<()> {
         if mode == RecoveryMode::FailReturn {
             self.data.op_set_opcode_code(op, OpCode::CPUI_RETURN);
-                let addr = self.data.obank().get(op).unwrap().get_addr().clone();
+            let addr = self.data.obank().get(op).unwrap().get_addr().clone();
             self.data.warning("Treating indirect jump as return", &addr);
             return Ok(());
         }
         self.data.op_set_opcode_code(op, OpCode::CPUI_CALLIND);
         self.setup_callind_specs(op)?;
-        // The no-return / thunk fc bookkeeping (fc->setNoReturn /
-        // setInternal) is the W4 FuncCallSpecs surface -- STUB(W4); the op-code
-        // change to CALLIND is the load-bearing CFG effect.
+        if let Some(index) = self.data.get_call_specs_index(op) {
+            let spec = self.data.get_call_specs_mut(index);
+            if matches!(mode, RecoveryMode::FailThunk | RecoveryMode::FailCallother) {
+                spec.mark_silent_jump_fallback();
+            } else {
+                spec.set_bad_jump_table(true);
+            }
+        }
         // Create an artificial return after the call.
         let return_type = if mode == RecoveryMode::FailCallother {
             pcodeop_flags::noreturn
@@ -4421,18 +4440,8 @@ truncating the fall-through here"
             0
         };
         let addr = self.data.obank().get(op).unwrap().get_addr().clone();
-        // Keep the fallback classification on its call through simplification.
-        match mode {
-            RecoveryMode::FailCallother => {
-                // fc->setNoReturn(true) is the STUB(W4) FuncCallSpecs surface.
-                self.data.warning("Does not return", &addr);
-            }
-            RecoveryMode::FailThunk => {}
-            _ => {
-                if let Some(index) = self.data.get_call_specs_index(op) {
-                    self.data.get_call_specs_mut(index).set_bad_jump_table(true);
-                }
-            }
+        if mode == RecoveryMode::FailCallother {
+            self.data.warning("Does not return", &addr);
         }
         let truncop = self.artificial_halt(&addr, return_type)?;
         self.data.op_dead_insert_after(truncop, op);
