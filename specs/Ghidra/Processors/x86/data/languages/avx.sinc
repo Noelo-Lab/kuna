@@ -1766,19 +1766,19 @@ define pcodeop vpcmpistrm_avx ;
 }
 
 # PEXTRB/PEXTRD/PEXTRQ 4-274 PAGE 1394 LINE 72322
+# The element index is the low bits of imm8: four for a byte, three for a
+# word, two for a doubleword and one for a quadword.
 define pcodeop vpextrb_avx ;
 :VPEXTRB Rmr32, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x14; mod=3 & XmmReg1 & Rmr32 & check_Rmr32_dest; imm8
 {
-	local tmp8:1 = imm8;
-	local tmp = XmmReg1 >> (tmp8[0,3]*8);
+	local tmp = XmmReg1 >> ((imm8 & 0xf)*8);
 	Rmr32 = zext(tmp[0,8]);
 	build check_Rmr32_dest;
 }
 
 :VPEXTRB m8, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x14; (XmmReg1 ... & m8); imm8
 {
-	local tmp8:1 = imm8;
-	local tmp = XmmReg1 >> (tmp8[0,3]*8);
+	local tmp = XmmReg1 >> ((imm8 & 0xf)*8);
 	m8 = tmp[0,8];
 }
 
@@ -1786,14 +1786,14 @@ define pcodeop vpextrb_avx ;
 define pcodeop vpextrd_avx ;
 :VPEXTRD Rmr32, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x16; mod=3 & XmmReg1 & Rmr32 & check_Rmr32_dest; imm8
 {
-	local tmp = XmmReg1 >> (imm8*32);
+	local tmp = XmmReg1 >> ((imm8 & 0x3)*32);
 	Rmr32 = tmp(0);
 	build check_Rmr32_dest;
 }
 
 :VPEXTRD m32, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x16; XmmReg1 ... & m32; imm8
 {
-	local tmp = XmmReg1 >> (imm8*32);
+	local tmp = XmmReg1 >> ((imm8 & 0x3)*32);
 	m32 = tmp(0);
 }
 
@@ -1802,23 +1802,32 @@ define pcodeop vpextrq_avx ;
 @ifdef IA64
 :VPEXTRQ rm64, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1); byte=0x16; XmmReg1 ... & rm64; imm8
 {
-	rm64 = vpextrq_avx( XmmReg1, imm8:1 );
+	local tmp = XmmReg1 >> ((imm8 & 0x1)*64);
+	rm64 = tmp[0,64];
 }
 @endif
 
 # PEXTRW 4-277 PAGE 1397 LINE 72478
 define pcodeop vpextrw_avx ;
-:VPEXTRW Reg32, XmmReg2, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0xC5; Reg32 & (mod=0x3 & XmmReg2); imm8
+:VPEXTRW Reg32, XmmReg2, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0xC5; Reg32 & check_Reg32_dest & (mod=0x3 & XmmReg2); imm8
 {
-	Reg32 = vpextrw_avx( XmmReg2, imm8:1 );
-	# TODO Reg64 = zext(Reg32)
+	local tmp = XmmReg2 >> ((imm8 & 0x7)*16);
+	Reg32 = zext(tmp[0,16]);
+	build check_Reg32_dest;
 }
 
 # PEXTRW 4-277 PAGE 1397 LINE 72483
-:VPEXTRW Reg32_m16, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x15; XmmReg1 ... & Reg32_m16; imm8
+:VPEXTRW Rmr32, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x15; mod=3 & XmmReg1 & Rmr32 & check_Rmr32_dest; imm8
 {
-	Reg32_m16 = vpextrw_avx( XmmReg1, imm8:1 );
-	# TODO Reg64 = zext(Reg32)
+	local tmp = XmmReg1 >> ((imm8 & 0x7)*16);
+	Rmr32 = zext(tmp[0,16]);
+	build check_Rmr32_dest;
+}
+
+:VPEXTRW m16, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x15; (XmmReg1 ... & m16); imm8
+{
+	local tmp = XmmReg1 >> ((imm8 & 0x7)*16);
+	m16 = tmp[0,16];
 }
 
 # PHADDW/PHADDD 4-280 PAGE 1400 LINE 72627
