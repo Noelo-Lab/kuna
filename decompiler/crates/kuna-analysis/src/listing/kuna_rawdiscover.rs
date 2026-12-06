@@ -61,6 +61,10 @@ pub struct RawDiscovery {
     pub call_returns: kuna_decomp::kuna_callerreads::RawThumbCallReturns,
     /// Bounded mode changes reached through the raw ARM32 seeds' control flow.
     pub mode_paints: Vec<crate::pass::ContextPaint>,
+    /// The instruction/function partition, when there was anything to walk
+    /// and no entry-only ARM32 declaration resumed (consumed) it. A raw ARM32
+    /// input's partition is decoded in the modes `mode_paints` gives.
+    pub listing: Option<Listing>,
 }
 
 /// Every function entry a raw image yields: the seeds, the targets of every
@@ -99,6 +103,7 @@ pub fn discover(
             flow_ends: None,
             call_returns: Default::default(),
             mode_paints: Vec::new(),
+            listing: None,
         };
     }
     if mz.is_none() {
@@ -152,37 +157,42 @@ pub fn discover(
     } else {
         Default::default()
     };
+    let mut partition = Some(listing);
     if arm32 {
         measure_declared_roots(
-            arch, translate, code_space, exec_ranges, listing, &roots, &out, assertion_roots, &mut flow_ends,
+            arch, translate, code_space, exec_ranges, &mut partition, &roots, &out, assertion_roots,
+            &mut flow_ends,
         );
     }
-    RawDiscovery { entries: out, dos_exits, flow_ends, call_returns, mode_paints: Vec::new() }
+    RawDiscovery { entries: out, dos_exits, flow_ends, call_returns, mode_paints: Vec::new(), listing: partition }
 }
 
 /// Measure the extents of mapped ARM32 `assertion_roots` that the partition
 /// built from `roots` neither starts nor calls, and add them to `flow_ends`.
-/// `entries` is the inventory, ascending.
+/// `entries` is the inventory, ascending. Measuring resumes (consumes) the
+/// partition, leaving `None`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn measure_declared_roots(
     arch: &Architecture,
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
     exec_ranges: &[(u64, u64)],
-    listing: Listing,
+    partition: &mut Option<Listing>,
     roots: &[u64],
     entries: &[u64],
     mut assertion_roots: BTreeSet<u64>,
     flow_ends: &mut Option<BTreeMap<u64, u64>>,
 ) {
+    let Some(listing) = partition.as_ref() else { return };
     assertion_roots.retain(|entry| roots.binary_search(entry).is_err());
-    remove_discovered_roots(&listing, roots, &mut assertion_roots);
+    remove_discovered_roots(listing, roots, &mut assertion_roots);
     if assertion_roots.is_empty() {
         return;
     }
     // Continue instead of redecoding the ordinary bodies, and discard
     // the extra roots' context commits when done with their extents.
     let Some(_scope) = translate.decode_context_scope() else { return };
+    let listing = partition.take().expect("raw partition listing");
     let declared: Vec<_> = assertion_roots.iter().copied().collect();
     let resumed = super::walk::WalkState {
         insns: listing.insns,

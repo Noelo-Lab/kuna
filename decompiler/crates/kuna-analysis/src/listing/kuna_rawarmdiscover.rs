@@ -112,7 +112,7 @@ pub(super) fn discover(
 
     entries.sort_unstable();
     entries.dedup();
-    let (flow_ends, call_returns) = listing_evidence(
+    let (flow_ends, call_returns, listing) = listing_evidence(
         arch, translate, space, ranges, &entries, &mode_paints, &entry_modes, hint,
         std::mem::take(assertion_roots),
     );
@@ -122,11 +122,13 @@ pub(super) fn discover(
         flow_ends,
         call_returns,
         mode_paints,
+        listing,
     })
 }
 
 /// The flow ends, Thumb call-result reads and declared-root extents that the
-/// ordinary raw path reads from its partition. Decode that partition with
+/// ordinary raw path reads from its partition, and the partition unless a
+/// declared root's measurement consumed it. Decode that partition with
 /// `mode_paints` applied and TMode held, inside a scope that is discarded
 /// afterwards. An entry the seeds do not reach is decoded from the mode a
 /// `BLX` in the candidate walk committed at it (`entry_modes`), as that caller
@@ -142,8 +144,8 @@ fn listing_evidence(
     entry_modes: &[ContextPaint],
     hint: u32,
     assertion_roots: BTreeSet<u64>,
-) -> (Option<BTreeMap<u64, u64>>, RawThumbCallReturns) {
-    let Some(scope) = translate.context_scope() else { return (None, Default::default()) };
+) -> (Option<BTreeMap<u64, u64>>, RawThumbCallReturns, Option<Listing>) {
+    let Some(scope) = translate.context_scope() else { return (None, Default::default(), None) };
     for paint in mode_paints.iter().chain(entry_modes) {
         let begin = Address::new(Rc::clone(space), paint.addr);
         let _ = arch.with_context_db_mut(|db| match paint.end {
@@ -155,14 +157,17 @@ fn listing_evidence(
         });
     }
     if scope.protect_variable(b"TMode").is_err() {
-        return (None, Default::default());
+        return (None, Default::default(), None);
     }
     let listing = Listing::build_raw(arch, translate, space, ranges, entries, ListingDetail::PARTITION_ONLY);
     let ends = kuna_rawextent::measure_arm(arch, translate, space, &listing, entries, None);
     let mut flow_ends = (!ends.is_empty()).then_some(ends);
     let call_returns = if hint == 1 { kuna_callerreads::raw_call_returns(&listing) } else { Default::default() };
-    measure_declared_roots(arch, translate, space, ranges, listing, entries, entries, assertion_roots, &mut flow_ends);
-    (flow_ends, call_returns)
+    let mut partition = Some(listing);
+    measure_declared_roots(
+        arch, translate, space, ranges, &mut partition, entries, entries, assertion_roots, &mut flow_ends,
+    );
+    (flow_ends, call_returns, partition)
 }
 
 struct Walk<'a> {

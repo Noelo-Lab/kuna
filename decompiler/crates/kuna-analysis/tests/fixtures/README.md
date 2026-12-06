@@ -3063,6 +3063,47 @@ Used by `tests/stages/kuna-passthrough-narrowret.xml`,
 `tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
 `tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
 
+### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
+
+All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+F="-O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-z,norelro"
+aarch64-linux-gnu-gcc $F fwdbyte.c -o fwdbyte_a64.so
+aarch64-linux-gnu-gcc $F -mbig-endian fwdbyte.c -o fwdbyte_a64be.so
+arm-linux-gnueabi-gcc $F -marm fwdbyte.c -o fwdbyte_arm.so
+powerpc-linux-gnu-gcc $F fwdbyte.c -o fwdbyte_ppc.so
+powerpc64le-linux-gnu-gcc $F -DEXPORTED fwdbyte.c -o fwdbyte_ppc64le.so
+```
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `fwdbyte_a64.so` | 4440 | `02a5f0637f9068a26772395b42a8a3255960fdbe1fcf731aaf6913d6034adfec` |
+| `fwdbyte_a64be.so` | 4440 | `c6ad7d3fa3d3da306a038e30d29adba9f99c79be039f285a8ff98dbd00605dd2` |
+| `fwdbyte_arm.so` | 2504 | `1cb44e17ade032a37dc42574e6bc24920d53e50dc61261de3982b6ae0373eabc` |
+| `fwdbyte_ppc.so` | 3880 | `146f2c511e2a0ffa068e31fb2e237e3bf31b7efd5eb821512b3709542bd0cb51` |
+| `fwdbyte_ppc64le.so` | 6320 | `c12a452a00b25ea3c9c6be5d15cbb66ab3f761b3ef546c982622c89c9899f90a` |
+
+`has_one`, `kind_one`, `skind_one`, `flag_one`, `sflag_one` and `mixed_b` each load two
+arguments and jump to their callee (`mov w2,w1; mov w1,#1; b has` on AArch64, `mov r2,r1;
+mov r1,#1; b has` on ARM, `mr r5,r4; li r4,1; b has` on PPC32), leaving the first argument
+in its register and returning the callee's result. `has` returns `_Bool`, `kind_b`
+`unsigned char`, `skind_b` `signed char`, `flag_h` `unsigned short` and `sflag_h` `short`,
+and each hands its first parameter on to the undefined `find`; `mix_b` adds its
+`unsigned char` first parameter. `has_locked` calls the undefined `lock` before `has`,
+`has_if` returns 0 itself on one path and tail-calls `has` on the other, and `has_called`
+calls `has`, then `lock`, and returns the saved result. The callees are hidden so that
+the ARM and PPC32 wrappers reach them with a plain branch. `fwdbyte_ppc64le.so` is built
+with `-DEXPORTED`, which leaves them exported: each wrapper there calls its callee through
+the linker's stub and returns (`bl`, `ld r2,24(r1)`, epilogue, `blr`), and a whole-image run
+states the callees' results at one and two bytes of the 8-byte `r3`.
+
+Used by `tests/stages/kuna-passthrough-byteret.xml`,
+`tests/cli/forwarded-parameter-keeps-the-register-width-behind-a-one-byte-result.json`,
+`tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
+`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json` and
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`.
+
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
 `copiedconst_a64_le.so` (4880 bytes, SHA-256
@@ -3100,3 +3141,38 @@ copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
 (`llvm-mc -triple=x86_64`, `ld.lld -shared`), is GCC 15.2's `-O0 -fomit-frame-pointer` code for
 `open("f", h)`, which stages the literal's address through rdx: x86-64 is not a target the rule
 serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.
+
+### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
+
+Four shared objects, not stripped, built by Ubuntu GCC 15.2.0 and GNU Binutils 2.46:
+
+```sh
+F="-shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000"
+powerpc-linux-gnu-gcc -O2 -fPIC -fstack-protector-all $F preparedreturn_ppc32.c -o preparedreturn_ppc32.so
+powerpc-linux-gnu-gcc $F preparedreturn_ppc32_calls.s -o preparedreturn_ppc32_calls.so
+aarch64-linux-gnu-gcc $F preparedreturn_a64.s -o preparedreturn_a64.so
+arm-linux-gnueabihf-gcc $F preparedreturn_arm.s -o preparedreturn_arm.so
+```
+
+`preparedreturn_ppc32.so` (5504 bytes, SHA-256
+`449e332ea7b52ed7278ff9834702f6f15eb8ef62e60ad877ccfff15540c5ca71`) holds `sum` and `twice`, whose
+stack-protector epilogues set `r3` to the return value, test the canary and call the hidden
+`__stack_chk_fail_local` the image defines after them (it calls `__stack_chk_fail` through a
+secure-PLT stub; `after` keeps that stub from directly following the handler). `preparedreturn_ppc32_calls.so` (5308 bytes, SHA-256
+`d6261a382b6fb73da9558d366d517baa38d0ce6dc374db8b1fac66d6595defaf`) is authored: each caller runs
+`mulli r3,r3,3; cmpwi r4,0; bne 1f; blr` and calls on the other arm. `early` calls `quiet` (`blr`),
+`relayed` calls `relay` (which calls `quiet`), `reads` calls `take` (`addi r3,r3,1`), `outside`
+the undefined `ext_note`, `used` calls `quiet` and adds 1 to what it hands back, `second` loads
+`r4` and calls `later` (`mr r3,r4; li r4,0`), `forcall` computes the value on the calling arm only,
+and in `shared` two checks with their own return values branch to one calling arm.
+`preparedreturn_a64.so` (5768 bytes, SHA-256
+`52d95b5bddb65473206c0000e728cd00a19281f5530fce247b7198765f2f6e0c`) is the same shape authored for
+AArch64 (`add w0,w0,w0,lsl 1; cbnz w1,1f; ret`): `early`, `reads` and `used` as above, and
+`counted` calling `bump`, which increments a global, `stored`, which does it with a double in
+`d0` and calls `record` (`str d0,[x1]`), and `copied`, which holds the value in `w19` and copies it to
+`w0` on each arm before calling `reset` (`mov w0,0`). `preparedreturn_arm.so` (5320 bytes, SHA-256
+`87447750ea53ff9e6ff6bcde0ae115f896aec54456a9fbd0d98b896e89535252`) is authored ARM-state code: `differ`
+(`cmp r0,#0; moveq r0,#7; cmp r1,#0; bxeq lr; b total`) and `inverse` (`bxne lr`) return `r0`
+conditionally ahead of a tail call to `total`, which loads a global into `r0`, `early` calls
+the Thumb `still`, and the Thumb `moved` copies its value into `r0` ahead of the branch (`mov r0,r2`). Each `.s` names itself with `.file`, so two builds give the same bytes. Used by `tests/stages/kuna-preparedreturn.xml`
+and `kuna-cli/tests/prepared_return.rs`.

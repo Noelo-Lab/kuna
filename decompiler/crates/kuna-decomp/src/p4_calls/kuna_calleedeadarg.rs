@@ -624,6 +624,13 @@ impl CalleeEntryDead {
     /// writes is its own business; every other register goes to the real
     /// target untouched. Read by [`crate::p4_calls::kuna_calleefilledarg`].
     pub fn is_trampoline(&self) -> bool {
+        self.only_jumps() && self.reads.is_empty() && self.return_reads.is_empty()
+    }
+
+    /// Does every path this body has leave through an indirect jump, none
+    /// returning, calling or running a user op? A PLT stub that reads its GOT
+    /// register is one; [`Self::is_trampoline`] also asks that it read nothing.
+    pub fn only_jumps(&self) -> bool {
         self.complete
             && !self.lost
             && self.skipped.is_none()
@@ -632,8 +639,6 @@ impl CalleeEntryDead {
             && self.named_cuts.is_empty()
             && self.trap_cuts.is_empty()
             && self.returning_opaque == 0
-            && self.reads.is_empty()
-            && self.return_reads.is_empty()
     }
 
     /// Does some path reach a system call with a byte of `[addr, addr+size)`

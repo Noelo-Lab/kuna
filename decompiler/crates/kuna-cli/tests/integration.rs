@@ -315,6 +315,9 @@ mod explicit_branch_assertion_cli;
 #[path = "fid_cli.rs"]
 mod fid_cli;
 
+#[path = "bsim_cli.rs"]
+mod bsim_cli;
+
 #[path = "fid_db_status_cli.rs"]
 mod fid_db_status_cli;
 
@@ -377,6 +380,8 @@ mod rangetest_round_trip;
 
 #[path = "chainassoc_round_trip.rs"]
 mod chainassoc_round_trip;
+#[path = "loopexitcond_round_trip.rs"]
+mod loopexitcond_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
@@ -475,6 +480,8 @@ mod passthrough_own_return;
 
 #[path = "pltlocal_cli.rs"]
 mod pltlocal_cli;
+#[path = "prepared_return.rs"]
+mod prepared_return;
 
 #[path = "pointer_table_strings.rs"]
 mod pointer_table_strings;
