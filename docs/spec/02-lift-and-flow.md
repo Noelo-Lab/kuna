@@ -2309,7 +2309,7 @@ are recorded in
 [`docs/features/ghidra-v850-register-lookup/analysis.md`](../features/ghidra-v850-register-lookup/analysis.md).
 
 **(kuna) Computed return-register jumps — `option returnbranch`, default on,
-`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (computed_target)`.**
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (return_target)`.**
 A SLEIGH spec marks a jump through the return register as RETURN whatever the
 register holds, so MIPS code that loads a constant code address into `$ra` and
 executes `jr $ra` ended the function there and dropped what it reached. At the
@@ -4703,6 +4703,35 @@ This normalization removes no computation or memory effect. The existing
 ## Octeon integer targets
 
 Explicit BE Octeon/Plus/II/III language variants share the MIPS core while replacing the four CP2 load/store opcode meanings with bit-test branches. Their conditions are sampled before delay-slot execution. Integer extension arithmetic, comparisons, population counts and bitfield operations use ordinary p-code; II/III additionally expose indexed loads with exact width and signedness. Generic MIPS retains its opcode meanings and SPECIAL2 fallback; Octeon has no wildcard SPECIAL2 success.
+
+On the four Octeon profiles, CP0 register 14 selector 0 is EPC and register
+30 selector 0 is ErrorEPC. Both hold 64-bit exception addresses on N32 and
+N64. Both `mtc0` and `dmtc0` write the full GPR to either saved PC.
+A `dmfc0` reads all 64 bits and a `mfc0` sign-extends the low word.
+The profiles mark both saved PCs and Status volatile so successive writes
+and changes across calls remain observable. Both write widths mask Status to
+its implemented word fields. On II and III, Config1 controls the optional
+floating-point and coprocessor 2 bits.
+The register forms of `di` and `ei` use one Status sample for the returned
+value and the interrupt-enable change. On `eret`, the sampled Status selects
+ErrorEPC and clears ERL if ERL was set. Otherwise the instruction samples EPC
+and clears EXL.
+Octeon III also accepts `eretnc` with the same return-address selection.
+
+With `returnbranch` on, the bounded straight-line entry prefix may supply
+one or both saved PCs. The flow follower compares the single architectural
+sample with each candidate that maps to a complete local instruction. An
+unknown ERL can still select a known address. A canonical sign-extended N32
+PC uses its low word for lookup and its original value for comparison. A
+saved PC of zero can name code in an image based at zero. Targets require
+a decodable entry block through its first transfer, including its delay
+slot. The probe is bounded to 64 instructions and 256 p-code operations.
+Each byte must be supplied by an executable load segment when the image
+has one. Allocated sections covering a byte must also permit execution. Decoder padding and
+zero-filled segment tails cannot supply an instruction.
+Outside a declared extent the ordinary singleton-jump distance limit and
+function boundaries apply. Other sampled values keep their indirect transfer,
+including when a later entry to the instruction bypasses the prefix.
 
 On Octeon II and III, CP0 register 31 selectors 2 through 4 name independent
 64-bit kernel scratch registers, `KScratch1` through `KScratch3`. Octeon III
