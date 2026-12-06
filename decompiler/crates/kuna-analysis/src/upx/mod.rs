@@ -371,7 +371,7 @@ pub fn method_name(method: u8) -> &'static str {
 mod tests {
     use super::*;
 
-    /// The vendored UPX 3.96 witness (see its `.provenance` sidecar): the same
+    /// The vendored UPX witness (see its `.provenance` sidecar): the same
     /// binary that made `kuna functions` report zero functions.
     fn fixture() -> Vec<u8> {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -382,8 +382,8 @@ mod tests {
     #[test]
     fn detects_the_vendored_witness() {
         let info = detect(&fixture()).expect("fixture is UPX-packed");
-        assert_eq!(info.pack_header_offset, 0x2c40);
-        assert_eq!(info.version, 13);
+        assert_eq!(info.pack_header_offset, 0x2c14);
+        assert_eq!(info.version, 14);
         assert_eq!(info.format, 22);
         assert_eq!(info.format_name(), "linux/amd64");
         assert_eq!(info.method, 2);
@@ -403,7 +403,7 @@ mod tests {
         assert_eq!(out.bytes.len(), 31640);
         assert_eq!(&out.bytes[..4], b"\x7fELF");
         assert_eq!(out.blocks.len(), 9);
-        assert_eq!(out.compressed_bytes(), 8564);
+        assert_eq!(out.compressed_bytes(), 8134);
 
         // e_type stays ET_DYN, e_machine stays EM_X86_64, and unlike the packed
         // stub the recovered file has a real section header table.
@@ -480,14 +480,14 @@ mod tests {
     }
 
     /// A one-byte corruption inside the compressed stream must be refused, not
-    /// silently turned into a plausible-looking image. `0x700` is a literal byte
-    /// of the second block: flipping it changes exactly one output byte and
-    /// leaves every size intact, so only the packer's Adler-32 can catch it --
-    /// which is why the unpacker verifies it.
+    /// silently turned into a plausible-looking image. `0x300` is a byte inside
+    /// the second block: flipping it leaves the stream decodable and every size
+    /// intact, so only the packer's Adler-32 can catch it -- which is why the
+    /// unpacker verifies it.
     #[test]
     fn a_corrupted_literal_is_caught_by_the_checksum() {
         let mut bytes = fixture();
-        bytes[0x700] ^= 0xff;
+        bytes[0x300] ^= 0xff;
         let err = unpack(&bytes).expect_err("a corrupted stream must not unpack");
         assert!(format!("{err}").contains("checksum mismatch"), "{err}");
     }
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn a_corrupted_block_header_is_refused() {
         let mut bytes = fixture();
-        bytes[0x1ee] ^= 0x40; // second block's sz_unc
+        bytes[0x1df] ^= 0x40; // second block's sz_unc
         assert!(unpack(&bytes).is_err());
     }
 

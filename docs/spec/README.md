@@ -30,7 +30,8 @@ chapter is anchored to the code that implements it.
    updates the affected chapter **in the same commit/PR**. Find the chapter via its
    `Anchors:` front-matter (chapters map 1:1 onto the phase folders of `kuna-decomp`;
    chapter 11 owns every folder of the JVM engine, `kuna-jvm/src`). A pure
-   move/rename updates only anchor paths. `make check-spec` enforces the basics.
+   move/rename updates only anchor paths. `make check-spec` verifies paths and folder ownership.
+   Run `python3 -m scripts.spec --strict` to check catalog option mentions as well.
 2. **Live code only.** Every claim is anchored to a kuna path plus a symbol name in
    parentheses — `decompiler/crates/kuna-decomp/src/p2_lift/jumptable.rs
    (JumpBasic::recoverModel)`. **No line numbers** (they rot). Upstream citations
@@ -39,7 +40,7 @@ chapter is anchored to the code that implements it.
 3. **Provenance tags.** Untagged prose describes the Ghidra-derived port (the default
    lineage). Everything else is tagged inline at the section heading and per pass:
    `(angr)`, `(ida)`, `(kuna)` — agreeing with `source_decompiler` in `phases.toml`
-   and `docs/features/*/record.json`. One sanctioned exception: a kuna-original
+   and the feature record under `docs/features/` (see its README). One sanctioned exception: a kuna-original
    implementation whose row records `ghidra-upstream` because an upstream *issue*
    (not upstream code) inspired it may be tagged `(kuna)` with the GH issue named.
    Chapter 11 has its own lineage: its heading carries `(vineflower)`, its untagged
