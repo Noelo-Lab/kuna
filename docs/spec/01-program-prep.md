@@ -9474,11 +9474,12 @@ these paints applied and TMode held. They therefore see the modes the
 decompiler uses rather than the sweep's speculative commits. Under the wrong
 explicit ISA, code that no seed reaches is measured in that input mode.
 
-Against main `b71f54cba`, paired raw `functions --jobs 1` runs on the
-Debian 12 armhf `ldconfig` text and QEMU ARM U-Boot 2023.01 kept identical
-entry addresses, names, and sizes with either explicit ISA. The median of
-five warm runs for each input and ISA was 10–12% faster with the
-inventory-only walk in the Cargo test profile on one x86-64 CPU.
+The inventory walks cost less than the Listing that the ordinary raw path
+builds, but this path builds that Listing as well for its evidence, so it
+decodes the reachable code once more. Against main `be0e9e749`, with
+`--jobs 1` and only the reset entry seeded, cachegrind counted 22–28% more
+instructions for raw `functions` on betaflight, crazyflie cf2 and U-Boot,
+and 1.4–1.6% more for `decompile-all` on the same images.
 
 Because a seed no longer bounds the run, `--entry` seeds a raw load without
 *selecting*: with a discovered inventory beyond it, an entry that also filtered
