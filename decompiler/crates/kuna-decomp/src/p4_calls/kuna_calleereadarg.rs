@@ -205,7 +205,7 @@ pub(crate) fn may_save_varargs(own: &CalleeEntryDead, (a, s): &(Address, int4)) 
 /// Called at the end of `ActionFuncLink`, next to `passthrough`'s own record,
 /// which that option skips in a function that is variadic itself.
 pub fn record_variadic_setups(data: &mut Funcdata) {
-    let variadic = crate::p4_calls::kuna_passthrough::tests_the_vararg_count(data);
+    let variadic = crate::p4_calls::kuna_passthrough::reads_the_vararg_count(data);
     let ops: Vec<OpId> = (0..data.num_calls())
         .filter(|&i| variadic || crate::p4_calls::kuna_passthrough::set_up_as_variadic(data, i))
         .map(|i| data.get_call_specs(i).get_op())

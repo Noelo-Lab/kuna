@@ -1354,6 +1354,12 @@ a push of their own (a variadic register save) still loses it, as does one
 that pads with `push {r3, ..., lr}` and saves `r1`-`r3` with `stm` (clang
 -Oz).
 
+`kuna-calleereadarg-zeroing.xml` checks that a zeroing idiom in a function's
+entry block (`xor %eax,%eax`, iproute2 `print_fou_mapping`'s `pxor
+%xmm0,%xmm0`) does not make the function variadic, so a call keeps the length
+its callee reads and the caller tests (`sub $0x14,%ecx; js`). A function with
+a SysV register save behind `test %al,%al` still declines.
+
 `kuna-retvalue.xml` checks that a function its callers read a result from
 returns it though it also stores or loads through it, and that zero stores into
 globals do not make a returned zero look like a `-fzero-call-used-regs`

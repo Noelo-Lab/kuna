@@ -3012,7 +3012,11 @@ classified:
   `open_safer` reads `rdx` alone. The calling function is or may be variadic
   itself, which is a read of `al` before it is written in its entry block other
   than by a store (clang's alignment `push %rax` is a store, `test %al,%al` is
-  not), or its own entry reading its last argument register only to store
+  not) or by an op whose result does not depend on it (`xor %eax,%eax`,
+  and `pxor %xmm0,%xmm0`, with which iproute2's `print_fou_mapping` zeroes
+  a local and then printed `parse_rtattr(&v7,0xb,&a0[2].field_0x4)`
+  without the length its 56 other callers in the binary pass), or
+  its own entry reading its last argument register only to store
   it: an argument supplied there can be the `va_list`, and once the
   register-save area escapes through it the function's own recovery takes
   every saved register as a parameter (`cliPrintf(fmt, ...)` handing
@@ -7691,7 +7695,12 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   stores the register, directly or through the temporary an instruction copies
   it to, is no such read: clang's `push %rax` (`tmp = RAX; RSP -= 8; *RSP =
   tmp`) reserves an aligned stack slot, and counting it left every clang
-  function that opens with one, Rust `cons` among them, without its forwards;
+  function that opens with one, Rust `cons` among them, without its forwards.
+  A zeroing idiom (`xor %eax,%eax`) still counts here, unlike for the
+  callee-read rule: a wrapper that zeroes `eax` for its own variadic call
+  (gnulib `dup_safer`, `return fcntl(fd, F_DUPFD, 3)`) would otherwise state
+  its `fd` as a variadic tail, which the vararg-tail rule below reads every
+  argument of such a call as, and every caller would drop it;
 - the callee's read of `R` is for something other than a **variadic tail**
   (`kuna_varargtail.rs`). A stated parameter whose value, through
   value-preserving operations (copies, phis, width changes, a mask by a
