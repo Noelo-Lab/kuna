@@ -2406,7 +2406,15 @@ When the walk ends on a member whose declared type is an integer of the same
 size and the other signedness than the Varnode read
 (`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
 `(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
-of a member uses. A write is not cast: the assignment converts.
+of a member uses. A write is not cast: the assignment converts. A member
+declared `void *` (`msghdr::msg_control`) is cast through the same `finalcast`
+where the op dereferences it or steps through it
+(`kuna_piecesign.rs (void_member_access)`): as the address of a LOAD or STORE
+it is cast to a pointer to the value read or written, and as the base of a
+PTRADD or PTRSUB to the Varnode's own pointer type when that points at a sized
+type. `*message.msg_control = message.msg_controllen` is not C and prints
+`*(unsigned long *)message.msg_control = message.msg_controllen`; every other
+read keeps the bare member, which C converts from `void *` implicitly.
 
 **Partial accesses as C (kuna `partialaccess`, default `on`).** Everywhere
 else the walk ends on the artificial member, which is Ghidra's notation and not
@@ -4462,6 +4470,25 @@ suppressed prototype is one line, and it is still printed. The rule is the
 header's alone: the body still spells a call to such a function and a cast to
 such a type with the one name they share, so the exported `.c` keeps the clash
 the header sheds.
+
+(kuna `libctypes`) A record the libc tables name and whose name a libc function
+also has (`stat`, `stat64`, `statfs`, `statvfs`, `statvfs64`, `sigaction`) has
+no clash to resolve, because C does not need the typedef: the tables mark it on
+the type factory when they adopt or mint it
+(`kuna_libctypes.rs (named_aggregate)`,
+`dtype.rs (TypeFactory::kuna_mark_tag_spelled)`), and the C speller spells it
+with its keyword everywhere it prints: `struct stat64 *a1` in a prototype,
+`struct sigaction act;` in a body, `(struct statvfs *)` in a cast and in a
+member declaration (`kuna_langc.rs (CSpeller::type_name)`,
+`kuna_langc.rs (CSpeller::declarator)`, `SpellCtx::spells_tag`). The type
+block declares it `struct stat64;` instead of `typedef struct stat64 stat64;`
+(`printc.rs (render_type_definitions)`, `kuna_structdefs.rs
+(definition_text)`), so `typedef_names` does not see the name and the function
+keeps its prototype. A call `stat64(path,&buf)` and a local
+`struct stat64 buf;` then compile side by side, in the header and in the body.
+Only the names the tables resolved for the loaded image are marked: `libctypes
+off` and an image the tables refuse print exactly as before, and a DWARF
+`struct stat` the tables adopt prints with its keyword too.
 
 **(kuna) The header declares, on request, the helpers and user-defined
 operations the code calls.** The printer spells an op C has no

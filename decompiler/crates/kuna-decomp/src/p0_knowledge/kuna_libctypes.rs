@@ -56,7 +56,8 @@ pub const LIBCTYPES_ENV: &str = "KUNA_LIBCTYPES";
 ///
 /// The two enabled values differ only in what is inside the shell, never in
 /// which slots are named: `opaque` interns a sized, fieldless, incomplete
-/// struct, so `f->_IO_read_ptr` renders as `f->field_0x8`; `glibc` fills the
+/// struct, so `f->_IO_read_ptr` renders as a word at its offset,
+/// `((unsigned char **)f)[1]`; `glibc` fills the
 /// nine aggregates whose layout is PUBLIC in the installed headers with their
 /// real x86-64 fields, so the same access renders under its own name and the
 /// loaded value carries the field's type.
@@ -73,8 +74,8 @@ pub enum LibcTypesLayout {
 }
 
 /// The layout this process asks for, from [`LIBCTYPES_ENV`]. Unset ⇒
-/// [`LibcTypesLayout::Opaque`] (the shipped default); an unrecognised token is
-/// read as `Opaque` rather than refused, because this is a bridge, not the
+/// [`LibcTypesLayout::Glibc`] (the shipped default); an unrecognised token is
+/// read as the default rather than refused, because this is a bridge, not the
 /// validator — `Architecture::set_kuna_option` rejects a bad value at the
 /// `option` line, where the operator can see it.
 pub fn libctypes_layout() -> LibcTypesLayout {
@@ -93,10 +94,11 @@ pub fn libctypes_enabled() -> bool {
 /// debug info defines and the table adopts. Kept in step with the widths in
 /// `kuna_analysis`'s `NAMED_AGGREGATES` by a test there.
 pub const AGGREGATE_NAMES: &[&str] = &[
-    "DIR", "FILE", "_IO_FILE", "dirent", "group", "lconv", "mbstate_t", "obstack",
-    "option", "passwd", "pthread_mutex_t", "re_pattern_buffer", "sigaction", "sigset_t",
-    "sockaddr", "spwd", "stat", "statfs", "termios", "timespec", "timeval", "tm", "utmp",
-    "utmpx",
+    "DIR", "FILE", "_IO_FILE", "addrinfo", "dirent", "fd_set", "group", "hostent", "iovec",
+    "itimerval", "lconv", "mbstate_t", "msghdr", "obstack", "option", "passwd", "pollfd",
+    "pthread_mutex_t", "re_pattern_buffer", "rlimit", "rusage", "servent", "sigaction",
+    "sigset_t", "sockaddr", "spwd", "stat", "stat64", "statfs", "statvfs", "statvfs64",
+    "termios", "timespec", "timeval", "tm", "utimbuf", "utmp", "utmpx", "utsname",
 ];
 
 /// Export a `set_kuna_option("libctypes", val)` choice to [`LIBCTYPES_ENV`] so a
@@ -118,25 +120,25 @@ pub fn set_libctypes_env_layout(layout: LibcTypesLayout) {
 mod tests {
     use super::*;
 
-    /// The gate defaults on (unset env), only the off-tokens disable it, and
-    /// `glibc` is the one token that asks for the field layouts. Serialized by
-    /// being a single test (env is process-global).
+    /// The gate defaults to `glibc` (unset env), only the off-tokens disable
+    /// it, and the on-words ask for the fieldless shells. Serialized by being a
+    /// single test (env is process-global).
     #[test]
     fn libctypes_env_gate() {
         std::env::remove_var(LIBCTYPES_ENV);
         assert!(libctypes_enabled(), "unset => default-on");
-        assert_eq!(libctypes_layout(), LibcTypesLayout::Opaque, "unset => opaque");
+        assert_eq!(libctypes_layout(), LibcTypesLayout::Glibc, "unset => glibc");
         for off in ["off", "0", "false", "OFF", " off "] {
             std::env::set_var(LIBCTYPES_ENV, off);
             assert!(!libctypes_enabled(), "`{off}` should disable");
             assert_eq!(libctypes_layout(), LibcTypesLayout::Off);
         }
-        for on in ["opaque", "on", "1", "true", "OPAQUE", " opaque ", ""] {
+        for on in ["opaque", "on", "1", "true", "OPAQUE", " opaque "] {
             std::env::set_var(LIBCTYPES_ENV, on);
             assert!(libctypes_enabled(), "`{on}` should enable");
             assert_eq!(libctypes_layout(), LibcTypesLayout::Opaque, "`{on}` is not a layout");
         }
-        for g in ["glibc", "GLIBC", " glibc "] {
+        for g in ["glibc", "GLIBC", " glibc ", "", "future"] {
             std::env::set_var(LIBCTYPES_ENV, g);
             assert!(libctypes_enabled(), "`{g}` should enable");
             assert_eq!(libctypes_layout(), LibcTypesLayout::Glibc, "`{g}` asks for layouts");

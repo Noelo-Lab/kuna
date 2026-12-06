@@ -313,11 +313,13 @@ fn header_syntax_checks_with_cc() {
 /// parsing at the clash and every declaration after it fails too.
 ///
 /// `libctypes_stat_x86_64` imports `stat` and carries `struct stat` in its DWARF,
-/// so the clash is reachable with the named tables OFF (the DWARF import alone)
-/// and with them on (`stat *` from the prototype table as well). The `glibc` arm
-/// is here because it is the one that gives a minted shell real MEMBERS, so the
-/// header stops declaring it opaque and starts printing a struct body  -  which
-/// has to parse, and has to arrive after the aggregates it holds by value.
+/// so the clash is reachable with the named tables OFF (the DWARF import alone):
+/// the header keeps the typedef and comments the prototype out. With the tables
+/// on, `stat` is a record they name, which prints `struct stat` and needs no
+/// typedef, so the prototype is declared. The `glibc` arm is here because it is
+/// the one that gives a minted shell real MEMBERS, so the header stops declaring
+/// it opaque and starts printing a struct body  -  which has to parse, and has to
+/// arrive after the aggregates it holds by value.
 #[test]
 fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
@@ -343,14 +345,25 @@ fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
         }
         let (_c, h, _asm, _r) = artifacts(&dir, "libctypes_stat_x86_64");
         let text = std::fs::read_to_string(&h).unwrap();
-        assert!(
-            text.contains("prototype omitted: int stat("),
-            "libctypes {arm}: the `stat` prototype should be suppressed, not declared:\n{text}"
-        );
-        assert!(
-            text.contains("conflicts with a data or type declaration */") && !text.contains("#error"),
-            "libctypes {arm}: the collision is reported in a comment, not a hard error:\n{text}"
-        );
+        if arm == "off" {
+            assert!(
+                text.contains("prototype omitted: int stat("),
+                "libctypes {arm}: the `stat` prototype should be suppressed, not declared:\n{text}"
+            );
+            assert!(
+                text.contains("conflicts with a data or type declaration */") && !text.contains("#error"),
+                "libctypes {arm}: the collision is reported in a comment, not a hard error:\n{text}"
+            );
+        } else {
+            assert!(
+                text.contains("\nstruct stat;") && !text.contains("typedef struct stat stat;"),
+                "libctypes {arm}: the named `stat` record is declared by its tag alone:\n{text}"
+            );
+            assert!(
+                text.contains("\nint stat(char *a0,struct stat *a1);") && !text.contains("prototype omitted"),
+                "libctypes {arm}: the `stat` prototype is declared beside the record:\n{text}"
+            );
+        }
         let stub = dir.join("hcheck.c");
         std::fs::write(
             &stub,
@@ -367,6 +380,69 @@ fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
         assert!(
             out.status.success(),
             "libctypes {arm}: generated .h failed cc -fsyntax-only:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// (kuna `libctypes`) `stat64`, `statvfs`, `statvfs64` and `sigaction` are each
+/// a libc record and a libc function. The records print with their keyword in
+/// the header and in every body, so a body that declares the record and calls
+/// the function compiles against the export's own header, and so does the
+/// import stub the export defines under the function's name. `ctl_len` stores
+/// and reads through `msghdr::msg_control`, a `void *` member, which compiles
+/// only with the cast to the pointer the program dereferences.
+///
+/// Each function is compiled alone with the header, as `fncheck` does over a
+/// whole export: one translation unit per function, so an error elsewhere in
+/// the `.c` cannot hide one here. `NULL` is defined on the command line because
+/// the header does not define it.
+#[test]
+fn a_libc_record_named_like_a_function_compiles_beside_the_call() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_libc_record_named_like_a_function_compiles_beside_the_call: skipping (no `cc`)");
+        return;
+    }
+    let dir = project("libctypes_tags_x86_64", "tags");
+    let (c, h, _asm, _r) = artifacts(&dir, "libctypes_tags_x86_64");
+    let header = std::fs::read_to_string(&h).unwrap();
+    for record in ["stat64", "statvfs", "statvfs64", "sigaction"] {
+        assert!(
+            header.contains(&format!("\nstruct {record};")) && !header.contains(&format!("typedef struct {record} {record};")),
+            "`{record}` is declared by its tag alone:\n{header}"
+        );
+        assert!(!header.contains(&format!("prototype omitted: int {record}(")), "`{record}` keeps its prototype:\n{header}");
+    }
+    let body = std::fs::read_to_string(&c).unwrap();
+    let functions: Vec<(&str, &str)> = body
+        .split("// Function: ")
+        .skip(1)
+        .filter_map(|chunk| chunk.split_once(' ').map(|(name, _)| (name, chunk)))
+        .collect();
+    let wanted = ["file_size", "free_bytes", "free_bytes64", "install", "ctl_len", "stat64", "statvfs", "statvfs64", "sigaction"];
+    for name in wanted {
+        let Some((_, text)) = functions.iter().find(|(n, _)| *n == name) else {
+            panic!("the export has no `{name}`:\n{body}");
+        };
+        if name == "ctl_len" {
+            assert!(
+                text.contains("*(unsigned long *)m.msg_control = ") && !text.contains("*m.msg_control"),
+                "a store and a read through the `void *` member carry the pointer they use:\n{text}"
+            );
+        }
+        let stub = dir.join(format!("fn_{name}.c"));
+        std::fs::write(
+            &stub,
+            format!("#include \"{}\"\n// Function: {text}\n", common::linux_host::c_path(&h)),
+        )
+        .unwrap();
+        let out = Command::new("cc")
+            .args(["-std=gnu11", "-fsyntax-only", "-DNULL=((void *)0)", stub.to_str().unwrap()])
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "`{name}` does not compile against the export's header:\n{text}\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
     }

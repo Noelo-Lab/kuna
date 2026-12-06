@@ -142,7 +142,7 @@ fn every_named_slot_has_a_width() {
         .chain(LIBC_IMPORTED_OBSTACK.iter())
     {
         for t in std::iter::once(&sig.ret).chain(sig.params.iter()) {
-            if let Ty::NamedPtr(n) = t {
+            if let Ty::NamedPtr(n) | Ty::NamedPtrPtr(n) = t {
                 assert!(
                     NAMED_AGGREGATES.iter().any(|a| a.name == *n),
                     "{name}: no width is known for `{n}`"
@@ -153,7 +153,7 @@ fn every_named_slot_has_a_width() {
 }
 
 /// The named tables restate the shipped ones: same arity, same vararg slot, and
-/// every slot either identical or a `void *` that became a `NamedPtr`. A
+/// every slot either identical or a `void *` that became a named pointer. A
 /// retarget that changed the arity would shift every argument at the call site.
 #[test]
 fn a_retarget_only_names_a_void_pointer() {
@@ -166,11 +166,14 @@ fn a_retarget_only_names_a_void_pointer() {
     };
     let same = |a: &Ty, b: &Ty| -> bool {
         match (a, b) {
-            (Ty::NamedPtr(_), Ty::VoidPtr) => true,
+            (
+                Ty::NamedPtr(_) | Ty::NamedPtrPtr(_) | Ty::LongPtr | Ty::UShortPtrPtr | Ty::IntPtrPtr,
+                Ty::VoidPtr,
+            ) => true,
             _ => std::mem::discriminant(a) == std::mem::discriminant(b),
         }
     };
-    for (name, sig) in LIBC_NAMED.iter().chain(LIBC_EXT_NAMED.iter()) {
+    for (name, sig) in LIBC_NAMED.iter().chain(LIBC_EXT_NAMED.iter()).chain(LIBC_SCALAR_NAMED.iter()) {
         let Some(base) = shipped(name) else {
             continue; // a name new to this table has nothing to restate
         };
@@ -235,7 +238,7 @@ fn uflow_is_new_to_this_table() {
 #[test]
 fn the_tables_have_no_duplicate_names() {
     let mut across: Vec<&str> = Vec::new();
-    for table in [LIBC_NAMED, LIBC_EXT_NAMED, LIBC_DEFINED_NAMED] {
+    for table in [LIBC_NAMED, LIBC_EXT_NAMED, LIBC_DEFINED_NAMED, LIBC_SCALAR_NAMED] {
         across.extend(table.iter().map(|(n, _)| *n));
         let mut names: Vec<&str> = table.iter().map(|(n, _)| *n).collect();
         let before = names.len();
@@ -243,7 +246,7 @@ fn the_tables_have_no_duplicate_names() {
         names.dedup();
         assert_eq!(names.len(), before, "duplicate name in a libctypes table");
     }
-    // And across them: `declared_named_prototype` searches all three in order,
+    // And across them: `declared_named_prototype` searches all four in order,
     // so one name in two tables would make the answer depend on that order.
     let before = across.len();
     across.sort_unstable();
@@ -425,7 +428,9 @@ fn glibc_layouts_fit_their_aggregate() {
             .iter()
             .find(|a| a.name == *name)
             .unwrap_or_else(|| panic!("`{name}` has a layout but no width"));
-        let fields = glibc::build_fields(rows, &types, 1).expect("build the layout");
+        let this = glibc::refers_to_itself(rows)
+            .then(|| types.kuna_declare_record(name, false).expect("declare the record"));
+        let fields = glibc::build_fields(rows, &types, 1, this.as_ref()).expect("build the layout");
         let mut end = 0;
         for (row, field) in rows.iter().zip(&fields) {
             assert!(
@@ -448,9 +453,9 @@ fn glibc_layouts_fit_their_aggregate() {
 }
 
 /// The published layouts nest at most one level deep and no aggregate holds
-/// itself, which is what makes the recursive mint in `named_aggregate`
-/// terminate without a depth counter. `_IO_FILE::_chain` is the self-pointer
-/// this rule costs us; it is `void *` on purpose.
+/// itself BY VALUE, which is what makes the recursive mint in `named_aggregate`
+/// terminate without a depth counter. A pointer to the record being built
+/// (`addrinfo::ai_next`) is a `SelfPtr`, which mints nothing.
 #[test]
 fn glibc_layouts_nest_at_most_one_level() {
     fn named(ty: &glibc::FTy) -> Option<&'static str> {
@@ -547,7 +552,7 @@ fn glibc_adopts_a_held_definition_instead_of_installing_over_it() {
 #[test]
 fn glibc_leaves_the_layoutless_aggregates_opaque() {
     let types = factory();
-    for name in ["DIR", "termios", "sigset_t", "pthread_mutex_t"] {
+    for name in ["DIR", "termios", "pthread_mutex_t"] {
         assert!(glibc::layout_for(name).is_none(), "`{name}` must have no layout");
         let ct = named_aggregate(name, &types, 1, Layout::Glibc).expect("mint");
         assert!(ct.is_incomplete(), "`{name}` stays an opaque shell");
@@ -907,4 +912,95 @@ fn the_fit_rule_knows_every_aggregate_this_table_names() {
 fn the_mutex_destroy_slot_stays_out() {
     assert!(!LIBC_NAMED.iter().chain(LIBC_EXT_NAMED.iter()).any(|(n, _)| *n == "pthread_mutex_destroy"));
     assert!(LIBC_EXT_NAMED.iter().any(|(n, _)| *n == "pthread_mutex_init"));
+}
+
+/// `sigset_t` is complete, so `sigemptyset(&act.sa_mask)` addresses a member
+/// of the caller's `sigaction` instead of splitting it at offset 8, and its one
+/// member is the word array a mask copy reads a word at a time.
+#[test]
+fn glibc_sigset_is_its_word_array() {
+    let types = factory();
+    let set = named_aggregate("sigset_t", &types, 1, Layout::Glibc).expect("mint sigset_t");
+    assert_eq!(set.get_size(), 128);
+    assert!(!set.is_incomplete(), "complete, so the frame keeps it whole");
+    let val = set.get_field(0).expect("__val");
+    assert_eq!((val.offset, val.name.as_str()), (0, "__val"));
+    assert_eq!(val.field_type.get_size(), 128, "sixteen 8-byte words");
+    let act = named_aggregate("sigaction", &types, 1, Layout::Glibc).expect("mint sigaction");
+    let field = |off| {
+        (0..act.num_depend())
+            .filter_map(|i| act.get_field(i))
+            .find(|f| f.offset == off)
+            .unwrap_or_else(|| panic!("no sigaction field at {off:#x}"))
+    };
+    assert_eq!(field(0).name, "sa_handler");
+    assert!(Rc::ptr_eq(&field(8).field_type, &set), "sa_mask is the interned sigset_t");
+    assert_eq!(field(0x88).name, "sa_flags");
+    assert_eq!(field(0x90).name, "sa_restorer");
+}
+
+/// `addrinfo::ai_next` points at the very record it sits in. The pointer is
+/// built to the declared record before the record is completed, so it has to
+/// read the completion: a pointer to a second, empty `addrinfo` would print a
+/// cast on every `p = p->ai_next`.
+#[test]
+fn glibc_addrinfo_links_to_itself() {
+    let types = factory();
+    let ai = named_aggregate("addrinfo", &types, 1, Layout::Glibc).expect("mint addrinfo");
+    assert_eq!(ai.get_size(), 48);
+    assert!(!ai.is_incomplete());
+    let next = (0..ai.num_depend())
+        .filter_map(|i| ai.get_field(i))
+        .find(|f| f.offset == 0x28)
+        .expect("ai_next");
+    assert_eq!(next.name, "ai_next");
+    let pointee = next.field_type.get_ptr_to().expect("a pointer");
+    assert!(Rc::ptr_eq(&pointee, &ai), "ai_next points at the completed addrinfo");
+    let again = named_aggregate("addrinfo", &types, 1, Layout::Glibc).expect("re-find");
+    assert!(Rc::ptr_eq(&again, &ai), "minted once");
+    let addr = (0..ai.num_depend())
+        .filter_map(|i| ai.get_field(i))
+        .find(|f| f.offset == 0x18)
+        .expect("ai_addr");
+    assert_eq!(addr.field_type.get_ptr_to().expect("sockaddr *").get_name(), "sockaddr");
+}
+
+/// `getaddrinfo`'s result slot is `struct addrinfo **` and `freeaddrinfo` takes
+/// the list head, so both ends of the call pair name one type.
+#[test]
+fn getaddrinfo_hands_back_an_addrinfo_list() {
+    let (_, gai) = LIBC_EXT_NAMED.iter().find(|(n, _)| *n == "getaddrinfo").expect("getaddrinfo");
+    assert!(matches!(gai.params[2], Ty::NamedPtr("addrinfo")), "the hints");
+    assert!(matches!(gai.params[3], Ty::NamedPtrPtr("addrinfo")), "the result slot");
+    let (_, free) = LIBC_EXT_NAMED.iter().find(|(n, _)| *n == "freeaddrinfo").expect("freeaddrinfo");
+    assert!(matches!(free.params[0], Ty::NamedPtr("addrinfo")));
+}
+
+/// The `ctype.h` accessors return a pointer to the table pointer, and the
+/// element widths are the published ones: 2-byte class masks, 4-byte case maps.
+#[test]
+fn the_ctype_accessors_name_their_element_width() {
+    let types = factory();
+    for (name, elem) in [("__ctype_b_loc", 2), ("__ctype_tolower_loc", 4), ("__ctype_toupper_loc", 4)] {
+        let (_, sig) = LIBC_SCALAR_NAMED.iter().find(|(n, _)| *n == name).expect(name);
+        assert!(sig.params.is_empty(), "{name}: no parameters");
+        let pieces = super::super::build_pieces(name, sig, &types, 8, Layout::Glibc).expect("build");
+        let table = pieces.outtype.as_ref().and_then(|t| t.get_ptr_to()).expect("a pointer to the table pointer");
+        let element = table.get_ptr_to().expect("the table pointer");
+        assert_eq!(element.get_size(), elem, "{name}: element width");
+    }
+}
+
+/// `time_t *` is spelled `long *` -- on x86-64 glibc `time_t` is `long` -- and
+/// only the time functions take it.
+#[test]
+fn the_time_functions_take_a_long_pointer() {
+    for name in ["time", "ctime", "ctime_r", "localtime", "localtime_r", "gmtime", "gmtime_r"] {
+        let (_, sig) = LIBC_EXT_NAMED
+            .iter()
+            .chain(LIBC_NAMED.iter())
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(matches!(sig.params[0], Ty::LongPtr), "{name}: p0 is a time_t *");
+    }
 }

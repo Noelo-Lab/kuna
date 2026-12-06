@@ -505,7 +505,10 @@ impl<'a> AddTreeState<'a> {
             let (matched, mut extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
             if !matched {
                 // Compare as bytes, not address units.
-                if offsetbytes < 0 || offsetbytes >= self.base_type.get_size() as int8 {
+                if offsetbytes < 0
+                    || offsetbytes >= self.base_type.get_size() as int8
+                    || crate::kuna_libcfit::incomplete(&self.base_type)
+                {
                     self.valid = false;
                     return;
                 }

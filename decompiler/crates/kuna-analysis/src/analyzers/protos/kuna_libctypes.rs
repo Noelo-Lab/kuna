@@ -169,31 +169,46 @@ pub(super) struct NamedAggregate {
 }
 
 /// Every aggregate [`Ty::NamedPtr`] may name. Sorted by name; the table is
-/// searched linearly (23 rows, a handful of times per load).
+/// searched linearly (38 rows, a handful of times per load).
 pub(super) const NAMED_AGGREGATES: &[NamedAggregate] = &[
     NamedAggregate { name: "DIR", dwarf_alias: None, size: 1, align: 1 },
     NamedAggregate { name: "FILE", dwarf_alias: Some("_IO_FILE"), size: 216, align: 8 },
+    NamedAggregate { name: "addrinfo", dwarf_alias: None, size: 48, align: 8 },
     NamedAggregate { name: "dirent", dwarf_alias: None, size: 280, align: 8 },
+    NamedAggregate { name: "fd_set", dwarf_alias: None, size: 128, align: 8 },
     NamedAggregate { name: "group", dwarf_alias: None, size: 32, align: 8 },
+    NamedAggregate { name: "hostent", dwarf_alias: None, size: 32, align: 8 },
+    NamedAggregate { name: "iovec", dwarf_alias: None, size: 16, align: 8 },
+    NamedAggregate { name: "itimerval", dwarf_alias: None, size: 32, align: 8 },
     NamedAggregate { name: "lconv", dwarf_alias: None, size: 96, align: 8 },
     NamedAggregate { name: "mbstate_t", dwarf_alias: None, size: 8, align: 4 },
+    NamedAggregate { name: "msghdr", dwarf_alias: None, size: 56, align: 8 },
     NamedAggregate { name: "obstack", dwarf_alias: None, size: 88, align: 8 },
     NamedAggregate { name: "option", dwarf_alias: None, size: 32, align: 8 },
     NamedAggregate { name: "passwd", dwarf_alias: None, size: 48, align: 8 },
+    NamedAggregate { name: "pollfd", dwarf_alias: None, size: 8, align: 4 },
     NamedAggregate { name: "pthread_mutex_t", dwarf_alias: None, size: 40, align: 8 },
     NamedAggregate { name: "re_pattern_buffer", dwarf_alias: None, size: 64, align: 8 },
+    NamedAggregate { name: "rlimit", dwarf_alias: None, size: 16, align: 8 },
+    NamedAggregate { name: "rusage", dwarf_alias: None, size: 144, align: 8 },
+    NamedAggregate { name: "servent", dwarf_alias: None, size: 32, align: 8 },
     NamedAggregate { name: "sigaction", dwarf_alias: None, size: 152, align: 8 },
     NamedAggregate { name: "sigset_t", dwarf_alias: None, size: 128, align: 8 },
     NamedAggregate { name: "sockaddr", dwarf_alias: None, size: 16, align: 2 },
     NamedAggregate { name: "spwd", dwarf_alias: None, size: 72, align: 8 },
     NamedAggregate { name: "stat", dwarf_alias: None, size: 144, align: 8 },
+    NamedAggregate { name: "stat64", dwarf_alias: None, size: 144, align: 8 },
     NamedAggregate { name: "statfs", dwarf_alias: None, size: 120, align: 8 },
+    NamedAggregate { name: "statvfs", dwarf_alias: None, size: 112, align: 8 },
+    NamedAggregate { name: "statvfs64", dwarf_alias: None, size: 112, align: 8 },
     NamedAggregate { name: "termios", dwarf_alias: None, size: 60, align: 4 },
     NamedAggregate { name: "timespec", dwarf_alias: None, size: 16, align: 8 },
     NamedAggregate { name: "timeval", dwarf_alias: None, size: 16, align: 8 },
     NamedAggregate { name: "tm", dwarf_alias: None, size: 56, align: 8 },
+    NamedAggregate { name: "utimbuf", dwarf_alias: None, size: 16, align: 8 },
     NamedAggregate { name: "utmp", dwarf_alias: None, size: 384, align: 4 },
     NamedAggregate { name: "utmpx", dwarf_alias: None, size: 384, align: 4 },
+    NamedAggregate { name: "utsname", dwarf_alias: None, size: 390, align: 1 },
 ];
 
 /// The aggregate this table will point at for `name`: the platform's own
@@ -226,7 +241,32 @@ pub(super) const NAMED_AGGREGATES: &[NamedAggregate] = &[
 /// Idempotent by construction: the second call finds the interned type by name
 /// and hands back the same `Rc`, so every `FILE *` in the table is the same
 /// pointee object.
+///
+/// A record whose name a libc function also has (`stat64`, `statvfs`,
+/// `sigaction`, ...) is marked to print as `struct stat64`: C keeps a typedef
+/// name and a function in one namespace, so the bare `stat64` the type would
+/// otherwise print as cannot sit beside a call to `stat64(...)`.
 pub(super) fn named_aggregate(
+    name: &str,
+    types: &dyn TypeFactory,
+    word_size: uint4,
+    layout: Layout,
+) -> KunaResult<Rc<Datatype>> {
+    let held = resolve_named_aggregate(name, types, word_size, layout)?;
+    if held.get_metatype() == type_metatype::TYPE_STRUCT && names_a_libc_function(held.get_name()) {
+        types.kuna_mark_tag_spelled(held.get_name());
+    }
+    Ok(held)
+}
+
+/// Is `name` also the name of a function in the libc prototype tables?
+pub(super) fn names_a_libc_function(name: &str) -> bool {
+    declared_named_prototype(name).is_some()
+        || super::LIBC.iter().chain(super::kuna_libcsigs::LIBC_EXT.iter()).any(|(n, _)| *n == name)
+}
+
+/// [`named_aggregate`] without the spelling mark.
+fn resolve_named_aggregate(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
@@ -269,7 +309,16 @@ pub(super) fn named_aggregate(
     // them.
     if layout == Layout::Glibc {
         if let Some(rows) = glibc::layout_for(name) {
-            let fields = glibc::build_fields(rows, types, word_size)?;
+            // A layout that points at itself (`addrinfo::ai_next`) needs the
+            // shell first. A DECLARED record carries a completion link, so the
+            // pointer built to it reads the completed layout once it is set.
+            if glibc::refers_to_itself(rows) {
+                let shell = types.kuna_declare_record(name, false)?;
+                let fields = glibc::build_fields(rows, types, word_size, Some(&shell))?;
+                return types
+                    .set_fields_struct_raw(&shell, fields, Vec::new(), agg.size, agg.align, 0);
+            }
+            let fields = glibc::build_fields(rows, types, word_size, None)?;
             let shell = types.get_type_struct(name)?;
             return types
                 .set_fields_struct_raw(&shell, fields, Vec::new(), agg.size, agg.align, 0);
@@ -369,11 +418,11 @@ pub(super) const LIBC_EXT_NAMED: &[(&str, Sig)] = &[
     ("getgrnam", Sig { ret: Ty::NamedPtr("group"), params: &[Ty::CharPtr], vararg: -1 }),
     ("getpwnam", Sig { ret: Ty::NamedPtr("passwd"), params: &[Ty::CharPtr], vararg: -1 }),
     ("getpwuid", Sig { ret: Ty::NamedPtr("passwd"), params: &[Ty::UInt], vararg: -1 }),
-    // time.h — `localtime`'s ARGUMENT is a `const time_t *`, which has no
-    // width-stable spelling, so only the results and the explicit `struct tm *`
-    // slots are named.
-    ("localtime", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::VoidPtr], vararg: -1 }),
-    ("localtime_r", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::VoidPtr, Ty::NamedPtr("tm")], vararg: -1 }),
+    // time.h — `localtime`'s argument is a `const time_t *`. `time_t` has no
+    // width-stable spelling, but every target this table is seeded on has a
+    // pointer-width `time_t`, so here it is `long *`.
+    ("localtime", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::LongPtr], vararg: -1 }),
+    ("localtime_r", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::LongPtr, Ty::NamedPtr("tm")], vararg: -1 }),
     ("strftime", Sig { ret: Ty::Size, params: &[Ty::CharPtr, Ty::Size, Ty::CharPtr, Ty::NamedPtr("tm")], vararg: -1 }),
     ("clock_gettime", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("timespec")], vararg: -1 }),
     ("gettimeofday", Sig { ret: Ty::Int, params: &[Ty::NamedPtr("timeval"), Ty::VoidPtr], vararg: -1 }),
@@ -465,16 +514,15 @@ pub(super) const LIBC_EXT_NAMED: &[(&str, Sig)] = &[
     ("fstatfs", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("statfs")], vararg: -1 }),
     ("localeconv", Sig { ret: Ty::NamedPtr("lconv"), params: &[], vararg: -1 }),
     ("statfs", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::NamedPtr("statfs")], vararg: -1 }),
-    // time.h — more `tm` and `timespec` slots. Like `localtime` above, a
-    // `const time_t *` argument has no width-stable spelling and stays
-    // `void *`; only the aggregate slots are named. `utimensat`, `futimens`,
+    // time.h — more `tm` and `timespec` slots, and `time_t *` as `long *`
+    // like `localtime` above. `utimensat`, `futimens`,
     // `utimes` and `futimesat` are left out: their slot is a two-element array,
     // and naming one element shrinks the caller's frame object to it.
     ("asctime", Sig { ret: Ty::CharPtr, params: &[Ty::NamedPtr("tm")], vararg: -1 }),
     ("clock_getres", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("timespec")], vararg: -1 }),
     ("clock_settime", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("timespec")], vararg: -1 }),
-    ("gmtime", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::VoidPtr], vararg: -1 }),
-    ("gmtime_r", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::VoidPtr, Ty::NamedPtr("tm")], vararg: -1 }),
+    ("gmtime", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::LongPtr], vararg: -1 }),
+    ("gmtime_r", Sig { ret: Ty::NamedPtr("tm"), params: &[Ty::LongPtr, Ty::NamedPtr("tm")], vararg: -1 }),
     ("mktime", Sig { ret: Ty::Long, params: &[Ty::NamedPtr("tm")], vararg: -1 }),
     ("nanosleep", Sig { ret: Ty::Int, params: &[Ty::NamedPtr("timespec"), Ty::NamedPtr("timespec")], vararg: -1 }),
     ("timegm", Sig { ret: Ty::Long, params: &[Ty::NamedPtr("tm")], vararg: -1 }),
@@ -494,6 +542,67 @@ pub(super) const LIBC_EXT_NAMED: &[(&str, Sig)] = &[
     ("pthread_mutex_init", Sig { ret: Ty::Int, params: &[Ty::NamedPtr("pthread_mutex_t"), Ty::VoidPtr], vararg: -1 }),
     ("rewinddir", Sig { ret: Ty::Void, params: &[Ty::NamedPtr("DIR")], vararg: -1 }),
     ("wcrtomb", Sig { ret: Ty::Size, params: &[Ty::CharPtr, Ty::Int, Ty::NamedPtr("mbstate_t")], vararg: -1 }),
+    // ---- the third round: the aggregates IDA names and this table did not ----
+    //
+    // Ranked by the corpus variables whose ground truth is one of these types
+    // and which IDA types right where kuna did not. Each row is reduced from
+    // `gcc -aux-info` over the installed headers like the rows above; the
+    // retargets keep the shipped arity, and `poll`, `ppoll`, `getrlimit`,
+    // `setrlimit`, `getrusage`, `setitimer`, `getitimer`, `time` and
+    // `fstatat64` are new to every table. A `sigset_t` slot stays `void *` (see
+    // the frame note above); a `struct sockaddr *` slot handed a
+    // `sockaddr_in6` or `sockaddr_storage` would shrink it to 16 bytes, so
+    // `connect`, `bind`, `accept` and the rest are left out.
+    //
+    // netdb.h
+    ("freeaddrinfo", Sig { ret: Ty::Void, params: &[Ty::NamedPtr("addrinfo")], vararg: -1 }),
+    ("getaddrinfo", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::CharPtr, Ty::NamedPtr("addrinfo"), Ty::NamedPtrPtr("addrinfo")], vararg: -1 }),
+    ("gethostbyaddr", Sig { ret: Ty::NamedPtr("hostent"), params: &[Ty::VoidPtr, Ty::UInt, Ty::Int], vararg: -1 }),
+    ("gethostbyname", Sig { ret: Ty::NamedPtr("hostent"), params: &[Ty::CharPtr], vararg: -1 }),
+    ("getservbyname", Sig { ret: Ty::NamedPtr("servent"), params: &[Ty::CharPtr, Ty::CharPtr], vararg: -1 }),
+    ("getservbyport", Sig { ret: Ty::NamedPtr("servent"), params: &[Ty::Int, Ty::CharPtr], vararg: -1 }),
+    // poll.h / sys/select.h — `nfds_t` is `unsigned long`.
+    ("poll", Sig { ret: Ty::Int, params: &[Ty::NamedPtr("pollfd"), Ty::Size, Ty::Int], vararg: -1 }),
+    ("ppoll", Sig { ret: Ty::Int, params: &[Ty::NamedPtr("pollfd"), Ty::Size, Ty::NamedPtr("timespec"), Ty::VoidPtr], vararg: -1 }),
+    ("pselect", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("fd_set"), Ty::NamedPtr("fd_set"), Ty::NamedPtr("fd_set"), Ty::NamedPtr("timespec"), Ty::VoidPtr], vararg: -1 }),
+    ("select", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("fd_set"), Ty::NamedPtr("fd_set"), Ty::NamedPtr("fd_set"), Ty::NamedPtr("timeval")], vararg: -1 }),
+    // sys/socket.h
+    ("recvmsg", Sig { ret: Ty::Long, params: &[Ty::Int, Ty::NamedPtr("msghdr"), Ty::Int], vararg: -1 }),
+    ("sendmsg", Sig { ret: Ty::Long, params: &[Ty::Int, Ty::NamedPtr("msghdr"), Ty::Int], vararg: -1 }),
+    // sys/stat.h / sys/statvfs.h — `struct stat64` is a type of its own,
+    // laid out like `struct stat` on this ABI.
+    ("fstat64", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("stat64")], vararg: -1 }),
+    ("fstatat64", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::CharPtr, Ty::NamedPtr("stat64"), Ty::Int], vararg: -1 }),
+    ("fstatvfs", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("statvfs")], vararg: -1 }),
+    ("lstat64", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::NamedPtr("stat64")], vararg: -1 }),
+    ("stat64", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::NamedPtr("stat64")], vararg: -1 }),
+    ("statvfs", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::NamedPtr("statvfs")], vararg: -1 }),
+    ("statvfs64", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::NamedPtr("statvfs64")], vararg: -1 }),
+    // sys/resource.h / sys/time.h / sys/utsname.h / utime.h — the resource,
+    // timer and who selectors are enums of `int` width.
+    ("getitimer", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("itimerval")], vararg: -1 }),
+    ("getrlimit", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("rlimit")], vararg: -1 }),
+    ("getrusage", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("rusage")], vararg: -1 }),
+    ("setitimer", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("itimerval"), Ty::NamedPtr("itimerval")], vararg: -1 }),
+    ("setrlimit", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::NamedPtr("rlimit")], vararg: -1 }),
+    ("uname", Sig { ret: Ty::Int, params: &[Ty::NamedPtr("utsname")], vararg: -1 }),
+    ("utime", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::NamedPtr("utimbuf")], vararg: -1 }),
+    // time.h
+    ("ctime", Sig { ret: Ty::CharPtr, params: &[Ty::LongPtr], vararg: -1 }),
+    ("ctime_r", Sig { ret: Ty::CharPtr, params: &[Ty::LongPtr, Ty::CharPtr], vararg: -1 }),
+    ("strptime", Sig { ret: Ty::CharPtr, params: &[Ty::CharPtr, Ty::CharPtr, Ty::NamedPtr("tm")], vararg: -1 }),
+    ("time", Sig { ret: Ty::Long, params: &[Ty::LongPtr], vararg: -1 }),
+];
+
+/// Retargets of the three `ctype.h` table accessors, matched against IMPORTED
+/// names like [`LIBC_EXT_NAMED`]: `const unsigned short **` and `const int **`,
+/// so the class-table read `(*__ctype_b_loc())[c] & 0x400` indexes 2-byte
+/// elements instead of casting a `void *`. Seeded on the same targets as the
+/// aggregate slots.
+pub(super) const LIBC_SCALAR_NAMED: &[(&str, Sig)] = &[
+    ("__ctype_b_loc", Sig { ret: Ty::UShortPtrPtr, params: &[], vararg: -1 }),
+    ("__ctype_tolower_loc", Sig { ret: Ty::IntPtrPtr, params: &[], vararg: -1 }),
+    ("__ctype_toupper_loc", Sig { ret: Ty::IntPtrPtr, params: &[], vararg: -1 }),
 ];
 
 /// The obstack entry points as the image's OWN definitions declare them — the
@@ -580,6 +689,7 @@ pub(super) fn declared_named_prototype(name: &str) -> Option<&'static Sig> {
         .iter()
         .chain(LIBC_EXT_NAMED.iter())
         .chain(LIBC_DEFINED_NAMED.iter())
+        .chain(LIBC_SCALAR_NAMED.iter())
         .find(|(n, _)| *n == name)
         .map(|(_, sig)| sig)
 }
@@ -614,12 +724,6 @@ impl AnalysisPass for LibcTypesPass {
         // gone: a `--define-function 0x..=fopen` directive. Carry them.
         out.libctypes_glibc = layout == Layout::Glibc;
         out.libctypes_refused = layout == Layout::Off;
-        // The stream slots mint the same `FILE` at the same width, so they are
-        // refused with the rest: the shell's size is a claim too (`structdefs`
-        // reports it).
-        if layout == Layout::Off {
-            return out;
-        }
         let types = ctx.arch.types();
         let (_addr_size, word_size) = ctx.arch.data_org();
         // IMPORTED names only, for the two name tables — where `LibProtoPass`
@@ -634,6 +738,14 @@ impl AnalysisPass for LibcTypesPass {
             ctx.image.expect("load-time analysis image"),
         );
         let imported = super::loaded_function_names(ctx.file, ctx.bytes, &reloc_imports, true);
+        // The stream slots mint the same `FILE` at the same width, so they are
+        // refused with the rest: the shell's size is a claim too (`structdefs`
+        // reports it).
+        if layout == Layout::Off {
+            return out;
+        }
+        seed_named_prototypes(&mut out, &imported, LIBC_SCALAR_NAMED, types, word_size, layout);
+        seed_resolved_prototypes(&mut out, &resolved, LIBC_SCALAR_NAMED, types, word_size, layout);
         // The obstack exception and its two channels (see `LIBC_DEFINED_NAMED`).
         // The defined channel takes the DEFINED names, not the union: an
         // ordinary import is in the union, and the two channels disagree about

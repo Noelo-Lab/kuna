@@ -226,7 +226,9 @@ pub fn definition_text(ct: &Rc<Datatype>, rt: SpellCtx) -> String {
     match &ct.kind {
         DatatypeKind::Struct { .. } | DatatypeKind::Union { .. } => {
             let kw = if matches!(&ct.kind, DatatypeKind::Union { .. }) { "union" } else { "struct" };
-            if ct.is_incomplete() {
+            if ct.is_incomplete() && rt.spells_tag(ct) {
+                format!("{kw} {name}; /* opaque */\n")
+            } else if ct.is_incomplete() {
                 format!("typedef {kw} {name} {name}; /* opaque */\n")
             } else {
                 compose_type_body(ct, &name, rt)

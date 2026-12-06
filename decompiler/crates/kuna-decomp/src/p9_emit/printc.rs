@@ -11358,6 +11358,8 @@ impl PrintC {
             if let (Some(member), Some(value)) = (&ct, fd.vbank().get(vn).map(|v| v.get_type())) {
                 if super::kuna_piecesign::changes_sign(value, member) {
                     finalcast = Some(std::rc::Rc::clone(value));
+                } else {
+                    finalcast = super::kuna_piecesign::void_member_access(fd, &*arch.types(), member, vn, op, slot);
                 }
             }
         }
@@ -14455,7 +14457,13 @@ pub(crate) fn render_type_definitions(
             continue; // one forward declaration per tag name
         }
         let kw = if matches!(&ct.kind, DatatypeKind::Union { .. }) { "union" } else { "struct" };
-        out.push_str(&format!("typedef {kw} {name} {name};"));
+        if rt.spells_tag(ct) {
+            // (kuna `libctypes`) The tag alone: a typedef of a name a libc
+            // function also has would take the function's identifier.
+            out.push_str(&format!("{kw} {name};"));
+        } else {
+            out.push_str(&format!("typedef {kw} {name} {name};"));
+        }
         if name != raw {
             out.push_str(&format!(" /* renamed from \"{}\" */", comment_safe(raw)));
         }
@@ -14560,6 +14568,7 @@ impl RealTypeCtx {
             go_package: None,
             go_pair_types: (lang == crate::kuna_lang::OutLang::Go
                 && arch.analysis_godwarfsig).then(|| arch.types_rc()),
+            tag_spelled: arch.types().kuna_tag_spelled(),
         }
     }
 }
