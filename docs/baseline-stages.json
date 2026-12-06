@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6535,
-    6535
+    6538,
+    6538
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6323,7 +6323,10 @@
     "data:the EVEX byte extract into R9D clears the rest of R9",
     "data:the EVEX byte extract names an extended ModRM.r/m register",
     "data:the EVEX byte extract names the ModRM.r/m register",
+    "data:the EVEX byte extract stores byte 9 at byte 3",
     "data:the EVEX dword extract clears the upper half of RAX",
+    "data:the EVEX word extract stores word 5 at word 1",
+    "data:the EVEX word store scales its displacement by 2",
     "data:the Handle view reaches its helper under the bounded policy and under stackviews",
     "data:the Pair view reaches its helper under the bounded policy and under stackviews",
     "data:the VEX word extract to memory stores word 5",

@@ -20,19 +20,23 @@
       vex_quad         vpextrq $1,%xmm1,%rax             c4 e3 f9 16 c8 01
       vex_dword_wrap   vpextrd $6,%xmm1,%eax             c4 e3 79 16 c8 06
       sse_byte         pextrb $9,%xmm1,%eax              66 0f 3a 14 c8 09  (control)
+      evex_word_store  {evex} vpextrw $5,%xmm1,2(%rsi)   62 f3 7d 08 15 4e 01 05
+      evex_byte_store  {evex} vpextrb $9,%xmm1,3(%rsi)   62 f3 7d 08 14 4e 03 09
 
     Stage: S1 decode-table / S2 p-code lift (x86 spec-fix, no option).  The
     0F3A 14/15/16 forms name their general destination in ModRM.r/m and the
     0F C5 form in ModRM.reg; a 32-bit destination clears the upper half of its
     64-bit register; the immediate selects an element by its low 4, 3, 2 or 1
-    bits; and the VEX word and qword extracts are shifts, not user-ops.
+    bits; the VEX word and qword extracts are shifts, not user-ops; and an
+    EVEX memory destination scales its 8-bit displacement by the element size.
 -->
 <bytechunk space="ram" offset="0x1000">
 c5fa6f0f62f37d0814c809c3c5fa6f0f49c7c1ffffffff62d37d0814c9094c89
 c8c3c5fa6f0f62f37d0815c805c3c5fa6f0f62f17d08c5c105c3c5fa6f0f48c7
 c0ffffffff62f37d0816c802c3c5fa6f0f62f3fd0816c801c3c5fa6f0fc4e379
 14c809c3c5fa6f0fc5f9c5c105c3c5fa6f0fc4e379150e05c3c5fa6f0fc4e3f9
-16c801c3c5fa6f0fc4e37916c806c3f30f6f0f660f3a14c809c3
+16c801c3c5fa6f0fc4e37916c806c3f30f6f0f660f3a14c809c3c5fa6f0f62f3
+7d08154e0105c3c5fa6f0f62f37d08144e0309c3
 </bytechunk>
 <symbol space="ram" offset="0x1000" name="evex_byte"/>
 <symbol space="ram" offset="0x100c" name="evex_byte_high"/>
@@ -46,9 +50,11 @@ c0ffffffff62f37d0816c802c3c5fa6f0f62f3fd0816c801c3c5fa6f0fc4e379
 <symbol space="ram" offset="0x1079" name="vex_quad"/>
 <symbol space="ram" offset="0x1084" name="vex_dword_wrap"/>
 <symbol space="ram" offset="0x108f" name="sse_byte"/>
+<symbol space="ram" offset="0x109a" name="evex_word_store"/>
+<symbol space="ram" offset="0x10a7" name="evex_byte_store"/>
 </binaryimage>
 <script>
-  <com>disassemble 0x1000 0x109a</com>
+  <com>disassemble 0x1000 0x10b4</com>
   <com>lo fu evex_byte</com>
   <com>decompile</com>
   <com>print C</com>
@@ -85,6 +91,12 @@ c0ffffffff62f37d0816c802c3c5fa6f0f62f3fd0816c801c3c5fa6f0fc4e379
   <com>lo fu sse_byte</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu evex_word_store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu evex_byte_store</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="the EVEX byte extract names the ModRM.r/m register" min="1" max="1">^0x0+1004: VPEXTRB +EAX, XMM1, 0x9</stringmatch>
@@ -98,6 +110,9 @@ c0ffffffff62f37d0816c802c3c5fa6f0f62f3fd0816c801c3c5fa6f0fc4e379
 <stringmatch name="dword 2 is returned for index 2 and for index 6" min="2" max="2">^  return \(\(unsigned int \*\)a0\)\[2\];</stringmatch>
 <stringmatch name="the EVEX dword extract clears the upper half of RAX" min="1" max="1">^unsigned int evex_dword\(void \*a0\)</stringmatch>
 <stringmatch name="qword 1 is returned from the EVEX and VEX qword extracts" min="2" max="2">^  return \(\(unsigned long \*\)a0\)\[1\];</stringmatch>
+<stringmatch name="the EVEX word store scales its displacement by 2" min="1" max="1">^0x0+109e: VPEXTRW +word ptr \[RSI \+ 0x2\], XMM1, 0x5</stringmatch>
+<stringmatch name="the EVEX word extract stores word 5 at word 1" min="1" max="1">^  \(\(unsigned short \*\)a1\)\[1\] = \(\(unsigned short \*\)a0\)\[5\];</stringmatch>
+<stringmatch name="the EVEX byte extract stores byte 9 at byte 3" min="1" max="1">^  \(\(char \*\)a1\)\[3\] = \(\(char \*\)a0\)\[9\];</stringmatch>
 <stringmatch name="no extract is an opaque operation" min="0" max="0">vpextr[a-z]_avx</stringmatch>
 <stringmatch name="no extract leaves the destination's earlier value" min="0" max="0">CONCAT|0xffffffff</stringmatch>
 </decompilertest>
