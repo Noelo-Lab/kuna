@@ -240,7 +240,11 @@ impl Declarations {
             if !sub.verbatim_subprogram_name || sub.name != target {
                 return;
             }
-            if !sub.file_scope_c_name || !complete_unit || !has_declared_type(sub, dies) {
+            // A variadic C declaration (`err`, `syslog`) fixes no arity. It must
+            // not veto the library prototype that types its format argument.
+            if !sub.file_scope_c_name || !complete_unit || !has_declared_type(sub, dies)
+                || super::kuna_cppproto::var_arg_slot(sub, dies, 0) >= 0
+            {
                 self.unresolved_sources.insert(sub.name.clone());
                 return;
             }

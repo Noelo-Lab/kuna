@@ -413,7 +413,10 @@ objects without call relocations and checks that the declaration leaves
 arity open. A profiling-only unit in the linked image preserves the
 arguments and results of two returning imports, including a call inlined
 into a typed caller. A C23 variadic declaration keeps all three call arguments
-when another unit gives the same import a fixed prototype.
+when another unit gives the same import a fixed prototype. A Debian N64 C
+library calls `errx` and `err` through their variadic C declarations. The
+library prototypes keep the format arguments, while a fixed declaration in the
+same image binds.
 
 `kuna-mips-octeon-elf32-o64.xml` loads big-endian Octeon ELF32 images without a
 target: one declaring O64, one declaring no ABI with GCC's `.mdebug.abiO64`

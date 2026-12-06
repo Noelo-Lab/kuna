@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6532,
-    6532
+    6535,
+    6535
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2340,6 +2340,7 @@
     "data:MIPSIMPORTDECL: a DW_AT_linkage_name or DW_AT_MIPS_linkage_name declaration forwards both arguments",
     "data:MIPSIMPORTDECL: a class member's linkage name vetoes without supplying a signature",
     "data:MIPSIMPORTDECL: a discarded caller cannot erase an unrelated import result",
+    "data:MIPSIMPORTDECL: a fixed C declaration beside variadic ones forwards both integers",
     "data:MIPSIMPORTDECL: a floating parameter leaves the stub prototype unlocked",
     "data:MIPSIMPORTDECL: a mangled global declaration forwards its pointer",
     "data:MIPSIMPORTDECL: a multiword integer leaves the O32 stub prototype unlocked",
@@ -2353,6 +2354,8 @@
     "data:MIPSIMPORTDECL: a second incomplete declaration with the same linkage name vetoes the signature",
     "data:MIPSIMPORTDECL: a typedef of void is a void result",
     "data:MIPSIMPORTDECL: a unique required symbol version forwards both arguments",
+    "data:MIPSIMPORTDECL: a variadic C declaration leaves err its typed format string",
+    "data:MIPSIMPORTDECL: a variadic C declaration leaves errx its library format argument",
     "data:MIPSIMPORTDECL: a variadic marker vetoes a competing fixed declaration",
     "data:MIPSIMPORTDECL: a version of thing that no declaration names keeps its arguments and result",
     "data:MIPSIMPORTDECL: an import sharing another's GOT destination takes no library signature",

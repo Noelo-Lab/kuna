@@ -12774,11 +12774,13 @@ Locking a source-name declaration also requires a type attribute on the
 declaration or one of its formal parameters. A variadic marker or an untyped
 formal can contradict a fixed signature but cannot establish a void result. Profiling-only DWARF can retain a call origin and
 a prototyped name after dropping the entire signature, even when LTO inlines
-the call into a typed unit. A witnessed declaration that is untyped, truncated
-or outside file-scope C blocks a new source-name prototype for the same import.
-If agreement is incomplete, the source-name witnesses supply neither a
-prototype nor a library veto. Independent linkage-name and library evidence
-still applies.
+the call into a typed unit. A witnessed declaration that is untyped,
+variadic, truncated or outside file-scope C blocks a new source-name prototype
+for the same import. If agreement is incomplete, the source-name witnesses
+supply neither a prototype nor a library veto. Independent linkage-name and
+library evidence still applies. A variadic C declaration such as `errx` or
+`syslog` fixes no arity, so the library prototype still types its format
+argument.
 
 The declaration must have a complete fixed C or C++ prototype, a normal
 calling convention, a void result (including typedefs), and no inherited

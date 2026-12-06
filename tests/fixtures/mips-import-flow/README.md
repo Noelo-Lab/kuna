@@ -156,6 +156,16 @@ The old-style `legacy` states no parameters.
 | cc1 | `ca09fba4b68641d51cada485ff9b5dd00c050d8ba8c08ccb804b038c6a5b6495` |
 | `libcbuiltins.so` | `78a7ecac6a77653df548edd44667073e08dcb2839670120e667577dd091c0e15` |
 
+`n64/libcvariadic.so` is built from `n64/cvariadic.c` with the same C
+compiler, flags and command. `quit` and `fail` call `errx` and `err`, whose
+C declarations in `<err.h>` are variadic. They fix no arity, so the library
+prototypes keep the format arguments. The fixed `report` still binds.
+
+| Input or output | SHA-256 |
+| --- | --- |
+| `cvariadic.c` | `3db5a01b3174cdb6e9ab2b735a329eb7ecac3e0d5f45517382ff0b9235a68c83` |
+| `libcvariadic.so` | `36fd838cb0f7eaebf5f9cd1391df62e8d2f3346e84d22e6d2509779bc8e933e1` |
+
 The `source-name` pair contains the same O32 PIC code and DWARF 5 call-site
 origins. The declarations use ordinary C names. Only `linked.so` retains
 the CALL16/JALR relocations. The freestanding `strlen` declaration exercises a
