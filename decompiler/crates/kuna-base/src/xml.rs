@@ -2434,7 +2434,10 @@ mod tests {
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
         // and kuna-smodpow2-thumb / gcc's Thumb conditional-negate signed remainder by a power of two
         // and kuna-x86-vector-extract / the VEX and EVEX element extracts write the register and element they name
-        assert_eq!(count, 1048, "corpus file count drifted");
+        // and kuna-dwarfpop / a MinGW DWARF-declared callee pops what its returns prove
+        // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
+        // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
+        assert_eq!(count, 1051, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
