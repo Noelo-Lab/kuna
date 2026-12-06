@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6522,
-    6522
+    6526,
+    6526
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2335,6 +2335,8 @@
     "data:MIPS FP slots: both old ABIs pass two floats after a hidden union result in integer slots",
     "data:MIPS FP slots: both old ABIs reserve the hidden small result pointer before double and wide integer",
     "data:MIPS FP slots: no argument reads an unset register or slot",
+    "data:MIPSIMPORTDECL: a C builtin declaration at line 0 leaves memcpy its library arguments",
+    "data:MIPSIMPORTDECL: a C builtin declaration at line 0 leaves strlen its argument and result",
     "data:MIPSIMPORTDECL: a DW_AT_linkage_name or DW_AT_MIPS_linkage_name declaration forwards both arguments",
     "data:MIPSIMPORTDECL: a class member's linkage name vetoes without supplying a signature",
     "data:MIPSIMPORTDECL: a discarded caller cannot erase an unrelated import result",
@@ -2342,6 +2344,8 @@
     "data:MIPSIMPORTDECL: a mangled global declaration forwards its pointer",
     "data:MIPSIMPORTDECL: a multiword integer leaves the O32 stub prototype unlocked",
     "data:MIPSIMPORTDECL: a nested namespace declaration forwards its pointer",
+    "data:MIPSIMPORTDECL: a prototyped C declaration of no parameters on a source line passes none",
+    "data:MIPSIMPORTDECL: a prototyped C declaration on a source line forwards both integers",
     "data:MIPSIMPORTDECL: a renamed call cannot erase an unrelated import result",
     "data:MIPSIMPORTDECL: a second incomplete declaration with the same linkage name vetoes the signature",
     "data:MIPSIMPORTDECL: a typedef of void is a void result",

@@ -10,6 +10,10 @@
     relocations. Their signatures apply to ordinary GCC callers of the same
     import. Controls cover linker aliases, a discarded caller, a truncated
     declaration unit, unsupported parameter storage and a shared GOT stub.
+
+    The last image is a Debian GCC 12 N64 C library (n64/libcbuiltins.so). Its
+    calls to memcpy and strlen reference GCC's builtin declarations, which C
+    files under <built-in> at line 0 with no parameters or result type.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">03e0000800000000</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -124,6 +128,15 @@
   <com>lo fu release_result</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/mips-import-flow/n64/libcbuiltins.so</com>
+  <com>read symbols</com>
+  <com>lo fu copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu settle</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="MIPSIMPORTDECL: a DW_AT_linkage_name or DW_AT_MIPS_linkage_name declaration forwards both arguments" min="2" max="2">  machine\(a0,a1\);</stringmatch>
@@ -146,4 +159,8 @@
 <stringmatch name="MIPSIMPORTDECL: unsigned enum storage cannot be locked as signed int" min="2" max="2">  unsigned_arg\(0xffffffff\);</stringmatch>
 <stringmatch name="MIPSIMPORTDECL: an unsupported float argument does not acquire the library pointer" min="0" max="0">  strlen\(v1\);</stringmatch>
 <stringmatch name="MIPSIMPORTDECL: naming a stub before reading symbols preserves its caller result" min="1" max="1">  return strlen\(a0 \+ 1,0x3039\) \+ 1;</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a C builtin declaration at line 0 leaves memcpy its library arguments" min="1" max="1">  memcpy\(d,s,n\);</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a C builtin declaration at line 0 leaves strlen its argument and result" min="1" max="1">  return strlen\(d\) \+ n;</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a prototyped C declaration on a source line forwards both integers" min="1" max="1">  api_record\(\*d,1\);</stringmatch>
+<stringmatch name="MIPSIMPORTDECL: a prototyped C declaration of no parameters on a source line passes none" min="1" max="1">  api_flush\(\);</stringmatch>
 </decompilertest>

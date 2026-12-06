@@ -12782,9 +12782,11 @@ vetoes a library void guess for its import. A witnessed void result also
 excludes a conflicting non-void library signature. Conflicting witnessed declarations
 also veto it. A name alone, a discarded call site, or a call without the
 retained relocations supplies no declaration and casts no veto. Neither does
-a declaration with no source position, parameters or result type: GCC emits
+a declaration with no source line, parameters or result type: GCC emits
 one for a builtin or ABI helper it calls implicitly (`__builtin_memcpy` with
-linkage name `memcpy`, `__cxa_atexit`), and it states no signature. Version
+linkage name `memcpy`, `__cxa_atexit`), and it states no signature. G++ gives
+it no file. GCC's C front end files it under `<built-in>` at line 0, which
+DWARF defines as no source line. Version
 ambiguity and distinct GOT slots sharing a destination preclude binding.
 The analyzer applies proven declarations after mangled-name inference.
 Naming an import through `--define-function` preserves this evidence.

@@ -274,7 +274,7 @@ struct DieSnap {
     fixed_declaration: bool,
     cpp_declaration: bool,
     has_type_attribute: bool,
-    /// `DW_AT_decl_file` on a subprogram declaration.
+    /// `DW_AT_decl_file` and a nonzero `DW_AT_decl_line` on a subprogram declaration.
     source_position: bool,
     /// True if the DIE carries a `DW_AT_location` (a global var has a real address).
     has_location: bool,
@@ -545,8 +545,13 @@ fn snapshot_unit_with_go(
             && entry.attr_value(gimli::DW_AT_abstract_origin).is_none()
             && matches!(entry.attr_value(gimli::DW_AT_calling_convention),
                 None | Some(gimli::AttributeValue::CallingConvention(gimli::DW_CC_normal)));
+        // Line 0 states no source line: GCC's C front end files a builtin
+        // under `<built-in>` at line 0, its C++ front end under no file.
         snap.source_position = snap.declaration && snap.tag == gimli::DW_TAG_subprogram
-            && entry.attr_value(gimli::DW_AT_decl_file).is_some();
+            && entry.attr_value(gimli::DW_AT_decl_file).is_some()
+            && entry.attr_value(gimli::DW_AT_decl_line)
+                .and_then(|line| line.udata_value())
+                .is_some_and(|line| line != 0);
         if let Some(loc) = entry.attr_value(gimli::DW_AT_location) {
             snap.has_location = true;
             snap.addr_location = simple_addr_location(&loc, unit.encoding().address_size)
