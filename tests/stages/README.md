@@ -321,7 +321,8 @@ strict fix with one pass. The fixtures and their recipe are in
 propagation runs. Through GOT slots:
 - `die` (`exit(1)`), `die2` (`exit` on both paths) and the exported `vanish`
   are no-return to their callers;
-- `g`'s `error(1, …)` ends its path.
+- `g`'s `error(1, …)` ends its path, as does an `error(8, …)` whose floating
+  arguments are set up after the status.
 
 Main left all of them returning, so callers ran on into the next function.
 The PLT build and two returning wrappers stay as they were: `maybe`, which

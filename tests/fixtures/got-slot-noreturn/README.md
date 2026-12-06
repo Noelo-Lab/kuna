@@ -35,6 +35,8 @@ gcc -shared -nostdlib -Wl,--build-id=none -o wrap_plt_x86_64.so ${OUT}/wrap-plt.
 | `wrap_plt_x86_64.so` | `be6c20d51794958439f99f372438c25bb67219483652d70db583a24c367ac414` |
 
 The companion assembly gives each returning status control a distinct result.
+`floating_status` stores an x87 value and clears a vector register between
+its nonzero status and the call, which still ends its path.
 The two links contain identical code. Only the protected link can establish
 that the GOT still names the import. GNU binutils 2.46 rebuilds them from this
 directory with a caller-selected scratch directory.

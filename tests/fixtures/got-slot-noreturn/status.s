@@ -49,6 +49,14 @@ function definite
     report
     finish definite, 45
 
+function floating_status
+    mov $8, %edi
+    fldz
+    fstpl (%rsp)
+    pxor %xmm0, %xmm0
+    report
+    finish floating_status, 46
+
 .section .rodata
 message: .asciz "status"
 .bss

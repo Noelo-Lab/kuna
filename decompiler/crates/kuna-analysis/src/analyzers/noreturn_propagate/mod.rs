@@ -438,7 +438,22 @@ fn arg0_scan_result(insn: &Insn) -> Option<bool> {
     ]
     .iter()
     .any(|m| mnemonic.eq_ignore_ascii_case(m));
-    (!preserves || insn.flow.is_call).then_some(false)
+    // An x87 instruction writes no general register but AX, and a vector
+    // instruction none but its explicit destination, which is checked above.
+    let floating = mnemonic.get(..1).is_some_and(|c| c.eq_ignore_ascii_case("F"))
+        || ops.split(|c: char| !c.is_ascii_alphanumeric()).any(is_vector_reg);
+    (!(preserves || floating) || insn.flow.is_call).then_some(false)
+}
+
+/// Is `token` an MMX, XMM, YMM or ZMM register?
+fn is_vector_reg(token: &str) -> bool {
+    ["XMM", "YMM", "ZMM", "MM"].iter().any(|prefix| {
+        token
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            && token.len() > prefix.len()
+            && token[prefix.len()..].bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// Is `insn` an alignment NOP — the trailing padding a compiler emits after a
@@ -1040,6 +1055,40 @@ mod tests {
         for (imm, nonzero) in [("0x100000000", false), ("0xffffffff80000000", true)] {
             let write = insn("MOV", &format!("RDI,{imm}"), false, false);
             assert_eq!(arg0_is_nonzero_const(&[(0, &write), (1, &call)], 1), nonzero);
+        }
+    }
+
+    /// Floating arguments are set up between the status and the call
+    /// (`error (1, 0, "%Lg", x)` stores an x87 value to the stack).
+    #[test]
+    fn floating_argument_setup_keeps_the_status() {
+        let call = insn("CALL", "0x500", true, false);
+        let status = insn("MOV", "EDI,0x1", false, false);
+        for (mnemonic, operands) in [
+            ("FSTP", "extended double ptr [RSP]"),
+            ("FLD", "extended double ptr [RSP]"),
+            ("FNSTSW", "AX"),
+            ("PXOR", "XMM0, XMM0"),
+            ("MOVSD", "XMM0, qword ptr [0xc]"),
+            ("CVTSI2SD", "XMM0, EDI"),
+            ("MOVQ", "MM0, RAX"),
+            ("FCMOVB", "ST0, ST1"),
+        ] {
+            let between = insn(mnemonic, operands, false, false);
+            let insns = [(0, &status), (1, &between), (2, &call)];
+            assert!(arg0_is_nonzero_const(&insns, 2), "{mnemonic} {operands}");
+        }
+        for (mnemonic, operands, is_call) in [
+            ("MOVD", "EDI, XMM0", false),
+            ("CVTTSD2SI", "RDI, XMM1", false),
+            ("MOVSD.REP", "RDI,RSI", false),
+            ("MOVSD", "RDI,RSI", false),
+            ("SHL", "EDI,0x1", false),
+            ("CALL", "qword ptr [XMM0]", true),
+        ] {
+            let between = insn(mnemonic, operands, is_call, false);
+            let insns = [(0, &status), (1, &between), (2, &call)];
+            assert!(!arg0_is_nonzero_const(&insns, 2), "{mnemonic} {operands}");
         }
     }
 
