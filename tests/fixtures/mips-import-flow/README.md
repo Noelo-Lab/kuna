@@ -138,3 +138,49 @@ prototypes of `memcpy` and `strlen` in place while `api::record` still binds.
 | --- | --- |
 | `builtins.cc` | `b781c1856ebf738f15b5fb18d2a60d4d185394f4423b78adce0b5ba3c2590890` |
 | `libbuiltins.so` | `ca3370ac624e106b9ed49d5b31141a537eaf93be50c7af8786b140c5e4002cc1` |
+
+`n64/libcbuiltins.so` is built from `n64/cbuiltins.c` with
+`mips64-linux-gnuabi64-gcc-12` from the same packages, flags and command,
+replacing the source and output names. GCC's C front end files
+`__builtin_memcpy` and `__builtin_strlen` under `<built-in>` at line 0, again
+with no parameters or result type. `copy` checks that they leave the library
+prototypes of `memcpy` and `strlen` in place. The `__asm__` labels give
+`record`, `flush` and `legacy` linkage names. The prototyped `record` and
+`flush` on real source lines still bind two integers and no arguments.
+The old-style `legacy` states no parameters.
+
+| Input, tool or output | SHA-256 |
+| --- | --- |
+| `cbuiltins.c` | `cdb81f8b4e63a96b5d4d81d679bc7680de53bf589e6de904e5be62c52e3c685e` |
+| GCC driver | `ff0ae0f8bc909cccc807588c751579ed56860509ede1a3abbd9d557e5eff11da` |
+| cc1 | `ca09fba4b68641d51cada485ff9b5dd00c050d8ba8c08ccb804b038c6a5b6495` |
+| `libcbuiltins.so` | `78a7ecac6a77653df548edd44667073e08dcb2839670120e667577dd091c0e15` |
+
+`n64/libcvariadic.so` is built from `n64/cvariadic.c` with the same C
+compiler, flags and command. `quit` and `fail` call `errx` and `err`, whose
+C declarations in `<err.h>` are variadic. They fix no arity, so the library
+prototypes keep the format arguments. The fixed `report` still binds.
+
+| Input or output | SHA-256 |
+| --- | --- |
+| `cvariadic.c` | `3db5a01b3174cdb6e9ab2b735a329eb7ecac3e0d5f45517382ff0b9235a68c83` |
+| `libcvariadic.so` | `36fd838cb0f7eaebf5f9cd1391df62e8d2f3346e84d22e6d2509779bc8e933e1` |
+
+The `source-name` pair contains the same O32 PIC code and DWARF 5 call-site
+origins. The declarations use ordinary C names. Only `linked.so` retains
+the CALL16/JALR relocations. The freestanding `strlen` declaration exercises a
+conflict with a library prototype. A second compilation unit uses Clang
+profiling debug information, which identifies calls to `worker` and `puts`
+while omitting the types and parameters of both returning imports. LLVM
+also inlines the call to `worker` into the typed caller. A C23 variadic
+declaration conflicts with the fixed declaration of `vf`. A profiling-only
+copy exercises the same conflict after the variadic marker is stripped. Rebuild with
+`sh source-name/build.sh` using `CLANG`, `LLC`, `MIPS_LD` and `TMPDIR`
+as above. Set `LLVM_LINK` and `OPT` to LLVM 21.1.8's corresponding tools.
+
+| Tool or output | SHA-256 |
+| --- | --- |
+| llvm-link | `e5a6455cbcc37547a58c5443ef1529f5430bb73cf26dcf37aaacde4ec4aa6516` |
+| opt | `f3a0c71473eb573797c003382bbe096e6a6468f4da5caf406246f2dbb5e86531` |
+| `source-name/linked.so` | `3dfe69e2df1d34d8c9a9631bf3f49029a823a1f8d7a940c749d52932b66296b7` |
+| `source-name/ordinary.so` | `1d07fc6343d542bae332f78578b899c18e6b9a8eff3150f789a9cf35c4bcab45` |
