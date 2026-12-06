@@ -55,6 +55,17 @@
 
     entry - 0xd rounds down to entry - 0x1c. Upstream said entry - 0x10, and
     reading entry + 4 as the multiple of 16 said entry - 0x14.
+
+    pad8 pads a frame address up to 8 (gcc -O2 -fno-pic):
+
+        char buf[64]; char *p = buf + 2;
+        use(p + (-(unsigned long)p & 7), n);
+
+        0x100340  sub esp,0x54; push [esp+0x58]; lea eax,[esp+0xe]
+        0x10034b  mov edx,eax; neg edx; and edx,7; add eax,edx; push eax
+
+    p is entry - 0x4a and entry is 4 mod 8, so the pad is 6 and use gets
+    entry - 0x44. Upstream kept the pad.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 5589e5575683e4e083ec208b7d0885ff89e08d750c0f44f083ec085750e8
@@ -77,6 +88,9 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
 </bytechunk>
 <bytechunk space="ram" offset="0x100300" readonly="true">
 5589e583ec288d44241f83e0f0890424e8dbfdffffc9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100340" readonly="true">
+83ec54ff7424588d44240e89c2f7da83e20701d050e896fdffff0fbe44241183c45cc3
 </bytechunk>
 </binaryimage>
 <script>
@@ -110,6 +124,10 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
   <com>lo fu round16</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map function r0x100340 pad8</com>
+  <com>lo fu pad8</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align i386 #1: a choice between an argument and a local passes the local" min="1" max="1">^  use\(&amp;v1,a\);$</stringmatch>
@@ -122,4 +140,5 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
 <stringmatch name="Stack align i386 #8: a state loop keeps every case of its table" min="12" max="12">^ *case (0x)?[0-9a-f]+:$</stringmatch>
 <stringmatch name="Stack align i386 #9: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
 <stringmatch name="Stack align i386 #10: a rounding to 16 lands where gcc's calls put it" min="1" max="1">^  char v1 \[24\]; // stack - 0x1c$</stringmatch>
+<stringmatch name="Stack align i386 #11: a pad up to 8 lands where gcc's calls put it" min="1" max="1">^  char v1 \[68\]; // stack - 0x44$</stringmatch>
 </decompilertest>

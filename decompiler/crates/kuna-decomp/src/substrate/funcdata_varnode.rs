@@ -235,7 +235,7 @@ impl Funcdata {
                     } else if is_sb && crate::kuna_framealign::frame_realigned(self) {
                         calc_mask(sz) & !0xffu64 // Treat spacebase input as aligned.
                     } else if is_sb {
-                        calc_mask(sz) & !(crate::kuna_framealign::entry_alignment(self, sz) - 1)
+                        calc_mask(sz) & !(crate::kuna_framealign::input_alignment(self, sz) - 1)
                     } else {
                         calc_mask(sz)
                     };

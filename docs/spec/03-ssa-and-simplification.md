@@ -2310,19 +2310,32 @@ any other function, a rounding of a stack address goes through
 rounding to 16 or less folds exactly from `entry + push` as a multiple of 16:
 gcc's constant `alloca(16)` as `lea rbx,[rsp+0xf]; and rbx,-16` lands on
 `entry - 0x38` where upstream said `entry - 0x30`, and i386's
-`lea eax,[esp+0x1f]; and eax,-16` 0x2c below entry lands on `entry - 0x1c`. i386 Windows code keeps only 4-byte alignment, and Go code
+`lea eax,[esp+0x1f]; and eax,-16` 0x2c below entry lands on `entry - 0x1c`.
+The residue holds only where a call enters the function (`call_entered`):
+a symbol of the image's own table starts it, other than gcc's `f.cold`
+part, or a direct call (`E8 rel32`) in the image's code targets it, both
+read once per image. A block only a jump enters (glibc's lock slow paths,
+gcc's cold block given to `--define-function`) has the stack its body keeps,
+16-aligned at the body's calls, and reads as upstream did up to 16 bytes,
+in its stack pointer's mask too (`input_alignment`). An image that names no
+symbols and no code ranges, such as an XML test image, reads every function
+as called. i386 Windows code keeps only 4-byte alignment, and Go code
 only pointer alignment, so neither has a residue. An
 over-aligned object at a constant frame offset (`_Alignas(32)` on AArch64 or
 Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to
 128 bytes) folds as upstream read it: wherever the entry stack pointer lies,
 the rounded pointer starts inside the spare bytes, so the object is a frame
 variable of its own size. Keeping the mask there printed a smaller local at
-the unrounded address that the object ran past. The low bits that round
-such an address, `-(sp + c) & 0xf` to pad it up or, on x86 past the call
-alignment, `(sp + c) & 0x3f` to subtract down (`frame_pad`), fold the same
-way, also when MSVC computes them in a 32-bit register. Other low bits of a
-stack address, such as MIPS `swl`/`swr` byte lanes or i386 `aaa` junk code,
-stay as upstream left them. A buffer
+the unrounded address that the object ran past. A pad that rounds a stack
+address up, `-(sp + c) & 0xf` (`frame_pad`), folds only where the ABI fixes
+its bits: to no more than the entry alignment, and on x86 in a function a
+call enters, also when MSVC computes it in a 32-bit register. Every other
+use of a stack address's low bits keeps them as upstream did, because a
+constant there would be false. That covers a wider pad, the bits subtracted
+to round down (`x - (x & 0x3f)`), an alignment test, MIPS `swl`/`swr` byte
+lanes, i386 `aaa` junk code and a realigned frame. gcc's
+`return (uintptr_t)buf & 31;` printed `return 8;` from a 32-aligned
+reading of the frame, while the machine gives 0 or 16. A buffer
 rounded up inside the frame by a runtime size while the stack pointer stays
 unaligned, as U-Boot's `ALLOC_CACHE_ALIGN_BUFFER` does with
 `(sp - n + 0x3f) & ~0x3f` into a general register, keeps its mask: it used to

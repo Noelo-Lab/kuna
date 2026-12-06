@@ -2435,7 +2435,8 @@ mod tests {
         // and kuna-smodpow2-thumb / gcc's Thumb conditional-negate signed remainder by a power of two
         // and kuna-stackalignbuf / a buffer rounded up inside the frame keeps its rounding
         // and kuna-stackalignbuf-i386, kuna-stackalignbuf-thumb / a frame realigned through a register or mixed with the caller's frame keeps its locals
-        assert_eq!(count, 1050, "corpus file count drifted");
+        // and kuna-stackalignbuf-jump / a block only a jump enters rounds from the body's stack pointer
+        assert_eq!(count, 1051, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

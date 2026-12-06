@@ -1619,6 +1619,9 @@ pub struct ArchContext {
     /// XML `<binaryimage>` load, which is why the datatest parity oracle cannot see
     /// this field.
     pub litpool_const: Rc<Vec<(u64, u64)>>,
+    /// (kuna) Which entries a call reaches, read once per image by
+    /// [`crate::kuna_framealign`]; shared from the real architecture.
+    pub kuna_call_entries: Rc<std::cell::OnceCell<crate::kuna_framealign::CallEntries>>,
     /// Whether the volatile read/write userops display \e functionally (C++
     /// `VolatileReadOp`/`VolatileWriteOp` ctor `functional` flag — the `<volatile
     /// format="functional">` spec attribute).  Drives the `setHoldOutput` branch
@@ -2013,6 +2016,7 @@ impl ArchContext {
             // (kuna) No executable read-only ranges until a real object load
             // installs them (see `Architecture::litpool_const`).
             litpool_const: Rc::new(Vec::new()),
+            kuna_call_entries: Rc::default(),
             // Default volatile ops are non-functional (`getDisplay() != 0`), so the
             // volatile-read op's output is held; matches the unconfigured glb.
             volatile_display_functional: false,

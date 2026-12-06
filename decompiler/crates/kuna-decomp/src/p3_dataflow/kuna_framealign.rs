@@ -9,10 +9,11 @@
 //! [`fold_frame_and`]: exactly where the ABI fixes the bits (x86's
 //! [`entry_push`]), as upstream did in a function that realigns its frame
 //! ([`record`], [`frame_realigned`]) or for an over-aligned object at a
-//! constant offset, and not at all for a runtime-sized buffer. The realigned reading keeps loads and stores
-//! consistent but gives a false constant to the difference of the entry and
-//! the realigned stack pointer (`rbp - rsp`), so a function that computes it
-//! keeps the mask.
+//! constant offset, and not at all for a runtime-sized buffer. The x86
+//! residue holds only where a call enters the function ([`call_entered`]).
+//! The realigned reading keeps loads and stores consistent but gives a false
+//! constant to the difference of the entry and the realigned stack pointer
+//! (`rbp - rsp`), so a function that computes it keeps the mask.
 
 use std::rc::Rc;
 
@@ -91,6 +92,148 @@ pub(crate) fn entry_push(archid: &str, lang: crate::kuna_sourcelang::SourceLang)
 /// The alignment of the stack pointer at a call where [`entry_push`] is not 0.
 const CALL_ALIGN: uintb = 16;
 
+/// What the stack pointer's entry value is known to be, as `(A, push)`: a
+/// multiple of `A` less `push`. Where [`entry_push`] is 0 that is the entry
+/// alignment. On x86 a call enters with `(16, push)`; a block only a jump
+/// enters ([`call_entered`]) has the stack of the body around it, which keeps
+/// it 16-aligned at its calls, `(16, 0)`, as upstream read it.
+fn residue(data: &Funcdata, size: int4) -> (uintb, uintb) {
+    let push = data.get_arch().stack_entry_push;
+    if push == 0 {
+        (entry_alignment(data, size), 0)
+    } else if call_entered(data) {
+        (CALL_ALIGN, push)
+    } else {
+        (CALL_ALIGN, 0)
+    }
+}
+
+/// The alignment the stack-pointer input's non-zero mask states: the entry
+/// alignment, or the body's 16 in an x86 block no call enters ([`residue`]).
+pub(crate) fn input_alignment(data: &Funcdata, size: int4) -> uintb {
+    match residue(data, size) {
+        (align, 0) if data.get_arch().stack_entry_push != 0 => align,
+        _ => entry_alignment(data, size),
+    }
+}
+
+/// Does a call enter the function, leaving the stack as [`entry_push`] says?
+/// It does when a symbol of the image's own table starts it, other than the
+/// `f.cold` part gcc's hot part jumps into, or when a direct call in the
+/// image's code targets it. A block only a jump enters (glibc's lock slow
+/// paths, a label given to `--define-function`) has the stack its body keeps,
+/// which is 16-aligned at the body's calls, not at its entry. An image that
+/// states neither symbols nor code ranges (an XML test image) says nothing,
+/// and its functions read as called.
+fn call_entered(data: &Funcdata) -> bool {
+    let arch = data.get_arch();
+    let facts = arch.kuna_call_entries.get_or_init(|| CallEntries::read(arch));
+    if facts.symbols.is_empty() && facts.calls.is_none() {
+        return true;
+    }
+    let entry = data.get_address().get_offset();
+    facts.symbols.binary_search(&entry).is_ok()
+        || facts.calls.as_ref().is_some_and(|calls| calls.binary_search(&entry).is_ok())
+}
+
+/// The entries an image says a call reaches ([`call_entered`]), read once.
+#[derive(Debug, Default)]
+pub struct CallEntries {
+    /// The starts of the image's own symbols in the code space, without gcc's
+    /// `f.cold` parts, sorted.
+    symbols: Vec<u64>,
+    /// The targets inside the code ranges of the direct calls (`E8 rel32`) in
+    /// them, sorted; `None` without code ranges.
+    calls: Option<Vec<u64>>,
+}
+
+/// The bytes [`CallEntries::read`] scans at a time.
+const SCAN_CHUNK: u64 = 1 << 20;
+
+impl CallEntries {
+    fn read(arch: &crate::context::ArchContext) -> CallEntries {
+        let (Some(loader), Some(code)) = (arch.loader.as_ref(), arch.manage().get_default_code_space().cloned()) else {
+            return CallEntries::default();
+        };
+        // An image busy elsewhere states nothing, and every function reads as
+        // called.
+        let Ok(image) = loader.try_borrow() else {
+            return CallEntries::default();
+        };
+        let mut symbols = Vec::new();
+        image.open_symbols();
+        let mut rec = kuna_sleigh::loadimage::LoadImageFunc::default();
+        while image.get_next_symbol(&mut rec) {
+            let cold = rec.name.ends_with(b".cold") || rec.name.windows(6).any(|w| w == b".cold.");
+            if !cold && rec.address.get_space().is_some_and(|s| Rc::ptr_eq(s, &code)) {
+                symbols.push(rec.address.get_offset());
+            }
+        }
+        image.close_symbols();
+        drop(image);
+        symbols.sort_unstable();
+        symbols.dedup();
+        let ranges: &[(u64, u64)] = &arch.litpool_const;
+        let calls = if ranges.is_empty() {
+            None
+        } else {
+            match direct_calls(loader, &code, ranges) {
+                Some(calls) => Some(calls),
+                None => return CallEntries::default(),
+            }
+        };
+        CallEntries { symbols, calls }
+    }
+}
+
+/// The targets inside `ranges` (sorted, inclusive) of the `E8 rel32` calls the
+/// bytes of `ranges` hold, sorted, or `None` if the image is busy. A stray
+/// `E8` inside another instruction names a target in the code only by chance.
+fn direct_calls(
+    loader: &Rc<std::cell::RefCell<Box<dyn kuna_sleigh::loadimage::LoadImage>>>,
+    code: &Rc<kuna_base::space::AddrSpace>,
+    ranges: &[(u64, u64)],
+) -> Option<Vec<u64>> {
+    let full = calc_mask(code.get_addr_size() as int4);
+    let inside = |t: u64| {
+        let i = ranges.partition_point(|&(lo, _)| lo <= t);
+        i > 0 && ranges[i - 1].1 >= t
+    };
+    let mut out = Vec::new();
+    for &(lo, hi) in ranges {
+        let mut at = lo;
+        while at <= hi {
+            let scan = (hi - at).saturating_add(1).min(SCAN_CHUNK);
+            let read = (hi - at).saturating_add(1).min(scan + 4) as usize;
+            let mut buf = vec![0u8; read];
+            let Ok(mut image) = loader.try_borrow_mut() else {
+                return None;
+            };
+            if image.load_fill(&mut buf, &Address::new(Rc::clone(code), at)).is_err() {
+                break;
+            }
+            drop(image);
+            for i in 0..(scan as usize).min(read.saturating_sub(4)) {
+                if buf[i] != 0xe8 {
+                    continue;
+                }
+                let rel = i32::from_le_bytes([buf[i + 1], buf[i + 2], buf[i + 3], buf[i + 4]]) as i64 as u64;
+                let target = at.wrapping_add(i as u64 + 5).wrapping_add(rel) & full;
+                if inside(target) {
+                    out.push(target);
+                }
+            }
+            match at.checked_add(scan) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
+}
+
 /// How an `INT_AND` that rounds a stack address down folds, from
 /// [`fold_frame_and`].
 pub(crate) enum FrameAnd {
@@ -138,8 +281,7 @@ pub(crate) fn fold_frame_and(
     if !align.is_power_of_two() {
         return FrameAnd::Keep;
     }
-    let push = data.get_arch().stack_entry_push;
-    let known = if push != 0 { CALL_ALIGN } else { entry_alignment(data, size) };
+    let (known, push) = residue(data, size);
     if recorded(data, andop) && data.kuna_frame_bases_subtracted {
         return FrameAnd::Keep;
     }
@@ -160,37 +302,26 @@ pub(crate) fn fold_frame_and(
 /// frame offset; clearing a stack address's low byte sets a byte register.
 const MAX_OBJECT_ALIGN: uintb = 128;
 
-/// The low bits of a frame address that round it, `-(sp + c) & (A - 1)` to
-/// round up or, on x86 to an alignment beyond the call's,
-/// `(sp + c) & (A - 1)` to round down, with `vn` the address or its negation
-/// and `low` the mask, as [`fold_frame_and`] reads the frame at a constant
-/// offset: exact where the ABI fixes the bits, else with `sp` read as upstream
-/// did, so the rounded address stays inside its object.
+/// The pad `-(sp + c) & (A - 1)` that rounds a frame address up to `A`, with
+/// `vn` the address's negation and `low` the mask, where the ABI fixes those
+/// bits: `A` no wider than the entry alignment, and on x86 `sp` as a call
+/// leaves it ([`residue`]). Wider pads, the low bits of the address itself (an
+/// alignment test, `x - (x & 0x3f)`, MIPS `swl`/`swr` byte lanes), an x86
+/// block no call is known to enter and a frame the function realigns keep
+/// their masks, as upstream left them, since nothing fixes those bits.
 pub(crate) fn frame_pad(data: &Funcdata, vn: VarnodeId, low: uintb) -> Option<uintb> {
     let align = low.checked_add(1).filter(|a| a.is_power_of_two() && *a > 1)?;
     let (coef, c) = linear_in_sp(data, vn, 8)?;
-    let size = data.vbank().get(vn)?.get_size();
-    let push = data.get_arch().stack_entry_push;
-    let known = if push != 0 { CALL_ALIGN } else { entry_alignment(data, size) };
-    if coef > 0 && (push == 0 || align <= known) {
-        // Taken to subtract them, `x - (x & 0x3f)`, only past x86's call
-        // alignment. Elsewhere the low bits of a stack address pick a byte
-        // lane (MIPS `swl`/`swr`) or are data (i386 `aaa` junk code), which
-        // upstream left alone.
+    if coef > 0 || frame_realigned(data) {
         return None;
     }
-    // sp = -push modulo `known`, or 0 under the upstream reading.
-    let sp_low = if frame_realigned(data) {
-        0
-    } else if align <= known {
-        push.wrapping_neg()
-    } else if align <= MAX_OBJECT_ALIGN {
-        0
-    } else {
+    let size = data.vbank().get(vn)?.get_size();
+    let (known, push) = residue(data, size);
+    if align > known || (push == 0 && data.get_arch().stack_entry_push != 0) {
         return None;
-    };
-    let sp_term = if coef < 0 { sp_low.wrapping_neg() } else { sp_low };
-    Some(sp_term.wrapping_add(c) & low)
+    }
+    // vn = c - sp, and sp = -push modulo `known`.
+    Some(c.wrapping_add(push) & low)
 }
 
 /// `vn` as `coef * sp + c` with `coef` 1 or -1 and `sp` the stack-pointer

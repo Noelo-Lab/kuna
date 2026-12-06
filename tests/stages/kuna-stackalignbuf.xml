@@ -90,8 +90,20 @@
         0x100760  sub rsp,0x88; lea rax,[rsp+0x8]; and eax,0x3f
         0x10076f  lea rcx,[rsp+0x48]; sub rcx,rax       ; down to 64
 
-    The pad to 16 is exact (entry - 0x38), and the one to 64 lands as
-    upstream read it (entry - 0x80), as the rounding by an AND does.
+    The pad to 16 is exact (entry - 0x38). The low bits of the address
+    itself, taken to subtract down to 64, are nothing the ABI fixes, and
+    paddown keeps them as upstream did.
+
+    mis32 and pad32 return an alignment test of a local (gcc -O2):
+
+        uptr mis32(int n) { char buf[40] = {3}; use(buf, n); return (uptr)buf & 31; }
+        uptr pad32(int n) { char buf[64] = {4}; use(buf, n); return -(uptr)buf & 31; }
+
+        0x100835  mov rax,rbx; add rsp,0x30; and eax,0x1f
+        0x100886  mov rax,rbx; add rsp,0x40; neg rax; pop rbx; and eax,0x1f
+
+    The call fixes the address only mod 16, so the result is 0 or 16 at run
+    time. Reading the frame as 32-aligned printed return 8 and return 0x18.
 -->
 <bytechunk space="ram" offset="0x100000">
 554889e55350b8ff010000480347184883c840482540feffff4889e14889
@@ -134,6 +146,13 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 </bytechunk>
 <bytechunk space="ram" offset="0x100720">
 4883ec48488d44241048f7d883e00f488d4c24104801c14889cfe861f9ffff4883c448c3cccccccccccccccccccccccccccccccccccccccccccccccccccccccc4881ec88000000488d44240883e03f488d4c24484829c14889cfe821f9ffff4881c488000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100800">
+5389fe660fefc04883ec304889e30f294424104889df48c7042403000000
+48c74424080000000048c744242000000000e86bf8ffff4889d84883c430
+83e01f5bc366662e0f1f8400000000000f1f400053660fefc089fe4883ec
+404889e348c70424040000004889df0f2944241048c7442408000000000f
+294424200f29442430e81af8ffff4889d84883c44048f7d85b83e01fc3
 </bytechunk>
 </binaryimage>
 <script>
@@ -193,6 +212,14 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   <com>lo fu paddown</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map function r0x100800 mis32</com>
+  <com>map function r0x100850 pad32</com>
+  <com>lo fu mis32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pad32</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
@@ -220,11 +247,9 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   char v1 \[56\]; // stack - 0x38
   
   use\(v1,a1\);$</stringmatch>
-<stringmatch name="Stack align buffer #19: a pad down to 64 folds as upstream read it" min="1" max="1">^void paddown\(.*\)
-\{
-  char v1 \[64\]; // stack - 0x40
-  
-  use\(v1,a1\);$</stringmatch>
+<stringmatch name="Stack align buffer #19: the low bits a pad down to 64 subtracts stay what the machine reads" min="1" max="1">^  use\(&amp;v2\[-\(uint8\)\(\(uint4\)v1 &amp; 0x3f\)\],a1\);$</stringmatch>
+<stringmatch name="Stack align buffer #20: an alignment test past 16 is not a constant" min="1" max="1">^  return \(uint4\)&amp;v1 &amp; 0x1f;$</stringmatch>
+<stringmatch name="Stack align buffer #21: a pad past 16 is not a constant" min="1" max="1">^  return -\(int4\)&amp;v1 &amp; 0x1f;$</stringmatch>
 <stringmatch name="Stack align buffer #4: the realigned frame keeps its local" min="1" max="1">^  char v1 \[5\]; // stack - 0xc0$</stringmatch>
 <stringmatch name="Stack align buffer #5: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
 </decompilertest>
