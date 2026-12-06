@@ -476,7 +476,7 @@ pub struct PrintCOptions {
     /// (kuna) A pointer-typed constant that addresses program data prints as
     /// `&dat_<addr>` rather than `(T *)0x<addr>` (`option globalref`).  See
     /// [`crate::kuna_globalref`].
-    pub global_ref: bool,
+    pub global_ref: crate::kuna_globalref::GlobalRefMode,
     /// (kuna `chainassoc`) Whether a same-operator right operand of `&&`/`||`
     /// keeps its parentheses. See [`crate::kuna_chainassoc`].
     pub chain_assoc: crate::kuna_chainassoc::ChainAssoc,
@@ -526,7 +526,7 @@ impl PrintCOptions {
             partial_access: true, // (kuna) `option partialaccess off` restores `name._<off>_<size>_`
             header_carries_types: false,
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
-            global_ref: true,        // (kuna) no upstream equivalent
+            global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
@@ -596,11 +596,11 @@ impl PrintCOptions {
         self.struct_defs
     }
     /// (kuna `globalref`) Name constant addresses as the globals they point at.
-    pub fn set_global_ref(&mut self, val: bool) {
+    pub fn set_global_ref(&mut self, val: crate::kuna_globalref::GlobalRefMode) {
         self.global_ref = val;
     }
-    /// (kuna `globalref`) Current constant-address naming flag.
-    pub fn global_ref(&self) -> bool {
+    /// (kuna `globalref`) Current constant-address naming mode.
+    pub fn global_ref(&self) -> crate::kuna_globalref::GlobalRefMode {
         self.global_ref
     }
     /// (kuna) Toggle inline warning style (`option warnstyle`, DIV-39).
@@ -2456,6 +2456,9 @@ impl PrintC {
         // problem has to be fixed rather than tolerated. Off for C, so the corpus
         // cannot move.
         let ident = |p: &PrintC, n: &String| -> Option<String> {
+            if !p.lang().sanitize_identifiers {
+                return None;
+            }
             let s = if p.out_lang == crate::kuna_lang::OutLang::Go {
                 if atom.highlight == crate::printlanguage::SyntaxHighlight::const_color { return None; }
                 let qualified = n.replace("::", ".");
@@ -2467,7 +2470,7 @@ impl PrintC {
             } else {
                 crate::kuna_rusttypes::sanitize_path(n)
             };
-            (p.lang().sanitize_identifiers && &s != n).then_some(s)
+            (&s != n).then_some(s)
         };
         match atom.tag {
             TagType::Syntax => self.emit.print(&atom.name, to_emit_hl(atom.highlight)),
@@ -12116,7 +12119,7 @@ impl PrintC {
                     return;
                 }
                 if !v.is_synthetic_literal() && self.out_lang == crate::kuna_lang::OutLang::C
-                    && self.options.global_ref
+                    && self.options.global_ref != crate::kuna_globalref::GlobalRefMode::Off
                     && ct.get_metatype() == crate::dtype::type_metatype::TYPE_PTR
                     && ct.get_word_size() == Some(1)
                     && ct.get_size() == arch.types().get_size_of_pointer()
@@ -12138,8 +12141,11 @@ impl PrintC {
                         return;
                     }
                 }
-                if let Some(addr) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
+                if let Some((addr, cast)) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
+                    let cast = cast && !self.options.nocasts;
+                    if cast { self.push_cast_open(&ct, op); }
                     self.push_global_ref_ir(arch, addr, op, vn);
+                    if cast { self.push_cast_close(&ct); }
                     return;
                 }
                 if self.out_lang == crate::kuna_lang::OutLang::Go {
@@ -12190,8 +12196,10 @@ impl PrintC {
             );
             return;
         }
-        if let Some(name) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
-            self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
+            if data {
+                self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+            }
             self.push_atom(&Atom::with_op_vn(
                 name,
                 TagType::VarToken,
@@ -13756,20 +13764,23 @@ fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
     fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
 }
 
-/// The import whose address `op` reads when `vn` is the slot of a data import
-/// itself, not a pointer through it: the loader fills the slot with the import's
-/// address, so a read of the whole value it was loaded with, before or after a
-/// call, is `&import`. An operator C does not apply to a pointer (a mask, a
-/// shift, a multiply) keeps the slot name.
-fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) -> Option<String> {
-    if arch.data_import_slots.is_empty() {
+/// The import whose address `op` reads when `vn` is an import slot itself, not
+/// a pointer through it, and whether the import is data: the loader fills the
+/// slot with the import's address, so a read of the whole value it was loaded
+/// with, before or after a call, is `&import` for a data object and `import`
+/// for a function. An operator C does not apply to a pointer (a mask, a shift,
+/// a multiply) keeps the slot name.
+fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) -> Option<(String, bool)> {
+    if arch.data_import_slots.is_empty() && arch.function_import_slots.is_empty() {
         return None;
     }
     let v = fd.vbank().get(vn)?;
     let slot = v.get_addr();
     let space = slot.get_space()?;
+    let key = (space.get_index(), slot.get_offset());
+    let data = arch.data_import_slots.contains(&key);
     let reader = fd.obank().get(op)?;
-    if !(v.is_persist() && arch.data_import_slots.contains(&(space.get_index(), slot.get_offset())))
+    if !(v.is_persist() && (data || arch.function_import_slots.contains(&key)))
         || v.get_size() as u32 != space.get_addr_size()
         || reader.get_out() == Some(vn)
         || integer_only_operator(reader.code())
@@ -13777,7 +13788,7 @@ fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: Op
     {
         return None;
     }
-    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
+    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| (name, data))
 }
 
 /// An operator whose C spelling rejects a pointer operand.

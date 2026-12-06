@@ -1,0 +1,75 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    An indirect call through the table of the object in the first argument
+    register passes that object (`option vcallthis on|off`, default on).
+
+    Issue: a virtual call loads its target from a slot of a table the object's
+    first word points to, and passes the object in rdi. rdi is read by that
+    load as well as by the call, so only_op_use rejected the trial, and
+    `obj->vfn(obj)` printed as `(**(code **)(*a0 + 0x10))()`.
+
+    Stage / sub-stage: P4 active-input trial scoring.
+    `p4_calls/kuna_vcallthis.rs` activates the first general-purpose argument
+    register's trial at a CALLIND whose target is two loads rooted at the value
+    that register holds at the call.
+
+    Bytes from `clang -O2 -target x86_64-linux-gnu -c` of
+    `struct obj { const struct vt *vt; int n; };` (each function 16-byte
+    aligned):
+      0x100000 call_c       mov rax,[rdi]; jmp [rax+0x10]   (o->vt->c(o), a tail call)
+      0x100010 call_c_then  push rbx; mov rbx,rdi; mov rax,[rdi]; call [rax+0x10];
+                            mov eax,[rbx+8]; pop rbx; ret  (o->vt->c(o); return o->n;)
+      0x100020 call_other   mov rax,[rdi]; mov rdi,rsi; jmp [rax]
+                            (o->vt->a(db): rdi holds db, not the object)
+      0x100030 call_cb      jmp [rdi]   (s->cb(): one load, no table)
+
+    Pass 1 (`option vcallthis off`) is the bug: the two calls through o's table
+    pass nothing. Pass 2 (the default) is the fix: both pass a0. The two controls
+    print the same in both passes.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488b07ff6010662e0f1f840000000000534889fb488b07ff50108b43085bc390
+488b074889f7ff200f1f840000000000ff27
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="call_c"/>
+<symbol space="ram" offset="0x100010" name="call_c_then"/>
+<symbol space="ram" offset="0x100020" name="call_other"/>
+<symbol space="ram" offset="0x100030" name="call_cb"/>
+</binaryimage>
+<script>
+  <com>option vcallthis off</com>
+  <com>lo fu call_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu call_c_then</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu call_other</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu call_cb</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option vcallthis on</com>
+  <com>lo fu call_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu call_c_then</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu call_other</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu call_cb</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="VCALLTHIS #1: off, the tail call through o's table passes nothing" min="1" max="1">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(\); // jump-as-call</stringmatch>
+<stringmatch name="VCALLTHIS #2: off, the call through o's table passes nothing" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(\);</stringmatch>
+<stringmatch name="VCALLTHIS #3: on, the tail call passes the object it dispatches on" min="1" max="1">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0\); // jump-as-call</stringmatch>
+<stringmatch name="VCALLTHIS #4: on, the call passes the object it dispatches on" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0\);</stringmatch>
+<stringmatch name="VCALLTHIS #5: in both passes, a first register holding another value passes that value, not the object" min="2" max="2">\(\*\*\(code \*\*\)\*a0\)\(a1\); // jump-as-call</stringmatch>
+<stringmatch name="VCALLTHIS #6: in both passes, a call through one load is no dispatch and passes nothing" min="2" max="2">\(\*\(code \*\)\*a0\)\(\); // jump-as-call</stringmatch>
+</decompilertest>

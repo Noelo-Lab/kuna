@@ -131,6 +131,9 @@ mod arm_veneer_tailcall;
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
 
+#[path = "thumb_forwarded_return.rs"]
+mod thumb_forwarded_return;
+
 #[path = "arm_xref_roots.rs"]
 mod arm_xref_roots;
 
@@ -243,6 +246,9 @@ mod dos_extent_cli;
 
 #[path = "raw_arm_discovery.rs"]
 mod raw_arm_discovery;
+
+#[path = "raw_thumb_extent.rs"]
+mod raw_thumb_extent;
 
 #[path = "decompile_cli.rs"]
 mod decompile_cli;
@@ -377,6 +383,8 @@ mod dropjump_round_trip;
 
 #[path = "callkeep_round_trip.rs"]
 mod callkeep_round_trip;
+#[path = "ptrptr_round_trip.rs"]
+mod ptrptr_round_trip;
 
 #[path = "argkeep_round_trip.rs"]
 mod argkeep_round_trip;
@@ -551,6 +559,8 @@ mod stack_float_snapshot;
 
 #[path = "register_locals_json.rs"]
 mod register_locals_json;
+#[path = "local_reference_json.rs"]
+mod local_reference_json;
 
 #[path = "stack_object_discovery.rs"]
 mod stack_object_discovery;
@@ -679,6 +689,9 @@ mod dyld_follow_images;
 
 #[path = "xrefs_got_call.rs"]
 mod xrefs_got_call;
+
+#[path = "xrefs_got_slots.rs"]
+mod xrefs_got_slots;
 
 #[path = "xrefs_low_page.rs"]
 mod xrefs_low_page;
@@ -999,6 +1012,10 @@ mod elf_unwind;
 
 #[path = "e500_arguments.rs"]
 mod e500_arguments;
+
+#[cfg(feature = "jvm")]
+#[path = "jvm_cli.rs"]
+mod jvm_cli;
 
 #[path = "cvf_trace.rs"]
 mod cvf_trace;

@@ -32,12 +32,13 @@
 //! sweep its relocations ([`super::kuna_mzsweep`]). `--define-function`
 //! remains the way to assert a boundary neither oracle found.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
+use kuna_decomp::kuna_fasthash::FxHashSet;
 use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
 use kuna_sleigh::translate::{PcodeEmit, Translate};
 
@@ -54,16 +55,17 @@ pub struct RawDiscovery {
     pub entries: Vec<u64>,
     /// The DOS exits of the code the descent decoded ([`kuna_dosexit`]).
     pub dos_exits: DosExits,
-    /// Where each entry's flow ends ([`kuna_rawextent`]), on x86 real mode.
+    /// Proven x86 real-mode or ARM32 flow ends; absent entries keep the clip.
     pub flow_ends: Option<BTreeMap<u64, u64>>,
+    /// Evidence for reads of direct Thumb call results.
+    pub call_returns: kuna_decomp::kuna_callerreads::RawThumbCallReturns,
     /// Bounded mode changes reached through the raw ARM32 seeds' control flow.
     pub mode_paints: Vec<crate::pass::ContextPaint>,
 }
 
 /// Every function entry a raw image yields: the seeds, the targets of every
 /// direct call in the executable bytes, and the direct-call closure of both,
-/// with the DOS exits of the code the descent decoded and, on x86 real mode,
-/// where each entry's flow ends.
+/// with the DOS exits and any flow ends the raw Listing can measure.
 ///
 /// A seed is never dropped, so the inventory can only grow; an image whose
 /// seeds reach no call and whose gaps hold no code returns exactly what the
@@ -74,12 +76,16 @@ pub struct RawDiscovery {
 /// than walked into the void. `mz`, an MS-DOS executable's evidence, holds the
 /// sweep to the calls [`super::kuna_mzsweep`] keeps and the targets that open
 /// with code.
+///
+/// Mapped ARM32 `assertion_roots` can supply private extent evidence after
+/// the ordinary partition; they cannot publish entries or affect its decode.
 pub fn discover(
     arch: &Architecture,
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
     exec_ranges: &[(u64, u64)],
     seeds: &[u64],
+    mut assertion_roots: BTreeSet<u64>,
     mz: Option<&MzEvidence>,
 ) -> RawDiscovery {
     if seeds.is_empty() || exec_ranges.is_empty() {
@@ -87,14 +93,22 @@ pub fn discover(
             entries: seeds.to_vec(),
             dos_exits: DosExits::default(),
             flow_ends: None,
+            call_returns: Default::default(),
             mode_paints: Vec::new(),
         };
     }
     if mz.is_none() {
-        if let Some(arm) = super::kuna_rawarmdiscover::discover(arch, translate, code_space, exec_ranges, seeds) {
+        let arm = super::kuna_rawarmdiscover::discover(
+            arch, translate, code_space, exec_ranges, seeds, &mut assertion_roots,
+        );
+        if let Some(arm) = arm {
             return arm;
         }
     }
+    let arm32 = crate::loadimage_object::is_arm32_language(&arch.archid);
+    let thumb = arm32 && arch.input_arm_isa_override && arch.with_context_db(|db| {
+        db.get_variable_value(b"TMode", &Address::new(Rc::clone(code_space), seeds[0])).ok()
+    }) == Some(1);
     let mut roots: Vec<u64> = seeds.to_vec();
     roots.extend(crate::loader::kuna_realmodecs::without_commits(arch, translate, || {
         let swept = sweep_call_targets(translate, code_space, exec_ranges, mz, || {});
@@ -112,9 +126,8 @@ pub fn discover(
     roots.sort_unstable();
     roots.dedup();
 
-    // One descent over the union of the seeds and the swept roots. Only the
-    // function partition is read back, so the disassembly text and the
-    // reference model are not built.
+    // Preserve the ordinary seed/sweep descent. The partition listing retains
+    // length and flow records without disassembly text or cross-references.
     let listing = Listing::build_raw(
         arch,
         translate,
@@ -129,8 +142,90 @@ pub fn discover(
     out.sort_unstable();
     out.dedup();
     let dos_exits = kuna_dosexit::analyze(arch, translate, code_space, &listing);
-    let flow_ends = kuna_rawextent::measure(arch, translate, code_space, &listing, &out, &dos_exits);
-    RawDiscovery { entries: out, dos_exits, flow_ends, mode_paints: Vec::new() }
+    let mut flow_ends = kuna_rawextent::measure(arch, translate, code_space, &listing, &out, &dos_exits);
+    let call_returns = if thumb {
+        super::kuna_callerreads::raw_call_returns(&listing)
+    } else {
+        Default::default()
+    };
+    if arm32 {
+        measure_declared_roots(
+            arch, translate, code_space, exec_ranges, listing, &roots, &out, assertion_roots, &mut flow_ends,
+        );
+    }
+    RawDiscovery { entries: out, dos_exits, flow_ends, call_returns, mode_paints: Vec::new() }
+}
+
+/// Measure the extents of mapped ARM32 `assertion_roots` that the partition
+/// built from `roots` neither starts nor calls, and add them to `flow_ends`.
+/// `entries` is the inventory, ascending.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn measure_declared_roots(
+    arch: &Architecture,
+    translate: &dyn Translate,
+    code_space: &Rc<AddrSpace>,
+    exec_ranges: &[(u64, u64)],
+    listing: Listing,
+    roots: &[u64],
+    entries: &[u64],
+    mut assertion_roots: BTreeSet<u64>,
+    flow_ends: &mut Option<BTreeMap<u64, u64>>,
+) {
+    assertion_roots.retain(|entry| roots.binary_search(entry).is_err());
+    remove_discovered_roots(&listing, roots, &mut assertion_roots);
+    if assertion_roots.is_empty() {
+        return;
+    }
+    // Continue instead of redecoding the ordinary bodies, and discard
+    // the extra roots' context commits when done with their extents.
+    let Some(_scope) = translate.decode_context_scope() else { return };
+    let declared: Vec<_> = assertion_roots.iter().copied().collect();
+    let resumed = super::walk::WalkState {
+        insns: listing.insns,
+        refs: Vec::new(),
+        funcs: listing.funcs,
+        stack_callback_refs: BTreeMap::new(),
+        mode_runs: Vec::new(),
+    };
+    let evidence = Listing::build_raw_resuming(
+        arch, translate, code_space, exec_ranges, &declared,
+        ListingDetail::PARTITION_ONLY, Some(resumed),
+    );
+    let mut bounds = entries.to_vec();
+    bounds.extend(&declared);
+    bounds.sort_unstable();
+    bounds.dedup();
+    let ends = kuna_rawextent::measure_arm(
+        arch, translate, code_space, &evidence, &bounds, Some(&assertion_roots),
+    );
+    if !ends.is_empty() {
+        flow_ends.get_or_insert_with(BTreeMap::new).extend(ends);
+    }
+}
+
+/// Remove declaration-only candidates already called by the ordinary
+/// partition. A local branch from a call instruction is not a callee.
+fn remove_discovered_roots(listing: &Listing, roots: &[u64], deferred: &mut BTreeSet<u64>) {
+    if deferred.is_empty() {
+        return;
+    }
+    let mut pending = roots.to_vec();
+    let mut seen = FxHashSet::default();
+    while let Some(vma) = pending.pop() {
+        if !seen.insert(vma) {
+            continue;
+        }
+        let Some(insn) = listing.instruction_at(vma) else { continue };
+        for target in insn.calls() {
+            deferred.remove(target);
+        }
+        if deferred.is_empty() {
+            return;
+        }
+        pending.extend(insn.calls());
+        pending.extend(insn.branches());
+        pending.extend(insn.fall_through);
+    }
 }
 
 /// Decode `exec_ranges` end to end and return the target of every direct call.
@@ -231,4 +326,33 @@ fn next_aligned(vma: u64, step: u64) -> u64 {
 /// Whether `vma` lies in any half-open executable range.
 fn in_ranges(ranges: &[(u64, u64)], vma: u64) -> bool {
     ranges.iter().any(|&(lo, hi)| vma >= lo && vma < hi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::listing::{FlowKind, FlowType, Insn};
+
+    #[test]
+    fn ordinary_calls_do_not_promote_their_local_branch_edges() {
+        let instruction = |addr, flows, fall_through| Insn {
+            addr,
+            len: 4,
+            call_count: 1,
+            fall_through,
+            flow: FlowType { kind: FlowKind::Call, is_call: true, ..FlowType::default() },
+            flows,
+            mnemonic: Default::default(),
+            operands: String::new(),
+            pcode: None,
+        };
+        let listing = Listing::from_insns_for_test(vec![
+            instruction(0x20, vec![0x60, 0x40], Some(0x24)),
+            instruction(0x24, vec![0xa0], None),
+            instruction(0x40, vec![0x80], None),
+        ], false);
+        let mut deferred = BTreeSet::from([0x40, 0x60, 0x80, 0xa0]);
+        remove_discovered_roots(&listing, &[0x20], &mut deferred);
+        assert_eq!(deferred, BTreeSet::from([0x40]));
+    }
 }

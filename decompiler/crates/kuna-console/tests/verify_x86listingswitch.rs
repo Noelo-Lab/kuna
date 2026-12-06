@@ -632,8 +632,7 @@ fn decompiled_fixture_function(address: u64, enabled: bool) -> String {
 
     let mut loaded = Loaded::new(enabled);
     let arch = loaded.prog.arch_mut();
-    arch.apply_mode("aggressive")
-        .expect("apply aggressive mode");
+    crate::apply_aggressive_to_program(arch);
     arch.set_kuna_option("fast_funcdisc", "off").unwrap();
     arch.set_kuna_option("listing", "on").unwrap();
     arch.set_kuna_option("x86listingswitch", if enabled { "on" } else { "off" })

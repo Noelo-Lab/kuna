@@ -2403,8 +2403,25 @@ mod tests {
         // and kuna-slotdeindirect / an import called through a register loaded from its slot takes its declaration
         // and kuna-tailcycle-intreturn / a declared int beside a partner's result is a 4-byte return
         // and kuna-tailcycle-pairreturn / a declared register-pair return beside another call's stays whole
+        // and kuna-wordreturn / a constant word returned in the 64-bit return register is the returned int
         // and kuna-guardrunjoin / the join of a call's refined input goes in front of the call's guard run
-        assert_eq!(count, 1014, "corpus file count drifted");
+        // and kuna-devirtualize-slot / a value stays out of a frame slot a computed read may still see
+        // and kuna-typemerge / typemerge off keeps two same-typed values apart, evident an -O0 frame slot whole
+        // and structheadless-any / a record read past its start in any function, a comparator's kept void *
+        // and kuna-ptrptr / an array of pointers is a pointer to a pointer
+        // and kuna-flexarray / a struct ending in a flexible array member is declared and its member read
+        // and kuna-relocobj-arm-thumb / Thumb ET_REL literals, addresses and branches reach their targets
+        // and kuna-normalize-branches / a complemented jump-table bound keeps its dispatch edge
+        // and kuna-prefixed-unsized / a <prefix>__<runtime name> stub whose symbol states no size is no-return
+        // and kuna-riscv64-int-float-struct, kuna-riscv32-int-float-struct / an integer + float struct in a0 + fa0
+        // and kuna-riscv-narrow-float-struct / a soft- or single-float RISC-V image keeps the integer convention for them
+        // and kuna-udtrap / an x86 ud2 or ud1 compiler trap ends the flow
+        // and kuna-importslotvalues / an import's address read from its own ELF GOT slot is the import (option importdata)
+        // and kuna-vcallthis, kuna-vcallthis-a64 / an indirect call through its object's table passes the object (option vcallthis)
+        // and kuna-globalref-views / an address read at two types is named once and read through casts
+        // and elf-export-jumps / dynamic exports and PLT stubs sharing a GOT slot
+        // and kuna-passthrough-narrowret / a parameter forwarded to a call whose narrower result is returned keeps its register's width
+        assert_eq!(count, 1034, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -71,7 +71,7 @@ use kuna_sleigh::translate::register_translate_ids;
 
 use crate::entry_selector::ObjectSectionLocation;
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
-pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes};
+pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
 pub use crate::entry_selector::{
     DataName, EntryLookupError, EntryProvenance, EntrySelector, FunctionEntry, NameSuggestion,
     ObjectLocation,
@@ -570,6 +570,13 @@ pub struct ConsoleProgram {
     /// (kuna) Names a memory map gave some of [`Self::pending_synthetic_entries`],
     /// keyed by entry offset; the rest take generated names.
     pending_entry_names: BTreeMap<u64, String>,
+    /// (kuna) Auto-generated CMSIS handler names from a memory map's vector
+    /// tables, applied at commit only when no explicit entry name (after
+    /// sanitization) claims the target or the name.
+    pending_table_names: BTreeMap<u64, String>,
+    /// (kuna) Half-open byte spans of declared vector tables excluded from
+    /// raw linear call-target sweeps so pointer words are not decoded as code.
+    raw_excluded_spans: Vec<(u64, u64)>,
     /// Original-to-synthetic section map for relocatable objects.
     object_sections: Vec<ObjectSectionLocation>,
     /// A human-readable description of the loaded program (C++
@@ -667,10 +674,8 @@ pub struct ConsoleProgram {
     /// (kuna `mzsweep`) An MS-DOS executable's relocated module and relocation
     /// words, the evidence its raw-image call sweep reads.
     mz_evidence: Option<kuna_analysis::listing::kuna_mzsweep::MzEvidence>,
-    /// (kuna #1288) An x86 real-mode raw image's flow ends, entry VMA ->
-    /// exclusive end (`kuna_rawextent`): what bounds [`crate::funcextent`]'s
-    /// clip where the one CODE range holds the program's data too. `None` on
-    /// every other image.
+    /// Proven raw-image flow ends, entry VMA -> exclusive end (`kuna_rawextent`).
+    /// They shorten the inventory clip on ARM32 and x86 real-mode raw images.
     flow_ends: Option<BTreeMap<u64, u64>>,
     data_name_aliases: HashMap<String, u64>,
     /// (kuna) **Caller-declared function extents**, entry VMA → byte size — what
@@ -2591,6 +2596,13 @@ impl ConsoleProgram {
         self.declared_extents.get(&vma).copied().unwrap_or(UNBOUNDED_SIZE)
     }
 
+    /// Borrow the driver and its declared bounds together for an isolated callee probe.
+    pub(crate) fn arch_and_declared_extents(&mut self) -> (&mut Architecture, impl Fn(u64) -> int4 + '_) {
+        let extents = &self.declared_extents;
+        let arch = self.arch.base_mut().expect("ConsoleProgram: Architecture base present after bootstrap");
+        (arch, move |vma| extents.get(&vma).copied().unwrap_or(UNBOUNDED_SIZE))
+    }
+
     /// Is any function extent declared for this program?  Cheap enough to gate a
     /// per-entry lookup in the inventory bulk pass.
     pub fn has_declared_extents(&self) -> bool {
@@ -3142,21 +3154,30 @@ impl ConsoleProgram {
     /// mark once the entries are installed.
     fn discover_raw_entries(
         &mut self,
+        flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
         mode_paints: &mut Vec<kuna_analysis::pass::ContextPaint>,
     ) -> Vec<kuna_analysis::pass::NoReturnFact> {
         let Some(code_space) = self.analysis_code_space.clone() else {
             return Vec::new();
         };
-        let exec: Vec<(u64, u64)> = self
-            .sections()
-            .into_iter()
-            .filter(|(_, _, flags)| {
-                flags & section_flags::CODE != 0 && flags & section_flags::NOLOAD == 0
-            })
-            .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
-            .collect();
+        let exec = subtract_spans(
+            self.sections()
+                .into_iter()
+                .filter(|(_, _, flags)| {
+                    flags & section_flags::CODE != 0 && flags & section_flags::NOLOAD == 0
+                })
+                .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
+                .collect(),
+            &self.raw_excluded_spans,
+        );
         let seeds: Vec<u64> =
             self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
+        let mut assertion_roots = if is_arm32_language(&self.arch().archid) {
+            crate::assertions::raw_extent_roots(self, flags)
+        } else {
+            BTreeSet::new()
+        };
+        assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
         let known: BTreeSet<u64> = seeds.iter().copied().collect();
         let found = {
             let arch = self.arch();
@@ -3167,6 +3188,7 @@ impl ConsoleProgram {
                 &code_space,
                 &exec,
                 &seeds,
+                assertion_roots,
                 mz,
             )
         };
@@ -3178,7 +3200,9 @@ impl ConsoleProgram {
         }
         self.flow_ends = found.flow_ends;
         *mode_paints = found.mode_paints;
-        self.arch_mut().dos_exit_sites = found.dos_exits.sites;
+        let arch = self.arch_mut();
+        arch.dos_exit_sites = found.dos_exits.sites;
+        arch.kuna_raw_thumb_call_returns = found.call_returns;
         found.dos_exits.noreturn
     }
 
@@ -3207,6 +3231,16 @@ impl ConsoleProgram {
     /// below. Fast inventory or an explicit Rust profile request can also need
     /// this Listing while the ordinary Listing-consumer gates remain off.
     pub fn commit_pending_analysis(&mut self) -> KunaResult<()> {
+        self.commit_pending_analysis_with_raw_extent_roots(&mut std::iter::empty())
+    }
+
+    /// Commit, using declared ARM32 raw entry points only to measure otherwise
+    /// unknown natural extents. The caller still applies its declarations
+    /// after commit, in the normal order.
+    pub fn commit_pending_analysis_with_raw_extent_roots(
+        &mut self,
+        flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
+    ) -> KunaResult<()> {
         let _load = self.arch().load_scope();
         let rust_profile_request = self.rust_profile_request.take();
         let apply_rust_names = std::mem::take(&mut self.rust_profile_apply);
@@ -3221,22 +3255,24 @@ impl ConsoleProgram {
             // `object::File`. Discover the rest first, so the entries it finds
             // are named and installed by the same loop.
             let dos_noreturn = if self.container == ProgramContainer::Raw {
-                self.discover_raw_entries(&mut raw_mode_paints)
+                self.discover_raw_entries(flags, &mut raw_mode_paints)
             } else {
                 Vec::new()
             };
             let entries = std::mem::take(&mut self.pending_synthetic_entries);
             let raw_names = std::mem::take(&mut self.pending_entry_names);
+            let table_names = std::mem::take(&mut self.pending_table_names);
             let mut names: BTreeMap<u64, String> = BTreeMap::new();
             let mut used_names: BTreeMap<String, u64> = BTreeMap::new();
-            if !raw_names.is_empty() {
+            if !raw_names.is_empty() || !table_names.is_empty() {
                 let mode = kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode();
-                for (offset, raw) in raw_names {
+                let sanitize = |raw: &str| {
                     let clean =
-                        kuna_decomp::kuna_symbolnamechars::sanitize_symbol_name(&raw, mode);
-                    let bounded =
-                        kuna_decomp::kuna_symbolnamebound::bound_scope_path(&clean, "::")
-                            .into_owned();
+                        kuna_decomp::kuna_symbolnamechars::sanitize_symbol_name(raw, mode);
+                    kuna_decomp::kuna_symbolnamebound::bound_scope_path(&clean, "::").into_owned()
+                };
+                for (offset, raw) in raw_names {
+                    let bounded = sanitize(&raw);
                     if let Some(&other) = used_names.get(&bounded) {
                         return Err(KunaError::lowlevel(format!(
                             "memory map: entries 0x{:x} and 0x{:x} both sanitize to {bounded:?}",
@@ -3246,6 +3282,13 @@ impl ConsoleProgram {
                     }
                     used_names.insert(bounded.clone(), offset);
                     names.insert(offset, bounded);
+                }
+                for (offset, raw) in table_names {
+                    let bounded = sanitize(&raw);
+                    if !names.contains_key(&offset) && !used_names.contains_key(&bounded) {
+                        used_names.insert(bounded.clone(), offset);
+                        names.insert(offset, bounded);
+                    }
                 }
             }
             let mut symbols = Vec::with_capacity(entries.len());
@@ -4680,6 +4723,8 @@ fn empty_program(
         symbols: SymbolStream::default(),
         pending_synthetic_entries: Vec::new(),
         pending_entry_names: BTreeMap::new(),
+        pending_table_names: BTreeMap::new(),
+        raw_excluded_spans: Vec::new(),
         object_sections: Vec::new(),
         description,
         container,
@@ -4930,16 +4975,28 @@ pub(crate) fn bootstrap_memory_map(
     let word_size = u64::from(code_space.get_word_size());
     let arch_id = raw.sleigh().arch_id().to_string();
     let arm32 = is_arm32_language(&arch_id);
-    if arm32 && isa.is_none() {
+    let table_isa = (arm32
+        && !map.vector_tables.is_empty()
+        && map
+            .vector_tables
+            .iter()
+            .all(|table| matches!(table, VectorTable::CortexM { .. })))
+    .then_some(ArmIsa::Thumb);
+    let effective_isa = isa.or(table_isa);
+    if arm32 && effective_isa.is_none() {
         return Err(KunaError::lowlevel(
             "memory-map ARM32 input requires an ISA, arm or thumb",
         ));
     }
+    let data_big_endian =
+        db.descriptions()[raw.sleigh().language_index() as usize].is_big_endian();
     let plan = crate::kuna_memorymap::plan(
         map,
         word_size,
         code_space.get_highest(),
         arm32,
+        effective_isa == Some(ArmIsa::Thumb),
+        data_big_endian,
     )
     .map_err(|e| KunaError::lowlevel(format!("memory map: {e}")))?;
     let bytes = MappedBytes::new(plan.regions)
@@ -4953,7 +5010,7 @@ pub(crate) fn bootstrap_memory_map(
         &arch_id,
         &code_space,
         &plan.executable,
-        isa,
+        effective_isa,
         isa.is_some(),
     )?;
     let real_mode: Vec<(u64, u16)> = plan
@@ -5015,11 +5072,38 @@ pub(crate) fn bootstrap_memory_map(
         .map(|&entry| Address::new(Rc::clone(&code_space), entry))
         .collect();
     prog.pending_entry_names = plan.names;
+    prog.pending_table_names = plan.table_names;
+    prog.raw_excluded_spans = plan.vector_table_spans;
     prog.pending_analysis = input_isa_stash(input_context_paints);
     prog.analysis_code_space = Some(code_space);
     prog.raw_address_units = Some((word_size, arm32));
     prog.memory_map = Some(mapped);
     Ok(prog)
+}
+
+/// Remove every half-open `[cut_lo, cut_hi)` span in `excluded` from the
+/// half-open ranges in `ranges`.
+fn subtract_spans(mut ranges: Vec<(u64, u64)>, excluded: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    for &(cut_lo, cut_hi) in excluded {
+        if cut_lo >= cut_hi {
+            continue;
+        }
+        let mut next = Vec::with_capacity(ranges.len());
+        for (lo, hi) in ranges {
+            if cut_hi <= lo || cut_lo >= hi {
+                next.push((lo, hi));
+            } else {
+                if cut_lo > lo {
+                    next.push((lo, cut_lo));
+                }
+                if cut_hi < hi {
+                    next.push((cut_hi, hi));
+                }
+            }
+        }
+        ranges = next;
+    }
+    ranges
 }
 
 /// Bootstrap a real image on disk — a UEFI TE or an object-format binary —
@@ -5572,6 +5656,9 @@ pub(crate) fn bootstrap_object(
     drop(parsed);
     sleigh.base_mut().unwrap().mapped_flow_boundary_image =
         kuna_decomp::kuna_mappedflowboundary::eligible_elf(&bytes, &arch_id);
+    // (kuna) A RISC-V header stating the soft- or single-float ABI drops the
+    // hard-float models' direct-field structure rules.
+    kuna_decomp::kuna_riscvfloatabi::apply(sleigh.base_mut().unwrap(), &bytes);
     let input_context_paints = install_input_isa(
         sleigh.base_mut().unwrap(),
         &arch_id,
@@ -5670,6 +5757,7 @@ pub(crate) fn bootstrap_object(
         &kuna_sleigh::loadimage::LoadImage::get_segments(&loader),
     );
     let globalref_ranges: Vec<(u64, u64)> = loader.data_object_ranges().to_vec();
+    let globalref_flash: Vec<(u64, u64)> = loader.flash_object_ranges().to_vec();
     let section_table = !loader.section_metadata().is_empty();
     let cstring_ranges: Vec<(u64, u64)> =
         kuna_decomp::kuna_cstringconst::literal_sections(
@@ -5909,6 +5997,7 @@ pub(crate) fn bootstrap_object(
 
     // (kuna `globalref`) ... and the sections a program's data objects live in.
     prog.arch_mut().globalref_ranges = std::rc::Rc::new(globalref_ranges);
+    prog.arch_mut().globalref_flash = std::rc::Rc::new(globalref_flash);
     prog.arch_mut().section_table = section_table;
     // (kuna `cstringconst`) ... and the sections that hold only string literals.
     prog.arch_mut().cstring_ranges = std::rc::Rc::new(cstring_ranges);
@@ -6244,6 +6333,7 @@ fn commit_analysis_output(
     }
     let code_space_index = code_space.get_index();
     prog.arch_mut().data_import_slots.extend(out.data_import_slots.iter().map(|&slot| (code_space_index, slot)));
+    prog.arch_mut().function_import_slots.extend(out.function_import_slots.iter().map(|&slot| (code_space_index, slot)));
 
     // 1a. Named data globals with a known byte size (`out.data_objects`, the DWARF
     //     top-level variables). Mapped into the global scope with an

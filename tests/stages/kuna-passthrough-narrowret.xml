@@ -1,0 +1,183 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A parameter a function only forwards to a call whose result it returns is
+    as wide as its register, whatever width the callee returns.
+    P4 `passthrough` (`p4_calls/kuna_passthrough.rs`, `whole_register`),
+    no option.
+
+    fwdwidth_a64.so is GCC 15.2 -O2 output for (fixtures README):
+
+        struct node *find(struct node *base, unsigned kind, unsigned id);
+        unsigned flag_of(struct node *base, unsigned kind, unsigned id)
+        { struct node *n = find(base, kind, id); return n ? n->flag : 2; }
+        unsigned enabled(struct node *base, unsigned id)
+        { return flag_of(base, 1, id); }
+
+        enabled:  mov w2,w1; mov w1,#1; b flag_of
+
+    `passthrough` claims flag_of's result as enabled's return value: every
+    RETURN gets a read of the register flag_of states its return in, at the
+    stated width, the four bytes of w0. Nothing else in enabled names x0, so
+    heritage visited those four bytes alone, the call got an argument trial as
+    wide as the callee's return, and fillinMap kept it as the argument below
+    the two the function loads. enabled printed `unsigned int a0` for the
+    pointer it hands on, and `type a0 struct node *` was refused as the wrong
+    size. When no call can precede any of the calls that produce the result,
+    the register reaches each as the function's own input, and each now gets a
+    read of the whole register and its trial together with the RETURN's read,
+    before the first heritage, as it has around an 8-byte callee. A function
+    with a producing call that another call can precede is left as it was.
+
+      called   enabled without the tail call: bl flag_of, then ret. Its
+               claim needs flag_of's statement, which decompiling enabled
+               first leaves in the session
+      keyed    the same shape around `unsigned long key_of(...)`
+      mixed    the same shape around `unsigned mix(unsigned seed, ...)`,
+               whose body adds w0
+      pick     tail-calls mix on one path and `unsigned count(unsigned seed,
+               ...)`, which reads none of w0, on the other
+      fthird   `fadd d1,d1,d31; mov w0,#3; b third` around `float third(double,
+               double, unsigned)`: the double it hands on is in d0
+      relay    `bl lock; ldp x29,x30,[sp],#16; b flag_at`: lock leaves x0
+               alone, and `unsigned flag_at(struct node *)` reads it
+      keep     `fadd d0,d0,d0; bl setk; b get`: x0 goes to `void setk(struct
+               node *, double)`, and `unsigned get(void)` gives the result
+      handed   `bl get; mov w1,#1; mov w2,#7; b fwd_u`: x0 at the tail call is
+               get's `unsigned int`
+      last     `mov w1,#3; bl tick; b twice`: tick is undefined and
+               `unsigned twice(unsigned)` shifts w0
+      both_ways  enabled on one path and keep on the other: `cbnz w1` to
+               `mov w2,w1; mov w1,#1; b flag_of`, else `fadd d0,d0,d0;
+               bl setk; b get`
+      guarded  enabled behind a test whose other arm is `fadd d0,d0,d0;
+               bl fail`, a call that returns to no RETURN
+
+    fwdwidth_arm.so is GCC 15.2 -O2 -marm output for the same shape around
+    callees that return `unsigned short` in r0:
+
+      enabled_s  `mov r2,r1; mov r1,#1; b flag_s`, flag_s handing r0 on
+      mixed_s    the same around `unsigned short mix_s(unsigned short, ...)`
+
+    Assert #1 and #2: the forwarded parameter of enabled and called is 8 bytes.
+    Assert #3: neither prints it at the callee's return width.
+    Assert #4: both still return flag_of's result as `unsigned int`.
+    Assert #5 (control): an 8-byte result leaves the parameter 8 bytes.
+    Assert #6 (control): a callee that reads its first parameter as w0 keeps
+    the forwarded parameter 4 bytes.
+    Assert #7 (control): with `passthrough off` the slot is the whole register.
+    Assert #8 (control): mix owns an argument trial for w0, so the range keeps
+    its trial at count's call too and pick's parameter stays 4 bytes at both.
+    Assert #9 (control): the rule serves the general-purpose registers. A float
+    result claimed in s0 leaves fthird's first slot as it was (still the
+    result's width, which is wrong for the double); filled as with the option
+    off it would be the 16-byte vector register.
+    Assert #10 (control): flag_at is not relay's first call, so its argument
+    comes from the trial on the claimed range.
+    Assert #11 (control): get is not keep's first call, so setk keeps the trial
+    that gives it the forwarded register beside the double (still at the
+    result's width, as before).
+    Assert #12 (control): the value handed is get's result, not a parameter,
+    and stays `unsigned int` in w0.
+    Assert #13 (control): twice is not last's first call, and last's parameter
+    stays as it was.
+    Assert #14 (control): one of both_ways's producing calls follows setk, so
+    its parameter stays as it was. What setk is passed there is pinned by a
+    single-function CLI probe: in this session, as on the unpatched tree, the
+    callees stated by the earlier loads already leave setk the double alone.
+    Assert #15: fail's call reaches no RETURN, flag_of is guarded's only
+    producer and nothing precedes it, so the parameter is 8 bytes.
+    Assert #16: on ARM a 16-bit result claimed in r0 leaves the forwarded
+    parameter as wide as r0.
+    Assert #17 (control): a callee that reads its first parameter 16 bits wide
+    keeps it so.
+
+    No upstream issue. On the unpatched tree #1 to #3, #15 and #16 fail and
+    the rest pass. #8 fails if a range with an argument owner gets the whole
+    register, #9 if the rule reaches the float registers, #10 to #14 if it
+    reaches a function with a producing call that another call can precede.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c0035fd61f2003d5</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_a64.so</com>
+  <com>read symbols</com>
+  <com>load function enabled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function keyed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mixed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fthird</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function relay</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function handed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function last</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function both_ways</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function guarded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option passthrough off</com>
+  <com>load function enabled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_arm.so</com>
+  <com>read symbols</com>
+  <com>load function enabled_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mixed_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Narrow tail result #1: the parameter enabled forwards is as wide as its register" min="1" max="1">^unsigned int enabled\(unsigned long a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Narrow tail result #2: so is the one called forwards without a tail call" min="1" max="1">^unsigned int called\(unsigned long a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Narrow tail result #3: neither takes the callee's return width" min="0" max="0">^[a-z0-9 ]+ (enabled|called)\((unsigned int|int|uint4|int4) a0</stringmatch>
+<stringmatch name="Narrow tail result #4: both return the callee's result" min="2" max="2">^  return flag_of\(a0,1,a1\);</stringmatch>
+<stringmatch name="Narrow tail result #5: an 8-byte result leaves the parameter 8 bytes" min="1" max="1">^unsigned long keyed\(unsigned long a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Narrow tail result #6: a callee that reads w0 keeps the forwarded parameter 4 bytes" min="1" max="1">^(unsigned int|uint4) mixed\((int|int4|unsigned int|uint4) a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Narrow tail result #7: with passthrough off the slot is the whole register" min="1" max="1">^void enabled\(unsigned long a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Narrow tail result #8: a range one callee takes narrow keeps its trial at the other call" min="1" max="1">^(unsigned int|uint4) pick\((int|int4|unsigned int|uint4) a0,(unsigned int|uint4) a1\)
+\{
+  if \(5 &lt;= a1\)
+    return mix\(a0,1,a1\); // tail-call
+  return count\(a0,2,a1\); // tail-call</stringmatch>
+<stringmatch name="Narrow tail result #9: a float result's register does not become the 16-byte vector register" min="0" max="0">fthird\([A-Za-z_0-9 ]+ a0\[</stringmatch>
+<stringmatch name="Narrow tail result #10: a call after an earlier call keeps the argument its callee takes" min="1" max="1">^  lock\(a0\);
+^  return flag_at\(.*a0\); // tail-call</stringmatch>
+<stringmatch name="Narrow tail result #11: a call that does not produce the result keeps the forwarded register beside a double" min="1" max="1">^  setk\(a0 \+ a0,a1\);</stringmatch>
+<stringmatch name="Narrow tail result #12: an earlier call's 4-byte result handed on stays 4 bytes" min="1" max="1">^  (unsigned int|int|uint4|int4) v1; // w0
+  
+  v1 = get\(\);
+  return fwd_u\(v1,1,7\); // tail-call</stringmatch>
+<stringmatch name="Narrow tail result #13: a first call that does not produce the result leaves the parameter as it was" min="1" max="1">^(unsigned int|int|uint4|int4) last\((unsigned int|int|uint4|int4) a0\)</stringmatch>
+<stringmatch name="Narrow tail result #14: a function with a producing call after another call keeps its parameter as it was" min="1" max="1">^(unsigned int|int|uint4|int4) both_ways\((double|float8) a0,(unsigned int|uint4) a1,(unsigned int|int|uint4|int4) a2\)</stringmatch>
+<stringmatch name="Narrow tail result #15: a call that reaches no RETURN beside the producer leaves the rule in force" min="1" max="1">^(unsigned int|int|uint4|int4) guarded\((double|float8) a0,unsigned long a1,(unsigned int|int|uint4|int4) a2\)</stringmatch>
+<stringmatch name="Narrow tail result #16: on ARM a 16-bit result leaves the forwarded parameter as wide as r0" min="1" max="1">^(unsigned short|ushort|uint2) enabled_s\((unsigned int|uint4) a0,(unsigned int|uint4) a1\)</stringmatch>
+<stringmatch name="Narrow tail result #17: an ARM callee that reads its first parameter 16 bits wide keeps it so" min="1" max="1">^(unsigned short|ushort|uint2) mixed_s\((short|unsigned short|ushort|int2|uint2) a0,</stringmatch>
+</decompilertest>

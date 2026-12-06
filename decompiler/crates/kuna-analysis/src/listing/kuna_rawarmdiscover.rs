@@ -3,12 +3,17 @@
 //! but do not publish the context from guesses made in data. If anything wrote
 //! context, walk the explicit roots again from the clean input mode, carrying
 //! the mode on each edge rather than inheriting writes from unrelated bytes.
+//! Extents and call-result evidence are read from a partition decoded in the
+//! modes the decompiler will use.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
+use kuna_decomp::kuna_callerreads::RawThumbCallReturns;
 use kuna_decomp::kuna_fasthash::{FxHashMap, FxHashSet};
 use kuna_num::opcodes::OpCode;
 use kuna_sleigh::translate::Translate;
@@ -17,9 +22,10 @@ use smallvec::SmallVec;
 use super::classify::{Classified, absolute_branch_target, classify};
 use super::decode::decode_ops;
 use super::kuna_armwalkmode::{ModeField, RETURN_SEARCH_LIMIT, ReturnSearch, return_evidence};
-use super::kuna_rawdiscover::{RawDiscovery, sweep_call_targets};
+use super::kuna_rawdiscover::{RawDiscovery, measure_declared_roots, sweep_call_targets};
 use super::model::RawOp;
 use super::walk::in_exec;
+use super::{Listing, ListingDetail, kuna_callerreads, kuna_rawextent};
 use crate::pass::ContextPaint;
 
 pub(super) fn discover(
@@ -28,6 +34,7 @@ pub(super) fn discover(
     space: &Rc<AddrSpace>,
     ranges: &[(u64, u64)],
     seeds: &[u64],
+    assertion_roots: &mut BTreeSet<u64>,
 ) -> Option<RawDiscovery> {
     if !arch.input_arm_isa_override || !crate::loadimage_object::is_arm32_language(&arch.archid) {
         return None;
@@ -77,12 +84,53 @@ pub(super) fn discover(
 
     entries.sort_unstable();
     entries.dedup();
+    let (flow_ends, call_returns) = listing_evidence(
+        arch, translate, space, ranges, &entries, &mode_paints, hint, std::mem::take(assertion_roots),
+    );
     Some(RawDiscovery {
         entries,
         dos_exits: Default::default(),
-        flow_ends: None,
+        flow_ends,
+        call_returns,
         mode_paints,
     })
+}
+
+/// The flow ends, Thumb call-result reads and declared-root extents that the
+/// ordinary raw path reads from its partition. Decode that partition in the
+/// modes the decompiler will use, the input mode with `mode_paints` applied
+/// and TMode held, inside a scope that is discarded afterwards.
+#[allow(clippy::too_many_arguments)]
+fn listing_evidence(
+    arch: &Architecture,
+    translate: &dyn Translate,
+    space: &Rc<AddrSpace>,
+    ranges: &[(u64, u64)],
+    entries: &[u64],
+    mode_paints: &[ContextPaint],
+    hint: u32,
+    assertion_roots: BTreeSet<u64>,
+) -> (Option<BTreeMap<u64, u64>>, RawThumbCallReturns) {
+    let Some(scope) = translate.context_scope() else { return (None, Default::default()) };
+    for paint in mode_paints {
+        let begin = Address::new(Rc::clone(space), paint.addr);
+        let _ = arch.with_context_db_mut(|db| match paint.end {
+            Some(end) => {
+                let end = Address::new(Rc::clone(space), end);
+                db.set_variable_region(paint.var.as_bytes(), &begin, &end, paint.value)
+            }
+            None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
+        });
+    }
+    if scope.protect_variable(b"TMode").is_err() {
+        return (None, Default::default());
+    }
+    let listing = Listing::build_raw(arch, translate, space, ranges, entries, ListingDetail::PARTITION_ONLY);
+    let ends = kuna_rawextent::measure_arm(arch, translate, space, &listing, entries, None);
+    let mut flow_ends = (!ends.is_empty()).then_some(ends);
+    let call_returns = if hint == 1 { kuna_callerreads::raw_call_returns(&listing) } else { Default::default() };
+    measure_declared_roots(arch, translate, space, ranges, listing, entries, entries, assertion_roots, &mut flow_ends);
+    (flow_ends, call_returns)
 }
 
 struct Walk<'a> {
