@@ -78,6 +78,51 @@ impl FlowEnvironment for ArchFlowEnv {
         self.ppc32_lr.is_some_and(|lr| crate::kuna_ppc32lrflow::is_lr_return(fd, op, lr))
     }
 
+    fn octeon_saved_pcs(&self, site: &Address) -> Option<[kuna_base::space::VarnodeStorage; 2]> {
+        // The remote front end identifies its language by a session number.
+        self.arch().userops.get_op_by_name(b"octeon_sync")?;
+        let translate = self.arch().translate();
+        let loader = translate.loader_rc();
+        let mut image = loader.try_borrow_mut().ok()?;
+        let mut word = [0; 4];
+        let saved = image.read_window();
+        let read = image.load_fill(&mut word, site);
+        if let Some(window) = saved { image.restore_read_window(window); }
+        read.ok()?;
+        if !matches!(u32::from_be_bytes(word), 0x4200_0018 | 0x4200_0058) {
+            return None;
+        }
+        drop(image);
+        Some([translate.get_register("EPC").ok()?, translate.get_register("ErrorEPC").ok()?])
+    }
+
+    fn octeon_resume_span(&self, entry: &Address) -> Option<u32> {
+        let translate = self.arch().translate();
+        let loader = translate.loader_rc();
+        let window = loader.try_borrow().ok()?.read_window();
+        let _context = translate.decode_context_scope();
+        let mut collector = RawOpCollector { ops: Vec::new(), ended: false };
+        let space = entry.get_space()?;
+        let span = octeon_block_span(entry.get_offset(), |offset| {
+            collector.ops.clear();
+            let at = Address::new(space.clone(), offset);
+            let step = translate.one_instruction(&mut collector, &at).ok()?;
+            let transfer = collector.ops.iter().any(|op| match op.code {
+                OpCode::CPUI_RETURN | OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND | OpCode::CPUI_CALL => true,
+                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => op.ins.first().is_some_and(|to| {
+                    // A delayed jump may target the instruction just after its slot.
+                    // A four-byte MOVZ can only skip to its own fall-through here.
+                    to.space.as_ref().is_some_and(|dest| dest.get_index() == space.get_index())
+                        && (step == 8 || Some(to.offset) != offset.checked_add(step as u64))
+                }),
+                _ => false,
+            });
+            Some((step, collector.ops.len(), transfer))
+        });
+        if let Some(saved) = window { loader.borrow_mut().restore_read_window(saved); }
+        span
+    }
+
     fn is_isa_mode_switch(&self, index: u64) -> bool {
         self.arch()
             .userops
@@ -808,6 +853,38 @@ impl ArchFlowEnv {
             self.return_discard_memo.borrow_mut().insert(k, verdict);
         }
         verdict
+    }
+}
+
+/// Count complete fixed-width Octeon instructions and folded delay slots.
+fn octeon_block_span(entry: u64, mut decode: impl FnMut(u64) -> Option<(i32, usize, bool)>) -> Option<u32> {
+    let mut bytes = 0;
+    let mut remaining_ops = 256_usize;
+    for _ in 0..64 {
+        let (step, ops, transfer) = decode(entry.checked_add(u64::from(bytes))?)?;
+        if !matches!(step, 4 | 8) { return None; }
+        remaining_ops = remaining_ops.checked_sub(ops)?;
+        bytes += step as u32;
+        if transfer { return Some(bytes); }
+    }
+    None
+}
+
+#[cfg(test)]
+mod octeon_span_tests {
+    use super::octeon_block_span;
+
+    #[test]
+    fn validates_the_final_instruction_before_accepting_a_transfer() {
+        for (step, ops, expected) in [(4, 255, Some(8)), (8, 255, Some(12)), (8, 256, None), (0, 1, None), (12, 1, None)] {
+            assert_eq!(octeon_block_span(0x1000, |at| Some(if at == 0x1000 {
+                (4, 1, false)
+            } else {
+                (step, ops, true)
+            })), expected);
+        }
+        assert_eq!(octeon_block_span(0, |at| Some((4, 1, at == 63 * 4))), Some(256));
+        assert_eq!(octeon_block_span(0, |_| Some((4, 1, false))), None);
     }
 }
 

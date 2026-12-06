@@ -244,6 +244,9 @@ mod dos_exit_cli;
 #[path = "dos_extent_cli.rs"]
 mod dos_extent_cli;
 
+#[path = "raw_arm_discovery.rs"]
+mod raw_arm_discovery;
+
 #[path = "raw_thumb_extent.rs"]
 mod raw_thumb_extent;
 
@@ -365,6 +368,8 @@ mod rettriangle_round_trip;
 
 #[path = "retshape_round_trip.rs"]
 mod retshape_round_trip;
+#[path = "guardfold_round_trip.rs"]
+mod guardfold_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
@@ -377,6 +382,8 @@ mod rangetest_round_trip;
 
 #[path = "chainassoc_round_trip.rs"]
 mod chainassoc_round_trip;
+#[path = "loopexitcond_round_trip.rs"]
+mod loopexitcond_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;

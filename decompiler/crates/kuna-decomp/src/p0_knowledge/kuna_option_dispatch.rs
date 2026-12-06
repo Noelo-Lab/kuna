@@ -74,6 +74,11 @@ kuna_options! { self, p1;
         self.print_mut().options.chain_assoc = mode;
         Ok(msg)
     },
+    "loopexitcond" => {
+        let (mode, msg) = crate::kuna_loopexitcond::OptionLoopExitCond.apply(p1)?;
+        self.print_mut().options.loop_exit_cond = mode;
+        Ok(msg)
+    },
     "braceelide" => {
         let (val, msg) = crate::kuna_braceelide::OptionBraceElide.apply(p1)?;
         self.print_mut().options.set_brace_elide(val);
@@ -604,6 +609,11 @@ kuna_options! { self, p1;
         self.ret_shape.on = shapes;
         Ok(msg)
     },
+    "guardfold" => {
+        let (val, msg) = crate::p8_structure::kuna_retshape::OptionGuardFold.apply(p1)?;
+        self.ret_shape.guard_fold = val;
+        Ok(msg)
+    },
     "rettriangle" => {
         let (val, msg) = crate::p8_structure::kuna_rettriangle::OptionRetTriangle.apply(p1)?;
         self.returndup_triangle = val;
@@ -700,6 +710,7 @@ kuna_options! { self, p1;
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
     "castternary" => on_off!(cast_ternary, "conditional-arm cast elision"),
+    "nullelse" => on_off!(null_else, "null default printed as the else arm"),
     "callrettype" => on_off!(call_ret_type, "callee-stated call return types"),
     "castnarrow" => on_off!(cast_narrow, "implied narrowing-cast elision"),
     "libcnames" => on_off!(libc_names, "library-call local names"),

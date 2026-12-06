@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_257() {
-    assert_eq!(kuna_num_settables(), 257);
-    assert_eq!(SETTABLE_TABLE.len(), 257);
+fn settable_count_is_260() {
+    assert_eq!(kuna_num_settables(), 260);
+    assert_eq!(SETTABLE_TABLE.len(), 260);
 }
 
 #[test]
-fn tier_counts_are_52_core_139_transform_66_analysis() {
+fn tier_counts_are_52_core_142_transform_66_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_52_core_139_transform_66_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (52, 139, 66));
+    assert_eq!((core, transform, analysis), (52, 142, 66));
 }
 
 #[test]
@@ -530,6 +530,9 @@ fn option_values_live_value_present_for_78() {
                             | "iteboolean"
                             | "returndup"
                             | "rettriangle"
+                            // (kuna) `guardfold` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.guard_fold`.
+                            | "guardfold"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
@@ -619,6 +622,10 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::chain_assoc`.
                             | "chainassoc"
+                            // (kuna) `loopexitcond` takes a MODE (`off|on`)
+                            // over a printer enum; its live value is
+                            // `PrintCOptions::loop_exit_cond`.
+                            | "loopexitcond"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -931,8 +938,9 @@ fn option_values_live_value_present_for_78() {
     // +1 for `flagwidth` (live_field = flag_width).
     // +1 for `ptrptr` (live_field = ptr_ptr).
     // +1 for `vcallthis` (live_field = vcall_this).
+    // +1 for `nullelse` (live_field = null_else).
     // +1 for `stackalloc` (live_field = stack_alloc).
-    assert_eq!(with_live, 93);
+    assert_eq!(with_live, 94);
 }
 
 #[test]
@@ -1201,8 +1209,9 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `chainassoc` (P9, from #2068) and +1 for `copiedconst` (P4) together.
     // +1 for `selectarith`; its P9 row sits after `boolbranch`.
     // +1 for `vcallthis`; its P4 row sits after `passthrough`.
+    // +1 for `guardfold`; its P8 row sits after `rettriangle`.
     // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
-    assert_eq!(json.matches("},\n").count(), 256);
+    assert_eq!(json.matches("},\n").count(), 259);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

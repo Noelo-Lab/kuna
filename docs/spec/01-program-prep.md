@@ -9493,8 +9493,8 @@ Neither of the two things that actually find functions needs that metadata, so
 both run over the raw loader's synthetic `CODE` section instead. A **linear
 call-target sweep** decodes each executable range end to end and collects the
 statically derivable target of every direct call, dropping targets outside the
-executable ranges; on a failed or zero-length decode it advances by the code
-space's addressable unit rather than stopping, so a run of data costs
+executable ranges; on a failed or zero-length decode it advances to the next
+instruction-alignment boundary rather than stopping, so a run of data costs
 resynchronization instead of the rest of the range. Those targets join the
 caller's seeds as roots of the ordinary recursive descent, which decodes each
 for real and promotes the direct-call closure. Seeds are never dropped, so the
@@ -9508,6 +9508,64 @@ painted any whole-image mode claim), and the PPC64 local-entry fold is empty.
 The gap-filling AIF walk is not run: it needs at least 20 already-discovered
 functions to build its prologue fingerprint histogram, which is a corpus a raw
 image does not have until this pass has already produced one.
+
+On raw 32-bit ARM, `--isa arm|thumb` supplies the initial mode, not a
+restriction on the modes direct calls can reach. The established stateful
+sweep and its descent run in private context. This preserves their entry
+candidates even when the input mode is wrong, but their mode and Thumb IT
+writes never become program context. When either traversal wrote context, a
+separate descent starts from the explicit seeds, without using the sweep's
+decodes. An ordinary `BL` carries the caller's mode, as do branches and
+fall-through; a direct `BLX` takes the mode it commits at its callee alone. A
+seed visited in the input mode can still be visited in the opposite mode
+through a call, regardless of address or seed order. A32 proof decodes start
+on word boundaries; Thumb proof decodes start on halfword boundaries. Each
+decoded instruction must fit in contiguous executable coverage, which may
+span adjacent mapped regions but not a hole or a non-executable region.
+An unconditional direct call's continuation is followed only after a
+bounded search finds a return through already proven flow; a predicated
+call can also reach its continuation by skipping the call. An unresolved
+transfer does not supply this proof. An operation such as `dmb` or `cpsid`
+and an indirect call fall through, as in the object walk, so the rest of an
+opposite-mode body is decoded in its mode. When call-backed instructions in
+opposing modes overlap, leave the overlapping alternate-mode instructions
+unpainted. A seed's input hint alone does not contradict a call-backed mode.
+
+Decoded opposite-mode spans are applied after the initial input mode at
+analysis commit; code that the explicit seeds cannot reach retains the input
+mode. Two opposite-mode spans are joined across a gap that holds no
+call-reached input-mode instruction, no entry and no declared function
+start, so the cases of an A32 `add pc, pc, rN` or a Thumb `tbb` table, which
+the walk does not decode, keep the mode of their function. Every other
+discovered entry and declared function start (`--define-function` or a
+function assertion, sized or not) is set to the input mode explicitly, so a
+mode the decompiler commits later at a call target (a `BLX` the seeds never
+reached) extends only to the next entry. A declared start bounds the spans
+this way without being added to the inventory.
+Neither the candidate sweep nor these context facts prove that unreferenced
+bytes are code, or infer an alternate entry mode without reachable
+interworking.
+
+The ARM32 flow ends and literal pools, the Thumb call-result evidence and the
+declared-root extents described above are read from a `PARTITION_ONLY`
+Listing over the final entries, decoded in a discarded context scope with
+these paints applied and TMode held. They therefore see the modes the
+decompiler uses rather than the sweep's speculative commits. The one
+exception is an entry that the seeds do not reach and no opposite-mode span
+covers, where the candidate walk decoded a direct `BLX` to it and every such
+call agrees on the mode. That entry is measured in the mode those calls
+commit, up to the next entry, as when one of its callers is decompiled before
+it. The decompiler's own context is not changed. FID naming and `fid query`
+hash the bodies of this partition with only the opposite-mode spans applied,
+in a discarded scope, so a Thumb body called from A32 code is hashed as the
+Thumb code the decompiler decodes.
+
+The inventory walks cost less than the Listing that the ordinary raw path
+builds, but this path builds that Listing as well for its evidence, so it
+decodes the reachable code once more. Against main `be0e9e749`, with
+`--jobs 1` and only the reset entry seeded, cachegrind counted 22–28% more
+instructions for raw `functions` on betaflight, crazyflie cf2 and U-Boot,
+and 1.4–1.6% more for `decompile-all` on the same images.
 
 Because a seed no longer bounds the run, `--entry` seeds a raw load without
 *selecting*: with a discovered inventory beyond it, an entry that also filtered

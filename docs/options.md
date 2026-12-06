@@ -23,6 +23,11 @@ Three tiers:
 | a chain of or-tests printed right-nested where the source writes them one after another | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | and/or chain printed right-nested instead of left to right | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
 | need the nesting of the recovered condition blocks, a && (b && c), instead of the flat chain | [`chainassoc`](#chainassoc----tree--flat-default-flat) |
+| while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| do { if (!a) break; } while (b); where the source writes while (a && b); | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| loop condition split into if (...) break; statements at the top of the body | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| assignment in a loop condition printed as a separate statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
+| need each exit test of the loop as its own if-break statement | [`loopexitcond`](#loopexitcond----off--on-default-on) |
 | a string or buffer loop prints v = *p; p = &p[1]; instead of v = *p++; | [`postinc`](#postinc----on--off-default-on) |
 | the signature says FILE * or struct_0 * and nothing says what the fields are | [`structdefs`](#structdefs----on--off-default-off) |
 | a field access like f->_flags with no layout anywhere in the output | [`structdefs`](#structdefs----on--off-default-off) |
@@ -322,6 +327,9 @@ Three tiers:
 | if (a && b) v = 1; else v = 0; where the source has a single boolean assignment v = a && b | [`iteboolean`](#iteboolean----on--off-default-on) |
 | -O0 boolean materialization printed as an explicit 0/1 constant diamond | [`iteboolean`](#iteboolean----on--off-default-on) |
 | extra CFG blocks/edges vs Hex-Rays around a short-circuit boolean assignment | [`iteboolean`](#iteboolean----on--off-default-on) |
+| v = NULL; if (c) v = f(x); where the source wrote v = c ? f(x) : NULL; | [`nullelse`](#nullelse----on--off-default-on) |
+| a null default assigned before an if without an else that the source wrote as the else arm | [`nullelse`](#nullelse----on--off-default-on) |
+| a pointer chosen between a call result and NULL prints as an assignment and an if | [`nullelse`](#nullelse----on--off-default-on) |
 | giant short-circuit if with comma-expression side effects merging several source early-return guards | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
 | one trailing return shared by many guard paths where the source used per-guard early returns | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
 | merged guard condition containing v = f(...) assignments inline | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
@@ -336,6 +344,9 @@ Three tiers:
 | if (!c) return 0; f(); return 0; where the source has if (c) f(); return 0; | [`rettriangle`](#rettriangle----on--off-default-off) |
 | a duplicated constant return right after a one-statement body | [`rettriangle`](#rettriangle----on--off-default-off) |
 | // return-dupe on a function whose only split is a short if before its return | [`rettriangle`](#rettriangle----on--off-default-off) |
+| if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard | [`guardfold`](#guardfold----on--off-default-on) |
+| two guards with the same return separated by a load and an add | [`guardfold`](#guardfold----on--off-default-on) |
+| a limit check split from the guard before it by the statements computing its operand | [`guardfold`](#guardfold----on--off-default-on) |
 | if (ok) return v; fatal(); where the source has if (!ok) fatal(); return v; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return; f(); where the source has if (c) f(); | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return 0; f(); g(); return 0; where the source has if (c) { f(); g(); } return 0; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
@@ -1055,6 +1066,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P9/condition-form · kuna · presentation-default · flatchain
 - **Example:** `option chainassoc tree`
 
+### `loopexitcond` -- off | on, default `on`
+
+- **Symptoms:** while( true ) { c = f(); if (c == -1) break; ... } where the source tests (c = f()) != -1 in the loop condition; do { if (!a) break; } while (b); where the source writes while (a && b);; loop condition split into if (...) break; statements at the top of the body; assignment in a loop condition printed as a separate statement; need each exit test of the loop as its own if-break statement.
+- **What it does:** Print the exit tests that open a loop as the loop's condition. A `while( true )` loop whose head prints only its exit test, or one statement `x = call(...)` and an exit test that reads `x` before anything else, prints `while ((x = call(...)) != k && !t) { body }`, folding in each `if (t) break;` that opens the body and prints only its test; a `do { if (t) break; } while (b);` whose two blocks print only their tests prints `while (!t && b) {}`. The rewrite is exact: the call still runs once before each evaluation of the test and before everything else the test reads (beside it in an operator that does not order its operands there may only be constants), `&&` evaluates each folded test on exactly the paths that reached it, and `continue` evaluates the whole condition as it ran the head. Only the `!` of each exit test is added, absorbed into a comparison where it can be. C output only.
+- **When to flip:** ON by default: an unoptimized compiler lays out `while ((c = f()) != EOF && !g(c))` and `while (a && b);` as a head call and separate exit tests, which kuna structured as `while( true ) { c = f(); if (c == -1) break; if (g(c)) break; ... }` and `do { if (!a) break; } while (b);`. Flip to off to see the loop as the binary's blocks structure it, one test and one `break` per exit.
+- **Where / provenance:** P9/condition-form · kuna · presentation-default · loopexitcond
+- **Example:** `option loopexitcond off`
+
 ### `postinc` -- on | off, default `on`
 
 - **Symptoms:** a string or buffer loop prints v = *p; p = &p[1]; instead of v = *p++;.
@@ -1154,7 +1173,7 @@ The control surface: each of these can make output worse on the wrong source sha
 ### `returnbranch` -- on | off, default `on`
 
 - **Symptoms:** a function ends at jr $ra right after loading $ra with a constant address; stores and calls after a computed jump through the return register are missing; a MIPS function that reuses $ra as a jump register decompiles to an empty body.
-- **What it does:** Keep a computed jump that the instruction spec classified as a return. SLEIGH marks `jr $ra` (and similar return-register jumps) as RETURN whatever the register holds, so a function that loads a constant code address into the return register and jumps through it ends at that jump: the code it reaches, and every store there, is dropped. On, a RETURN whose target a bounded straight-line prefix from the function entry proves constant (at most 256 raw operations, stopping at any call, branch or unknown user operation; an unproven write invalidates the storage it overlaps, a store forgets the values in the space it writes, and the incoming return address is never treated as known) becomes an indirect branch; ordinary jump recovery then follows it. A proven zero is not a target: `move ra, zero` ends a backtrace, so a function start placed on such a delay slot keeps its real return. Instructions that emit no p-code, such as a MIPS `nop`, may precede the prefix. An ISA-mode marker selecting the ordinary ISA does not stop it, recognized by the user-op name the language declares rather than by the architecture id, so the standalone and Ghidra front ends decide alike. A flow override at the return keeps its classification. Off restores the spec's RETURN.
+- **What it does:** Keep a computed jump that the instruction spec classified as a return. SLEIGH marks `jr $ra` (and similar return-register jumps) as RETURN whatever the register holds, so a function that loads a constant code address into the return register and jumps through it ends at that jump: the code it reaches, and every store there, is dropped. On, a RETURN whose target a bounded straight-line prefix from the function entry proves constant (at most 256 raw operations, stopping at any call, branch or unknown user operation; an unproven write invalidates the storage it overlaps, a store forgets the values in the space it writes, and the incoming return address is never treated as known) becomes an indirect branch; ordinary jump recovery then follows it. A proven zero is not a target: `move ra, zero` ends a backtrace, so a function start placed on such a delay slot keeps its real return. Instructions that emit no p-code, such as a MIPS `nop`, may precede the prefix. An ISA-mode marker selecting the ordinary ISA does not stop it, recognized by the user-op name the language declares rather than by the architecture id, so the standalone and Ghidra front ends decide alike. A flow override at the return keeps its classification. On Octeon, saved exception PCs written in the entry prefix are candidates for a local continuation. Each eligible address is checked against the actual EPC or ErrorEPC sample before following it. Other sampled addresses retain their indirect transfer. Off restores the spec's RETURN.
 - **When to flip:** On by default: 0/675 datatest assertions move. Flip off to compare with upstream's return classification, or when the proven constant is not code this function continues at: a target that is another function's entry shows that function's body inside this one, and a target in a segment's zero fill can fail the whole function.
 - **Where / provenance:** P2/flow-classification · kuna · correctness-fix · mips-ra-jump
 - **Example:** `option returnbranch off`
@@ -1655,6 +1674,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P8/goto-quality · ida · structure-recovery · decbench-shortcircuit-boolean-materialization
 - **Example:** `option iteboolean on`
 
+### `nullelse` -- on | off, default `on`
+
+- **Symptoms:** v = NULL; if (c) v = f(x); where the source wrote v = c ? f(x) : NULL;; a null default assigned before an if without an else that the source wrote as the else arm; a pointer chosen between a call result and NULL prints as an assignment and an if.
+- **What it does:** In an optimized function, print a null pointer the compiler set before a test as the else arm of that test. An optimizing compiler lowers `p = c ? f(x) : NULL;` and `if (c) p = f(x); else p = NULL;` to a load of the null before the test and a clause that overwrites it (`xor ebp,ebp; test rdx,rdx; je L; call f; mov rbp,rax; L:`), which prints as `v = NULL; if (c) v = f(x);`. When on, `p8_structure/kuna_nullelse.rs` prints `if (c) v = f(x); else { v = NULL; }` when the condition leaf's last statement copies a zero of pointer type to a register variable, the `if` has one clause whose one statement computes the same variable from a call or an expression (a bare variable, constant or address is the select `iteregion auto` reads), and neither the test nor that statement reads the variable. The variable is a register local, so nothing in the test can observe it and assigning the null after the test computes what the two statements did. Unoptimized functions keep the order the binary records. Print-only: no p-code changes. Measured on the decbench corpus (O0, O2, O2-noinline) against off: 8 more functions structurally exact and 1 fewer (the source spelled the null `0`), 126 scores changed (O2-noinline 46 better and 13 worse, O2 25 better and 42 worse, mostly a pointer the source set to NULL before an `if`), no O0 body changed. Moving an integer zero the same way makes about 18 functions exact and 75 not, so it stays before the test; 0/675 datatest assertions moved.
+- **When to flip:** On by default: `if (a2) v3 = f(a2); else { v3 = NULL; }` rather than `v3 = NULL; if (a2) v3 = f(a2);`. Set it off when the source likely initialized the pointer before an `if` (`char *user = NULL; ... if (*s) user = strdup(s);`); the compiler emits the same code for both. An integer zero default never moves.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-nullelse
+- **Example:** `option nullelse off`
+
 ### `returndup` -- off | on | record | auto | calls, default `auto`
 
 - **Symptoms:** giant short-circuit if with comma-expression side effects merging several source early-return guards; one trailing return shared by many guard paths where the source used per-guard early returns; merged guard condition containing v = f(...) assignments inline; if (c) x = a; else x = b; return f(x); where the source called f on each path; the compiler shared one call block between two paths and the arguments became a merged variable; -O0 function prints if (c) { S } return K; where the source wrote if (!c) return K; S; return K;; -O0 void function nests its body under a negated test where the source had if (c) return;; if (a) return 0; if (b) return 0; where the source tests a or b in one guard; if (c) v = f(); else v = g(); return v; where the source returns in each arm; one guard joining two tests where the source checked each in a guard of its own; a return in each arm where the source assigned one result variable and returned it once.
@@ -1670,6 +1697,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Turn ON when a short `if` before a constant return comes out as an early return plus a duplicated return, `if (!c) return 0; f(); return 0;`, where IDA prints `if (c) f(); return 0;`. The `aggressive` preset (what `--mode auto` picks under 500 KiB) already turns it on. Leave it off to keep `returndup`'s guard-clause form for every shared constant return.
 - **Where / provenance:** P8/goto-quality · ida · structure-recovery · kuna-rettriangle
 - **Example:** `option rettriangle on`
+
+### `guardfold` -- on | off, default `on`
+
+- **Symptoms:** if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard; two guards with the same return separated by a load and an add; a limit check split from the guard before it by the statements computing its operand.
+- **What it does:** In an optimized function, fold a guard whose limit test first computes its operand into the guard before it that returns the same value: `if (a) return K; v = p->n + b; if (32 < v) return K;` prints as `if ((a) || (v = p->n + b, 32 < v)) return K;`. `returndup auto` (p8_structure/kuna_retshape.rs) already folds adjacent guards whose arms print the same bare return when the later test prints nothing in front of it; with this option the later test may print up to the `condstmts` cap of statements first, when its leaf compares one value against a constant (or tests one value's truth), calls nothing, stores nothing, reads no volatile memory, and each statement is the only write of a local variable (`kuna_retshape::pure_lead`). The statements ran only when the first test failed and have run on the fall-through path, so the folded guard is the same program. A test of two computed values, a reassigned variable or a call keeps its own guard: sources name such a value first (`iface = &cfg->interface[i]; if (iface->num <= alt) ...`). Nor does a guard that the guard after it joins, which is the head of a check of its own (an inlined validity check `if (s == NULL || s->strm != strm) return 1;`). Inert with `returndup record` or `on`, in functions `kuna_unoptimized` calls unoptimized, and for an output language without a comma operand (`--language rust` or `go` print the two guards as with `off`). Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline) against `guardfold off` in the same build, it changes 97 functions, 12 to a structurally exact match and 2 off it (one u-boot function whose source names the ops table before testing its callback); summed GED moves -37 at O2-noinline and +51 at O2, where inlined helpers and switch cases leave guards the sources wrote apart.
+- **When to flip:** On by default. Turn it off when an optimized function's source checks a limit in a guard of its own after computing the value (`len = ...; if (len > 32) return -1;`) and the folded `||` guard with a comma expression reads worse than the two guards.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-guardfold
+- **Example:** `option guardfold off`
 
 ### `tailform` -- off | on | wrap | guard | model | <n> | <void>,<value>, default `model`
 

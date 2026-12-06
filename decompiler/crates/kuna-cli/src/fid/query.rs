@@ -220,7 +220,8 @@ fn query_raw(
     let prog = bootstrap_from_raw(binary, raw.target, raw.base, addresses, raw.isa, &super::spec_roots())
         .map_err(|e| format!("bootstrap: {}", e.explain()))?;
     let (db, format) = load_database(db_path, &prog)?;
-    let listing = prog.pending_raw_listing_for_fid().map_err(|e| e.explain().to_owned())?;
+    let (listing, mode_paints) = prog.pending_raw_listing_for_fid().map_err(|e| e.explain().to_owned())?;
+    let _modes = prog.raw_mode_scope(&mode_paints);
     let lang = kuna_decomp::kuna_langfamily::language_id(&prog.arch().archid);
     let results = addresses.iter().map(|&requested| {
         let addr = prog.input_code_offset(requested).map_err(|e| e.explain().to_owned())?;

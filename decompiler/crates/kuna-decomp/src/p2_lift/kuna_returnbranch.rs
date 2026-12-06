@@ -235,48 +235,59 @@ fn transfers_control(code: OpCode) -> bool {
     )
 }
 
-/// Does the entry prefix compute a constant target for this real RETURN? Zero
-/// is not one: `move ra, zero` marks the end of a backtrace, and a function
-/// start placed on such a delay slot would otherwise turn its real return into
-/// a jump to address zero.
-pub(crate) fn computed_target(
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReturnTarget {
+    /// Reclassify the return and let jump-table recovery prove its destinations.
+    Computed,
+    /// Written exception addresses to compare with the single architectural PC sample.
+    SavedPcs([Option<u64>; 2]),
+}
+
+/// Recover a return-register target or candidate exception PCs from the entry prefix.
+/// Only an ordinary return register treats zero as a backtrace sentinel.
+pub(crate) fn return_target(
     data: &Funcdata,
     target: OpId,
     visited: &crate::flow::VisitedMap,
     mode_switch: impl Fn(u64) -> bool,
-) -> bool {
-    let Some(ret) = data.obank().get(target) else {
-        return false;
-    };
+    saved_pcs: impl Fn(&Address) -> Option<[kuna_base::space::VarnodeStorage; 2]>,
+) -> Option<ReturnTarget> {
+    let ret = data.obank().get(target)?;
     if !data.get_arch().return_branch
         || ret.code() != OpCode::CPUI_RETURN
         || ret.get_halt_type() != 0
     {
-        return false;
+        return None;
     }
-    let Some(input) = ret.get_in(0).and_then(|v| data.vbank().get(v)) else {
-        return false;
-    };
+    let input = data.vbank().get(ret.get_in(0)?)?;
     if input.is_constant()
         || data.get_override().get_flow_override(ret.get_addr())
             != crate::overrides::flow_type::NONE
     {
-        return false;
+        return None;
     }
     let mut prefix = Prefix::at_entry(data, mode_switch);
     for (i, id) in data.obank().iter_dead().take(256).enumerate() {
         let op = data.obank().get(id).expect("live raw op");
         if i == 0 && !entry_prefix_starts_at(data, visited, op.get_addr()) {
-            return false;
+            return None;
         }
         if id == target {
-            return prefix.input(id, 0).is_some_and(|to| to != 0);
+            return prefix.input(id, 0).filter(|&to| to != 0).map(|_| ReturnTarget::Computed);
+        }
+        if op.code() == OpCode::CPUI_CBRANCH && op.get_addr() == ret.get_addr() {
+            let candidates = saved_pcs(ret.get_addr())?.map(|reg| {
+                let space = reg.space?;
+                let loc = Loc(space.get_index(), reg.offset, reg.size as i32);
+                read_known(loc, space.is_big_endian(), &prefix.known)
+            });
+            return candidates.iter().any(Option::is_some).then_some(ReturnTarget::SavedPcs(candidates));
         }
         if transfers_control(op.code()) || !prefix.execute(id) {
-            return false;
+            return None;
         }
     }
-    false
+    None
 }
 
 /// The operations an edge replays: `from`'s block up to `from`, then the
@@ -543,6 +554,12 @@ mod tests {
     use kuna_base::space::{AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
     use std::rc::Rc;
 
+    fn computed_target(
+        data: &Funcdata, target: OpId, visited: &crate::flow::VisitedMap, mode_switch: impl Fn(u64) -> bool,
+    ) -> bool {
+        return_target(data, target, visited, mode_switch, |_| None).is_some()
+    }
+
     /// Every decoded instruction emitted p-code, so the first raw op is the
     /// entry's; the prefix map only matters in the tests that build one.
     fn proves(fd: &Funcdata, ret: OpId, mode_switch: impl Fn(u64) -> bool) -> bool {
@@ -652,6 +669,30 @@ mod tests {
             fd.op_set_output(op, v).unwrap();
         }
         op
+    }
+
+    #[test]
+    fn saved_pc_candidates_come_only_from_proven_register_writes() {
+        use OpCode::*;
+        for pair in [[Some(0), Some(0)], [Some(0x1020), None], [Some(0x1020), Some(0x1020)],
+                     [Some(0x1020), Some(0x1040)], [None, None]] {
+            let mut fd = function();
+            let ram = fd.get_address().get_space().unwrap().clone();
+            let regs = [0x40, 0x48].map(|offset| kuna_base::space::VarnodeStorage {
+                space: Some(ram.clone()), offset, size: 8,
+            });
+            for (reg, value) in regs.iter().zip(pair) {
+                if let Some(v) = value {
+                    emit(&mut fd, 0x1000, CPUI_COPY, Some((reg.offset, 8)), &[(true, v, 8)]);
+                }
+            }
+            emit(&mut fd, 0x1000, CPUI_CBRANCH, None, &[(true, 2, 4), (false, 0x18, 1)]);
+            let ret = emit(&mut fd, 0x1000, CPUI_RETURN, None, &[(false, 0x20, 8)]);
+            let actual = return_target(&fd, ret, &crate::flow::VisitedMap::new(),
+                                       |_| false, |_| Some(regs.clone()));
+            assert_eq!(actual, pair.iter().any(Option::is_some).then_some(ReturnTarget::SavedPcs(pair)));
+            assert!(!proves(&fd, ret, |_| false));
+        }
     }
 
     #[test]

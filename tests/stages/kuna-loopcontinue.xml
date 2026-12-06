@@ -15,6 +15,7 @@
 <symbol space="ram" offset="0x1070" name="session"/>
 </binaryimage>
 <script>
+<com>option loopexitcond off</com>
 <com>option loopcontinue off</com>
 <com>lo fu retry_server</com>
 <com>decompile</com>
