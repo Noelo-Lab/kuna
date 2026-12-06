@@ -46,6 +46,15 @@
     zero. Taken as the OR of its operands, that mask was the stack
     address's, which is now only 4-aligned, so the table kept every
     fourth case.
+
+    round16 rounds a frame address to 16 in gcc's model, whose calls keep
+    esp 16-aligned, so esp + 4 is at entry:
+
+        0x100300  push ebp; mov ebp,esp; sub esp,0x28
+        0x100306  lea eax,[esp+0x1f]; and eax,-0x10; mov [esp],eax; call use
+
+    entry - 0xd rounds down to entry - 0x1c. Upstream said entry - 0x10, and
+    reading entry + 4 as the multiple of 16 said entry - 0x14.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 5589e5575683e4e083ec208b7d0885ff89e08d750c0f44f083ec085750e8
@@ -65,6 +74,9 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
 0a7402ebbb8b45e85f5e5bc9c39029021000370210003d02100042021000
 29021000370210003d0210004202100029021000370210003d0210004202
 1000
+</bytechunk>
+<bytechunk space="ram" offset="0x100300" readonly="true">
+5589e583ec288d44241f83e0f0890424e8dbfdffffc9c3
 </bytechunk>
 </binaryimage>
 <script>
@@ -94,6 +106,10 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
   <com>lo fu statemachine</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map function r0x100300 round16</com>
+  <com>lo fu round16</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align i386 #1: a choice between an argument and a local passes the local" min="1" max="1">^  use\(&amp;v1,a\);$</stringmatch>
@@ -105,4 +121,5 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
 <stringmatch name="Stack align i386 #7: no frame is read through a masked stack pointer" min="0" max="0">0xffffffe0|0xfffffff0</stringmatch>
 <stringmatch name="Stack align i386 #8: a state loop keeps every case of its table" min="12" max="12">^ *case (0x)?[0-9a-f]+:$</stringmatch>
 <stringmatch name="Stack align i386 #9: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
+<stringmatch name="Stack align i386 #10: a rounding to 16 lands where gcc's calls put it" min="1" max="1">^  char v1 \[24\]; // stack - 0x1c$</stringmatch>
 </decompilertest>

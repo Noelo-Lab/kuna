@@ -149,7 +149,8 @@ pub(crate) fn fold_frame_and(
         }
         FrameAnd::Fold(c & mask)
     } else if align <= known {
-        FrameAnd::Fold((c.wrapping_add(push) & mask).wrapping_sub(push) & full)
+        // sp = -push modulo `align`.
+        FrameAnd::Fold((c.wrapping_sub(push) & mask).wrapping_add(push) & full)
     } else {
         FrameAnd::Keep
     }
@@ -159,20 +160,18 @@ pub(crate) fn fold_frame_and(
 /// frame offset; clearing a stack address's low byte sets a byte register.
 const MAX_OBJECT_ALIGN: uintb = 128;
 
-/// The pad that rounds a frame address up, `-(sp + c) & (A - 1)` with `vn` the
-/// negated address and `low` the mask, as [`fold_frame_and`] reads the frame
-/// at a constant offset: exact where the ABI fixes the bits, else with `sp`
-/// read as upstream did, so the rounded address stays inside its object.
+/// The low bits of a frame address that round it, `(sp + c) & (A - 1)` to
+/// round down or `-(sp + c) & (A - 1)` to round up, with `vn` the address or
+/// its negation and `low` the mask, as [`fold_frame_and`] reads the frame at a
+/// constant offset: exact where the ABI fixes the bits, else with `sp` read as
+/// upstream did, so the rounded address stays inside its object.
 pub(crate) fn frame_pad(data: &Funcdata, vn: VarnodeId, low: uintb) -> Option<uintb> {
     let align = low.checked_add(1).filter(|a| a.is_power_of_two() && *a > 1)?;
     let (coef, c) = linear_in_sp(data, vn, 8)?;
-    if coef != -1 {
-        return None;
-    }
     let size = data.vbank().get(vn)?.get_size();
     let push = data.get_arch().stack_entry_push;
     let known = if push != 0 { CALL_ALIGN } else { entry_alignment(data, size) };
-    // -sp + c with sp = -push modulo `known`, or 0 under the upstream reading.
+    // sp = -push modulo `known`, or 0 under the upstream reading.
     let sp_low = if frame_realigned(data) {
         0
     } else if align <= known {
@@ -182,11 +181,12 @@ pub(crate) fn frame_pad(data: &Funcdata, vn: VarnodeId, low: uintb) -> Option<ui
     } else {
         return None;
     };
-    Some(sp_low.wrapping_neg().wrapping_add(c) & low)
+    let sp_term = if coef < 0 { sp_low.wrapping_neg() } else { sp_low };
+    Some(sp_term.wrapping_add(c) & low)
 }
 
 /// `vn` as `coef * sp + c` with `coef` 1 or -1 and `sp` the stack-pointer
-/// input, through copies, constant offsets and negation.
+/// input, through copies, low parts, constant offsets and negation.
 fn linear_in_sp(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<(i8, uintb)> {
     let v = data.vbank().get(vn)?;
     if v.is_input() && v.is_spacebase() {
@@ -203,6 +203,10 @@ fn linear_in_sp(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<(i8, uintb
     let neg = |(coef, c): (i8, uintb)| (-coef, c.wrapping_neg() & full);
     match op.code() {
         OpCode::CPUI_COPY => linear_in_sp(data, op.get_in(0)?, depth - 1),
+        // The low bytes keep the residue.
+        OpCode::CPUI_SUBPIECE if konst(1) == Some(0) => {
+            linear_in_sp(data, op.get_in(0)?, depth - 1).map(|(coef, c)| (coef, c & full))
+        }
         OpCode::CPUI_INT_2COMP => linear_in_sp(data, op.get_in(0)?, depth - 1).map(neg),
         OpCode::CPUI_INT_MULT if konst(1) == Some(full) => linear_in_sp(data, op.get_in(0)?, depth - 1).map(neg),
         OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {

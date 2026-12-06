@@ -82,6 +82,16 @@
     Go's internal ABI keeps rsp only 8-aligned, so with sourcelang go the
     rounding reads as upstream did (entry - 0x40), and as the C ABI puts it
     (entry - 0x38) otherwise.
+
+    padup and paddown are MSVC's pads (libcrypto-3-x64) in 32-bit registers:
+
+        0x100720  sub rsp,0x48; lea rax,[rsp+0x10]; neg rax; and eax,0xf
+        0x10072f  lea rcx,[rsp+0x10]; add rcx,rax       ; up to 16
+        0x100760  sub rsp,0x88; lea rax,[rsp+0x8]; and eax,0x3f
+        0x10076f  lea rcx,[rsp+0x48]; sub rcx,rax       ; down to 64
+
+    The pad to 16 is exact (entry - 0x38), and the one to 64 lands as
+    upstream read it (entry - 0x80), as the rounding by an AND does.
 -->
 <bytechunk space="ram" offset="0x100000">
 554889e55350b8ff010000480347184883c840482540feffff4889e14889
@@ -121,6 +131,9 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 </bytechunk>
 <bytechunk space="ram" offset="0x100700">
 4883ec48488d7c24174883e7f0e88ef9ffff4883c448c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100720">
+4883ec48488d44241048f7d883e00f488d4c24104801c14889cfe861f9ffff4883c448c3cccccccccccccccccccccccccccccccccccccccccccccccccccccccc4881ec88000000488d44240883e03f488d4c24484829c14889cfe821f9ffff4881c488000000c3
 </bytechunk>
 </binaryimage>
 <script>
@@ -172,6 +185,14 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   <com>decompile</com>
   <com>print C</com>
   <com>option sourcelang auto</com>
+  <com>map function r0x100720 padup</com>
+  <com>map function r0x100760 paddown</com>
+  <com>lo fu padup</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu paddown</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
@@ -188,8 +209,22 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 <stringmatch name="Stack align buffer #13: an alloca rounded to 16 keeps its pointer's type" min="1" max="1">^[a-z0-9 ]+ salloca\(char \*[a-z0-9]+,</stringmatch>
 <stringmatch name="Stack align buffer #14: the ABI's rounding to 16 is folded" min="0" max="0">0xfffffffffffffff0</stringmatch>
 <stringmatch name="Stack align buffer #15: the rounded alloca lands where the machine puts it" min="1" max="1">^  int8 v1; // rax \| stack - 0x38$</stringmatch>
-<stringmatch name="Stack align buffer #16: a C function's rounding lands where the C ABI puts it" min="1" max="1">^  char v1 \[56\]; // stack - 0x38$</stringmatch>
-<stringmatch name="Stack align buffer #17: Go's 8-aligned stack reads as upstream" min="1" max="1">^  char v1 \[64\]; // stack - 0x40$</stringmatch>
+<stringmatch name="Stack align buffer #16: a C function's rounding lands where the C ABI puts it" min="1" max="1">^void goalign\(.*\)
+\{
+  char v1 \[56\]; // stack - 0x38$</stringmatch>
+<stringmatch name="Stack align buffer #17: Go's 8-aligned stack reads as upstream" min="1" max="1">^void goalign\(.*\)
+\{
+  char v1 \[64\]; // stack - 0x40$</stringmatch>
+<stringmatch name="Stack align buffer #18: a pad to 16 in a 32-bit register folds exactly" min="1" max="1">^void padup\(.*\)
+\{
+  char v1 \[56\]; // stack - 0x38
+  
+  use\(v1,a1\);$</stringmatch>
+<stringmatch name="Stack align buffer #19: a pad down to 64 folds as upstream read it" min="1" max="1">^void paddown\(.*\)
+\{
+  char v1 \[64\]; // stack - 0x40
+  
+  use\(v1,a1\);$</stringmatch>
 <stringmatch name="Stack align buffer #4: the realigned frame keeps its local" min="1" max="1">^  char v1 \[5\]; // stack - 0xc0$</stringmatch>
 <stringmatch name="Stack align buffer #5: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
 </decompilertest>

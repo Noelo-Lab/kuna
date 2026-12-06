@@ -176,7 +176,10 @@ The x86-64 file's `salloca` rounds a constant `alloca(16)` with
 `and rbx,-16`, which x86-64's 16-aligned calls make exact: the struct stays
 typed at `stack - 0x38`. Its `goalign` makes the same rounding twice: as
 C it lands at `stack - 0x38`, and under `option sourcelang go`, whose stack is
-only 8-aligned, at upstream's `stack - 0x40`. The Thumb file's `big` is gcc's `_Alignas(32)` array
+only 8-aligned, at upstream's `stack - 0x40`. `padup` and `paddown` are
+MSVC's pads computed in `eax` (`neg rax; and eax,0xf` and `and eax,0x3f`),
+which fold like the rounding by an AND. The i386 file's `round16` rounds to
+16 from gcc's `esp + 4` at entry. The Thumb file's `big` is gcc's `_Alignas(32)` array
 at a constant offset, rounded inside 31 spare bytes: it stays one `int4 [68]`
 local, not a smaller one read through `& 0xffffffe0`.
 
