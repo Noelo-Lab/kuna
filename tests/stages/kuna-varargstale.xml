@@ -3,8 +3,9 @@
 <!--
     kuna review testcase: once every pop in a MinGW i386 function is right, a
     variadic call's slots past its named parameters line up with an earlier
-    call's arguments, and a register popped to free a call's argument holds
-    that argument (kuna_varargstale, kuna_retpushedhalf; always on).
+    call's arguments, and a register popped to free stack space holds what
+    the slot held (kuna_varargstale, kuna_retpushedhalf,
+    kuna_returnuncomputed; always on).
 
     Issue:      kuna PR 1928 review - with the declared callees' pops taken
                 from their returns, lua's luaL_error lost "too many upvalues"
@@ -12,17 +13,25 @@
                 luaO_pushfstring and lua_pushfstring read an earlier call's
                 argument as an extra one, and an old-MinGW C++ function that
                 frees its call's argument with `pop edx` returned
-                CONCAT44(this,this).
+                CONCAT44(this,this), as did lua's check_next1 and
+                finishpcall at -Os. A wine TRACE("%p, %p\n",iface,stream)
+                printed its two pointers as one CONCAT44 once a later
+                double joined their slots.
     Stage:      P3 heritage (`p3_dataflow/heritage.rs`
                 guard_vararg_tail_input), P4 ActionActiveParam
-                (`p4_calls/kuna_varargstale.rs` stale), P4 output prototype
-                (`p4_calls/kuna_retpushedhalf.rs` is_cleanup_pop).
+                (`p4_calls/kuna_varargstale.rs` stale), P4 ActionParamDouble
+                (`p4_calls/kuna_varargstale.rs` split_tail_pieces), P4 output
+                prototype (`p4_calls/kuna_retpushedhalf.rs` is_cleanup_pop,
+                `p4_calls/kuna_returnuncomputed.rs` argument_slot).
     P0 assert:  none (a correctness fix).
 
     dwarfpop_vararg_pe_i386.exe (MinGW GCC 15.2.0 -O2 -g, source and build
-    line in dwarfpop_vararg_pe_i386.c): setfuncs (0x4012d0), errorfb
-    (0x401000) and lexerror (0x4010d0), both -O0, and conv (0x40116a),
-    assembly without debug information.
+    line in dwarfpop_vararg_pe_i386.c): setfuncs (0x401310), errorfb
+    (0x401000) and lexerror (0x4010d0), both -O0, conv (0x40116a),
+    assembly without debug information, next1 (0x401184) and pcallk
+    (0x4011ab), assembly that pops its last call's argument slot into EDX
+    in the epilogue, and tempo (0x401470), whose two pointers sit in the
+    slots its next call writes a double across.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -33,7 +42,7 @@ c3
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/dwarfpop_vararg_pe_i386.exe</com>
   <com>read symbols</com>
-  <com>load addr 0x4012d0</com>
+  <com>load addr 0x401310</com>
   <com>decompile</com>
   <com>print C</com>
   <com>load addr 0x401000</com>
@@ -45,6 +54,15 @@ c3
   <com>load addr 0x40116a</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load addr 0x401184</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4011ab</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401470</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="VARARGSTALE #1: error keeps the argument written over the earlier double" min="1" max="1">_error\(L,"stack overflow \(%s\)","too many upvalues"\);</stringmatch>
@@ -53,4 +71,8 @@ c3
 <stringmatch name="VARARGSTALE #4: the second call does not take the first call's msg" min="1" max="1">_pushfstring\(ls,"%s near %s",v1,_txttoken\(ls,token\)\);</stringmatch>
 <stringmatch name="VARARGSTALE #5: the popped argument is not a returned half" min="0" max="0">CONCAT44</stringmatch>
 <stringmatch name="VARARGSTALE #6: conv returns its pointer" min="1" max="1">str \* _conv\(str \*a0\)</stringmatch>
+<stringmatch name="VARARGSTALE #7: two pointers in slots a later double spans stay two" min="1" max="1">_trace\(L,"%p, %p\\n",iface,stream\);</stringmatch>
+<stringmatch name="VARARGSTALE #8: the double written whole stays one argument" min="1" max="1">_trace\(L," - dblTempo = %g\\n",\*t\);</stringmatch>
+<stringmatch name="VARARGSTALE #9: a slot read back after its call's return is no returned half" min="1" max="1">unsigned int _next1\(</stringmatch>
+<stringmatch name="VARARGSTALE #10: an epilogue pop that frees the frame is no returned half" min="1" max="1">int4 _pcallk\(state \*a0</stringmatch>
 </decompilertest>

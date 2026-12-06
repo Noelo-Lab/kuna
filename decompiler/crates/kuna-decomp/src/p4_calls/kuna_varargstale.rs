@@ -177,3 +177,65 @@ pub fn stale(data: &Funcdata, vn: VarnodeId) -> bool {
     }
     false
 }
+
+/// Split each variadic tail trial that heritage joined across slots back into
+/// the slot-sized pieces the caller wrote, the first arm of upstream
+/// `ActionParamDouble` (`coreaction.cc:1641`) for the tail of a locked
+/// variadic call: a trial wider than a slot, past the named parameters, whose
+/// value is a PIECE splits at the low piece. Another call's `double` written
+/// over two slots joins them into one range, and without the split the two
+/// pointers wine's `TRACE("%p, %p\n",iface,stream)` passes print as one
+/// `CONCAT44`. A value written whole (a `double` stored with `fstp`) is no
+/// PIECE and stays one argument. Only in a function whose every pop is exact.
+pub fn split_tail_pieces(data: &mut Funcdata) -> int4 {
+    let mut count = 0;
+    let mut exact: Option<bool> = None;
+    for i in 0..data.num_calls() {
+        let fc = data.get_call_specs(i);
+        if !fc.is_input_active() || !fc.is_dotdotdot() || !fc.proto().is_input_locked() {
+            continue;
+        }
+        let Some(end) = named_end(data, fc) else { continue };
+        let op = fc.get_op();
+        let mut j = 0;
+        while j < data.get_call_specs(i).active_input().get_num_trials() {
+            let t = data.get_call_specs(i).active_input().get_trial(j);
+            let (addr, size, slot) = (t.get_address().clone(), t.get_size(), t.get_slot());
+            let skip = t.is_checked() || t.is_unref();
+            j += 1;
+            let Some(spc) = addr.get_space() else { continue };
+            let width = spc.get_addr_size() as int4;
+            let start = signed(spc, addr.get_offset());
+            if skip
+                || spc.get_type() != spacetype::IPTR_SPACEBASE
+                || spc.is_big_endian()
+                || width <= 0
+                || size <= width
+                || start < end
+                || start.rem_euclid(width as i64) != 0
+            {
+                continue;
+            }
+            let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)) else { continue };
+            let Some(def) = data.vbank().get(vn).and_then(|v| v.get_def()) else { continue };
+            let Some(piece) = data.obank().get(def).filter(|o| o.code() == OpCode::CPUI_PIECE) else { continue };
+            let (Some(most), Some(least)) = (piece.get_in(0), piece.get_in(1)) else { continue };
+            let Some(split) = data.vbank().get(least).map(|v| v.get_size()) else { continue };
+            if split % width != 0 || !data.get_call_specs(i).proto().check_input_split(&addr, size, split) {
+                continue;
+            }
+            if !*exact.get_or_insert_with(|| crate::p4_calls::kuna_calleeprotostack::every_pop_exact(data)) {
+                return count;
+            }
+            if data.get_call_specs_mut(i).get_active_input().split_trial(j - 1, split).is_err() {
+                continue;
+            }
+            let _ = data.op_insert_input(op, least, slot);
+            let _ = data.op_set_input(op, most, slot + 1);
+            count += 1;
+            // Look at the low piece again: it may join pieces of its own.
+            j -= 1;
+        }
+    }
+    count
+}

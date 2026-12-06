@@ -510,8 +510,11 @@ every pop is right. `setfuncs` keeps `error`'s argument written over the
 `double` an earlier call took, `errorfb` and `lexerror` (both -O0) give each
 variadic call only the arguments their formats take instead of an earlier
 call's, and `conv`, which frees its call's argument with `pop edx`, returns
-its pointer instead of `CONCAT44`. All six assertions fail without the three
-guards.
+its pointer instead of `CONCAT44`, as do `next1` and `pcallk`, whose epilogue
+pops their last call's argument slot into EDX. `tempo` passes the variadic
+`trace` two pointers in slots its next call writes a `double` across; they stay
+two arguments and the `double` stays one. Every assertion but the eighth, which
+pins the `double`, fails without the guards.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the

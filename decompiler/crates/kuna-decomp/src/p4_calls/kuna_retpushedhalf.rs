@@ -92,8 +92,8 @@ pub struct PushedRegisters {
     popped: Vec<(RegLoc, u64)>,
     /// Registers an instruction that is not a pop writes.
     written_plain: Vec<RegLoc>,
-    /// The fall-through addresses of the call instructions.
-    after_calls: Vec<u64>,
+    /// The fall-through addresses of the instructions that push a value.
+    after_pushes: Vec<u64>,
 }
 
 /// Do two register locations overlap?
@@ -110,23 +110,25 @@ impl PushedRegisters {
             && !self.written.iter().any(|w| overlaps(w, &probe))
     }
 
-    /// Is `addr`/`size` a register the function writes only with pops that
-    /// directly follow a call, and never pushes? Such a pop (`call f; pop edx`)
-    /// frees the call's outgoing argument, so the register holds that argument,
-    /// not a value the function returns in it.
+    /// Is `addr`/`size` a register the function writes only with pops, none
+    /// directly after a push, and never pushes? Such a pop frees stack space:
+    /// GCC's `call f; pop edx` frees the call's argument and `-Os`'s
+    /// `pop edx; pop ecx` before `ret` frees the frame, so the register holds
+    /// whatever the slot held, not a value the function returns in it. A
+    /// `push 1; pop eax` sets its register and is not one.
     pub fn is_cleanup_pop(&self, addr: &Address, size: i32) -> bool {
         let Some(sp) = addr.get_space() else { return false };
         let probe: RegLoc = (sp.get_index(), addr.get_offset(), size);
         let mut pops = self.popped.iter().filter(|(p, _)| overlaps(p, &probe)).peekable();
         pops.peek().is_some()
-            && pops.all(|(_, at)| self.after_calls.contains(at))
+            && pops.all(|(_, at)| !self.after_pushes.contains(at))
             && !self.written_plain.iter().any(|w| overlaps(w, &probe))
             && !self.saved.iter().any(|s| overlaps(s, &probe))
     }
 
-    /// Record that a call instruction falls through to `at`.
-    pub fn note_call_fallthrough(&mut self, at: u64) {
-        self.after_calls.push(at);
+    /// Record that an instruction that pushes a value falls through to `at`.
+    pub fn note_push_fallthrough(&mut self, at: u64) {
+        self.after_pushes.push(at);
     }
 }
 
@@ -210,6 +212,22 @@ fn popped_register(data: &Funcdata, ops: &[OpId], sploc: &RegLoc) -> Option<RegL
             .then(|| o.get_out().and_then(|v| reg_loc(data, v)))
             .flatten()
     })
+}
+
+/// Do the ops of one machine instruction push a value: store through the
+/// stack pointer and move it, without being a call (whose store is the
+/// return address)?
+pub fn pushes_value(data: &Funcdata, ops: &[OpId]) -> bool {
+    let Some(stackspc) = data.get_arch().manage().get_stack_space().cloned() else { return false };
+    let Ok(spreg) = stackspc.get_spacebase(0) else { return false };
+    let Some(spspace) = spreg.space.as_ref() else { return false };
+    let sploc: RegLoc = (spspace.get_index(), spreg.offset, spreg.size as i32);
+    let ops: Vec<_> = ops.iter().filter_map(|&o| data.obank().get(o)).collect();
+    !ops.iter().any(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+        && ops.iter().any(|o| {
+            o.code() == OpCode::CPUI_STORE && o.get_in(1).and_then(|p| reg_loc(data, p)) == Some(sploc)
+        })
+        && ops.iter().any(|o| o.get_out().and_then(|v| reg_loc(data, v)) == Some(sploc))
 }
 
 /// Record what the ops just emitted for one machine instruction say about

@@ -5360,7 +5360,14 @@ whole slot past the named ones, the SUBPIECE of the range
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/heritage.rs
 (guard_vararg_tail_input)`). Without it `luaL_error(L,"stack overflow
 (%s)",msg)` after `luaL_checkversion_(L,502.0)` lost `msg`, which overlaps the
-`double`'s upper half.
+`double`'s upper half. The same join leaves a tail trial wider than a slot when the
+range lies wholly past the named parameters. `ActionParamDouble` splits such a
+trial at its low piece when its value is a PIECE of what the caller wrote
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs
+(split_tail_pieces)`), the first arm of upstream `ActionParamDouble` limited to
+a locked variadic call's tail: wine's `TRACE("%p, %p\n",iface,stream)`
+printed the two pointers as one `CONCAT44` once a later call's `double` joined
+their slots. A `double` stored whole is no PIECE and stays one argument.
 
 The same park is read a second time, at de-indirection. `ActionDefaultParams`
 runs once at the head of the function, when a `call dword ptr [IAT slot]` is
@@ -6542,17 +6549,22 @@ purely to preserve it across a call and pops it into a *different* register that
 it then returns; nothing local distinguishes that from the alignment idiom, and
 this rule reads it as maintenance.
 
-The same record holds the registers the function writes only with a pop that
-directly follows a call and never pushes
+The same record holds the registers the function writes only with pops, none
+directly after a push, and never pushes
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_retpushedhalf.rs
-(is_cleanup_pop)`). GCC frees a four-byte argument with `call f; pop edx`, so
-the register holds that argument; a returned half in such a register is not
-placed (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_returnuncomputed.rs
+(is_cleanup_pop)`). Such a pop frees stack space: GCC frees a four-byte argument
+with `call f; pop edx`, and `-Os` frees its frame with `pop edx; pop ecx` before
+`ret`, so the register holds whatever the slot held. A returned high half in
+such a register is not placed, and neither is one read back from a stack slot
+that some call in the function takes as a named stack parameter, which the
+callee owns (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_returnuncomputed.rs
 (strip_uncomputed_return_piece)`). An old MinGW
 `std::messages::_M_convert_from_char` calls `std::string::string(this)`, pops
 `edx` and returns `this` in `eax`; once the constructor's pop is right, the
 popped `edx` is `this` as well and the function returned `CONCAT44(this,this)`
-as an `unsigned long long`. MSVC's `push 1; pop eax` follows no call and keeps
+as an `unsigned long long`. lua's regparm `check_next1`, whose `edx` is also
+written before the call, popped the slot that held `luaZ_fill(z)`'s argument
+and returned `CONCAT44(z,1)`. A `push 1; pop edx` sets its register and keeps
 its value.
 
 #### (kuna) The register an epilogue pops to release the frame (`kuna_epiloguepop.rs`)

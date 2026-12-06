@@ -2991,14 +2991,18 @@ recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
 
 ### `dwarfpop_vararg_pe_i386.exe` — variadic slots and a cleanup pop once every pop is right
 
-`dwarfpop_vararg_pe_i386.exe` (13,476 bytes, PE32/i386 with DWARF, SHA-256
-`95ffd630e1868d978b1741a8e18d0fbd6de0731a575ad8a0f7a27d570168a328`) is built from
+`dwarfpop_vararg_pe_i386.exe` (14,734 bytes, PE32/i386 with DWARF, SHA-256
+`b2d69ae33a69f19b26840e6fc5958e0006e6b8a98876eb720e75dd721829ac93`) is built from
 `dwarfpop_vararg_pe_i386.c` with MinGW-w64 GCC 15.2.0 (build line in the source).
-`setfuncs`@`0x4012d0` passes `checkversion` a `double` across two outgoing slots and then
+`setfuncs`@`0x401310` passes `checkversion` a `double` across two outgoing slots and then
 the variadic `error` an argument in the upper one. `errorfb`@`0x401000` and
 `lexerror`@`0x4010d0` (both `-O0`) leave an earlier call's argument in a slot a later
 `pushfstring` does not use. `conv`@`0x40116a` is assembly without debug information that
-calls `ctor`, frees its argument with `pop edx` and returns its own in EAX. Used by
+calls `ctor`, frees its argument with `pop edx` and returns its own in EAX.
+`next1`@`0x401184` (regparm, like lua's `check_next1`) and `pcallk`@`0x4011ab`
+(like lua's `finishpcall`) are assembly too: their epilogue's `pop edx` frees the
+slot that held their last call's argument. `tempo`@`0x401470` passes the variadic
+`trace` two pointers in the slots its next call writes a `double` across. Used by
 `tests/stages/kuna-varargstale.xml`.
 
 ### `dwarfpop_settle_pe_i386.exe` — declared MinGW callees among guessed pops

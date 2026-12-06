@@ -3,7 +3,10 @@
    two outgoing slots and then error's variadic argument in the upper one;
    errorfb and lexerror (-O0) leave an earlier call's argument in a slot a
    later variadic call does not use; conv (assembly, no debug information)
-   frees ctor's argument with `pop edx` and returns its own in EAX.
+   frees ctor's argument with `pop edx` and returns its own in EAX; tempo
+   passes trace two pointers in the slots its second call writes a double
+   across; next1 and pcallk (assembly) pop into EDX the slot that held their
+   last call's argument.
 
    Build (MinGW-w64 GCC 15.2.0): i686-w64-mingw32-gcc -O2 -g -fno-inline
           -nostdlib -Wl,-e,__start -o dwarfpop_vararg_pe_i386.exe
@@ -134,6 +137,77 @@ __asm__(".text\n"
         "  ret $4\n");
 struct str *conv(struct str *ret);
 
+__attribute__((noinline, noclone)) int fill(struct state *z)
+{
+    return z->top++;
+}
+
+__attribute__((noinline, noclone)) int gettop(struct state *L)
+{
+    return L->top;
+}
+
+/* next1(ls, c), regparm(2) like lua's check_next1: frees fill's argument with
+   the `pop edx` that also frees its frame. */
+__asm__(".text\n"
+        ".globl _next1\n"
+        "_next1:\n"
+        "  cmp %edx,(%eax)\n"
+        "  jne 1f\n"
+        "  push %ebp\n"
+        "  mov %esp,%ebp\n"
+        "  push %ebx\n"
+        "  mov %eax,%ebx\n"
+        "  push %ecx\n"
+        "  mov 0x108(%eax),%eax\n"
+        "  mov %eax,(%esp)\n"
+        "  call _fill\n"
+        "  mov %eax,(%ebx)\n"
+        "  mov $1,%eax\n"
+        "  pop %edx\n"
+        "  pop %ebx\n"
+        "  pop %ebp\n"
+        "  ret\n"
+        "1:\n"
+        "  xor %eax,%eax\n"
+        "  ret\n");
+int __attribute__((regparm(2))) next1(struct state *ls, int c);
+
+/* pcallk(L, status, extra), like lua's finishpcall: `pop edx; pop ecx`
+   free the frame after the last call's argument was written there. */
+__asm__(".text\n"
+        ".globl _pcallk\n"
+        "_pcallk:\n"
+        "  push %ebp\n"
+        "  mov %esp,%ebp\n"
+        "  push %ebx\n"
+        "  sub $8,%esp\n"
+        "  mov 8(%ebp),%ebx\n"
+        "  mov %ebx,(%esp)\n"
+        "  call _gettop\n"
+        "  sub 0x10(%ebp),%eax\n"
+        "  pop %edx\n"
+        "  pop %ecx\n"
+        "  pop %ebx\n"
+        "  pop %ebp\n"
+        "  ret\n");
+int pcallk(struct state *L, int status, int extra);
+
+__attribute__((noinline, noclone)) void trace(struct state *L, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    pushvfstring(L, fmt, ap);
+    va_end(ap);
+}
+
+void tempo(struct state *L, void *iface, void *stream, const double *t)
+{
+    trace(L, "%p, %p\n", iface, stream);
+    trace(L, " - dblTempo = %g\n", *t);
+    sink = L->top;
+}
+
 static const struct reg regs[] = { { "f", 0 }, { 0, 0 } };
 
 void _start(void)
@@ -145,4 +219,7 @@ void _start(void)
     errorfb(&L, &ar);
     lexerror(&L, "bad", 300);
     sink = conv(&s)->n;
+    static const double t = 120.0;
+    tempo(&L, &ar, &s, &t);
+    sink = next1(&L, 3) + pcallk(&L, 1, 2);
 }
