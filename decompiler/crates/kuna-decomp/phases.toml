@@ -2810,6 +2810,28 @@ tier = "transform"
 symptoms = "a call before a by-value struct copy prints with no arguments and the pushed values appear as stray local stores|a pushed return address appears as a local store before a call|an inner this-only call takes an argument pushed for the outer virtual call after it|the outer call after an inner call is missing its last stack argument|an indirect or import call takes a trailing argument that is a local of its caller (the /GS cookie, a zero-initialised buffer)"
 
 [[settable]]
+option = "retpop"
+values = "on|off"
+default = "off"
+destructive = true
+phase = "P4"
+subphase = "extrapop"
+strength = "HARD"
+rewind = "P4"
+issue = "GH-1888"
+summary = "On x86-32 under a model that leaves the callee's pop unknown (the x86 Windows models), take a direct callee's pop from the constant its returns add (ret 4) where the walk that proves pops (kuna_calleepurge) cannot place the stack pointer at those returns, because a call through a pointer or into an import comes first. Every return the walk reaches must add the same constant, every path must have been followed, and no path may have run into int3 padding or fallen through into another known function. Such a pop settles a function only once every call in it has a stated, proven or return-stated pop, and not where a direct call's callee pops above its return address while the caller removes more right after the call (Delphi frame links, GCC before 4.7 sret). Default off: the pops it states are right, but the right offsets drop arguments the solver's guessed offsets keep. In a GCC SjLj function the stack pointer the unwind context stores makes every argument slot at the frame bottom an alias, and in an MSVC function that passes a double the double's 8-byte slots absorb other calls' 4-byte arguments. Inert on every other target."
+use_when = "Turn on for x86-32 Windows code (MSVC /O2 without a frame pointer, clang-cl) when a call to a __stdcall or __thiscall callee that itself calls through a pointer or an import before its ret N is followed by reads of the caller's own parameters or locals one slot low: a function returns its first parameter where the code returns its second, or a by-value block is copied from the return address. Leave it off for GCC SjLj (MinGW C++) code, for Delphi code and for MSVC functions that pass double arguments, where it drops arguments the default prints."
+example = "option retpop on"
+live_field = "kuna_retpop"
+live_true = "on"
+live_false = "off"
+source_decompiler = "ghidra"
+inspiration = "PR #1888: retpop_pe_i386.exe guess (push [esp+4]; call [ptr]; add esp,4; ret 4) and byvalreuse_pe_i386.exe unsettled; Ghidra's function purge analysis, which records each function's purge from its RET n"
+change_kind = "opt-in-tool"
+tier = "transform"
+symptoms = "a function returns its first parameter where the code returns its second after a call to a __stdcall callee that calls through a pointer|a by-value block is copied from the return address after such a call|a parameter read after such a call reads the slot below it"
+
+[[settable]]
 option = "passthrough"
 values = "on|off|bodies"
 default = "bodies"

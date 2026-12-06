@@ -26,7 +26,10 @@
 //! address: every reached return must pop the same, the walk must have
 //! followed every path, and no path may have run into a software interrupt or
 //! fallen through into another known function, where a return read past a call
-//! that does not return could be another function's.
+//! that does not return could be another function's. That pop is recorded only
+//! under `option retpop on` (default off): the right offsets it gives drop
+//! arguments that the solver's guessed ones keep, where a stored stack pointer
+//! (GCC SjLj) or a double's 8-byte slot sits on the outgoing arguments.
 //!
 //! The CRT helpers that move their caller's stack (`_chkstk`/`_alloca_probe`,
 //! `__SEH_prolog4`/`__SEH_epilog4`, `__EH_prolog3`/`__EH_epilog3`) return with

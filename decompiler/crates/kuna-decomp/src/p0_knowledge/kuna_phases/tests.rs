@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_261() {
-    assert_eq!(kuna_num_settables(), 261);
-    assert_eq!(SETTABLE_TABLE.len(), 261);
+fn settable_count_is_262() {
+    assert_eq!(kuna_num_settables(), 262);
+    assert_eq!(SETTABLE_TABLE.len(), 262);
 }
 
 #[test]
-fn tier_counts_are_52_core_143_transform_66_analysis() {
+fn tier_counts_are_52_core_144_transform_66_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_52_core_143_transform_66_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (52, 143, 66));
+    assert_eq!((core, transform, analysis), (52, 144, 66));
 }
 
 #[test]
@@ -941,7 +941,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `nullelse` (live_field = null_else).
     // +1 for `stackalloc` (live_field = stack_alloc).
     // +1 for `storesink` (live_field = store_sink).
-    assert_eq!(with_live, 95);
+    // +1 for `retpop` (live_field = kuna_retpop).
+    assert_eq!(with_live, 96);
 }
 
 #[test]
@@ -1213,7 +1214,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `guardfold`; its P8 row sits after `rettriangle`.
     // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
     // +1 for `storesink`; its P8 row sits before `iteboolean`.
-    assert_eq!(json.matches("},\n").count(), 260);
+    assert_eq!(json.matches("},\n").count(), 261);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

@@ -407,6 +407,7 @@ kuna_options! { self, p1;
         self.kuna_calleeargs = val;
         Ok(msg)
     },
+    "retpop" => on_off!(kuna_retpop, "Callee pops stated by their returns' constants"),
     "argclobber" => {
         let (val, msg) = crate::p4_calls::kuna_argclobber::OptionArgClobber.apply(p1)?;
         self.arg_clobber = val;

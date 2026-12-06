@@ -2976,7 +2976,7 @@ before its block for `take`, and `unsettled`@`0x4012c0` calls the `__stdcall`
 `guess`@`0x4012f0` (`ret 4`, through a pointer, which the walk cannot settle) before its
 block for `take`. Source and recipe in `byvalreuse_pe_i386.s`: clang 17 and lld-link 17 (the
 `swift:6.0-jammy` Docker image ships both) reproduce it byte for byte; Ubuntu's clang 14
-does not. Used by `tests/stages/kuna-repframecopy.xml` (#14-#21).
+does not. Used by `tests/stages/kuna-repframecopy.xml` (#14-#22).
 
 ### `retpop_pe_i386.exe` — a `__stdcall` callee whose `ret 4` is its only pop evidence
 
@@ -2987,7 +2987,7 @@ that argument itself (`add esp,4`), so the purge walk cannot place the stack poi
 its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 `twice`@`0x401050` calls `guess` twice and returns its second parameter. Source and
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
-`tests/stages/kuna-calleepurge.xml` (#11-#12).
+`tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
 
 ### `vcmp_carry_a32.o` — ARM conditions on the carry after `vcmp`
 
