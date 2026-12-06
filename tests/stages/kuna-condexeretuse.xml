@@ -31,15 +31,20 @@
     reaches it: skipping the STORE and the RETURN there would pass the walk
     with nothing checked, and all three must keep void too.
 
+    getv and getvt add a global to r0 (movw r1,#0x2000; movt r1,#0x10;
+    ldr r1,[r1]; add r0,r0,r1; bx lr), so what reaches them in r0 is an
+    argument they read. A callee that overwrote r0 would take none, and
+    differ and compl would return its result (kuna_preparedreturn.rs).
+
     Stage / sub-stage: P4 "output-prototype".
 -->
 <bytechunk space="ram" offset="0x100000">
 000050e30700a0031eff2f01190000ea000050e30700a0030010a0031eff2f01
 140000ea00482de9120000eb000050e30300a0030088bd080048bde80d0000ea
 000050e30700a003000051e31eff2f01080000ea000050e30700a00300008105
-1eff2f01030000ea000050e30700a0031eff2f11ffffffea000002e3100040e3
-000090e5800080e01eff2fe1002804bf0720704700f000b842f20000c0f21000
-006800eb40007047000050e30700a0030100000a000081e51eff2fe1feffffea
+1eff2f01030000ea000050e30700a0031eff2f11ffffffea001002e3101040e3
+001091e5010080e01eff2fe1002804bf0720704700f000b842f20001c0f21001
+09680844704700bf000050e30700a0030100000a000081e51eff2fe1feffffea
 000050e30700a0030100000b000081e51eff2fe1feffffea002804bf072000f0
 02f808607047fee7
 </bytechunk>
