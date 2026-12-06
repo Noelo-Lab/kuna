@@ -2427,7 +2427,8 @@ mod tests {
         // and kuna-mipsimportdecl / a linked MIPS call site identifies its import's declaration
         // and kuna-loopexitcond / the exit tests that open a loop print as its condition (option loopexitcond)
         // and kuna-nullelse / a null default set before a test prints as its else arm (option nullelse)
-        assert_eq!(count, 1040, "corpus file count drifted");
+        // and the N64 and N32 Octeon exception PC regressions
+        assert_eq!(count, 1042, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
