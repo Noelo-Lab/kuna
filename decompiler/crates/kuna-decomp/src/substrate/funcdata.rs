@@ -607,6 +607,9 @@ pub struct Funcdata {
     /// (kuna `argkeep`) The callee and register pairs whose call tree never
     /// takes the register.
     kuna_argkeep_untaken: std::collections::HashSet<crate::p4_calls::kuna_argkeep::TreeKey>,
+    /// (kuna) The direct callees whose call tree takes no argument register
+    /// ([`crate::p4_calls::kuna_preparedreturn::seed`]).
+    kuna_callee_takes_none: std::collections::HashSet<(kuna_base::types::int4, u64)>,
     /// (kuna `bejoin evidence`) The model's output pair, the wide-return
     /// verdicts of this function and its callees, and the callees a call asked
     /// about without one. Seeded by the driver
@@ -1017,6 +1020,7 @@ impl Funcdata {
             kuna_argkeep_trees: std::collections::HashMap::new(),
             kuna_argkeep_carried: std::collections::HashMap::new(),
             kuna_argkeep_untaken: std::collections::HashSet::new(),
+            kuna_callee_takes_none: std::collections::HashSet::new(),
             kuna_argkeep_readers: std::collections::HashSet::new(),
             kuna_wide: None,
             kuna_callwide: None,
@@ -1467,6 +1471,17 @@ impl Funcdata {
     /// (kuna `argkeep`) Does the call tree of a callee never take a register?
     pub fn kuna_argkeep_untaken(&self, key: &crate::p4_calls::kuna_argkeep::TreeKey) -> bool {
         self.kuna_argkeep_untaken.contains(key)
+    }
+
+    /// (kuna) Record that the call tree of the callee at `key` takes no
+    /// argument register.
+    pub fn kuna_set_callee_takes_none(&mut self, key: (kuna_base::types::int4, u64)) {
+        self.kuna_callee_takes_none.insert(key);
+    }
+
+    /// (kuna) Does the call tree of the callee at `key` take no argument register?
+    pub fn kuna_callee_takes_none(&self, key: &(kuna_base::types::int4, u64)) -> bool {
+        self.kuna_callee_takes_none.contains(key)
     }
 
     /// (kuna `argkeep`) Record that a carried register reaches the CALL `op`.

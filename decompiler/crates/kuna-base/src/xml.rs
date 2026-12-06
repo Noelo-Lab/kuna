@@ -2422,8 +2422,11 @@ mod tests {
         // and elf-export-jumps / dynamic exports and PLT stubs sharing a GOT slot
         // and kuna-passthrough-narrowret / a parameter forwarded to a call whose narrower result is returned keeps its register's width
         // and kuna-passthrough-byteret / the same behind a one-byte result, in both byte orders and in a four-byte register
+        // and kuna-gotslotnoreturn / a wrapper of a no-return import called through its GOT slot is no-return
+        // and kuna-preparedreturn / a value prepared for the return is no argument of a callee that takes none
+        // and kuna-mipsimportdecl / a linked MIPS call site identifies its import's declaration
         // and kuna-storesink / a store sunk below an if/else prints in both arms when the function returns after it (option storesink)
-        assert_eq!(count, 1036, "corpus file count drifted");
+        assert_eq!(count, 1039, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
