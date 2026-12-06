@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6428,
-    6428
+    6437,
+    6437
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2166,6 +2166,15 @@
     "data:LOOPCONTINUE-WHILE #3: the empty label prints only with the option off",
     "data:LOOPCONTINUE-WHILE #4: 19 gotos over both passes, nine by default and ten with the option off",
     "data:LOOPCONTINUE-WHILE #5: Rust's loop-and-break do-while keeps the jump to its test as a goto marker",
+    "data:LOOPEXITCOND #1: the head call and both exit tests print as the condition by default",
+    "data:LOOPEXITCOND #2: off keeps the second exit test in the body",
+    "data:LOOPEXITCOND #3: one exit test prints with the assignment in it",
+    "data:LOOPEXITCOND #4: an empty loop of two tests prints top-tested",
+    "data:LOOPEXITCOND #5: off keeps the do-while",
+    "data:LOOPEXITCOND #6: a head of two statements keeps while( true ) under both values",
+    "data:LOOPEXITCOND #7: a test reading a variable beside the call keeps its if-break under both values",
+    "data:LOOPEXITCOND #8: a comma condition keeps its form under both values",
+    "data:LOOPEXITCOND #9: while( true ) prints only where nothing folds by default, everywhere it did under off",
     "data:LOOPTEST #10: walk keeps its guard and do-while under binary",
     "data:LOOPTEST #11: skip's test reads a body value, so it stays a do-while",
     "data:LOOPTEST #12: no guarded loop prints a second return",
