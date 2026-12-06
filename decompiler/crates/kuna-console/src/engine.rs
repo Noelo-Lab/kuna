@@ -65,6 +65,7 @@ use kuna_analysis::loadimage_object::{is_arm32_language, ObjectLoadImage, PE_MAC
 use kuna_analysis::loadimage_mz::{is_mz_dos_image, MzImage, MZ_LANGUAGE};
 use kuna_analysis::flirt::kuna_rustprofiles::{ImageReport as RustProfileReport, Request as RustProfileRequest};
 use kuna_analysis::loadimage_te::{is_te_image, TeLoadImage, TE_PROBE_LEN};
+use kuna_analysis::listing::{kuna_rawdiscover::RawDiscovery, Listing};
 use kuna_sleigh::loadimage_xml::LoadImageXml;
 use kuna_sleigh::loadimage_xml::register_loadimage_xml_ids;
 use kuna_sleigh::translate::register_translate_ids;
@@ -633,6 +634,7 @@ pub struct ConsoleProgram {
     /// width-stable `void *` signature, exactly as an imported one did. `false`
     /// on every path with no analysis tier.
     libctypes_refused: bool,
+    mips_library_vetoes: BTreeSet<u64>,
     /// (kuna) What became of each configured `.fid` database at the last
     /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
     /// pass did not run or no database was configured.
@@ -3026,6 +3028,7 @@ impl ConsoleProgram {
     /// named an entry that already carries a locked prototype from a stronger
     /// source.
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) {
+        if self.mips_library_vetoes.contains(&addr.get_offset()) { return; }
         let (_addr_size, word_size) = self.arch().data_org();
         // The layout is the load-time pass's decision, not a fresh one: only an
         // image whose own target gate passed may be handed the glibc field
@@ -3145,6 +3148,53 @@ impl ConsoleProgram {
         }
     }
 
+    fn raw_discovery(
+        &self,
+        code_space: &Rc<AddrSpace>,
+        for_fid: bool,
+        mut assertion_roots: BTreeSet<u64>,
+    ) -> RawDiscovery {
+        let exec = subtract_spans(
+            self.sections()
+                .into_iter()
+                .filter(|(_, _, flags)| {
+                    flags & section_flags::CODE != 0 && flags & section_flags::NOLOAD == 0
+                })
+                .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
+                .collect(),
+            &self.raw_excluded_spans,
+        );
+        let seeds: Vec<u64> =
+            self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
+        assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
+        let arch = self.arch();
+        let translate = arch.translate();
+        // Keep speculative discovery from changing the context used to hash an
+        // entry, including an explicit ARM ISA selected by the caller.
+        let scope = if for_fid { translate.decode_context_scope() } else { None };
+        if arch.input_arm_isa_override {
+            if let Some(scope) = &scope {
+                let _ = scope.protect_variable(b"TMode");
+            }
+        }
+        kuna_analysis::listing::kuna_rawdiscover::discover(
+            arch, translate, code_space, &exec, &seeds, assertion_roots, self.mz_evidence.as_ref(),
+        )
+    }
+
+    /// Obtain the raw discovery partition for read-only FID lookup before commit.
+    pub fn pending_raw_listing_for_fid(&self) -> KunaResult<Listing> {
+        if self.container != ProgramContainer::Raw || self.mz_evidence.is_some()
+            || self.memory_map.is_some()
+        {
+            return Err(KunaError::lowlevel("FID raw discovery requires a headerless image"));
+        }
+        let code_space = self.analysis_code_space.as_ref()
+            .ok_or_else(|| KunaError::lowlevel("no pending raw code space"))?;
+        self.raw_discovery(code_space, true, BTreeSet::new()).listing
+            .ok_or_else(|| KunaError::lowlevel("no pending raw entries to discover"))
+    }
+
     /// (kuna `rawdiscover`) Extend [`Self::pending_synthetic_entries`] with every
     /// function the headerless-image discovery finds: the targets of every direct
     /// call in the executable bytes, plus the direct-call closure of those and
@@ -3165,38 +3215,36 @@ impl ConsoleProgram {
         let Some(code_space) = self.analysis_code_space.clone() else {
             return Vec::new();
         };
-        let exec = subtract_spans(
-            self.sections()
-                .into_iter()
-                .filter(|(_, _, flags)| {
-                    flags & section_flags::CODE != 0 && flags & section_flags::NOLOAD == 0
-                })
-                .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
-                .collect(),
-            &self.raw_excluded_spans,
-        );
-        let seeds: Vec<u64> =
-            self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
-        let mut assertion_roots = if is_arm32_language(&self.arch().archid) {
+        let fid_db = if self.arch().analysis_listing && self.arch().analysis_fid
+            && self.mz_evidence.is_none()
+            && self.memory_map.is_none()
+        {
+            kuna_analysis::fid::configured_database_path()
+        } else {
+            None
+        };
+        let assertion_roots = if is_arm32_language(&self.arch().archid) {
             crate::assertions::raw_extent_roots(self, flags)
         } else {
             BTreeSet::new()
         };
-        assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
-        let known: BTreeSet<u64> = seeds.iter().copied().collect();
-        let found = {
-            let arch = self.arch();
-            let mz = self.mz_evidence.as_ref();
-            kuna_analysis::listing::kuna_rawdiscover::discover(
-                arch,
-                arch.translate(),
-                &code_space,
-                &exec,
-                &seeds,
-                assertion_roots,
-                mz,
-            )
-        };
+        let found = self.raw_discovery(&code_space, fid_db.is_some(), assertion_roots);
+        if let Some(path) = fid_db {
+            // Entry-only ARM32 declarations consume the partition for their
+            // extents; FID then hashes the ordinary partition, as `fid query` does.
+            let listing = match found.listing {
+                Some(listing) => Some(listing),
+                None => self.raw_discovery(&code_space, true, BTreeSet::new()).listing,
+            };
+            if let Some(listing) = listing {
+                let mut out = kuna_analysis::fid::FidPass::run_raw(self.arch(), &listing, &path);
+                out.sanitize_names(kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode());
+                self.pending_analysis.push(("fid", out));
+            }
+        }
+        let known: BTreeSet<u64> = self.pending_synthetic_entries.iter()
+            .map(|addr| addr.get_offset())
+            .collect();
         for &vma in &found.entries {
             if known.contains(&vma) {
                 continue;
@@ -4741,6 +4789,7 @@ fn empty_program(
         dwarf_locals: Vec::new(),
         libctypes_glibc: false,
         libctypes_refused: false,
+        mips_library_vetoes: BTreeSet::new(),
         fid_databases: Vec::new(),
         rust_profile_request: None,
         rust_profile_apply: false,
@@ -5943,6 +5992,7 @@ pub(crate) fn bootstrap_object(
         let (elf32, little) = (linkage.elf32, linkage.little);
         prog.arch_mut().loader_transfer_sites = Rc::new(linkage.transfers.into_iter()
             .map(|(site, _)| Address::new(Rc::clone(&code_space), site)).collect());
+        prog.mips_library_vetoes.extend(elf_functions.ambiguous_mips_stubs.iter().copied());
         prog.arch_mut().loader_mips_imports = Rc::new(elf_functions.imports.iter()
             .map(|&entry| Address::new(Rc::clone(&code_space), entry)).collect());
         prog.arch_mut().loader_glibc_imports = Rc::new(elf_functions.glibc_imports.iter()
@@ -6110,6 +6160,11 @@ fn commit_analysis_output(
     //    producing pass: they fold into the normal symbol/local streams below and
     //    their address-keyed prototypes are applied at step 5a.
     let mut out = out;
+    out.apply_mips_import_declarations();
+    for &entry in &out.mips_import_declarations.entries {
+        prog.arch_mut().symboltab.clear_library_prototype_at(&Address::new(Rc::clone(code_space), entry));
+    }
+    prog.mips_library_vetoes.append(&mut out.mips_import_declarations.entries);
     if let Some(entry) = out.go_chanrecv2 {
         prog.arch_mut().go_chanrecv2 = Some(entry);
     }
@@ -7125,7 +7180,14 @@ fn commit_analysis_output(
     //     one the call actually resolves to. Applied after 5 so an address-keyed
     //     signature wins over a by-name one for the same function, and before the
     //     C++ streams below so DWARF ground truth still wins over both.
+    let mut dwarf_prototypes = out.cpp_dwarf.prototypes;
     for (addr, pieces) in out.prototypes_at {
+        // A verified import declaration carries the return type that an
+        // Itanium function name usually omits. Apply it with DWARF in 5a.
+        if pieces.void_prototype_source == Some(kuna_decomp::fspec::VoidPrototypeSource::Declaration) {
+            dwarf_prototypes.push((addr, pieces));
+            continue;
+        }
         let a = Address::new(Rc::clone(code_space), addr);
         prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
     }
@@ -7217,7 +7279,7 @@ fn commit_analysis_output(
     //     uses, and the only one that survives C++ (a demangled template name is
     //     normalized to `maxof`; a qualified name lives in a nested scope the
     //     global by-name query never reaches). Empty when the gate is off.
-    for (addr, pieces) in out.cpp_dwarf.prototypes {
+    for (addr, pieces) in dwarf_prototypes {
         let a = Address::new(Rc::clone(code_space), addr);
         prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
     }

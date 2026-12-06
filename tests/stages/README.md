@@ -74,6 +74,12 @@ max;` and a lone conditional update keep their `if`. Under `option iteregion
 on` the two selects print as the copy of one value and the `if` that replaces
 it.
 
+`kuna-nullelse.xml` checks option `nullelse` (default on) on gcc -O2 x86-64: a
+pointer the compiler set to null before a test and the test's one clause
+overwrote with a call prints the null as the `else` arm, and an integer zero
+set the same way stays before the test. Under `option nullelse off` the null
+is assigned before the test again.
+
 `kuna-loopcontinue-auto.xml` checks option `loopcontinue` (default `auto`) on
 gcc -O0 x86-64, and `kuna-loopcontinue-auto-thumb.xml` on gcc -O0 Thumb: in a
 `for` loop whose first two tests share one bare `continue;` and whose third
@@ -239,6 +245,16 @@ outer chain, where it prints with no parentheses of its own, and it takes
 them under both values (they were missing, so C read it as
 `c == ':' || (c == ' ' && k != 3)`).
 
+`kuna-loopexitcond.xml` checks option `loopexitcond` (default `on`) on gcc -O0
+x86-64. A loop whose head calls `next` and tests its result, then tests it
+again with `stop`, prints `while ((c = next(k)) != -1 && !stop(c))`, a loop of
+one such test prints `while ((c = next(k)) > 0)`, and an empty loop of a call
+test and a parameter test prints as one top-tested condition. A head of two
+statements, and a test that compares the call's result with a variable, keep
+`while( true )` and their `if (...) break;` under both values, and a head kuna
+already prints as a comma condition keeps it. Under `option loopexitcond off`
+the first three print as structured.
+
 `kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
 -O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
 printed before the inner test, prints as `if (a && b) S` when the second test
@@ -365,6 +381,15 @@ undeclared sinks. The declared callees read the same positions. Main
 read `a0`, `a1` or an unset slot for each of these. An N64 build of the N32
 source and two controls already right on main stay unchanged. A strict fix with
 one pass. The fixtures and their recipe are in `tests/fixtures/mips-float-arguments/`.
+
+`kuna-mipsimportdecl.xml` loads original GCC O32 PIC callers and DWARF call
+sites with retained ELF relocations. It checks forwarding through a linked
+C declaration, a nested C++ namespace, lvalue and rvalue references and
+a typedef of void. An assembler-renamed reference and a discarded caller
+leave unrelated imported results intact. Other controls cover legacy MIPS
+linkage names, an unterminated parameter list, floating and multiword inputs,
+versioned imports, a class member and two GOT slots sharing a destination.
+The source and build recipes are in `tests/fixtures/mips-import-flow`.
 
 `kuna-mips-octeon-elf32-o64.xml` loads big-endian Octeon ELF32 images without a
 target: one declaring O64, one declaring no ABI with GCC's `.mdebug.abiO64`
@@ -1367,3 +1392,15 @@ return; under `all` the two `report` calls merge too, over a local that each
 path sets. Ten callees that each pass different arguments per path are kept
 apart in one restart, within the function's restart budget, and eighteen
 copies of a variadic call behind a join too wide to check keep a call each.
+
+`kuna-mips-exception-pc.xml` checks Octeon EPC readback, the sign-extended
+word and full doubleword stores, consecutive writes, and a write from zero.
+The exception-return paths check both saved PCs, the two Status write widths,
+an intervening store and a local continuation. A second dispatch bypasses the
+initial EPC write and can resume at a different address. Address zero is a
+valid continuation when backed by code. XML decoder padding keeps its
+indirect transfer.
+
+`kuna-mips-exception-pc-n32.xml` recovers a local continuation when both
+saved PCs contain its canonical sign-extended N32 address and the exception
+level is unknown. A zero-extended PC with the same low word stays indirect.

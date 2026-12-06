@@ -1380,6 +1380,9 @@ pub struct ArchContext {
     /// (kuna) `iteregion auto` -- the recorded conditional values decide an
     /// unoptimized function ([`crate::p8_structure::kuna_o0select`]).
     pub iteregion_record: bool,
+    /// (kuna) `nullelse`: a null default set before a test prints as the
+    /// test's `else` arm ([`crate::p8_structure::kuna_nullelse`]).
+    pub null_else: bool,
     /// (kuna) `iteexpr`: extend iteregion to computed-expression diamond arms (see
     /// `Architecture::iteexpr`).  Per-function snapshot copy.
     pub iteexpr: bool,
@@ -1925,6 +1928,7 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
+            null_else: false,             // nullelse
             iteexpr: false,               // iteexpr (computed-arm ?: extension, default-off)
             iteboolean: false,            // iteboolean (0/1 select -> boolean assignment)
             param_copy_hoist: false,      // paramcopyhoist (parameter copy-shadow -> entry block)
