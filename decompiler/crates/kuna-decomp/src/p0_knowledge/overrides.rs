@@ -252,6 +252,9 @@ pub struct Override {
     /// (kuna `persistcalls`) Guard every persistent global at every call on the
     /// restart re-flow.
     persist_calls_off: bool,
+    /// (kuna `tailmerge on`) Callees whose tail calls the restart keeps apart:
+    /// their merged call passed different arguments on different paths.
+    tail_merge_apart: BTreeSet<Address>,
     /// (kuna `sitetypelock`) Per-call-site output type lock: the CALL at
     /// \b call-point has its output Varnode type-locked to the held data-type
     /// when type recovery starts.  Engine-internal (not marshaled), like
@@ -280,6 +283,7 @@ impl Override {
         self.msvc_cookie_calls.clear();
         self.format_calls.clear();
         self.persist_calls_off = false;
+        self.tail_merge_apart.clear();
         self.outputtypelock.clear();
     }
 
@@ -408,6 +412,17 @@ impl Override {
     /// persistent global at every call?
     pub fn persist_calls_off(&self) -> bool {
         self.persist_calls_off
+    }
+
+    /// (kuna `tailmerge on`) Keep the tail calls to `callee` apart from the
+    /// next re-flow on.
+    pub fn set_tail_merge_apart(&mut self, callee: Address) {
+        self.tail_merge_apart.insert(callee);
+    }
+
+    /// (kuna `tailmerge on`) Are the tail calls to `callee` kept apart?
+    pub fn is_tail_merge_apart(&self, callee: &Address) -> bool {
+        self.tail_merge_apart.contains(callee)
     }
 
     /// Has the late `/GS` recognizer seeded this exact call site?

@@ -2138,6 +2138,52 @@ default because the source often wrote the merged form as a ternary argument
 (`lua_pushstring(L, isint ? "integer" : "float")`), and the binary cannot tell
 the two apart.
 
+### tailmerge — one call for a tail call the compiler copied per path
+
+gcc `-O2` copies a function's final call into every block that reaches it, so
+`lock(p); if (a) f(p); else if (b) g(p); unlock(p);` compiles to three blocks
+that each end in `jmp unlock`. Each copy is its own exit, and the structurer
+printed `if (a) { f(p); unlock(p); return; }` and so on, one early return per
+copy. `decompiler/crates/kuna-decomp/src/p8_structure/kuna_tailmerge.rs
+(ActionTailMerge)` (`option tailmerge`, default `on`) joins the copies before
+anything else sees them. It runs once in the start group, after
+`chkstkdarwin` and before `ActionNormalizeSetup`, `ActionExtraPopSetup` and
+`ActionFuncLink`, on the raw p-code (heritage pass 0): a call there has only
+its fspec input, and the flow has left a recovered tail call as a block ending
+in a direct `CALL` whose one successor holds only the `RETURN` planted at the
+same address. Sites with the same callee and the same constant `RETURN` inputs
+(no inline, inject or no-return callee) form a group. The `RETURN` block of the
+lowest-addressed site takes its own `CALL` at its head; every other site's
+`CALL` and `RETURN` are destroyed, its call spec removed, and its block's edge
+moved to that `RETURN` block, whose orphaned copies the unreachable sweep
+removes. Heritage then joins each argument register at the new merge point
+with a MULTIEQUAL, so the paths meet before one call: `if (a) f(p); else if
+(b) g(p); unlock(p);`. The same `jmp` runs on whatever state reaches it, so
+the program is unchanged. The removed sites' `tail-call` warnings are dropped
+(`Funcdata::kuna_drop_tail_call_warning`, and `drain_pipeline_comments` for
+the ones flow already published), so the merged call carries one.
+
+The binary cannot say whether the source wrote one call after the join or one
+in each branch, but the arguments are strong evidence: a source that passes
+different arguments on each path (`if (c) report(p, 1); else report(q, 7);`)
+almost always wrote the calls apart. So under `on`,
+`kuna_tailmerge.rs (ActionTailMergeSplit)` revisits each merged call in the
+`returnsplit` group, after `returndup calls`, once prototype recovery has
+settled it (no INDIRECT in the block still creates an output). An argument
+that is a MULTIEQUAL of the join is first compared with the MULTIEQUALs of
+globals in the same block: when, edge by edge, its input is the global's input
+or one is a COPY of the other, the argument is that global's value at the join
+and the call reads the global instead (`if (!table) table = make(8);
+add(v, table);`). When the call still reads (directly or through at most four
+in-block ops) a MULTIEQUAL that is not a global's value, the callee goes into
+the function's overrides (`Override::set_tail_merge_apart`) and the function
+restarts; on the re-flow `ActionTailMerge` skips that callee, so its copies
+print exactly as under `off`. A join with more than 16 predecessors or 48 ops,
+or with another call, stays merged. `all` skips the check and keeps every
+merge. `tests/stages/kuna-tailmerge.xml` decompiles a three-copy unlock,
+two calls with different arguments and a lazily created global under each
+value.
+
 ### orchain — the split that must not happen (decbench)
 
 `returndup` is right about a *guard clause* and wrong about the *operand chain

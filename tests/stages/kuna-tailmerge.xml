@@ -1,0 +1,103 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option tailmerge` (default `on`), P8 structuring: join the copies of
+    a tail call that gcc -O2 made for each path reaching it.
+
+    gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none) of
+        int *table;
+        void janitor(int *p)
+        {
+          lock(p);
+          if (p[1])
+            flush(p);
+          else if (p[2])
+            age(p);
+          unlock(p);
+        }
+        void check(int *p)
+        {
+          if (p[1]) {
+            flush(p);
+            report(p, p[3]);
+          } else {
+            age(p);
+            report(p + 4, 7);
+          }
+        }
+        void save(int *v)
+        {
+          if (!table)
+            table = make(8);
+          add(v, table);
+        }
+    gcc copies each function's final call into every path: janitor has three
+    `jmp unlock`, check two `jmp report`, save two `jmp add`. Linked at
+    0x100000 with -O0 stubs of lock, unlock, flush, age, report, make and add;
+    table is at 0x200000 and prints as dat_200000.
+
+    Pass 1 (the default, on): janitor's three copies are one unlock after an
+    if / else if (#1); check passes report different arguments on its two
+    paths, so each path keeps its own call (#3); save passes add the value of
+    table on both paths, so the two copies are one call that reads it (#5).
+    Pass 2 (off): each early path of janitor prints its own unlock and return
+    (#2), check is as in pass 1 (#3), and save keeps two calls (#6). Pass 3
+    (all): check's two calls are one, its arguments merged per path (#4), and
+    save's argument is a local holding table (#7).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">554889fde8c40000008b550485d275288b450885c075094889ef5de9b80000004889efe8c60000004889ef5de9a70000000f1f80000000004889efe8a30000004889ef5de98f0000000f1f8000000000558b47044889fd85c07415e8830000008b750c4889ef5de98d0000000f1f4000e879000000488d7d10be070000005de97500000066662e0f1f84000000000090488b3569ff0f00554889fd4885f674104889ef5de96c0000000f1f8000000000bf08000000e84d0000004889ef5d4889c648890538ff0f00e948000000554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df88975f4905dc3554889e5897dfcb8000000005dc3554889e548897df8488975f0905dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="janitor"/>
+<symbol space="ram" offset="0x100050" name="check"/>
+<symbol space="ram" offset="0x100090" name="save"/>
+<symbol space="ram" offset="0x1000cd" name="lock"/>
+<symbol space="ram" offset="0x1000d8" name="unlock"/>
+<symbol space="ram" offset="0x1000e3" name="flush"/>
+<symbol space="ram" offset="0x1000ee" name="age"/>
+<symbol space="ram" offset="0x1000f9" name="report"/>
+<symbol space="ram" offset="0x100107" name="make"/>
+<symbol space="ram" offset="0x100115" name="add"/>
+<bytechunk space="ram" offset="0x200000" readonly="false">0000000000000000</bytechunk>
+</binaryimage>
+<script>
+  <com>lo fu janitor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option tailmerge off</com>
+  <com>lo fu janitor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option tailmerge all</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TAILMERGE #1: on, janitor's copies are one unlock after an else if (pass 1)" min="1" max="1">^  else if \(\(\(int4 \*\)a0\)\[2\]\)$
+^    age\(a0\);$
+^  unlock\(a0\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #2: off, janitor's early paths print their own unlock (pass 2)" min="2" max="2">^    unlock\(a0\); // tail-call$
+^    return;$</stringmatch>
+<stringmatch name="TAILMERGE #3: check's paths keep their own report under on and off (passes 1 and 2)" min="2" max="2">^    report\(a0,\(\(unsigned int \*\)a0\)\[3\]\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #4: all, check's two calls are one (pass 3)" min="1" max="1">^  report\(a0,v1\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #5: on, save calls add once with table (pass 1)" min="1" max="1">^  if \(!dat_200000\)$
+^    dat_200000 = make\(8\);$
+^  add\(a0,dat_200000\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #6: off, save keeps a call per path (pass 2)" min="1" max="1">^    add\(a0,dat_200000\); // tail-call$
+^    return;$</stringmatch>
+<stringmatch name="TAILMERGE #7: all, save's argument is a local holding table (pass 3)" min="1" max="1">^    v1 = dat_200000;$</stringmatch>
+</decompilertest>

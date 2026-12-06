@@ -1356,3 +1356,12 @@ cast `void *`.
 
 `elf-export-jumps.xml` checks the separate names of an exported x86-64 GOT
 jump and a PLT entry using the same slot, with and without ELF sections.
+
+`kuna-tailmerge.xml` checks option `tailmerge` (default `on`) on gcc -O2
+x86-64, where gcc copies each function's final call into every path. Three
+`jmp unlock` copies print as one `unlock(a0);` after an `if` / `else if`; two
+`report` calls with different arguments keep a call per path; and
+`if (!table) table = make(8); add(v, table);` prints as written, its merged
+argument read from `table`. Under `off` every copy is its own call and
+return; under `all` the two `report` calls merge too, over a local that each
+path sets.

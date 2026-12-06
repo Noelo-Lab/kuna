@@ -736,6 +736,9 @@ pub fn universal_sched(
             // (kuna) `returndup calls`: split a cross-jumped `call f; return`
             // block per predecessor.
             act!(crate::p8_structure::kuna_returndupcalls::ActionReturnDupCalls::boxed("returnsplit")),
+            // (kuna) `tailmerge on`: split a merged tail call back per path when
+            // its paths pass different arguments.
+            act!(crate::p8_structure::kuna_tailmerge::ActionTailMergeSplit::boxed("returnsplit")),
             // (kuna) angr SAILR `ReturnDuplicatorHigh`, per-edge const narrowing (option
             // `earlyreturn`, default-OFF).  Sibling of ActionReturnDup: peels only the
             // CONSTANT arm of a mixed return phi (the guard's `return K`), leaving the
@@ -801,6 +804,10 @@ pub fn universal_sched(
             // gone before FuncLink gives it trials and heritage kills the argument
             // registers at it.
             act!(crate::kuna_chkstkdarwin::ActionChkstkDarwin::boxed("protorecovery")),
+            // (kuna) tailmerge (option `tailmerge`, default on): join the copies
+            // of a tail call the compiler made per path. On the raw p-code,
+            // before FuncLink gives the calls trials, so one call spec survives.
+            act!(crate::p8_structure::kuna_tailmerge::ActionTailMerge::boxed("blockrecovery")),
             act!(ActionNormalizeSetup::boxed("normalanalysis")),
             act!(ActionDefaultParams::boxed("base")),
             SchedNode::Action(Box::new(move || {
