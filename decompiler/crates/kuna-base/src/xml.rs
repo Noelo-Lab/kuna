@@ -2421,7 +2421,8 @@ mod tests {
         // and kuna-globalref-views / an address read at two types is named once and read through casts
         // and elf-export-jumps / dynamic exports and PLT stubs sharing a GOT slot
         // and kuna-passthrough-narrowret / a parameter forwarded to a call whose narrower result is returned keeps its register's width
-        assert_eq!(count, 1034, "corpus file count drifted");
+        // and kuna-nullelse / a null default set before a test prints as its else arm (option nullelse)
+        assert_eq!(count, 1035, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

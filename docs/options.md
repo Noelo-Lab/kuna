@@ -322,6 +322,9 @@ Three tiers:
 | if (a && b) v = 1; else v = 0; where the source has a single boolean assignment v = a && b | [`iteboolean`](#iteboolean----on--off-default-on) |
 | -O0 boolean materialization printed as an explicit 0/1 constant diamond | [`iteboolean`](#iteboolean----on--off-default-on) |
 | extra CFG blocks/edges vs Hex-Rays around a short-circuit boolean assignment | [`iteboolean`](#iteboolean----on--off-default-on) |
+| v = NULL; if (c) v = f(x); where the source wrote v = c ? f(x) : NULL; | [`nullelse`](#nullelse----on--off-default-on) |
+| a null default assigned before an if without an else that the source wrote as the else arm | [`nullelse`](#nullelse----on--off-default-on) |
+| a pointer chosen between a call result and NULL prints as an assignment and an if | [`nullelse`](#nullelse----on--off-default-on) |
 | giant short-circuit if with comma-expression side effects merging several source early-return guards | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
 | one trailing return shared by many guard paths where the source used per-guard early returns | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
 | merged guard condition containing v = f(...) assignments inline | [`returndup`](#returndup----off--on--record--auto--calls-default-auto) |
@@ -1650,6 +1653,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Turn ON to recover the source shape of `-O0` boolean assignments (`x = a && b;`, `x = p && (p->flags & F);`), which gcc materializes as an explicit constant diamond that kuna otherwise prints as `if (...) v = 1; else v = 0;`. `-O0` C materializes booleans everywhere, so this is broad: it is the whole residual structural gap vs Hex-Rays on bash `time_command` (two diamonds = 6 CFG blocks / 8 edges of a 28-node function; GED 26 -> 6). On by default (DIV-51): the flip changes 0/675 datatest assertions and is inside the speed budget. Still a RUNTIME CHOICE an agent can flip OFF (`option iteboolean off`, byte-identical to the pre-DIV-51 render) for the same reason as `iteregion` (DIV-17): an explicit `if (c) x = 1; else x = 0;` in the source compiles to the SAME object code, so the re-roll diverges from a source that really did write the if/else. Print-only; on, each re-roll is logged (`iteboolean:`).
 - **Where / provenance:** P8/goto-quality · ida · structure-recovery · decbench-shortcircuit-boolean-materialization
 - **Example:** `option iteboolean on`
+
+### `nullelse` -- on | off, default `on`
+
+- **Symptoms:** v = NULL; if (c) v = f(x); where the source wrote v = c ? f(x) : NULL;; a null default assigned before an if without an else that the source wrote as the else arm; a pointer chosen between a call result and NULL prints as an assignment and an if.
+- **What it does:** In an optimized function, print a null pointer the compiler set before a test as the else arm of that test. An optimizing compiler lowers `p = c ? f(x) : NULL;` and `if (c) p = f(x); else p = NULL;` to a load of the null before the test and a clause that overwrites it (`xor ebp,ebp; test rdx,rdx; je L; call f; mov rbp,rax; L:`), which prints as `v = NULL; if (c) v = f(x);`. When on, `p8_structure/kuna_nullelse.rs` prints `if (c) v = f(x); else { v = NULL; }` when the condition leaf's last statement copies a zero of pointer type to a register variable, the `if` has one clause whose one statement computes the same variable from a call or an expression (a bare variable, constant or address is the select `iteregion auto` reads), and neither the test nor that statement reads the variable. The variable is a register local, so nothing in the test can observe it and assigning the null after the test computes what the two statements did. Unoptimized functions keep the order the binary records. Print-only: no p-code changes. Measured on the decbench corpus (O0, O2, O2-noinline) against off: 8 more functions structurally exact and 1 fewer (the source spelled the null `0`), 126 scores changed (O2-noinline 46 better and 13 worse, O2 25 better and 42 worse, mostly a pointer the source set to NULL before an `if`), no O0 body changed. Moving an integer zero the same way makes about 18 functions exact and 75 not, so it stays before the test; 0/675 datatest assertions moved.
+- **When to flip:** On by default: `if (a2) v3 = f(a2); else { v3 = NULL; }` rather than `v3 = NULL; if (a2) v3 = f(a2);`. Set it off when the source likely initialized the pointer before an `if` (`char *user = NULL; ... if (*s) user = strdup(s);`); the compiler emits the same code for both. An integer zero default never moves.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-nullelse
+- **Example:** `option nullelse off`
 
 ### `returndup` -- off | on | record | auto | calls, default `auto`
 

@@ -5041,6 +5041,11 @@ impl PrintC {
         }
         let size = fd.sblocks_ref().block(blk).get_size();
         let cond_block = fd.sblocks_ref().block(blk).get_block(0);
+        // (kuna nullelse) The null default printed last in the condition leaf
+        // moves to an `else` arm.
+        let null_else = crate::p8_structure::kuna_nullelse::matched(fd, blk)
+            .map(|m| m.default_op)
+            .filter(|&op| !self.needs_storage_assignment(fd, op));
 
         // When *this* BlockIf is the else-clause of a parent if, the parent set
         // the pending_brace mod; register a brace that opens lazily so a real
@@ -5065,7 +5070,11 @@ impl PrintC {
         // Emit the condition block's statements (no_branch) ...
         self.context.push_mod();
         self.context.set_mod(modifiers::NO_BRANCH);
+        self.select_skip.extend(null_else);
         self.emit_block(fd, arch, cond_block);
+        if null_else.is_some() {
+            self.select_skip.pop();
+        }
         self.context.pop_mod();
         // emitCommentBlockTree(condBlock): emit any comments under the condition
         // subtree before deciding `else if` vs `else {` — a comment forces the
@@ -5164,6 +5173,9 @@ impl PrintC {
             self.emit_block(fd, arch, body);
             self.emit.end_block(id1);
             self.emit.stop_indent(id);
+            if let Some(op) = null_else {
+                self.emit_null_else(fd, arch, op);
+            }
             if size == 3 {
                 if self.out_lang == crate::kuna_lang::OutLang::Go { self.emit.print(" ", SyntaxHighlight::NoColor); } else { self.emit.tag_line(); }
                 self.emit.print(self.lang().kw_else, SyntaxHighlight::KeywordColor);
@@ -5198,6 +5210,9 @@ impl PrintC {
             self.emit_block(fd, arch, fd.sblocks_ref().block(blk).get_block(1));
             self.emit.end_block(id1);
             self.emit.close_brace_indent(self.lang().kw_close_curly, id);
+            if let Some(op) = null_else {
+                self.emit_null_else(fd, arch, op);
+            }
 
             // Optional else.
             if size == 3 {
@@ -5232,6 +5247,25 @@ impl PrintC {
         if my_pending_indent >= 0 {
             self.emit.close_brace_indent(self.lang().kw_close_curly, my_pending_indent);
         }
+    }
+
+    /// (kuna nullelse) The `else` arm holding the one statement `op`, the null
+    /// default [`crate::p8_structure::kuna_nullelse`] moved out of the condition.
+    fn emit_null_else(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
+        use crate::prettyprint::Emit;
+        if self.out_lang == crate::kuna_lang::OutLang::Go {
+            self.emit.print(" ", SyntaxHighlight::NoColor);
+        } else {
+            self.emit.tag_line();
+        }
+        self.emit.print(self.lang().kw_else, SyntaxHighlight::KeywordColor);
+        let id = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_ifelse));
+        let id1 = self.emit.begin_block(0);
+        self.emit.tag_line();
+        self.emit_statement(fd, arch, op);
+        self.flush_eol_warnings();
+        self.emit.end_block(id1);
+        self.emit.close_brace_indent(self.lang().kw_close_curly, id);
     }
 
     /// (kuna braceelide, DIV-38) Does this if-body render braceless?  True when
