@@ -339,3 +339,68 @@ fn fileset_views_cannot_share_a_local_corpus_record() {
         assert!(!scratch.path().join("fileset.kbsm.lock").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_rewritten_corpus_keeps_its_mode_and_a_new_one_follows_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("shared.kbsm");
+    let corpus = path.to_str().unwrap();
+    let bin = binary();
+    let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    successful(Command::new("sh")
+        .env("SLEIGHHOME", common::repo_root().join("specs"))
+        .env_remove("KUNA_BSIM_WEIGHTS")
+        .args(["-c", "umask 022 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_kuna")])
+        .args(["bsim", "build", &bin, "-o", corpus, "--max-functions", "1"])
+        .output().unwrap());
+    assert_eq!(mode(), 0o644);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    successful(build_capped(&bin, corpus, "2"));
+    assert_eq!(info(corpus)["functions"], 2);
+    assert_eq!(mode(), 0o640);
+}
+
+#[test]
+fn a_directory_output_is_refused_without_a_stray_lock() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("corpora");
+    std::fs::create_dir(&dir).unwrap();
+    assert_error(kuna(&["bsim", "build", &binary(), "-o", dir.to_str().unwrap()]), "is a directory");
+    let entries: Vec<_> = std::fs::read_dir(scratch.path()).unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(entries, ["corpora"]);
+}
+
+#[test]
+fn info_escapes_control_characters_stored_in_a_corpus() {
+    use kuna_analysis::analyzers::bsim::corpus::{BsimCorpus, CorpusExecutable};
+    use kuna_analysis::analyzers::bsim::lshweights::LshProfile;
+    use kuna_analysis::analyzers::bsim::signature::BsimSignature;
+
+    let mut corpus = BsimCorpus::new(0x49, LshProfile::Size64).unwrap();
+    corpus.insert_executable(CorpusExecutable {
+        name: "evil\u{1b}]0;title\u{7}".into(),
+        architecture: "x86:LE:64:default".into(),
+        compiler: "gcc\u{1b}[2J".into(),
+        md5: "aa".into(),
+        complete: true,
+        functions: vec![BsimSignature {
+            name: "f".into(),
+            address: 0x401000,
+            settings: 0x49,
+            features: vec![1, 2, 3],
+            has_unimplemented: false,
+            has_bad_data: false,
+        }],
+    }).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("crafted.kbsm");
+    std::fs::write(&path, corpus.serialize()).unwrap();
+    let output = successful(kuna(&["bsim", "info", path.to_str().unwrap()]));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains('\u{1b}') && !stdout.contains('\u{7}'), "{stdout:?}");
+    assert!(stdout.contains("evil\\u{1b}]0;title\\u{7}"), "{stdout:?}");
+}

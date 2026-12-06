@@ -144,6 +144,9 @@ fn build(
         .ok_or("binary has no resolved compiler spec")?.to_owned();
     let exec_name = name.map(str::to_owned).unwrap_or_else(|| basename(binary));
     let target = corpus_target(out)?;
+    if target.is_dir() {
+        return Err(format!("{} is a directory; -o names the corpus file", out.display()));
+    }
     // Lock a stable sidecar, not the corpus inode that the atomic rename
     // replaces. Leave the sidecar in place for the next writer.
     let _lock = lock_corpus(&target)?;
@@ -349,9 +352,23 @@ fn lock_corpus(out: &Path) -> Result<File, String> {
     Ok(lock)
 }
 
+/// Replace the corpus atomically. The replacement keeps an existing corpus's
+/// mode, and a new corpus gets the umask default rather than tempfile's 0600.
 fn write_corpus(out: &Path, corpus: &BsimCorpus) -> Result<(), String> {
     let pending = (|| -> io::Result<()> {
-        let mut pending = tempfile::NamedTempFile::new_in(corpus_dir(out))?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o666));
+        }
+        let mut pending = builder.tempfile_in(corpus_dir(out))?;
+        #[cfg(unix)]
+        {
+            if let Ok(existing) = fs::metadata(out) {
+                pending.as_file().set_permissions(existing.permissions())?;
+            }
+        }
         pending.write_all(&corpus.serialize())?;
         pending.as_file().sync_all()?;
         pending.persist(out)?;
@@ -547,7 +564,7 @@ fn print_text(value: &serde_json::Value) {
     let func = &value["function"];
     println!(
         "BSim query: {} at {} ({} feature(s))",
-        func["name"].as_str().unwrap_or("?"),
+        super::TerminalText(func["name"].as_str().unwrap_or("?")),
         func["address"].as_str().unwrap_or("?"),
         value["features"].as_u64().unwrap_or(0)
     );
@@ -670,13 +687,14 @@ pub(super) fn cmd_info(argv: &[String]) -> i32 {
             corpus.profile().name(),
             corpus.function_count()
         );
+        // Corpus strings are untrusted; escape them as query does.
         for exec in corpus.executables() {
             println!(
                 "  {}\t{}\t{}\t{}\t{} function(s){}",
-                exec.name,
-                exec.architecture,
-                exec.compiler,
-                exec.md5,
+                super::TerminalText(&exec.name),
+                super::TerminalText(&exec.architecture),
+                super::TerminalText(&exec.compiler),
+                super::TerminalText(&exec.md5),
                 exec.functions.len(),
                 if exec.complete { "" } else { " (incomplete)" },
             );

@@ -7119,7 +7119,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   loader before normalization. It rejects Mach-O fileset selections because
   entries in one collection can share a digest and language. It resumes incomplete
   entries by address and replaces the corpus atomically under a stable sidecar lock.
-  On Unix it syncs the containing directory after replacement.
+  On Unix it syncs the containing directory after replacement, keeps an
+  existing corpus's mode, and creates a new corpus with the umask default.
   Local queries exclude undefined scores and clamp finite cosine scores to
   `[0, 1]` before filtering and ranking; this removes round-off without changing
   significance. The scores measure shape, not identity.
