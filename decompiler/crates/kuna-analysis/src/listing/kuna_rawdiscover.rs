@@ -58,6 +58,9 @@ pub struct RawDiscovery {
     pub flow_ends: Option<BTreeMap<u64, u64>>,
     /// Evidence for reads of direct Thumb call results.
     pub call_returns: kuna_decomp::kuna_callerreads::RawThumbCallReturns,
+    /// The instruction/function partition, when there was anything to walk
+    /// and no entry-only ARM32 declaration resumed (consumed) it.
+    pub listing: Option<Listing>,
 }
 
 /// Every function entry a raw image yields: the seeds, the targets of every
@@ -91,6 +94,7 @@ pub fn discover(
             dos_exits: DosExits::default(),
             flow_ends: None,
             call_returns: Default::default(),
+            listing: None,
         };
     }
     let arm32 = crate::loadimage_object::is_arm32_language(&arch.archid);
@@ -136,13 +140,17 @@ pub fn discover(
     } else {
         Default::default()
     };
+    let mut partition = Some(listing);
     if arm32 && !assertion_roots.is_empty() {
+        let listing = partition.as_ref().expect("raw partition listing");
         assertion_roots.retain(|entry| roots.binary_search(entry).is_err());
-        remove_discovered_roots(&listing, &roots, &mut assertion_roots);
+        remove_discovered_roots(listing, &roots, &mut assertion_roots);
         if !assertion_roots.is_empty() {
             // Continue instead of redecoding the ordinary bodies, and discard
             // the extra roots' context commits when done with their extents.
+            // The resumed walk consumes the partition, so none is returned.
             if let Some(_scope) = translate.decode_context_scope() {
+                let listing = partition.take().expect("raw partition listing");
                 let declared: Vec<_> = assertion_roots.iter().copied().collect();
                 let resumed = super::walk::WalkState {
                     insns: listing.insns,
@@ -168,7 +176,7 @@ pub fn discover(
             }
         }
     }
-    RawDiscovery { entries: out, dos_exits, flow_ends, call_returns }
+    RawDiscovery { entries: out, dos_exits, flow_ends, call_returns, listing: partition }
 }
 
 /// Remove declaration-only candidates already called by the ordinary
