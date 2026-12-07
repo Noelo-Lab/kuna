@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6660,
-    6660
+    6671,
+    6671
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5540,6 +5540,7 @@
     "data:nested PA-RISC operand: forward call target",
     "data:nested PPC operand: full rotation and mask",
     "data:nested namespace address",
+    "data:no byte or word access lands at offset 0xc",
     "data:no call retains the old high return half",
     "data:no call retains the old low return half",
     "data:no extract is an opaque operation",
@@ -6433,6 +6434,10 @@
     "data:tee-O2 tail-jumps #3: tail call resolves to named setlocale (pass 2 on only)",
     "data:tee-O2 tail-jumps #4: the recovered tail call is logged (pass 2 on only)",
     "data:terminal call has a local contract",
+    "data:the 32x4 broadcast reads 16 bytes at offset 0x20",
+    "data:the 32x4 extract stores 16 bytes at offset 0x20",
+    "data:the 64x4 insert displays its displacement as 0x20",
+    "data:the 64x4 insert reads the second 32-byte half",
     "data:the EVEX 0F C5 word extract names the ModRM.reg register",
     "data:the EVEX 0F3A word extract names the ModRM.r/m register",
     "data:the EVEX byte extract into R9D clears the rest of R9",
@@ -6446,11 +6451,15 @@
     "data:the Pair view reaches its helper under the bounded policy and under stackviews",
     "data:the VEX word extract to memory stores word 5",
     "data:the bounded local policy never leaves a pointer assigned to the Pair object",
+    "data:the byte broadcast reads byte 3",
+    "data:the byte insert displays its displacement as 3",
+    "data:the byte insert reads byte 3",
     "data:the call never passes the ABI pointer",
     "data:the converted call uses variable-valued arguments",
     "data:the dead arm of the square test prints only when off",
     "data:the default policy keeps the Pair and Handle stores published through a volatile global",
     "data:the default policy keeps the Pair and Handle stores published through an ordinary global",
+    "data:the dword broadcast still reads dword 2",
     "data:the entry partition never loses the input",
     "data:the float rounding is never folded away",
     "data:the function body is kept",
@@ -6475,6 +6484,8 @@
     "data:the same machine body with separate scalar formals keeps their names",
     "data:the split register delivers a scalar double parameter",
     "data:the whole-register object is gone",
+    "data:the word broadcast reads word 3",
+    "data:the word insert reads word 3",
     "data:the write request has its registered method name",
     "data:three strings and a wrong second kind keep inference",
     "data:transaction hint remains explicit",
