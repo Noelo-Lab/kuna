@@ -23,18 +23,6 @@ fn selected_vma(target: &str, by_address: bool) -> Option<u64> {
     u64::from_str_radix(digits, 16).ok()
 }
 
-/// The `load` verb and the selection token the script names `target` with.
-pub(super) fn console_selection(target: &str, by_address: bool) -> (&'static str, Cow<'_, str>) {
-    match EntrySelector::parse(target) {
-        _ if !by_address => ("function", target.into()),
-        EntrySelector::SectionOffset { .. } | EntrySelector::SectionIndexOffset { .. } => {
-            ("function", target.into())
-        }
-        _ if target.starts_with("0x") || target.starts_with("0X") => ("addr", target.into()),
-        _ => ("addr", format!("0x{target}").into()),
-    }
-}
-
 /// Borrow ordinary paths; quote only characters the console would split.
 pub(super) fn console_path(path: &str) -> Cow<'_, str> {
     if !path.as_bytes().iter().any(|b| b.is_ascii_whitespace() || *b == b'"') {
@@ -148,7 +136,14 @@ pub(super) fn build_script_for_input(
     // install `--define-function <start>` performs — skipped when the caller
     // already declared that start, whose extent a second bare declaration would
     // clear.
-    let (verb, selection) = console_selection(target, by_address);
+    let (verb, selection): (&str, Cow<'_, str>) = match EntrySelector::parse(target) {
+        _ if !by_address => ("function", target.into()),
+        EntrySelector::SectionOffset { .. } | EntrySelector::SectionIndexOffset { .. } => {
+            ("function", target.into())
+        }
+        _ if target.starts_with("0x") || target.starts_with("0X") => ("addr", target.into()),
+        _ => ("addr", format!("0x{target}").into()),
+    };
     lines.push(format!("function containing {selection}"));
     if let Some(vma) = selected_vma(target, by_address) {
         if !func_decls.iter().any(|decl| decl.start == vma) {

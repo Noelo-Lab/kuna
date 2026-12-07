@@ -2944,19 +2944,28 @@ there, so `kuna decompile --json` of an entry stays byte-identical to its
 `--define-function` at the address registers an entry there before the
 question is asked, which is how a caller says the fragment is meant.
 
-(kuna #2122) The answer is about the inventory `kuna functions` prints for the
-same request, and two loads ask with fewer entries than that: an address
-selection turns the `fast_funcdisc` walk off, and the text `decompile` holds the
-non-x86-64 discovery bundle (`funcstart_patterns`, `aif`) back. Their extents
-then run to the next entry they do know, so on a stripped i386 PE a function
-`kuna functions` lists right after an exported one was called interior to it,
-at an offset equal to the export's size, and an address inside it named the
-export as its owner. When such a load has an answer, it is decided again
-against the `functions` load of the request
-(`decompiler/crates/kuna-cli/src/interior.rs (inventory_program)`): an address
-that inventory lists has no note, and one inside a listed function names that
-function. Only a narrowed load that has an answer pays for the second load,
-which is the cost of `kuna functions` on the image; the C is unchanged.
+(kuna #2122) The inventory is the one the decompiling load holds, and a load
+that skips discovery for latency holds fewer entries than `kuna functions`
+lists. The text `decompile` leaves out the non-x86-64 discovery bundle, and an
+address selection turns `fast_funcdisc` off, which in `--mode fast` drops the
+discovery walk entirely. The entry in front then reached over functions that
+load never found, so a function `kuna functions` lists was called interior to
+the one before it, at an offset equal to that one's size. The owner is kept only
+while its own flow may reach the selection
+(`decompiler/crates/kuna-console/src/engine/kuna_interiorflow.rs (ConsoleProgram::selection_owners)`,
+used by both `function containing` and `selections`). The flow runs from the
+owner's entry through jumps and fall-throughs, with calls returning. A jump to
+another entry ends the path. An x86 jump through a table at a fixed address
+reaches every table word that names code, and the table's own bytes count as
+reached. A jump through one fixed word that names no code (an import slot) ends
+the path. When every instruction reached ends at or before the selection, the
+owner is dropped and no note is printed. Another computed jump, bytes that do
+not decode, or more than 8,192 instructions keep the owner, so the check only
+removes notes and never names a different function. What remains is still a
+claim about the decompiling load. A function that load did not find and that
+the owner reaches by a jump reads as part of the owner, as that load decompiles
+it. An address that no entry of the load covers draws no note, even where `kuna
+functions` lists a function around it.
 
 (kuna) **The C the assertion plane accepts is the C it prints.** Six directives
 carry a C declaration, and every one of them goes through the console's

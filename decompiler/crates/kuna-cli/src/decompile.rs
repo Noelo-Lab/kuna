@@ -29,7 +29,7 @@ use crate::decompile_all::{self, Args as AllArgs, DriverDefaults};
 use crate::paths;
 
 mod script;
-use script::{build_script_for_input, console_selection, reject_unquotable};
+use script::{build_script_for_input, reject_unquotable};
 
 /// Options parsed for a `decompile` invocation.
 pub struct DecompileArgs {
@@ -40,11 +40,6 @@ pub struct DecompileArgs {
     pub raw: bool,
     pub regions: bool,
     pub options: Vec<(String, String)>,
-    /// (kuna #2122) `options` as `kuna functions` resolves them for the same
-    /// request, before an address selection turns `fast_funcdisc` off: the
-    /// inventory a selection note is checked against
-    /// ([`crate::interior::inventory_program`]).
-    pub inventory_options: Vec<(String, String)>,
     /// Run the first by-name attempt with `fast_funcdisc off` after every other
     /// option; a name miss retries without it ([`defers_fast_funcdisc`]).
     pub defer_fast_funcdisc: bool,
@@ -885,54 +880,15 @@ fn decompile(args: &DecompileArgs) -> Result<DecompileOutcome, String> {
 
     let deferred = args.defer_fast_funcdisc && !by_address;
     let mut result = attempt(&base, deferred);
-    // (kuna #2122) Whether the answering attempt's inventory is narrower than
-    // the one `kuna functions` lists for the same request.
-    let mut narrowed = deferred || !discovery.is_empty();
     if deferred && matches!(&result, Err((_, true))) {
         result = attempt(&base, false);
-        narrowed = !discovery.is_empty();
     }
     if !discovery.is_empty() && matches!(&result, Err((_, true))) {
         let widened: Vec<(&'static str, &'static str)> =
             base.iter().chain(discovery.iter()).copied().collect();
         result = attempt(&widened, false);
-        narrowed = false;
     }
-    let fast_funcdisc = |options: &[(String, String)]| {
-        crate::loadtime::last_option_value(options, "fast_funcdisc") == Some("on")
-    };
-    narrowed |= fast_funcdisc(&args.inventory_options) && !fast_funcdisc(&args.options);
-    let mut outcome = result.map_err(|(message, _)| message)?;
-    if narrowed && !args.raw_image && (outcome.interior.is_some() || outcome.past_flow.is_some()) {
-        recheck_selection_note(args, by_address, &mut outcome);
-    }
-    Ok(outcome)
-}
-
-/// (kuna #2122) Decide the selection note of a narrowed attempt against the
-/// `kuna functions` inventory of the same request, which names every entry the
-/// note's "not an entry kuna discovered" is about. The note stands as the
-/// attempt printed it when that load fails.
-fn recheck_selection_note(args: &DecompileArgs, by_address: bool, outcome: &mut DecompileOutcome) {
-    let request = AllArgs {
-        binary: args.binary.clone(),
-        func_decls: args.func_decls.clone(),
-        assertions: args.assertions.clone(),
-        slice: args.slice.clone(),
-        target: args.bfd_target.clone(),
-        sleighpath: args.sleighpath.clone(),
-        isa: args.isa,
-        ..AllArgs::serial()
-    };
-    let Some(prog) = crate::interior::inventory_program(&request, &args.inventory_options) else { return };
-    let (_, selection) = console_selection(&args.target, by_address);
-    let Some(byte) = crate::interior::selection_byte(&prog, &selection) else { return };
-    let answer = crate::interior::answers(&prog, &[byte]).pop().flatten();
-    (outcome.interior, outcome.past_flow) = match answer {
-        Some(crate::interior::Answer::Interior(interior)) => (Some(interior), None),
-        Some(crate::interior::Answer::PastFlow(line)) => (None, Some(line)),
-        None => (None, None),
-    };
+    result.map_err(|(message, _)| message)
 }
 
 /// Python `str.strip("\n")`: trim leading/trailing newline characters only.
@@ -1259,7 +1215,6 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
     // prepended so explicit `--option` pairs remain last-write-wins in the
     // generated console script.
     options = decompile_all::mode_options_for_binary(mode.as_deref(), &binary, options)?;
-    let inventory_options = options.clone();
     if addr && !explicit_fast_funcdisc {
         options.push(("fast_funcdisc".into(), "off".into()));
     }
@@ -1273,7 +1228,6 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         raw,
         regions,
         options,
-        inventory_options,
         defer_fast_funcdisc,
         kasserts,
         func_decls,
@@ -1641,7 +1595,6 @@ mod tests {
             raw: false,
             regions: false,
             options: Vec::new(),
-            inventory_options: Vec::new(),
             defer_fast_funcdisc: false,
             kasserts: Vec::new(),
             func_decls: Vec::new(),

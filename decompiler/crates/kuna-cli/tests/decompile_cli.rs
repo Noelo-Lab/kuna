@@ -1087,15 +1087,16 @@ fn an_address_inside_a_function_is_decompiled_with_a_note_naming_it() {
     assert!(!stderr.contains("interior"), "a declared entry is not interior: {stderr}");
 }
 
-/// (kuna #2122) A selection is interior only to the inventory `kuna functions`
-/// prints. The text `decompile` holds back the non-x86-64 discovery bundle and an
-/// address selection turns `fast_funcdisc` off, so their loads list fewer
-/// entries; the entry in front of a listed function then reached over it, and
-/// `decompile 0x401030` called it interior to `sub_401000`, whose 0x30 bytes end
-/// exactly where it starts. Every surface now names what that inventory names.
+/// (kuna #2122) A load that skips discovery for latency (the text `decompile`,
+/// any address selection in `--mode fast`) lists fewer entries than `kuna
+/// functions`, so the extent of the entry in front of a listed function reached
+/// over it, and `decompile 0x401030` called it interior to `sub_401000`, whose
+/// 0x30 bytes end exactly where it starts. On `interiorflow_pe_i386.exe` the entry
+/// jumps through a table in `.text` and its default case calls the four
+/// functions after the table. An owner whose own flow ends before the selection
+/// is no longer named; a byte its flow does reach, the table included, still is.
 #[test]
-fn a_function_the_inventory_lists_is_not_interior_to_the_one_before_it() {
-    let bin = pe_fixture("retpop_pe_i386.exe");
+fn a_selection_past_the_flow_of_the_function_in_front_is_not_interior_to_it() {
     let sp = specs();
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_kuna"))
@@ -1107,34 +1108,57 @@ fn a_function_the_inventory_lists_is_not_interior_to_the_one_before_it() {
         assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
         (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
     };
-    for mode in ["reliable", "fast"] {
-        let (doc, _) = run(&["functions", &bin, "--mode", mode, "--json"]);
-        let doc: serde_json::Value = serde_json::from_str(&doc).expect("functions --json");
-        let entries: Vec<(String, u64)> = doc["functions"]
-            .as_array()
-            .expect("functions array")
-            .iter()
-            .map(|f| (f["address_hex"].as_str().unwrap().to_string(), f["size"].as_u64().unwrap()))
-            .collect();
-        assert_eq!(&entries[..2], &[("0x401000".to_string(), 0x30), ("0x401030".to_string(), 0x20)], "{mode}");
-        for (at, _) in &entries {
-            let (_, stderr) = run(&["decompile", &bin, at, "--addr", "--mode", mode]);
-            assert!(!stderr.contains("interior"), "{mode} {at}: {stderr}");
-        }
-        for selection in [
-            &["decompile", &bin, "sub_401030"][..],
-            &["decompile", &bin, "0x401030", "--addr", "--json"],
-            &["decompile-all", &bin, "--addr", "0x401030", "--json"],
-        ] {
-            let (doc, stderr) = run(&[selection, &["--mode", mode]].concat());
-            assert!(!stderr.contains("interior") && !doc.contains("interior_to"), "{mode} {selection:?}: {stderr}");
-        }
-        let inside = "note: 0x401032 is interior to sub_401030 (0x401030+0x2), not an entry kuna \
-                      discovered; decompiled from 0x401032 as asked (--define-function 0x401032 \
-                      declares a function there)";
-        for selection in [&["decompile", &bin, "0x401032", "--addr"][..], &["decompile-all", &bin, "--addr", "0x401032"]] {
-            let (_, stderr) = run(&[selection, &["--mode", mode]].concat());
-            assert_eq!(stderr.matches(inside).count(), 1, "{mode} {selection:?}: {stderr}");
+    let note = |at: u64, owner: u64| {
+        format!(
+            "note: {at:#x} is interior to sub_{owner:x} ({owner:#x}+{:#x}), not an entry kuna discovered; \
+             decompiled from {at:#x} as asked (--define-function {at:#x} declares a function there)",
+            at - owner
+        )
+    };
+    let cases: [(&str, &[(u64, u64)], &[u64]); 2] = [
+        ("retpop_pe_i386.exe", &[(0x401000, 0x30), (0x401030, 0x20)], &[0x401002]),
+        (
+            "interiorflow_pe_i386.exe",
+            &[(0x401000, 0x70), (0x401070, 0x10), (0x401080, 0x10), (0x401090, 0x10), (0x4010a0, 6)],
+            &[0x401004, 0x401044],
+        ),
+    ];
+    for (fixture, listed, inside) in cases {
+        let bin = pe_fixture(fixture);
+        for mode in ["reliable", "fast"] {
+            let (doc, _) = run(&["functions", &bin, "--mode", mode, "--json"]);
+            let doc: serde_json::Value = serde_json::from_str(&doc).expect("functions --json");
+            let entries: Vec<(u64, u64)> = doc["functions"]
+                .as_array()
+                .expect("functions array")
+                .iter()
+                .map(|f| (f["address"].as_u64().unwrap(), f["size"].as_u64().unwrap()))
+                .collect();
+            assert_eq!(&entries[..listed.len()], listed, "{fixture} {mode}");
+            for &(at, _) in &entries {
+                let at = format!("{at:#x}");
+                for selection in [
+                    &["decompile", &bin, &at, "--addr"][..],
+                    &["decompile", &bin, &at, "--addr", "--json"],
+                    &["decompile-all", &bin, "--addr", &at, "--json"],
+                ] {
+                    let (doc, stderr) = run(&[selection, &["--mode", mode]].concat());
+                    assert!(
+                        !stderr.contains("interior") && !doc.contains("interior_to"),
+                        "{fixture} {mode} {selection:?}: {stderr}"
+                    );
+                }
+            }
+            let (_, stderr) = run(&["decompile", &bin, &format!("sub_{:x}", listed[1].0), "--mode", mode]);
+            assert!(!stderr.contains("interior"), "{fixture} {mode} by name: {stderr}");
+            for &at in inside {
+                let want = note(at, 0x401000);
+                let at = format!("{at:#x}");
+                for selection in [&["decompile", &bin, &at, "--addr"][..], &["decompile-all", &bin, "--addr", &at]] {
+                    let (_, stderr) = run(&[selection, &["--mode", mode]].concat());
+                    assert_eq!(stderr.matches(&want).count(), 1, "{fixture} {mode} {selection:?}: {stderr}");
+                }
+            }
         }
     }
 }

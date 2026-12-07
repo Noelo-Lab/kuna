@@ -502,10 +502,14 @@ and an object's `.text+0xOFF` answer the same way, and so do `decompile-all` and
 note per record. With `--json` the record of such a
 target carries it as `interior_to`: `{name,address,address_hex,offset}`. No other
 record has the key, so every other document is byte-for-byte what it was.
-The inventory is the one `kuna functions` lists for the same image, mode and
-options: a run that skips discovery for speed (an `--addr` selection, or the
-text surface on a non-x86-64 image) checks a note it would print against that
-inventory first, so an address `kuna functions` lists is never called interior.
+The extent is the one in the load that decompiles. That load can list fewer
+entries than `kuna functions`: the text `decompile` leaves out discovery on
+non-x86-64 images, and an `--addr` selection turns `fast_funcdisc` off. A
+function is named only while its own
+flow, from its entry through jumps and fall-throughs, may reach the address.
+When that flow ends before the address, no note is printed. Code the function
+reaches by a jump to an address this load lists no entry at still counts as the
+function's. An address no listed extent covers draws no note.
 On a DOS program, where a function's extent ends with its flow (see `size` under
 `kuna functions`), an address after that end and short of the next function is
 in no function: it has no `interior_to`, and stderr says whose flow ended before
