@@ -108,6 +108,26 @@ for name,body,_,_ in late:
 # A caller with no DWARF that passes an empty string over a global's address.
 emit('.p2align 4', '.global main.emptyAt', '.type main.emptyAt,@function', 'main.emptyAt:',
      'lea main.state(%rip),%rax; xor %ebx,%ebx; call main.stringLen; ret', '.size main.emptyAt,.-main.emptyAt')
+# Stores of a data word through the slot a write barrier leaves in r11, after
+# everything above: one handed on as a string first, one split out of the
+# function's own string, and one handed on as an empty string. Last, as Go
+# compiles `v := a[i]; a[i+1] = v; stringLen(unsafe.String(v, 0))` for a slice of
+# pointers, with `indexPanic` standing in for the runtime's bounds panic.
+stored = [('barrierStore', 'sub $24,%rsp; mov %rax,(%rsp); call main.stringLen; call main.writeBarrier; '
+                           'mov (%rsp),%rdx; mov %rdx,(%r11); add $24,%rsp; ret', None, None),
+          ('ownBarrier', 'sub $24,%rsp; mov %rax,(%rsp); call main.writeBarrier; '
+                         'mov (%rsp),%rdx; mov %rdx,(%r11); add $24,%rsp; ret', [('s', 'string', pair)], []),
+          ('emptyBarrier', 'sub $24,%rsp; mov %rax,(%rsp); xor %ebx,%ebx; call main.stringLen; call main.writeBarrier; '
+                           'mov (%rsp),%rdx; mov %rdx,(%r11); add $24,%rsp; ret', None, None),
+          ('indexPanic', 'ud2', None, None),
+          ('sliceCopy', 'cmp 16(%r14),%rsp; jbe 3f; push %rbp; mov %rsp,%rbp; sub $24,%rsp; mov %rax,40(%rsp); '
+                        'cmp %rdi,%rbx; jbe 2f; lea 1(%rdi),%rdx; mov (%rax,%rdi,8),%rsi; cmp %rdx,%rbx; jbe 1f; '
+                        'mov %rsi,8(%rax,%rdi,8); mov %rsi,%rax; xor %ebx,%ebx; call main.stringLen; '
+                        'add $24,%rsp; pop %rbp; ret; 1: mov %rdx,%rax; mov %rbx,%rcx; call main.indexPanic; '
+                        '2: mov %rdi,%rax; mov %rbx,%rcx; call main.indexPanic; 3: ud2', None, None)]
+for name,body in [('writeBarrier', 'ret')] + [(name, body) for name,body,_,_ in stored]:
+    emit('.p2align 4', '.global main.'+name, '.type main.'+name+',@function', 'main.'+name+':', body,
+         '.size main.'+name+',.-main.'+name)
 emit('.data', '.global main.state', 'main.state: .long 0',
      '.section .go.buildinfo,"a"', '.balign 16', '.ascii "\\377 Go buildinf:"', '.byte 8,2', '.zero 16',
      '.byte 8', '.ascii "go1.22.5"', '.byte 0', '.section .debug_abbrev,"",@progbits')
@@ -146,7 +166,7 @@ def function(name,inputs,results):
     for i,ty in enumerate(results):emit('.byte 3',string('~r'+str(i)),'.byte 1',ref(ty),'.byte 1,0x53' if name=='badResultReg' else '.byte 0')
     emit('.byte 0')
 cu_start('cu_functions')
-for name,_,inputs,results in functions + late:
+for name,_,inputs,results in functions + late + [f for f in stored if f[2] is not None]:
     if name not in ['wrongProducer','abstractIdentity']:function(name,inputs,results)
 emit('abstract_function:', '.byte 10',string('main.abstractIdentity'),'.byte 1',
      'abstract_parameter:', '.byte 11',string('p'),'.byte 0',ref('u64'),'.byte 0',
