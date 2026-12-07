@@ -119,11 +119,13 @@ pub(crate) fn input_alignment(data: &Funcdata, size: int4) -> uintb {
 
 /// Does a call enter the function, leaving the stack as [`entry_push`] says?
 /// It does when a direct call in the image's code targets it. Inside a
-/// function the unwind table describes ([`StatedStack`]), the table decides:
-/// the stack is a call's where the frame address is the stack pointer plus
-/// `push` modulo 16, as after a shrink-wrapped entry's early exit, and the
-/// body's anywhere else, as where a body pushes stack arguments or opens a
-/// second frame. Elsewhere it does when a symbol of the image's own table
+/// function where the unwind table states the frame address as the stack
+/// pointer plus an offset ([`StatedStack`]), the table decides: the stack is
+/// a call's where that offset is `push` modulo 16, as after a shrink-wrapped
+/// entry's early exit, and the body's at any other offset, as where a body
+/// pushes stack arguments or opens a second frame. Elsewhere, and where the
+/// table states the frame register or an expression, it does when a symbol
+/// of the image's own table
 /// starts it, other than the `f.cold` part gcc's hot part jumps into, or it
 /// starts by opening a frame ([`opens_frame`]), as a function a tail call or a
 /// pointer enters does, and its entry lies inside no other function the symbol
@@ -147,7 +149,7 @@ fn call_entered(data: &Funcdata) -> bool {
     let entered = (facts.symbols.is_empty() && facts.calls.is_none())
         || facts.calls.as_ref().is_some_and(|calls| calls.binary_search(&entry).is_ok())
         || match arch.kuna_stated_stack.as_ref().and_then(|stated| stated(entry)) {
-            Some(offset) => offset.is_some_and(|off| off.rem_euclid(CALL_ALIGN as i64) == arch.stack_entry_push as i64),
+            Some(off) => off.rem_euclid(CALL_ALIGN as i64) == arch.stack_entry_push as i64,
             None => (facts.symbols.binary_search(&entry).is_ok() || opens_frame(data)) && !facts.inside(entry),
         };
     data.kuna_call_entered.set(Some(entered));
@@ -189,12 +191,11 @@ fn opens_frame(data: &Funcdata) -> bool {
         || saved(code).is_some_and(|n| saved(&code[n..]).is_some())
 }
 
-/// What an image's unwind table states about the stack pointer at an address
-/// strictly inside a function it describes: `None` where no entry of the
-/// table holds the address so, `Some(Some(off))` where the canonical frame
-/// address (the stack pointer before the call) is the stack pointer plus
-/// `off`, and `Some(None)` where the table states it otherwise.
-pub type StatedStack = Rc<dyn Fn(u64) -> Option<Option<i64>>>;
+/// The offset `off` where an image's unwind table states, at an address
+/// strictly inside a function it describes, that the canonical frame address
+/// (the stack pointer before the call) is the stack pointer plus `off`;
+/// `None` where it states nothing so.
+pub type StatedStack = Rc<dyn Fn(u64) -> Option<i64>>;
 
 /// The entries an image says a call reaches ([`call_entered`]), read once.
 #[derive(Debug, Default)]

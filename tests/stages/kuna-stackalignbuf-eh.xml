@@ -32,6 +32,14 @@
     the size of shrink's symbol read it as the body's, entry - 0x30
     (entry - 0x20). tail64 is a function only jumper's jmp enters, at an
     FDE's start, and keeps the call's stack, entry - 0x28.
+
+    Where the table states no stack-pointer offset, the rule without it
+    applies (ehfall64): start64 in the image entry's FDE, which the kernel
+    enters without a call, three pushes above the label, deep64 after five
+    nested remember_state, which gimli does not evaluate, and fp64, where
+    the frame address is rbp+16. Each label is at a call's residue and its
+    buffer is entry - 0x28; reading them as the body's put it at
+    entry - 0x30.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 </binaryimage>
@@ -62,6 +70,15 @@
 <com>read symbols</com>
 <com>map function r0x80480cb save32s</com>
 <com>lo fu save32s</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file tests/fixtures/eh-frame-stack/ehfall64-stripped</com>
+<com>read symbols</com>
+<com>map function r0x4000c3 start64</com>
+<com>lo fu start64</com><com>decompile</com><com>print C</com>
+<com>map function r0x4000fc deep64</com>
+<com>lo fu deep64</com><com>decompile</com><com>print C</com>
+<com>map function r0x40013a fp64</com>
+<com>lo fu fp64</com><com>decompile</com><com>print C</com>
 <com>quit</com>
 </script>
 <stringmatch name="Stack align eh #1: a label that pushes stack arguments rounds from the body's stack pointer" min="1" max="1">^void push64\(void\)
@@ -87,4 +104,13 @@
 <stringmatch name="Stack align eh #8: a sized i386 shrink-wrapped prologue rounds from the call's residue" min="1" max="1">^unsigned int save32s\(unsigned int a0\)
 \{
   unsigned int v1 \[5\]; // stack - 0x1c$</stringmatch>
+<stringmatch name="Stack align eh #9: a label in the image entry's FDE keeps the rule without the table" min="1" max="1">^void start64\(void\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+<stringmatch name="Stack align eh #10: a label after CFI gimli does not evaluate keeps the rule without the table" min="1" max="1">^unsigned long deep64\(unsigned int a0\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+<stringmatch name="Stack align eh #11: a label whose frame address is the frame register's keeps the rule without the table" min="1" max="1">^void fp64\(unsigned int a0\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
 </decompilertest>

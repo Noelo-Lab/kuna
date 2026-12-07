@@ -2334,8 +2334,13 @@ strictly inside an `.eh_frame` FDE, such as a label given to
 (`StatedStack`, read on first use by
 `decompiler/crates/kuna-analysis/src/loader/kuna_ehstack.rs`), and only a
 direct call outranks it: a call's stack when the canonical frame address is
-the stack pointer plus `push` modulo 16, the body's when it is another
-offset, the frame register or an expression. gcc's shrink-wrapped prologue
+the stack pointer plus `push` modulo 16, the body's when it is the stack
+pointer plus another offset. A frame address the FDE states through the frame
+register or an expression, instructions that do not parse or evaluate (gimli
+also refuses more than four nested `remember_state`), and the FDE of the
+image entry, which the kernel enters without a call, state nothing, and the
+rule below applies. A stack-pointer offset of 8 or 12 modulo 16 on i386 reads
+as the body's, though the table fixes that residue too. gcc's shrink-wrapped prologue
 after an early exit (`test ecx,ecx; jne L; ret; L: push r15; push r14` in
 bash's `ignore_glob_matches`) is at the call's stack, while the same two
 pushes at a label that passes an 8-argument call's stack arguments are at the

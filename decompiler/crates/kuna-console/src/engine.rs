@@ -5570,13 +5570,15 @@ fn mips_t9_probe(
 
 /// (kuna) What the image's `.eh_frame` (`layout`: its range, and the `.text`
 /// and `.got` addresses) states about the stack pointer inside a function, on
-/// x86 (`kuna_framealign` reads it). The FDEs are read on first use, through
+/// x86 (`kuna_framealign` reads it), apart from the function at the image
+/// `entry`, which the kernel enters. The FDEs are read on first use, through
 /// the mapped bytes, so a relocatable object's are relocated.
 fn stated_stack_probe(
     archid: &str,
     image: Rc<std::cell::RefCell<Box<dyn kuna_sleigh::loadimage::LoadImage>>>,
     layout: ((u64, u64), Option<u64>, Option<u64>),
-) -> Option<Rc<dyn Fn(u64) -> Option<Option<i64>>>> {
+    entry: Option<u64>,
+) -> Option<Rc<dyn Fn(u64) -> Option<i64>>> {
     // DWARF numbers the stack pointer 7 on x86-64 and 4 on i386.
     let (address_size, sp) = if archid.starts_with("x86:LE:64:") {
         (8, 7)
@@ -5591,7 +5593,7 @@ fn stated_stack_probe(
             let loader = image.try_borrow().ok()?;
             let bytes = loader.shared_bytes()?;
             let (frame, text, got) = layout;
-            let stack = kuna_analysis::loader::kuna_ehstack::EhStack::read(&*bytes, frame, text, got, true, address_size, sp);
+            let stack = kuna_analysis::loader::kuna_ehstack::EhStack::read(&*bytes, frame, text, got, true, address_size, sp, entry);
             let _ = read.set(stack);
         }
         read.get()?.as_ref()?.sp_offset(addr)
@@ -5922,6 +5924,7 @@ pub(crate) fn bootstrap_object(
     let section_at = |name: &str| loader.section_metadata().iter().find(|s| s.name == name).map(|s| (s.vma, s.size));
     let eh_frame_layout = section_at(".eh_frame")
         .map(|frame| (frame, section_at(".text").map(|t| t.0), section_at(".got").map(|g| g.0)));
+    let eh_entry = loader.image_entry();
     let func_sizes = loader.func_symbol_sizes();
     let split_parts = loader.func_split_parts().to_vec();
 
@@ -6143,7 +6146,7 @@ pub(crate) fn bootstrap_object(
     prog.arch_mut().litpool_const = std::rc::Rc::new(litpool_const);
     prog.arch_mut().eh_sections = Some(std::rc::Rc::new(eh_sections));
     if let Some(layout) = eh_frame_layout {
-        let probe = stated_stack_probe(&prog.arch().archid, prog.arch().translate().loader_rc(), layout);
+        let probe = stated_stack_probe(&prog.arch().archid, prog.arch().translate().loader_rc(), layout, eh_entry);
         prog.arch_mut().kuna_stated_stack = probe;
     }
     prog.loader_max_size = func_sizes.iter().map(|&(_, size)| size).max().unwrap_or(0);
