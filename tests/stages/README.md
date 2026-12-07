@@ -1001,6 +1001,12 @@ writeup, not here.
 
 | `kuna-x86-vex-w-ignored-32.xml` | Authored i386 VEX.W1 and EVEX.W1 element extracts and inserts | S1 decode-table (x86 spec-fix, no option) | outside 64-bit mode VEX and EVEX `VPEXTRD`/`VPINSRD` and VEX `VPEXTRB` ignore W (`c4 e3 f9 16 c8 02` was bad instruction data and is `vpextrd $2,%xmm1,%eax`); the EVEX.W1 dword store scales its 8-bit displacement by 4 |
 
+| `kuna-x86-evex-fp16-disp8.xml` | Authored x86-64 EVEX FP16, compress and widening memory operands | S1 decode-table (x86 spec-fix, no option) | AVX512-FP16 forms scale an 8-bit displacement by 2 for a scalar or 16-bit broadcast and by a quarter vector for `VCVTPH2PD`; `VPCOMPRESSB` scales by 1, `VPMOVZXBD` by a quarter vector and W1 `VCVTSS2SI` by 4 (`vaddsh 6(%rdi)` read word 0x18, `vpcompressb %zmm0,5(%rdi)` stored at 0x14) |
+
+| `kuna-x86-w-ignored-gpr-32.xml` | Authored i386 VEX.W1 and EVEX.W1 GPR-size forms | S1 decode-table (x86 spec-fix, no option) | outside 64-bit mode BMI1/BMI2, `VMOVD`, `VCVTUSI2SS`, `VCVTTSS2USI` and `VCVTTSH2SI` ignore W (`c4 e2 f9 f7 44 24 04` was bad instruction data and is `shlx %eax,4(%esp),%eax`); the EVEX.W1 dword read scales its 8-bit displacement by 4 |
+
+| `kuna-x86-w-ignored-gpr-compat32.xml` | Authored x86-64 compatibility-mode VEX.W1 and EVEX.W1 GPR-size forms | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` W1 `VMOVD`, `KMOVD`, `VCVTUSI2SS` and `VPBROADCASTD` decode as their 32-bit forms, not `VMOVQ XMM0, qword ptr` with RAX, and `BLSR` with a VEX.vvvv destination decodes under 32-bit addressing |
+
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
 | `gh1674-subpiece-shadow-wide-const.xml` | [Kuna #1674](https://github.com/Noelo-Lab/kuna/issues/1674) | P6 merge (cover intersection, partial copy shadow; no option) | a constant truncated by 8 or more bytes reads 0 instead of shifting a 64-bit offset by 64 or more bits, so the function decompiles in a build with overflow checks |
