@@ -149,6 +149,9 @@
   <com>load function main.emptyBarrier</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function main.sliceCopy</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="default off keeps the two verified words" min="1" max="1">
 ^func Length\(s_data \*byte, s_len int64\) int64 \{$
@@ -240,6 +243,7 @@
 ^func emptyBarrier\(a0 \*byte\) \{$
 ^  var v1 \*\*byte // r11$
 </stringmatch>
+<stringmatch name="a slice element handed on as an empty string keeps the slice a pointer to pointers" min="1" max="1">^func sliceCopy\(a0 \*\*byte, </stringmatch>
 <stringmatch name="a stored data word is not converted to an integer" min="0" max="0">^  \*v[0-9]+ = uint64\(uintptr\(unsafe\.Pointer\(</stringmatch>
 <stringmatch name="no zero extension stands for a string" min="0" max="0">ZEXT816</stringmatch>
 <stringmatch name="no part of a string word prints as a field" min="0" max="0">[^A-Za-z0-9_]s\.(_|str\._|len\._)</stringmatch>

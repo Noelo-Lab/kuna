@@ -1125,7 +1125,14 @@ are only ever arithmetic, and to a pointer only when something names the pointee
 — a loaded element already typed `char *` by the callee it is passed to, a stored
 `FILE *`, a pointee a callee declares for the base — because an unnamed `void **`
 would pre-empt the `char **` argv `calleevote` states on a later decompile of the
-same function; used both ways, or neither, it declines.
+same function; used both ways, or neither, it declines. (kuna `gostringargs`)
+A Go string argument's `PIECE`, or the zero extension that stands for an empty
+string, reads a loaded element as the string field it fills
+(`kuna_gostringtypes.rs (moved_word_type)`), as a call taking that word on its
+own does: the data word is a pointer use and the length a number. Counted as an
+unsigned extension instead, the zero extension made a `*byte` element look like
+a number too, and `v := a[i]; a[i+1] = v; f(unsafe.String(v, 0))` lost the
+`**byte` slice base that option off keeps.
 
 The refusals: a second access width (a record, not an array), a scale that is not
 the element, a record stride, a non-zero `PTRSUB` field, integer arithmetic on the
