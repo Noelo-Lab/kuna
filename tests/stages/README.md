@@ -589,6 +589,16 @@ assertion loads an x86-64 ELF, `varargstale_ld_x86_64`, whose `human` passes
 no `sprintf` there takes two arguments for it: the rules are x86-32 only. Every assertion but the eighth, which
 pins the `double`, fails without the guards.
 
+`kuna-sehthiscall.xml` checks a clean-room PE written after MSVC 8's `/GS`
+SEH prologue and epilogue. Three `__thiscall` methods link an SEH frame, call
+`__thiscall` helpers that end in `ret 8`, and call a destructor that frees
+through an import: `operator delete` (`__cdecl`) or `?Release@@YGXPAX@Z`
+(`__stdcall`). The purge walk reads each import's pop from its declaration,
+so the destructors settle and the methods' calls use proven pops: each method
+keeps its stack parameters, reads them instead of the SEH state slot, restores
+`fs:[0]` from the saved link and passes no `/GS` cookie. All but the last
+assertion fail without the fix (GH-2121).
+
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
 register-save prologue folds: they print `...` after their named parameters
