@@ -140,6 +140,15 @@
   <com>load function main.emptyAt</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function main.barrierStore</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function main.ownBarrier</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function main.emptyBarrier</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="default off keeps the two verified words" min="1" max="1">
 ^func Length\(s_data \*byte, s_len int64\) int64 \{$
@@ -219,6 +228,19 @@
 <stringmatch name="a narrow read of the data word converts its pointer bits" min="1" max="1">^  return byte\(uintptr\(unsafe\.Pointer\(unsafe\.StringData\(s\)\)\)\)$</stringmatch>
 <stringmatch name="a read across both words is a window over a copy" min="1" max="1">^  return func\(value string\) uint64 \{ return \*\(\*uint64\)\(unsafe\.Add\(unsafe\.Pointer\(&amp;value\), 4\)\) \}\(s\)$</stringmatch>
 <stringmatch name="an empty string keeps the address it starts at" min="1" max="1">^  stringLen\(\*\(\*string\)\(unsafe\.Pointer\(&amp;struct \{ data \*byte; len int64 \}\{\(\*byte\)\(unsafe\.Pointer\(uintptr\(0x[0-9a-f]+\)\)\),0\}\)\)\)$</stringmatch>
+<stringmatch name="a data word handed on in a string and stored keeps its pointer slot" min="1" max="1">
+^func barrierStore\(a0 \*byte, a1 int64\) \{$
+^  var v1 \*\*byte // r11$
+</stringmatch>
+<stringmatch name="the data word of the function's own string stored keeps its pointer slot" min="1" max="1">
+^func ownBarrier\(s string\) \{$
+^  var v1 \*\*byte // r11$
+</stringmatch>
+<stringmatch name="a data word handed on as an empty string keeps its pointer type" min="1" max="1">
+^func emptyBarrier\(a0 \*byte\) \{$
+^  var v1 \*\*byte // r11$
+</stringmatch>
+<stringmatch name="a stored data word is not converted to an integer" min="0" max="0">^  \*v[0-9]+ = uint64\(uintptr\(unsafe\.Pointer\(</stringmatch>
 <stringmatch name="no zero extension stands for a string" min="0" max="0">ZEXT816</stringmatch>
 <stringmatch name="no part of a string word prints as a field" min="0" max="0">[^A-Za-z0-9_]s\.(_|str\._|len\._)</stringmatch>
 </decompilertest>

@@ -3224,7 +3224,8 @@ The words of such an argument still carry their fields' classes when
 (family_refuses)`). A word read by the string's `PIECE` is read as the length
 integer or the data pointer, as a stated parameter would read it, so a
 pointer vote from another callee does not turn a forwarded length into
-`*[32]byte`.
+`*[32]byte`. A zero length simplifies the `PIECE` to a 16-byte `INT_ZEXT` of
+the data word, which is read as the data pointer.
 
 A register inside a piece of a joined string parameter is a possible input of
 the prototype, as it was when the words were two parameters
@@ -3235,7 +3236,8 @@ argument was just moved into `RAX:RBX` read as set up variadic, so a function
 forwarding its own registers into such a call stated them as a variadic tail
 and its callers dropped them, and a grouped function's own data word failed
 `passthrough`'s check that the register it forwards is one of its inputs.
-The data word of a joined argument is a pointer the declaration proves for
+The data word of a joined argument, in its `PIECE` or the zero extension of
+an empty string, is a pointer the declaration proves for
 `callerptr` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callerptr.rs
 (declared_pointer_argument)`), as a declared `*byte` parameter proved it
 before. `string_argument` sees through the cast emission puts between the
