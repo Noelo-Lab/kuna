@@ -85,11 +85,55 @@ pub fn walk_procedures(
     image_base: u64,
 ) -> Vec<PdbProcedure> {
     let mut out: Vec<PdbProcedure> = Vec::new();
+    visit_procedures(pdb, image_base, |procedure, _| out.push(procedure));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Walk every module stream of an opened `.pdb` and return each procedure's
+/// name at its start, global and local (`S_GPROC32` and `S_LPROC32`), sorted by
+/// address and then name, one per address: the first name in that order. Only
+/// a procedure whose whole extent lies inside one of `code` (the executable
+/// `[start, end)` ranges) is taken: a record without a usable extent, or one
+/// reaching into data or past its section, describes no body to name.
+///
+/// The global stream does not name every procedure: a local one (`S_LPROC32`,
+/// a `static` function or one link-time optimisation made internal) may have
+/// only an `S_LPROCREF` there, a reference to its record in a module stream,
+/// and no public. Its name is then in the module stream alone.
+pub fn walk_procedure_names<'s, S: pdb::Source<'s> + 's>(
+    pdb: &mut pdb::PDB<'s, S>,
+    image_base: u64,
+    code: &[(u64, u64)],
+) -> Vec<PdbFunc> {
+    let mut out: Vec<PdbFunc> = Vec::new();
+    visit_procedures(pdb, image_base, |procedure, name| {
+        let Some(end) = procedure.end else {
+            return;
+        };
+        let in_code = code.iter().any(|&(lo, hi)| lo <= procedure.start && end <= hi);
+        if in_code && !name.is_empty() {
+            out.push(PdbFunc { vma: procedure.start, name: name.to_string().into_owned() });
+        }
+    });
+    out.sort_unstable_by(|a, b| (a.vma, &a.name).cmp(&(b.vma, &b.name)));
+    out.dedup_by_key(|f| f.vma);
+    out
+}
+
+/// Call `visit` with every module-stream procedure record whose start resolves
+/// to an address, and its name as the record spells it.
+fn visit_procedures<'s, S: pdb::Source<'s> + 's>(
+    pdb: &mut pdb::PDB<'s, S>,
+    image_base: u64,
+    mut visit: impl FnMut(PdbProcedure, pdb::RawString<'_>),
+) {
     let (Ok(address_map), Ok(dbi)) = (pdb.address_map(), pdb.debug_information()) else {
-        return out;
+        return;
     };
     let Ok(mut modules) = dbi.modules() else {
-        return out;
+        return;
     };
     while let Ok(Some(module)) = modules.next() {
         let Ok(Some(info)) = pdb.module_info(&module) else {
@@ -116,12 +160,9 @@ pub fn walk_procedures(
             };
             let end = contiguous_length(&address_map, internal, rva, proc.len)
                 .and_then(|len| start.checked_add(len));
-            out.push(PdbProcedure { start, end });
+            visit(PdbProcedure { start, end }, proc.name);
         }
     }
-    out.sort_unstable();
-    out.dedup();
-    out
 }
 
 /// `len` when the `len` code bytes at PDB-internal `internal` map to exactly one
