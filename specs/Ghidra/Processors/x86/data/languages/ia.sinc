@@ -2432,6 +2432,12 @@ macro fucompe(val1, val2) {
 @define VEX_WIG		"rexWprefix"
 @define VEX_W0		"rexWprefix=0"
 @define VEX_W1		"rexWprefix=1"
+# W0 in 64-bit mode; outside 64-bit mode the CPU ignores W (VPEXTRD, VPINSRD).
+@ifdef IA64
+@define VEX_W0_64	"(longMode=0 | rexWprefix=0)"
+@else
+@define VEX_W0_64	"rexWprefix"
+@endif
 
 @define EVEX_NONE	"vexMode=2"
 @define EVEX_NDS	"vexMode=2"

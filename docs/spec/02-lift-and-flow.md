@@ -4572,6 +4572,14 @@ and broadcasts from memory use the operand's own size. `VPINSRB` and
 32x4 and 64x2 broadcasts, inserts and extracts by 16, and the 32x8 and 64x4
 ones by 32. Exercised by `tests/stages/kuna-x86-evex-tuple-disp8.xml`.
 
+The VEX encodings of `VPEXTRB`, `VPEXTRW`, `VPINSRB` and `VPINSRW` ignore
+VEX.W, as the CPU does, so a W1 spelling decodes as its W0 twin. `VPEXTRD`
+and `VPINSRD` need W0 in 64-bit mode, where W1 selects `VPEXTRQ` and
+`VPINSRQ`. Outside 64-bit mode their VEX and EVEX encodings ignore W, and the
+EVEX memory forms scale an 8-bit displacement by 4 for either W. Exercised by
+`tests/stages/kuna-x86-vex-w-ignored.xml` and
+`tests/stages/kuna-x86-vex-w-ignored-32.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op
