@@ -4562,6 +4562,16 @@ these is a user-op.
 `EXTRACTPS` is still one in every encoding. Exercised by
 `tests/stages/kuna-x86-vector-extract.xml`.
 
+An EVEX memory operand with an 8-bit displacement scales it by the size N
+that the instruction's tuple type gives (Intel SDM Vol. 2A, 2.7.5,
+"Compressed Displacement"); each constructor names its type in its
+`evexD8Type`/`evexTType` context assignment. The element inserts, extracts
+and broadcasts from memory use the operand's own size. `VPINSRB` and
+`VPBROADCASTB` scale by 1, `VPINSRW` and `VPBROADCASTW` by 2, and
+`VEXTRACTPS` by 4 whatever its `EVEX.W`. The 32x2 broadcasts scale by 8, the
+32x4 and 64x2 broadcasts, inserts and extracts by 16, and the 32x8 and 64x4
+ones by 32. Exercised by `tests/stages/kuna-x86-evex-tuple-disp8.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op
