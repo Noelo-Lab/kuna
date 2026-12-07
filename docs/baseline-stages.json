@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6684,
-    6684
+    6699,
+    6699
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1259,6 +1259,11 @@
     "data:FLOWMODE #2: on, the first bl target keeps A32; aftercall, the bl after the blx does",
     "data:FLOWMODE #3: aftercall, the blx target decodes as Thumb and returns 7",
     "data:FLOWMODE #4: aftercall, the entry passes the Thumb result to the A32 helper",
+    "data:FMTANDROID #1: no Android long double conversion is declared as a float10",
+    "data:FMTANDROID #2: no Android long double is rebuilt from stack pieces",
+    "data:FMTANDROID #3: every long double call prints in every pass",
+    "data:FMTANDROID #4: the default and full type plain's int and double",
+    "data:FMTANDROID #5: off leaves plain's double out",
     "data:FMTSTATIC #10: ARM hard-float keeps the int parameter a %f prints",
     "data:FMTSTATIC #11: ARM hard-float prints the converted value",
     "data:FMTSTATIC #12: ARM hard-float prints a + b, not d0",
@@ -1290,7 +1295,17 @@
     "data:FMTSTATIC #36: read_int does not return the 5 it stored before the call, plus one",
     "data:FMTSTATIC #37: the default and full keep show9's ninth double, passed on the stack",
     "data:FMTSTATIC #38: the default and full give show9 its doubles and int",
+    "data:FMTSTATIC #39: off drops the %.1Lf long double",
     "data:FMTSTATIC #3: static on x86-64 and full on both targets type the varargs per the specifiers",
+    "data:FMTSTATIC #40: the default and full print the %.1Lf quotient",
+    "data:FMTSTATIC #41: the default and full keep both parameters the quotient comes from",
+    "data:FMTSTATIC #42: an int on each side of a %Lf keeps its value",
+    "data:FMTSTATIC #43: a %Lf after five ints, and the int after it, stay in order",
+    "data:FMTSTATIC #44: wide keeps its six parameters",
+    "data:FMTSTATIC #45: %*Lf %Lg passes the width and two long doubles",
+    "data:FMTSTATIC #46: nonfmt calls vsum, which has no format, in every mode",
+    "data:FMTSTATIC #47: %Ld is not typed",
+    "data:FMTSTATIC #48: no vsum argument is declared a float10, since no format types it",
     "data:FMTSTATIC #4: static on x86-64 and full on both targets recover the %d parameter as int",
     "data:FMTSTATIC #5: a jump-table join keeps the parameter the %s argument came from",
     "data:FMTSTATIC #6: a jump-table join keeps both varargs",
@@ -3907,7 +3922,7 @@
     "data:VARARGSTALE #14: an import called through a register takes its own arguments",
     "data:VARARGSTALE #15: a %Lf long double over an earlier double's slot stays one argument",
     "data:VARARGSTALE #16: a string list whose first string reads like a format is no printf",
-    "data:VARARGSTALE #17: x86-64 does not split a long double sprintf argument; the slot rules are x86-32 only",
+    "data:VARARGSTALE #17: x86-64 passes each long double sprintf argument whole, as one argument",
     "data:VARARGSTALE #1: error keeps the argument written over the earlier double",
     "data:VARARGSTALE #2: a format with no conversion takes no argument",
     "data:VARARGSTALE #3: the first call's argument is its own",
