@@ -614,6 +614,22 @@ stored value and print `(void)` — and nowhere else: the *pointer* keeps its ow
 `code *` type, so the indirect call still renders `(*v1)()`, and a `code **`
 load, whose pointee is a pointer, is untouched.
 
+The reverse direction has one kuna exception of its own. With `gostringargs`,
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_gostringtypes.rs
+(blocks_pointee)` declines the `__kuna_go_string` layout as the pointee a
+LOAD's value or a STORE's stored value would give its pointer. A whole string
+read from memory is usually a field of a larger record or the target of an
+interface data word; typing the pointer `*string` would recast every other
+access through it as a string field or a string array element. The loaded or
+stored value keeps the string type and the pointer keeps its own evidence.
+The words of a string argument's `PIECE` take their field types as their
+local types (`kuna_gostringtypes.rs (piece_word_type)`, read in
+`input_type_local_with`): the most significant word is the length, an `int64`,
+and the least is the data pointer, a `*uint8`. Without it a `PIECE` input
+suggested only an unknown type, so a word read nowhere else stayed untyped and
+a word read elsewhere took that reader's type alone (chapter 04 covers the
+callee votes).
+
 **The dereferenced-only parameter (`ptrfromuse`).** A parameter the body only
 ever uses as a memory base is declared as an integer, and which integer it is
 depends on nothing more than whether the first field the compiler reads sits at
@@ -4066,6 +4082,16 @@ input halves into one logical input via `combine_input_varnodes`.
 `RuleDoubleLoad` / `RuleDoubleStore` (same file) fuse two adjacent half-width
 LOADs/STOREs into one whole-width access — requiring address contiguity in
 the right endian order and proving no interfering write between the two ops.
+With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
+argument apart when either loaded word has another reader
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
+(keeps_loads)`): the merged load would read that word a second time, and the
+call would no longer read the value its other reader sees. The loads also stay
+apart when they read through a computed pointer: each word's load is one of
+the accesses that type that pointer and the record it walks, and one
+sixteen-byte string load would leave the pointer an integer with fewer field
+accesses than with the option off. Two loads from a constant address read by
+nothing else still merge, and the string prints as one load.
 
 LOADs originating in the short frame byte-copy expansion of chapter 03 keep
 their original byte widths. Their source pointer need only be byte-aligned;

@@ -2441,7 +2441,8 @@ mod tests {
         // and kuna-dwarfpop / a MinGW DWARF-declared callee pops what its returns prove
         // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
         // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
-        assert_eq!(count, 1056, "corpus file count drifted");
+        // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
+        assert_eq!(count, 1057, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

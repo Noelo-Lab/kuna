@@ -137,7 +137,8 @@ pub fn check_input_trial_use(
                 v.get_space().clone(),
                 v.get_offset(),
                 v.get_size(),
-                v.is_input(),
+                // (kuna `gostringargs`) a word of the function's own joined string input reads as that input
+                v.is_input() || crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, vn).is_some(),
             )
         };
         let is_spacebase = vn_space.get_type() == spacetype::IPTR_SPACEBASE;

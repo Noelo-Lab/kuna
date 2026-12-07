@@ -144,6 +144,15 @@ parameter accounts for. A copy of those pieces to memory was then dead to
 `ActionDeadCode`, and `use3(&s)` printed as `use3(&v1)` with only `v1.z = s.z`
 stored. kuna splits the join on the first pass that heritages any of its pieces.
 
+With `gostringargs`, a free join that a call reads as a validated Go string
+argument (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
+(string_argument)`) is split for the read only: the PIECE reads the two
+registers and no SUBPIECE writes them back. The write-back of a read changes no
+value, but it gave each register a fresh definition after the PIECE, so a later
+reader of the register no longer saw that the call consumed it. A return trial
+then accepted the length word a loop passed to `RuneCountInString` and left
+live to its exit, and `identListSize` returned `[16]byte` instead of `int64`.
+
 An ABI join can contain zero constant pieces for logical padding that has no
 physical storage. Reading the join supplies those zeros; splitting a written
 join discards those pieces and writes only its physical fields. Padding must
@@ -4650,6 +4659,17 @@ into it supplied that second name, so the repetition survived.
 Always on. Upstream Ghidra's rendering prints the same `undefined1 auVarN [16]`
 blobs — this is a deliberate readability divergence, not a fidelity fix, and it
 is inert on every function with no wide multiply.
+
+**gostringpiece** (kuna) —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
+(declines_piece)`, consulted by `RulePieceStructure` with `gostringargs` on.
+A `PIECE` of two eight-byte words whose output is the 16-byte
+`GoStringArgument` layout (a string passed to a grouped Go string parameter
+from its separate words) is left as one value instead of becoming a partial
+root. Each word then takes its field's type (chapter 05), so a length keeps
+its integer type even when nothing else types it, and P9 prints the string
+whole: a literal for two constants, otherwise the rebuilt header. Other piece
+trees of that type, and pieces of any other type, are converted as before.
 
 **Devirtualized residue** (rides on the `devirtualize` technique of option `deobfuscate`, no option of its own) —
 `decompiler/crates/kuna-decomp/src/deobf/kuna_residuerules.rs

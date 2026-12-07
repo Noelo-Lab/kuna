@@ -4409,6 +4409,50 @@ independent pointer and count inputs, and unguarded loads keep the raw
 expression. C and Rust use the raw expression. The definition, public
 prototype, and all calls still use the two original ABI words.
 
+With `gostringargs` (§1), a value of the reserved `__kuna_go_string` layout
+whose `GoStringArgument` facet validates prints as Go `string`
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_gostringargs.rs`). Reads of
+its words keep their recovered types: the length word is `len(s)` inside the
+conversion the word's type needs (`int64(len(s))`, so `uint64(int64(len(s)))`
+where the code compared it unsigned), and the data word is
+`unsafe.StringData(s)`, converted when the word was recovered as something
+other than `*byte`. A narrower integer read inside one word is that word
+shifted to the read's offset and converted (`int32(len(s))`,
+`uint32(uint64(len(s)) >> 0x20)`,
+`byte(uintptr(unsafe.Pointer(unsafe.StringData(s))))`), and any other read of
+a string value is the bytes at its offset of a copy,
+`func(value string) T { return *(*T)(unsafe.Add(unsafe.Pointer(&value), off)) }(s)`,
+so no part of a word prints as a field of the string
+(`kuna_gostringargs.rs (push_go_string_projection)`). Index and loop bodies
+stay raw byte reads through that pointer; nothing becomes a `range` loop or a
+string index. For an empty
+string gc's `unsafe.StringData` returns the header's pointer word, which the
+Go specification leaves unspecified. A string built from two separate words
+is the header reinterpreted in place,
+`*(*string)(unsafe.Pointer(&struct { data *byte; len int64 }{data, len}))`,
+which evaluates each word once, data first, and never checks or panics. Two
+constant words print as a literal instead: `""` for a zero header, the
+header `{data, 0}` for a zero length over another data word (the zero
+extension of that word, whose address keeps its integer spelling), and
+otherwise the exact bytes, up to 4096, of a range that lies entirely in
+read-only image data, escaped byte for byte (`\xNN` outside printable ASCII),
+so invalid UTF-8 and NUL bytes survive; pointer identity is not reproduced.
+Go strings have no fields, so every other access goes through the equivalent
+header struct: a word written to a named string variable is
+`(*struct { data *byte; len int64 })(unsafe.Pointer(&s)).len = n` when the
+value already has the field's Go type, a field reached through a pointer is
+`(*struct { data *byte; len int64 })(unsafe.Pointer(p)).len`, and any other
+part of a named string is the raw window
+`*(*T)(unsafe.Add(unsafe.Pointer(&s), off))`. A 16-byte value of another
+type passed where a string is expected, or the reverse, is reinterpreted by a
+function literal, `func(value [16]byte) string { return
+*(*string)(unsafe.Pointer(&value)) }(x)`, never converted. An indirect call
+whose target is typed as a function returning the string is a string in Go
+whatever its 16-byte output carries, so its result passes to a string
+parameter unconverted (`kuna_gostringargs.rs (called_string)`). C and Rust
+print the struct, its `str` and `len` fields, and `CONCAT88` for a header
+built from words.
+
 Go has neither ternary nor comma expressions. Recovered if diamonds remain
 statements. A short-circuit operand with leading statements evaluates those
 inside a `func() bool { ...; return condition }()` operand, so skipped operands

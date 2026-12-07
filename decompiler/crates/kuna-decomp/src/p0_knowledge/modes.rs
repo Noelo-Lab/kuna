@@ -615,6 +615,9 @@ mod tests {
         /// `gopairreturns` remains explicit while aggregate ABI interactions across
         /// Go corpus sizes are evaluated for automatic selection.
         const UNEVALUATED: &[&str] = &[
+            // `gostringargs` regroups every verified Go string input and its
+            // callers' locals; it ships as an explicit opt-in without a preset sweep.
+            "gostringargs",
             // Stack-address liveness can be incidental; synthetic regressions and
             // a local speed measurement do not justify a broad preset flip.
             "stackaddrargtrial",

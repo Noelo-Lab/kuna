@@ -175,6 +175,12 @@ pub fn provably_a_pointer(data: &Funcdata, vn: VarnodeId) -> bool {
         if node.is_input() && stated_pointer(data, node.get_addr(), node.get_size()) {
             return true;
         }
+        // (kuna `gostringargs`) the data word of a string
+        if crate::p3_dataflow::kuna_gostringpiece::string_word_field(data, v)
+            .is_some_and(|t| t.get_metatype() == type_metatype::TYPE_PTR)
+        {
+            return true;
+        }
         if let Some(def) = node.get_def() {
             if declared_pointer_result(data, def) {
                 return true;
@@ -328,6 +334,11 @@ fn declared_pointer_result(data: &Funcdata, def: OpId) -> bool {
 /// pointer?
 fn declared_pointer_argument(data: &Funcdata, r: OpId, v: VarnodeId) -> bool {
     let Some(o) = data.obank().get(r) else { return false };
+    // (kuna `gostringargs`) The data word of a declared string argument.
+    if o.code() == OpCode::CPUI_PIECE {
+        return crate::kuna_gostringtypes::string_word_type(data, r, v)
+            .is_some_and(|t| t.get_metatype() == type_metatype::TYPE_PTR);
+    }
     if !matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
         return false;
     }

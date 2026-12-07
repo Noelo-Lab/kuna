@@ -103,6 +103,7 @@ pub mod kuna_langtypes; // (kuna) the type-spelling seam (TypeSpeller + SpellCtx
 pub(crate) mod kuna_gopairreturns;
 mod kuna_gozerorecord;
 mod kuna_gostringindex;
+pub(crate) mod kuna_gostringargs;
 pub(crate) mod kuna_goatomicreturn;
 pub mod kuna_langc; // (kuna) the c-language policy objects (CSpeller)
 pub mod kuna_rustfmt;

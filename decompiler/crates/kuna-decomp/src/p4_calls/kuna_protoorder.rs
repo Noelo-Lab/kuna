@@ -751,6 +751,12 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                         }
                     }
                 }
+                // (kuna `gostringargs`) A word of a string argument is read as its field.
+                OpCode::CPUI_PIECE if string_word_class(data, r, v).is_some() => {
+                    if string_word_class(data, r, v) != class {
+                        return true;
+                    }
+                }
                 code => match read_class(code) {
                     Some(Class::Float) => float_seen = true,
                     Some(Class::Integer) => integer_seen = true,
@@ -1395,6 +1401,12 @@ fn reader_class(data: &Funcdata, call: OpId, slot: int4) -> Option<Class> {
         }
     }
     stated_argument_type(data, fc, slot).and_then(|t| class_of(t))
+}
+
+/// The class of the string field the PIECE `piece` reads `word` as, when the
+/// PIECE builds a Go string argument.
+fn string_word_class(data: &Funcdata, piece: OpId, word: VarnodeId) -> Option<Class> {
+    crate::kuna_gostringtypes::string_word_type(data, piece, word).and_then(|t| class_of(&t))
 }
 
 /// The class a call reads its argument `slot` as, when the parameter is declared.
