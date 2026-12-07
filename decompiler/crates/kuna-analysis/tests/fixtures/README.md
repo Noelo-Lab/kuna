@@ -3197,6 +3197,21 @@ copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
 `open("f", h)`, which stages the literal's address through rdx: x86-64 is not a target the rule
 serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.
 
+### `importtestedarg_x64.so` — undeclared imports whose arguments the caller also tests
+`importtestedarg_x64.so` (14008 bytes, SHA-256
+`f250fe73c502c369b7b6c010b3b347fd077c59b0e80c07567f6507f3c5d2db72`), from `importtestedarg_x64.s`
+(GNU as and ld 2.38, `as importtestedarg_x64.s -o t.o && ld -shared t.o -o importtestedarg_x64.so`),
+calls the undefined `elapsed`, `ext0`, `ext1` and `ext2` through the PLT. `newer` is clang -O2's
+code for `if (s[0] == r[0] && s[1] == r[1]) return 0; return elapsed(s[0], r[0]) > 0.0;`: both
+values are loaded into `rdi` and `rsi`, compared, and passed. `zeroed` clears `eax` before the
+same compare, `single` tests a field in `rdi` and tail-calls `ext1` with it, and `later` moves
+`elapsed`'s result whole (`movapd %xmm0,%xmm1`) before adding it. The controls pass nothing:
+`stored` also stores the value to a global, `returned` also returns it, `other` loads it into
+`rdi` and calls `ext0` on one path and tail-calls `ext1` on the other, `incoming` tests the
+caller's own `rdi`, and `gap` tests a loaded `rsi` while `rdi` still holds the caller's argument.
+The `.s` names itself with `.file`, so two builds give the same bytes. Used by
+`tests/stages/kuna-importtestedarg.xml` and `kuna-cli/tests/import_tested_args.rs`.
+
 ### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
 
 Four shared objects, not stripped, built by Ubuntu GCC 15.2.0 and GNU Binutils 2.46:

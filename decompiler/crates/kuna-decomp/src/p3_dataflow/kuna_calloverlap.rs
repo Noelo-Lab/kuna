@@ -178,7 +178,9 @@ pub(crate) fn auto_register(
 /// the caller moves whole with `movapd` after the call. Only a callee the run
 /// has stated or recovered no returned value for takes it: an import, any
 /// callee of a single-function decompile, or one `decompile-all` recovered
-/// `void`, which the read then hands to `voidret`.
+/// `void`, which the read then hands to `voidret`. An ELF import's PLT stub is
+/// one jump through the GOT, so what `decompile-all` recovered for the stub
+/// says nothing about the import's result, and the import takes it too.
 pub(crate) fn auto_float_output(
     fd: &crate::funcdata::Funcdata,
     fc: &crate::fspec::FuncCallSpecs,
@@ -193,8 +195,9 @@ pub(crate) fn auto_float_output(
         return true;
     };
     let key = (space.get_index(), entry.get_offset());
-    fd.kuna_callret_stated(key).is_none()
-        && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void))
+    fd.get_arch().loader_call_imports.contains(entry)
+        || (fd.kuna_callret_stated(key).is_none()
+            && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void)))
 }
 
 /// The storage of the float the callee of `fc` returns, when its output is

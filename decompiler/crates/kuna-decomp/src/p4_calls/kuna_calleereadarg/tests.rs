@@ -92,7 +92,7 @@ fn empty(reg: &Rc<AddrSpace>, i: int4) -> Option<Slot> {
 
 fn picked(row: &[Option<Slot>], used: &[int4]) -> Vec<int4> {
     let used: HashSet<int4> = used.iter().copied().collect();
-    extension(row, &used).iter().map(|s| s.index).collect()
+    extension(row, &used, MAX_HOLES).iter().map(|s| s.index).collect()
 }
 
 /// `ext(x)` after an empty list: the first register the callee reads.

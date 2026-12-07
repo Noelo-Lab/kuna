@@ -3135,6 +3135,10 @@ classified:
   leave. Only this rule's question changes; the dead-argument veto and every
   other reader of the walk see every push as a read. `off` counts every push
   again.
+- **Tested import argument** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_importtestedarg.rs (capture)`,
+  `importtestedarg`, x86-64): an import's PLT stub has no body to read, so a
+  call to an undeclared import whose list came out empty takes the leading
+  argument registers the caller loads, tests and passes (§4.4).
 - **Callee-read float argument** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleefloatreads.rs (read_width)`, always on):
   the callee-read argument rule above leaves floating-point registers alone, and
   this rule takes them on narrower evidence. A trial at the low end of a model
@@ -9385,6 +9389,66 @@ build, a value with another reader, an in-image callee, an indirect call, a
 callee whose declared prototype fixes every argument and a call with an entry
 before the candidate the positional rules drop keep upstream's answer. With the
 option off, upstream's refusal applies.
+
+### (kuna) `importtestedarg` — an argument an undeclared import takes that the caller also tests
+
+(kuna) `importtestedarg` (default on for x86-64, inert elsewhere,
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_importtestedarg.rs (extend_pending)`)
+keeps the arguments of a call to an ELF import with no declared prototype when
+the caller also tests them. gcc -O2 findutils `pred_newer` loads the two
+`tv_sec` fields into `rdi` and `rsi`, compares them, and on the unequal path
+calls `difftime@plt`. `onlyOpUse` refuses both trials, since a `CBRANCH` reads
+the values too, and with nothing active behind them they end the list:
+`difftime()`. For an in-image callee the body answers (*Callee-read argument*,
+`calleearitybody`), but a PLT stub is one jump through the GOT and reads
+nothing, and with no declared prototype nothing else speaks for the import.
+
+The caller's code does. A compiler calls an import through a stub it cannot
+see past, so it keeps nothing in an argument register across the call; a value
+it wrote there either is passed or is a leftover whose last use came before the
+call. And it tests a value it does not pass where the value already is. So at a
+direct `CALL` whose callee is in `Architecture::loader_call_imports`, with no
+locked input and no `...`, whose input list came out empty once every other
+rule settled it, the leading run of general register trials is kept while each
+trial:
+
+* was refused by the scoring although `ancestor_op_use` accepted a value the
+  caller wrote, and is not an earlier call's output left where that call put
+  it (a result the caller moved there counts as written);
+* was made, through copies, extensions, truncations and merges, from values
+  the caller computed or loaded: not its own incoming register, a constant or a
+  register a call left alone (an `INDIRECT`). A copy out of memory, a global or
+  a frame slot a callee filled through a pointer (`DH_get0_pqg(dh,&p,..);
+  if (p) BN_num_bits(p)`), is a load and counts;
+* reaches, from those values forward through comparisons, flag arithmetic,
+  integer arithmetic, extensions, copies and merges, nothing but this call's
+  slot and the condition of at least one branch: no store, load, other call,
+  return or other argument slot, no persistent or address-tied storage, and no
+  call settled earlier was offered it (`Funcdata::kuna_note_offered_args`, filed
+  as each call's inputs are set). The last makes the answer independent of the
+  order calls are settled in: a value loaded into `rdi` that one path passes to
+  one import and another path to another proves neither.
+
+The capture runs while the call's trials are built
+(`kuna_importtestedarg::capture`, beside the callee-read capture), and the
+extension after the other pending extensions and before `passthrough`
+(`coreaction_protos.rs`), only on a list still empty, so no run of inactive
+slots the positional rules count is shortened. Extending a list that already
+has arguments was measured and rejected: over decbench x86-64 O0, O2 and
+O2-noinline it gained 25 arguments and invented 16, as a loop bound GCC left in
+`rdx` (`lea 0x80(%rsp),%rdx` bounding a fill loop) read as a third argument of
+`signal`. The empty-list rule over the same corpus (696 binaries, 207,136
+functions) restores 56 arguments at 52 calls against DWARF prototypes and
+invents none; calls to declared imports are unchanged.
+
+The rule serves x86-64 (`kuna_importtestedarg.rs (applies_to)`, read when the
+architecture builds its context). GCC and LLVM give a value only tested to
+`rax`, `rcx` or `rdx` before `rsi` and `rdi`, so one rarely sits in the first
+argument registers; on AArch64 and ARM they allocate from `x0` and `r0` up. A
+call through a `-fno-plt` GOT slot (`call *elapsed@GOTPCREL(%rip)`) is a
+`CALLIND` and is left alone, as is the caller's own incoming register forwarded
+untouched (`passthrough`'s), a value also stored, returned or passed elsewhere,
+and a register behind a gap. With the option off, upstream's refusal applies.
 
 ### (kuna) `varargsave` — the System V variadic register-save prologue
 

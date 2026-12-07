@@ -1076,7 +1076,8 @@ The output side has the mirror exception
 (auto_float_output)`): a call whose output is not locked gets the output guard
 when the only model return slot inside the range is the model's first float
 return slot and sits at the range's low end, and nothing in the run states or
-has recovered a returned value for the callee. gcc -O2 findutils `pred_newer`
+has recovered a returned value for the callee, or the callee is an ELF import.
+gcc -O2 findutils `pred_newer`
 moves the `double` result of an unprototyped `difftime` with `movapd
 %xmm0,%xmm1`, a 16-byte read, and before this rule printed the sum of a
 variable nothing assigns after a bare `difftime();`. The guard proposes the
@@ -1092,12 +1093,19 @@ having marked the range unaffected, the pre-call `xmm0` would then pass
 through the call. A callee recovered `void` still takes the guard; the read it
 files is the evidence `voidret` redoes the callee with. Its callers are then
 decompiled again against the recovered return, which they state, so the guard
-does not run there a second time: in the default callee-first `decompile-all`
-an ELF import's PLT entry gains the `double` return (`double difftime(void)`)
-and its callers keep the read unassigned. A single-function decompile, a
-`decompile-all` with `protoorder off`, and a call through a PE import's IAT
-slot or a function pointer have no ledger entry for the callee, and connect
-the result. A tail call to a callee the run recovered or states returning a
+does not run there a second time. An ELF import is the exception: in the
+default callee-first `decompile-all` its PLT entry gains the `double` return
+(`double difftime(void)`) from its callers' reads, but the entry is one jump
+through the GOT, so that prototype says nothing about the import's result, and
+a caller that moves `xmm0` whole would keep the read unassigned. Its calls take
+the guard whatever the ledger holds (`Architecture::loader_call_imports`), as
+in a single-function decompile, which connects the result, also where the
+caller keeps it as integer bits; one that reads only the slot then prints the
+conversion from the guard's temporary, `v1 = (double)difftime(..)`, as a
+single-function decompile always has. A
+`decompile-all` with `protoorder off` and a call through a PE import's IAT slot
+or a function pointer have no ledger entry for the callee, and connect the
+result. A tail call to a callee the run recovered or states returning a
 float narrower than the slot, at the slot's base, takes the guard at that
 width (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
 (float_lane_output)`): an x86-64 `float` is the low lane of `XMM0_Qa`
