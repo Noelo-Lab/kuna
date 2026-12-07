@@ -789,6 +789,7 @@ pub(crate) fn extract_format_string_overrides(
             } else {
                 kuna_decomp::kuna_formatstring::target_vararg_abi(arch)
             },
+            kuna_decomp::kuna_formatstring::long_double_vararg(&arch.archid, types),
         ) {
             Ok(Some(mut pieces)) => {
                 if !kuna_decomp::kuna_armfloatargs::applies(arch)

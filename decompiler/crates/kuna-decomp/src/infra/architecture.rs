@@ -1873,8 +1873,9 @@ pub struct Architecture {
     /// overrides.  Empty unless the Listing and `formatstring` are both on.
     pub format_call_overrides:
         std::collections::BTreeMap<u64, Vec<crate::kuna_formatstring::ParkedFormatSite>>,
-    /// (kuna `pushpadread`) The number of STACK arguments each printf-family
-    /// format call consumes, keyed by the call instruction's VMA -- derived from
+    /// (kuna `pushpadread`) The number of 8-byte STACK argument slots each
+    /// printf-family format call consumes (an x86-64 `long double` takes two),
+    /// keyed by the call instruction's VMA -- derived from
     /// the format resolver's per-site conversion count. The callee-body probe
     /// uses it to tell a real stack argument a callee forwards (pushed below this
     /// count) from the alignment pad gcc pushes above it. Built whenever

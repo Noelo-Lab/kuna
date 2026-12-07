@@ -156,6 +156,21 @@ pub fn vararg_abi(archid: &str, family: Option<ImageFamily>) -> VarargAbi {
     }
 }
 
+/// The type a `long double` vararg (`%Lf`, `%Lg`, ...) is declared as, or
+/// `None` where an override cannot place one. x86-64 System V only: there a
+/// `long double`, named or variadic, travels in memory as the x87 10-byte
+/// value in a 16-byte, 16-aligned stack slot whatever registers are free, and
+/// the compiler spec's `goto_stack` rule puts a 10-byte float exactly there.
+/// i386 passes 12 bytes, a Win64 `long double` is a `double` to MSVC and a
+/// pointer to MinGW-w64, and Go's spec makes it 16 bytes.
+pub fn long_double_vararg(archid: &str, types: &dyn crate::dtype::TypeFactory) -> Option<std::rc::Rc<Datatype>> {
+    let sysv = archid.starts_with("x86:LE:64:") && archid.ends_with(":gcc");
+    if !sysv || types.get_size_of_long_double() != 10 {
+        return None;
+    }
+    types.get_base(10, type_metatype::TYPE_FLOAT).ok()
+}
+
 /// Does `static`, the default, type the target `archid` names? x86 only.
 ///
 /// A resolved format call also changes how P4 scores the argument trials of the

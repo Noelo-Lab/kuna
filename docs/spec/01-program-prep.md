@@ -7619,6 +7619,23 @@ every other binary's pass list is byte-identical to before the pass existed):
     On the in-tree `macho_imports_arm64`, a closed `printf("%d\n", ...)` read
     `w1`, invented a second parameter and printed it in place of `a0 * 3 + 7`.
     Every other processor is declined until it has been checked.
+  - A `long double` conversion (`%Lf`, `%Le`, `%Lg`, `%La` and their capitals)
+    is typed only on x86-64 System V
+    (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_formatstring.rs
+    (long_double_vararg)`). There a `long double`, named or variadic, travels
+    in memory as the x87 10-byte value in a 16-byte, 16-aligned stack slot,
+    whatever argument registers are free, and the compiler spec's
+    `goto_stack` rule places a 10-byte float exactly there, so the
+    conversion is declared as that type. Typed as a `double` it would claim
+    an `XMM` register and shift every argument after it; untyped, the
+    positional rules end the list at the first unused integer register, so
+    coreutils `human_readable`'s `sprintf(buf, "%.1Lf", ...)` printed no
+    argument and the rounding code that computes it was dropped as dead.
+    i386 passes 12 bytes, MSVC's Win64 `long double` is a `double`, MinGW-w64
+    passes a pointer to it and Go's spec makes it 16 bytes, so a format
+    carrying one is declined there. `L` on an integer conversion (`%Ld`,
+    which glibc reads as a `long long`) is no conversion pair at all, so its
+    format is declined everywhere.
 
   Whether an AArch64 target is Apple's, Windows' or the standard one is a
   property of the container, not of the language id, so the console records it
@@ -7697,12 +7714,12 @@ every other binary's pass list is byte-identical to before the pass existed):
   address with no readable NUL-terminated string behind it;
   a string outside a read-only section; a conversion the target does not pass
   as a named argument (above); a format with no conversions; a site the first
-  drive contradicts (above); and a format carrying `%Lf`, whose x86-64
-  argument class the override pieces cannot spell (declining the whole site is
-  what keeps a `long double` from being mis-parked as an eightbyte and inventing
-  parameters). `full` still catches, with its second decompile, a site declined
-  for want of a Listing edge or of a constant in the window; the read-only, ABI
-  and `%Lf` rules bind it too.
+  drive contradicts (above); and a format carrying `%Lf` outside x86-64
+  System V (above; declining the whole site is what keeps a `long double`
+  from being mis-parked as an eightbyte and inventing parameters). `full`
+  still catches, with its second decompile, a site declined for want of a
+  Listing edge or of a constant in the window; the read-only, ABI and `%Lf`
+  rules bind it too.
 
 ## 1.5 Entry discovery
 

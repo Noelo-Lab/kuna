@@ -39,13 +39,14 @@
 //! there, a call between the write and the use (which clobbers the register), an
 //! address with no readable NUL-terminated string behind it, a string in a
 //! writable section (the program can rewrite it before the call), a format with
-//! no conversions, a format carrying `%Lf` (whose x86-64 ABI class the override
-//! pieces cannot spell), and a conversion the target does not pass the way it
-//! passes a named argument ([`VarargAbi`]: every site on Apple AArch64, a
-//! floating or double-width one on ARM32, RISC-V, MIPS, PowerPC and Windows on
-//! AArch64). An indirect call through a function pointer has no Listing edge at
-//! all, so a `printf` reached that way is invisible here. Declining costs only
-//! the typing, and `full` remains available.
+//! no conversions, a format carrying `%Lf` outside x86-64 System V (the only
+//! target whose `long double` the override pieces can spell), and a conversion
+//! the target does not pass the way it passes a named argument ([`VarargAbi`]:
+//! every site on Apple AArch64, a floating or double-width one on ARM32,
+//! RISC-V, MIPS, PowerPC and Windows on AArch64). An indirect call through a
+//! function pointer has no Listing edge at all, so a `printf` reached that way
+//! is invisible here. Declining costs only the typing, and `full` remains
+//! available.
 //!
 //! # The `gettext` hop
 //!
@@ -128,6 +129,7 @@ impl AnalysisPass for FormatStringStaticPass {
         }
         let Some(model) = ctx.arch.default_fp().cloned() else { return out };
         let types = ctx.arch.types();
+        let long_double = kuna_formatstring::long_double_vararg(&ctx.arch.archid, types);
         let (_addr_size, word_size) = ctx.arch.data_org();
         // The same layout decision `LibcTypesPass` makes, so an override's fixed
         // parameters carry the very `FILE *` the callee's parked prototype does.
@@ -234,6 +236,7 @@ impl AnalysisPass for FormatStringStaticPass {
                     types,
                     word_size,
                     abi,
+                    long_double.clone(),
                 ) {
                     Ok(Some(mut pieces)) => {
                         if arm_args
