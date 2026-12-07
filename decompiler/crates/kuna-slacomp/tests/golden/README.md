@@ -101,6 +101,12 @@ They were regenerated again when the EVEX memory forms of those extracts gained
 their Tuple1 Scalar displacement scale, with Ghidra 12.1's C++ `sleigh_opt`. It
 reproduces the previous three digests on the previous sources, and `slacomp`
 produces the same three new digests.
+They were regenerated again when the EVEX inserts, extracts and broadcasts
+from memory (`VPINSRB/W`, `VEXTRACTPS`, `VPBROADCASTB/W`, the 32x2, 32x4,
+64x2, 32x8 and 64x4 broadcasts, inserts and extracts) took the tuple type of
+their memory operand. Ghidra 12.1's C++ `sleigh_opt` reproduces the previous
+three digests on the previous sources, and it and `slacomp` produce the same
+three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four
