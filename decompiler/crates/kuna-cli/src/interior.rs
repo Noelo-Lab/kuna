@@ -12,12 +12,21 @@
 //! as `interior_to` (absent everywhere else, so every other document is
 //! byte-identical). A `--define-function` at the address makes it an entry,
 //! which is the way to say the fragment is meant.
+//!
+//! (kuna #2122) "Not an entry kuna discovered" is a claim about the inventory
+//! `kuna functions` prints. A load that skips discovery for latency -- an
+//! address selection turns the `fast_funcdisc` walk off, and the text
+//! `decompile` holds back the non-x86-64 discovery bundle -- has fewer entries,
+//! so the entry in front of a selection reaches over a function that inventory
+//! lists. A note such a load would print is decided against the `functions`
+//! load of the same request instead ([`inventory_program`]); that second load
+//! happens only when there is a note to check.
 
 use std::collections::BTreeMap;
 
-use kuna_console::engine::{ConsoleProgram, FunctionEntry};
+use kuna_console::engine::{ConsoleProgram, EntrySelector, FunctionEntry};
 
-use crate::decompile_all::Args;
+use crate::decompile_all::{Args, DriverDefaults};
 use crate::jsonfmt::Json;
 
 /// The containing entry of one addressed target, in the target's display units.
@@ -32,6 +41,61 @@ pub(crate) struct Interior {
 /// byte address.
 pub(crate) type Interiors = BTreeMap<u64, Interior>;
 
+/// What a selection that is not an entry lands in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// Inside another entry's extent.
+    Interior(Interior),
+    /// (kuna #1288) Past the end of the flow of the function in front of it:
+    /// the stderr line.
+    PastFlow(String),
+}
+
+/// The [`Answer`] for each of `bytes` against `prog`'s inventory; `None` for
+/// an entry and for an address no function holds.
+pub(crate) fn answers(prog: &ConsoleProgram, bytes: &[u64]) -> Vec<Option<Answer>> {
+    bytes
+        .iter()
+        .zip(prog.entries_containing(bytes))
+        .map(|(byte, owner)| match owner {
+            Some(owner) => Some(Answer::Interior(Interior {
+                addr: prog.output_code_offset(*byte),
+                owner: owner.name,
+                entry: prog.output_code_offset(owner.addr.get_offset()),
+            })),
+            None => past_flow_note(prog, *byte).map(Answer::PastFlow),
+        })
+        .collect()
+}
+
+/// The `kuna functions` load of `args`' request with `options`: same image,
+/// declarations and assertions, no selection.
+pub(crate) fn inventory_program(args: &Args, options: &[(String, String)]) -> Option<ConsoleProgram> {
+    let load = Args {
+        binary: args.binary.clone(),
+        options: options.to_vec(),
+        func_decls: args.func_decls.clone(),
+        assertions: args.assertions.clone(),
+        slice: args.slice.clone(),
+        target: args.target.clone(),
+        sleighpath: args.sleighpath.clone(),
+        isa: args.isa,
+        mode: args.mode,
+        ..Args::serial()
+    };
+    crate::decompile_all::load_program(&load, DriverDefaults::Functions).ok()
+}
+
+/// The address the console's `function containing <selection>` asks about.
+pub(crate) fn selection_byte(prog: &ConsoleProgram, selection: &str) -> Option<u64> {
+    let token = kuna_decomp::kuna_symbolnamebound::bound_scope_path(selection, "::");
+    let selector = match EntrySelector::parse(&token) {
+        EntrySelector::Numeric(display) => EntrySelector::Numeric(prog.input_code_offset(display).ok()?),
+        selector => selector,
+    };
+    prog.selection_address(&selector)
+}
+
 /// Note each explicitly selected target (`--addr`/`--functions`, already
 /// resolved and deduplicated) that lands inside another function. An
 /// unfiltered run selects inventory entries only, so it asks nothing.
@@ -41,20 +105,22 @@ pub(crate) fn selections(prog: &ConsoleProgram, args: &Args, targets: &[Function
         return found;
     }
     let bytes: Vec<u64> = targets.iter().map(|t| t.addr.get_offset()).collect();
-    for (byte, owner) in bytes.iter().zip(prog.entries_containing(&bytes)) {
-        let Some(owner) = owner else {
-            if let Some(note) = past_flow_note(prog, *byte) {
-                eprintln!("{note}");
+    let mut said = answers(prog, &bytes);
+    if said.iter().any(Option::is_some) {
+        let wide = args.inventory_options.as_deref().and_then(|options| inventory_program(args, options));
+        if let Some(wide) = wide {
+            said = answers(&wide, &bytes);
+        }
+    }
+    for (byte, answer) in bytes.iter().zip(said) {
+        match answer {
+            Some(Answer::Interior(interior)) => {
+                eprintln!("{}", note(&interior));
+                found.insert(*byte, interior);
             }
-            continue;
-        };
-        let interior = Interior {
-            addr: prog.output_code_offset(*byte),
-            owner: owner.name,
-            entry: prog.output_code_offset(owner.addr.get_offset()),
-        };
-        eprintln!("{}", note(&interior));
-        found.insert(*byte, interior);
+            Some(Answer::PastFlow(line)) => eprintln!("{line}"),
+            None => {}
+        }
     }
     found
 }

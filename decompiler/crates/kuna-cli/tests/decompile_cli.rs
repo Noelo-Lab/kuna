@@ -1087,6 +1087,58 @@ fn an_address_inside_a_function_is_decompiled_with_a_note_naming_it() {
     assert!(!stderr.contains("interior"), "a declared entry is not interior: {stderr}");
 }
 
+/// (kuna #2122) A selection is interior only to the inventory `kuna functions`
+/// prints. The text `decompile` holds back the non-x86-64 discovery bundle and an
+/// address selection turns `fast_funcdisc` off, so their loads list fewer
+/// entries; the entry in front of a listed function then reached over it, and
+/// `decompile 0x401030` called it interior to `sub_401000`, whose 0x30 bytes end
+/// exactly where it starts. Every surface now names what that inventory names.
+#[test]
+fn a_function_the_inventory_lists_is_not_interior_to_the_one_before_it() {
+    let bin = pe_fixture("retpop_pe_i386.exe");
+    let sp = specs();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .args(args)
+            .args(["--sleighpath", sp.as_str()])
+            .output()
+            .expect("failed to spawn the kuna binary");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+    };
+    for mode in ["reliable", "fast"] {
+        let (doc, _) = run(&["functions", &bin, "--mode", mode, "--json"]);
+        let doc: serde_json::Value = serde_json::from_str(&doc).expect("functions --json");
+        let entries: Vec<(String, u64)> = doc["functions"]
+            .as_array()
+            .expect("functions array")
+            .iter()
+            .map(|f| (f["address_hex"].as_str().unwrap().to_string(), f["size"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(&entries[..2], &[("0x401000".to_string(), 0x30), ("0x401030".to_string(), 0x20)], "{mode}");
+        for (at, _) in &entries {
+            let (_, stderr) = run(&["decompile", &bin, at, "--addr", "--mode", mode]);
+            assert!(!stderr.contains("interior"), "{mode} {at}: {stderr}");
+        }
+        for selection in [
+            &["decompile", &bin, "sub_401030"][..],
+            &["decompile", &bin, "0x401030", "--addr", "--json"],
+            &["decompile-all", &bin, "--addr", "0x401030", "--json"],
+        ] {
+            let (doc, stderr) = run(&[selection, &["--mode", mode]].concat());
+            assert!(!stderr.contains("interior") && !doc.contains("interior_to"), "{mode} {selection:?}: {stderr}");
+        }
+        let inside = "note: 0x401032 is interior to sub_401030 (0x401030+0x2), not an entry kuna \
+                      discovered; decompiled from 0x401032 as asked (--define-function 0x401032 \
+                      declares a function there)";
+        for selection in [&["decompile", &bin, "0x401032", "--addr"][..], &["decompile-all", &bin, "--addr", "0x401032"]] {
+            let (_, stderr) = run(&[selection, &["--mode", mode]].concat());
+            assert_eq!(stderr.matches(inside).count(), 1, "{mode} {selection:?}: {stderr}");
+        }
+    }
+}
+
 #[test]
 fn unavailable_output_directory_fails_before_the_console_starts() {
     let scratch = tempfile::tempdir().unwrap();

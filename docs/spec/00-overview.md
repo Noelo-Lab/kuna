@@ -2944,6 +2944,20 @@ there, so `kuna decompile --json` of an entry stays byte-identical to its
 `--define-function` at the address registers an entry there before the
 question is asked, which is how a caller says the fragment is meant.
 
+(kuna #2122) The answer is about the inventory `kuna functions` prints for the
+same request, and two loads ask with fewer entries than that: an address
+selection turns the `fast_funcdisc` walk off, and the text `decompile` holds the
+non-x86-64 discovery bundle (`funcstart_patterns`, `aif`) back. Their extents
+then run to the next entry they do know, so on a stripped i386 PE a function
+`kuna functions` lists right after an exported one was called interior to it,
+at an offset equal to the export's size, and an address inside it named the
+export as its owner. When such a load has an answer, it is decided again
+against the `functions` load of the request
+(`decompiler/crates/kuna-cli/src/interior.rs (inventory_program)`): an address
+that inventory lists has no note, and one inside a listed function names that
+function. Only a narrowed load that has an answer pays for the second load,
+which is the cost of `kuna functions` on the image; the C is unchanged.
+
 (kuna) **The C the assertion plane accepts is the C it prints.** Six directives
 carry a C declaration, and every one of them goes through the console's
 C-declaration grammar (`decompiler/crates/kuna-console/src/grammar.rs (CParse)`),

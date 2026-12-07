@@ -93,6 +93,11 @@ pub(crate) struct Args {
     /// disables. `None` (omitted) is the cgroup default. See [`arm_fn_budgets`].
     pub(crate) max_fn_memory: Option<u64>,
     pub(crate) options: Vec<(String, String)>,
+    /// (kuna #2122) The options `kuna functions` resolves for the same request,
+    /// kept only when an address selection's `fast_funcdisc off` narrowed this
+    /// load's inventory: a selection note is then checked against that one
+    /// ([`crate::interior::selections`]).
+    pub(crate) inventory_options: Option<Vec<(String, String)>>,
     /// `--define-function <start[-end][=name] | @file>` (repeatable): the
     /// caller-declared function boundaries, applied by [`load_program`] right
     /// after the analysis commit so they outrank discovery. Every surface that
@@ -177,6 +182,7 @@ impl Args {
             max_fn_seconds: 0,
             max_fn_memory: Some(0),
             options: Vec::new(),
+            inventory_options: None,
             func_decls: Vec::new(),
             assertions: Vec::new(),
             assert_strict: false,
@@ -3350,7 +3356,11 @@ pub(crate) fn parse_args_with_filters(
     let ResolvedMode { name: concrete_mode, options: merged } =
         mode_and_options_for_binary(mode.as_deref(), &binary, options)?;
     options = merged;
+    let mut inventory_options = None;
     if names.is_none() && !addrs.is_empty() && !explicit_fast_funcdisc && apply_rust_signatures.is_none() {
+        if !raw_image && crate::loadtime::last_option_value(&options, "fast_funcdisc") == Some("on") {
+            inventory_options = Some(options.clone());
+        }
         options.push(("fast_funcdisc".into(), "off".into()));
     }
     let whole_binary = batch && names.is_none() && addrs.is_empty();
@@ -3440,6 +3450,7 @@ pub(crate) fn parse_args_with_filters(
             max_fn_seconds,
             max_fn_memory,
             options,
+            inventory_options,
             func_decls,
             assertions,
             assert_strict,
