@@ -32,6 +32,27 @@
     symbol and no direct call, starting push rbp; mov rbp,rsp as a function
     a tail call or a pointer enters does. Opening a frame shows a call
     entered it, so it lands at entry - 0x38 too.
+
+    midsym has a symbol, but only a jne inside framed's frame reaches it
+    (by hand):
+
+        0x100700  push rbp; mov rbp,rsp; push rbx; sub rsp,0x18; ...
+        0x10070d  jne midsym
+        0x100717  sub rsp,0x20; lea rdi,[rsp+0x17]; and rdi,-16; ... leave
+
+    Its leave takes rsp from the entry value of rbp, so it runs in a frame
+    it did not open, and its buffer is rsp itself, entry - 0x10. Read as
+    called, it was entry - 0x18. lbl8c is the block of once8c (gcc -O1) at
+    its jl target, which pushes the stack arguments of f8 as an entry saves
+    registers:
+
+        0x100824  jl 0x100839
+        0x100839  push r13; push r12; ... call f8
+        0x100865  sub rsp,0x10; lea rdi,[rsp+0xf]; and rdi,-16; mov [rdi],al
+        0x10087b  jmp 0x100826; ... lea rsp,[rbp-0x20]; pop rbx; ...; ret
+
+    Its buffer is entry - 0x20. Read as called, it was entry - 0x18, the
+    slot of the return address of f8.
 -->
 <bytechunk space="ram" offset="0x100000">
 558d047f4889e5415541544189f44883ec108945ec81fee80300007f2389
@@ -57,12 +78,32 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 <bytechunk space="ram" offset="0x100680" readonly="true">
 554889e54863c6534883ec28488d5c240f4883e3f048890348897b084889dfe85cffffff488b4308480fbe00480303488b5df8c9c3
 </bytechunk>
+<bytechunk space="ram" offset="0x100700" readonly="true">
+554889e5534883ec1889fb85ff750831c0488b5df8c9c34883ec20488d7c
+24174883e7f0c7070700000089dee84ffaffff488b5df8c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100800" readonly="true">
+f30f1efa554889e5415641554154534989fc4989f589d3e8a400000041be
+0000000039d87c134863c34c01f0488d65e05b415c415d415e5dc3415541
+5441b90600000041b805000000b904000000ba03000000be02000000bf01
+000000e86e0000004989c64883ec10488d7c240f4883e7f0880789dee805
+f9ffffeba9
+</bytechunk>
+<bytechunk space="ram" offset="0x1008c0" readonly="true">
+c3cccccccccccccccccccccccccccccc
+c3
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="coldf"/>
 <symbol space="ram" offset="0x1000c0" name="coldv"/>
 <symbol space="ram" offset="0x100180" name="use"/>
 <symbol space="ram" offset="0x100190" name="die"/>
 <symbol space="ram" offset="0x100600" name="use16"/>
 <symbol space="ram" offset="0x100610" name="salloca"/>
+<symbol space="ram" offset="0x100700" name="framed"/>
+<symbol space="ram" offset="0x100717" name="midsym"/>
+<symbol space="ram" offset="0x100800" name="once8c"/>
+<symbol space="ram" offset="0x1008c0" name="g0"/>
+<symbol space="ram" offset="0x1008d0" name="f8"/>
 </binaryimage>
 <script>
   <com>parse line extern void use(void *p,int4 n);</com>
@@ -79,6 +120,15 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   <com>lo fu sallocb</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>parse line extern int4 g0(void);</com>
+  <com>parse line extern int8 f8(int8 a,int8 b,int8 c,int8 d,int8 e,int8 f,int8 g,int8 h);</com>
+  <com>lo fu midsym</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100839 lbl8c</com>
+  <com>lo fu lbl8c</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align jump #1: a block a jump enters rounds from the body's stack pointer" min="3" max="3">&amp;Stack0000000000000000[),]</stringmatch>
@@ -89,4 +139,10 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 <stringmatch name="Stack align jump #4: a function that opens a frame rounds from the call's residue" min="1" max="1">^int8 sallocb\(char \*a0,int4 a1\)
 \{
   int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align jump #5: a symbol a jump enters inside a frame rounds from the body's stack pointer" min="1" max="1">^void midsym\(void\)
+\{
+  int4 v1; // ebx
+  unsigned int v2 \[4\]; // stack - 0x10$</stringmatch>
+<stringmatch name="Stack align jump #6: a label that pushes stack arguments rounds from the body's stack pointer" min="1" max="1">^  char v3 \[8\]; // al \| stack - 0x20$</stringmatch>
+<stringmatch name="Stack align jump #7: no buffer overlaps a return address" min="0" max="0">CONCAT71</stringmatch>
 </decompilertest>

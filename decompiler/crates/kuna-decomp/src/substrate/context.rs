@@ -1622,6 +1622,9 @@ pub struct ArchContext {
     /// (kuna) Which entries a call reaches, read once per image by
     /// [`crate::kuna_framealign`]; shared from the real architecture.
     pub kuna_call_entries: Rc<std::cell::OnceCell<crate::kuna_framealign::CallEntries>>,
+    /// (kuna) The `(address, size)` of each sized function symbol, sorted;
+    /// shared from [`crate::architecture::Architecture::func_sizes`].
+    pub func_sizes: Rc<Vec<(u64, u64)>>,
     /// Whether the volatile read/write userops display \e functionally (C++
     /// `VolatileReadOp`/`VolatileWriteOp` ctor `functional` flag — the `<volatile
     /// format="functional">` spec attribute).  Drives the `setHoldOutput` branch
@@ -2017,6 +2020,7 @@ impl ArchContext {
             // installs them (see `Architecture::litpool_const`).
             litpool_const: Rc::new(Vec::new()),
             kuna_call_entries: Rc::default(),
+            func_sizes: Rc::default(),
             // Default volatile ops are non-functional (`getDisplay() != 0`), so the
             // volatile-read op's output is held; matches the unconfigured glb.
             volatile_display_functional: false,

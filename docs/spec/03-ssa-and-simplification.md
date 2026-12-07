@@ -2312,17 +2312,24 @@ gcc's constant `alloca(16)` as `lea rbx,[rsp+0xf]; and rbx,-16` lands on
 `entry - 0x38` where upstream said `entry - 0x30`, and i386's
 `lea eax,[esp+0x1f]; and eax,-16` 0x2c below entry lands on `entry - 0x1c`.
 The residue holds only where a call enters the function (`call_entered`):
-a symbol of the image's own table starts it, other than gcc's `f.cold`
-part, a direct call (`E8 rel32`) in the image's code targets it, both
-read once per image, or it opens a frame (`opens_frame`). Opening a frame
-means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or on
-x86-64 two pushes of registers the callee saves, as the entry of a function
-a tail call or a pointer reaches does. A block only a jump enters (glibc's lock slow paths,
-gcc's cold block given to `--define-function`) has the stack its body keeps,
-16-aligned at the body's calls, and reads as upstream did up to 16 bytes,
-in its stack pointer's mask too (`input_alignment`). An image that names no
-symbols and no code ranges, such as an XML test image, reads every function
-as called. i386 Windows code keeps only 4-byte alignment, and Go code
+a direct call (`E8 rel32`) in the image's code targets it, or a symbol of
+the image's own table starts it, other than gcc's `f.cold` part, or it opens
+a frame (`opens_frame`), and its entry lies inside no other function the
+symbol table sizes. The calls and symbols are read once per image. Opening
+a frame means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or
+on x86-64 two pushes of registers the callee saves, as the entry of a
+function a tail call or a pointer reaches does. A block only a jump enters
+(glibc's lock slow paths, gcc's cold block given to `--define-function`) has
+the stack its body keeps, 16-aligned at the body's calls, and reads as
+upstream did up to 16 bytes, in its stack pointer's mask too
+(`input_alignment`). That includes a label inside a sized function that
+pushes stack arguments or opens a frame of its own. It also includes a
+function whose stack pointer takes the frame register's entry value
+(`inherits_frame`, recorded beside the realignments): a `leave` or
+`lea rsp,[rbp-0x20]` that restores a frame the code did not open, as in a
+block that a function symbol names but only a jump inside a frame reaches.
+An image that names no symbols and no code ranges, such as an XML test
+image, reads every function as called unless it inherits a frame. i386 Windows code keeps only 4-byte alignment, and Go code
 only pointer alignment, so neither has a residue. An
 over-aligned object at a constant frame offset (`_Alignas(32)` on AArch64 or
 Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to

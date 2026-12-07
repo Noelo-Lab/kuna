@@ -183,13 +183,20 @@ an expression, since the call fixes them only mod 16. For the same reason
 `mis32` and `pad32` return `&v1 & 0x1f` and `-&v1 & 0x1f`, not the constants
 a 32-aligned frame would give. The i386 file's `round16` rounds to
 16 from gcc's `esp + 4` at entry, and its `pad8` pads `entry - 0x4a` up by 6
-to `entry - 0x44`.
+to `entry - 0x44`. Its `midsym` is a block that leaves through its caller's
+frame (`leave` with `ebp` never set), so it rounds from the body's `esp` to
+`stack - 0x10`, not `stack - 0xc`.
 `kuna-stackalignbuf-jump.xml` names its functions with symbols. Its
 `coldpart` is the block of gcc's `coldf` that only a jump enters. Its
 buffer is the body's 16-aligned `rsp`, `&Stack0000000000000000`, not
 `__builtin_dwarf_cfa()`, 8 bytes above it. `salloca`, which a symbol names,
 still rounds from the call's residue to `stack - 0x38`, as does `sallocb`,
-the same code with no symbol, which starts `push rbp; mov rbp,rsp`. The Thumb file's `big` is gcc's `_Alignas(32)` array
+the same code with no symbol, which starts `push rbp; mov rbp,rsp`.
+`midsym` has a symbol, but only a jump inside `framed`'s frame reaches it,
+and its `leave` restores that frame, so its buffer is at `stack - 0x10`.
+`lbl8c` is the label in gcc's `once8c` that pushes two stack arguments as
+an entry saves registers. Its buffer is at `stack - 0x20`, and not in the
+return-address slot of the call to `f8` (no `CONCAT71`). The Thumb file's `big` is gcc's `_Alignas(32)` array
 at a constant offset, rounded inside 31 spare bytes: it stays one `int4 [68]`
 local, not a smaller one read through `& 0xffffffe0`.
 

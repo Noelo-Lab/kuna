@@ -118,15 +118,21 @@ pub(crate) fn input_alignment(data: &Funcdata, size: int4) -> uintb {
 }
 
 /// Does a call enter the function, leaving the stack as [`entry_push`] says?
-/// It does when a symbol of the image's own table starts it, other than the
-/// `f.cold` part gcc's hot part jumps into, when a direct call in the image's
-/// code targets it, or when it starts by opening a frame ([`opens_frame`]),
-/// as a function a tail call or a pointer enters does. A block only a jump
-/// enters (glibc's lock slow paths, a label given to `--define-function`) has
-/// the stack its body keeps, which is 16-aligned at the body's calls, not at
-/// its entry. An image that states neither symbols nor code ranges (an XML
-/// test image) says nothing, and its functions read as called.
+/// It does when a direct call in the image's code targets it, or when a symbol
+/// of the image's own table starts it, other than the `f.cold` part gcc's hot
+/// part jumps into, or it starts by opening a frame ([`opens_frame`]), as a
+/// function a tail call or a pointer enters does, and its entry lies inside no
+/// other function the symbol table sizes. A block only a jump enters (glibc's
+/// lock slow paths, a label given to `--define-function`) has the stack its
+/// body keeps, which is 16-aligned at the body's calls, not at its entry. So
+/// does one whose stack pointer takes the frame register's entry value
+/// ([`inherits_frame`]): it runs in a frame it did not open, whatever reaches
+/// it. An image that states neither symbols nor code ranges (an XML test
+/// image) says nothing else, and its functions read as called.
 fn call_entered(data: &Funcdata) -> bool {
+    if data.kuna_frame_inherited {
+        return false;
+    }
     if let Some(entered) = data.kuna_call_entered.get() {
         return entered;
     }
@@ -134,9 +140,8 @@ fn call_entered(data: &Funcdata) -> bool {
     let facts = arch.kuna_call_entries.get_or_init(|| CallEntries::read(arch));
     let entry = data.get_address().get_offset();
     let entered = (facts.symbols.is_empty() && facts.calls.is_none())
-        || facts.symbols.binary_search(&entry).is_ok()
         || facts.calls.as_ref().is_some_and(|calls| calls.binary_search(&entry).is_ok())
-        || opens_frame(data);
+        || ((facts.symbols.binary_search(&entry).is_ok() || opens_frame(data)) && !facts.inside(entry));
     data.kuna_call_entered.set(Some(entered));
     entered
 }
@@ -185,6 +190,9 @@ pub struct CallEntries {
     /// The targets inside the code ranges of the direct calls (`E8 rel32`) in
     /// them, sorted; `None` without code ranges.
     calls: Option<Vec<u64>>,
+    /// Each sized function symbol's start and the furthest end of it and those
+    /// before it, sorted by start.
+    extents: Vec<(u64, u64)>,
 }
 
 /// The bytes [`CallEntries::read`] scans at a time.
@@ -222,8 +230,27 @@ impl CallEntries {
                 None => return CallEntries::default(),
             }
         };
-        CallEntries { symbols, calls }
+        CallEntries { symbols, calls, extents: extents(&arch.func_sizes) }
     }
+
+    /// Does `entry` lie inside a sized function symbol that starts before it?
+    fn inside(&self, entry: u64) -> bool {
+        let before = self.extents.partition_point(|&(start, _)| start < entry);
+        before > 0 && self.extents[before - 1].1 > entry
+    }
+}
+
+/// Each `(start, size)` of `sizes` (sorted by start) as its start and the
+/// furthest end of it and those before it.
+fn extents(sizes: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut furthest = 0;
+    sizes
+        .iter()
+        .map(|&(start, size)| {
+            furthest = start.saturating_add(size).max(furthest);
+            (start, furthest)
+        })
+        .collect()
 }
 
 /// The targets inside `ranges` (sorted, inclusive) of the `E8 rel32` calls the
@@ -485,7 +512,8 @@ const MAX_FORWARD: usize = 16;
 /// ([`frame_register`]), through which MSVC addresses an over-aligned frame.
 /// Later passes see the copy propagated away, so this is decided once. A
 /// function that subtracts one stack pointer from the other
-/// ([`subtracts_bases`]) keeps their masks.
+/// ([`subtracts_bases`]) keeps their masks. On x86 it also records whether
+/// the function restores a frame it did not open ([`inherits_frame`]).
 pub(crate) fn record(data: &mut Funcdata) {
     if data.get_heritage_pass() != 1 {
         return;
@@ -493,6 +521,59 @@ pub(crate) fn record(data: &mut Funcdata) {
     let found = realigning_ands(data);
     data.kuna_frame_bases_subtracted = !found.is_empty() && subtracts_bases(data, &found);
     data.kuna_frame_realigns = found;
+    data.kuna_frame_inherited = data.get_arch().stack_entry_push != 0 && inherits_frame(data);
+}
+
+/// Does the stack pointer take the frame register's entry value, through
+/// copies and constant offsets (`leave`, `lea rsp,[rbp-0x20]`)? Code that
+/// does runs inside a frame it did not open.
+fn inherits_frame(data: &Funcdata) -> bool {
+    let arch = data.get_arch();
+    let Some(base) = arch.manage().get_stack_space().and_then(|stack| stack.get_spacebase(0).ok()) else {
+        return false;
+    };
+    let Some(sp_space) = base.space else {
+        return false;
+    };
+    let sp = (Address::new(sp_space, base.offset), base.size as int4);
+    let Some(fp) = frame_storage(data) else {
+        return false;
+    };
+    let at = |vn: VarnodeId| data.vbank().get(vn).map(|v| (v.get_addr().clone(), v.get_size()));
+    data.obank().iter_alive().any(|id| {
+        let Some(op) = data.obank().get(id) else { return false };
+        if op.get_out().and_then(at).as_ref() != Some(&sp) {
+            return false;
+        }
+        let mut src = offset_source(data, id);
+        for _ in 0..MAX_FORWARD {
+            let Some(vn) = src else { return false };
+            let Some(v) = data.vbank().get(vn) else { return false };
+            if v.is_input() {
+                return at(vn).as_ref() == Some(&fp);
+            }
+            src = v.get_def().and_then(|d| offset_source(data, d));
+        }
+        false
+    })
+}
+
+/// The value `op` copies or offsets by a constant, if that is all it does.
+fn offset_source(data: &Funcdata, op: OpId) -> Option<VarnodeId> {
+    let op = data.obank().get(op)?;
+    match op.code() {
+        OpCode::CPUI_COPY => op.get_in(0),
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if constant(data, op.get_in(1)) => op.get_in(0),
+        OpCode::CPUI_INT_ADD if constant(data, op.get_in(0)) => op.get_in(1),
+        _ => None,
+    }
+}
+
+/// The storage of the frame register ([`frame_register`]), if any.
+fn frame_storage(data: &Funcdata) -> Option<(Address, int4)> {
+    let name = Some(data.get_arch().stack_frame_register).filter(|name| !name.is_empty())?;
+    let reg = data.get_arch().manage().register_lookup()?.probe_register(name)?;
+    Some((Address::new(reg.space?, reg.offset), reg.size as int4))
 }
 
 /// The stack-pointer input, its storage, and the frame register's, if any.
@@ -508,12 +589,7 @@ impl Bases {
         let sp_in = data.find_spacebase_input(&stack)?;
         let v = data.vbank().get(sp_in)?;
         let sp = (v.get_addr().clone(), v.get_size());
-        let fp_name = data.get_arch().stack_frame_register;
-        let fp = (!fp_name.is_empty())
-            .then(|| data.get_arch().manage().register_lookup()?.probe_register(fp_name))
-            .flatten()
-            .and_then(|r| Some((Address::new(r.space?, r.offset), r.size as int4)));
-        Some(Bases { sp_in, sp, fp })
+        Some(Bases { sp_in, sp, fp: frame_storage(data) })
     }
 
     /// Is `vn` held in the stack-pointer or the frame register?
@@ -648,5 +724,27 @@ fn side(data: &Funcdata, vn: VarnodeId, sp_in: VarnodeId, realigns: &[Address], 
         }
         OpCode::CPUI_INT_ADD if constant(data, op.get_in(0)) => side(data, op.get_in(1)?, sp_in, realigns, depth - 1),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inside_a_sized_symbol_is_strictly_inside() {
+        let facts = CallEntries {
+            extents: extents(&[(0x100, 0x100), (0x120, 0x10), (0x230, 0x40)]),
+            ..CallEntries::default()
+        };
+        assert!(!facts.inside(0x100));
+        assert!(facts.inside(0x110));
+        assert!(facts.inside(0x140));
+        assert!(!facts.inside(0x200));
+        assert!(!facts.inside(0x210));
+        assert!(!facts.inside(0x230));
+        assert!(facts.inside(0x26f));
+        assert!(!facts.inside(0x270));
+        assert!(!CallEntries::default().inside(0x110));
     }
 }

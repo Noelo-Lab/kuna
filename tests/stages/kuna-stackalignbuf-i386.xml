@@ -66,6 +66,16 @@
 
     p is entry - 0x4a and entry is 4 mod 8, so the pad is 6 and use gets
     entry - 0x44. Upstream kept the pad.
+
+    midsym is a block that only a jne inside its caller's frame reaches
+    (by hand):
+
+        0x100395  sub esp,0x20; lea eax,[esp+0x17]; and eax,-16; ...
+        0x1003af  mov ebx,[ebp-4]; leave; ret
+
+    Its leave takes esp from the entry value of ebp, so no call enters it,
+    and its buffer is esp itself, entry - 0x10. Read as called, it was
+    entry - 0xc.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 5589e5575683e4e083ec208b7d0885ff89e08d750c0f44f083ec085750e8
@@ -91,6 +101,10 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
 </bytechunk>
 <bytechunk space="ram" offset="0x100340" readonly="true">
 83ec54ff7424588d44240e89c2f7da83e20701d050e896fdffff0fbe44241183c45cc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100380" readonly="true">
+5589e55383ec148b5d0885db750731c08b5dfcc9c383ec208d44241783e0
+f0c7000700000083ec085350e841fdffff8b5dfcc9c3
 </bytechunk>
 </binaryimage>
 <script>
@@ -128,6 +142,10 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
   <com>lo fu pad8</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map function r0x100395 midsym</com>
+  <com>lo fu midsym</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Stack align i386 #1: a choice between an argument and a local passes the local" min="1" max="1">^  use\(&amp;v1,a\);$</stringmatch>
@@ -141,4 +159,5 @@ dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
 <stringmatch name="Stack align i386 #9: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
 <stringmatch name="Stack align i386 #10: a rounding to 16 lands where gcc's calls put it" min="1" max="1">^  char v1 \[24\]; // stack - 0x1c$</stringmatch>
 <stringmatch name="Stack align i386 #11: a pad up to 8 lands where gcc's calls put it" min="1" max="1">^  char v1 \[68\]; // stack - 0x44$</stringmatch>
+<stringmatch name="Stack align i386 #12: a block that leaves through its caller's frame rounds from the body's stack pointer" min="1" max="1">^  unsigned int v2 \[4\]; // stack - 0x10$</stringmatch>
 </decompilertest>

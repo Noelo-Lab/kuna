@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6591,
-    6591
+    6595,
+    6595
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3700,6 +3700,7 @@
     "data:Stack align buffer #9: a frame realigned through rbp keeps its locals",
     "data:Stack align i386 #10: a rounding to 16 lands where gcc's calls put it",
     "data:Stack align i386 #11: a pad up to 8 lands where gcc's calls put it",
+    "data:Stack align i386 #12: a block that leaves through its caller's frame rounds from the body's stack pointer",
     "data:Stack align i386 #1: a choice between an argument and a local passes the local",
     "data:Stack align i386 #2: the chosen pointer is passed",
     "data:Stack align i386 #3: a difference of an argument and a local keeps both objects",
@@ -3713,6 +3714,9 @@
     "data:Stack align jump #2: its buffer is not above the stack pointer",
     "data:Stack align jump #3: a function a symbol names rounds from the call's residue",
     "data:Stack align jump #4: a function that opens a frame rounds from the call's residue",
+    "data:Stack align jump #5: a symbol a jump enters inside a frame rounds from the body's stack pointer",
+    "data:Stack align jump #6: a label that pushes stack arguments rounds from the body's stack pointer",
+    "data:Stack align jump #7: no buffer overlaps a return address",
     "data:Stack pointer retype #1",
     "data:Stack pointer retype #10",
     "data:Stack pointer retype #2",
