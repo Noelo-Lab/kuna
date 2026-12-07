@@ -2955,6 +2955,20 @@ under a frame with a cookie) and `sehebp`@`0x401240` (`key ^ ebp`, under an EBP
 frame with no cookie). Source and recipe (clang +
 lld-link) in `stackcookie_pe_i386.s`. Used by `tests/stages/kuna-stackcookie.xml`.
 
+### `sehthiscall_pe_i386.exe` — MSVC `__thiscall` methods under SEH whose callees pop
+
+`sehthiscall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
+`a076e0bf6c564436bd18e53810a3ad055d4071d64a328286ef1161aa74b66d04`) is clean-room and
+follows MSVC 8's `/O2 /GS /EHsc` prologue and epilogue (GH-2121). `runseh`@`0x401020`,
+`runseh2`@`0x4010e0` and `runseh3`@`0x401170` are `__thiscall` methods with stack
+parameters that link an SEH frame into `fs:[0]`, push a `/GS` cookie and call `__thiscall`
+helpers ending in `ret 8`. Each also calls a destructor that frees through an import:
+`dtor`@`0x401000` calls `??3@YAXPAX@Z` (`__cdecl`, from `msvcr80.dll`) and cleans up
+after it, and `hdtor`@`0x4011d0` calls `?Release@@YGXPAX@Z` (`__stdcall`, from
+`refcount.dll`), which pops its own argument. Built from `sehthiscall_pe_i386.s` with
+clang 21, llvm-dlltool import libraries and lld-link (recipe in the `.s` header). Used by
+`tests/stages/kuna-sehthiscall.xml`.
+
 ### `byvalreuse_pe_i386.exe` — a by-value block reusing an earlier call's pushes
 
 `byvalreuse_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256

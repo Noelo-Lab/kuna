@@ -1924,9 +1924,23 @@ that machinery.
   RETURN`, extrapop 0x18), and it has to be a multiple of 4 and at most 0x404.
   A direct call inside the callee moves the stack pointer by that callee's own
   proven extrapop, read the same way three levels down; a call to a function
-  the image names as not returning ends the path. Any other call (an indirect
-  or import call, a callee the walk cannot settle) leaves the stack pointer
-  bounded but unplaced, so the callee's returns are then proven only by
+  the image names as not returning ends the path. A call through an import's
+  address-table slot (`call [slot]`, which i386 SLEIGH lifts as a copy out of
+  the slot rather than a load) moves it by what the import's declaration pops
+  (`kuna_calleepurge.rs (declared_import_pop)`): the pop of the convention it
+  names when that convention fixes one (`__cdecl`, which C runtime imports and
+  MSVC-mangled `__cdecl` names carry), or the size of its declared parameter
+  list under a convention that leaves the pop to the callee (`__stdcall`,
+  `__thiscall`). A declaration that names no convention or ends in `...`
+  states nothing. Without this, a destructor that frees through `operator
+  delete` stays unsettled, so every method that calls it keeps the solver's
+  guesses for all of its calls (see `every_pop_settled` below). In an MSVC
+  `__thiscall` method under an SEH frame whose helpers end in `ret 8`, those
+  guesses drop the stack parameters, read them from the SEH state slot, and
+  restore `fs:[0]` from the wrong slot (GH-2121,
+  `tests/stages/kuna-sehthiscall.xml`). Any other call (an indirect call, an
+  import whose declaration states no pop, a callee the walk cannot settle)
+  leaves the stack pointer bounded but unplaced, so the callee's returns are then proven only by
   restoring it from a frame pointer the callee set itself (`mov esp,ebp`,
   `leave`). Where none restores it, the `RET`'s own constant still states
   the extrapop under `option retpop on` (default off): the *return

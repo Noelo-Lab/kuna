@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna issue testcase: a callee that frees through an import pops what the
+    import's declaration says, so an MSVC SEH method's stack stays placed.
+
+    Issue:      kuna GH-2121 - an MSVC 8 __thiscall method under an SEH frame
+                and a /GS cookie loses its stack parameters, reads them from
+                the SEH state slot, restores fs:[0] from the wrong slot, and
+                passes the cookie to a callee.
+    Stage:      P4 calls - the callee purge walk
+                (`p4_calls/kuna_calleepurge.rs`, `declared_import_pop`).
+
+    sehthiscall_pe_i386.exe (clean-room, source and recipe in
+    sehthiscall_pe_i386.s): each method calls a destructor that calls an
+    import through its address-table slot, `call [slot]`. dtor (0x401000)
+    calls `operator delete` (`??3@YAXPAX@Z`, __cdecl) and cleans up after
+    it; hdtor (0x4011d0) calls `?Release@@YGXPAX@Z` (__stdcall), which pops
+    its own argument. The purge walk reads what each import pops from its
+    declaration, so both destructors are proven balanced and the stack
+    pointer after their calls is placed. runseh2 keeps its stack parameter
+    (#1) and reads it, not the SEH state slot (#2); runseh3 does the same
+    (#3); runseh keeps both (#4) and passes Handle(&flag, buf) without the
+    cookie (#5). All three restore fs:[0] from the saved link (#6), and the
+    __thiscall helpers keep their two stack arguments (#7).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/sehthiscall_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>function bounds 0x401020 as runseh</com>
+  <com>load function runseh</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x4010e0 as runseh2</com>
+  <com>load function runseh2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x401170 as runseh3</com>
+  <com>load function runseh3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SEHTHISCALL #1: runseh2 keeps its stack parameter" min="1" max="1">^unsigned int runseh2\(void \*a0,void \*a1\)</stringmatch>
+<stringmatch name="SEHTHISCALL #2: runseh2 reads the parameter, not the SEH state slot" min="1" max="1">\(\(uint1 \*\)a1\)\[0xc\] &amp; 2</stringmatch>
+<stringmatch name="SEHTHISCALL #3: runseh3 reads its stack parameter" min="1" max="1">= \*a1;</stringmatch>
+<stringmatch name="SEHTHISCALL #4: runseh keeps both stack parameters" min="1" max="1">^void runseh\(void \*a0,[a-z0-9 ]+a1,[a-z0-9 ]+\*a2\)</stringmatch>
+<stringmatch name="SEHTHISCALL #5: Handle takes flag and buf, not the cookie" min="1" max="1">sub_401200\(a0,&amp;a1,&amp;v[0-9]+\);</stringmatch>
+<stringmatch name="SEHTHISCALL #6: each method restores fs:[0] from the saved link" min="3" max="3">^  \*v[0-9]+ = v[0-9]+\[0\];</stringmatch>
+<stringmatch name="SEHTHISCALL #7: the __thiscall Check keeps its two stack arguments" min="2" max="2">sub_4011e0\(a0,1,0\)</stringmatch>
+</decompilertest>

@@ -17,8 +17,9 @@
 //! exactly back at its entry value as the `RET` starts; the extrapop is then
 //! the constant the `RET` adds (`RET 0x14` is `ESP += 4; ESP += 0x14`). A
 //! direct call inside the callee moves the stack pointer by that callee's own
-//! proven extrapop, read the same way a bounded number of levels down; any
-//! other call leaves it unknown, so the callee's returns must restore it from a
+//! proven extrapop, read the same way a bounded number of levels down; a call
+//! through an import's address-table slot moves it by what the import's
+//! declaration pops ([`declared_import_pop`]); any other call leaves it unknown, so the callee's returns must restore it from a
 //! frame pointer the callee itself set. Every reachable return has to agree.
 //! When such a call leaves the stack pointer unplaced at a return, the
 //! return's own constant still states the pop (`ret 4` after `call [p]; add
@@ -36,8 +37,8 @@
 //! the stack pointer somewhere else, by their own arithmetic or by loading it
 //! from the caller's frame pointer, and are classified as such so their callers
 //! do not trust the registers they rewrite. An indirect jump, an undecodable
-//! instruction, a return reached with the stack pointer unknown, an import's
-//! address-table slot, or a budget overrun states nothing.
+//! instruction, a return reached with the stack pointer unknown, an import
+//! whose declaration states no pop, or a budget overrun states nothing.
 //!
 //! A proven pop is applied only where it leaves the caller's stack model with
 //! nothing to guess: every call in the function has a pop its prototype states
@@ -503,8 +504,9 @@ fn summary_at(arch: &Architecture, entry: &Address, depth: u8) -> (Summary, u8) 
 }
 
 /// What a call through the pointer at `slot` (an import's address-table entry)
-/// does: it does not return when the slot names a function that does not, and
-/// is otherwise unknown. Cached with the walks.
+/// does: it does not return when the slot names a function that does not, pops
+/// what the import's declaration states ([`declared_import_pop`]), and is
+/// otherwise unknown. Cached with the walks.
 fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
     let key = (slot.get_offset(), CUT);
     if let Some(&hit) = arch.kuna_callee_purge.borrow().cut.get(&key) {
@@ -512,11 +514,38 @@ fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
     }
     let found = if crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, slot) {
         Summary { effect: Effect::NoReturn, ..UNKNOWN }
+    } else if let Some(ep) = declared_import_pop(arch, slot) {
+        Summary { effect: Effect::Balanced(ep), ..UNKNOWN }
     } else {
         UNKNOWN
     };
     arch.kuna_callee_purge.borrow_mut().cut.insert(key, found);
     found
+}
+
+/// The extrapop the declaration of the import whose address-table slot is
+/// `slot` states: what the convention it names pops (`__cdecl`, a C runtime
+/// import or an MSVC-mangled name's), or for one that leaves it to the callee
+/// (`__stdcall`, `__thiscall`), what its parameter list takes. A declaration
+/// that names no convention states nothing.
+fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
+    if !is_import(arch, slot) {
+        return None;
+    }
+    let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
+    let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
+    let model = arch.declared_model_at(slot, &pieces.name)?;
+    if model.get_extra_pop() != EXTRAPOP_UNKNOWN {
+        return Some(model.get_extra_pop());
+    }
+    if pieces.has_open_input_tail() {
+        return None;
+    }
+    let types = arch.types();
+    let mut fp = crate::fspec::FuncProto::new();
+    fp.seed_locked_from_pieces(pieces, Rc::clone(model), types.get_type_void().ok()?, types, arch.manage()).ok()?;
+    fp.resolve_extra_pop();
+    Some(fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
 }
 
 /// The instruction at `at`, decoded once for every walk that reaches it.
@@ -744,6 +773,12 @@ fn kind(v: &VarnodeData) -> Option<spacetype> {
     v.space.as_ref().map(|s| s.get_type())
 }
 
+/// A fixed memory location (`call [slot]` reads its target from one), not a
+/// register.
+fn memory(v: &VarnodeData, regs: &Regs) -> bool {
+    kind(v) == Some(spacetype::IPTR_PROCESSOR) && Regs::space_of(v) != Some(regs.space)
+}
+
 fn konst(v: &VarnodeData) -> Option<i64> {
     (kind(v) == Some(spacetype::IPTR_CONSTANT)).then(|| v.offset as u32 as i32 as i64)
 }
@@ -875,8 +910,12 @@ pub(crate) fn step_with(
         };
         let vals: Vec<Option<Val>> = ins.iter().map(|v| eval(v, &s)).collect();
         let any_stack = vals.iter().any(|v| v.is_some());
+        let mut read_from: Option<uintb> = None;
         let result: Option<Val> = match opc {
-            OpCode::CPUI_COPY => vals.first().copied().flatten(),
+            OpCode::CPUI_COPY => {
+                read_from = ins.first().filter(|a| memory(a, regs)).map(|a| a.offset);
+                vals.first().copied().flatten()
+            }
             OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if ins.len() == 2 => {
                 let plus = *opc == OpCode::CPUI_INT_ADD;
                 let to_sp = out.as_ref().and_then(|o| regs.exact(o)) == Some(SP);
@@ -908,11 +947,7 @@ pub(crate) fn step_with(
                 }
             }
             OpCode::CPUI_LOAD => {
-                if let (Some(o), Some(a)) = (out.as_ref(), ins.get(1)) {
-                    if unique(o) && kind(a) == Some(spacetype::IPTR_CONSTANT) {
-                        loaded_from.push((o.offset, a.offset));
-                    }
-                }
+                read_from = ins.get(1).filter(|a| kind(a) == Some(spacetype::IPTR_CONSTANT)).map(|a| a.offset);
                 let size = out.as_ref().map_or(4, |o| o.size);
                 let at = vals.get(1).copied().flatten();
                 touch(at, size, &mut s.arg_end, &mut s.unplaced);
@@ -980,9 +1015,12 @@ pub(crate) fn step_with(
                 let interrupt = target.is_some_and(|d| unique(d) && trapped.contains(&d.offset));
                 s.interrupt |= interrupt;
                 if !interrupt {
-                    let slot = target
-                        .filter(|d| unique(d))
-                        .and_then(|d| loaded_from.iter().rev().find(|(o, _)| *o == d.offset).map(|(_, a)| *a));
+                    let slot = target.and_then(|d| {
+                        if memory(d, regs) {
+                            return Some(d.offset);
+                        }
+                        unique(d).then(|| loaded_from.iter().find(|(o, _)| *o == d.offset).map(|(_, a)| *a)).flatten()
+                    });
                     s.call = Some(Call::Indirect(slot));
                 }
                 None
@@ -1005,6 +1043,10 @@ pub(crate) fn step_with(
                 lost_temps.push(o.offset);
             }
             temps.push((o.offset, result));
+            loaded_from.retain(|&(t, _)| t != o.offset);
+            if let Some(a) = read_from {
+                loaded_from.push((o.offset, a));
+            }
         } else {
             let partial: Vec<usize> = regs.partial(o).collect();
             if track && (result.is_some() || out_lost) && (o.size >= 4 || !partial.is_empty()) {
