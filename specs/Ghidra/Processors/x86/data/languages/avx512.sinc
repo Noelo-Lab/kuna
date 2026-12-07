@@ -796,7 +796,7 @@ define pcodeop vdivss_avx512f ;
 # EXTRACTPS 3-307 PAGE 877 LINE 46983
 define pcodeop vextractps_avx512f ;
 :VEXTRACTPS rm32, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG); byte=0x17; XmmReg1 ... & rm32; imm8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
+[ evexD8Type = 1; evexTType = 4; ] # (TupleType T1S, 32bit: N=4 for either EVEX.W)
 {
 	rm32 = vextractps_avx512f( XmmReg1, imm8:1 );
 }
@@ -3215,7 +3215,7 @@ define pcodeop vpcmpgtq_avx512f ;
 # PINSRB/PINSRD/PINSRQ 4-293 PAGE 1413 LINE 73330
 define pcodeop vpinsrb_avx512bw ;
 :VPINSRB XmmReg1, evexV5_XmmReg, Reg32_m8, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG) & evexV5_XmmReg; byte=0x20; (XmmReg1 & ZmmReg1) ... & Reg32_m8; imm8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S-RVMI)
+[ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
 	local tmp:16 = vpinsrb_avx512bw( evexV5_XmmReg, Reg32_m8, imm8:1 );
 	ZmmReg1 = zext(tmp);
@@ -3244,7 +3244,7 @@ define pcodeop vpinsrq_avx512dq ;
 # PINSRW 4-296 PAGE 1416 LINE 73449
 define pcodeop vpinsrw_avx512bw ;
 :VPINSRW XmmReg1, evexV5_XmmReg, Reg32_m16, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_WIG) & evexV5_XmmReg; byte=0xC4; (XmmReg1 & ZmmReg1) ... & Reg32_m16; imm8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S-RVMI)
+[ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
 	local tmp:16 = vpinsrw_avx512bw( evexV5_XmmReg, Reg32_m16, imm8:1 );
 	ZmmReg1 = zext(tmp);
@@ -6403,7 +6403,7 @@ define pcodeop vbroadcastsd_avx512f ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94923
 define pcodeop vbroadcastf32x2_avx512vl ;
 :VBROADCASTF32X2 YmmReg1^YmmOpMask32, XmmReg2_m64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x19; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & XmmReg2_m64
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	YmmResult = vbroadcastf32x2_avx512vl( XmmReg2_m64 );
 	YmmMask = YmmReg1;
@@ -6414,7 +6414,7 @@ define pcodeop vbroadcastf32x2_avx512vl ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94926
 define pcodeop vbroadcastf32x2_avx512dq ;
 :VBROADCASTF32X2 ZmmReg1^ZmmOpMask32, XmmReg2_m64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x19; (ZmmReg1 & ZmmOpMask32) ... & XmmReg2_m64
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	ZmmResult = vbroadcastf32x2_avx512dq( XmmReg2_m64 );
 	ZmmMask = ZmmReg1;
@@ -6457,7 +6457,7 @@ define pcodeop vbroadcastss_avx512f ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94938
 define pcodeop vbroadcastf32x4_avx512vl ;
 :VBROADCASTF32X4 YmmReg1^YmmOpMask32, m128  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x1A; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vbroadcastf32x4_avx512vl( m128 );
 	YmmMask = YmmReg1;
@@ -6468,7 +6468,7 @@ define pcodeop vbroadcastf32x4_avx512vl ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94941
 define pcodeop vbroadcastf32x4_avx512f ;
 :VBROADCASTF32X4 ZmmReg1^ZmmOpMask32, m128  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x1A; (ZmmReg1 & ZmmOpMask32) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vbroadcastf32x4_avx512f( m128 );
 	ZmmMask = ZmmReg1;
@@ -6479,7 +6479,7 @@ define pcodeop vbroadcastf32x4_avx512f ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94944
 define pcodeop vbroadcastf64x2_avx512vl ;
 :VBROADCASTF64X2 YmmReg1^YmmOpMask64, m128  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x1A; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	YmmResult = vbroadcastf64x2_avx512vl( m128 );
 	YmmMask = YmmReg1;
@@ -6490,7 +6490,7 @@ define pcodeop vbroadcastf64x2_avx512vl ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94947
 define pcodeop vbroadcastf64x2_avx512dq ;
 :VBROADCASTF64X2 ZmmReg1^ZmmOpMask64, m128  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x1A; (ZmmReg1 & ZmmOpMask64) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	ZmmResult = vbroadcastf64x2_avx512dq( m128 );
 	ZmmMask = ZmmReg1;
@@ -6501,7 +6501,7 @@ define pcodeop vbroadcastf64x2_avx512dq ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94950
 define pcodeop vbroadcastf32x8_avx512dq ;
 :VBROADCASTF32X8 ZmmReg1^ZmmOpMask32, m256  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x1B; (ZmmReg1 & ZmmOpMask32) ... & m256
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	ZmmResult = vbroadcastf32x8_avx512dq( m256 );
 	ZmmMask = ZmmReg1;
@@ -6512,7 +6512,7 @@ define pcodeop vbroadcastf32x8_avx512dq ;
 # VBROADCAST 5-12 PAGE 1836 LINE 94953
 define pcodeop vbroadcastf64x4_avx512f ;
 :VBROADCASTF64X4 ZmmReg1^ZmmOpMask64, m256  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x1B; (ZmmReg1 & ZmmOpMask64) ... & m256
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vbroadcastf64x4_avx512f( m256 );
 	ZmmMask = ZmmReg1;
@@ -7530,7 +7530,7 @@ define pcodeop vexp2ps_avx512er ;
 # VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4 5-99 PAGE 1923 LINE 99105
 define pcodeop vextractf32x4_avx512vl ;
 :VEXTRACTF32X4 XmmReg2^XmmOpMask32, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x19; YmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextractf32x4_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7539,7 +7539,7 @@ define pcodeop vextractf32x4_avx512vl ;
 }
 
 :VEXTRACTF32X4 m128^XmmOpMask32, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x19; YmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextractf32x4_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7551,7 +7551,7 @@ define pcodeop vextractf32x4_avx512vl ;
 # VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4 5-99 PAGE 1923 LINE 99108
 define pcodeop vextractf32x4_avx512f ;
 :VEXTRACTF32x4 XmmReg2^XmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x19; ZmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextractf32x4_avx512f( ZmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7560,7 +7560,7 @@ define pcodeop vextractf32x4_avx512f ;
 }
 
 :VEXTRACTF32x4 m128^XmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x19; ZmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextractf32x4_avx512f( ZmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7571,7 +7571,7 @@ define pcodeop vextractf32x4_avx512f ;
 # VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4 5-99 PAGE 1923 LINE 99111
 define pcodeop vextractf64x2_avx512vl ;
 :VEXTRACTF64X2 XmmReg2^XmmOpMask64, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x19; YmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextractf64x2_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7580,7 +7580,7 @@ define pcodeop vextractf64x2_avx512vl ;
 }
 
 :VEXTRACTF64X2 m128^XmmOpMask64, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x19; YmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextractf64x2_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7592,7 +7592,7 @@ define pcodeop vextractf64x2_avx512vl ;
 # VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4 5-99 PAGE 1923 LINE 99114
 define pcodeop vextractf64x2_avx512dq ;
 :VEXTRACTF64X2 XmmReg2^XmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x19; ZmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextractf64x2_avx512dq( ZmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7601,7 +7601,7 @@ define pcodeop vextractf64x2_avx512dq ;
 }
 
 :VEXTRACTF64X2 m128^XmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x19; ZmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextractf64x2_avx512dq( ZmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7612,7 +7612,7 @@ define pcodeop vextractf64x2_avx512dq ;
 # VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4 5-99 PAGE 1923 LINE 99117
 define pcodeop vextractf32x8_avx512dq ;
 :VEXTRACTF32X8 YmmReg2^YmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & YmmOpMask32; byte=0x1B; ZmmReg1 & mod=3 & YmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	YmmResult = vextractf32x8_avx512dq( ZmmReg1, imm8:1 );
 	YmmMask = YmmReg2;
@@ -7621,7 +7621,7 @@ define pcodeop vextractf32x8_avx512dq ;
 }
 
 :VEXTRACTF32X8 m256^YmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & YmmOpMask32; byte=0x1B; ZmmReg1 ... & m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	YmmResult = vextractf32x8_avx512dq( ZmmReg1, imm8:1 );
 	YmmMask = m256;
@@ -7632,7 +7632,7 @@ define pcodeop vextractf32x8_avx512dq ;
 # VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4 5-99 PAGE 1923 LINE 99120
 define pcodeop vextractf64x4_avx512f ;
 :VEXTRACTF64x4 YmmReg2^YmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & YmmOpMask64; byte=0x1B; ZmmReg1 & mod=3 & YmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vextractf64x4_avx512f( ZmmReg1, imm8:1 );
 	YmmMask = YmmReg2;
@@ -7641,7 +7641,7 @@ define pcodeop vextractf64x4_avx512f ;
 }
 
 :VEXTRACTF64x4 m256^YmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & YmmOpMask64; byte=0x1B; ZmmReg1 ... & m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vextractf64x4_avx512f( ZmmReg1, imm8:1 );
 	YmmMask = m256;
@@ -7652,7 +7652,7 @@ define pcodeop vextractf64x4_avx512f ;
 # VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4 5-106 PAGE 1930 LINE 99435
 define pcodeop vextracti32x4_avx512vl ;
 :VEXTRACTI32X4 XmmReg2^XmmOpMask32, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x39; YmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextracti32x4_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7661,7 +7661,7 @@ define pcodeop vextracti32x4_avx512vl ;
 }
 
 :VEXTRACTI32X4 m128^XmmOpMask32, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x39; YmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextracti32x4_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7672,7 +7672,7 @@ define pcodeop vextracti32x4_avx512vl ;
 # VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4 5-106 PAGE 1930 LINE 99438
 define pcodeop vextracti32x4_avx512f ;
 :VEXTRACTI32x4 XmmReg2^XmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x39; ZmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextracti32x4_avx512f( ZmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7681,7 +7681,7 @@ define pcodeop vextracti32x4_avx512f ;
 }
 
 :VEXTRACTI32x4 m128^XmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & XmmOpMask32; byte=0x39; ZmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	XmmResult = vextracti32x4_avx512f( ZmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7692,7 +7692,7 @@ define pcodeop vextracti32x4_avx512f ;
 # VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4 5-106 PAGE 1930 LINE 99441
 define pcodeop vextracti64x2_avx512vl ;
 :VEXTRACTI64X2 XmmReg2^XmmOpMask64, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x39; YmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextracti64x2_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7701,7 +7701,7 @@ define pcodeop vextracti64x2_avx512vl ;
 }
 
 :VEXTRACTI64X2 m128^XmmOpMask64, YmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x39; YmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextracti64x2_avx512vl( YmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7712,7 +7712,7 @@ define pcodeop vextracti64x2_avx512vl ;
 # VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4 5-106 PAGE 1930 LINE 99444
 define pcodeop vextracti64x2_avx512dq ;
 :VEXTRACTI64X2 XmmReg2^XmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x39; ZmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextracti64x2_avx512dq( ZmmReg1, imm8:1 );
 	XmmMask = XmmReg2;
@@ -7721,7 +7721,7 @@ define pcodeop vextracti64x2_avx512dq ;
 }
 
 :VEXTRACTI64X2 m128^XmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & XmmOpMask64; byte=0x39; ZmmReg1 ... & m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vextracti64x2_avx512dq( ZmmReg1, imm8:1 );
 	XmmMask = m128;
@@ -7732,7 +7732,7 @@ define pcodeop vextracti64x2_avx512dq ;
 # VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4 5-106 PAGE 1930 LINE 99447
 define pcodeop vextracti32x8_avx512dq ;
 :VEXTRACTI32X8 YmmReg2^YmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & YmmOpMask32; byte=0x3B; ZmmReg1 & mod=3 & YmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	YmmResult = vextracti32x8_avx512dq( ZmmReg1, imm8:1 );
 	YmmMask = YmmReg2;
@@ -7741,7 +7741,7 @@ define pcodeop vextracti32x8_avx512dq ;
 }
 
 :VEXTRACTI32X8 m256^YmmOpMask32, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & YmmOpMask32; byte=0x3B; ZmmReg1 ... & m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	YmmResult = vextracti32x8_avx512dq( ZmmReg1, imm8:1 );
 	YmmMask = m256;
@@ -7752,7 +7752,7 @@ define pcodeop vextracti32x8_avx512dq ;
 # VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4 5-106 PAGE 1930 LINE 99450
 define pcodeop vextracti64x4_avx512f ;
 :VEXTRACTI64x4 YmmReg2^YmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & YmmOpMask64; byte=0x3B; ZmmReg1 & mod=3 & YmmReg2 & ZmmReg2; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vextracti64x4_avx512f( ZmmReg1, imm8:1 );
 	YmmMask = YmmReg2;
@@ -7761,7 +7761,7 @@ define pcodeop vextracti64x4_avx512f ;
 }
 
 :VEXTRACTI64x4 m256^YmmOpMask64, ZmmReg1, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & YmmOpMask64; byte=0x3B; ZmmReg1 ... & m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vextracti64x4_avx512f( ZmmReg1, imm8:1 );
 	YmmMask = m256;
@@ -9851,7 +9851,7 @@ define pcodeop vgetmantss_avx512f ;
 # VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4 5-310 PAGE 2134 LINE 109706
 define pcodeop vinsertf32x4_avx512vl ;
 :VINSERTF32X4 YmmReg1^YmmOpMask32, evexV5_YmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & evexV5_YmmReg; byte=0x18; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vinsertf32x4_avx512vl( evexV5_YmmReg, XmmReg2_m128, imm8:1 );
 	YmmMask = YmmReg1;
@@ -9862,7 +9862,7 @@ define pcodeop vinsertf32x4_avx512vl ;
 # VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4 5-310 PAGE 2134 LINE 109709
 define pcodeop vinsertf32x4_avx512f ;
 :VINSERTF32X4 ZmmReg1^ZmmOpMask32, evexV5_ZmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & evexV5_ZmmReg; byte=0x18; (ZmmReg1 & ZmmOpMask32) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vinsertf32x4_avx512f( evexV5_ZmmReg, XmmReg2_m128, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -9873,7 +9873,7 @@ define pcodeop vinsertf32x4_avx512f ;
 # VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4 5-310 PAGE 2134 LINE 109712
 define pcodeop vinsertf64x2_avx512vl ;
 :VINSERTF64X2 YmmReg1^YmmOpMask64, evexV5_YmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1)  & evexV5_YmmReg; byte=0x18; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	YmmResult = vinsertf64x2_avx512vl( evexV5_YmmReg, XmmReg2_m128, imm8:1 );
 	YmmMask = YmmReg1;
@@ -9884,7 +9884,7 @@ define pcodeop vinsertf64x2_avx512vl ;
 # VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4 5-310 PAGE 2134 LINE 109715
 define pcodeop vinsertf64x2_avx512dq ;
 :VINSERTF64X2 ZmmReg1^ZmmOpMask64, evexV5_ZmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1)  & evexV5_ZmmReg; byte=0x18; (ZmmReg1 & ZmmOpMask64) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	ZmmResult = vinsertf64x2_avx512dq( evexV5_ZmmReg, XmmReg2_m128, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -9895,7 +9895,7 @@ define pcodeop vinsertf64x2_avx512dq ;
 # VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4 5-310 PAGE 2134 LINE 109718
 define pcodeop vinsertf32x8_avx512dq ;
 :VINSERTF32X8 ZmmReg1^ZmmOpMask32, evexV5_ZmmReg, YmmReg2_m256, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & evexV5_ZmmReg; byte=0x1A; (ZmmReg1 & ZmmOpMask32) ... & YmmReg2_m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	ZmmResult = vinsertf32x8_avx512dq( evexV5_ZmmReg, YmmReg2_m256, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -9906,7 +9906,7 @@ define pcodeop vinsertf32x8_avx512dq ;
 # VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4 5-310 PAGE 2134 LINE 109721
 define pcodeop vinsertf64x4_avx512f ;
 :VINSERTF64X4 ZmmReg1^ZmmOpMask64, evexV5_ZmmReg, YmmReg2_m256, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1)  & evexV5_ZmmReg; byte=0x1A; (ZmmReg1 & ZmmOpMask64) ... & YmmReg2_m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vinsertf64x4_avx512f( evexV5_ZmmReg, YmmReg2_m256, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -9917,7 +9917,7 @@ define pcodeop vinsertf64x4_avx512f ;
 # VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4 5-314 PAGE 2138 LINE 109930
 define pcodeop vinserti32x4_avx512vl ;
 :VINSERTI32X4 YmmReg1^YmmOpMask32, evexV5_YmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & evexV5_YmmReg; byte=0x38; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vinserti32x4_avx512vl( evexV5_YmmReg, XmmReg2_m128, imm8:1 );
 	YmmMask = YmmReg1;
@@ -9928,7 +9928,7 @@ define pcodeop vinserti32x4_avx512vl ;
 # VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4 5-314 PAGE 2138 LINE 109933
 define pcodeop vinserti32x4_avx512f ;
 :VINSERTI32X4 ZmmReg1^ZmmOpMask32, evexV5_ZmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & evexV5_ZmmReg; byte=0x38; (ZmmReg1 & ZmmOpMask32) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vinserti32x4_avx512f( evexV5_ZmmReg, XmmReg2_m128, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -9939,7 +9939,7 @@ define pcodeop vinserti32x4_avx512f ;
 # VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4 5-314 PAGE 2138 LINE 109936
 define pcodeop vinserti64x2_avx512vl ;
 :VINSERTI64X2 YmmReg1^YmmOpMask64, evexV5_YmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1)  & evexV5_YmmReg; byte=0x38; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	YmmResult = vinserti64x2_avx512vl( evexV5_YmmReg, XmmReg2_m128, imm8:1 );
 	YmmMask = YmmReg1;
@@ -9950,7 +9950,7 @@ define pcodeop vinserti64x2_avx512vl ;
 # VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4 5-314 PAGE 2138 LINE 109939
 define pcodeop vinserti64x2_avx512dq ;
 :VINSERTI64X2 ZmmReg1^ZmmOpMask64, evexV5_ZmmReg, XmmReg2_m128, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1)  & evexV5_ZmmReg; byte=0x38; (ZmmReg1 & ZmmOpMask64) ... & XmmReg2_m128; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	ZmmResult = vinserti64x2_avx512dq( evexV5_ZmmReg, XmmReg2_m128, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -9961,7 +9961,7 @@ define pcodeop vinserti64x2_avx512dq ;
 # VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4 5-314 PAGE 2138 LINE 109942
 define pcodeop vinserti32x8_avx512dq ;
 :VINSERTI32X8 ZmmReg1^ZmmOpMask32, evexV5_ZmmReg, YmmReg2_m256, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & evexV5_ZmmReg; byte=0x3A; (ZmmReg1 & ZmmOpMask32) ... & YmmReg2_m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	ZmmResult = vinserti32x8_avx512dq( evexV5_ZmmReg, YmmReg2_m256, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -9972,7 +9972,7 @@ define pcodeop vinserti32x8_avx512dq ;
 # VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4 5-314 PAGE 2138 LINE 109945
 define pcodeop vinserti64x4_avx512f ;
 :VINSERTI64X4 ZmmReg1^ZmmOpMask64, evexV5_ZmmReg, YmmReg2_m256, imm8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1)  & evexV5_ZmmReg; byte=0x3A; (ZmmReg1 & ZmmOpMask64) ... & YmmReg2_m256; imm8
-[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vinserti64x4_avx512f( evexV5_ZmmReg, YmmReg2_m256, imm8:1 );
 	ZmmMask = ZmmReg1;
@@ -10256,7 +10256,7 @@ define pcodeop vpbroadcastq_avx512f ;
 
 # VPBROADCAST 5-331 PAGE 2155 LINE 110780
 :VPBROADCASTB XmmReg1^XmmOpMask8, XmmReg2_m8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x78; (XmmReg1 & ZmmReg1 & XmmOpMask8) ... & XmmReg2_m8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
 	XmmResult = vpbroadcastb_avx512vl( XmmReg2_m8 );
 	XmmMask = XmmReg1;
@@ -10266,7 +10266,7 @@ define pcodeop vpbroadcastq_avx512f ;
 
 # VPBROADCAST 5-331 PAGE 2155 LINE 110782
 :VPBROADCASTB YmmReg1^YmmOpMask8, XmmReg2_m8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x78; (YmmReg1 & ZmmReg1 & YmmOpMask8) ... & XmmReg2_m8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
 	YmmResult = vpbroadcastb_avx512vl( XmmReg2_m8 );
 	YmmMask = YmmReg1;
@@ -10276,7 +10276,7 @@ define pcodeop vpbroadcastq_avx512f ;
 
 # VPBROADCAST 5-331 PAGE 2155 LINE 110784
 :VPBROADCASTB ZmmReg1^ZmmOpMask8, XmmReg2_m8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x78; (ZmmReg1 & ZmmOpMask8) ... & XmmReg2_m8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
 	ZmmResult = vpbroadcastb_avx512bw( XmmReg2_m8 );
 	ZmmMask = ZmmReg1;
@@ -10286,7 +10286,7 @@ define pcodeop vpbroadcastq_avx512f ;
 
 # VPBROADCAST 5-331 PAGE 2155 LINE 110791
 :VPBROADCASTW XmmReg1^XmmOpMask16, XmmReg2_m16  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x79; (XmmReg1 & ZmmReg1 & XmmOpMask16) ... & XmmReg2_m16
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
 	XmmResult = vpbroadcastw_avx512vl( XmmReg2_m16 );
 	XmmMask = XmmReg1;
@@ -10296,7 +10296,7 @@ define pcodeop vpbroadcastq_avx512f ;
 
 # VPBROADCAST 5-331 PAGE 2155 LINE 110794
 :VPBROADCASTW YmmReg1^YmmOpMask16, XmmReg2_m16  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x79; (YmmReg1 & ZmmReg1 & YmmOpMask16) ... & XmmReg2_m16
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
 	YmmResult = vpbroadcastw_avx512vl( XmmReg2_m16 );
 	YmmMask = YmmReg1;
@@ -10306,7 +10306,7 @@ define pcodeop vpbroadcastq_avx512f ;
 
 # VPBROADCAST 5-331 PAGE 2155 LINE 110797
 :VPBROADCASTW ZmmReg1^ZmmOpMask16, XmmReg2_m16  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x79; (ZmmReg1 & ZmmOpMask16) ... & XmmReg2_m16
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
 	ZmmResult = vpbroadcastw_avx512bw( XmmReg2_m16 );
 	ZmmMask = ZmmReg1;
@@ -10377,7 +10377,7 @@ define pcodeop vpbroadcastq_avx512f ;
 # VPBROADCAST 5-331 PAGE 2155 LINE 110823
 define pcodeop vbroadcasti32x2_avx512vl ;
 :VBROADCASTI32x2 XmmReg1^XmmOpMask32, XmmReg2_m64  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x59; (XmmReg1 & ZmmReg1 & XmmOpMask32) ... & XmmReg2_m64
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	XmmResult = vbroadcasti32x2_avx512vl( XmmReg2_m64 );
 	XmmMask = XmmReg1;
@@ -10387,7 +10387,7 @@ define pcodeop vbroadcasti32x2_avx512vl ;
 
 # VPBROADCAST 5-332 PAGE 2156 LINE 110837
 :VBROADCASTI32x2 YmmReg1^YmmOpMask32, XmmReg2_m64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x59; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & XmmReg2_m64
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	YmmResult = vbroadcasti32x2_avx512vl( XmmReg2_m64 );
 	YmmMask = YmmReg1;
@@ -10398,7 +10398,7 @@ define pcodeop vbroadcasti32x2_avx512vl ;
 # VPBROADCAST 5-332 PAGE 2156 LINE 110840
 define pcodeop vbroadcasti32x2_avx512dq ;
 :VBROADCASTI32x2 ZmmReg1^ZmmOpMask32, XmmReg2_m64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x59; (ZmmReg1 & ZmmOpMask32) ... & XmmReg2_m64
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	ZmmResult = vbroadcasti32x2_avx512dq( XmmReg2_m64 );
 	ZmmMask = ZmmReg1;
@@ -10409,7 +10409,7 @@ define pcodeop vbroadcasti32x2_avx512dq ;
 # VPBROADCAST 5-332 PAGE 2156 LINE 110845
 define pcodeop vbroadcasti32x4_avx512vl ;
 :VBROADCASTI32X4 YmmReg1^YmmOpMask32, m128  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x5A; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	YmmResult = vbroadcasti32x4_avx512vl( m128 );
 	YmmMask = YmmReg1;
@@ -10420,7 +10420,7 @@ define pcodeop vbroadcasti32x4_avx512vl ;
 # VPBROADCAST 5-332 PAGE 2156 LINE 110848
 define pcodeop vbroadcasti32x4_avx512f ;
 :VBROADCASTI32X4 ZmmReg1^ZmmOpMask32, m128  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x5A; (ZmmReg1 & ZmmOpMask32) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vbroadcasti32x4_avx512f( m128 );
 	ZmmMask = ZmmReg1;
@@ -10431,7 +10431,7 @@ define pcodeop vbroadcasti32x4_avx512f ;
 # VPBROADCAST 5-332 PAGE 2156 LINE 110851
 define pcodeop vbroadcasti64x2_avx512vl ;
 :VBROADCASTI64X2 YmmReg1^YmmOpMask64, m128  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x5A; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	YmmResult = vbroadcasti64x2_avx512vl( m128 );
 	YmmMask = YmmReg1;
@@ -10442,7 +10442,7 @@ define pcodeop vbroadcasti64x2_avx512vl ;
 # VPBROADCAST 5-332 PAGE 2156 LINE 110854
 define pcodeop vbroadcasti64x2_avx512dq ;
 :VBROADCASTI64X2 ZmmReg1^ZmmOpMask64, m128  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x5A; (ZmmReg1 & ZmmOpMask64) ... & m128
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 6; ] # (TupleType T2)
 {
 	ZmmResult = vbroadcasti64x2_avx512dq( m128 );
 	ZmmMask = ZmmReg1;
@@ -10453,7 +10453,7 @@ define pcodeop vbroadcasti64x2_avx512dq ;
 # VPBROADCAST 5-332 PAGE 2156 LINE 110857
 define pcodeop vbroadcasti32x8_avx512dq ;
 :VBROADCASTI32X8 ZmmReg1^ZmmOpMask32, m256  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x5B; (ZmmReg1 & ZmmOpMask32) ... & m256
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 8; ] # (TupleType T8)
 {
 	ZmmResult = vbroadcasti32x8_avx512dq( m256 );
 	ZmmMask = ZmmReg1;
@@ -10464,7 +10464,7 @@ define pcodeop vbroadcasti32x8_avx512dq ;
 # VPBROADCAST 5-332 PAGE 2156 LINE 110860
 define pcodeop vbroadcasti64x4_avx512f ;
 :VBROADCASTI64X4 ZmmReg1^ZmmOpMask64, m256  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x5B; (ZmmReg1 & ZmmOpMask64) ... & m256
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S,T2,T4,T8)
+[ evexD8Type = 1; evexTType = 7; ] # (TupleType T4)
 {
 	ZmmResult = vbroadcasti64x4_avx512f( m256 );
 	ZmmMask = ZmmReg1;

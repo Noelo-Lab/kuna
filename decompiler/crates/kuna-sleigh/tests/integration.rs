@@ -92,6 +92,8 @@ mod x86_uintr_gatherpf;
 mod x86_vmx_status;
 #[path = "x86_vector_extract.rs"]
 mod x86_vector_extract;
+#[path = "x86_evex_tuple_disp8.rs"]
+mod x86_evex_tuple_disp8;
 #[path = "x86_element_w_ignored.rs"]
 mod x86_element_w_ignored;
 

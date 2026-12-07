@@ -2442,7 +2442,7 @@ mod tests {
         // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
         // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
         // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
-        assert_eq!(count, 1059, "corpus file count drifted");
+        assert_eq!(count, 1060, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
