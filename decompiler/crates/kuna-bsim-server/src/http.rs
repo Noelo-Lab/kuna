@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{mpsc, Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -28,6 +28,8 @@ const READ_QUEUE: usize = 8;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 48;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const REJECTION_DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
+const REJECTION_DRAIN_BYTES: u64 = 64 * 1024;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const METADATA_PREFIX_BYTES: usize = size_of::<u32>();
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -189,6 +191,20 @@ fn send_response(reader: &mut BufReader<Connection>, result: Result<Response, Fa
     connection.flush()
 }
 
+/// Close the response direction before discarding in-flight upload bytes.
+/// Dropping a socket with unread data can replace the rejection with a reset.
+/// The discard uses the existing admission slot and never extends its deadline.
+fn reject(reader: &mut BufReader<Connection>, failure: Failure) {
+    if send_response(reader, Err(failure)).is_err() {
+        return;
+    }
+    let socket = reader.get_mut().socket_mut();
+    if socket.stream.shutdown(Shutdown::Write).is_ok() {
+        socket.until = socket.until.min(Instant::now() + REJECTION_DRAIN_TIMEOUT);
+        let _ = io::copy(&mut socket.take(REJECTION_DRAIN_BYTES), &mut io::sink());
+    }
+}
+
 impl Service {
     fn accept_head(&self, stream: TcpStream, accepted_at: Instant) -> io::Result<BufReader<Connection>> {
         let mut socket = DeadlineSocket { stream, until: accepted_at + REQUEST_TIMEOUT };
@@ -210,13 +226,13 @@ impl Service {
         writes: Option<&mpsc::SyncSender<Execution>>,
     ) {
         let Admission { stream, accepted_at, slot: _source_slot } = job;
-        // Admission may neither read a body nor dispatch an unauthenticated
-        // request. Rejections keep the original handshake/header deadline.
+        // Authenticate before parsing any body or dispatching a request.
+        // Rejections keep the original handshake/header deadline.
         let Ok(mut reader) = self.accept_head(stream, accepted_at) else { return };
         let request = match self.admit(&mut reader) {
             Ok(request) => request,
             Err(failure) => {
-                let _ = send_response(&mut reader, Err(failure));
+                reject(&mut reader, failure);
                 return;
             }
         };
@@ -225,7 +241,7 @@ impl Service {
             match self.reserve_publication() {
                 Ok(slot) => (writes, Some(slot)),
                 Err(failure) => {
-                    let _ = send_response(&mut reader, Err(failure));
+                    reject(&mut reader, failure);
                     return;
                 }
             }
@@ -235,7 +251,7 @@ impl Service {
         match queue.try_send(Execution { request, reader, publish_slot }) {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(mut job) | mpsc::TrySendError::Disconnected(mut job)) => {
-                let _ = send_response(&mut job.reader, Err(Failure::new("503 Service Unavailable", "request capacity is full")));
+                reject(&mut job.reader, Failure::new("503 Service Unavailable", "request capacity is full"));
             }
         }
     }

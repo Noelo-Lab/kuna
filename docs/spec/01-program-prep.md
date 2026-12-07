@@ -7288,6 +7288,11 @@ every other binary's pass list is byte-identical to before the pass existed):
   comparison verifies the original digest, reopens the exact indexed slice if
   applicable, and checks the language, compiler and entry before decompiling.
   The default CLI has no BSim network clients and does not include ProgramDB.
+  HTTP admission rejects unauthorized requests before parsing the body.
+  After sending an admission rejection, the server closes the write half
+  and discards at most 64 KiB of in-flight TCP data for at most 100 ms,
+  within the original admission deadline. This helps the client receive
+  the error instead of a connection reset without accepting the upload.
   Changes to the persisted server record format must include a tested migration
   from previously released versions without losing published names or binary
   identities. The server need not support opening newer stores with older releases.
