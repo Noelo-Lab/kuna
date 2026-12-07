@@ -2273,6 +2273,103 @@ function hands back (`mov eax,edi; rol ax,8; ret` keeps edi's high word), and a
 copied pair, such as a big-endian `r3:r4` a function keeps across another
 call, is concatenated while its output is still being recovered.
 
+`RuleAndMask` and `RuleHighOrderAnd` drop an `INT_AND` whose mask clears
+only bits its input already has clear, and fold `(V + c) & mask` into
+`V + (c & mask)` when `V` is aligned; the OR rules fold `(V + c) | k` into an
+add the same way. Upstream gave the stack pointer at entry a non-zero mask
+with its low byte clear, so any stack address rounded to 256 bytes or less
+folded into a frame offset. The stack pointer at entry is instead aligned to
+what the target guarantees
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_framealign.rs
+(entry_alignment)`): the widest stack-slot alignment of the default
+prototype model's inputs (8 on x86-64, 4 on i386 and SuperH, 1 on AVR and on
+targets with no stack slots, such as the 6502 and 6809), never more than 8 or
+twice the pointer width, except where the compilers keep another alignment at
+every call than the slots say (`abi_stack_align`): 16 on AArch64, PowerPC,
+RISC-V, LoongArch and 64-bit MIPS, 8 on ARM, 32-bit MIPS and SPARC, 2 on the
+word-aligned 68000. That is what a compiler relies on when it addresses the
+second word of an 8-byte frame slot as `(fp - 0x20) | 4`, as clang does on
+SPARC, or rounds an `alloca` pointer to 8 on ARM. The 256-byte reading is kept
+only for an AND that realigns the frame (`kuna_framealign.rs
+(and_operand_nz_mask)`): everything after it is addressed from the realigned
+pointer, so the frame's offsets still name the same objects. Right after the
+first heritage pass, while each register write is still its own value,
+`kuna_framealign.rs (record)` lists the instructions whose AND result becomes
+the stack pointer, directly (`and rsp,-0x40` in a prologue, `and esp,-0x10` in
+an i386 `main`, `bfc sp,#0,#6` on ARM) or through copies and constant offsets
+(Thumb-2's `mov r4,sp; bfc r4,#0,#6; mov sp,r4`, clang-cl's `mov edi,esp;
+and edi,-16; mov esp,edi`), or on x86 becomes the frame pointer
+(`frame_register`), through which MSVC addresses an over-aligned frame
+(`lea rbp,[rsp+0x40]; and rbp,-0x20`). An AND of the stack pointer's own low
+bits also realigns when constant offsets and negations take the result off
+the stack pointer and the difference becomes the stack pointer
+(`drops_low_bits`). That is PowerPC's `rlwinm r0,r1,0,26,31; subfic
+r0,r0,-0xc0; stwux r1,r1,r0`, whose rotate by 0 and computed mask are seen
+through (`unrotated`, `known`). Later passes no longer see those copies. A function that realigns its frame reads the stack pointer at
+entry as 256-aligned throughout (`frame_realigned`), so an `alloca` or a
+bit-field index off the realigned pointer agrees with the realignment. In
+any other function, a rounding of a stack address goes through
+`kuna_framealign.rs (fold_frame_and)`. x86-64 calls with the stack pointer
+16-aligned and pushes 8 bytes, and gcc's i386 model 4 (`entry_push`), so a
+rounding to 16 or less folds exactly from `entry + push` as a multiple of 16:
+gcc's constant `alloca(16)` as `lea rbx,[rsp+0xf]; and rbx,-16` lands on
+`entry - 0x38` where upstream said `entry - 0x30`, and i386's
+`lea eax,[esp+0x1f]; and eax,-16` 0x2c below entry lands on `entry - 0x1c`.
+The residue holds only where a call enters the function (`call_entered`):
+a direct call (`E8 rel32`) in the image's code targets it, or a symbol of
+the image's own table starts it, other than gcc's `f.cold` part, or it opens
+a frame (`opens_frame`), and its entry lies inside no other function the
+symbol table sizes. The calls and symbols are read once per image. Opening
+a frame means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or
+on x86-64 two pushes of registers the callee saves, as the entry of a
+function a tail call or a pointer reaches does. A block only a jump enters
+(glibc's lock slow paths, gcc's cold block given to `--define-function`) has
+the stack its body keeps, 16-aligned at the body's calls, and reads as
+upstream did up to 16 bytes, in its stack pointer's mask too
+(`input_alignment`). That includes a label inside a sized function that
+pushes stack arguments or opens a frame of its own. It also includes a
+function whose stack pointer takes the frame register's entry value
+(`inherits_frame`, recorded beside the realignments): a `leave` or
+`lea rsp,[rbp-0x20]` that restores a frame the code did not open, as in a
+block that a function symbol names but only a jump inside a frame reaches.
+An image that names no symbols and no code ranges, such as an XML test
+image, reads every function as called unless it inherits a frame. i386 Windows code keeps only 4-byte alignment, and Go code
+only pointer alignment, so neither has a residue. An
+over-aligned object at a constant frame offset (`_Alignas(32)` on AArch64 or
+Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to
+128 bytes) folds as upstream read it: wherever the entry stack pointer lies,
+the rounded pointer starts inside the spare bytes, so the object is a frame
+variable of its own size. Keeping the mask there printed a smaller local at
+the unrounded address that the object ran past. A pad that rounds a stack
+address up, `-(sp + c) & 0xf` (`frame_pad`), folds only where the ABI fixes
+its bits: to no more than the entry alignment, and on x86 in a function a
+call enters, also when MSVC computes it in a 32-bit register. Every other
+use of a stack address's low bits keeps them as upstream did, because a
+constant there would be false. That covers a wider pad, the bits subtracted
+to round down (`x - (x & 0x3f)`), an alignment test, MIPS `swl`/`swr` byte
+lanes, i386 `aaa` junk code and a realigned frame. gcc's
+`return (uintptr_t)buf & 31;` printed `return 8;` from a 32-aligned
+reading of the frame, while the machine gives 0 or 16. A buffer
+rounded up inside the frame by a runtime size while the stack pointer stays
+unaligned, as U-Boot's `ALLOC_CACHE_ALIGN_BUFFER` does with
+`(sp - n + 0x3f) & ~0x3f` into a general register, keeps its mask: it used to
+print as `&Stack0 - n`, which is the machine's address only when the entry
+stack pointer is a multiple of 64. It now prints the rounding:
+`(uint8)&((char *)__builtin_dwarf_cfa() + 0x1f)[-n] & 0xffffffffffffffc0`.
+The realigned reading keeps every load and store consistent, since the frame
+below the realigned pointer and the one above the entry pointer never
+overlap, and keeps the order of any two addresses taken from them, so a
+comparison or a merge of the two (gcc's `va_arg` choosing between the
+register save area and the caller's frame) keeps its meaning. It gives a
+false constant only to a difference of the two stack pointers: `push rbp;
+mov rbp,rsp; and rsp,-32; sub rsp,32; mov rax,rbp; sub rax,rsp` printed
+`return 0x38;`, where the machine gives 0x20 or 0x30 by the entry stack
+pointer. So the realigning ANDs keep their masks when an
+`INT_SUB` takes the entry and the realigned stack pointer, each as the value
+of the stack-pointer or the frame register (`subtracts_bases`). A difference
+of two addresses inside the frames, such as `(char *)&a - loc`, prints as a
+difference of the two objects and keeps the realigned frame.
+
 `RuleMultiCollapse` keeps its operand traversal, marked-output list and
 temporary rewrite operands in local inline scratch. Wide or deeply nested
 phis can spill to owned buffers without changing visit order. Both success and

@@ -2670,6 +2670,12 @@ the case targets.
    table instead of dropping its branch bodies into an unresolved interior call.
    ARM's lifted PC+8 base, the predicate's fallthrough, and actual indirect calls
    retain their existing flow semantics.
+   Both this stride and the guards' pull-back read an `x ^ x` not yet folded
+   to zero, through copies, as all ones (`jumptable.rs
+   (JumpBasic::switch_nz_mask)`): its non-zero mask is its operand's, such as
+   the stack address an x86 `xor eax,eax` clears, which is 4-aligned on i386
+   and 8-aligned on x86-64 (chapter 03, §3.2), and kept only every fourth or
+   eighth case of a state loop guarded by `cmp eax,0xb`.
    `find_smallest_normal` picks the candidate with the smallest reaching range
    as the normalized variable — refusing a 1-byte, 256-value candidate unless a
    table LOAD lies between it and the branch (a bare byte is not evidence of a

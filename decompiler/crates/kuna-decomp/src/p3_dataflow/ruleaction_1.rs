@@ -53,6 +53,7 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{ActionGroupList, Rule, RuleSpec};
 use crate::expression::TermOrder;
 use crate::funcdata::Funcdata;
+use crate::p3_dataflow::kuna_framealign;
 use crate::p3_dataflow::kuna_volatileload;
 use crate::context::{OpId, VarnodeId};
 
@@ -709,7 +710,20 @@ impl Rule for RuleAndMask {
         let in0 = data.obank().get(op).expect("RuleAndMask: stale op").get_in(0).expect(
             "RuleAndMask: INT_AND has no in0",
         );
-        let mask1 = data.vbank().get(in0).expect("RuleAndMask: stale in0").get_nz_mask();
+        // (kuna) A pad rounding a frame address up reads the frame as
+        // kuna_framealign does.
+        let in1 = data.obank().get(op).expect("RuleAndMask: stale op").get_in(1).expect(
+            "RuleAndMask: INT_AND has no in1",
+        );
+        let low = data.vbank().get(in1).filter(|v| v.is_constant()).map(|v| v.get_offset());
+        if let Some(pad) = low.and_then(|low| kuna_framealign::frame_pad(data, in0, low)) {
+            let vn = data.new_constant(size, pad);
+            set_opcode_typed(data, op, OpCode::CPUI_COPY);
+            data.op_remove_input(op, 1);
+            data.op_set_input(op, vn, 0).expect("RuleAndMask: op_set_input");
+            return 1;
+        }
+        let mask1 = kuna_framealign::and_operand_nz_mask(data, in0, op);
         let andmask: uintb = if mask1 == 0 {
             0
         } else {
@@ -2376,16 +2390,23 @@ impl Rule for RuleHighOrderAnd {
             if data.vbank().get(xalign).expect("RuleHighOrderAnd: stale xalign").is_free() {
                 return 0;
             }
-            let mask1 = data.vbank().get(xalign).expect("RuleHighOrderAnd: stale xalign").get_nz_mask();
-            // addop->Input(0) must be unaffected by the AND
-            if (mask1 & val) != mask1 {
-                return 0;
+            let cvn2_off = data.vbank().get(cvn2).expect("RuleHighOrderAnd: stale cvn2").get_offset();
+            // (kuna) A stack address rounds as kuna_framealign reads the frame.
+            match kuna_framealign::fold_frame_and(data, xalign, cvn2_off, val, op, false) {
+                kuna_framealign::FrameAnd::Fold(c) => val = c,
+                kuna_framealign::FrameAnd::Keep => return 0,
+                kuna_framealign::FrameAnd::NotFrame => {
+                    let mask1 = data.vbank().get(xalign).expect("RuleHighOrderAnd: stale xalign").get_nz_mask();
+                    // addop->Input(0) must be unaffected by the AND
+                    if (mask1 & val) != mask1 {
+                        return 0;
+                    }
+                    val &= cvn2_off;
+                }
             }
 
             set_opcode_typed(data, op, OpCode::CPUI_INT_ADD);
             data.op_set_input(op, xalign, 0).expect("RuleHighOrderAnd: op_set_input xalign");
-            let cvn2_off = data.vbank().get(cvn2).expect("RuleHighOrderAnd: stale cvn2").get_offset();
-            val &= cvn2_off;
             let newc = data.new_constant(size, val);
             data.op_set_input(op, newc, 1).expect("RuleHighOrderAnd: op_set_input newc");
             1
@@ -2400,9 +2421,8 @@ impl Rule for RuleHighOrderAnd {
                 let zerovn = data.obank().get(addop).expect("RuleHighOrderAnd: stale addop").get_in(i).expect(
                     "RuleHighOrderAnd: INT_ADD input null",
                 );
-                let mask2_z = data.vbank().get(zerovn).expect("RuleHighOrderAnd: stale zerovn").get_nz_mask();
                 // zerovn must be unaffected by the AND operation
-                if (mask2_z & val) != mask2_z {
+                if !kuna_framealign::kept_whole(data, zerovn, val, op) {
                     continue;
                 }
                 let nonzerovn = data.obank().get(addop).expect("RuleHighOrderAnd: stale addop").get_in(1 - i).expect(
@@ -2430,12 +2450,20 @@ impl Rule for RuleHighOrderAnd {
                 let xalign = data.obank().get(addop2).expect("RuleHighOrderAnd: stale addop2").get_in(0).expect(
                     "RuleHighOrderAnd: addop2 has no in0",
                 );
-                let mask2_x = data.vbank().get(xalign).expect("RuleHighOrderAnd: stale xalign").get_nz_mask();
-                if (mask2_x & val) != mask2_x {
-                    continue;
-                }
                 let cvn2_2_off = data.vbank().get(cvn2_2).expect("RuleHighOrderAnd: stale cvn2_2").get_offset();
-                val &= cvn2_2_off;
+                // (kuna) A stack address rounds as kuna_framealign reads the
+                // frame; zerovn, kept whole, is a runtime size.
+                match kuna_framealign::fold_frame_and(data, xalign, cvn2_2_off, val, op, true) {
+                    kuna_framealign::FrameAnd::Fold(c) => val = c,
+                    kuna_framealign::FrameAnd::Keep => continue,
+                    kuna_framealign::FrameAnd::NotFrame => {
+                        let mask2_x = data.vbank().get(xalign).expect("RuleHighOrderAnd: stale xalign").get_nz_mask();
+                        if (mask2_x & val) != mask2_x {
+                            continue;
+                        }
+                        val &= cvn2_2_off;
+                    }
+                }
                 let newc = data.new_constant(size, val);
                 data.op_set_input(addop2, newc, 1).expect("RuleHighOrderAnd: op_set_input addop2");
                 // Convert the AND to a COPY

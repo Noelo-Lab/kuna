@@ -7714,8 +7714,9 @@ fn native_alignment_witnesses_do_not_change_abstract_frame_coordinates() {
                 fd.vbank_mut().get_mut(other).unwrap().set_spacebase();
                 alignment_op(&mut fd, block, width, OpCode::CPUI_COPY, &[other]);
                 fd.calc_nz_mask();
-                assert_eq!(fd.vbank().get(input).unwrap().get_nz_mask() & 255, 0);
-                assert_eq!(fd.vbank().get(other).unwrap().get_nz_mask() & 255, 0);
+                let entry = calc_mask(width) & !(crate::kuna_framealign::entry_alignment(&fd, width) - 1);
+                assert_eq!(fd.vbank().get(input).unwrap().get_nz_mask(), entry);
+                assert_eq!(fd.vbank().get(other).unwrap().get_nz_mask(), entry);
                 assert_eq!(fd.vbank().get(aligned).unwrap().get_nz_mask() & 63, 0);
             }
         }
@@ -7811,7 +7812,8 @@ fn native_interior_alignment_survives_abstract_mask_simplification() {
             assert!(fd.kuna_stack_scope_holds.contains(&pointer));
             fd.touch_stack_alloc();
             fd.calc_nz_mask();
-            assert_eq!(fd.vbank().get(input).unwrap().get_nz_mask() & 255, 0);
+            assert_eq!(fd.vbank().get(input).unwrap().get_nz_mask(),
+                calc_mask(width) & !(crate::kuna_framealign::entry_alignment(&fd, width) - 1));
             // The abstract frame pool folds this native mask to root + 24.
             fd.op_set_opcode_code(masked, OpCode::CPUI_INT_ADD);
             let delta = fd.new_constant(width, 24);

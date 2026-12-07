@@ -1,0 +1,148 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A rounding of a stack address folds from the residue a call leaves
+    (rsp + 8 a multiple of 16) only in a function a call enters. coldf
+    (gcc -O2, linked at 0x100000) allocas a buffer on a rare path:
+
+        int coldf(int n, int k) {
+            int r = n * 3;
+            if (__builtin_expect(k > 1000, 0)) {
+                char *p = __builtin_alloca(k);
+                for (int i = 0; i < k; i++) p[i] = (char)i;
+                use(p, k);
+                die(p);
+            }
+            use(&r, n);
+            return r + k;
+        }
+
+        0x10007a  sub rsp,rcx                ; the rounded allocation
+        0x100088  lea r13,[rsp+0xf]; xor eax,eax; and r13,-0x10
+        0x100098  mov [r13+rax],al ...
+
+    coldpart is the block at 0x100088, which only a jump enters, as
+    a defined function at a label is. The body keeps rsp 16-aligned at its calls,
+    so r13 is rsp itself. Reading the call's residue there put the buffer
+    8 bytes above rsp, at __builtin_dwarf_cfa(). The image's symbols name
+    the functions a call enters; coldpart has none.
+
+    salloca (as in kuna-stackalignbuf.xml) has a symbol, and its rounding
+    lands where the call puts it, entry - 0x38. sallocb is salloca with no
+    symbol and no direct call, starting push rbp; mov rbp,rsp as a function
+    a tail call or a pointer enters does. Opening a frame shows a call
+    entered it, so it lands at entry - 0x38 too.
+
+    midsym has a symbol, but only a jne inside framed's frame reaches it
+    (by hand):
+
+        0x100700  push rbp; mov rbp,rsp; push rbx; sub rsp,0x18; ...
+        0x10070d  jne midsym
+        0x100717  sub rsp,0x20; lea rdi,[rsp+0x17]; and rdi,-16; ... leave
+
+    Its leave takes rsp from the entry value of rbp, so it runs in a frame
+    it did not open, and its buffer is rsp itself, entry - 0x10. Read as
+    called, it was entry - 0x18. lbl8c is the block of once8c (gcc -O1) at
+    its jl target, which pushes the stack arguments of f8 as an entry saves
+    registers:
+
+        0x100824  jl 0x100839
+        0x100839  push r13; push r12; ... call f8
+        0x100865  sub rsp,0x10; lea rdi,[rsp+0xf]; and rdi,-16; mov [rdi],al
+        0x10087b  jmp 0x100826; ... lea rsp,[rbp-0x20]; pop rbx; ...; ret
+
+    Its buffer is entry - 0x20. Read as called, it was entry - 0x18, the
+    slot of the return address of f8.
+-->
+<bytechunk space="ram" offset="0x100000">
+558d047f4889e5415541544189f44883ec108945ec81fee80300007f2389
+fe488d7dece8580100008b45ec488d65f04401e0415c415d5dc30f1f8400
+000000004863d64889e6488d42174889c1482500f0ffff4829c64883e1f0
+4839f474154881ec0010000048838c24f80f0000004839f475eb81e1ff0f
+00004829cc4885c9740648834c0cf8004c8d6c240f31c04983e5f00f1f44
+000041884405004883c0014839d075f24c89ef4489e6e8cf0000004c89ef
+e8d70000000f1f8000000000558d04bf4889e5415541544189f44883ec10
+8945ec81fee80300007f2389fe488d7dece8980000008b45ec488d65f044
+29e0415c415d5dc30f1f8400000000004863c64889e1488d04850f000000
+4889c2482500f0ffff4829c14883e2f04839cc74154881ec001000004883
+8c24f80f0000004839cc75eb81e2ff0f00004829d44885d2740648834c14
+f8004989e54489e2498d4c95004c89e831d20f1f400089104883c00401fa
+4839c875f34c89ef4489e6e8080000004c89efe810000000c366662e0f1f
+8400000000000f1f4000ebfe
+</bytechunk>
+<bytechunk space="ram" offset="0x100600" readonly="true">
+c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
+5c240f4883e3f048890348897b084889dfe8ccffffff488b4308480fbe00
+480303488b5df8c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100680" readonly="true">
+554889e54863c6534883ec28488d5c240f4883e3f048890348897b084889dfe85cffffff488b4308480fbe00480303488b5df8c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100700" readonly="true">
+554889e5534883ec1889fb85ff750831c0488b5df8c9c34883ec20488d7c
+24174883e7f0c7070700000089dee84ffaffff488b5df8c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100800" readonly="true">
+f30f1efa554889e5415641554154534989fc4989f589d3e8a400000041be
+0000000039d87c134863c34c01f0488d65e05b415c415d415e5dc3415541
+5441b90600000041b805000000b904000000ba03000000be02000000bf01
+000000e86e0000004989c64883ec10488d7c240f4883e7f0880789dee805
+f9ffffeba9
+</bytechunk>
+<bytechunk space="ram" offset="0x1008c0" readonly="true">
+c3cccccccccccccccccccccccccccccc
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="coldf"/>
+<symbol space="ram" offset="0x1000c0" name="coldv"/>
+<symbol space="ram" offset="0x100180" name="use"/>
+<symbol space="ram" offset="0x100190" name="die"/>
+<symbol space="ram" offset="0x100600" name="use16"/>
+<symbol space="ram" offset="0x100610" name="salloca"/>
+<symbol space="ram" offset="0x100700" name="framed"/>
+<symbol space="ram" offset="0x100717" name="midsym"/>
+<symbol space="ram" offset="0x100800" name="once8c"/>
+<symbol space="ram" offset="0x1008c0" name="g0"/>
+<symbol space="ram" offset="0x1008d0" name="f8"/>
+</binaryimage>
+<script>
+  <com>parse line extern void use(void *p,int4 n);</com>
+  <com>parse line extern void die(char *m);</com>
+  <com>option noreturn die true</com>
+  <com>map function r0x100088 coldpart</com>
+  <com>lo fu coldpart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu salloca</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100680 sallocb</com>
+  <com>lo fu sallocb</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int4 g0(void);</com>
+  <com>parse line extern int8 f8(int8 a,int8 b,int8 c,int8 d,int8 e,int8 f,int8 g,int8 h);</com>
+  <com>lo fu midsym</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100839 lbl8c</com>
+  <com>lo fu lbl8c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Stack align jump #1: a block a jump enters rounds from the body's stack pointer" min="3" max="3">&amp;Stack0000000000000000[),]</stringmatch>
+<stringmatch name="Stack align jump #2: its buffer is not above the stack pointer" min="0" max="0">__builtin_dwarf_cfa</stringmatch>
+<stringmatch name="Stack align jump #3: a function a symbol names rounds from the call's residue" min="1" max="1">^int8 salloca\(char \*a0,int4 a1\)
+\{
+  int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align jump #4: a function that opens a frame rounds from the call's residue" min="1" max="1">^int8 sallocb\(char \*a0,int4 a1\)
+\{
+  int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align jump #5: a symbol a jump enters inside a frame rounds from the body's stack pointer" min="1" max="1">^void midsym\(void\)
+\{
+  int4 v1; // ebx
+  unsigned int v2 \[4\]; // stack - 0x10$</stringmatch>
+<stringmatch name="Stack align jump #6: a label that pushes stack arguments rounds from the body's stack pointer" min="1" max="1">^  char v3 \[8\]; // al \| stack - 0x20$</stringmatch>
+<stringmatch name="Stack align jump #7: no buffer overlaps a return address" min="0" max="0">CONCAT71</stringmatch>
+</decompilertest>

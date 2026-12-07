@@ -193,6 +193,18 @@ pub struct Funcdata {
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna) The instructions whose `INT_AND` realigns the frame, recorded at
+    /// the first heritage pass (`p3_dataflow/kuna_framealign.rs`).
+    pub(crate) kuna_frame_realigns: Vec<Address>,
+    /// (kuna) Whether the function subtracts the entry stack pointer from the
+    /// realigned one, so [`Self::kuna_frame_realigns`] keep their masks.
+    pub(crate) kuna_frame_bases_subtracted: bool,
+    /// (kuna) Whether the image says a call enters the function, read once
+    /// (`p3_dataflow/kuna_framealign.rs`).
+    pub(crate) kuna_call_entered: std::cell::Cell<Option<bool>>,
+    /// (kuna) Whether the stack pointer takes the frame register's entry value,
+    /// recorded at the first heritage pass (`p3_dataflow/kuna_framealign.rs`).
+    pub(crate) kuna_frame_inherited: bool,
     /// (kuna `coverage`) The bytes of every instruction the flow decoded
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
@@ -938,6 +950,10 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
+            kuna_frame_realigns: Vec::new(),
+            kuna_frame_bases_subtracted: false,
+            kuna_call_entered: std::cell::Cell::new(None),
+            kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
@@ -5041,6 +5057,9 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
+        self.kuna_frame_realigns.clear();
+        self.kuna_frame_bases_subtracted = false;
+        self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;

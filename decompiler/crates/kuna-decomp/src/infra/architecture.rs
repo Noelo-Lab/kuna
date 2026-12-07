@@ -321,6 +321,10 @@ pub struct Architecture {
     /// object bootstrap beside [`Self::dynreloc_const`]. Empty on every other
     /// path, so it is inert for the XML datatest oracle.
     pub litpool_const: Rc<Vec<(u64, u64)>>,
+    /// (kuna) Which entries a call reaches: the image's symbols and the targets
+    /// of the direct calls in [`Self::litpool_const`], read on first use by
+    /// [`crate::kuna_framealign`] and shared with every function.
+    pub kuna_call_entries: Rc<std::cell::OnceCell<crate::kuna_framealign::CallEntries>>,
     /// (kuna `poolextents`) Sorted, disjoint `[lo, hi)` word runs of the ARM32
     /// literal pools the analysis tier's Listing proves from trusted
     /// references (`kuna-analysis` `listing/kuna_poolextents.rs`), committed
@@ -2555,6 +2559,7 @@ impl Architecture {
             dynreloc_const: Rc::new(Vec::new()),
             plt_local: Rc::new(Vec::new()),
             litpool_const: Rc::new(Vec::new()),
+            kuna_call_entries: Rc::default(),
             arm_pool_extents: Rc::new(Vec::new()),
             eh_sections: None,
             func_sizes: Rc::new(Vec::new()),
@@ -3854,6 +3859,9 @@ impl Architecture {
         ctx.rust_probestack = self.rust_probestack;
         ctx.x86_dynamic_elf = self.x86_dynamic_elf;
         ctx.chkstk_darwin = self.chkstk_darwin && self.image_apple && crate::kuna_chkstkdarwin::applies_to(&self.archid);
+        ctx.stack_abi_align = crate::kuna_framealign::abi_stack_align(&self.archid);
+        ctx.stack_frame_register = crate::kuna_framealign::frame_register(&self.archid);
+        ctx.stack_entry_push = crate::kuna_framealign::entry_push(&self.archid, ctx.source_lang);
         ctx.type_vote = self.type_vote;
         ctx.tail_merge = self.tail_merge;
         ctx.tail_merge_split = self.tail_merge_split;
@@ -4145,6 +4153,8 @@ impl Architecture {
         // propagation still off. `Rc` clone: the list is built once at load.
         ctx.dynreloc_const = Rc::clone(&self.dynreloc_const);
         ctx.litpool_const = Rc::clone(&self.litpool_const);
+        ctx.kuna_call_entries = Rc::clone(&self.kuna_call_entries);
+        ctx.func_sizes = Rc::clone(&self.func_sizes);
         // Carry the data-type-splitting toggle bits (C++ `glb->split_datatype_config`)
         // so `SplitDatatype` / `RuleSplit{Copy,Load,Store}` reach them per function.
         ctx.split_datatype_config = self.split_datatype_config;
