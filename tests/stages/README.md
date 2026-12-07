@@ -995,6 +995,12 @@ writeup, not here.
 
 | `kuna-x86-vector-extract.xml` | Authored x86-64 element extracts | S1 decode-table / S2 p-code lift (x86 spec-fix, no option) | EVEX `VPEXTRB` and `VPEXTRW` (`0F3A 14`/`15`) write the register `ModRM.r/m` names (were the `ModRM.reg` one, so `{evex} vpextrb $9,%xmm1,%eax` wrote `ECX`); a 32-bit destination clears the upper half of its 64-bit register; `imm8` selects an element by its low 4, 3, 2 or 1 bits (VEX `vpextrb $9` read byte 1, `vpextrd $6` read 0); VEX `VPEXTRW` and `VPEXTRQ` are shifts instead of user-ops; an EVEX memory destination scales its 8-bit displacement by the element size (`{evex} vpextrw $5,%xmm1,2(%rsi)` stored at `RSI + 0x10`) |
 
+| `kuna-x86-evex-tuple-disp8.xml` | Authored x86-64 EVEX memory operands | S1 decode-table (x86 spec-fix, no option) | the EVEX inserts, extracts and broadcasts from memory scale an 8-bit displacement by the size their tuple type gives: 1 for `VPINSRB`/`VPBROADCASTB`, 2 for `VPINSRW`/`VPBROADCASTW`, 16 for the 32x4 forms and 32 for the 32x8 and 64x4 forms (`vpbroadcastb 3(%rsi),%zmm0` read byte 0xc and `vinserti64x4 $1,0x20(%rsi)` read at 0x10); `vpbroadcastd` is the control |
+
+| `kuna-x86-vex-w-ignored.xml` | Authored x86-64 VEX.W1 element extracts and inserts | S1 decode-table (x86 spec-fix, no option) | VEX `VPEXTRB`, `VPEXTRW` (`0F C5` and `0F3A 15`) and `VPINSRB` ignore VEX.W in 64-bit mode, as the CPU does (`c4 e3 f9 14 c8 09` was bad instruction data and is `vpextrb $9,%xmm1,%eax`); VEX.W1 `0F3A 16` stays `VPEXTRQ` |
+
+| `kuna-x86-vex-w-ignored-32.xml` | Authored i386 VEX.W1 and EVEX.W1 element extracts and inserts | S1 decode-table (x86 spec-fix, no option) | outside 64-bit mode VEX and EVEX `VPEXTRD`/`VPINSRD` and VEX `VPEXTRB` ignore W (`c4 e3 f9 16 c8 02` was bad instruction data and is `vpextrd $2,%xmm1,%eax`); the EVEX.W1 dword store scales its 8-bit displacement by 4 |
+
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
 | `gh1674-subpiece-shadow-wide-const.xml` | [Kuna #1674](https://github.com/Noelo-Lab/kuna/issues/1674) | P6 merge (cover intersection, partial copy shadow; no option) | a constant truncated by 8 or more bytes reads 0 instead of shifting a 64-bit offset by 64 or more bits, so the function decompiles in a build with overflow checks |
