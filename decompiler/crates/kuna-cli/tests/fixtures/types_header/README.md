@@ -36,3 +36,17 @@ clang --target=x86_64-linux-gnu -O2 -fcf-protection -c layout.c -o layout.o && l
 SHA-256 `fe1acad588eef34479d47ecc442e5feb0a163121cd77795dd47c8b3f8bd2302c`, 2240 bytes.
 `item_value` reads `value` at offset 16 of a record whose member states
 `_Alignas(16)`, and `wire_len` reads `len` at offset 1 of a packed record.
+
+`pragma.so` is `pragma.c` built with Ubuntu clang 14.0.0 and the LLD 20.1.8 that
+rustc 1.90 ships, with `pragma.h` beside it; its static assertions pin the
+layouts:
+
+```bash
+LLD=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld
+clang-14 --target=x86_64-linux-gnu -O2 -fcf-protection -c pragma.c -o pragma.o && "$LLD" -flavor gnu -shared -o pragma.so pragma.o
+```
+
+SHA-256 `217e638bd8b0471ca0380c720388e7a32ed12ccec302e0df19dd9cf374de356a`, 2424 bytes.
+`pragma.h` lays `struct Hdr` out under `#pragma pack(push, 1)` (`port` at 5)
+and `struct Pair` under a nested `pack(push, 2)` (`b` at 2), and ends
+`struct Msg` in GNU's zero-length array (`data` at 4).

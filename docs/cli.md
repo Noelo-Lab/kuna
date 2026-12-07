@@ -861,6 +861,26 @@ constants counting on from the one before. gcc for `arm-none-eabi` defaults to
 layout, or any packed enum, with C23's underlying type, `typedef enum Mode :
 unsigned char { IDLE, RUN };`.
 
+A `struct` or `union` takes the layout its decorations give it under GCC and
+Clang: `__attribute__((packed))`, `__attribute__((aligned(N)))`, `_Alignas(N)`
+and MSVC's `__declspec(align(N))` on the record or a member. A `#pragma pack`
+is written as the `_Pragma` operator in front of the declaration, and caps the
+alignment of every member of each record the declaration defines:
+
+```bash
+kuna decompile ./net hdr_port \
+  --assert 'typedef _Pragma("pack(push, 1)") struct Hdr { unsigned char kind; unsigned int len; unsigned short port; } Hdr;' \
+  --assert 'typedef struct Msg { int n; char data[0]; } Msg;'
+```
+
+`pack(N)` and `pack(push, N)` take N of 1, 2, 4, 8 or 16, and `pack()` means
+none. A struct may end in a flexible array member, `char data[]` or GNU's
+`char data[0]`. Rejected with the reason: `pop` and named pushes (one
+declaration has no pack stack), a `_Pragma` inside a declaration, bitfields in
+a record a pack caps, a pack that would lower a member's stated alignment
+(GCC and Clang lower it, MSVC keeps it), a `__declspec` other than `align`, and
+an attribute that changes a size (`mode`, `vector_size`).
+
 **A parameter may be named after a type.** kuna interns a type called `code`,
 and a `-g` binary interns every DWARF type name it uses, so the name you want
 for a parameter is often already a type name; the declaration still reads it as
@@ -1404,7 +1424,15 @@ attribute's `aligned` and `packed` entries, `_Alignas` and
 `__declspec(align(N))`, which lay a record and its members out as the compiler
 does (one the layout cannot represent, such as a packed or aligned record with
 bitfields, a packed enum or `aligned` without a value, is reported as
-rejected); a function body is
+rejected), and an attribute that changes a size or a layout kuna does not
+model (`mode`, `vector_size`, `ext_vector_type`, `ms_struct`, `gcc_struct`,
+`randomize_layout`), which is kept so its declaration is reported as rejected;
+`#pragma pack(..)` lines and `_Pragma("pack(..)")` operators are followed with
+their `push`/`pop` stack, and a record defined under a pack is laid out by it
+as GCC and Clang lay it out (a record whose layout depends on a pragma the two
+compilers read differently, such as `pack(pop, 4)`, or, without
+`--types-cpp`, on one under an `#if` other than the include guard, is
+reported as rejected); a function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C
@@ -1419,10 +1447,11 @@ its own row: an incomplete record until a definition completes it, and for an
 `enum` (C has no incomplete enum) a rejection unless the enum is already
 defined. A struct may end in a flexible array member (`char data[];`): it is
 laid out as C lays it out, adds nothing to the struct's size, and an indexed
-read of it prints as `p->data[i]`. Not read, and reported as rejected: `sizeof` in a
-constant expression, a flexible array member that is not a struct's last
-member or sits in a union, GNU's zero-length array (`data[0]`), an anonymous
-struct or union member,
+read of it prints as `p->data[i]`; GNU's zero-length array (`char data[0];`) as
+the last member is read the same way. Not read, and reported as rejected: `sizeof` in a
+constant expression, a flexible or zero-length array member that is not a
+struct's last member or sits in a union, a `#pragma pack` inside a record's
+braces, an anonymous struct or union member,
 and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
 

@@ -17,8 +17,16 @@
 //! dropped, except those that set a record's layout: an attribute's `aligned`
 //! and `packed` entries, `_Alignas`, and `__declspec(align(N))` (spelled as
 //! `aligned(N)`, after the keyword when it precedes `struct`), which the grammar
-//! lays the record out by. Variable declarations are not facts about a type and
-//! are skipped.
+//! lays the record out by. An attribute entry that changes a type's size or a
+//! record's layout in a way the grammar cannot follow (`mode`, `vector_size`,
+//! `ms_struct`, ..) is kept, so its declaration is rejected rather than read
+//! with the wrong size. `#pragma pack` lines and leading `_Pragma("pack(..)")`
+//! operators are followed with the push/pop stack GCC and Clang keep, and a
+//! declaration under a pack is handed to the grammar behind the one
+//! `_Pragma("pack(N)")` in effect, or, where the two compilers or an `#if` the
+//! loader does not evaluate leave it open, behind the candidate packs, which
+//! refuses a record whose layout differs between them. Variable declarations
+//! are not facts about a type and are skipped.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,12 +39,17 @@ pub const ORIGIN: &str = "--types ";
 /// Largest header (after preprocessing) `--types` accepts.
 const MAX_HEADER_BYTES: u64 = 64 << 20;
 
-/// One top-level declaration and where it started.
+/// One top-level declaration and where it started, or a `#pragma pack` line
+/// between declarations (`pragma` holds its arguments and `text` is empty).
+/// `conditional` is set when it stands under an `#if` other than an include
+/// guard.
 #[derive(Debug, PartialEq)]
 struct Chunk {
     file: String,
     line: usize,
     text: String,
+    pragma: Option<String>,
+    conditional: bool,
 }
 
 /// Load every `--types` path, in order, as directives. A directory contributes
@@ -52,8 +65,7 @@ pub fn load_types(paths: &[String], cpp: Option<&str>) -> Result<Vec<Directive>,
                 Some(cpp) => preprocess(cpp, &file)?,
                 None => read_header(&file)?,
             };
-            for chunk in split_declarations(&shown, &text) {
-                let Some(body) = classify(&chunk.text, &mut known) else { continue };
+            for (chunk, body) in header_bodies(&shown, &text, &mut known) {
                 if seen.insert(body_key(&body)) {
                     let raw = format!("{ORIGIN}{}:{}: {}", chunk.file, chunk.line, chunk.text);
                     out.push(Directive { raw, body });
@@ -62,6 +74,27 @@ pub fn load_types(paths: &[String], cpp: Option<&str>) -> Result<Vec<Directive>,
         }
     }
     Ok(out)
+}
+
+/// The declarations of one header with the directive body each states, under
+/// the `#pragma pack` in effect where it stands.
+fn header_bodies(file: &str, text: &str, known: &mut BTreeMap<String, i128>) -> Vec<(Chunk, Body)> {
+    let mut pack = PackState::default();
+    let mut out = Vec::new();
+    for chunk in split_declarations(file, text) {
+        if let Some(args) = &chunk.pragma {
+            pack.apply(args, chunk.conditional);
+            continue;
+        }
+        let (lead, rest, inner) = take_pragmas(&chunk.text);
+        lead.iter().for_each(|(args, under_if)| pack.apply(args, *under_if || chunk.conditional));
+        let body = classify(rest, known).map(|body| pack.state(body, rest));
+        inner.iter().for_each(|(args, under_if)| pack.apply(args, *under_if || chunk.conditional));
+        if let Some(body) = body {
+            out.push((chunk, body));
+        }
+    }
+    out
 }
 
 /// `file:line: declaration` for a directive `--types` produced.
@@ -209,7 +242,8 @@ fn split_declarations(file: &str, text: &str) -> Vec<Chunk> {
     let mut file = file.to_string();
     let mut line = 0usize;
     let mut cur = String::new();
-    let mut start = (file.clone(), 0usize);
+    let mut start = (file.clone(), 0usize, false);
+    let mut conditions = Conditions::default();
     let mut braces = 0usize;
     let mut parens = 0usize;
     let mut body = 0usize;
@@ -218,9 +252,23 @@ fn split_declarations(file: &str, text: &str) -> Vec<Chunk> {
     for raw in text.split('\n') {
         line = line.saturating_add(1);
         let directive = continued || raw.trim_start().starts_with('#');
+        if !directive && !raw.trim().is_empty() {
+            conditions.code();
+        }
         if directive {
             if !continued {
-                if let Some((next, name)) = line_marker(raw.trim()) {
+                conditions.directive(raw.trim());
+                let conditional = conditions.conditional();
+                if let Some(args) = pack_line(raw.trim()) {
+                    // Inside a declaration it is left in place for the grammar
+                    // to refuse, and followed after it.
+                    if body > 0 || cur.is_empty() {
+                        out.push(Chunk { file: file.clone(), line, text: String::new(), pragma: Some(args), conditional });
+                    } else {
+                        let under_if = if conditional { UNDER_IF } else { "" };
+                        cur.push_str(&format!(" _Pragma(\"pack({args}){under_if}\") "));
+                    }
+                } else if let Some((next, name)) = line_marker(raw.trim()) {
                     line = next.saturating_sub(1);
                     if let Some(name) = name {
                         file = name;
@@ -246,7 +294,7 @@ fn split_declarations(file: &str, text: &str) -> Vec<Chunk> {
                 if c.is_whitespace() {
                     continue;
                 }
-                start = (file.clone(), line);
+                start = (file.clone(), line, conditions.conditional());
                 read = Tail::default();
             }
             match c {
@@ -332,11 +380,284 @@ fn is_linkage_block(cur: &str) -> bool {
         && words.next().is_none()
 }
 
-fn flush(out: &mut Vec<Chunk>, cur: &mut String, start: &(String, usize)) {
+fn flush(out: &mut Vec<Chunk>, cur: &mut String, start: &(String, usize, bool)) {
     let text = cur.split_whitespace().collect::<Vec<_>>().join(" ");
     cur.clear();
     if !text.is_empty() {
-        out.push(Chunk { file: start.0.clone(), line: start.1, text });
+        out.push(Chunk { file: start.0.clone(), line: start.1, text, pragma: None, conditional: start.2 });
+    }
+}
+
+/// The `#if` nesting of a header read without a preprocessor. An include guard
+/// (`#ifndef X` or `#if !defined(X)` whose next directive is `#define X`) is
+/// no condition; any other `#if`, `#ifdef` and `#ifndef` is.
+#[derive(Default)]
+struct Conditions {
+    frames: Vec<Frame>,
+}
+
+enum Frame {
+    /// An `#ifndef X` waiting for its next directive.
+    Guard(String),
+    IncludeGuard,
+    Condition,
+}
+
+impl Conditions {
+    fn directive(&mut self, line: &str) {
+        let toks = words(line.strip_prefix('#').unwrap_or(line));
+        let (word, rest) = toks.split_first().map_or(("", &[][..]), |(w, r)| (*w, r));
+        if let Some(frame) = self.frames.last_mut() {
+            if let Frame::Guard(name) = frame {
+                let defines = word == "define" && rest.first() == Some(&name.as_str());
+                *frame = if defines { Frame::IncludeGuard } else { Frame::Condition };
+                if defines {
+                    return;
+                }
+            }
+        }
+        match word {
+            "ifndef" => self.frames.push(rest.first().map_or(Frame::Condition, |n| Frame::Guard(n.to_string()))),
+            "if" => self.frames.push(match rest {
+                ["!", "defined", name] | ["!", "defined", "(", name, ")"] => Frame::Guard(name.to_string()),
+                _ => Frame::Condition,
+            }),
+            "ifdef" => self.frames.push(Frame::Condition),
+            "elif" | "else" | "elifdef" | "elifndef" => {
+                if let Some(frame) = self.frames.last_mut() {
+                    *frame = Frame::Condition;
+                }
+            }
+            "endif" => {
+                self.frames.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// A line of code: an `#ifndef` it follows is no include guard.
+    fn code(&mut self) {
+        if let Some(frame @ Frame::Guard(_)) = self.frames.last_mut() {
+            *frame = Frame::Condition;
+        }
+    }
+
+    fn conditional(&self) -> bool {
+        self.frames.iter().any(|f| !matches!(f, Frame::IncludeGuard))
+    }
+}
+
+/// The arguments of a `#pragma pack(..)` line.
+fn pack_line(line: &str) -> Option<String> {
+    let rest = line.strip_prefix('#')?.trim_start().strip_prefix("pragma")?;
+    let rest = rest.strip_prefix(char::is_whitespace)?.trim_start().strip_prefix("pack")?;
+    let args = rest.trim_start().strip_prefix('(')?.trim_end().strip_suffix(')')?;
+    Some(args.split(',').map(str::trim).collect::<Vec<_>>().join(", "))
+}
+
+/// The arguments of one `#pragma pack`, and whether it stands under an `#if`.
+type PackPragma = (String, bool);
+
+/// The `_Pragma("pack(..)")` operators of a declaration's text: the arguments
+/// of those that open it, the text after them, and the arguments of those
+/// later in the text, which are left there, each with whether it stood under
+/// an `#if`. Another `_Pragma` that opens it is dropped as a `#pragma` line is.
+fn take_pragmas(text: &str) -> (Vec<PackPragma>, &str, Vec<PackPragma>) {
+    let mut lead = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some((operand, after)) = pragma_operator(rest) {
+        if let Some(args) = pack_operand(operand) {
+            lead.push(args);
+        }
+        rest = after.trim_start();
+    }
+    let mut inner = Vec::new();
+    let mut scan = rest;
+    while let Some(at) = scan.find("_Pragma") {
+        let from = &scan[at..];
+        match pragma_operator(from) {
+            Some((operand, after)) => {
+                inner.extend(pack_operand(operand));
+                scan = after;
+            }
+            None => scan = &from["_Pragma".len()..],
+        }
+    }
+    (lead, rest, inner)
+}
+
+/// The string operand of a `_Pragma (` `"..."` `)` that opens `text`, and the
+/// text after it.
+fn pragma_operator(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix("_Pragma")?.trim_start().strip_prefix('(')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let close = rest.find('"')?;
+    let after = rest[close + 1..].trim_start().strip_prefix(')')?;
+    Some((&rest[..close], after))
+}
+
+/// The arguments of a `pack(..)` pragma operand, and whether the loader marked
+/// it as standing under an `#if`.
+fn pack_operand(operand: &str) -> Option<PackPragma> {
+    let operand = operand.trim();
+    let (operand, under_if) = operand.strip_suffix(UNDER_IF).map_or((operand, false), |o| (o, true));
+    pack_line(&format!("#pragma {operand}")).map(|args| (args, under_if))
+}
+
+/// The mark after a pragma operand the loader leaves inside a declaration when
+/// the pragma stands under an `#if`.
+const UNDER_IF: &str = " under #if";
+
+/// The `#pragma pack` state of a header: the member alignment in effect (0
+/// for none) and the stack `push` saves it on. It is kept four ways: as GCC
+/// and as Clang read the pragmas, since a few forms they read differently, and
+/// each with every pragma under an `#if` followed and with none of them, since
+/// a header read without a preprocessor leaves its conditions unevaluated.
+#[derive(Default)]
+struct PackState {
+    /// GCC, Clang, GCC without the `#if` pragmas, Clang without them.
+    readings: [PackStack; 4],
+    /// The pragma after which GCC's and Clang's readings came apart.
+    differs: Option<String>,
+    /// The `#if` pragma after which the readings with and without them came
+    /// apart.
+    conditional: Option<String>,
+}
+
+#[derive(Default, PartialEq)]
+struct PackStack {
+    current: i32,
+    saved: Vec<(Option<String>, i32)>,
+}
+
+fn pack_value(n: &str) -> Option<i32> {
+    n.parse::<i32>().ok().filter(|n| matches!(n, 0 | 1 | 2 | 4 | 8 | 16))
+}
+
+fn is_number(n: &str) -> bool {
+    n.starts_with(|c: char| c.is_ascii_digit())
+}
+
+impl PackStack {
+    fn push(&mut self, name: Option<&str>, value: Option<i32>) {
+        self.saved.push((name.map(str::to_string), self.current));
+        if let Some(value) = value {
+            self.current = value;
+        }
+    }
+
+    fn pop(&mut self) {
+        if let Some((_, saved)) = self.saved.pop() {
+            self.current = saved;
+        }
+    }
+
+    /// Pop down past the entry `name` pushed. `None` when no entry has it.
+    fn pop_to(&mut self, name: &str) -> Option<()> {
+        let at = self.saved.iter().rposition(|(pushed, _)| pushed.as_deref() == Some(name))?;
+        self.current = self.saved[at].1;
+        self.saved.truncate(at);
+        Some(())
+    }
+
+    /// Follow one `#pragma pack` of arguments `parts` as Clang (`clang`) or GCC
+    /// reads it. Both ignore a value other than 0, 1, 2, 4, 8 or 16, a malformed
+    /// pragma and a `pop` on an empty stack. `pop, N` GCC ignores and Clang
+    /// reads as `pop` then `pack(N)`; a `pop` naming no pushed entry GCC reads
+    /// as `pop` and Clang ignores.
+    fn apply(&mut self, parts: &[&str], clang: bool) {
+        match parts {
+            [""] => self.current = 0,
+            ["show"] => {}
+            ["push"] => self.push(None, None),
+            ["pop"] => self.pop(),
+            [n] if is_number(n) => {
+                if let Some(n) = pack_value(n) {
+                    self.current = n;
+                }
+            }
+            ["push", n] if is_number(n) => {
+                if let Some(n) = pack_value(n) {
+                    self.push(None, Some(n));
+                }
+            }
+            ["push", name] => self.push(Some(name), None),
+            ["push", name, n] if !is_number(name) => {
+                if let Some(n) = pack_value(n) {
+                    self.push(Some(name), Some(n));
+                }
+            }
+            ["pop", n] if is_number(n) => {
+                if let Some(n) = pack_value(n).filter(|_| clang) {
+                    self.pop();
+                    self.current = n;
+                }
+            }
+            ["pop", name] => {
+                if self.pop_to(name).is_none() && !clang {
+                    self.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl PackState {
+    /// Follow one `#pragma pack(args)`, which stands under an `#if` when
+    /// `conditional`.
+    fn apply(&mut self, args: &str, conditional: bool) {
+        let parts: Vec<&str> = args.split(',').map(str::trim).collect();
+        for (i, reading) in self.readings.iter_mut().enumerate() {
+            if !(conditional && i >= 2) {
+                reading.apply(&parts, i % 2 == 1);
+            }
+        }
+        let [gcc, clang, gcc_bare, clang_bare] = &self.readings;
+        if gcc != clang || gcc_bare != clang_bare {
+            self.differs.get_or_insert_with(|| args.to_string());
+        } else {
+            self.differs = None;
+        }
+        if gcc != gcc_bare || clang != clang_bare {
+            self.conditional.get_or_insert_with(|| args.to_string());
+        } else {
+            self.conditional = None;
+        }
+    }
+
+    /// `body` as the grammar reads it here: a declaration that defines a
+    /// record behind the `_Pragma` in effect, or, where the readings give
+    /// different packs, behind the pragma that split them, which the grammar
+    /// refuses.
+    fn state(&self, body: Body, text: &str) -> Body {
+        let [gcc, clang, gcc_bare, clang_bare] = self.readings.each_ref().map(|r| r.current);
+        let mut packs = vec![gcc, clang, gcc_bare, clang_bare];
+        packs.sort_unstable();
+        packs.dedup();
+        let joined = packs.iter().map(i32::to_string).collect::<Vec<_>>().join("|");
+        let operand = if gcc != gcc_bare || clang != clang_bare {
+            let pragma = self.conditional.as_deref().unwrap_or_default();
+            format!("pack({joined}) #pragma pack({pragma}) is under an #if, which a header read without its preprocessor does not evaluate")
+        } else if gcc != clang {
+            let pragma = self.differs.as_deref().unwrap_or_default();
+            format!("pack({joined}) GCC and Clang read #pragma pack({pragma}) differently")
+        } else if gcc == 0 {
+            return body;
+        } else {
+            format!("pack({gcc})")
+        };
+        let toks = words(text);
+        let record = toks.iter().any(|t| matches!(*t, "struct" | "union")) && toks.contains(&"{");
+        if !record {
+            return body;
+        }
+        let under = |decl: String| format!("_Pragma(\"{operand}\") {decl}");
+        match body {
+            Body::Typedef { decl } => Body::Typedef { decl: under(decl) },
+            Body::Prototype { func, decl } => Body::Prototype { func, decl: under(decl) },
+            other => other,
+        }
     }
 }
 
@@ -436,7 +757,7 @@ fn layout_attributes(word: &str, inner: &[&str]) -> Vec<String> {
     };
     let kept: Vec<&[&str]> = entries
         .into_iter()
-        .filter(|e| matches!(e.first(), Some(&("aligned" | "__aligned__" | "packed" | "__packed__"))))
+        .filter(|e| e.first().is_some_and(|name| keeps_attribute(name)))
         .collect();
     if kept.is_empty() {
         return Vec::new();
@@ -450,6 +771,17 @@ fn layout_attributes(word: &str, inner: &[&str]) -> Vec<String> {
     }
     out.extend([")".to_string(), ")".to_string()]);
     out
+}
+
+/// Does an `__attribute__` entry named `name` stay for the grammar? The layout
+/// entries it reads, and those that change a type's size or a record's layout
+/// in a way it cannot follow, which it rejects by name.
+fn keeps_attribute(name: &str) -> bool {
+    let bare = name.strip_prefix("__").and_then(|n| n.strip_suffix("__")).unwrap_or(name);
+    matches!(
+        bare,
+        "aligned" | "packed" | "mode" | "vector_size" | "ext_vector_type" | "ms_struct" | "gcc_struct" | "randomize_layout"
+    )
 }
 
 /// Index of the token closing the group opened at `toks[open]`.

@@ -3134,7 +3134,8 @@ codes as bare integers, and stating each prototype and enum as its own
 `--assert` does not scale to a header. `--types <file.h|dir>` reads a header and
 states its declarations on the same plane. `kuna_cheader::load_types` cuts the
 text into top-level declarations: it blanks comments, skips `#` lines (a
-`# <line> "<file>"` marker re-anchors the position it reports), ends a
+`# <line> "<file>"` marker re-anchors the position it reports, and a
+`#pragma pack` line is followed, below), ends a
 declaration at a `;` outside braces and parentheses, drops a function body, and
 looks through an `extern "C" {` wrapper. Each declaration becomes one
 directive. One that starts with `typedef` is a `typedef` directive. One whose
@@ -3181,7 +3182,11 @@ names one; then each header is piped through `<cc> -E` and the output is what
 is cut.
 
 A decoration that sets a record's layout is kept for the grammar: the `aligned`
-and `packed` entries of an `__attribute__` (the others are removed),
+and `packed` entries of an `__attribute__` (the others are removed, except
+those that change a size or a layout the grammar does not model, `mode`,
+`vector_size`, `ext_vector_type`, `ms_struct`, `gcc_struct` and
+`randomize_layout`, which are kept so the grammar refuses the declaration by
+name instead of reading it at the wrong size),
 `_Alignas`, and `__declspec(align(N))` spelled as `aligned(N)`, moved after the
 keyword when it comes before `struct` or `union`, where MSVC reads it as the
 record's (`kuna_cheader.rs (undecorated)`). An alignment written as an integer
@@ -3219,9 +3224,56 @@ alignment, it contributes zero bytes to `sizeof`, and the completed struct is
 marked `variable_length` with a one-element trailing array field so offset
 lookups resolve the member name. A flexible array that is not the last member,
 sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
-`void` element type, or stands alone outside a struct is refused.
-`#pragma pack` is a `#` line, which the cut does not read: a record under
-it keeps its natural layout.
+`void` element type, or stands alone outside a struct is refused. GNU's
+zero-length array (`T data[0]`) is read as a flexible array member, which is
+how GCC and Clang lay it out as a struct's last member; elsewhere it is refused
+with the flexible array's reasons.
+
+The grammar reads MSVC's `__declspec(align(N))` where it reads `aligned(N)`; one
+just before `struct` or `union` sets the record that keyword introduces, as
+MSVC and Clang read it, and any other `__declspec` entry is refused by name. A
+`#pragma pack` reaches the grammar as C99's `_Pragma` operator at the front of
+a declaration (`_Pragma("pack(push, 1)") struct Hdr { .. };`, the one string
+literal the grammar reads): `pack(N)` and `pack(push, N)` for N of 1, 2, 4, 8
+or 16, and `pack()` or `pack(0)` for none. Every record the declaration defines,
+nested ones included, is laid out with each member's alignment capped at N, as
+GCC and Clang do; the record's own stated alignment still applies on top, so
+`struct __attribute__((aligned(16)))` under `pack(2)` has its members at
+2-byte steps and is 16-aligned. A pack that caps no member leaves the record on
+the grammar's own path, bitfields included. One declaration has no pack stack,
+so `pop`, a named push and any other pragma are refused, as is a `_Pragma`
+inside the declaration, bitfields in a record the pack caps, and a pack that
+would lower a member's stated alignment (its own `aligned`, `_Alignas` or
+`__declspec(align)`, or that of a record type it holds, an array of one
+included, whose alignment exceeds its members'): GCC and Clang lower it, MSVC
+keeps it, and the grammar does not know the target's compiler
+(`kuna_recordlayout.rs (pack_caps)`).
+
+The loader follows the header's `#pragma pack` lines and leading
+`_Pragma("pack(..)")` operators in order, with the `push`/`pop` stack and
+named entries the compilers keep, and states each declaration that defines a
+record behind a `_Pragma("pack(N)")` for the pack in effect
+(`kuna_cheader.rs (PackState)`). It keeps the stack four ways. GCC and Clang
+disagree on a few forms: GCC ignores `pop, N` where Clang pops and then sets
+N, and GCC pops one entry for a `pop, name` no push gave where Clang ignores
+it; both ignore a value other than 0, 1, 2, 4, 8 or 16, a `pop` on an empty
+stack and a malformed pragma. And a header read without its preprocessor
+leaves its `#if`s unevaluated, so a pragma under an `#if`, `#ifdef` or
+`#ifndef` (other than an include guard, an `#ifndef X` or `#if !defined(X)`
+whose next directive is `#define X`) may or may not apply: Windows and macOS
+packs in a portable header usually stand under one. The stack is kept as
+each compiler reads it, each with every such pragma followed and with none of
+them. Where the four readings give one pack, the record is stated under it.
+Where they differ, it is stated behind the kuna form `_Pragma("pack(0|8)
+<reason>")`, naming the candidate packs and the pragma that split them, and
+the grammar refuses the record unless no candidate caps one of its members, in
+which case every reading gives the natural layout (`kuna_recordlayout.rs
+(pack_for_record)`). Under `--types-cpp` the preprocessor has already decided
+every `#if`, and its output keeps the `#pragma pack` lines. A `#pragma pack`
+line inside a declaration (between a record's braces) is left there as a
+`_Pragma` for the grammar to refuse, since GCC applies the pack in effect at
+the record's closing brace and Clang the one at its opening, and the stack
+moves on after the declaration.
 
 The header's directives are placed ahead of the caller's own, whatever the
 order of the flags, and program-scoped directives are applied in order, so an

@@ -1,7 +1,8 @@
 //! `--types` loads a header's declarations for one run.
 //!
 //! `fixtures/types_header/curlish.so` is `curlish.c` built with
-//! `clang -O2 -c curlish.c -o curlish.o && ld.lld -shared -o curlish.so curlish.o`.
+//! `clang -O2 -c curlish.c -o curlish.o && ld.lld -shared -o curlish.so curlish.o`;
+//! `pragma.so` (`pragma.c` over `pragma.h`) is built as the fixtures README says.
 use crate::common;
 use std::process::Command;
 use crate::common::process::Capped;
@@ -118,6 +119,54 @@ fn a_record_keeps_the_layout_its_alignment_and_packing_state() {
     assert!(stderr.is_empty(), "{stderr}");
     assert!(c.contains("return p->value;"), "{c}");
     assert!(c.contains("return w->len;"), "{c}");
+}
+
+#[test]
+fn a_pragma_pack_and_a_zero_length_array_lay_records_out() {
+    let image = fixture("pragma.so");
+    let header = fixture("pragma.h");
+    let mut runs = vec![vec!["--types", header.as_str()]];
+    if Command::new("cc").arg("--version").capped_output().is_ok_and(|o| o.status.success()) {
+        runs.push(vec!["--types", header.as_str(), "--types-cpp", "cc"]);
+    }
+    for extra in runs {
+        let mut args = vec!["decompile-all", image.as_str(), "--assert-strict"];
+        args.extend(extra.iter().copied());
+        let (c, stderr, code) = common::run_kuna(&args);
+        assert_eq!(code, 0, "{extra:?}: {stderr}");
+        assert!(stderr.is_empty(), "{extra:?}: {stderr}");
+        assert!(c.contains("return h->port;"), "{extra:?}: {c}");
+        assert!(c.contains("return p->b;"), "{extra:?}: {c}");
+        assert!(c.contains("return m->data[i];"), "{extra:?}: {c}");
+    }
+}
+
+#[test]
+fn a_pack_assertion_lays_out_and_one_without_a_reading_is_rejected() {
+    let image = fixture("pragma.so");
+    let (json, stderr, code) = common::run_kuna(&[
+        "decompile",
+        image.as_str(),
+        "hdr_port",
+        "--json",
+        "--assert",
+        r#"typedef _Pragma("pack(push, 1)") struct Hdr { unsigned char kind; unsigned int len; unsigned short port; } Hdr;"#,
+        "--assert",
+        r#"typedef _Pragma("pack(2)") struct Wide { char a; int b __attribute__((aligned(8))); } Wide;"#,
+        "--assert",
+        r#"typedef _Pragma("pack(pop)") struct Popped { char a; int b; } Popped;"#,
+        "--assert",
+        "prototype hdr_port unsigned hdr_port(Hdr *h)",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let rows = doc["assertions"].as_array().unwrap();
+    let status: Vec<&str> = rows.iter().map(|r| r["status"].as_str().unwrap()).collect();
+    assert_eq!(status, ["applied", "rejected", "rejected", "applied"], "{json}");
+    assert!(rows[1]["detail"].as_str().unwrap().contains("MSVC keeps it"), "{json}");
+    assert!(rows[2]["detail"].as_str().unwrap().contains("pack stack"), "{json}");
+    let c = doc["functions"][0]["code"].as_str().unwrap();
+    assert!(c.contains("return h->port;"), "{c}");
 }
 
 #[test]
