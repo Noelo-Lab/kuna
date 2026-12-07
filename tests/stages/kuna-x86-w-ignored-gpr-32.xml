@@ -1,0 +1,72 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    VEX.W1 and EVEX.W1 spellings of the instructions whose W selects a 64-bit
+    general register in 64-bit mode.  Outside 64-bit mode the CPU ignores W
+    and runs the 32-bit form.  gcc -O1 -march=sapphirerapids -m32 output with
+    W set on each VEX3/EVEX instruction:
+
+      shift_left       shlx %eax,4(%esp),%eax            c4 e2 f9 f7 44 24 04
+      lowest_bit       blsi 4(%esp),%eax                 c4 e2 f8 f3 5c 24 04
+      rotate           rorx $7,4(%esp),%eax              c4 e3 fb f0 44 24 04 07
+      wide_mul         mulx 12(%esp),%ebx,%esi           c4 e2 e3 f6 74 24 0c
+      half_to_int      vcvttsh2si 6(%eax),%eax           62 f5 fe 08 2c 40 03
+      move_dword       vmovd 4(%esp),%xmm0               c4 e1 f9 6e 44 24 04
+                       vmovd %xmm0,%eax                  c4 e1 f9 7e c0
+      uint_round_trip  vcvtusi2ss 12(%eax),%xmm0,%xmm0   62 f1 fe 08 7b 40 03
+                       vcvttss2usi %xmm0,%eax            62 f1 fe 08 78 c0
+
+    Stage: S1 decode-table (x86 spec-fix, no option).  Each W1 form decodes as
+    its 32-bit twin, and the EVEX dword read scales its displacement by 4.
+-->
+<bytechunk space="ram" offset="0x1000">
+8b442408c4e2f9f7442404c3c4e2f8f35c2404c3c4e3fbf044240407c356538b
+542410c4e2e3f674240c8b542414893289d85b5ec38b44240462f5fe082c4003
+c3c4e1f96e442404c4e1f97ec0c38b44240462f1fe087b400362f1fe0878c0c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="shift_left"/>
+<symbol space="ram" offset="0x100c" name="lowest_bit"/>
+<symbol space="ram" offset="0x1014" name="rotate"/>
+<symbol space="ram" offset="0x101d" name="wide_mul"/>
+<symbol space="ram" offset="0x1035" name="half_to_int"/>
+<symbol space="ram" offset="0x1041" name="move_dword"/>
+<symbol space="ram" offset="0x104e" name="uint_round_trip"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1000 0x1060</com>
+  <com>lo fu shift_left</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lowest_bit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rotate</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide_mul</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu half_to_int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu move_dword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu uint_round_trip</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the VEX.W1 shift decodes as the 32-bit SHLX" min="1" max="1">^0x0+1004: SHLX +EAX, dword ptr \[ESP \+ 0x4\], EAX</stringmatch>
+<stringmatch name="the VEX.W1 move decodes as VMOVD" min="1" max="1">^0x0+1041: VMOVD +XMM0, dword ptr \[ESP \+ 0x4\]</stringmatch>
+<stringmatch name="the EVEX.W1 conversion scales its displacement by 4" min="1" max="1">^0x0+1052: VCVTUSI2SS *XMM0, XMM0, dword ptr \[EAX \+ 0xc\]</stringmatch>
+<stringmatch name="the W1 shift is a 32-bit shift" min="1" max="1">^  return a0 &lt;&lt; \(a1 &amp; 0x1f\);</stringmatch>
+<stringmatch name="the W1 blsi isolates the lowest set bit" min="1" max="1">^  return -a0 &amp; a0;</stringmatch>
+<stringmatch name="the W1 rorx is a 32-bit rotate" min="1" max="1">^  return a0 &gt;&gt; 7 \| a0 &lt;&lt; 0x19;</stringmatch>
+<stringmatch name="the W1 mulx stores the high half of a 32-bit product" min="1" max="1">^  \*a2 = \(int4\)\(\(uint8\)a1 \* a0 &gt;&gt; 0x20\);</stringmatch>
+<stringmatch name="the W1 FP16 conversion reads word 3" min="1" max="1">vcvttsh2si_avx512fp16\(ZEXT216\(\(\(uint2 \*\)a0\)\[3\]\)\)</stringmatch>
+<stringmatch name="the W1 vmovd pair returns its argument" min="1" max="1">^  return a0;</stringmatch>
+<stringmatch name="the W1 unsigned conversion reads dword 3" min="1" max="1">vcvtusi2ss_avx512f\(SUB6416\(v1,0\),\(\(unsigned int \*\)a0\)\[3\]\)</stringmatch>
+<stringmatch name="no 64-bit register appears" min="0" max="0">\bR[A-DSB]X\b|\bR[SD]I\b|VMOVQ</stringmatch>
+<stringmatch name="no W1 instruction is bad instruction data" min="0" max="0">halt_baddata|Bad instruction</stringmatch>
+</decompilertest>
