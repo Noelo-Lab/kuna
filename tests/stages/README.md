@@ -1534,3 +1534,10 @@ indirect transfer.
 `kuna-mips-exception-pc-n32.xml` recovers a local continuation when both
 saved PCs contain its canonical sign-extended N32 address and the exception
 level is unknown. A zero-extended PC with the same low word stays indirect.
+
+`kuna-macho-rust-names.xml` loads a linked x86-64 Mach-O Rust image whose
+crate is mangled v0 and whose `core` is legacy. Mach-O prepends `_` to every
+symbol, so the v0 names read `__R…`; they print demangled
+(`macho_rust_names::sum_points`, `__rustc::rust_begin_unwind`) beside the
+legacy `core::panicking::panic_fmt`, and the C name `_start` keeps its
+spelling.

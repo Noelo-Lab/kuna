@@ -1495,6 +1495,35 @@ LLD=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/host: //p')/bin
 `$s4main10countWords2ofS2i_tF`. The `_OBJC_CLASS_$__TtC4main7Greeter` data
 symbol keeps the linker's spelling either way.
 
+### `macho_rust_names_v0_x86_64` — rustc's v0 and legacy names with the Mach-O underscore
+
+`macho_rust_names_v0_x86_64` (x86-64, 17,824 bytes, SHA-256
+`1fc84594323408a137acc424dfcc02349b35de8c0990ef3f5e6a4084d792dfe5`) is a linked
+`no_std` Rust executable from `macho_rust_names.rs`, its own crate mangled v0.
+Mach-O prepends `_` to every symbol, so its names read `__RNv…` and the
+precompiled `core` names read `__ZN4core…17h…E`. The panic handler is the v0
+`__RNvCsj4CZ6flxxfE_7___rustc17rust_begin_unwind`, which every recent rustc
+image carries whatever mangling the crate picks. Built with rustup's stable
+rustc 1.90.0 (1159e78c4 2025-09-14), its `x86_64-apple-darwin` std and its
+`rust-lld` (an LLD darwin flavor); `-S` drops the stabs that would record the
+build directory, and the output is byte-identical across rebuilds:
+
+```bash
+rustc +stable --target x86_64-apple-darwin --crate-type staticlib \
+      --crate-name macho_rust_names -C opt-level=1 -C panic=abort \
+      -C codegen-units=1 -C symbol-mangling-version=v0 \
+      -o libm_v0.a macho_rust_names.rs
+LLD=$(rustc +stable --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld
+"$LLD" -flavor darwin -arch x86_64 -platform_version macos 11.0 11.0 \
+       -e _start -dead_strip -S -o macho_rust_names_v0_x86_64 libm_v0.a
+```
+
+**Pinned VMAs:** `macho_rust_names::geometry::manhattan`@`0x100000470`,
+`macho_rust_names::sum_points`@`0x1000004a0`, `macho_rust_names::nth_x`@`0x1000004f0`,
+`_start`@`0x100000520` (a C name, kept as the symbol table spells it),
+`__rustc::rust_begin_unwind`@`0x100000560`. Read by
+`tests/stages/kuna-macho-rust-names.xml`.
+
 ### `macho_swift_objcthunk_arm64` — Swift vtable slots named from `@objc` thunks (`swiftobjcthunk`)
 
 `macho_swift_objcthunk_arm64` (arm64 iOS dylib, ~66 KB) is the fixture of
