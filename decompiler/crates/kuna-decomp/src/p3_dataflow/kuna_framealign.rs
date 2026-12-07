@@ -613,12 +613,67 @@ fn realigning_ands(data: &Funcdata) -> Vec<Address> {
             if op.code() != OpCode::CPUI_INT_AND {
                 return None;
             }
-            reaches_frame_base(data, op.get_out()?, &bases).then(|| op.get_addr().clone())
+            if reaches_frame_base(data, op.get_out()?, &bases) {
+                return Some(vec![op.get_addr().clone()]);
+            }
+            drops_low_bits(data, id, &bases).map(|drop| vec![op.get_addr().clone(), drop])
         })
+        .flatten()
         .collect();
     found.sort();
     found.dedup();
     found
+}
+
+/// The instruction that takes the low bits the `INT_AND` `and` keeps of the
+/// stack pointer or the frame register off it, through constant offsets and
+/// negations, when the result becomes the stack pointer or the frame register.
+/// PowerPC realigns a frame that way, with no AND into the stack pointer:
+/// `clrlwi r0,r1,26; subfic r0,r0,-0xc0; stwux r1,r1,r0`, whose `clrlwi`
+/// rotates `r1` by 0 and masks it with a mask computed from its fields.
+fn drops_low_bits(data: &Funcdata, and: OpId, bases: &Bases) -> Option<Address> {
+    let op = data.obank().get(and)?;
+    let (a, b) = (op.get_in(0)?, op.get_in(1)?);
+    let (base, low) = match (known(data, a, MAX_KNOWN), known(data, b, MAX_KNOWN)) {
+        (None, Some(low)) => (a, low),
+        (Some(low), None) => (b, low),
+        _ => return None,
+    };
+    if low < 7 || !low.wrapping_add(1).is_power_of_two() || !bases.holds(data, unrotated(data, base)) {
+        return None;
+    }
+    let mut work = vec![op.get_out()?];
+    let mut seen = FxHashSet::default();
+    while let Some(vn) = work.pop() {
+        let Some(v) = data.vbank().get(vn) else { continue };
+        for d in v.descend_iter() {
+            let Some(next) = data.obank().get(d) else { continue };
+            let Some(out) = next.get_out() else { continue };
+            let other = match (next.get_in(0), next.get_in(1)) {
+                (Some(a), Some(b)) if a == vn => Some(b),
+                (Some(a), Some(_)) => Some(a),
+                _ => None,
+            };
+            let offset = match next.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_INT_2COMP => true,
+                OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {
+                    let Some(other) = other else { continue };
+                    if !constant(data, Some(other)) {
+                        if bases.holds(data, other) && reaches_frame_base(data, out, bases) {
+                            return Some(next.get_addr().clone());
+                        }
+                        continue;
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if offset && seen.len() < MAX_FORWARD && seen.insert(out) {
+                work.push(out);
+            }
+        }
+    }
+    None
 }
 
 /// Does `out` reach the stack-pointer or the frame register through copies and
@@ -649,6 +704,52 @@ fn reaches_frame_base(data: &Funcdata, out: VarnodeId, bases: &Bases) -> bool {
         }
     }
     false
+}
+
+/// The most definitions [`known`] follows back from a value.
+const MAX_KNOWN: u32 = 4;
+
+/// The value of `vn` when it is a constant, or copies or shifts constants, as
+/// the first heritage pass still leaves an instruction's computed fields.
+fn known(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
+    let v = data.vbank().get(vn)?;
+    if v.is_constant() {
+        return Some(v.get_offset());
+    }
+    let op = data.obank().get(v.get_def()?).filter(|_| depth > 0)?;
+    let operand = |i| known(data, op.get_in(i)?, depth - 1);
+    let value = match op.code() {
+        OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => operand(0)?,
+        OpCode::CPUI_INT_RIGHT => operand(1).filter(|&n| n < 64).map_or(Some(0), |n| Some(operand(0)? >> n))?,
+        OpCode::CPUI_INT_LEFT => operand(1).filter(|&n| n < 64).map_or(Some(0), |n| Some(operand(0)? << n))?,
+        OpCode::CPUI_INT_SUB => operand(0)?.wrapping_sub(operand(1)?),
+        _ => return None,
+    };
+    Some(value & calc_mask(v.get_size()))
+}
+
+/// The value `vn` rotates by 0 (PowerPC's `(r1 << 0) | (r1 >> 32)`), or `vn`.
+fn unrotated(data: &Funcdata, vn: VarnodeId) -> VarnodeId {
+    let shifted = |side: Option<VarnodeId>, code: OpCode| {
+        let op = data.obank().get(data.vbank().get(side?)?.get_def()?)?;
+        (op.code() == code).then(|| (op.get_in(0), op.get_in(1)))
+    };
+    let Some(op) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else {
+        return vn;
+    };
+    if op.code() != OpCode::CPUI_INT_OR {
+        return vn;
+    }
+    for (left, right) in [(op.get_in(0), op.get_in(1)), (op.get_in(1), op.get_in(0))] {
+        if let (Some((Some(x), Some(by))), Some((Some(y), _))) =
+            (shifted(left, OpCode::CPUI_INT_LEFT), shifted(right, OpCode::CPUI_INT_RIGHT))
+        {
+            if x == y && known(data, by, MAX_KNOWN) == Some(0) {
+                return x;
+            }
+        }
+    }
+    vn
 }
 
 fn constant(data: &Funcdata, vn: Option<VarnodeId>) -> bool {
@@ -717,7 +818,9 @@ fn side(data: &Funcdata, vn: VarnodeId, sp_in: VarnodeId, realigns: &[Address], 
     }
     let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
     match op.code() {
-        OpCode::CPUI_INT_AND if realigns.contains(op.get_addr()) => Some(Side::Realigned),
+        OpCode::CPUI_INT_AND | OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if realigns.contains(op.get_addr()) => {
+            Some(Side::Realigned)
+        }
         OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => side(data, op.get_in(0)?, sp_in, realigns, depth - 1),
         OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if constant(data, op.get_in(1)) => {
             side(data, op.get_in(0)?, sp_in, realigns, depth - 1)

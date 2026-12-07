@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default">
+<!--
+    PowerPC realigns a frame by taking the stack pointer's low bits off it,
+    with no AND into r1. clang -O0 for
+
+        unsigned sample_aligned(unsigned n) {
+            unsigned char *p = __builtin_alloca_with_align(n, 512);
+            p[0] = 7;
+            return observe_aligned(p, n);
+        }
+
+        0x10010490  rlwinm r0,r1,0,26,31        ; r1 &amp; 0x3f, rotated by 0
+        0x10010494  subfic r0,r0,-0xc0
+        0x10010498  stwux r1,r1,r0              ; r1 - 0xc0 - (r1 &amp; 0x3f)
+
+    The frame reads as realigned, as upstream read it, so its locals stay
+    frame variables. Read as only 16-aligned, the realigned r1 kept the low
+    bits of the entry stack pointer, which printed as an undeclared
+    Stack00000000 masked with 0x3f.
+-->
+<bytechunk space="ram" offset="0x10010488" readonly="true">
+7c0802a690010004542006be2000ff407c21016e7c0008503000fffc7fe0012e
+3000fffc7fc0012e33c000087c3f0b78907f00b4807f00b43863000f54630036
+7c6300d08081000038a0ffc07c6528387c81296e38610040907f00b0809f00b0
+3860000798640000807f00b0809f00b44800117983e10000801ffffc83dffff8
+7fe1fb787c1f0378800100047c0803a64e800020
+</bytechunk>
+<bytechunk space="ram" offset="0x10011670" readonly="true">
+4e800020
+</bytechunk>
+</binaryimage>
+<script>
+  <com>parse line extern void observe_aligned(char *p,uint4 n);</com>
+  <com>map function r0x10011670 observe_aligned</com>
+  <com>map function r0x10010488 sample_aligned</com>
+  <com>lo fu sample_aligned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Stack align ppc #1: a frame realigned by taking off the stack pointer's low bits keeps its locals" min="1" max="1">^  char v1 \[112\]; // stack - 0x80$</stringmatch>
+<stringmatch name="Stack align ppc #2: the realigned stack pointer keeps none of the entry's low bits" min="0" max="0">Stack00000000|&amp; 0x3f\)</stringmatch>
+</decompilertest>

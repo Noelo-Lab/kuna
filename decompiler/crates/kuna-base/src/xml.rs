@@ -2436,11 +2436,12 @@ mod tests {
         // and kuna-stackalignbuf / a buffer rounded up inside the frame keeps its rounding
         // and kuna-stackalignbuf-i386, kuna-stackalignbuf-thumb / a frame realigned through a register or mixed with the caller's frame keeps its locals
         // and kuna-stackalignbuf-jump / a block only a jump enters rounds from the body's stack pointer
+        // and kuna-stackalignbuf-ppc / PowerPC's frame realigned by taking off the stack pointer's low bits keeps its locals
         // and kuna-x86-vector-extract / the VEX and EVEX element extracts write the register and element they name
         // and kuna-dwarfpop / a MinGW DWARF-declared callee pops what its returns prove
         // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
         // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
-        assert_eq!(count, 1055, "corpus file count drifted");
+        assert_eq!(count, 1056, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6619,
-    6619
+    6621,
+    6621
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3724,6 +3724,8 @@
     "data:Stack align jump #5: a symbol a jump enters inside a frame rounds from the body's stack pointer",
     "data:Stack align jump #6: a label that pushes stack arguments rounds from the body's stack pointer",
     "data:Stack align jump #7: no buffer overlaps a return address",
+    "data:Stack align ppc #1: a frame realigned by taking off the stack pointer's low bits keeps its locals",
+    "data:Stack align ppc #2: the realigned stack pointer keeps none of the entry's low bits",
     "data:Stack pointer retype #1",
     "data:Stack pointer retype #10",
     "data:Stack pointer retype #2",

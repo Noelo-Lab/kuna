@@ -2300,8 +2300,12 @@ an i386 `main`, `bfc sp,#0,#6` on ARM) or through copies and constant offsets
 (Thumb-2's `mov r4,sp; bfc r4,#0,#6; mov sp,r4`, clang-cl's `mov edi,esp;
 and edi,-16; mov esp,edi`), or on x86 becomes the frame pointer
 (`frame_register`), through which MSVC addresses an over-aligned frame
-(`lea rbp,[rsp+0x40]; and rbp,-0x20`). Later passes no longer see those
-copies. A function that realigns its frame reads the stack pointer at
+(`lea rbp,[rsp+0x40]; and rbp,-0x20`). An AND of the stack pointer's own low
+bits also realigns when constant offsets and negations take the result off
+the stack pointer and the difference becomes the stack pointer
+(`drops_low_bits`). That is PowerPC's `rlwinm r0,r1,0,26,31; subfic
+r0,r0,-0xc0; stwux r1,r1,r0`, whose rotate by 0 and computed mask are seen
+through (`unrotated`, `known`). Later passes no longer see those copies. A function that realigns its frame reads the stack pointer at
 entry as 256-aligned throughout (`frame_realigned`), so an `alloca` or a
 bit-field index off the realigned pointer agrees with the realignment. In
 any other function, a rounding of a stack address goes through

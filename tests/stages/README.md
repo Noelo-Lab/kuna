@@ -196,7 +196,12 @@ the same code with no symbol, which starts `push rbp; mov rbp,rsp`.
 and its `leave` restores that frame, so its buffer is at `stack - 0x10`.
 `lbl8c` is the label in gcc's `once8c` that pushes two stack arguments as
 an entry saves registers. Its buffer is at `stack - 0x20`, and not in the
-return-address slot of the call to `f8` (no `CONCAT71`). The Thumb file's `big` is gcc's `_Alignas(32)` array
+return-address slot of the call to `f8` (no `CONCAT71`).
+`kuna-stackalignbuf-ppc.xml` is clang's PowerPC frame realigned with
+`rlwinm r0,r1,0,26,31; subfic r0,r0,-0xc0; stwux r1,r1,r0`, which takes the
+stack pointer's low bits off it with no AND into `r1`. It reads as realigned,
+so its `char v1 [112]` stays a frame variable and no `Stack00000000 & 0x3f`
+is printed. The Thumb file's `big` is gcc's `_Alignas(32)` array
 at a constant offset, rounded inside 31 spare bytes: it stays one `int4 [68]`
 local, not a smaller one read through `& 0xffffffe0`.
 
