@@ -107,6 +107,11 @@ from memory (`VPINSRB/W`, `VEXTRACTPS`, `VPBROADCASTB/W`, the 32x2, 32x4,
 their memory operand. Ghidra 12.1's C++ `sleigh_opt` reproduces the previous
 three digests on the previous sources, and it and `slacomp` produce the same
 three new digests.
+They were regenerated again when the VEX element extracts and inserts
+(`VPEXTRB/W`, `VPINSRB/W`) began to ignore VEX.W, and the VEX and EVEX
+`VPEXTRD`/`VPINSRD` began to ignore W outside 64-bit mode. Ghidra 12.1's C++
+`sleigh_opt` reproduces the previous three digests on the previous sources,
+and it and `slacomp` produce the same three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four
