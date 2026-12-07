@@ -2514,7 +2514,9 @@ impl ArchContext {
     /// borrow its code prototype.  Generic over the callee signature: keyed only by
     /// address, no name/value keying.  `None` when no global symbol table is shared
     /// (hand-built fixtures), no entry starts at `entry`, or the entry's type is not
-    /// a code type with a prototype (an unknown callee).
+    /// a code type with a prototype (an unknown callee).  The prototype carries the
+    /// function's own extrapop where one is set ([`Self::query_function_extra_pop`]),
+    /// as the callee's `getFuncProto()` does.
     pub fn query_callee_proto(
         &self,
         entry: &Address,
@@ -2522,14 +2524,16 @@ impl ArchContext {
         let gq = self.effective_global_query(entry)?;
         let space_index = entry.get_space()?.get_index();
         let start = entry.get_offset();
-        for e in gq.entries_starting_at(space_index, start) {
-            if let Some(ct) = &e.symbol_type {
-                if let Some(proto) = ct.get_code_prototype() {
-                    return Some(std::rc::Rc::clone(proto));
-                }
-            }
-        }
-        None
+        let proto = gq.entries_starting_at(space_index, start).find_map(|e| {
+            e.symbol_type.as_ref().and_then(|ct| ct.get_code_prototype()).map(std::rc::Rc::clone)
+        })?;
+        let Some(expop) = self.query_function_extra_pop(entry) else {
+            return Some(proto);
+        };
+        let mut popped = crate::fspec::FuncProto::new();
+        popped.copy(&proto);
+        popped.set_extra_pop(expop);
+        Some(std::rc::Rc::new(popped))
     }
 
     /// The extrapop parked on the FunctionSymbol starting at `entry` (C++

@@ -831,7 +831,14 @@ Four front-ends drive one engine assembly:
   `queryCall` and `ActionDeindirect` (a Control Flow Guard call goes through a
   read-only dispatch pointer) both see an injected callee; the payload itself
   comes from getCallFixup at each call site.  The helper call disappears, and a
-  guarded call prints as the indirect call it dispatches.  A function
+  guarded call prints as the indirect call it dispatches.  The `extrapop` of a
+  function's `<prototype>` (its purge from analysis plus the model's stack
+  shift, or `unknown`) is parked on its global entry like `option extrapop
+  <n> <name>` (`GlobalEntry::func_extra_pop`), so `ActionDefaultParams`, the
+  declared-prototype copy flow makes, and `ActionDeindirect` all give the call
+  that pop, whether or not the signature is locked; under `x86win.cspec`,
+  whose models leave extrapop unknown, it is the only exact statement of how
+  far a `ret n` callee moves the stack.  A function
   answer's RAW name and its `label` stay
   SPLIT (the upstream `Funcdata` name/displayName pair): the raw name is the
   Funcdata identity `HighFunction.decode`'s name echo compares against, the

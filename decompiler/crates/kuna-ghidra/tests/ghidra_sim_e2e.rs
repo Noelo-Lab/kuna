@@ -126,8 +126,8 @@ fn run_session_config(
 
     let tspec = generate_tspec(&oracle.manager, oracle.big_endian, oracle.unique_base);
     let lang_dir = repo_root().join("specs/Ghidra/Processors/x86/data/languages");
-    let pspec = std::fs::read(lang_dir.join("x86-64.pspec")).expect("vendored x86-64.pspec");
-    let cspec = std::fs::read(lang_dir.join(&oracle.cspec)).expect("vendored x86-64 cspec");
+    let pspec = std::fs::read(lang_dir.join(&oracle.pspec)).expect("vendored x86 pspec");
+    let cspec = std::fs::read(lang_dir.join(&oracle.cspec)).expect("vendored x86 cspec");
     // Phase 3 decodes the wire corespec for real: send the default-mirroring
     // full set so the ghidra-mode factory matches the oracle's (same hash ids).
     let coretypes: &[u8] = ghidra_sim::DEFAULT_CORETYPES_XML;
@@ -1651,6 +1651,65 @@ fn ghidra_sim_home_slot_store_survives_a_declared_callee() {
     let c = &run.docs[0].c_text;
     assert!(c.contains("local_res18[0] = worker_proc;"), "the store into the home slot is gone:\n{c}");
     assert!(c.contains("consume(local_res18);"), "the call is not passed the slot by name:\n{c}");
+}
+
+/// Java states each callee's pop as the `<prototype extrapop>` of its answer:
+/// the purge Ghidra's analysis read off the callee's `ret n`, plus 4. The
+/// x86-32 Windows models leave their own extrapop unknown, so that value is
+/// the only word on how far each call moves the stack pointer, whether the
+/// signature is an unlocked `SourceType.DEFAULT` one (`inner`, `outer8`) or a
+/// locked one that declares fewer stack parameters than the callee pops
+/// (`lookup`, one parameter under `ret 8`).
+#[test]
+fn ghidra_sim_x86_callee_pops_come_from_the_host() {
+    let binary = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/hostpop_pe_i386.exe");
+    let run = run_session_with(&binary, &["sub_401000", "sub_4010b0"], |oracle| {
+        oracle.pspec = "x86.pspec".to_string();
+        oracle.cspec = "x86win.cspec".to_string();
+        for (entry, extrapop) in [(0x401070, 8), (0x401080, 0x24), (0x4010b0, 0x10), (0x401100, 0xc)] {
+            oracle.extrapop_overrides.insert(entry, extrapop);
+        }
+        let types = oracle.prog.arch().types();
+        let uint = types.get_base(4, kuna_decomp::dtype::type_metatype::TYPE_UINT).unwrap();
+        let float = types.get_base(4, kuna_decomp::dtype::type_metatype::TYPE_FLOAT).unwrap();
+        oracle.callee_pieces.insert(
+            0x401100,
+            kuna_decomp::fspec::PrototypePieces {
+                name: "lookup".into(),
+                outtype: Some(Rc::clone(&uint)),
+                intypes: vec![Rc::clone(&uint)],
+                innames: vec!["param_1".into()],
+                first_var_arg_slot: -1,
+                ..Default::default()
+            },
+        );
+        oracle.callee_pieces.insert(
+            0x4010b0,
+            kuna_decomp::fspec::PrototypePieces {
+                name: "point_in".into(),
+                outtype: Some(Rc::clone(&uint)),
+                intypes: vec![uint, Rc::clone(&float), float],
+                innames: vec!["id".into(), "x".into(), "y".into()],
+                first_var_arg_slot: -1,
+                ..Default::default()
+            },
+        );
+    });
+    assert_structure(&run);
+    // inner pops its one argument; outer8's last three were pushed before it.
+    let nested = &run.docs[0].c_text;
+    assert!(nested.contains("v1 = sub_401070(&v2);"), "inner takes outer8's pushes:\n{nested}");
+    assert!(
+        nested.contains("return sub_401080(a0 + 0x164,a2,0xd0198,a0,v1,v3,v4,v5);"),
+        "outer8 loses its arguments or reads p a slot low:\n{nested}"
+    );
+    // lookup pops 8 under a one-parameter signature, so x and y stay in place.
+    let point_in = &run.docs[1].c_text;
+    assert!(point_in.contains("sub_401100(id)"), "{point_in}");
+    assert!(
+        point_in.contains("(!(x < *v1))) && (!(y < v1[1]))"),
+        "x and y are read a slot low after lookup:\n{point_in}"
+    );
 }
 
 /// Java sends a component ordinal for a bitfield, including fields sharing a byte.

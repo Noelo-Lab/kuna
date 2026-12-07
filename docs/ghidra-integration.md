@@ -271,6 +271,15 @@ relocated the lazy model to the seams the kuna pipeline actually reads
   `__security_check_cookie`, the x86 EH/SEH prolog helpers). kuna resolves the
   name against the cspec call-fixups and injects the getCallFixup payload at
   each call, so those helpers vanish from the C as they do in stock Ghidra.
+- **Callee pops** arrive as the `extrapop` of a function's `<prototype>`: Java
+  sends the purge its analysis read off the function's `ret n` plus the model's
+  stack shift. kuna keeps it on the function's global entry, and every call to
+  the function takes it, locked signature or not, as `FuncProto::decode` does.
+  On x86-32 Windows, where `__stdcall` and `__thiscall` leave the model's
+  extrapop unknown, it is what places the stack after each call: an inner call
+  no longer takes the arguments an outer call pushed before it, and a callee
+  declared with fewer parameters than its `ret n` pops no longer moves the
+  caller's own parameters a slot.
 - **Tracked registers**: the pspec `<tracked_set>` decodes as the static default,
   and `ContextGhidra` is wired for real — decompileAt issues getTrackedRegisters
   at the entry (cached until flushNative) and merges the host's values OVER the

@@ -1444,6 +1444,17 @@ impl RemoteScope {
         let mut symbol_type: Option<Rc<Datatype>> = rec.dtype.clone();
         let mut func_no_return = false;
         let is_function = rec.func.is_some();
+        // FuncProto::decode keeps the host's extrapop over its model's, locked
+        // signature or not. Java sends the purge its analysis read off the
+        // function's `ret n` plus the model's stack shift, the only statement of
+        // a callee-cleans pop under a model whose own extrapop is unknown.
+        let func_extra_pop = rec
+            .func
+            .as_ref()
+            .and_then(|f| f.proto.as_ref())
+            .and_then(|p| p.extrapop)
+            .and_then(|ep| int4::try_from(ep).ok())
+            .filter(|&ep| ep != crate::fspec::EXTRAPOP_UNKNOWN);
         // FuncProto::decode: `<inject>` names the call-fixup that replaces
         // every call to the function.
         let func_inject_id = rec
@@ -1599,7 +1610,7 @@ impl RemoteScope {
                 is_function,
                 func_inject_id,
                 func_no_return,
-                func_extra_pop: None,
+                func_extra_pop,
             });
             // Mark the range answered so no interior address re-queries.
             st.answered.insert_range(Rc::clone(spc), first, last);
