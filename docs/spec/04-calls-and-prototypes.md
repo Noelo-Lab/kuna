@@ -3239,7 +3239,12 @@ The data word of a joined argument is a pointer the declaration proves for
 `callerptr` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callerptr.rs
 (declared_pointer_argument)`), as a declared `*byte` parameter proved it
 before. `string_argument` sees through the cast emission puts between the
-string and the call, which is where that vote is recorded.
+string and the call, which is where that vote is recorded. The same holds for
+a data word split out of a string by `SUBPIECE`, whether the string is the
+function's own joined input or a value a declared string parameter reads
+whole (`kuna_gostringpiece.rs (string_word_field)`): with the option off that
+word reached the declared `*byte` of the callee that now takes the whole
+string, and the pointer a second callee is handed stays proved.
 
 Inside a function whose own string is joined, heritage splits the input into
 its words with a `SUBPIECE` each. Such a word reaching a call is still the

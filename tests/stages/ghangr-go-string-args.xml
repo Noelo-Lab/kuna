@@ -125,6 +125,21 @@
   <com>load function main.stringIndex</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function main.lenLow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function main.lenHigh</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function main.dataByte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function main.straddle</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function main.emptyAt</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="default off keeps the two verified words" min="1" max="1">
 ^func Length\(s_data \*byte, s_len int64\) int64 \{$
@@ -196,4 +211,14 @@
 <stringmatch name="a name collision keeps inference" min="1" max="1">^func stringNameCollision\(a0 uint64, a1 uint64, a2 uint64\) uint64 \{$</stringmatch>
 <stringmatch name="three strings and a wrong second kind keep inference" min="2" max="2">^func (threeStringPairs|twoStringWrongKind)\(a0 uint64, a1 uint64, a2 uint64, a3 uint64[^\)]*\) uint64 \{$</stringmatch>
 <stringmatch name="no grouped output spells the reserved layout in Go" min="0" max="0">^func .*__kuna_go_string</stringmatch>
+<stringmatch name="a narrow read of the length converts len" min="1" max="1">
+^func lenLow\(s string\) int32 \{$
+^  return int32\(len\(s\)\)$
+</stringmatch>
+<stringmatch name="the high half of the length shifts len" min="1" max="1">^  return uint32\(uint64\(len\(s\)\) &gt;&gt; 0x20\)$</stringmatch>
+<stringmatch name="a narrow read of the data word converts its pointer bits" min="1" max="1">^  return byte\(uintptr\(unsafe\.Pointer\(unsafe\.StringData\(s\)\)\)\)$</stringmatch>
+<stringmatch name="a read across both words is a window over a copy" min="1" max="1">^  return func\(value string\) uint64 \{ return \*\(\*uint64\)\(unsafe\.Add\(unsafe\.Pointer\(&amp;value\), 4\)\) \}\(s\)$</stringmatch>
+<stringmatch name="an empty string keeps the address it starts at" min="1" max="1">^  stringLen\(\*\(\*string\)\(unsafe\.Pointer\(&amp;struct \{ data \*byte; len int64 \}\{\(\*byte\)\(unsafe\.Pointer\(uintptr\(0x[0-9a-f]+\)\)\),0\}\)\)\)$</stringmatch>
+<stringmatch name="no zero extension stands for a string" min="0" max="0">ZEXT816</stringmatch>
+<stringmatch name="no part of a string word prints as a field" min="0" max="0">[^A-Za-z0-9_]s\.(_|str\._|len\._)</stringmatch>
 </decompilertest>

@@ -4080,7 +4080,11 @@ With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
 argument apart when either loaded word has another reader
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
 (keeps_loads)`): the merged load would read that word a second time, and the
-call would no longer read the value its other reader sees. Two loads read by
+call would no longer read the value its other reader sees. The loads also stay
+apart when they read through a computed pointer: each word's load is one of
+the accesses that type that pointer and the record it walks, and one
+sixteen-byte string load would leave the pointer an integer with fewer field
+accesses than with the option off. Two loads from a constant address read by
 nothing else still merge, and the string prints as one load.
 
 LOADs originating in the short frame byte-copy expansion of chapter 03 keep

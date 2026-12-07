@@ -69,13 +69,27 @@ pub fn declines_piece(data: &Funcdata, op: OpId, ct: &Datatype) -> bool {
 }
 
 /// True when `RuleDoubleLoad` should not merge the two loads of a string
-/// argument: a word that is also read elsewhere would be loaded twice, and the
-/// call would no longer read the value its other readers see.
+/// argument. A word that is also read elsewhere would be loaded twice, and the
+/// call would no longer read the value its other readers see. A load through a
+/// computed pointer is one of the accesses that type that pointer and the
+/// record it walks; one sixteen-byte string load says nothing about either
+/// ([`crate::kuna_gostringtypes::blocks_pointee`]), so the words keep their
+/// loads as they have with the option off.
 pub fn keeps_loads(data: &Funcdata, op: OpId) -> bool {
     let Some(words) = two_words(data, op) else { return false };
     let Some(out) = data.obank().get(op).and_then(|o| o.get_out()) else { return false };
     string_argument(data, out).is_some()
-        && words.iter().any(|&vn| data.vbank().get(vn).is_some_and(|v| v.descend_iter().any(|reader| reader != op)))
+        && words.iter().any(|&vn| {
+            data.vbank().get(vn).is_some_and(|v| {
+                v.descend_iter().any(|reader| reader != op) || !loads_from_constant(data, vn)
+            })
+        })
+}
+
+/// `vn` is loaded from a constant address, a global whose symbol types it.
+fn loads_from_constant(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(load) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else { return false };
+    load.code() == OpCode::CPUI_LOAD && load.get_in(1).and_then(|p| data.vbank().get(p)).is_some_and(|p| p.is_constant())
 }
 
 /// True when `addr:size` is justified inside one piece of the joined
@@ -125,4 +139,27 @@ pub fn own_string_word(data: &Funcdata, vn: VarnodeId) -> Option<(Address, int4)
         low += u64::from(piece.size);
     }
     None
+}
+
+/// The field type of `vn` when it is one word of a string: of the function's
+/// own joined string input ([`own_string_word`]), or of a sixteen-byte value a
+/// declared string parameter reads whole ([`string_argument`]). The data word
+/// has the declared `*uint8`, the other the length's integer.
+pub fn string_word_field(data: &Funcdata, vn: VarnodeId) -> Option<Rc<Datatype>> {
+    let node = data.vbank().get(vn)?;
+    let split = data.obank().get(node.get_def()?)?;
+    if split.code() != OpCode::CPUI_SUBPIECE || node.get_size() != 8 {
+        return None;
+    }
+    let whole = split.get_in(0)?;
+    let string = match own_string_word(data, vn) {
+        Some(_) => Rc::clone(data.vbank().get(whole)?.get_type()),
+        None => string_argument(data, whole)?,
+    };
+    let [pointer, length] = LangFacet::GoStringArgument.go_string_fields(&string)?;
+    match data.vbank().get(split.get_in(1)?)?.get_offset() {
+        0 => Some(pointer),
+        8 => Some(length),
+        _ => None,
+    }
 }

@@ -136,6 +136,44 @@ fn malformed_and_unrelated_contracts_are_unchanged() {
     assert_eq!(decompile(&projection(), &explicit, false, "go"), decompile(&projection(), &explicit, true, "go"));
 }
 
+const NARROW: &[&str] = &["main.lenLow", "main.lenHigh", "main.dataByte", "main.straddle"];
+
+#[test]
+fn narrow_reads_of_a_string_word_compile_and_match_the_header() {
+    let code = decompile(&signatures(), NARROW, true, "go");
+    let expect = [
+        "return int32(len(s))",
+        "return uint32(uint64(len(s)) >> 0x20)",
+        "return byte(uintptr(unsafe.Pointer(unsafe.StringData(s))))",
+        "return func(value string) uint64 { return *(*uint64)(unsafe.Add(unsafe.Pointer(&value), 4)) }(s)",
+    ];
+    for (body, line) in code.iter().zip(expect) {
+        assert!(body.contains(line) && !body.contains("s._") && !body.contains("s.str"), "{body}");
+    }
+    if !go_supports_string_data() { return; }
+    let check = r#"
+func header(data *byte, size int) string {
+  return *(*string)(unsafe.Pointer(&struct { data *byte; len int }{data, size}))
+}
+func main() {
+  backing := [4]byte{1, 2, 3, 4}
+  for _, p := range []*byte{nil, &backing[0], &backing[3]} {
+    for _, n := range []int{0, 3, 0x7fffffff, 0x80000000, 0x123456789a, -1} {
+      s := header(p, n)
+      bits := uint64(uintptr(unsafe.Pointer(p)))
+      if lenLow(s) != int32(n) || lenHigh(s) != uint32(uint64(n)>>32) || dataByte(s) != byte(bits) ||
+        straddle(s) != bits>>32|uint64(n)<<32 { panic(fmt.Sprint(p, n)) }
+    }
+  }
+}
+"#;
+    let file = common::scratch_file("gostringargs-narrow", "go");
+    std::fs::write(&file, format!("package main\nimport (\"fmt\"; \"unsafe\")\n{}\n{check}", code.join("\n"))).unwrap();
+    let output = Command::new("go").arg("run").arg(&file).on_linux().output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr));
+}
+
 /// Go 1.20 added `unsafe.StringData`; older toolchains skip the native check.
 fn go_supports_string_data() -> bool {
     let output = match Command::new("go").arg("version").on_linux().output() {

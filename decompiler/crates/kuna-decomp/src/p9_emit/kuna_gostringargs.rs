@@ -12,6 +12,19 @@ use crate::kuna_langtypes::SpellCtx;
 use crate::printc::{declarator_parts, op_key, tokens, vn_key, PrintC};
 use crate::printlanguage::{Atom, SyntaxHighlight, TagType};
 
+/// How a read of part of a string value prints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    /// `T(len(s))`, or `T(uint64(len(s)) >> k)` for a narrower read.
+    Length,
+    /// `unsafe.StringData(s)`, converted to the word's type.
+    Data,
+    /// `T(uintptr(unsafe.Pointer(unsafe.StringData(s))) >> k)`.
+    DataBits,
+    /// Any other read: the bytes at its offset of a copy of the header.
+    Window,
+}
+
 /// A Go struct with the string header's exact layout, for in-place word access.
 const HEADER: &str = "struct { data *byte; len int64 }";
 
@@ -55,6 +68,8 @@ pub(crate) fn called_string(cx: &SpellCtx, fd: &Funcdata, value: VarnodeId) -> O
 
 impl PrintC {
     /// `len(s)` for the length word and `unsafe.StringData(s)` for the data word.
+    /// A narrower integer read inside one word is that word shifted and
+    /// converted; any other read is a raw window over a copy of the string.
     pub(crate) fn push_go_string_projection(
         &mut self,
         fd: &Funcdata,
@@ -78,46 +93,78 @@ impl PrintC {
         ) else {
             return false;
         };
-        if value.get_size() != 16
-            || value.is_constant()
-            || value.is_volatile()
-            || result.get_size() != 8
-            || !matches!(offset.get_offset(), 0 | 8)
-        {
+        let (offset, size) = (offset.get_offset(), result.get_size() as u64);
+        if value.get_size() != 16 || value.is_constant() || value.is_volatile() || size == 0 || offset + size > 16 {
             return false;
         }
-        let Some([data, len]) = fields(&self.rt_ctx, &self.go_value_type(fd, arch, input, op)) else {
+        let Some([data, _]) = fields(&self.rt_ctx, &self.go_value_type(fd, arch, input, op)) else {
             return false;
         };
         let target = fd.vn_type_def_facing(output);
-        if offset.get_offset() == 8 {
-            if target.get_size() != 8
-                || !matches!(
-                    target.get_metatype(),
-                    type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
-                )
-            {
-                return false;
-            }
-            self.push_cast_open(&target, op);
-            self.push_go_call("len", op);
+        let integer = target.get_size() as u64 == size && matches!(
+            target.get_metatype(),
+            type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
+        );
+        let shift = (offset % 8) * 8;
+        let form = if offset % 8 + size > 8 {
+            Projection::Window
+        } else if offset == 0 && size == 8 && target.get_size() == 8 {
+            Projection::Data
+        } else if !integer {
+            Projection::Window
+        } else if offset >= 8 {
+            Projection::Length
         } else {
-            if target.get_size() != 8 {
-                return false;
+            Projection::DataBits
+        };
+        match form {
+            Projection::Window => self.push_go_string_window(&target, offset, op),
+            Projection::Data => {
+                if !matches!(target.compare(&data, 10), Ok(0)) {
+                    self.push_go_conversion(&target, &data, op);
+                }
+                self.push_go_call("unsafe.StringData", op);
             }
-            if !matches!(target.compare(&data, 10), Ok(0)) {
-                self.push_go_conversion(&target, &data, op);
+            Projection::Length | Projection::DataBits => {
+                self.push_cast_open(&target, op);
+                if shift != 0 {
+                    self.push_op(&tokens::SHIFT_RIGHT, Some(op_key(op)));
+                }
+                if form == Projection::Length {
+                    if shift != 0 {
+                        self.push_go_call("uint64", op);
+                    }
+                    self.push_go_call("len", op);
+                } else {
+                    self.push_go_call("uintptr", op);
+                    self.push_go_call("unsafe.Pointer", op);
+                    self.push_go_call("unsafe.StringData", op);
+                }
             }
-            self.push_go_call("unsafe.StringData", op);
         }
-        let _ = len;
         self.push_vn_ir(fd, arch, input, op);
+        if shift != 0 && matches!(form, Projection::Length | Projection::DataBits) {
+            self.push_constant_ir(shift, 4, op);
+        }
         true
     }
 
+    /// `func(value string) T { return *(*T)(unsafe.Add(unsafe.Pointer(&value), off)) }(s)`:
+    /// the bytes at `offset` of the string header, read from a copy so the
+    /// string is evaluated once and need not be addressable.
+    fn push_go_string_window(&mut self, target: &Rc<Datatype>, offset: u64, op: OpId) {
+        use crate::kuna_langtypes::TypeSpeller;
+        let to = crate::kuna_langgo::GO_SPELLER.declarator(&self.rt_ctx, target).0;
+        self.push_go_call(
+            &format!("func(value string) {to} {{ return *(*{to})(unsafe.Add(unsafe.Pointer(&value), {offset})) }}"),
+            op,
+        );
+    }
+
     /// A 16-byte value printed where a string is expected: the zero extension
-    /// of zero is `""`, and an implied PIECE of two words is the header they
-    /// form (the exact literal when both are constant).
+    /// of zero is `""`, of another data word the zero-length header over it,
+    /// and an implied PIECE of two words is the header they form (the exact
+    /// literal when both are constant).
     pub(crate) fn push_go_string_words(
         &mut self,
         fd: &Funcdata,
@@ -140,12 +187,18 @@ impl PrintC {
         }
         match def.code() {
             OpCode::CPUI_INT_ZEXT => {
-                let zero = def.get_in(0).and_then(|input| fd.vbank().get(input))
-                    .is_some_and(|input| input.is_constant() && input.get_offset() == 0 && input.get_size() == 8);
-                if zero {
+                let Some(input) = def.get_in(0).filter(|&input| fd.vbank().get(input).is_some_and(|vn| vn.get_size() == 8)) else {
+                    return false;
+                };
+                if fd.vbank().get(input).is_some_and(|vn| vn.is_constant() && vn.get_offset() == 0) {
                     self.push_atom(&Atom::with_op("\"\"".to_string(), TagType::OpToken, SyntaxHighlight::const_color, op_key(op)));
+                } else {
+                    // A zero length over a data word: the header with its pointer kept.
+                    self.push_go_header_open(op);
+                    self.push_go_value_as(fd, arch, input, op, &data);
+                    self.push_atom(&Atom::with_op("0".to_string(), TagType::OpToken, SyntaxHighlight::const_color, op_key(op)));
                 }
-                zero
+                true
             }
             OpCode::CPUI_PIECE => match (def.get_in(0), def.get_in(1)) {
                 (Some(high), Some(low)) => self.push_go_string_header(fd, arch, op, high, low, &data, &len),
@@ -340,6 +393,15 @@ impl PrintC {
                 return true;
             }
         }
+        self.push_go_header_open(op);
+        self.push_go_value_as(fd, arch, low, op, data);
+        self.push_go_value_as(fd, arch, high, op, len);
+        true
+    }
+
+    /// `*(*string)(unsafe.Pointer(&struct { data *byte; len int64 }{` with its
+    /// close; the data word and then the length follow.
+    fn push_go_header_open(&mut self, op: OpId) {
         static VIEW: crate::printlanguage::OpToken =
             crate::printc::op_token("", "}))", 2, 66, false, crate::printlanguage::TokenType::Postsurround, 0, 0);
         self.push_op(&VIEW, Some(op_key(op)));
@@ -350,9 +412,6 @@ impl PrintC {
             op_key(op),
         ));
         self.push_op(&tokens::COMMA, Some(op_key(op)));
-        self.push_go_value_as(fd, arch, low, op, data);
-        self.push_go_value_as(fd, arch, high, op, len);
-        true
     }
 }
 
