@@ -3165,15 +3165,15 @@ define pcodeop vpcmpgtq_avx512f ;
 }
 
 # PEXTRB/PEXTRD/PEXTRQ 4-274 PAGE 1394 LINE 72339
-:VPEXTRD Rmr32, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x16; XmmReg1 & mod=3 & Rmr32 & check_Rmr32_dest; imm8
+:VPEXTRD Rmr32, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0_64); byte=0x16; XmmReg1 & mod=3 & Rmr32 & check_Rmr32_dest; imm8
 {
 	local tmp = XmmReg1 >> ((imm8 & 0x3)*32);
 	Rmr32 = tmp[0,32];
 	build check_Rmr32_dest;
 }
 
-:VPEXTRD m32, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x16; XmmReg1 ... & m32; imm8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
+:VPEXTRD m32, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0_64); byte=0x16; XmmReg1 ... & m32; imm8
+[ evexD8Type = 1; evexTType = 4; ] # (TupleType T1S, 32bit: N=4 for either EVEX.W)
 {
 	local tmp = XmmReg1 >> ((imm8 & 0x3)*32);
 	m32 = tmp[0,32];
@@ -3181,7 +3181,7 @@ define pcodeop vpcmpgtq_avx512f ;
 
 # PEXTRB/PEXTRD/PEXTRQ 4-274 PAGE 1394 LINE 72343
 @ifdef IA64
-:VPEXTRQ rm64, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1); byte=0x16; XmmReg1 ... & rm64; imm8
+:VPEXTRQ rm64, XmmReg1, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(LONGMODE_ON) & $(VEX_W1); byte=0x16; XmmReg1 ... & rm64; imm8
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
 	local tmp = XmmReg1 >> ((imm8 & 0x1)*64);
@@ -3223,8 +3223,8 @@ define pcodeop vpinsrb_avx512bw ;
 
 # PINSRB/PINSRD/PINSRQ 4-293 PAGE 1413 LINE 73333
 define pcodeop vpinsrd_avx512dq ;
-:VPINSRD XmmReg1, evexV5_XmmReg, rm32, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & evexV5_XmmReg; byte=0x22; (XmmReg1 & ZmmReg1) ... & rm32; imm8
-[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S-RVMI)
+:VPINSRD XmmReg1, evexV5_XmmReg, rm32, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0_64) & evexV5_XmmReg; byte=0x22; (XmmReg1 & ZmmReg1) ... & rm32; imm8
+[ evexD8Type = 1; evexTType = 4; ] # (TupleType T1S, 32bit: N=4 for either EVEX.W)
 {
 	local tmp:16 = vpinsrd_avx512dq( evexV5_XmmReg, rm32, imm8:1 );
 	ZmmReg1 = zext(tmp);
@@ -3233,7 +3233,7 @@ define pcodeop vpinsrd_avx512dq ;
 # PINSRB/PINSRD/PINSRQ 4-293 PAGE 1413 LINE 73336
 define pcodeop vpinsrq_avx512dq ;
 @ifdef IA64
-:VPINSRQ XmmReg1, evexV5_XmmReg, rm64, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & evexV5_XmmReg; byte=0x22; (XmmReg1 & ZmmReg1) ... & rm64; imm8
+:VPINSRQ XmmReg1, evexV5_XmmReg, rm64, imm8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(LONGMODE_ON) & $(VEX_W1) & evexV5_XmmReg; byte=0x22; (XmmReg1 & ZmmReg1) ... & rm64; imm8
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S-RVMI)
 {
 	local tmp:16 = vpinsrq_avx512dq( evexV5_XmmReg, rm64, imm8:1 );

@@ -92,6 +92,8 @@ mod x86_uintr_gatherpf;
 mod x86_vmx_status;
 #[path = "x86_vector_extract.rs"]
 mod x86_vector_extract;
+#[path = "x86_element_w_ignored.rs"]
+mod x86_element_w_ignored;
 
 #[path = "octeon_core.rs"]
 mod octeon_core;
