@@ -259,6 +259,36 @@ fn computes_from(data: &Funcdata, vn: VarnodeId, depth: u32, placed_at: Option<&
     inputs.into_iter().any(|i| computes_from(data, i, depth + 1, placed_at))
 }
 
+/// Is the high half at `slot` a register the function writes only with pops
+/// that free stack space ([`crate::kuna_retpushedhalf`])?
+fn cleanup(data: &Funcdata, slot: &Address, size: i32) -> bool {
+    data.kuna_pushed_registers().is_cleanup_pop(slot, size)
+}
+
+/// Is `vn` read back from a stack slot that some call in the function takes
+/// as a named stack parameter? The callee owns that slot, so a compiler reads
+/// it back only to free it (`pop edx` after `luaZ_fill(z)`), never as a value.
+fn argument_slot(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    let space = v.get_space();
+    if space.get_type() != kuna_base::space::spacetype::IPTR_SPACEBASE || v.get_def().is_none() {
+        return false;
+    }
+    let Some(stack) = data.get_arch().manage().get_stack_space().cloned() else { return false };
+    let signed = crate::p4_calls::kuna_varargstale::signed;
+    let (at, size) = (signed(space, v.get_offset()), v.get_size() as i64);
+    (0..data.num_calls()).any(|i| {
+        let fc = data.get_call_specs(i);
+        if fc.get_spacebase_offset() == crate::fspec::OFFSET_UNKNOWN {
+            return false;
+        }
+        let off = at.wrapping_sub(signed(&stack, fc.get_spacebase_offset()));
+        crate::p4_calls::kuna_slotargs::stack_params(&stack, fc.proto())
+            .into_iter()
+            .any(|(o, s)| o <= off && off + size <= o + s as i64)
+    })
+}
+
 /// Does every live RETURN of `data` hand back a value the function computed?
 ///
 /// The same walk the pair repair runs, asked of the whole function and of a
@@ -407,7 +437,11 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
             else {
                 continue;
             };
-            if !computes_from(data, hi, 0, Some(&hi_slot)) && !moved(data, hi, &hi_slot, hi_size) {
+            if (cleanup(data, &hi_slot, hi_size)
+                || argument_slot(data, hi)
+                || !computes_from(data, hi, 0, Some(&hi_slot)))
+                && !moved(data, hi, &hi_slot, hi_size)
+            {
                 zeros.push((retop, lo_size, def));
             }
             continue;
@@ -431,7 +465,9 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
         };
         let hi_slot = slot_storage(data, whole, lo_size, hi_size).unwrap_or(hi_addr);
         let lo_slot = slot_storage(data, whole, 0, lo_size).unwrap_or(lo_addr);
-        let hi_placed = computes_from(data, hi, 0, Some(&hi_slot));
+        let hi_placed = !cleanup(data, &hi_slot, hi_size)
+            && !argument_slot(data, hi)
+            && computes_from(data, hi, 0, Some(&hi_slot));
         let lo_placed = computes_from(data, lo, 0, Some(&lo_slot));
         let hi_moved = !hi_placed && moved(data, hi, &hi_slot, hi_size);
         let lo_moved = !lo_placed && moved(data, lo, &lo_slot, lo_size);

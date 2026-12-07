@@ -546,6 +546,44 @@ of the `ret 8` function g see both pushed arguments popped, so a later `[esp+4]`
 reads the caller's own argument. A second caller reaches g through a register
 and sees the same pop.
 
+`kuna-dwarfpop.xml` checks a MinGW GCC i386 PE whose DWARF declares
+`__cdecl` callees without naming a convention. A call to `clear` (`ret`, and a
+call to the import `puts` that leaves its stack pointer unproven) on one of two
+paths that merge before a call to `copy` leaves `copy` its caller's own `ptr`,
+and a local struct cleared by `fill` and handed to `query` is read back
+as the fields `query` wrote, with no outgoing argument stored into it. Before
+the fix the declaration's arity was taken as bytes the callee pops.
+
+`kuna-dwarfpopsettle.xml` checks the same kind of PE where a corrected pop
+would sit among guessed ones. `smtp_send` calls `lstrcpyA` and `htons`
+through registers and two GCC-local functions that take their arguments in
+registers, and keeps `lstrcpyA(rcpt_domain,&rcpt[1])`. `setfuncs` calls
+`checkstack`, written in assembly without debug information, between
+declared callees, and keeps its three arguments. Before the fix `lstrcpyA`
+lost both arguments and `checkstack` read its last two as one.
+
+`kuna-varargstale.xml` checks a MinGW i386 PE whose calls line up only once
+every pop is right. `setfuncs` keeps `error`'s argument written over the
+`double` an earlier call took, `errorfb` and `lexerror` (both -O0) give each
+variadic call only the arguments their formats take instead of an earlier
+call's, and `conv`, which frees its call's argument with `pop edx`, returns
+its pointer instead of `CONCAT44`, as do `next1` and `pcallk`, whose epilogue
+pops their last call's argument slot into EDX. `tempo` passes the variadic
+`trace` two pointers in slots its next call writes a `double` across; they stay
+two arguments and the `double` stays one. `wide` passes `trace` a `double` and
+a `long long` (`%lld` and `%I64d`) from a struct in the slots an earlier call's
+`double` covered, and each stays one argument. `setloc` (-O0) calls the
+`setlocale` import through EAX after two declared callees whose returns prove
+their pops, and passes it `locale`, not the earlier call's last argument.
+`wide_ld` passes `trace` a `long double` (`%Lf`) after a `double` call, and it
+stays one argument instead of a 4-byte and a 6-byte piece. `strlist` passes
+`vjoin`, which walks a NULL-terminated list of strings and has no format, the
+strings `"%lld"`, `s` and `NULL`; `s` and `NULL` stay two arguments. The last
+assertion loads an x86-64 ELF, `varargstale_ld_x86_64`, whose `human` passes
+`sprintf` a stack `long double` like coreutils `human_readable`, and checks that
+no `sprintf` there takes two arguments for it: the rules are x86-32 only. Every assertion but the eighth, which
+pins the `double`, fails without the guards.
+
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
 register-save prologue folds: they print `...` after their named parameters

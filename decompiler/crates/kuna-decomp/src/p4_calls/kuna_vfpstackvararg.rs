@@ -116,8 +116,15 @@ pub(crate) enum Arg {
 
 /// The arguments a printf format consumes, in order, on a 32-bit target, or
 /// `None` for a format this reading does not cover (positional `%N$`, an unknown
-/// conversion).
+/// conversion). msvcrt's `I64` size prefix reads a 64-bit integer, and its
+/// `I32` and bare `I` a word.
 pub(crate) fn conversions(fmt: &[u8]) -> Option<Vec<Arg>> {
+    // An msvcrt size prefix at `i`, and whether it is 64-bit.
+    let msvc = |i: usize| match fmt.get(i..i + 3) {
+        Some(b"I64") => Some(true),
+        Some(b"I32") => Some(false),
+        _ => None,
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i < fmt.len() {
@@ -130,8 +137,15 @@ pub(crate) fn conversions(fmt: &[u8]) -> Option<Vec<Arg>> {
             i += 1;
             continue;
         }
+        let mut long = false;
         while fmt.get(i).is_some_and(|c| b"-+ #0'I".contains(c)) {
-            i += 1;
+            match msvc(i) {
+                Some(wide) => {
+                    long |= wide;
+                    i += 3;
+                }
+                None => i += 1,
+            }
         }
         for field in 0..2 {
             if field == 1 {
@@ -151,8 +165,12 @@ pub(crate) fn conversions(fmt: &[u8]) -> Option<Vec<Arg>> {
                 return None;
             }
         }
-        let mut long = false;
-        while let Some(&c) = fmt.get(i).filter(|c| b"hlLqjzt".contains(c)) {
+        while let Some(&c) = fmt.get(i).filter(|c| b"hlLqjztI".contains(c)) {
+            if let Some(wide) = msvc(i) {
+                long |= wide;
+                i += 3;
+                continue;
+            }
             long |= matches!(c, b'q' | b'j' | b'L') || (c == b'l' && fmt.get(i + 1) == Some(&b'l'));
             i += if c == b'l' && fmt.get(i + 1) == Some(&b'l') { 2 } else { 1 };
         }
