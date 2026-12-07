@@ -504,12 +504,14 @@ target carries it as `interior_to`: `{name,address,address_hex,offset}`. No othe
 record has the key, so every other document is byte-for-byte what it was.
 The extent is the one in the load that decompiles. That load can list fewer
 entries than `kuna functions`: the text `decompile` leaves out discovery on
-non-x86-64 images, and an `--addr` selection turns `fast_funcdisc` off. A
-function is named only while its own
-flow, from its entry through jumps and fall-throughs, may reach the address.
-When that flow ends before the address, no note is printed. Code the function
-reaches by a jump to an address this load lists no entry at still counts as the
-function's. An address no listed extent covers draws no note.
+non-x86-64 images, and an `--addr` selection turns `fast_funcdisc` off. So a
+function is named only while its own flow, from its entry through jumps and
+fall-throughs with calls returning, may reach the address. If every instruction
+that flow reaches ends at or before the address (the next function, or padding
+after the last instruction), no note is printed. A computed jump the flow cannot
+follow keeps the note. Code the function reaches by jumping to an address where
+this load lists no entry still counts as the function's, as this load
+decompiles it. An address that no listed extent covers draws no note.
 On a DOS program, where a function's extent ends with its flow (see `size` under
 `kuna functions`), an address after that end and short of the next function is
 in no function: it has no `interior_to`, and stderr says whose flow ended before
