@@ -2328,7 +2328,19 @@ The residue holds only where a call enters the function (`call_entered`):
 a direct call (`E8 rel32`) in the image's code targets it, or a symbol of
 the image's own table starts it, other than gcc's `f.cold` part, or it opens
 a frame (`opens_frame`), and its entry lies inside no other function the
-symbol table sizes. The calls and symbols are read once per image. Opening
+symbol table sizes. The calls and symbols are read once per image. An entry
+strictly inside an `.eh_frame` FDE, such as a label given to
+`--define-function`, takes the stack the FDE states there instead
+(`StatedStack`, read on first use by
+`decompiler/crates/kuna-analysis/src/loader/kuna_ehstack.rs`), and only a
+direct call outranks it: a call's stack when the canonical frame address is
+the stack pointer plus `push` modulo 16, the body's when it is another
+offset, the frame register or an expression. gcc's shrink-wrapped prologue
+after an early exit (`test ecx,ecx; jne L; ret; L: push r15; push r14` in
+bash's `ignore_glob_matches`) is at the call's stack, while the same two
+pushes at a label that passes an 8-argument call's stack arguments are at the
+body's. Without the table the symbol extents take the first for the body's,
+and a stripped image takes the second for a call's. Opening
 a frame means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or
 on x86-64 two pushes of registers the callee saves, as the entry of a
 function a tail call or a pointer reaches does. A block only a jump enters
