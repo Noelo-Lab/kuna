@@ -5997,6 +5997,10 @@ pub(crate) fn bootstrap_object(
     // stack probe is removed only there.
     sleigh.base_mut().unwrap().image_apple =
         image_family == kuna_decomp::kuna_formatstring::ImageFamily::Apple;
+    // (kuna `formatstring`) And whether it is Android, whose x86-64 `long
+    // double` is a binary128 passed in an XMM register.
+    sleigh.base_mut().unwrap().image_android =
+        kuna_analysis::loader::format::elf_userland::is_android_image(&bytes);
     // (kuna `callmechanisms`) And whether the loader validated PPC64 ELFv1
     // function descriptors (a linked image's or an object's `.opd`), whose ABI
     // reserves `0x28(r1)` for the TOC save: `option callmechanisms auto`

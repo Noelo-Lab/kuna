@@ -7620,7 +7620,7 @@ every other binary's pass list is byte-identical to before the pass existed):
     `w1`, invented a second parameter and printed it in place of `a0 * 3 + 7`.
     Every other processor is declined until it has been checked.
   - A `long double` conversion (`%Lf`, `%Le`, `%Lg`, `%La` and their capitals)
-    is typed only on x86-64 System V
+    is typed only on x86-64 System V outside Android
     (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_formatstring.rs
     (long_double_vararg)`). There a `long double`, named or variadic, travels
     in memory as the x87 10-byte value in a 16-byte, 16-aligned stack slot,
@@ -7631,9 +7631,16 @@ every other binary's pass list is byte-identical to before the pass existed):
     positional rules end the list at the first unused integer register, so
     coreutils `human_readable`'s `sprintf(buf, "%.1Lf", ...)` printed no
     argument and the rounding code that computes it was dropped as dead.
-    i386 passes 12 bytes, MSVC's Win64 `long double` is a `double`, MinGW-w64
-    passes a pointer to it and Go's spec makes it 16 bytes, so a format
-    carrying one is declined there. `L` on an integer conversion (`%Ld`,
+    Android's x86-64 `long double` is an IEEE binary128 passed in an `XMM`
+    register, so on an image the loader marks Android
+    (`Architecture::image_android`, the NDK's `.note.android.ident` note or an
+    Android linker as the interpreter) a typed one would read an unassigned
+    stack slot. i386 passes 12 bytes, MSVC's Win64 `long double` is a
+    `double`, MinGW-w64 passes a pointer to it and Go's spec makes it 16
+    bytes, so a format carrying one is declined on all of these. A Linux
+    program built with GCC's `-mlong-double-64` or `-mlong-double-128`, and an
+    Android object linked without the NDK's start files (which carry the
+    note), carry no mark of it and are read as System V. `L` on an integer conversion (`%Ld`,
     which glibc reads as a `long long`) is no conversion pair at all, so its
     format is declined everywhere.
 
@@ -7715,7 +7722,7 @@ every other binary's pass list is byte-identical to before the pass existed):
   a string outside a read-only section; a conversion the target does not pass
   as a named argument (above); a format with no conversions; a site the first
   drive contradicts (above); and a format carrying `%Lf` outside x86-64
-  System V (above; declining the whole site is what keeps a `long double`
+  System V or on Android (above; declining the whole site is what keeps a `long double`
   from being mis-parked as an eightbyte and inventing parameters). `full`
   still catches, with its second decompile, a site declined for want of a
   Listing edge or of a constant in the window; the read-only, ABI and `%Lf`

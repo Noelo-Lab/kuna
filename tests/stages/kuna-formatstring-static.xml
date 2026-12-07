@@ -621,6 +621,7 @@ __printf_chk\(2,"n=%d v=%lf\\n",a0\);</stringmatch>
 <stringmatch name="FMTSTATIC #43: a %Lf after five ints, and the int after it, stay in order" min="2" max="2">__printf_chk\(1,"%d %d %d %d %d %Lf %d\\n",a0,a1,a2,a3,a4,v\d+ / (v\d+|\(float10\)7\.0f),a0 \+ a4\);</stringmatch>
 <stringmatch name="FMTSTATIC #44: wide keeps its six parameters" min="2" max="2">int4 wide\(int4 a0,int4 a1,int4 a2,int4 a3,int4 a4,int8 a5\)</stringmatch>
 <stringmatch name="FMTSTATIC #45: %*Lf %Lg passes the width and two long doubles" min="2" max="2">__printf_chk\(1,"%\*Lf %Lg\\n",a0,v1,v1 \+ v1\);</stringmatch>
-<stringmatch name="FMTSTATIC #46: a variadic call with no format is not typed" min="3" max="3">  vsum\(2\);</stringmatch>
+<stringmatch name="FMTSTATIC #46: nonfmt calls vsum, which has no format, in every mode" min="3" max="3">  vsum\(2[,)]</stringmatch>
 <stringmatch name="FMTSTATIC #47: %Ld is not typed" min="3" max="3">__printf_chk\(1,"%Ld\\n",a0\); // tail-call</stringmatch>
+<stringmatch name="FMTSTATIC #48: no vsum argument is declared a float10, since no format types it" min="0" max="0">vsum\(2,[^;]*float10</stringmatch>
 </decompilertest>

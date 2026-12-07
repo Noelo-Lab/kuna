@@ -586,7 +586,7 @@ stays one argument instead of a 4-byte and a 6-byte piece. `strlist` passes
 strings `"%lld"`, `s` and `NULL`; `s` and `NULL` stay two arguments. The last
 assertion loads an x86-64 ELF, `varargstale_ld_x86_64`, whose `human` passes
 `sprintf` a stack `long double` like coreutils `human_readable`, and checks that
-no `sprintf` there takes two arguments for it: the rules are x86-32 only. Every assertion but the eighth, which
+each `sprintf` there takes it as one argument: the rules are x86-32 only. Every assertion but the eighth, which
 pins the `double`, fails without the guards.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
@@ -996,6 +996,7 @@ writeup, not here.
 | `kuna-x86-vector-extract.xml` | Authored x86-64 element extracts | S1 decode-table / S2 p-code lift (x86 spec-fix, no option) | EVEX `VPEXTRB` and `VPEXTRW` (`0F3A 14`/`15`) write the register `ModRM.r/m` names (were the `ModRM.reg` one, so `{evex} vpextrb $9,%xmm1,%eax` wrote `ECX`); a 32-bit destination clears the upper half of its 64-bit register; `imm8` selects an element by its low 4, 3, 2 or 1 bits (VEX `vpextrb $9` read byte 1, `vpextrd $6` read 0); VEX `VPEXTRW` and `VPEXTRQ` are shifts instead of user-ops; an EVEX memory destination scales its 8-bit displacement by the element size (`{evex} vpextrw $5,%xmm1,2(%rsi)` stored at `RSI + 0x10`) |
 
 | `kuna-x86-evex-tuple-disp8.xml` | Authored x86-64 EVEX memory operands | S1 decode-table (x86 spec-fix, no option) | the EVEX inserts, extracts and broadcasts from memory scale an 8-bit displacement by the size their tuple type gives: 1 for `VPINSRB`/`VPBROADCASTB`, 2 for `VPINSRW`/`VPBROADCASTW`, 16 for the 32x4 forms and 32 for the 32x8 and 64x4 forms (`vpbroadcastb 3(%rsi),%zmm0` read byte 0xc and `vinserti64x4 $1,0x20(%rsi)` read at 0x10); `vpbroadcastd` is the control |
+| `kuna-formatstring-android.xml` | kuna PR 2170 review: the format-string resolver declared an Android x86-64 `%Lf` as the x87 `float10` in a 16-byte stack slot, but Android passes its binary128 `long double` in an XMM register, so `ratio` read the unassigned `stack + 0x8` and the unoptimized `ratio0` printed `CONCAT28` pieces | P1 format-string resolution (`p1_partition/kuna_formatstring.rs` `long_double_vararg` declines where `Architecture::image_android`, the loader's Android-note fact, is set) | `option formatstring off\|static\|full`: every mode prints no `float10` and no `CONCAT` (2 of 5 assertions failed in the default and full before the fix), and the default and full still type `plain`'s `%d %f` |
 
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 

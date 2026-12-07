@@ -599,6 +599,11 @@ pub struct Architecture {
     /// the target gate of `option chkstkdarwin`.  The XML `<binaryimage>`
     /// bootstrap never sets it.
     pub image_apple: bool,
+    /// (kuna) Is the image an Android ELF (the NDK's `.note.android.ident`
+    /// note or an Android linker as its interpreter)?  A FACT, written once at
+    /// `load file`: the format-string resolver types no `long double` vararg
+    /// there. The XML `<binaryimage>` bootstrap never sets it.
+    pub image_android: bool,
     /// The image uses x86 ELF load-relative addresses.
     pub x86_dynamic_elf: bool,
     /// (kuna `chkstkdarwin`) Remove the calls to the Darwin stack probe
@@ -2631,6 +2636,7 @@ impl Architecture {
             image_linux_elf: false, // (kuna) a load-time fact; set by the console's `load file`
             x86_dynamic_elf: false,
             image_apple: false, // (kuna) a load-time fact; set by the console's `load file`
+            image_android: false, // (kuna) a load-time fact; set by the console's `load file`
             peb_names: crate::kuna_pebnames::PebNamesMode::Off, // (kuna) option pebnames; reset_defaults sets the shipped default
             struct_synth: crate::kuna_structsynth::StructSynthMode::Off, // (kuna) option structsynth; reset_defaults sets the shipped default
             struct_synth_shard: None,
