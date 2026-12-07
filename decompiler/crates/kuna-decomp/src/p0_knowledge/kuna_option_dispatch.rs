@@ -993,6 +993,7 @@ kuna_options! { self, p1;
         on_off!(analysis_dwarf_lines, "DWARF .debug_line source-line comment pass")
     },
     "godwarfsig" => on_off!(analysis_godwarfsig, "Go DWARF scalar and pointer signatures"),
+    "gostringargs" => on_off!(analysis_gostringargs, "Go DWARF string arguments"),
     "cppsig" => {
         let (mode, msg) = crate::kuna_cppsig::parse_cppsig_mode(p1)?;
         self.analysis_cppsig = mode;

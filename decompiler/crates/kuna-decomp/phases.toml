@@ -6417,6 +6417,25 @@ tier = "analysis"
 symptoms = "go functions lose source parameters despite dwarf|go identity function decompiles as void|go result parameters appear as inputs"
 
 [[settable]]
+option = "gostringargs"
+values = "on|off"
+default = "off"
+destructive = false
+phase = "P1"
+subphase = "external-refinement"
+strength = "HARD"
+rewind = "P1"
+issue = "angr-go-string-arguments"
+summary = "Little-endian amd64 Go ELF only, with godwarfsig on: give each string input that godwarfsig verified (a Go kind-24 descriptor with a byte pointer at offset zero and a signed machine-word length at eight, passed in two consecutive ABIInternal integer registers) one `string` parameter instead of its two words. The parameter is stored as a join of its two registers and carries a reserved `__kuna_go_string` layout with a validated language facet; the whole prototype must reassign to the same registers or the words stay separate. Calls that forward a string pass it whole. In Go output the length word prints as `int64(len(s))` and the data word as `unsafe.StringData(s)`; a header built from separate words is reinterpreted in place through an equivalent `struct { data *byte; len int64 }` view, and a constant header in read-only data prints as its exact literal, so no conversion can panic and byte loops stay byte loops. C and Rust print the struct and its fields. String results, slices, interfaces, stack-placed strings, hidden-context functions and other architectures are unchanged."
+use_when = "Turn on to read a Go function with DWARF as `func Length(s string) uint64` with `len(s)` and string-literal calls, instead of separate `s_data`/`s_len` words. Requires godwarfsig (on by default) and the abi-internal model on amd64; inert elsewhere. Off (the default) keeps the two-word declarations."
+example = "option gostringargs on"
+source_decompiler = "angr"
+inspiration = "angr 6afa0c79a83d9f677a46b0275cdb63bf16c1979e Go DWARF string signatures (test_go_dwarf_signatures main.count and main.parse); kuna keeps byte loops and integer conversions that angr's output rewrites"
+change_kind = "analysis-enablement"
+tier = "analysis"
+symptoms = "go string parameter splits into data and length words|go call passes a string as two arguments|go string literal call shows a raw address and a length"
+
+[[settable]]
 option = "rustprobestack"
 values = "off|auto|always"
 default = "off"

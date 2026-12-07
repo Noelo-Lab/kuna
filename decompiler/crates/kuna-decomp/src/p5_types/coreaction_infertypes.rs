@@ -262,6 +262,13 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
         }
     }
 
+    // (kuna `gostringargs`) A word of a string argument takes its field's type.
+    if opcode == OpCode::CPUI_PIECE {
+        if let Some(ty) = crate::kuna_gostringtypes::piece_word_type(data, op, slot) {
+            return ty;
+        }
+    }
+
     let info = type_op_info(opcode);
     match arch.types() {
         Some(tlst) => info
@@ -1176,6 +1183,9 @@ fn propagate_load_store(
         if alttype.get_metatype() == type_metatype::TYPE_FLOAT
             && !float_pointee_admits(data, op, alttype.get_size())
         {
+            return None;
+        }
+        if crate::kuna_gostringtypes::blocks_pointee(tlst, &alttype) {
             return None;
         }
         let spc = space_from_const(data, op, 0)?;

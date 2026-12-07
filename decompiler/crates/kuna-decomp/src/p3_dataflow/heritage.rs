@@ -4365,6 +4365,9 @@ impl Heritage {
             if unified_size != vn_size {
                 panic!("Joined varnode does not match size of record");
             }
+            // (kuna `gostringargs`) A string argument's words are only read: the
+            // registers keep their values, so no split writes them back.
+            let read_only = is_free && super::kuna_gostringpiece::string_argument(fd, vn).is_some();
             if is_free {
                 if joinrec.is_float_extension() {
                     self.float_extension_read(fd, vn, &joinrec);
@@ -4384,7 +4387,7 @@ impl Heritage {
 
             if joinrec.is_float_extension() {
                 self.float_extension_write(fd, vn, &joinrec);
-            } else {
+            } else if !read_only {
                 self.split_join_write(fd, vn, &joinrec); // Only once for a particular varnode
             }
         }

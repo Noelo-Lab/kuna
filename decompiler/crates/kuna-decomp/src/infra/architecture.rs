@@ -1809,6 +1809,9 @@ pub struct Architecture {
     pub analysis_cvftrace_lines: bool,
     /// Recover verified Go scalar/pointer register-ABI signatures from DWARF.
     pub analysis_godwarfsig: bool,
+    /// (kuna `gostringargs`) Group a verified amd64 Go string input into one
+    /// joined `string` parameter; requires `godwarfsig`. Default off.
+    pub analysis_gostringargs: bool,
     /// (kuna) Gate the demangled-C++-signature arm (`cppsig`); default
     /// [`CppSigMode::Proven`]. Commits the prototypes read off a MANGLED SYMBOL —
     /// the class type for `this` plus the declared parameter types — which is the
@@ -2888,6 +2891,7 @@ impl Architecture {
             analysis_cvftrace: false,
             analysis_cvftrace_lines: false,
             analysis_godwarfsig: false,
+            analysis_gostringargs: false,
             analysis_cppsig: crate::kuna_cppsig::CppSigMode::Off,
             msvcsig_import_slots: std::collections::BTreeSet::new(),
             noreturn_import_slots: std::collections::BTreeSet::new(),
@@ -3299,6 +3303,7 @@ impl Architecture {
         self.analysis_cvftrace_lines = false;
         self.analysis_dwarf_lines = false; // (kuna) source-line comments default-OFF (output-changing, opt-in)
         self.analysis_godwarfsig = true; // amd64 Go-with-DWARF signatures (inert elsewhere)
+        self.analysis_gostringargs = false; // (kuna) one joined Go string parameter, opt-in
         // (kuna) DIV: demangled C++ signatures default to the PROVEN tier — only
         // the prototypes the mangling entails (ctor/dtor/cv-qualified member/
         // unqualified global), measured at precision 1.0000 on google/leveldb.

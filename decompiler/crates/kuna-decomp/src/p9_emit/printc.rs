@@ -7376,8 +7376,10 @@ impl PrintC {
             // SUBPIECE (printc.cc:863 opSubpiece): a field-extraction special-print
             // (`symbol.field`) or the cast/functional dispatch.
             OpCode::CPUI_SUBPIECE if self.rt_ctx.go_pair_types.is_some() && self.push_go_pair_extract(fd, arch, op) => {},
+            OpCode::CPUI_SUBPIECE if self.rt_ctx.go_string_types.is_some() && self.push_go_string_projection(fd, arch, op) => {},
             OpCode::CPUI_SUBPIECE => self.op_subpiece_ir(fd, arch, op, read_op),
             OpCode::CPUI_PIECE if self.rt_ctx.go_pair_types.is_some() && self.push_go_pair_piece(fd, arch, op) => {},
+            OpCode::CPUI_PIECE if self.rt_ctx.go_string_types.is_some() && self.push_go_string_piece(fd, arch, op) => {},
             OpCode::CPUI_PIECE if self.op_partial_concat_ir(fd, arch, op) => {},
             // SEGMENTOP (printc.cc:1169 opSegmentOp): only the near pointer in
             // slot 2 prints; slot 0 is the space and slot 1 the segment.
@@ -12503,6 +12505,11 @@ impl PrintC {
                 // it fires only when the type walk genuinely yields a member token,
                 // so a non-partial-cover read (the common case) is byte-unchanged
                 // and falls straight through to the bare-name render below.
+                if let Some(st) = sym_type.as_ref().filter(|_| self.rt_ctx.go_string_types.is_some()) {
+                    if self.push_go_string_word(fd, arch, &name, st, sym_off, vn, op) {
+                        return;
+                    }
+                }
                 if let Some(st) = &sym_type {
                     let mt = st.get_metatype();
                     // C++ `pushSymbolDetail` (printlanguage.cc:256-258) routes EVERY
@@ -12997,6 +13004,18 @@ impl PrintC {
                 }
             }
             let suboff_bytes = AddrSpace::address_to_byte_int(suboff, word_size);
+            // (kuna `gostringargs`) Go strings have no fields; read them through
+            // the equivalent header struct.
+            if self.rt_ctx.go_string_types.is_some()
+                && !is_rel
+                && word_size == 1
+                && self.push_go_string_member(
+                    fd, arch, op, in0, &ct, suboff_bytes, valueon,
+                    flex.then_some(m | modifiers::PRINT_LOAD_VALUE),
+                )
+            {
+                return;
+            }
             let (fieldname, fieldtype, fieldid) =
                 if metameta == crate::dtype::type_metatype::TYPE_UNION {
                     // TYPE_UNION arm (printc.cc:1000-1014).  A non-zero offset is the
@@ -14865,6 +14884,7 @@ impl RealTypeCtx {
             go_package: None,
             go_pair_types: (lang == crate::kuna_lang::OutLang::Go
                 && arch.analysis_godwarfsig).then(|| arch.types_rc()),
+            go_string_types: (lang == crate::kuna_lang::OutLang::Go).then(|| arch.types_rc()),
         }
     }
 }

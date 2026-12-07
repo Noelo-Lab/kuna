@@ -6560,6 +6560,10 @@ impl FuncProto {
                     if iaddr.justified_contain(param.get_size(), addr, size, false) == 0 {
                         return true;
                     }
+                    // (kuna `gostringargs`) a register inside a piece of a joined Go string
+                    if crate::p3_dataflow::kuna_gostringpiece::string_piece_holds(&iaddr, param.get_type(), addr, size) {
+                        return true;
+                    }
                 }
                 if locktest {
                     return false;

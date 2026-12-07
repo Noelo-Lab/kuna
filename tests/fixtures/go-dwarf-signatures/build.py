@@ -82,6 +82,32 @@ for name,body,_,_ in functions:
          '.size main.'+name+',.-main.'+name)
 emit('.global runtime.panicIndex', '.type runtime.panicIndex,@function', 'runtime.panicIndex: ud2',
      '.size runtime.panicIndex,.-runtime.panicIndex')
+# Functions with no DWARF of their own, around the declared string wrappers.
+plain = [
+    ('handOn', 'sub $8,%rsp; xor %rbx,%rax; mov %rax,(%rsp); mov %rcx,%rax; mov %rdi,%rbx; '
+               'call main.stringBits; xor (%rsp),%rax; add $8,%rsp; ret'),
+    ('handOnCaller', 'call main.handOn; ret'),
+    ('keepPointer', 'mov %rax,(%rbx); ret'),
+    ('keepFirst', 'movzbl (%rax),%eax; ret'),
+    ('stash', 'sub $24,%rsp; mov %rax,(%rsp); mov %rcx,8(%rsp); call main.stringLen; '
+              'mov (%rsp),%rax; mov 8(%rsp),%rbx; call main.keepPointer; add $24,%rsp; ret'),
+]
+for name,body in plain:
+    emit('.p2align 4', '.global main.'+name, '.type main.'+name+',@function', 'main.'+name+':', body,
+         '.size main.'+name+',.-main.'+name)
+# Declared string wrappers after them: one hands only its data word on, and
+# the others read part of a word or a window across both.
+late = [('dataOnly', 'call main.keepFirst; ret', [('s', 'string', pair)], ['u8']),
+        ('lenLow', 'mov %ebx,%eax; ret', [('s', 'string', pair)], ['i32']),
+        ('lenHigh', 'mov %rbx,%rax; shr $0x20,%rax; ret', [('s', 'string', pair)], ['u32']),
+        ('dataByte', 'ret', [('s', 'string', pair)], ['u8']),
+        ('straddle', 'mov %rax,-16(%rsp); mov %rbx,-8(%rsp); mov -12(%rsp),%rax; ret', [('s', 'string', pair)], ['u64'])]
+for name,body,_,_ in late:
+    emit('.p2align 4', '.global main.'+name, '.type main.'+name+',@function', 'main.'+name+':', body,
+         '.size main.'+name+',.-main.'+name)
+# A caller with no DWARF that passes an empty string over a global's address.
+emit('.p2align 4', '.global main.emptyAt', '.type main.emptyAt,@function', 'main.emptyAt:',
+     'lea main.state(%rip),%rax; xor %ebx,%ebx; call main.stringLen; ret', '.size main.emptyAt,.-main.emptyAt')
 emit('.data', '.global main.state', 'main.state: .long 0',
      '.section .go.buildinfo,"a"', '.balign 16', '.ascii "\\377 Go buildinf:"', '.byte 8,2', '.zero 16',
      '.byte 8', '.ascii "go1.22.5"', '.byte 0', '.section .debug_abbrev,"",@progbits')
@@ -120,7 +146,7 @@ def function(name,inputs,results):
     for i,ty in enumerate(results):emit('.byte 3',string('~r'+str(i)),'.byte 1',ref(ty),'.byte 1,0x53' if name=='badResultReg' else '.byte 0')
     emit('.byte 0')
 cu_start('cu_functions')
-for name,_,inputs,results in functions:
+for name,_,inputs,results in functions + late:
     if name not in ['wrongProducer','abstractIdentity']:function(name,inputs,results)
 emit('abstract_function:', '.byte 10',string('main.abstractIdentity'),'.byte 1',
      'abstract_parameter:', '.byte 11',string('p'),'.byte 0',ref('u64'),'.byte 0',
