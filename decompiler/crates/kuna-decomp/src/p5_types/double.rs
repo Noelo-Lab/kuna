@@ -5026,7 +5026,8 @@ impl Rule for RuleDoubleLoad {
         if data.is_stack_byte_copy_op(load0) || data.is_stack_byte_copy_op(load1) {
             return 0;
         }
-        // (kuna `gostringargs`) A string argument whose word is read elsewhere keeps both loads.
+        // (kuna `gostringargs`) A string argument whose word is read elsewhere, or loaded
+        // through a computed pointer, keeps both loads.
         if crate::p3_dataflow::kuna_gostringpiece::keeps_loads(data, op) {
             return 0;
         }
