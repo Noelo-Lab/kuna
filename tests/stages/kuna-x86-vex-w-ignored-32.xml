@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    VEX.W1 and EVEX.W1 spellings of the element extracts and inserts outside
+    64-bit mode, where the CPU ignores W (Intel SDM: "VEX.W1/EVEX.W1 in
+    non-64 bit is ignored").  Each function loads a vector from its first
+    argument (mov 4(%esp),%eax; vmovdqu (%eax),%xmm1) and then:
+
+      w1_dword             vpextrd $2,%xmm1,%eax          c4 e3 f9 16 c8 02
+      w1_byte32            vpextrb $9,%xmm1,%eax          c4 e3 f9 14 c8 09
+      evex_w1_dword        vpextrd $2,%xmm1,%eax          62 f3 fd 08 16 c8 02
+      evex_w1_dword_store  vpextrd $2,%xmm1,4(%ecx)       62 f3 fd 08 16 49 01 02
+      w1_insert_dword      vpinsrd $2,%ecx,%xmm1,%xmm0    c4 e3 f1 22 c1 02
+                           vmovdqu %xmm0,(%eax)
+
+    Stage: S1 decode-table (x86 spec-fix, no option).  The W1 forms decode as
+    their W0 twins, and the EVEX dword store scales its 8-bit displacement by 4.
+-->
+<bytechunk space="ram" offset="0x1000">
+8b442404c5fa6f08c4e3f916c802c38b442404c5fa6f08c4e3f914c809c38b44
+2404c5fa6f0862f3fd0816c802c38b4424048b4c2408c5fa6f0862f3fd081649
+0102c38b4424048b4c2408c5fa6f08c4e3f122c102c5fa7f00c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="w1_dword"/>
+<symbol space="ram" offset="0x100f" name="w1_byte32"/>
+<symbol space="ram" offset="0x101e" name="evex_w1_dword"/>
+<symbol space="ram" offset="0x102e" name="evex_w1_dword_store"/>
+<symbol space="ram" offset="0x1043" name="w1_insert_dword"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1000 0x105a</com>
+  <com>lo fu w1_dword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w1_byte32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu evex_w1_dword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu evex_w1_dword_store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w1_insert_dword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the VEX.W1 dword extract decodes as VPEXTRD outside 64-bit mode" min="1" max="1">^0x0+1008: VPEXTRD +EAX, XMM1, 0x2</stringmatch>
+<stringmatch name="dword 2 is returned from the VEX.W1 and EVEX.W1 dword extracts" min="2" max="2">^  return \(\(unsigned int \*\)a0\)\[2\];</stringmatch>
+<stringmatch name="byte 9 is returned from the VEX.W1 byte extract outside 64-bit mode" min="1" max="1">^  return \(\(char \*\)a0\)\[9\];</stringmatch>
+<stringmatch name="the EVEX.W1 dword store scales its displacement by 4" min="1" max="1">^0x0+103a: VPEXTRD +dword ptr \[ECX \+ 0x4\], XMM1, 0x2</stringmatch>
+<stringmatch name="the EVEX.W1 dword extract stores dword 2 at dword 1" min="1" max="1">^  \(\(unsigned int \*\)a1\)\[1\] = \(\(unsigned int \*\)a0\)\[2\];</stringmatch>
+<stringmatch name="the VEX.W1 dword insert is the dword insert" min="1" max="1">^  \*a0 = vpinsrd_avx\(\*a0,a1,2\);</stringmatch>
+<stringmatch name="no W1 extract or insert outside 64-bit mode is bad instruction data" min="0" max="0">halt_baddata|Bad instruction</stringmatch>
+</decompilertest>
