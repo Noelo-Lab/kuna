@@ -1,5 +1,6 @@
 // importtestedarg: calls to undeclared imports (ext0, ext1, ext2, elapsed: no
-// libc row, no symbol prototype) whose argument registers the caller also tests.
+// libc row, no symbol prototype) whose argument registers the caller also tests,
+// and readers of the double an undeclared dval returns.
 // Assembled and linked with GNU binutils 2.38:
 //     as importtestedarg_x64.s -o t.o && ld -shared t.o -o importtestedarg_x64.so
 	.file	"importtestedarg_x64.s"
@@ -178,4 +179,64 @@ gap:
 	.align	8
 sink:
 	.zero	8
+
+	.text
+
+// gcc -O2: double half(void) { return dval() * 0.5; }
+// Reads the low lane of xmm0, so decompile-all recovers dval returning a double.
+	.globl	half
+	.type	half, @function
+half:
+	subq	$8, %rsp
+	call	dval@PLT
+	mulsd	.Lhalf(%rip), %xmm0
+	addq	$8, %rsp
+	ret
+	.size	half, .-half
+
+// clang -O2: unsigned long bits(void)
+//     { double r = dval(); unsigned long a; memcpy(&a, &r, sizeof a); return __builtin_bswap64(a); }
+// `movq %xmm0,%rax` reads all of xmm0, and `bswap` keeps the double's bits as an integer.
+	.globl	bits
+	.type	bits, @function
+bits:
+	pushq	%rax
+	call	dval@PLT
+	movq	%xmm0, %rax
+	bswapq	%rax
+	popq	%rcx
+	ret
+	.size	bits, .-bits
+
+// clang -O2: unsigned long magnitude(unsigned long v)
+//     { double r; if (use_bits) memcpy(&r, &v, sizeof r); else r = dval();
+//       unsigned long a; memcpy(&a, &r, sizeof a); return a & ~(1UL << 63); }
+// The double joins integer bits in xmm0, and the join's bits are kept as an integer.
+	.globl	magnitude
+	.type	magnitude, @function
+magnitude:
+	pushq	%rax
+	cmpl	$0, use_bits(%rip)
+	jne	.Lmag_bits
+	call	dval@PLT
+	jmp	.Lmag_join
+.Lmag_bits:
+	movq	%rdi, %xmm0
+.Lmag_join:
+	movq	%xmm0, %rax
+	btrq	$63, %rax
+	popq	%rcx
+	ret
+	.size	magnitude, .-magnitude
+
+	.section	.rodata
+	.align	8
+.Lhalf:
+	.long	0
+	.long	1071644672
+
+	.data
+	.align	4
+use_bits:
+	.long	0
 	.section	.note.GNU-stack,"",@progbits

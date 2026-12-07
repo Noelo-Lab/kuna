@@ -11,16 +11,17 @@
 //! through the GOT and reads nothing, and a callee with no declared prototype
 //! has no other evidence.
 //!
-//! The caller's code is the evidence here. A value the caller wrote into an
-//! argument register is either passed or a leftover the call clobbers. A
-//! compiler calls an import through a stub it cannot see past, so it keeps
-//! nothing in an argument register across the call: a leftover is a value whose
-//! last use came before the call. A value that reaches nothing but this call's
-//! argument slot and the conditions of branches was loaded to be tested and
-//! passed: a compiler tests a value it does not pass where it already is. So at
-//! a direct `CALL` to an ELF import with no declared prototype whose argument
-//! list came out empty, the leading run of general-purpose register trials is
-//! kept when each:
+//! The caller's code is the only evidence here, and it is not proof, so the
+//! option is off by default. A value the caller wrote into an argument
+//! register that reaches nothing but this call's slot and the conditions of
+//! branches is either passed or tested where the allocator happened to put
+//! it, and compilers do both: GCC tests a global flag with `mov
+//! flag(%rip),%edi; test %edi,%edi` right before `call g_io_error_quark@plt`
+//! (Ubuntu 22.04 `/usr/bin/gio`), and clang compares a value it loaded over
+//! its dead pointer register, `mov (%rdi),%rdi`, before `call rand@plt`. Both
+//! callees take no argument. Turned on, at a direct `CALL` to an ELF import
+//! with no declared prototype whose argument list came out empty, the leading
+//! run of general-purpose register trials is kept when each:
 //!
 //! * was refused by the scoring, though the ancestor analysis accepted a value
 //!   the caller wrote, and is not an earlier call's output left where that
@@ -36,14 +37,15 @@
 //! The list must be empty. A loop bound the allocator left in `rdx` is tested
 //! and dead at the call after it, and a call that already passes its first
 //! arguments has no gap for it to fill: over decbench x86-64 O0/O2/O2-noinline
-//! extending such lists gained 25 arguments and invented 16 (`signal(13,h,v2)`
-//! from `lea 0x80(%rsp),%rdx` bounding a fill loop), where the empty lists
-//! gained 56 arguments at 52 calls and invented none.
+//! (all GCC 11) extending such lists gained 25 arguments and invented 16
+//! (`signal(13,h,v2)` from `lea 0x80(%rsp),%rdx` bounding a fill loop), where
+//! the empty lists gained 56 arguments at 52 calls and invented none. GCC 11
+//! hides the clang pattern: over generated clang-12 and clang-14 -O2 callers
+//! that test more loaded values than they pass, the empty lists invent
+//! arguments at 36 to 43 of 132 calls (`imp0(v1)` for `long imp0(void)`).
 //!
-//! The rule serves x86-64 ([`applies_to`]). GCC and LLVM allocate a scratch
-//! value to `rax`, `rcx` or `rdx` before `rsi` and `rdi`, so a value only
-//! tested rarely sits in the first argument register; on AArch64 and ARM they
-//! allocate from `x0` and `r0` up.
+//! The rule serves x86-64 only ([`applies_to`]): AArch64 and ARM compilers
+//! allocate a scratch value from `x0` and `r0` up, where it would invent more.
 //!
 //! An incoming register the caller forwards untouched proves nothing, every
 //! call made before the register is reused carrying it, so it stays
@@ -72,9 +74,9 @@ const MAX_ROOT_STEPS: usize = 16;
 /// A call that recovered no argument, captured with the trials it may take.
 pub struct PendingImportArg(PendingReadArg);
 
-/// Whether `archid` names an x86-64 language, the target the rule serves: GCC
-/// and LLVM give a scratch value `rax`, `rcx` or `rdx` before `rsi` and `rdi`,
-/// where AArch64 and ARM allocate from the first argument register up.
+/// Whether `archid` names an x86-64 language, the only target the rule
+/// serves: AArch64 and ARM compilers allocate a scratch value from the first
+/// argument register up.
 pub fn applies_to(archid: &str) -> bool {
     archid.starts_with("x86:LE:64:")
 }

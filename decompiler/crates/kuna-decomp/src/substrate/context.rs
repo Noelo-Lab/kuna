@@ -1774,7 +1774,7 @@ impl ArchContext {
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
             copied_const: true,
-            import_tested_arg: true,
+            import_tested_arg: false,
             frame_record_kept: false,
             // (kuna) `option bejoin`; the real value is copied from the engine
             // Architecture in `build_arch_handle`.

@@ -1099,10 +1099,16 @@ default callee-first `decompile-all` its PLT entry gains the `double` return
 through the GOT, so that prototype says nothing about the import's result, and
 a caller that moves `xmm0` whole would keep the read unassigned. Its calls take
 the guard whatever the ledger holds (`Architecture::loader_call_imports`), as
-in a single-function decompile, which connects the result, also where the
-caller keeps it as integer bits; one that reads only the slot then prints the
-conversion from the guard's temporary, `v1 = (double)difftime(..)`, as a
-single-function decompile always has. A
+in a single-function decompile, which connects the result. A read only this
+case connects (`import_float_output`) is noted on the caller
+(`Funcdata::kuna_note_import_float_read`), and `voidret` never files it as a
+reader that refuses the stub's float (chapter 04): SQLite's
+`ieee754func_to_blob` keeps the double's bits as an integer (`movq
+%xmm0,%rax; bswap %rax`), and its refusal would withdraw the stub's `double`
+and leave every caller of `sqlite3_value_double` reading a `void` function.
+Such a caller prints the bits through a union, `((union { double from;
+unsigned long long to; }){ .from = sqlite3_value_double(*a2) }).to`, as a
+caller that reads the slot alone does. A
 `decompile-all` with `protoorder off` and a call through a PE import's IAT slot
 or a function pointer have no ledger entry for the callee, and connect the
 result. A tail call to a callee the run recovered or states returning a

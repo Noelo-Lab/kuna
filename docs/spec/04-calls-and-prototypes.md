@@ -3136,9 +3136,10 @@ classified:
   other reader of the walk see every push as a read. `off` counts every push
   again.
 - **Tested import argument** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_importtestedarg.rs (capture)`,
-  `importtestedarg`, x86-64): an import's PLT stub has no body to read, so a
-  call to an undeclared import whose list came out empty takes the leading
-  argument registers the caller loads, tests and passes (§4.4).
+  `importtestedarg`, x86-64, default off): an import's PLT stub has no body to
+  read, so a call to an undeclared import whose list came out empty takes the
+  leading argument registers the caller loads, tests and passes (§4.4). It can
+  invent arguments, since a compiler also tests a value where it sits.
 - **Callee-read float argument** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleefloatreads.rs (read_width)`, always on):
   the callee-read argument rule above leaves floating-point registers alone, and
   this rule takes them on narrower evidence. A trial at the low end of a model
@@ -9392,7 +9393,7 @@ option off, upstream's refusal applies.
 
 ### (kuna) `importtestedarg` — an argument an undeclared import takes that the caller also tests
 
-(kuna) `importtestedarg` (default on for x86-64, inert elsewhere,
+(kuna) `importtestedarg` (default off; x86-64 only, inert elsewhere,
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_importtestedarg.rs (extend_pending)`)
 keeps the arguments of a call to an ELF import with no declared prototype when
 the caller also tests them. gcc -O2 findutils `pred_newer` loads the two
@@ -9403,11 +9404,17 @@ the values too, and with nothing active behind them they end the list:
 `calleearitybody`), but a PLT stub is one jump through the GOT and reads
 nothing, and with no declared prototype nothing else speaks for the import.
 
-The caller's code does. A compiler calls an import through a stub it cannot
-see past, so it keeps nothing in an argument register across the call; a value
-it wrote there either is passed or is a leftover whose last use came before the
-call. And it tests a value it does not pass where the value already is. So at a
-direct `CALL` whose callee is in `Architecture::loader_call_imports`, with no
+The caller's code is the only evidence left, and it does not prove the value
+is passed. A compiler calls an import through a stub it cannot see past, so a
+value it wrote into an argument register is passed or is a leftover whose last
+use came before the call, and a leftover that was only tested looks the same
+as an argument that was also tested. GCC tests a global flag in the first
+argument register, `mov flag(%rip),%edi; test %edi,%edi`, right before `call
+g_io_error_quark@plt` (Ubuntu 22.04 `/usr/bin/gio`) and `call
+BIO_ADDR_new@plt` (`/usr/bin/openssl`), and clang compares a value it loaded
+over its dead pointer register, `mov (%rdi),%rdi`, before `call rand@plt`; all
+three callees take no argument. So the option is off by default. Turned on, at
+a direct `CALL` whose callee is in `Architecture::loader_call_imports`, with no
 locked input and no `...`, whose input list came out empty once every other
 rule settled it, the leading run of general register trials is kept while each
 trial:
@@ -9437,18 +9444,22 @@ slots the positional rules count is shortened. Extending a list that already
 has arguments was measured and rejected: over decbench x86-64 O0, O2 and
 O2-noinline it gained 25 arguments and invented 16, as a loop bound GCC left in
 `rdx` (`lea 0x80(%rsp),%rdx` bounding a fill loop) read as a third argument of
-`signal`. The empty-list rule over the same corpus (696 binaries, 207,136
-functions) restores 56 arguments at 52 calls against DWARF prototypes and
-invents none; calls to declared imports are unchanged.
+`signal`. Measured against DWARF and header prototypes, the empty-list rule
+restores 56 arguments at 52 calls over that corpus (696 binaries, 207,136
+functions, all GCC 11) and invents none, but over generated clang-12 and
+clang-14 -O2 callers that test more loaded values than they pass it invents
+arguments at 36 to 43 of 132 calls per build (`imp0(v1)` for `long
+imp0(void)`), and on the
+Ubuntu binaries above it invents the arguments shown. Calls to declared imports
+never change.
 
-The rule serves x86-64 (`kuna_importtestedarg.rs (applies_to)`, read when the
-architecture builds its context). GCC and LLVM give a value only tested to
-`rax`, `rcx` or `rdx` before `rsi` and `rdi`, so one rarely sits in the first
-argument registers; on AArch64 and ARM they allocate from `x0` and `r0` up. A
-call through a `-fno-plt` GOT slot (`call *elapsed@GOTPCREL(%rip)`) is a
-`CALLIND` and is left alone, as is the caller's own incoming register forwarded
-untouched (`passthrough`'s), a value also stored, returned or passed elsewhere,
-and a register behind a gap. With the option off, upstream's refusal applies.
+The rule serves x86-64 only (`kuna_importtestedarg.rs (applies_to)`, read when
+the architecture builds its context): on AArch64 and ARM compilers allocate a
+test-only value from `x0` and `r0` up, where it would invent more. A call
+through a `-fno-plt` GOT slot (`call *elapsed@GOTPCREL(%rip)`) is a `CALLIND`
+and is left alone, as is the caller's own incoming register forwarded untouched
+(`passthrough`'s), a value also stored, returned or passed elsewhere, and a
+register behind a gap. With the option off, upstream's refusal applies.
 
 ### (kuna) `varargsave` — the System V variadic register-save prologue
 
@@ -11561,7 +11572,13 @@ tail-calling a complex-double `cboth`, recovered as a 16-byte join, returns
 float holds a float, and a call that writes more of the register than its
 callee returns says nothing (`kuna_voidret.rs (wider_than_return)`): `q0`, read
 whole after a call that returns a `double` in `d0`, is the caller keeping the
-register. Each of these filed a function whose redo printed the same float
+register. Nor does a read of an x86-64 ELF import's result that only the
+import case of `calloverlap`'s output guard connects
+(`Funcdata::kuna_import_float_read`, chapter 03): without that case the read
+was unassigned and filed nothing, and the stub's float is what its callers
+read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps the bits
+of `sqlite3_value_double`'s result, no longer turns the stub `void` for every
+other caller. Each of these filed a function whose redo printed the same float
 again. On AArch64 glibc libm, 19 such redos, one of them the 1-second
 `__kernel_standard`, made `decompile-all` 10 to 17% slower once doubles stopped
 returning `q0` (`kuna_zerofillreturn.rs`).

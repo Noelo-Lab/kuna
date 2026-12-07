@@ -1,8 +1,10 @@
-//! A call to an undeclared ELF import passes the arguments its caller loads,
-//! tests and hands it (`importtestedarg`), and in the default callee-first
-//! `decompile-all` the `double` it returns reaches a caller that moves `xmm0`
-//! whole (`movapd %xmm0,%xmm1`), as in a single-function decompile. The
-//! fixture's controls keep their empty lists. The stage test
+//! In the default callee-first `decompile-all`, the `double` an undeclared ELF
+//! import returns reaches a caller that moves `xmm0` whole (`movapd
+//! %xmm0,%xmm1`, `movq %xmm0,%rax`), as in a single-function decompile, and a
+//! caller that keeps the double's bits as an integer leaves the PLT stub
+//! returning `double`. With `--option importtestedarg on`, a call to such an
+//! import also passes the arguments its caller loads, tests and hands it, and
+//! the fixture's controls keep their empty lists. The stage test
 //! `tests/stages/kuna-importtestedarg.xml` covers the single-function side.
 use crate::common;
 
@@ -16,8 +18,23 @@ fn decompile_all(extra: &[&str]) -> String {
 }
 
 #[test]
-fn an_undeclared_import_takes_the_values_its_caller_tests() {
-    let on = decompile_all(&[]);
+fn an_import_result_read_whole_is_connected_and_keeps_its_type() {
+    let out = decompile_all(&[]);
+    assert!(out.contains("return (double)v1 + elapsed();"), "the result stays connected:\n{out}");
+    assert!(out.contains("double dval(void)"), "{out}");
+    assert!(!out.contains("void dval(void)"), "{out}");
+    let pun = "((union { double from; unsigned long long to; }){ .from = dval() }).to;";
+    assert_eq!(out.matches(pun).count(), 2, "{out}");
+    assert!(!out.contains("    dval();"), "{out}");
+}
+
+#[test]
+fn importtestedarg_passes_the_values_a_caller_tests() {
+    let off = decompile_all(&[]);
+    assert_eq!(off.matches("elapsed();").count(), 3, "off by default:\n{off}");
+    assert!(off.contains("    ext1(); // tail-call"), "{off}");
+
+    let on = decompile_all(&["--option", "importtestedarg", "on"]);
     assert_eq!(on.matches("return 0.0 < elapsed(v1,v2);").count(), 2, "{on}");
     assert!(on.contains("return (double)v1 + elapsed(v2,v3);"), "{on}");
     assert!(on.contains("ext1(((long *)a0)[1]); // tail-call"), "{on}");
@@ -27,9 +44,4 @@ fn an_undeclared_import_takes_the_values_its_caller_tests() {
     assert_eq!(on.matches("ext0(").count(), 5, "{on}");
     assert_eq!(on.matches("ext2(").count(), on.matches("ext2();").count() + 1, "{on}");
     assert!(on.contains("return ext1(); // tail-call"), "{on}");
-
-    let off = decompile_all(&["--option", "importtestedarg", "off"]);
-    assert_eq!(off.matches("elapsed();").count(), 3, "{off}");
-    assert!(off.contains("return (double)v1 + elapsed();"), "the result stays connected:\n{off}");
-    assert!(off.contains("    ext1(); // tail-call"), "{off}");
 }

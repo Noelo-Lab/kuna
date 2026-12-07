@@ -3198,10 +3198,10 @@ copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
 serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.
 
 ### `importtestedarg_x64.so` — undeclared imports whose arguments the caller also tests
-`importtestedarg_x64.so` (14008 bytes, SHA-256
-`f250fe73c502c369b7b6c010b3b347fd077c59b0e80c07567f6507f3c5d2db72`), from `importtestedarg_x64.s`
+`importtestedarg_x64.so` (14312 bytes, SHA-256
+`58fca73ed42819ea2d81aa7f357d5a990ea49364d1f8c28f390cb84212491382`), from `importtestedarg_x64.s`
 (GNU as and ld 2.38, `as importtestedarg_x64.s -o t.o && ld -shared t.o -o importtestedarg_x64.so`),
-calls the undefined `elapsed`, `ext0`, `ext1` and `ext2` through the PLT. `newer` is clang -O2's
+calls the undefined `elapsed`, `ext0`, `ext1`, `ext2` and `dval` through the PLT. `newer` is clang -O2's
 code for `if (s[0] == r[0] && s[1] == r[1]) return 0; return elapsed(s[0], r[0]) > 0.0;`: both
 values are loaded into `rdi` and `rsi`, compared, and passed. `zeroed` clears `eax` before the
 same compare, `single` tests a field in `rdi` and tail-calls `ext1` with it, and `later` moves
@@ -3209,6 +3209,8 @@ same compare, `single` tests a field in `rdi` and tail-calls `ext1` with it, and
 `stored` also stores the value to a global, `returned` also returns it, `other` loads it into
 `rdi` and calls `ext0` on one path and tail-calls `ext1` on the other, `incoming` tests the
 caller's own `rdi`, and `gap` tests a loaded `rsi` while `rdi` still holds the caller's argument.
+`half` multiplies `dval`'s `double` by 0.5, `bits` byte-swaps its bits (`movq %xmm0,%rax; bswap
+%rax`), and `magnitude` joins them with integer bits in `xmm0` before clearing the sign bit.
 The `.s` names itself with `.file`, so two builds give the same bytes. Used by
 `tests/stages/kuna-importtestedarg.xml` and `kuna-cli/tests/import_tested_args.rs`.
 
