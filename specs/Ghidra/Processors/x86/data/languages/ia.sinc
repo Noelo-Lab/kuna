@@ -955,6 +955,23 @@ evexDisp8N: offs is evexD8Type=0 & evexBType=1 & evexB=0 & evexL=0       [ offs 
 evexDisp8N: offs is evexD8Type=0 & evexBType=1 & evexB=0 & evexL=1       [ offs = 4; evexDisp8=offs; ] { export *[const]:1 offs; }
 evexDisp8N: offs is evexD8Type=0 & evexBType=1 & evexB=0 & evexL=2       [ offs = 5; evexDisp8=offs; ] { export *[const]:1 offs; }
 
+# AVX512-FP16 forms broadcast a 16-bit element, so N is 2 under EVEX.b. Their evexTType keeps evexBType as its
+# low bit, so without EVEX.b the Full and Half rows above apply.
+# A broadcast operand reads evexDisp8N twice, and the first read sets evexTType's top three bits to log2(N).
+# Every row must give the same N when read again; the last two rows serve the Quarter re-reads.
+# TupleType                 | evexTType | N (b=0, VL=128/256/512) | N (b=1)
+# Full, 16-bit broadcast    |     2     |     16 / 32 / 64        |    2
+# Half, 16-bit broadcast    |     3     |      8 / 16 / 32        |    2
+# Quarter, 16-bit broadcast |     6     |      4 /  8 / 16        |    2
+evexDisp8N: offs is evexD8Type=0 & evexTType=2 & evexB=1 & rexWprefix=0  [ offs = 1; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=3 & evexB=1 & rexWprefix=0  [ offs = 1; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=1 & rexWprefix=0  [ offs = 1; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=0 & evexL=0       [ offs = 2; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=0 & evexL=1       [ offs = 3; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=0 & evexL=2       [ offs = 4; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=4 & evexB=0 & evexL=0       [ offs = 2; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=8 & evexB=0 & evexL=2       [ offs = 4; evexDisp8=offs; ] { export *[const]:1 offs; }
+
 # Table 2-35:
 # TupleType       | InputSize | EVEX.W | N (VL=128) | N (VL=256) | N (VL=512) | evexTType
 # Full Mem        |     N/A   |   N/A  |     16     |     32     |     64     | 0
@@ -1512,7 +1529,7 @@ check_Rmr32_dest:	is rexBprefix=1 & r32_x & r64_x 	{ r64_x = zext(r32_x); }
 check_rm32_dest:	is mod=3 & check_Rmr32_dest		{ build check_Rmr32_dest; }
 check_EAX_dest:		is epsilon									{ RAX = zext(EAX); }
 check_EDX_dest:     is epsilon                                  { RDX = zext(EDX); }   
-check_vexVVVV_r32_dest: is bit64=1 & vexVVVV_r64 & vexVVVV_r32  { vexVVVV_r64 = zext(vexVVVV_r32);}
+check_vexVVVV_r32_dest: is vexVVVV_r64 & vexVVVV_r32  { vexVVVV_r64 = zext(vexVVVV_r32);}
 @else 
 check_Reg32_dest:	is epsilon	{ }
 check_Rmr32_dest:	is epsilon	{ }
