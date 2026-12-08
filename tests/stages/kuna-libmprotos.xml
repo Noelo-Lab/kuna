@@ -17,6 +17,9 @@
     found only on a later pass, after dead-code removal took the PIECE that
     widened the result, and it used to read the caller's own a0. The result is
     now collected as a write of xmm0 again, so the argument is the result.
+    The overflowed call on the ERANGE path is passed the result as well, as
+    after an undeclared exp: the move reloading a from r14 is dead code by
+    then, and no assertion pins that call.
 
     Stage: P1 library prototypes (load time) and P3 heritage. One pass over
     three images built from the same source, x86-64, i386 and AArch64.

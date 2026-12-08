@@ -272,7 +272,11 @@ range lies inside one of them (`kuna_maskedcallout.rs (reads_within)`). `guard`
 widens each once more, the read takes the result, and the widening folds away.
 A read of the upper bytes would keep the `PIECE` alive as a 16-byte local
 (`memcpy(&v[4],&v,0xc)` after a `cosf` in openal), so such a range is left as
-upstream leaves it, skipping every masked Varnode.
+upstream leaves it, skipping every masked Varnode. The read then sees the
+result as it sees an undeclared call's. A move into the register that dead
+code removed between the call and the read stays lost either way: where the
+caller reloads its own `xmm0` before a call that is not the tail call, that
+call is passed the result.
 
 **Heritage's own reads.** Upstream gives each input slot of a new MULTIEQUAL,
 the input of each call or store guard INDIRECT, and the input of each persist

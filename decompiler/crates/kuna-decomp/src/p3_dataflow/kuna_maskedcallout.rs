@@ -14,7 +14,9 @@
 //! range lies inside such a result's storage, the masked results are collected
 //! again: `guard` widens each a second time, the read takes the result, and the
 //! widening folds away. A read of the upper bytes would keep the `PIECE` alive
-//! as a 16-byte local, so such a range is left as upstream leaves it.
+//! as a 16-byte local, so such a range is left as upstream leaves it. A move
+//! into the register that dead code removed before the read is still lost, as
+//! it is after an undeclared call.
 
 use crate::context::VarnodeId;
 use crate::funcdata::Funcdata;
