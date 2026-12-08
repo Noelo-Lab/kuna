@@ -128,6 +128,13 @@ began to ignore VEX.B, EVEX.B, EVEX.R' and bit 3 of vvvv, to reject EVEX.V'=0,
 and the is4 register began to ignore imm8[7] there. Ghidra 12.1's C++
 `sleigh_opt` reproduces the previous three digests on the previous sources, and
 it and `slacomp` produce the same three new digests.
+They were regenerated again when the gathers, scatters and gather prefetches
+began to index with the vector register SIB.index and EVEX.V' name, to pass their
+address to the user-op and to print their element size, the EVEX gathers and
+scatters began to clear their opmask, and the qword-index forms began to decode
+outside 64-bit mode. Ghidra 12.1's C++ `sleigh_opt` reproduces the previous
+three digests on the previous sources, and it and `slacomp` produce the same
+three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four

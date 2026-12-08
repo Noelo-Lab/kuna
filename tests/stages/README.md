@@ -1028,6 +1028,12 @@ writeup, not here.
 
 | `kuna-x86-high-bits-ignored-compat32.xml` | Authored x86-64 compatibility-mode VEX/EVEX forms with B, R', vvvv bit 3, is4 bit 7 or V' set | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` VEX.B, EVEX.B and EVEX.R' no longer select R9D, `[R9D]`, ZMM11 or ZMM17, vvvv bit 3 no longer selects XMM10 or R10D, is4 bit 7 no longer selects XMM12, and EVEX.V'=0 is bad instruction data |
 
+| `kuna-x86-vsib-index.xml` | clang x86-64 `_mm256_i32gather_ps`, `_mm512_i32gather_ps` and `_mm256_i64gather_epi64`, and authored EVEX gathers, scatter and gather prefetch | S1 decode-table (x86 spec-fix, no option) | the VEX gathers printed `vgatherdps(0,mask)`, losing the base and index, and now pass `base + index * 4`; the EVEX gather indexed with a general register (`a0[v1]`, RAX for ZMM0) and now with the ZMM register; `[RDI + RDX*0x4]` for ZMM18 is `[RDI + ZMM18*0x4]`; scatters and prefetches print `dword ptr`/`qword ptr` instead of the vector width, and the YMM VPSCATTERDQ indexes with XMM2 instead of YMM2 |
+
+| `kuna-x86-vsib-index-32.xml` | clang i386 `_mm256_i64gather_epi64`, `_mm256_i64gather_ps` and `_mm512_i64scatter_pd` | S1 decode-table (x86 spec-fix, no option) | the qword-index VEX gathers and EVEX scatter were bad instruction data under `x86:LE:32:default` and now decode and pass `base + index * scale` |
+
+| `kuna-x86-vsib-index-compat32.xml` | The same bytes under `x86:LE:64:compat32` | S1 decode-table (x86 spec-fix, no option) | the qword-index VEX gathers were bad instruction data in compatibility mode and now decode and pass `base + index * scale` |
+
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
 | `gh1674-subpiece-shadow-wide-const.xml` | [Kuna #1674](https://github.com/Noelo-Lab/kuna/issues/1674) | P6 merge (cover intersection, partial copy shadow; no option) | a constant truncated by 8 or more bytes reads 0 instead of shifting a 64-bit offset by 64 or more bits, so the function decompiles in a build with overflow checks |

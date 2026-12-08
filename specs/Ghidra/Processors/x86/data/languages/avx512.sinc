@@ -9335,345 +9335,369 @@ define pcodeop vfpclassss_avx512dq ;
 # VGATHERDPS/VGATHERDPD 5-261 PAGE 2085 LINE 107357
 # WARNING: did not recognize qualifier /vsib for "VGATHERDPS xmm1 {k1}, vm32x"
 define pcodeop vgatherdps_avx512vl ;
-:VGATHERDPS XmmReg1^XmmOpMask32, m32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x92; (XmmReg1 & ZmmReg1 & XmmOpMask32) ... & m32
+:VGATHERDPS XmmReg1^XmmOpMask32, d_vm32x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x92; (XmmReg1 & ZmmReg1 & XmmOpMask32 & evexOpmask) ... & d_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vgatherdps_avx512vl( m32 );
+	XmmResult = vgatherdps_avx512vl( d_vm32x );
 	XmmMask = XmmReg1;
 	build XmmOpMask32;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERDPS/VGATHERDPD 5-261 PAGE 2085 LINE 107359
 # WARNING: did not recognize qualifier /vsib for "VGATHERDPS ymm1 {k1}, vm32y"
-:VGATHERDPS YmmReg1^YmmOpMask32, m32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x92; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & m32
+:VGATHERDPS YmmReg1^YmmOpMask32, d_vm32y  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x92; (YmmReg1 & ZmmReg1 & YmmOpMask32 & evexOpmask) ... & d_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vgatherdps_avx512vl( m32 );
+	YmmResult = vgatherdps_avx512vl( d_vm32y );
 	YmmMask = YmmReg1;
 	build YmmOpMask32;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERDPS/VGATHERDPD 5-261 PAGE 2085 LINE 107361
 # WARNING: did not recognize qualifier /vsib for "VGATHERDPS zmm1 {k1}, vm32z"
 define pcodeop vgatherdps_avx512f ;
-:VGATHERDPS ZmmReg1^ZmmOpMask32, m32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x92; (ZmmReg1 & ZmmOpMask32) ... & m32
+:VGATHERDPS ZmmReg1^ZmmOpMask32, d_vm32z  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x92; (ZmmReg1 & ZmmOpMask32 & evexOpmask) ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vgatherdps_avx512f( m32 );
+	ZmmResult = vgatherdps_avx512f( d_vm32z );
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask32;
 	ZmmReg1 = ZmmResult;
+	evexOpmask = 0;
 }
 
 # VGATHERDPS/VGATHERDPD 5-261 PAGE 2085 LINE 107363
 # WARNING: did not recognize qualifier /vsib for "VGATHERDPD xmm1 {k1}, vm32x"
 define pcodeop vgatherdpd_avx512vl ;
-:VGATHERDPD XmmReg1^XmmOpMask64, m32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x92; (XmmReg1 & ZmmReg1 & XmmOpMask64) ... & m32
+:VGATHERDPD XmmReg1^XmmOpMask64, q_vm32x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x92; (XmmReg1 & ZmmReg1 & XmmOpMask64 & evexOpmask) ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vgatherdpd_avx512vl( m32 );
+	XmmResult = vgatherdpd_avx512vl( q_vm32x );
 	XmmMask = XmmReg1;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERDPS/VGATHERDPD 5-261 PAGE 2085 LINE 107366
 # WARNING: did not recognize qualifier /vsib for "VGATHERDPD ymm1 {k1}, vm32x"
-:VGATHERDPD YmmReg1^YmmOpMask64, m32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x92; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & m32
+:VGATHERDPD YmmReg1^YmmOpMask64, q_vm32x  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x92; (YmmReg1 & ZmmReg1 & YmmOpMask64 & evexOpmask) ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vgatherdpd_avx512vl( m32 );
+	YmmResult = vgatherdpd_avx512vl( q_vm32x );
 	YmmMask = YmmReg1;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERDPS/VGATHERDPD 5-261 PAGE 2085 LINE 107369
 # WARNING: did not recognize qualifier /vsib for "VGATHERDPD zmm1 {k1}, vm32y"
 define pcodeop vgatherdpd_avx512f ;
-:VGATHERDPD ZmmReg1^ZmmOpMask64, m32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x92; (ZmmReg1 & ZmmOpMask64) ... & m32
+:VGATHERDPD ZmmReg1^ZmmOpMask64, q_vm32y  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x92; (ZmmReg1 & ZmmOpMask64 & evexOpmask) ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vgatherdpd_avx512f( m32 );
+	ZmmResult = vgatherdpd_avx512f( q_vm32y );
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask64;
 	ZmmReg1 = ZmmResult;
+	evexOpmask = 0;
 }
 
 # VGATHERPF0DPS/VGATHERPF0QPS/VGATHERPF0DPD/VGATHERPF0QPD 5-264 PAGE 2088 LINE 107497
 define pcodeop vgatherpf0dps_avx512pf ;
-:VGATHERPF0DPS z_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=1 ... & z_vm32z
+:VGATHERPF0DPS d_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=1 ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf0dps_avx512pf( z_vm32z, ZmmOpMask );
+	vgatherpf0dps_avx512pf( d_vm32z, ZmmOpMask );
 }
 
 # VGATHERPF0DPS/VGATHERPF0QPS/VGATHERPF0DPD/VGATHERPF0QPD 5-264 PAGE 2088 LINE 107500
 define pcodeop vgatherpf0qps_avx512pf ;
-:VGATHERPF0QPS z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=1 ... & z_vm64z
+:VGATHERPF0QPS d_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=1 ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf0qps_avx512pf( z_vm64z, ZmmOpMask );
+	vgatherpf0qps_avx512pf( d_vm64z, ZmmOpMask );
 }
 
 # VGATHERPF0DPS/VGATHERPF0QPS/VGATHERPF0DPD/VGATHERPF0QPD 5-264 PAGE 2088 LINE 107503
 define pcodeop vgatherpf0dpd_avx512pf ;
-:VGATHERPF0DPD y_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=1 ... & y_vm32y
+:VGATHERPF0DPD q_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=1 ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf0dpd_avx512pf( y_vm32y, YmmOpMask );
+	vgatherpf0dpd_avx512pf( q_vm32y, YmmOpMask );
 }
 
 # VGATHERPF0DPS/VGATHERPF0QPS/VGATHERPF0DPD/VGATHERPF0QPD 5-264 PAGE 2088 LINE 107506
 define pcodeop vgatherpf0qpd_avx512pf ;
-:VGATHERPF0QPD z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=1 ... & z_vm64z
+:VGATHERPF0QPD q_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=1 ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf0qpd_avx512pf( z_vm64z, ZmmOpMask );
+	vgatherpf0qpd_avx512pf( q_vm64z, ZmmOpMask );
 }
 
 # VGATHERPF1DPS/VGATHERPF1QPS/VGATHERPF1DPD/VGATHERPF1QPD 5-267 PAGE 2091 LINE 107620
 define pcodeop vgatherpf1dps_avx512pf ;
-:VGATHERPF1DPS z_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=2 ... & z_vm32z
+:VGATHERPF1DPS d_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=2 ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf1dps_avx512pf( z_vm32z, ZmmOpMask );
+	vgatherpf1dps_avx512pf( d_vm32z, ZmmOpMask );
 }
 
 # VGATHERPF1DPS/VGATHERPF1QPS/VGATHERPF1DPD/VGATHERPF1QPD 5-267 PAGE 2091 LINE 107623
 define pcodeop vgatherpf1qps_avx512pf ;
-:VGATHERPF1QPS z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=2 ... & z_vm64z
+:VGATHERPF1QPS d_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=2 ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf1qps_avx512pf( z_vm64z, ZmmOpMask );
+	vgatherpf1qps_avx512pf( d_vm64z, ZmmOpMask );
 }
 
 # VGATHERPF1DPS/VGATHERPF1QPS/VGATHERPF1DPD/VGATHERPF1QPD 5-267 PAGE 2091 LINE 107626
 define pcodeop vgatherpf1dpd_avx512pf ;
-:VGATHERPF1DPD y_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=2 ... & y_vm32y
+:VGATHERPF1DPD q_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=2 ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf1dpd_avx512pf( y_vm32y, YmmOpMask );
+	vgatherpf1dpd_avx512pf( q_vm32y, YmmOpMask );
 }
 
 # VGATHERPF1DPS/VGATHERPF1QPS/VGATHERPF1DPD/VGATHERPF1QPD 5-267 PAGE 2091 LINE 107629
 define pcodeop vgatherpf1qpd_avx512pf ;
-:VGATHERPF1QPD z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=2 ... & z_vm64z
+:VGATHERPF1QPD q_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=2 ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vgatherpf1qpd_avx512pf( z_vm64z, ZmmOpMask );
+	vgatherpf1qpd_avx512pf( q_vm64z, ZmmOpMask );
 }
 
 # VGATHERQPS/VGATHERQPD 5-270 PAGE 2094 LINE 107742
 # WARNING: did not recognize qualifier /vsib for "VGATHERQPS xmm1 {k1}, vm64x"
 define pcodeop vgatherqps_avx512vl ;
-:VGATHERQPS XmmReg1^XmmOpMask64, m64  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x93; (XmmReg1 & ZmmReg1 & XmmOpMask64) ... & m64
+:VGATHERQPS XmmReg1^XmmOpMask64, d_vm64x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x93; (XmmReg1 & ZmmReg1 & XmmOpMask64 & evexOpmask) ... & d_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vgatherqps_avx512vl( m64 );
+	XmmResult = vgatherqps_avx512vl( d_vm64x );
 	XmmMask = XmmReg1;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERQPS/VGATHERQPD 5-270 PAGE 2094 LINE 107745
 # WARNING: did not recognize qualifier /vsib for "VGATHERQPS xmm1 {k1}, vm64y"
-:VGATHERQPS XmmReg1^XmmOpMask64, m64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x93; (XmmReg1 & ZmmReg1 & XmmOpMask64) ... & m64
+:VGATHERQPS XmmReg1^XmmOpMask64, d_vm64y  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x93; (XmmReg1 & ZmmReg1 & XmmOpMask64 & evexOpmask) ... & d_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vgatherqps_avx512vl( m64 );
+	XmmResult = vgatherqps_avx512vl( d_vm64y );
 	XmmMask = XmmReg1;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERQPS/VGATHERQPD 5-270 PAGE 2094 LINE 107748
 # WARNING: did not recognize qualifier /vsib for "VGATHERQPS ymm1 {k1}, vm64z"
 define pcodeop vgatherqps_avx512f ;
-:VGATHERQPS YmmReg1^YmmOpMask64, m64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x93; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & m64
+:VGATHERQPS YmmReg1^YmmOpMask64, d_vm64z  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x93; (YmmReg1 & ZmmReg1 & YmmOpMask64 & evexOpmask) ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vgatherqps_avx512f( m64 );
+	YmmResult = vgatherqps_avx512f( d_vm64z );
 	YmmMask = YmmReg1;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERQPS/VGATHERQPD 5-270 PAGE 2094 LINE 107751
 # WARNING: did not recognize qualifier /vsib for "VGATHERQPD xmm1 {k1}, vm64x"
 define pcodeop vgatherqpd_avx512vl ;
-:VGATHERQPD XmmReg1^XmmOpMask64, m64  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x93; (XmmReg1 & ZmmReg1 & XmmOpMask64) ... & m64
+:VGATHERQPD XmmReg1^XmmOpMask64, q_vm64x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x93; (XmmReg1 & ZmmReg1 & XmmOpMask64 & evexOpmask) ... & q_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vgatherqpd_avx512vl( m64 );
+	XmmResult = vgatherqpd_avx512vl( q_vm64x );
 	XmmMask = XmmReg1;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERQPS/VGATHERQPD 5-270 PAGE 2094 LINE 107753
 # WARNING: did not recognize qualifier /vsib for "VGATHERQPD ymm1 {k1}, vm64y"
-:VGATHERQPD YmmReg1^YmmOpMask64, m64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x93; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & m64
+:VGATHERQPD YmmReg1^YmmOpMask64, q_vm64y  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x93; (YmmReg1 & ZmmReg1 & YmmOpMask64 & evexOpmask) ... & q_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vgatherqpd_avx512vl( m64 );
+	YmmResult = vgatherqpd_avx512vl( q_vm64y );
 	YmmMask = YmmReg1;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VGATHERQPS/VGATHERQPD 5-270 PAGE 2094 LINE 107755
 # WARNING: did not recognize qualifier /vsib for "VGATHERQPD zmm1 {k1}, vm64z"
 define pcodeop vgatherqpd_avx512f ;
-:VGATHERQPD ZmmReg1^ZmmOpMask64, m64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x93; (ZmmReg1 & ZmmOpMask64) ... & m64
+:VGATHERQPD ZmmReg1^ZmmOpMask64, q_vm64z  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x93; (ZmmReg1 & ZmmOpMask64 & evexOpmask) ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vgatherqpd_avx512f( m64 );
+	ZmmResult = vgatherqpd_avx512f( q_vm64z );
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask64;
 	ZmmReg1 = ZmmResult;
+	evexOpmask = 0;
 }
 
 # VPGATHERDD/VPGATHERDQ 5-277 PAGE 2101 LINE 108099
 # WARNING: did not recognize qualifier /vsib for "VPGATHERDD xmm1 {k1}, vm32x"
 define pcodeop vpgatherdd_avx512vl ;
-:VPGATHERDD XmmReg1^XmmOpMask32, m32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x90; (XmmReg1 & ZmmReg1 & XmmOpMask32) ... & m32
+:VPGATHERDD XmmReg1^XmmOpMask32, d_vm32x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x90; (XmmReg1 & ZmmReg1 & XmmOpMask32 & evexOpmask) ... & d_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpgatherdd_avx512vl( m32 );
+	XmmResult = vpgatherdd_avx512vl( d_vm32x );
 	XmmMask = XmmReg1;
 	build XmmOpMask32;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERDD/VPGATHERDQ 5-277 PAGE 2101 LINE 108101
 # WARNING: did not recognize qualifier /vsib for "VPGATHERDD ymm1 {k1}, vm32y"
-:VPGATHERDD YmmReg1^YmmOpMask32, m32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x90; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & m32
+:VPGATHERDD YmmReg1^YmmOpMask32, d_vm32y  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x90; (YmmReg1 & ZmmReg1 & YmmOpMask32 & evexOpmask) ... & d_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpgatherdd_avx512vl( m32 );
+	YmmResult = vpgatherdd_avx512vl( d_vm32y );
 	YmmMask = YmmReg1;
 	build YmmOpMask32;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERDD/VPGATHERDQ 5-277 PAGE 2101 LINE 108103
 # WARNING: did not recognize qualifier /vsib for "VPGATHERDD zmm1 {k1}, vm32z"
 define pcodeop vpgatherdd_avx512f ;
-:VPGATHERDD ZmmReg1^ZmmOpMask32, m32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x90; (ZmmReg1 & ZmmOpMask32) ... & m32
+:VPGATHERDD ZmmReg1^ZmmOpMask32, d_vm32z  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x90; (ZmmReg1 & ZmmOpMask32 & evexOpmask) ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpgatherdd_avx512f( m32 );
+	ZmmResult = vpgatherdd_avx512f( d_vm32z );
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask32;
 	ZmmReg1 = ZmmResult;
+	evexOpmask = 0;
 }
 
 # VPGATHERDD/VPGATHERDQ 5-277 PAGE 2101 LINE 108105
 # WARNING: did not recognize qualifier /vsib for "VPGATHERDQ xmm1 {k1}, vm32x"
 define pcodeop vpgatherdq_avx512vl ;
-:VPGATHERDQ XmmReg1^XmmOpMask64, m32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x90; (XmmReg1 & ZmmReg1 & XmmOpMask64) ... & m32
+:VPGATHERDQ XmmReg1^XmmOpMask64, q_vm32x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x90; (XmmReg1 & ZmmReg1 & XmmOpMask64 & evexOpmask) ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpgatherdq_avx512vl( m32 );
+	XmmResult = vpgatherdq_avx512vl( q_vm32x );
 	XmmMask = XmmReg1;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERDD/VPGATHERDQ 5-277 PAGE 2101 LINE 108107
 # WARNING: did not recognize qualifier /vsib for "VPGATHERDQ ymm1 {k1}, vm32x"
-:VPGATHERDQ YmmReg1^YmmOpMask64, m32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x90; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & m32
+:VPGATHERDQ YmmReg1^YmmOpMask64, q_vm32x  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x90; (YmmReg1 & ZmmReg1 & YmmOpMask64 & evexOpmask) ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpgatherdq_avx512vl( m32 );
+	YmmResult = vpgatherdq_avx512vl( q_vm32x );
 	YmmMask = YmmReg1;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERDD/VPGATHERDQ 5-277 PAGE 2101 LINE 108109
 # WARNING: did not recognize qualifier /vsib for "VPGATHERDQ zmm1 {k1}, vm32y"
 define pcodeop vpgatherdq_avx512f ;
-:VPGATHERDQ ZmmReg1^ZmmOpMask64, m32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x90; (ZmmReg1 & ZmmOpMask64) ... & m32
+:VPGATHERDQ ZmmReg1^ZmmOpMask64, q_vm32y  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x90; (ZmmReg1 & ZmmOpMask64 & evexOpmask) ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpgatherdq_avx512f( m32 );
+	ZmmResult = vpgatherdq_avx512f( q_vm32y );
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask64;
 	ZmmReg1 = ZmmResult;
+	evexOpmask = 0;
 }
 
 # VPGATHERQD/VPGATHERQQ 5-285 PAGE 2109 LINE 108457
 # WARNING: did not recognize qualifier /vsib for "VPGATHERQD xmm1 {k1}, vm64x"
 define pcodeop vpgatherqd_avx512vl ;
-:VPGATHERQD XmmReg1^XmmOpMask32, m64  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x91; (XmmReg1 & ZmmReg1 & XmmOpMask32) ... & m64
+:VPGATHERQD XmmReg1^XmmOpMask32, d_vm64x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x91; (XmmReg1 & ZmmReg1 & XmmOpMask32 & evexOpmask) ... & d_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpgatherqd_avx512vl( m64 );
+	XmmResult = vpgatherqd_avx512vl( d_vm64x );
 	XmmMask = XmmReg1;
 	build XmmOpMask32;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERQD/VPGATHERQQ 5-285 PAGE 2109 LINE 108459
 # WARNING: did not recognize qualifier /vsib for "VPGATHERQD xmm1 {k1}, vm64y"
-:VPGATHERQD XmmReg1^XmmOpMask32, m64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x91; (XmmReg1 & ZmmReg1 & XmmOpMask32) ... & m64
+:VPGATHERQD XmmReg1^XmmOpMask32, d_vm64y  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x91; (XmmReg1 & ZmmReg1 & XmmOpMask32 & evexOpmask) ... & d_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpgatherqd_avx512vl( m64 );
+	XmmResult = vpgatherqd_avx512vl( d_vm64y );
 	XmmMask = XmmReg1;
 	build XmmOpMask32;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERQD/VPGATHERQQ 5-285 PAGE 2109 LINE 108461
 # WARNING: did not recognize qualifier /vsib for "VPGATHERQD ymm1 {k1}, vm64z"
 define pcodeop vpgatherqd_avx512f ;
-:VPGATHERQD YmmReg1^YmmOpMask32, m64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x91; (YmmReg1 & ZmmReg1 & YmmOpMask32) ... & m64
+:VPGATHERQD YmmReg1^YmmOpMask32, d_vm64z  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x91; (YmmReg1 & ZmmReg1 & YmmOpMask32 & evexOpmask) ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpgatherqd_avx512f( m64 );
+	YmmResult = vpgatherqd_avx512f( d_vm64z );
 	YmmMask = YmmReg1;
 	build YmmOpMask32;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERQD/VPGATHERQQ 5-285 PAGE 2109 LINE 108463
 # WARNING: did not recognize qualifier /vsib for "VPGATHERQQ xmm1 {k1}, vm64x"
 define pcodeop vpgatherqq_avx512vl ;
-:VPGATHERQQ XmmReg1^XmmOpMask64, m64  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x91; (XmmReg1 & ZmmReg1 & XmmOpMask64) ... & m64
+:VPGATHERQQ XmmReg1^XmmOpMask64, q_vm64x  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x91; (XmmReg1 & ZmmReg1 & XmmOpMask64 & evexOpmask) ... & q_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpgatherqq_avx512vl( m64 );
+	XmmResult = vpgatherqq_avx512vl( q_vm64x );
 	XmmMask = XmmReg1;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERQD/VPGATHERQQ 5-285 PAGE 2109 LINE 108465
 # WARNING: did not recognize qualifier /vsib for "VPGATHERQQ ymm1 {k1}, vm64y"
-:VPGATHERQQ YmmReg1^YmmOpMask64, m64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x91; (YmmReg1 & ZmmReg1 & YmmOpMask64) ... & m64
+:VPGATHERQQ YmmReg1^YmmOpMask64, q_vm64y  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x91; (YmmReg1 & ZmmReg1 & YmmOpMask64 & evexOpmask) ... & q_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpgatherqq_avx512vl( m64 );
+	YmmResult = vpgatherqq_avx512vl( q_vm64y );
 	YmmMask = YmmReg1;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
+	evexOpmask = 0;
 }
 
 # VPGATHERQD/VPGATHERQQ 5-285 PAGE 2109 LINE 108467
 # WARNING: did not recognize qualifier /vsib for "VPGATHERQQ zmm1 {k1}, vm64z"
 define pcodeop vpgatherqq_avx512f ;
-:VPGATHERQQ ZmmReg1^ZmmOpMask64, m64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x91; (ZmmReg1 & ZmmOpMask64) ... & m64
+:VPGATHERQQ ZmmReg1^ZmmOpMask64, q_vm64z  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) ; byte=0x91; (ZmmReg1 & ZmmOpMask64 & evexOpmask) ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpgatherqq_avx512f( m64 );
+	ZmmResult = vpgatherqq_avx512f( q_vm64z );
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask64;
 	ZmmReg1 = ZmmResult;
+	evexOpmask = 0;
 }
 
 # VGETEXPPD 5-288 PAGE 2112 LINE 108594
@@ -11994,116 +12018,114 @@ define pcodeop vprorq_avx512f ;
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116424
 define pcodeop vpscatterdd_avx512vl ;
-:VPSCATTERDD x_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0xA0; XmmReg1 ... & x_vm32x
+:VPSCATTERDD d_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA0; XmmReg1 ... & d_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdd_avx512vl( x_vm32x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterdd_avx512vl( d_vm32x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116426
-:VPSCATTERDD y_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0xA0; YmmReg1 ... & y_vm32y
+:VPSCATTERDD d_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA0; YmmReg1 ... & d_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdd_avx512vl( y_vm32y, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterdd_avx512vl( d_vm32y, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116428
 define pcodeop vpscatterdd_avx512f ;
-:VPSCATTERDD z_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xA0; ZmmReg1 ... & z_vm32z
+:VPSCATTERDD d_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask & evexOpmask; byte=0xA0; ZmmReg1 ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdd_avx512f( z_vm32z, ZmmOpMask, ZmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterdd_avx512f( d_vm32z, ZmmOpMask, ZmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116430
 define pcodeop vpscatterdq_avx512vl ;
-:VPSCATTERDQ x_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0xA0; XmmReg1 ... & x_vm32x
+:VPSCATTERDQ q_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA0; XmmReg1 ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdq_avx512vl( x_vm32x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterdq_avx512vl( q_vm32x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116432
-:VPSCATTERDQ y_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xA0; YmmReg1 ... & y_vm32y
+:VPSCATTERDQ q_vm32x^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA0; YmmReg1 ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdq_avx512vl( y_vm32y, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterdq_avx512vl( q_vm32x, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116434
 define pcodeop vpscatterdq_avx512f ;
-:VPSCATTERDQ z_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xA0; ZmmReg1 ... & z_vm32z
+:VPSCATTERDQ q_vm32y^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA0; ZmmReg1 ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdq_avx512f( z_vm32z, ZmmOpMask, ZmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterdq_avx512f( q_vm32y, ZmmOpMask, ZmmReg1 );
+	evexOpmask = 0;
 }
 
-@ifdef IA64
 #technically these should be supported in 32-bit mode, but the assembly differences are notable, and we don't handle vm64 in 32-bit
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116436
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQD vm64x {k1}, xmm1"
 define pcodeop vpscatterqd_avx512vl ;
-:VPSCATTERQD q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0xA1; XmmReg1 ... & q_vm64x
+:VPSCATTERQD d_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & d_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqd_avx512vl( q_vm64x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterqd_avx512vl( d_vm64x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116438
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQD vm64y {k1}, xmm1"
-:VPSCATTERQD q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0xA1; XmmReg1 ... & q_vm64x
+:VPSCATTERQD d_vm64y^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & d_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqd_avx512vl( q_vm64x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterqd_avx512vl( d_vm64y, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116440
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQD vm64z {k1}, ymm1"
 define pcodeop vpscatterqd_avx512f ;
-:VPSCATTERQD q_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0xA1; YmmReg1 ... & q_vm64y
+:VPSCATTERQD d_vm64z^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA1; YmmReg1 ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqd_avx512f( q_vm64y, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterqd_avx512f( d_vm64z, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116442
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQQ vm64x {k1}, xmm1"
 define pcodeop vpscatterqq_avx512vl ;
-:VPSCATTERQQ x_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0xA1; XmmReg1 ... & x_vm64x
+:VPSCATTERQQ q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & q_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqq_avx512vl( x_vm64x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterqq_avx512vl( q_vm64x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116444
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQQ vm64y {k1}, ymm1"
-:VPSCATTERQQ y_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xA1; YmmReg1 ... & y_vm64y
+:VPSCATTERQQ q_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA1; YmmReg1 ... & q_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqq_avx512vl( y_vm64y, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterqq_avx512vl( q_vm64y, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116446
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQQ vm64z {k1}, zmm1"
 define pcodeop vpscatterqq_avx512f ;
-:VPSCATTERQQ z_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xA1; ZmmReg1 ... & z_vm64z
+:VPSCATTERQQ q_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA1; ZmmReg1 ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqq_avx512f( z_vm64z, ZmmOpMask, ZmmReg1 );
-	# TODO missing destination or side effects
+	vpscatterqq_avx512f( q_vm64z, ZmmOpMask, ZmmReg1 );
+	evexOpmask = 0;
 }
-@endif
 
 # VPSLLVW/VPSLLVD/VPSLLVQ 5-445 PAGE 2269 LINE 116632
 define pcodeop vpsllvw_avx512vl ;
@@ -13271,191 +13293,179 @@ define pcodeop vscalefss_avx512f ;
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121559
 define pcodeop vscatterdps_avx512vl ;
-:VSCATTERDPS x_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0xA2; XmmReg1 ... & x_vm32x
+:VSCATTERDPS d_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA2; XmmReg1 ... & d_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdps_avx512vl( x_vm32x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vscatterdps_avx512vl( d_vm32x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121561
-:VSCATTERDPS y_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0xA2; YmmReg1 ... & y_vm32y
+:VSCATTERDPS d_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA2; YmmReg1 ... & d_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdps_avx512vl( y_vm32y, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vscatterdps_avx512vl( d_vm32y, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121563
 define pcodeop vscatterdps_avx512f ;
-:VSCATTERDPS z_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xA2; ZmmReg1 ... & z_vm32z
+:VSCATTERDPS d_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask & evexOpmask; byte=0xA2; ZmmReg1 ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdps_avx512f( z_vm32z, ZmmOpMask, ZmmReg1 );
-	# TODO missing destination or side effects
+	vscatterdps_avx512f( d_vm32z, ZmmOpMask, ZmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121565
 define pcodeop vscatterdpd_avx512vl ;
-:VSCATTERDPD x_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0xA2; XmmReg1 ... & x_vm32x
+:VSCATTERDPD q_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA2; XmmReg1 ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdpd_avx512vl( x_vm32x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vscatterdpd_avx512vl( q_vm32x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121567
-:VSCATTERDPD y_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xA2; YmmReg1 ... & y_vm32y
+:VSCATTERDPD q_vm32x^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA2; YmmReg1 ... & q_vm32x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdpd_avx512vl( y_vm32y, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vscatterdpd_avx512vl( q_vm32x, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121569
 define pcodeop vscatterdpd_avx512f ;
-:VSCATTERDPD z_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xA2; ZmmReg1 ... & z_vm32z
+:VSCATTERDPD q_vm32y^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA2; ZmmReg1 ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdpd_avx512f( z_vm32z, ZmmOpMask, ZmmReg1 );
-	# TODO missing destination or side effects
+	vscatterdpd_avx512f( q_vm32y, ZmmOpMask, ZmmReg1 );
+	evexOpmask = 0;
 }
 
-@ifdef IA64
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121571
 define pcodeop vscatterqps_avx512vl ;
-:VSCATTERQPS q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0xA3; XmmReg1 ... & q_vm64x
+:VSCATTERQPS d_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & d_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqps_avx512vl( q_vm64x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vscatterqps_avx512vl( d_vm64x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121573
-:VSCATTERQPS q_vm64y^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0xA3; XmmReg1 ... & q_vm64y
+:VSCATTERQPS d_vm64y^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & d_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqps_avx512vl( q_vm64y, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vscatterqps_avx512vl( d_vm64y, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121575
 define pcodeop vscatterqps_avx512f ;
-:VSCATTERQPS q_vm64z^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0xA3; YmmReg1 ... & q_vm64z
+:VSCATTERQPS d_vm64z^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA3; YmmReg1 ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqps_avx512f( q_vm64z, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vscatterqps_avx512f( d_vm64z, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121577
 define pcodeop vscatterqpd_avx512vl ;
-:VSCATTERQPD x_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0xA3; XmmReg1 ... & x_vm64x
+:VSCATTERQPD q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & q_vm64x
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqpd_avx512vl( x_vm64x, XmmOpMask, XmmReg1 );
-	# TODO missing destination or side effects
+	vscatterqpd_avx512vl( q_vm64x, XmmOpMask, XmmReg1 );
+	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121579
-:VSCATTERQPD y_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xA3; YmmReg1 ... & y_vm64y
+:VSCATTERQPD q_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA3; YmmReg1 ... & q_vm64y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqpd_avx512vl( y_vm64y, YmmOpMask, YmmReg1 );
-	# TODO missing destination or side effects
+	vscatterqpd_avx512vl( q_vm64y, YmmOpMask, YmmReg1 );
+	evexOpmask = 0;
 }
-@endif
 
-@ifdef IA64
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121581
 define pcodeop vscatterqpd_avx512f ;
-:VSCATTERQPD z_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xA3; ZmmReg1 ... & z_vm64z
+:VSCATTERQPD q_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA3; ZmmReg1 ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqpd_avx512f( z_vm64z, ZmmOpMask, ZmmReg1 );
-	# TODO missing destination or side effects
+	vscatterqpd_avx512f( q_vm64z, ZmmOpMask, ZmmReg1 );
+	evexOpmask = 0;
 }
-@endif
 
 # VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD 5-551 PAGE 2375 LINE 121759
 define pcodeop vscatterpf0dps_avx512pf ;
-:VSCATTERPF0DPS z_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=5 ... & z_vm32z
+:VSCATTERPF0DPS d_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=5 ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf0dps_avx512pf( z_vm32z , ZmmOpMask);
+	vscatterpf0dps_avx512pf( d_vm32z, ZmmOpMask);
 	# TODO missing destination or side effects
 }
 
-@ifdef IA64
 # VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD 5-551 PAGE 2375 LINE 121762
 define pcodeop vscatterpf0qps_avx512pf ;
-:VSCATTERPF0QPS z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=5 ... & z_vm64z
+:VSCATTERPF0QPS d_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=5 ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf0qps_avx512pf( z_vm64z, ZmmOpMask );
+	vscatterpf0qps_avx512pf( d_vm64z, ZmmOpMask );
 	# TODO missing destination or side effects
 }
-@endif
 
 # VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD 5-551 PAGE 2375 LINE 121765
 define pcodeop vscatterpf0dpd_avx512pf ;
-:VSCATTERPF0DPD y_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=5 ... & y_vm32y
+:VSCATTERPF0DPD q_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=5 ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf0dpd_avx512pf( y_vm32y, YmmOpMask );
+	vscatterpf0dpd_avx512pf( q_vm32y, YmmOpMask );
 	# TODO missing destination or side effects
 }
 
-@ifdef IA64
 # VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD 5-551 PAGE 2375 LINE 121768
 define pcodeop vscatterpf0qpd_avx512pf ;
-:VSCATTERPF0QPD z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=5 ... & z_vm64z
+:VSCATTERPF0QPD q_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=5 ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf0qpd_avx512pf( z_vm64z, ZmmOpMask );
+	vscatterpf0qpd_avx512pf( q_vm64z, ZmmOpMask );
 	# TODO missing destination or side effects
 }
-@endif
 
 # VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD 5-553 PAGE 2377 LINE 121877
 define pcodeop vscatterpf1dps_avx512pf ;
-:VSCATTERPF1DPS z_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=6 ... & z_vm32z
+:VSCATTERPF1DPS d_vm32z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC6; reg_opcode=6 ... & d_vm32z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf1dps_avx512pf( z_vm32z, ZmmOpMask );
+	vscatterpf1dps_avx512pf( d_vm32z, ZmmOpMask );
 	# TODO missing destination or side effects
 }
 
-@ifdef IA64
 # VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD 5-553 PAGE 2377 LINE 121880
 define pcodeop vscatterpf1qps_avx512pf ;
-:VSCATTERPF1QPS z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=6 ... & z_vm64z
+:VSCATTERPF1QPS d_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0xC7; reg_opcode=6 ... & d_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf1qps_avx512pf( z_vm64z, ZmmOpMask );
+	vscatterpf1qps_avx512pf( d_vm64z, ZmmOpMask );
 	# TODO missing destination or side effects
 }
-@endif
 
 # VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD 5-553 PAGE 2377 LINE 121883
 define pcodeop vscatterpf1dpd_avx512pf ;
-:VSCATTERPF1DPD y_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=6 ... & y_vm32y
+:VSCATTERPF1DPD q_vm32y^YmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0xC6; reg_opcode=6 ... & q_vm32y
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf1dpd_avx512pf( y_vm32y, YmmOpMask );
+	vscatterpf1dpd_avx512pf( q_vm32y, YmmOpMask );
 	# TODO missing destination or side effects
 }
 
-@ifdef IA64
 # VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD 5-553 PAGE 2377 LINE 121886
 define pcodeop vscatterpf1qpd_avx512pf ;
-:VSCATTERPF1QPD z_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=6 ... & z_vm64z
+:VSCATTERPF1QPD q_vm64z^ZmmOpMask  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0xC7; reg_opcode=6 ... & q_vm64z
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterpf1qpd_avx512pf( z_vm64z, ZmmOpMask );
+	vscatterpf1qpd_avx512pf( q_vm64z, ZmmOpMask );
 	# TODO missing destination or side effects
 }
-@endif
 
 # VSHUFF32x4/VSHUFF64x2/VSHUFI32x4/VSHUFI64x2 5-555 PAGE 2379 LINE 121994
 define pcodeop vshuff32x4_avx512vl ;

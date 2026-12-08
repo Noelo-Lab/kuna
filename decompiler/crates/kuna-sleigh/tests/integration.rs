@@ -102,6 +102,8 @@ mod x86_gpr_w_and_fp16_disp8;
 mod x86_evex_gpr_broadcast;
 #[path = "x86_high_bits_outside_64.rs"]
 mod x86_high_bits_outside_64;
+#[path = "x86_vsib_index.rs"]
+mod x86_vsib_index;
 
 #[path = "octeon_core.rs"]
 mod octeon_core;

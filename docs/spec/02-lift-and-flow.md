@@ -4619,6 +4619,26 @@ is not 1111b; kuna does not check that in any mode. Exercised by
 `tests/stages/kuna-x86-high-bits-ignored-32.xml` and
 `tests/stages/kuna-x86-high-bits-ignored-compat32.xml`.
 
+A gather, scatter or gather prefetch addresses memory through a vector of
+indices (VSIB): ModRM.rm is 100, and SIB.index names a vector register, with
+VEX.X or EVEX.X as bit 3 and EVEX.V' as bit 4. A dword index with qword elements
+uses the register half the data width (XMM for YMM data, YMM for ZMM data), and
+a qword index with dword elements the register twice the data width. The VSIB
+operand exports `zext(base) + index * scale + disp` over the whole index
+register, the expression the scalar address tables use. It names the registers
+and the scale a gather reads but is not a per-element address. Every gather and
+scatter passes it to its user-op, and the operand prints the element size
+(`dword ptr` or `qword ptr`), as objdump does. An EVEX gather or scatter clears
+its opmask, and a VEX gather clears its whole mask register. A qword index
+needs no 64-bit mode, so every qword-index form decodes in x86-32 and in
+compatibility mode. A form without a SIB byte raises #UD and does not decode. A
+gather or scatter with k0 or {z}, and a gather that names one register twice
+among its destination, index and mask, also raise #UD but still decode.
+Exercised by
+`tests/stages/kuna-x86-vsib-index.xml`,
+`tests/stages/kuna-x86-vsib-index-32.xml` and
+`tests/stages/kuna-x86-vsib-index-compat32.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op
