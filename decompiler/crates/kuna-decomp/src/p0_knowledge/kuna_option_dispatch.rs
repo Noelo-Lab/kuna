@@ -221,6 +221,7 @@ kuna_options! { self, p1;
     "stackaddrargtrial" => on_off!(stack_addr_arg_trial, "Stack-address input trials"),
     "calleefilledarg" => on_off!(callee_filled_arg, "Callee-filled argument slots"),
     "copiedconst" => on_off!(copied_const, "Constants passed twice"),
+    "importtestedarg" => on_off!(import_tested_arg, "Tested arguments of undeclared imports"),
     "callwide" => {
         let enabled = on_or_off(p1)?;
         self.kuna_callwide.clear();
