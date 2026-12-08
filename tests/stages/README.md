@@ -1633,3 +1633,14 @@ counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
 forwards `r0`) of a callee that returns a buffer slot its own call filled
 (`spi_read32`): the callee states its return, so `get_id` returns the tail
 call's value.
+
+`gh2180-data-symbol-demangle.xml` loads a linked gcc -O2 C++ image and two
+x86-64 Rust objects, one mangled legacy and one v0, from
+`tests/fixtures/data-symbol-names`. Their data objects print demangled the way
+their functions do: `ns::counter`, `get_static::guarded` and its guard variable
+`get_static::guarded_guard_variable`, read and by address,
+`anonymous_namespace::hidden`, and `names::startup::allocator::ALLOCATOR` and
+`names::TABLE` under both schemes. Inside `ns::Foo::f` the namespace variable
+and the static member read `counter` and `sval`. Two static locals of `pick`
+that both reduce to `pick::n` keep their symbol-table names. On main every one
+of these objects prints its mangled name.

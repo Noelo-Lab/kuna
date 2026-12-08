@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6874,
-    6874
+    6886,
+    6886
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1418,6 +1418,18 @@
     "data:GH1951 #2: lifted call targets the masked in-range word 0x0807",
     "data:GH1951 #3: the unmasked out-of-range word 0xf807 must NOT appear",
     "data:GH1951 #4: rcall must NOT render only as the bare relative operand -0xff2",
+    "data:GH2180 #10: A namespace variable named like a global keeps its path",
+    "data:GH2180 #11: A namespace variable named by a C keyword keeps its path",
+    "data:GH2180 #12: A static named like a member function keeps its symbol-table name",
+    "data:GH2180 #1: A C++ namespace variable and a function-local static read by their qualified names",
+    "data:GH2180 #2: A guard variable is named after the static it guards when read",
+    "data:GH2180 #3: A guard variable keeps its namespace path when its address is taken",
+    "data:GH2180 #4: An anonymous-namespace variable reads under anonymous_namespace",
+    "data:GH2180 #5: A member function reads its namespace's variable and its static member without a path",
+    "data:GH2180 #6: Two static locals that reduce to pick::n keep their symbol-table names",
+    "data:GH2180 #7: Legacy and v0 Rust statics read by their paths",
+    "data:GH2180 #8: A Rust static array keeps its path when indexed by address",
+    "data:GH2180 #9: No demangled object prints its mangled spelling",
     "data:GH271 #1: the 15-byte alignment NOP decodes at 0x100d",
     "data:GH271 #2: the stream realigns onto the loop head at 0x101c (the NOP consumed exactly 15 bytes)",
     "data:GH271 #3: flow is not truncated at the NOP, so the loop past the padding survives",

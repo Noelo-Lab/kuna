@@ -181,6 +181,9 @@ pub struct GlobalQuery {
     space_props: crate::kuna_spaceprops::SpaceProps,
     /// Every entry's symbol name, built on first use by [`GlobalQuery::has_symbol_name`].
     symbol_name_set: std::cell::OnceCell<std::collections::BTreeSet<Box<str>>>,
+    /// The entries carrying each symbol name, built on first use by
+    /// [`GlobalQuery::scope_paths_named`].
+    name_entries: std::cell::OnceCell<std::collections::HashMap<Box<str>, Vec<usize>>>,
     /// Whether any entry carries a parked `func_extra_pop`.
     has_extra_pop: bool,
 }
@@ -314,6 +317,7 @@ impl GlobalQuery {
             flagbase,
             space_props: Default::default(),
             symbol_name_set: std::cell::OnceCell::new(),
+            name_entries: std::cell::OnceCell::new(),
             has_extra_pop,
         }
     }
@@ -359,6 +363,19 @@ impl GlobalQuery {
         self.symbol_name_set
             .get_or_init(|| self.symbol_names().map(Box::from).collect())
             .contains(name)
+    }
+
+    /// The scope chain (innermost first) of each mapped piece of every symbol
+    /// named `name`, the function symbols included.
+    pub fn scope_paths_named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a [String]> + 'a {
+        let index = self.name_entries.get_or_init(|| {
+            let mut index: std::collections::HashMap<Box<str>, Vec<usize>> = std::collections::HashMap::new();
+            for (i, entry) in self.entries.iter().enumerate() {
+                index.entry(Box::from(entry.symbol_name.as_str())).or_default().push(i);
+            }
+            index
+        });
+        index.get(name).into_iter().flatten().map(|&i| self.entries[i].scope_path.as_slice())
     }
 
     /// The entry of the last function symbol at or before `offset` in

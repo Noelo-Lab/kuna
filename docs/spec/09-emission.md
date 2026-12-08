@@ -5173,7 +5173,15 @@ when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage
 base, so an imported MMIO register that the body names gets its declared
-volatile type in the project header.
+volatile type in the project header. A symbol in a namespace is not recorded:
+its printed spelling is not a C declarator, and its leaf may be another
+object's name. A project export (`decompile-project`, its `--jobs` workers and
+`--stream`, and the browser's project) first moves each loader data symbol
+installed under a namespaced demangled name back to the global scope under its
+symbol-table spelling (`decompiler/crates/kuna-console/src/engine.rs
+(ConsoleProgram::use_linkage_data_names)`), so the `.c` reads
+`_ZN2ns7counterE` and the header declares it, the one name C can link
+against. `decompile` and `decompile-all` print `ns::counter`.
 
 For SVD fields, `kuna_mmiomask` names a C `INT_AND` constant only when the
 other operand traces through copies or same-width casts to a volatile read
