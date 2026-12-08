@@ -4644,6 +4644,28 @@ block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
 
+**A register the code names is declared in an export.** A register the code
+reads or writes outside any variable prints by its name: AArch64's system
+registers (`v1 = mpidr_el1;`, `daif = daif | 0x3c0;`). The stack pointer's value
+on entry prints by its storage (`Register00000008`). The body declares neither,
+so an export that named one did not compile. While a function prints, the
+unnamed-location leaf of `printc.rs (PrintC::push_vn_explicit_ir)` and the
+volatile annotation printer record each register name they print, with the
+type of the varnode they print it for, in the printer's per-function set
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_unitregisters.rs`). That set
+starts empty with each function, and the project result carries it
+(`FuncResult::registers`). The header writes one `extern T name;` per name in a
+block of its own. `T` is the type every function printed the register at, or
+the `undefinedN` of its size where two functions disagree. A type is kept only
+where the prelude alone spells it: a core scalar of a size the prelude names,
+or a pointer to one or to `void`. Anything else is declared as its
+`undefinedN`, so the header compiles even where the body's use of it does not.
+These names are left out:
+- a size with no `undefinedN` spelling (9 to 15 bytes), unless the type is kept;
+- a name the header already declares (a function of the export, a declared call
+  target, a type, a global);
+- a C keyword or a name that is not a C identifier.
+
 **A jump stub takes any arguments in an export.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
