@@ -13051,53 +13051,125 @@ define pcodeop vprorq_avx512f ;
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116424
 define pcodeop vpscatterdd_avx512vl ;
-:VPSCATTERDD d_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA0; XmmReg1 ... & d_vm32x
+:VPSCATTERDD d_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA0; XmmReg1 ... & d_vm32x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdd_avx512vl( d_vm32x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116426
-:VPSCATTERDD d_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA0; YmmReg1 ... & d_vm32y
+:VPSCATTERDD d_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA0; YmmReg1 ... & d_vm32y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdd_avx512vl( d_vm32y, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116428
 define pcodeop vpscatterdd_avx512f ;
-:VPSCATTERDD d_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask & evexOpmask; byte=0xA0; ZmmReg1 ... & d_vm32z
+:VPSCATTERDD d_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask & evexOpmask; byte=0xA0; ZmmReg1 ... & d_vm32z & vsibIdxZ ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdd_avx512f( d_vm32z, ZmmOpMask, ZmmReg1 );
+	local mask:8 = ZmmOpMask;
+	local src = ZmmReg1;
+	local idx = vsibIdxZ;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116430
 define pcodeop vpscatterdq_avx512vl ;
-:VPSCATTERDQ q_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA0; XmmReg1 ... & q_vm32x
+:VPSCATTERDQ q_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA0; XmmReg1 ... & q_vm32x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdq_avx512vl( q_vm32x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116432
-:VPSCATTERDQ q_vm32x^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA0; YmmReg1 ... & q_vm32x
+:VPSCATTERDQ q_vm32x^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA0; YmmReg1 ... & q_vm32x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdq_avx512vl( q_vm32x, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116434
 define pcodeop vpscatterdq_avx512f ;
-:VPSCATTERDQ q_vm32y^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA0; ZmmReg1 ... & q_vm32y
+:VPSCATTERDQ q_vm32y^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA0; ZmmReg1 ... & q_vm32y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterdq_avx512f( q_vm32y, ZmmOpMask, ZmmReg1 );
+	local mask:8 = ZmmOpMask;
+	local src = ZmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
@@ -13105,58 +13177,130 @@ define pcodeop vpscatterdq_avx512f ;
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116436
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQD vm64x {k1}, xmm1"
 define pcodeop vpscatterqd_avx512vl ;
-:VPSCATTERQD d_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & d_vm64x
+:VPSCATTERQD d_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & d_vm64x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqd_avx512vl( d_vm64x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116438
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQD vm64y {k1}, xmm1"
-:VPSCATTERQD d_vm64y^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & d_vm64y
+:VPSCATTERQD d_vm64y^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & d_vm64y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqd_avx512vl( d_vm64y, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116440
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQD vm64z {k1}, ymm1"
 define pcodeop vpscatterqd_avx512f ;
-:VPSCATTERQD d_vm64z^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA1; YmmReg1 ... & d_vm64z
+:VPSCATTERQD d_vm64z^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA1; YmmReg1 ... & d_vm64z & vsibIdxZ ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqd_avx512f( d_vm64z, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxZ;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116442
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQQ vm64x {k1}, xmm1"
 define pcodeop vpscatterqq_avx512vl ;
-:VPSCATTERQQ q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & q_vm64x
+:VPSCATTERQQ q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA1; XmmReg1 ... & q_vm64x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqq_avx512vl( q_vm64x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116444
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQQ vm64y {k1}, ymm1"
-:VPSCATTERQQ q_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA1; YmmReg1 ... & q_vm64y
+:VPSCATTERQQ q_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA1; YmmReg1 ... & q_vm64y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqq_avx512vl( q_vm64y, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ 5-440 PAGE 2264 LINE 116446
 # WARNING: did not recognize qualifier /vsib for "VPSCATTERQQ vm64z {k1}, zmm1"
 define pcodeop vpscatterqq_avx512f ;
-:VPSCATTERQQ q_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA1; ZmmReg1 ... & q_vm64z
+:VPSCATTERQQ q_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA1; ZmmReg1 ... & q_vm64z & vsibIdxZ ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vpscatterqq_avx512f( q_vm64z, ZmmOpMask, ZmmReg1 );
+	local mask:8 = ZmmOpMask;
+	local src = ZmmReg1;
+	local idx = vsibIdxZ;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
@@ -14326,105 +14470,249 @@ define pcodeop vscalefss_avx512f ;
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121559
 define pcodeop vscatterdps_avx512vl ;
-:VSCATTERDPS d_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA2; XmmReg1 ... & d_vm32x
+:VSCATTERDPS d_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA2; XmmReg1 ... & d_vm32x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdps_avx512vl( d_vm32x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121561
-:VSCATTERDPS d_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA2; YmmReg1 ... & d_vm32y
+:VSCATTERDPS d_vm32y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA2; YmmReg1 ... & d_vm32y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdps_avx512vl( d_vm32y, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121563
 define pcodeop vscatterdps_avx512f ;
-:VSCATTERDPS d_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask & evexOpmask; byte=0xA2; ZmmReg1 ... & d_vm32z
+:VSCATTERDPS d_vm32z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask & evexOpmask; byte=0xA2; ZmmReg1 ... & d_vm32z & vsibIdxZ ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdps_avx512f( d_vm32z, ZmmOpMask, ZmmReg1 );
+	local mask:8 = ZmmOpMask;
+	local src = ZmmReg1;
+	local idx = vsibIdxZ;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121565
 define pcodeop vscatterdpd_avx512vl ;
-:VSCATTERDPD q_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA2; XmmReg1 ... & q_vm32x
+:VSCATTERDPD q_vm32x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA2; XmmReg1 ... & q_vm32x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdpd_avx512vl( q_vm32x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121567
-:VSCATTERDPD q_vm32x^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA2; YmmReg1 ... & q_vm32x
+:VSCATTERDPD q_vm32x^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA2; YmmReg1 ... & q_vm32x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdpd_avx512vl( q_vm32x, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121569
 define pcodeop vscatterdpd_avx512f ;
-:VSCATTERDPD q_vm32y^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA2; ZmmReg1 ... & q_vm32y
+:VSCATTERDPD q_vm32y^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA2; ZmmReg1 ... & q_vm32y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterdpd_avx512f( q_vm32y, ZmmOpMask, ZmmReg1 );
+	local mask:8 = ZmmOpMask;
+	local src = ZmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 32);
+	local a:$(SIZE) = ((vsibBase + sext(x:4) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121571
 define pcodeop vscatterqps_avx512vl ;
-:VSCATTERQPS d_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & d_vm64x
+:VSCATTERQPS d_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & d_vm64x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqps_avx512vl( d_vm64x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121573
-:VSCATTERQPS d_vm64y^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & d_vm64y
+:VSCATTERQPS d_vm64y^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & d_vm64y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqps_avx512vl( d_vm64y, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121575
 define pcodeop vscatterqps_avx512f ;
-:VSCATTERQPS d_vm64z^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA3; YmmReg1 ... & d_vm64z
+:VSCATTERQPS d_vm64z^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask & evexOpmask; byte=0xA3; YmmReg1 ... & d_vm64z & vsibIdxZ ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqps_avx512f( d_vm64z, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxZ;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 32);
+	*[ram]:4 a = e:4;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121577
 define pcodeop vscatterqpd_avx512vl ;
-:VSCATTERQPD q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & q_vm64x
+:VSCATTERQPD q_vm64x^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask & evexOpmask; byte=0xA3; XmmReg1 ... & q_vm64x & vsibIdxX ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqpd_avx512vl( q_vm64x, XmmOpMask, XmmReg1 );
+	local mask:8 = XmmOpMask;
+	local src = XmmReg1;
+	local idx = vsibIdxX;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121579
-:VSCATTERQPD q_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA3; YmmReg1 ... & q_vm64y
+:VSCATTERQPD q_vm64y^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask & evexOpmask; byte=0xA3; YmmReg1 ... & q_vm64y & vsibIdxY ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqpd_avx512vl( q_vm64y, YmmOpMask, YmmReg1 );
+	local mask:8 = YmmOpMask;
+	local src = YmmReg1;
+	local idx = vsibIdxY;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 	evexOpmask = 0;
 }
 
 # VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD 5-546 PAGE 2370 LINE 121581
 define pcodeop vscatterqpd_avx512f ;
-:VSCATTERQPD q_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA3; ZmmReg1 ... & q_vm64z
+:VSCATTERQPD q_vm64z^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask & evexOpmask; byte=0xA3; ZmmReg1 ... & q_vm64z & vsibIdxZ ... & vsibScale ... & vsibBase ... & vsibWrap ... & segWide ...
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	vscatterqpd_avx512f( q_vm64z, ZmmOpMask, ZmmReg1 );
+	local mask:8 = ZmmOpMask;
+	local src = ZmmReg1;
+	local idx = vsibIdxZ;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local x = idx >> (i * 64);
+	local a:$(SIZE) = ((vsibBase + x:$(SIZE) * vsibScale) & vsibWrap) + segWide;
+	local e = src >> (i * 64);
+	*[ram]:8 a = e:8;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 	evexOpmask = 0;
 }
 
