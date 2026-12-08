@@ -477,6 +477,8 @@ mod parameter_name_replay;
 #[path = "partial_global_load_guard.rs"]
 mod partial_global_load_guard;
 
+#[path = "passthrough_overstated.rs"]
+mod passthrough_overstated;
 #[path = "passthrough_own_return.rs"]
 mod passthrough_own_return;
 

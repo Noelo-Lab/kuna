@@ -6,8 +6,10 @@
 //! The fixture `calleeregcustom_pe_i386.exe` is hand-assembled (nasm, recipe in
 //! its `.asm`); it reproduces the issue's shape (`mov edi,N; push ...; call`) and
 //! the save-only, one-site-unset, address-taken and also-reads-EDX
-//! counterexamples. `vcall_pe_i386.exe` checks that `custom` keeps the
-//! virtual-call receiver `on` gives.
+//! counterexamples. `calleeregflow_pe_i386.exe` (same recipe) places the
+//! caller's write across a call, in a loop, and on one branch arm.
+//! `vcall_pe_i386.exe` checks that `custom` keeps the virtual-call receiver `on`
+//! gives.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -62,18 +64,47 @@ fn custom_recovers_callee_saved_register_argument_two_sided() {
         "custom: both calls pass the EDI count first:\n{caller}"
     );
 
-    // edisave saves EDI and never reads it; esiarg has a call site that does not
-    // set ESI; takenfn's address is stored in data; ediedx also reads EDX past
-    // its first branch, so it keeps the ordinary resolution.
+    // edisave saves EDI and never reads it; esiarg's second site relies on the
+    // ESI its first call, which reads ESI, left behind; takenfn's address is
+    // stored in data; ediedx also reads EDX past its first branch, so it keeps
+    // the ordinary resolution.
     for (callee, why) in [
         ("0x401020", "save-only"),
-        ("0x401030", "one site does not set ESI"),
+        ("0x401030", "one site's ESI crosses a call that reads ESI"),
         ("0x401040", "address-taken"),
         ("0x4010f0", "also reads EDX"),
     ] {
         assert_eq!(custom[callee], on[callee], "{callee} ({why}) must be unchanged");
     }
     assert!(custom["0x401030"].contains("sub_401030(void)"), "esiarg takes no argument:\n{}", custom["0x401030"]);
+}
+
+/// The caller half takes a write every path from the caller's entry makes before
+/// the call: across a call that keeps the register, and a loop pointer rewritten
+/// after each call. A write one branch bypasses, one a call to a callee that
+/// reads the register crosses, and a loop whose back edge crosses the callee's
+/// own call with no rewrite decide nothing.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn custom_takes_a_write_on_every_path_across_calls_and_loops() {
+    let on = bodies_of("calleeregflow_pe_i386.exe", "on", &[]);
+    let custom = bodies_of("calleeregflow_pe_i386.exe", "custom", &[]);
+    assert!(on["0x401000"].contains("int sub_401000(void)"), "on: no ESI parameter:\n{}", on["0x401000"]);
+    assert!(custom["0x401000"].contains("int sub_401000(struct_0 *a0)"), "custom: ESI is a parameter:\n{}", custom["0x401000"]);
+    let caller = &custom["0x401060"];
+    assert_eq!(caller.matches("sub_401000(").count(), 3, "three esiptr calls:\n{caller}");
+    assert!(
+        caller.contains("sub_401000(&dat_403000)") && caller.contains("sub_401000(v3)") && caller.contains("sub_401000(&dat_403008)"),
+        "custom: every esiptr call passes ESI (after helper, the loop pointer, in block):\n{caller}"
+    );
+    for (callee, why) in [
+        ("0x401030", "its write crosses a call to a callee that reads ESI"),
+        ("0x401040", "one arm of a branch bypasses the EDI write"),
+        ("0x401050", "the back edge crosses its own call"),
+    ] {
+        assert_eq!(custom[callee], on[callee], "{callee} ({why}) must be unchanged");
+        assert!(custom[callee].contains("(void)"), "{callee} ({why}) takes no argument:\n{}", custom[callee]);
+    }
 }
 
 /// `custom` extends `on`: a virtual call through the vtable of the object in
