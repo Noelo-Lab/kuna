@@ -4644,8 +4644,8 @@ since the body's casts were printed against that type; an import whose address
 the function only takes is recorded at the type that address points to. The
 function's call declarations take one `T name;` per such import, and the
 header declares it with the other call targets, `extern unsigned long stderr;`,
-once per name, at the type most functions read it at (a function that reads it
-at two types keeps the first). A slot the loader records as a function
+once per name (a function that reads it at two types keeps the first); a name
+the functions read at two types keeps the comment that the declarations disagree, as a global read at two types does, since a declaration at either type could silently change what the other reader computes (a signed compare turned unsigned, or pointer arithmetic scaled by the pointee). A slot the loader records as a function
 import's is not declared this way, so a function import keeps its
 `(KUNA_ANY_ARGS)` declaration. Code that includes a C library header declaring
 the import (`<stdio.h>`'s `extern FILE *stderr;`) gets two declarations that
