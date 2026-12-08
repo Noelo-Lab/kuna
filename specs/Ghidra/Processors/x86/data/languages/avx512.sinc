@@ -1254,25 +1254,287 @@ define pcodeop vmovdqa32_avx512f ;
 	ZmmReg1 = ZmmResult;
 }
 
+# A masked store is modelled as a full-width read-modify-write: the old memory is read and written back with the
+# selected elements replaced, so a masked-off element appears as a rewrite of its old value. The CPU does not access
+# masked-off elements and does not fault on them. The merge is one AND/OR over the whole vector, through a mask that
+# widens each opmask bit to its element.
+
+# Widen 8, 4 or 2 mask bits to the byte, word or dword elements of a qword: copy the bits into every element, keep
+# bit i in element i, carry a set bit into the top bit of its element, then fill the element from that bit
+macro storeMaskB(m, bits) {
+	m = (((((zext(bits) * 0x0101010101010101) & 0x8040201008040201) + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+}
+
+macro storeMaskW(m, bits) {
+	m = (((((zext(bits) * 0x0001000100010001) & 0x0008000400020001) + 0x7fff7fff7fff7fff) & 0x8000800080008000) >> 15) * 0xffff;
+}
+
+macro storeMaskD(m, bits) {
+	m = (((((zext(bits) * 0x0000000100000001) & 0x0000000200000001) + 0x7fffffff7fffffff) & 0x8000000080000000) >> 31) * 0xffffffff;
+}
+
+macro storeMaskQ(m, bits) {
+	m = -zext(bits);
+}
+
+XmmStoreMask8: AVXOpMask^XmmMaskMode is AVXOpMask & XmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskB(m0, mask[0,8]);
+	local m1:8;
+	storeMaskB(m1, mask[8,8]);
+	local m:16 = zext(m0) | (zext(m1) << 64);
+	XmmResult = (XmmResult & m) | (XmmMask & ~m);
+}
+
+XmmStoreMask16: AVXOpMask^XmmMaskMode is AVXOpMask & XmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskW(m0, mask[0,4]);
+	local m1:8;
+	storeMaskW(m1, mask[4,4]);
+	local m:16 = zext(m0) | (zext(m1) << 64);
+	XmmResult = (XmmResult & m) | (XmmMask & ~m);
+}
+
+XmmStoreMask32: AVXOpMask^XmmMaskMode is AVXOpMask & XmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskD(m0, mask[0,2]);
+	local m1:8;
+	storeMaskD(m1, mask[2,2]);
+	local m:16 = zext(m0) | (zext(m1) << 64);
+	XmmResult = (XmmResult & m) | (XmmMask & ~m);
+}
+
+XmmStoreMask64: AVXOpMask^XmmMaskMode is AVXOpMask & XmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskQ(m0, mask[0,1]);
+	local m1:8;
+	storeMaskQ(m1, mask[1,1]);
+	local m:16 = zext(m0) | (zext(m1) << 64);
+	XmmResult = (XmmResult & m) | (XmmMask & ~m);
+}
+
+YmmStoreMask8: AVXOpMask^YmmMaskMode is AVXOpMask & YmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskB(m0, mask[0,8]);
+	local m1:8;
+	storeMaskB(m1, mask[8,8]);
+	local m2:8;
+	storeMaskB(m2, mask[16,8]);
+	local m3:8;
+	storeMaskB(m3, mask[24,8]);
+	local m:32 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192);
+	YmmResult = (YmmResult & m) | (YmmMask & ~m);
+}
+
+YmmStoreMask16: AVXOpMask^YmmMaskMode is AVXOpMask & YmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskW(m0, mask[0,4]);
+	local m1:8;
+	storeMaskW(m1, mask[4,4]);
+	local m2:8;
+	storeMaskW(m2, mask[8,4]);
+	local m3:8;
+	storeMaskW(m3, mask[12,4]);
+	local m:32 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192);
+	YmmResult = (YmmResult & m) | (YmmMask & ~m);
+}
+
+YmmStoreMask32: AVXOpMask^YmmMaskMode is AVXOpMask & YmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskD(m0, mask[0,2]);
+	local m1:8;
+	storeMaskD(m1, mask[2,2]);
+	local m2:8;
+	storeMaskD(m2, mask[4,2]);
+	local m3:8;
+	storeMaskD(m3, mask[6,2]);
+	local m:32 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192);
+	YmmResult = (YmmResult & m) | (YmmMask & ~m);
+}
+
+YmmStoreMask64: AVXOpMask^YmmMaskMode is AVXOpMask & YmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskQ(m0, mask[0,1]);
+	local m1:8;
+	storeMaskQ(m1, mask[1,1]);
+	local m2:8;
+	storeMaskQ(m2, mask[2,1]);
+	local m3:8;
+	storeMaskQ(m3, mask[3,1]);
+	local m:32 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192);
+	YmmResult = (YmmResult & m) | (YmmMask & ~m);
+}
+
+ZmmStoreMask8: AVXOpMask^ZmmMaskMode is AVXOpMask & ZmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskB(m0, mask[0,8]);
+	local m1:8;
+	storeMaskB(m1, mask[8,8]);
+	local m2:8;
+	storeMaskB(m2, mask[16,8]);
+	local m3:8;
+	storeMaskB(m3, mask[24,8]);
+	local m4:8;
+	storeMaskB(m4, mask[32,8]);
+	local m5:8;
+	storeMaskB(m5, mask[40,8]);
+	local m6:8;
+	storeMaskB(m6, mask[48,8]);
+	local m7:8;
+	storeMaskB(m7, mask[56,8]);
+	local m:64 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192) | (zext(m4) << 256) | (zext(m5) << 320) | (zext(m6) << 384) | (zext(m7) << 448);
+	ZmmResult = (ZmmResult & m) | (ZmmMask & ~m);
+}
+
+ZmmStoreMask16: AVXOpMask^ZmmMaskMode is AVXOpMask & ZmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskW(m0, mask[0,4]);
+	local m1:8;
+	storeMaskW(m1, mask[4,4]);
+	local m2:8;
+	storeMaskW(m2, mask[8,4]);
+	local m3:8;
+	storeMaskW(m3, mask[12,4]);
+	local m4:8;
+	storeMaskW(m4, mask[16,4]);
+	local m5:8;
+	storeMaskW(m5, mask[20,4]);
+	local m6:8;
+	storeMaskW(m6, mask[24,4]);
+	local m7:8;
+	storeMaskW(m7, mask[28,4]);
+	local m:64 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192) | (zext(m4) << 256) | (zext(m5) << 320) | (zext(m6) << 384) | (zext(m7) << 448);
+	ZmmResult = (ZmmResult & m) | (ZmmMask & ~m);
+}
+
+ZmmStoreMask32: AVXOpMask^ZmmMaskMode is AVXOpMask & ZmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskD(m0, mask[0,2]);
+	local m1:8;
+	storeMaskD(m1, mask[2,2]);
+	local m2:8;
+	storeMaskD(m2, mask[4,2]);
+	local m3:8;
+	storeMaskD(m3, mask[6,2]);
+	local m4:8;
+	storeMaskD(m4, mask[8,2]);
+	local m5:8;
+	storeMaskD(m5, mask[10,2]);
+	local m6:8;
+	storeMaskD(m6, mask[12,2]);
+	local m7:8;
+	storeMaskD(m7, mask[14,2]);
+	local m:64 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192) | (zext(m4) << 256) | (zext(m5) << 320) | (zext(m6) << 384) | (zext(m7) << 448);
+	ZmmResult = (ZmmResult & m) | (ZmmMask & ~m);
+}
+
+ZmmStoreMask64: AVXOpMask^ZmmMaskMode is AVXOpMask & ZmmMaskMode {
+	local mask = AVXOpMask;
+	local m0:8;
+	storeMaskQ(m0, mask[0,1]);
+	local m1:8;
+	storeMaskQ(m1, mask[1,1]);
+	local m2:8;
+	storeMaskQ(m2, mask[2,1]);
+	local m3:8;
+	storeMaskQ(m3, mask[3,1]);
+	local m4:8;
+	storeMaskQ(m4, mask[4,1]);
+	local m5:8;
+	storeMaskQ(m5, mask[5,1]);
+	local m6:8;
+	storeMaskQ(m6, mask[6,1]);
+	local m7:8;
+	storeMaskQ(m7, mask[7,1]);
+	local m:64 = zext(m0) | (zext(m1) << 64) | (zext(m2) << 128) | (zext(m3) << 192) | (zext(m4) << 256) | (zext(m5) << 320) | (zext(m6) << 384) | (zext(m7) << 448);
+	ZmmResult = (ZmmResult & m) | (ZmmMask & ~m);
+}
 # MOVDQA,VMOVDQA32/64 4-62 PAGE 1182 LINE 61684
-:VMOVDQA32 XmmReg2_m128^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmOpMask32) ... & XmmReg2_m128
+:VMOVDQA32 XmmReg2^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmOpMask32) & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	XmmReg2_m128 = vmovdqa32_avx512vl( XmmReg1 );
+	XmmResult = vmovdqa32_avx512vl( XmmReg1 );
+	XmmMask = XmmReg2;
+	build XmmOpMask32;
+	ZmmReg2 = zext(XmmResult);
+}
+
+# A 0x7F store under an opmask merges through a StoreMask table above; a register destination merges or
+# zeroes the rest and clears the bits above the vector length
+:VMOVDQA32 m128^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (XmmReg1 & XmmOpMask32) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m128 = vmovdqa32_avx512vl( XmmReg1 );
+}
+
+:VMOVDQA32 m128^XmmStoreMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmStoreMask32) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	XmmResult = vmovdqa32_avx512vl( XmmReg1 );
+	XmmMask = m128;
+	build XmmStoreMask32;
+	m128 = XmmResult;
 }
 
 # MOVDQA,VMOVDQA32/64 4-62 PAGE 1182 LINE 61687
-:VMOVDQA32 YmmReg2_m256^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmOpMask32) ... & YmmReg2_m256
+:VMOVDQA32 YmmReg2^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmOpMask32) & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	YmmReg2_m256 = vmovdqa32_avx512vl( YmmReg1 );
+	YmmResult = vmovdqa32_avx512vl( YmmReg1 );
+	YmmMask = YmmReg2;
+	build YmmOpMask32;
+	ZmmReg2 = zext(YmmResult);
+}
+
+:VMOVDQA32 m256^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (YmmReg1 & YmmOpMask32) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m256 = vmovdqa32_avx512vl( YmmReg1 );
+}
+
+:VMOVDQA32 m256^YmmStoreMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmStoreMask32) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	YmmResult = vmovdqa32_avx512vl( YmmReg1 );
+	YmmMask = m256;
+	build YmmStoreMask32;
+	m256 = YmmResult;
 }
 
 # MOVDQA,VMOVDQA32/64 4-62 PAGE 1182 LINE 61690
-:VMOVDQA32 ZmmReg2_m512^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmOpMask32) ... & ZmmReg2_m512
+:VMOVDQA32 ZmmReg2^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmOpMask32) & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	ZmmReg2_m512 = vmovdqa32_avx512f( ZmmReg1 );
+	ZmmResult = vmovdqa32_avx512f( ZmmReg1 );
+	ZmmMask = ZmmReg2;
+	build ZmmOpMask32;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVDQA32 m512^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (ZmmReg1 & ZmmOpMask32) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m512 = vmovdqa32_avx512f( ZmmReg1 );
+}
+
+:VMOVDQA32 m512^ZmmStoreMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmStoreMask32) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = vmovdqa32_avx512f( ZmmReg1 );
+	ZmmMask = m512;
+	build ZmmStoreMask32;
+	m512 = ZmmResult;
 }
 
 # MOVDQA,VMOVDQA32/64 4-62 PAGE 1182 LINE 61693
@@ -1308,24 +1570,78 @@ define pcodeop vmovdqa64_avx512f ;
 }
 
 # MOVDQA,VMOVDQA32/64 4-62 PAGE 1182 LINE 61702
-:VMOVDQA64 XmmReg2_m128^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmOpMask64) ... & XmmReg2_m128
+:VMOVDQA64 XmmReg2^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmOpMask64) & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	XmmReg2_m128 = vmovdqa64_avx512vl( XmmReg1 );
+	XmmResult = vmovdqa64_avx512vl( XmmReg1 );
+	XmmMask = XmmReg2;
+	build XmmOpMask64;
+	ZmmReg2 = zext(XmmResult);
+}
+
+:VMOVDQA64 m128^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (XmmReg1 & XmmOpMask64) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m128 = vmovdqa64_avx512vl( XmmReg1 );
+}
+
+:VMOVDQA64 m128^XmmStoreMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmStoreMask64) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	XmmResult = vmovdqa64_avx512vl( XmmReg1 );
+	XmmMask = m128;
+	build XmmStoreMask64;
+	m128 = XmmResult;
 }
 
 # MOVDQA,VMOVDQA32/64 4-62 PAGE 1182 LINE 61705
-:VMOVDQA64 YmmReg2_m256^YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmOpMask64) ... & YmmReg2_m256
+:VMOVDQA64 YmmReg2^YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmOpMask64) & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	YmmReg2_m256 = vmovdqa64_avx512vl( YmmReg1 );
+	YmmResult = vmovdqa64_avx512vl( YmmReg1 );
+	YmmMask = YmmReg2;
+	build YmmOpMask64;
+	ZmmReg2 = zext(YmmResult);
+}
+
+:VMOVDQA64 m256^YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (YmmReg1 & YmmOpMask64) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m256 = vmovdqa64_avx512vl( YmmReg1 );
+}
+
+:VMOVDQA64 m256^YmmStoreMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmStoreMask64) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	YmmResult = vmovdqa64_avx512vl( YmmReg1 );
+	YmmMask = m256;
+	build YmmStoreMask64;
+	m256 = YmmResult;
 }
 
 # MOVDQA,VMOVDQA32/64 4-62 PAGE 1182 LINE 61708
-:VMOVDQA64 ZmmReg2_m512^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmOpMask64) ... & ZmmReg2_m512
+:VMOVDQA64 ZmmReg2^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmOpMask64) & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	ZmmReg2_m512 = vmovdqa64_avx512f( ZmmReg1 );
+	ZmmResult = vmovdqa64_avx512f( ZmmReg1 );
+	ZmmMask = ZmmReg2;
+	build ZmmOpMask64;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVDQA64 m512^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (ZmmReg1 & ZmmOpMask64) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m512 = vmovdqa64_avx512f( ZmmReg1 );
+}
+
+:VMOVDQA64 m512^ZmmStoreMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmStoreMask64) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = vmovdqa64_avx512f( ZmmReg1 );
+	ZmmMask = m512;
+	build ZmmStoreMask64;
+	m512 = ZmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61938
@@ -1361,24 +1677,78 @@ define pcodeop vmovdqu8_avx512bw ;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61947
-:VMOVDQU8 XmmReg2_m128^XmmOpMask8, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmOpMask8) ... & XmmReg2_m128
+:VMOVDQU8 XmmReg2^XmmOpMask8, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmOpMask8) & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	XmmReg2_m128 = vmovdqu8_avx512vl( XmmReg1 );
+	XmmResult = vmovdqu8_avx512vl( XmmReg1 );
+	XmmMask = XmmReg2;
+	build XmmOpMask8;
+	ZmmReg2 = zext(XmmResult);
+}
+
+:VMOVDQU8 m128^XmmOpMask8, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (XmmReg1 & XmmOpMask8) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m128 = vmovdqu8_avx512vl( XmmReg1 );
+}
+
+:VMOVDQU8 m128^XmmStoreMask8, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmStoreMask8) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	XmmResult = vmovdqu8_avx512vl( XmmReg1 );
+	XmmMask = m128;
+	build XmmStoreMask8;
+	m128 = XmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61950
-:VMOVDQU8 YmmReg2_m256^YmmOpMask8, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmOpMask8) ... & YmmReg2_m256
+:VMOVDQU8 YmmReg2^YmmOpMask8, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmOpMask8) & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	YmmReg2_m256 = vmovdqu8_avx512vl( YmmReg1 );
+	YmmResult = vmovdqu8_avx512vl( YmmReg1 );
+	YmmMask = YmmReg2;
+	build YmmOpMask8;
+	ZmmReg2 = zext(YmmResult);
+}
+
+:VMOVDQU8 m256^YmmOpMask8, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (YmmReg1 & YmmOpMask8) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m256 = vmovdqu8_avx512vl( YmmReg1 );
+}
+
+:VMOVDQU8 m256^YmmStoreMask8, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmStoreMask8) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	YmmResult = vmovdqu8_avx512vl( YmmReg1 );
+	YmmMask = m256;
+	build YmmStoreMask8;
+	m256 = YmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61953
-:VMOVDQU8 ZmmReg2_m512^ZmmOpMask8, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmOpMask8) ... & ZmmReg2_m512
+:VMOVDQU8 ZmmReg2^ZmmOpMask8, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmOpMask8) & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	ZmmReg2_m512 = vmovdqu8_avx512bw( ZmmReg1 );
+	ZmmResult = vmovdqu8_avx512bw( ZmmReg1 );
+	ZmmMask = ZmmReg2;
+	build ZmmOpMask8;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVDQU8 m512^ZmmOpMask8, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (ZmmReg1 & ZmmOpMask8) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m512 = vmovdqu8_avx512bw( ZmmReg1 );
+}
+
+:VMOVDQU8 m512^ZmmStoreMask8, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmStoreMask8) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = vmovdqu8_avx512bw( ZmmReg1 );
+	ZmmMask = m512;
+	build ZmmStoreMask8;
+	m512 = ZmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61956
@@ -1414,24 +1784,78 @@ define pcodeop vmovdqu16_avx512bw ;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61965
-:VMOVDQU16 XmmReg2_m128^XmmOpMask16, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmOpMask16) ... & XmmReg2_m128
+:VMOVDQU16 XmmReg2^XmmOpMask16, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmOpMask16) & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	XmmReg2_m128 = vmovdqu16_avx512vl( XmmReg1 );
+	XmmResult = vmovdqu16_avx512vl( XmmReg1 );
+	XmmMask = XmmReg2;
+	build XmmOpMask16;
+	ZmmReg2 = zext(XmmResult);
+}
+
+:VMOVDQU16 m128^XmmOpMask16, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (XmmReg1 & XmmOpMask16) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m128 = vmovdqu16_avx512vl( XmmReg1 );
+}
+
+:VMOVDQU16 m128^XmmStoreMask16, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmStoreMask16) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	XmmResult = vmovdqu16_avx512vl( XmmReg1 );
+	XmmMask = m128;
+	build XmmStoreMask16;
+	m128 = XmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61968
-:VMOVDQU16 YmmReg2_m256^YmmOpMask16, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmOpMask16) ... & YmmReg2_m256
+:VMOVDQU16 YmmReg2^YmmOpMask16, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmOpMask16) & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	YmmReg2_m256 = vmovdqu16_avx512vl( YmmReg1 );
+	YmmResult = vmovdqu16_avx512vl( YmmReg1 );
+	YmmMask = YmmReg2;
+	build YmmOpMask16;
+	ZmmReg2 = zext(YmmResult);
+}
+
+:VMOVDQU16 m256^YmmOpMask16, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (YmmReg1 & YmmOpMask16) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m256 = vmovdqu16_avx512vl( YmmReg1 );
+}
+
+:VMOVDQU16 m256^YmmStoreMask16, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmStoreMask16) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	YmmResult = vmovdqu16_avx512vl( YmmReg1 );
+	YmmMask = m256;
+	build YmmStoreMask16;
+	m256 = YmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61971
-:VMOVDQU16 ZmmReg2_m512^ZmmOpMask16, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmOpMask16) ... & ZmmReg2_m512
+:VMOVDQU16 ZmmReg2^ZmmOpMask16, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmOpMask16) & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	ZmmReg2_m512 = vmovdqu16_avx512bw( ZmmReg1 );
+	ZmmResult = vmovdqu16_avx512bw( ZmmReg1 );
+	ZmmMask = ZmmReg2;
+	build ZmmOpMask16;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVDQU16 m512^ZmmOpMask16, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (ZmmReg1 & ZmmOpMask16) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m512 = vmovdqu16_avx512bw( ZmmReg1 );
+}
+
+:VMOVDQU16 m512^ZmmStoreMask16, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmStoreMask16) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = vmovdqu16_avx512bw( ZmmReg1 );
+	ZmmMask = m512;
+	build ZmmStoreMask16;
+	m512 = ZmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-67 PAGE 1187 LINE 61974
@@ -1467,24 +1891,78 @@ define pcodeop vmovdqu32_avx512f ;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-68 PAGE 1188 LINE 61993
-:VMOVDQU32 XmmReg2_m128^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmOpMask32) ... & XmmReg2_m128
+:VMOVDQU32 XmmReg2^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmOpMask32) & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	XmmReg2_m128 = vmovdqu32_avx512vl( XmmReg1 );
+	XmmResult = vmovdqu32_avx512vl( XmmReg1 );
+	XmmMask = XmmReg2;
+	build XmmOpMask32;
+	ZmmReg2 = zext(XmmResult);
+}
+
+:VMOVDQU32 m128^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (XmmReg1 & XmmOpMask32) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m128 = vmovdqu32_avx512vl( XmmReg1 );
+}
+
+:VMOVDQU32 m128^XmmStoreMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (XmmReg1 & XmmStoreMask32) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	XmmResult = vmovdqu32_avx512vl( XmmReg1 );
+	XmmMask = m128;
+	build XmmStoreMask32;
+	m128 = XmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-68 PAGE 1188 LINE 61996
-:VMOVDQU32 YmmReg2_m256^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmOpMask32) ... & YmmReg2_m256
+:VMOVDQU32 YmmReg2^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmOpMask32) & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	YmmReg2_m256 = vmovdqu32_avx512vl( YmmReg1 );
+	YmmResult = vmovdqu32_avx512vl( YmmReg1 );
+	YmmMask = YmmReg2;
+	build YmmOpMask32;
+	ZmmReg2 = zext(YmmResult);
+}
+
+:VMOVDQU32 m256^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (YmmReg1 & YmmOpMask32) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m256 = vmovdqu32_avx512vl( YmmReg1 );
+}
+
+:VMOVDQU32 m256^YmmStoreMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (YmmReg1 & YmmStoreMask32) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	YmmResult = vmovdqu32_avx512vl( YmmReg1 );
+	YmmMask = m256;
+	build YmmStoreMask32;
+	m256 = YmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-68 PAGE 1188 LINE 61999
-:VMOVDQU32 ZmmReg2_m512^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmOpMask32) ... & ZmmReg2_m512
+:VMOVDQU32 ZmmReg2^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmOpMask32) & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	ZmmReg2_m512 = vmovdqu32_avx512f( ZmmReg1 );
+	ZmmResult = vmovdqu32_avx512f( ZmmReg1 );
+	ZmmMask = ZmmReg2;
+	build ZmmOpMask32;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVDQU32 m512^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0) & evexOpmask=0; byte=0x7F; (ZmmReg1 & ZmmOpMask32) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m512 = vmovdqu32_avx512f( ZmmReg1 );
+}
+
+:VMOVDQU32 m512^ZmmStoreMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x7F; (ZmmReg1 & ZmmStoreMask32) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = vmovdqu32_avx512f( ZmmReg1 );
+	ZmmMask = m512;
+	build ZmmStoreMask32;
+	m512 = ZmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-68 PAGE 1188 LINE 62002
@@ -1520,24 +1998,78 @@ define pcodeop vmovdqu64_avx512f ;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-68 PAGE 1188 LINE 62011
-:VMOVDQU64 XmmReg2_m128^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmOpMask64) ... & XmmReg2_m128
+:VMOVDQU64 XmmReg2^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmOpMask64) & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	XmmReg2_m128 = vmovdqu64_avx512vl( XmmReg1 );
+	XmmResult = vmovdqu64_avx512vl( XmmReg1 );
+	XmmMask = XmmReg2;
+	build XmmOpMask64;
+	ZmmReg2 = zext(XmmResult);
+}
+
+:VMOVDQU64 m128^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (XmmReg1 & XmmOpMask64) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m128 = vmovdqu64_avx512vl( XmmReg1 );
+}
+
+:VMOVDQU64 m128^XmmStoreMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (XmmReg1 & XmmStoreMask64) ... & m128
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	XmmResult = vmovdqu64_avx512vl( XmmReg1 );
+	XmmMask = m128;
+	build XmmStoreMask64;
+	m128 = XmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-68 PAGE 1188 LINE 62014
-:VMOVDQU64 YmmReg2_m256^YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmOpMask64) ... & YmmReg2_m256
+:VMOVDQU64 YmmReg2^YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmOpMask64) & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	YmmReg2_m256 = vmovdqu64_avx512vl( YmmReg1 );
+	YmmResult = vmovdqu64_avx512vl( YmmReg1 );
+	YmmMask = YmmReg2;
+	build YmmOpMask64;
+	ZmmReg2 = zext(YmmResult);
+}
+
+:VMOVDQU64 m256^YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (YmmReg1 & YmmOpMask64) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m256 = vmovdqu64_avx512vl( YmmReg1 );
+}
+
+:VMOVDQU64 m256^YmmStoreMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (YmmReg1 & YmmStoreMask64) ... & m256
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	YmmResult = vmovdqu64_avx512vl( YmmReg1 );
+	YmmMask = m256;
+	build YmmStoreMask64;
+	m256 = YmmResult;
 }
 
 # MOVDQU,VMOVDQU8/16/32/64 4-68 PAGE 1188 LINE 62017
-:VMOVDQU64 ZmmReg2_m512^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmOpMask64) ... & ZmmReg2_m512
+:VMOVDQU64 ZmmReg2^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmOpMask64) & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
-	ZmmReg2_m512 = vmovdqu64_avx512f( ZmmReg1 );
+	ZmmResult = vmovdqu64_avx512f( ZmmReg1 );
+	ZmmMask = ZmmReg2;
+	build ZmmOpMask64;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVDQU64 m512^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1) & evexOpmask=0; byte=0x7F; (ZmmReg1 & ZmmOpMask64) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	m512 = vmovdqu64_avx512f( ZmmReg1 );
+}
+
+:VMOVDQU64 m512^ZmmStoreMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x7F; (ZmmReg1 & ZmmStoreMask64) ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = vmovdqu64_avx512f( ZmmReg1 );
+	ZmmMask = m512;
+	build ZmmStoreMask64;
+	m512 = ZmmResult;
 }
 
 # MOVHLPS 4-76 PAGE 1196 LINE 62412
@@ -1767,27 +2299,31 @@ define pcodeop vmovsd_avx512f ;
 }
 
 # MOVSD 4-111 PAGE 1231 LINE 63983
-:VMOVSD XmmReg2^XmmOpMask, evexV5_XmmReg, XmmReg1  is $(EVEX_NONE) & $(VEX_LIG) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1) & evexV5_XmmReg; byte=0x11; XmmReg1 & ZmmReg1 & XmmOpMask & (mod=0x3 & XmmReg2)
+:VMOVSD XmmReg2^XmmOpMask, evexV5_XmmReg, XmmReg1  is $(EVEX_NONE) & $(VEX_LIG) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1) & evexV5_XmmReg; byte=0x11; XmmReg1 & XmmOpMask & (mod=0x3 & XmmReg2 & ZmmReg2)
 {
 	XmmResult = XmmReg1;
 	XmmMask = XmmReg2;
 	build XmmOpMask;
 	XmmResult[0,64] = (zext(XmmOpMask[0,1]) * XmmResult[0,64]) + (zext(!XmmOpMask[0,1]) * XmmMask[0,64]);
 	XmmResult[64,64] = evexV5_XmmReg[64,64];
-	ZmmReg1 = zext(XmmResult);
+	ZmmReg2 = zext(XmmResult);
 }
 
 # MOVSD 4-111 PAGE 1231 LINE 63986
+:VMOVSD m64^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_LIG) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1) & XmmOpMask & evexOpmask=0; byte=0x11; XmmReg1 ... & m64
+[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S-MR)
+{
+	m64 = XmmReg1[0,64];
+}
+
+# Under an opmask the store happens only when mask bit 0 is set
 :VMOVSD m64^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_LIG) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1) & XmmOpMask; byte=0x11; XmmReg1 ... & m64
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S-MR)
 {
-	XmmResult = vmovsd_avx512f( XmmReg1 );
-	local tmp:8 = m64;
-	XmmMask = XmmReg1;
-	build XmmOpMask;
-	tmp = (zext(XmmOpMask[0,1]) * tmp) + (zext(!XmmOpMask[0,1]) * XmmMask[0,64]);
-	m64 = tmp;
-	
+	local mask:8 = XmmOpMask;
+	if (mask[0,1] == 0) goto <done>;
+	m64 = XmmReg1[0,64];
+	<done>
 }
 
 # MOVSHDUP 4-114 PAGE 1234 LINE 64130
@@ -1966,13 +2502,22 @@ define pcodeop vmovsldup_avx512f ;
 }
 
 # MOVUPD 4-126 PAGE 1246 LINE 64710
-:VMOVUPD ZmmReg2_m512^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1) & ZmmOpMask64; byte=0x11; ZmmReg1 ... & ZmmReg2_m512
+:VMOVUPD ZmmReg2^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1) & ZmmOpMask64; byte=0x11; ZmmReg1 & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
 	ZmmResult = ZmmReg1;
-	ZmmMask = ZmmReg2_m512;
+	ZmmMask = ZmmReg2;
 	build ZmmOpMask64;
-	ZmmReg2_m512 = ZmmResult;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVUPD m512^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_W1) & ZmmOpMask64; byte=0x11; ZmmReg1 ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = ZmmReg1;
+	ZmmMask = m512;
+	build ZmmOpMask64;
+	m512 = ZmmResult;
 }
 
 # MOVUPS 4-130 PAGE 1250 LINE 64880
@@ -2044,13 +2589,22 @@ define pcodeop vmovsldup_avx512f ;
 }
 
 # MOVUPS 4-130 PAGE 1250 LINE 64895
-:VMOVUPS ZmmReg2_m512^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_NONE) & $(VEX_0F) & $(VEX_W0) & ZmmOpMask32; byte=0x11; ZmmReg1 ... & ZmmReg2_m512
+:VMOVUPS ZmmReg2^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_NONE) & $(VEX_0F) & $(VEX_W0) & ZmmOpMask32; byte=0x11; ZmmReg1 & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
 {
 	ZmmResult = ZmmReg1;
-	ZmmMask = ZmmReg2_m512;
+	ZmmMask = ZmmReg2;
 	build ZmmOpMask32;
-	ZmmReg2_m512 = ZmmResult;
+	ZmmReg2 = ZmmResult;
+}
+
+:VMOVUPS m512^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_NONE) & $(VEX_0F) & $(VEX_W0) & ZmmOpMask32; byte=0x11; ZmmReg1 ... & m512
+[ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM-MR)
+{
+	ZmmResult = ZmmReg1;
+	ZmmMask = m512;
+	build ZmmOpMask32;
+	m512 = ZmmResult;
 }
 
 # MULPD 4-146 PAGE 1266 LINE 65686
@@ -6320,7 +6874,7 @@ define pcodeop vblendmpd_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	XmmResult = vblendmpd_avx512vl( evexV5_XmmReg, XmmReg2_m128_m64bcst );
-	XmmMask = XmmReg1;
+	XmmMask = evexV5_XmmReg;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
 }
@@ -6330,7 +6884,7 @@ define pcodeop vblendmpd_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	YmmResult = vblendmpd_avx512vl( evexV5_YmmReg, YmmReg2_m256_m64bcst );
-	YmmMask = YmmReg1;
+	YmmMask = evexV5_YmmReg;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
 }
@@ -6341,7 +6895,7 @@ define pcodeop vblendmpd_avx512f ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	ZmmResult = vblendmpd_avx512f( evexV5_ZmmReg, ZmmReg2_m512_m64bcst );
-	ZmmMask = ZmmReg1;
+	ZmmMask = evexV5_ZmmReg;
 	build ZmmOpMask64;
 	ZmmReg1 = ZmmResult;
 }
@@ -6352,7 +6906,7 @@ define pcodeop vblendmps_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	XmmResult = vblendmps_avx512vl( evexV5_XmmReg, XmmReg2_m128_m32bcst );
-	XmmMask = XmmReg1;
+	XmmMask = evexV5_XmmReg;
 	build XmmOpMask32;
 	ZmmReg1 = zext(XmmResult);
 }
@@ -6362,7 +6916,7 @@ define pcodeop vblendmps_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	YmmResult = vblendmps_avx512vl( evexV5_YmmReg, YmmReg2_m256_m32bcst );
-	YmmMask = YmmReg1;
+	YmmMask = evexV5_YmmReg;
 	build YmmOpMask32;
 	ZmmReg1 = zext(YmmResult);
 }
@@ -6373,7 +6927,7 @@ define pcodeop vblendmps_avx512f ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	ZmmResult = vblendmps_avx512f( evexV5_ZmmReg, ZmmReg2_m512_m32bcst );
-	ZmmMask = ZmmReg1;
+	ZmmMask = evexV5_ZmmReg;
 	build ZmmOpMask32;
 	ZmmReg1 = ZmmResult;
 }
@@ -9986,7 +10540,7 @@ define pcodeop vpblendmb_avx512vl ;
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM)
 {
 	XmmResult = vpblendmb_avx512vl( evexV5_XmmReg, XmmReg2_m128 );
-	XmmMask = XmmReg1;
+	XmmMask = evexV5_XmmReg;
 	build XmmOpMask8;
 	ZmmReg1 = zext(XmmResult);
 }
@@ -9996,7 +10550,7 @@ define pcodeop vpblendmb_avx512vl ;
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM)
 {
 	YmmResult = vpblendmb_avx512vl( evexV5_YmmReg, YmmReg2_m256 );
-	YmmMask = YmmReg1;
+	YmmMask = evexV5_YmmReg;
 	build YmmOpMask8;
 	ZmmReg1 = zext(YmmResult);
 }
@@ -10007,7 +10561,7 @@ define pcodeop vpblendmb_avx512bw ;
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM)
 {
 	ZmmResult = vpblendmb_avx512bw( evexV5_ZmmReg, ZmmReg2_m512 );
-	ZmmMask = ZmmReg1;
+	ZmmMask = evexV5_ZmmReg;
 	build ZmmOpMask8;
 	ZmmReg1 = ZmmResult;
 }
@@ -10018,7 +10572,7 @@ define pcodeop vpblendmw_avx512vl ;
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM)
 {
 	XmmResult = vpblendmw_avx512vl( evexV5_XmmReg, XmmReg2_m128 );
-	XmmMask = XmmReg1;
+	XmmMask = evexV5_XmmReg;
 	build XmmOpMask16;
 	ZmmReg1 = zext(XmmResult);
 }
@@ -10028,7 +10582,7 @@ define pcodeop vpblendmw_avx512vl ;
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM)
 {
 	YmmResult = vpblendmw_avx512vl( evexV5_YmmReg, YmmReg2_m256 );
-	YmmMask = YmmReg1;
+	YmmMask = evexV5_YmmReg;
 	build YmmOpMask16;
 	ZmmReg1 = zext(YmmResult);
 }
@@ -10039,7 +10593,7 @@ define pcodeop vpblendmw_avx512bw ;
 [ evexD8Type = 1; evexTType = 0; ] # (TupleType FVM)
 {
 	ZmmResult = vpblendmw_avx512bw( evexV5_ZmmReg, ZmmReg2_m512 );
-	ZmmMask = ZmmReg1;
+	ZmmMask = evexV5_ZmmReg;
 	build ZmmOpMask16;
 	ZmmReg1 = ZmmResult;
 }
@@ -10050,7 +10604,7 @@ define pcodeop vpblendmd_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	XmmResult = vpblendmd_avx512vl( evexV5_XmmReg, XmmReg2_m128_m32bcst );
-	XmmMask = XmmReg1;
+	XmmMask = evexV5_XmmReg;
 	build XmmOpMask32;
 	ZmmReg1 = zext(XmmResult);
 }
@@ -10060,7 +10614,7 @@ define pcodeop vpblendmd_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	YmmResult = vpblendmd_avx512vl( evexV5_YmmReg, YmmReg2_m256_m32bcst );
-	YmmMask = YmmReg1;
+	YmmMask = evexV5_YmmReg;
 	build YmmOpMask32;
 	ZmmReg1 = zext(YmmResult);
 }
@@ -10071,7 +10625,7 @@ define pcodeop vpblendmd_avx512f ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	ZmmResult = vpblendmd_avx512f( evexV5_ZmmReg, ZmmReg2_m512_m32bcst );
-	ZmmMask = ZmmReg1;
+	ZmmMask = evexV5_ZmmReg;
 	build ZmmOpMask32;
 	ZmmReg1 = ZmmResult;
 }
@@ -10082,7 +10636,7 @@ define pcodeop vpblendmq_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	XmmResult = vpblendmq_avx512vl( evexV5_XmmReg, XmmReg2_m128_m64bcst );
-	XmmMask = XmmReg1;
+	XmmMask = evexV5_XmmReg;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
 }
@@ -10092,7 +10646,7 @@ define pcodeop vpblendmq_avx512vl ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	YmmResult = vpblendmq_avx512vl( evexV5_YmmReg, YmmReg2_m256_m64bcst );
-	YmmMask = YmmReg1;
+	YmmMask = evexV5_YmmReg;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
 }
@@ -10103,7 +10657,7 @@ define pcodeop vpblendmq_avx512f ;
 [ evexD8Type = 0; evexTType = 0; ] # (TupleType FV)
 {
 	ZmmResult = vpblendmq_avx512f( evexV5_ZmmReg, ZmmReg2_m512_m64bcst );
-	ZmmMask = ZmmReg1;
+	ZmmMask = evexV5_ZmmReg;
 	build ZmmOpMask64;
 	ZmmReg1 = ZmmResult;
 }
