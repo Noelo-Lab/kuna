@@ -234,8 +234,183 @@ fn invalid_flexible_array_placements_are_refused() {
         "struct bad4 { int4 a[] : 3; };",
         "struct bad5 { int4 n; struct Fwd data[]; };",
         "struct bad6 { int4 n; void data[]; };",
-        "struct bad7 { int4 n; char data[0]; };",
     ] {
         assert!(parse(&f, decl).is_err(), "expected error for {decl}");
     }
+    for (decl, error) in [
+        ("struct bad7 { char data[0]; int4 after; };", "must be a struct's last member"),
+        ("struct bad8 { int4 n; char data[]; char tail; };", "must be a struct's last member"),
+        ("union bad9 { int4 a; char data[0]; };", "cannot be in a union"),
+        ("struct __attribute__((packed)) bad10 { char data[0]; int4 after; };", "must be a struct's last member"),
+    ] {
+        let got = parse(&f, decl).expect_err(decl);
+        assert!(got.contains(error), "{decl}: {got}");
+    }
+}
+
+/// Sizes, alignments and offsets below are what gcc 11 and clang 14 print for
+/// the same declarations on x86-64 (`int8` as `long long`, `float8` as
+/// `double`, `__declspec` with `-fms-extensions`); the two agree on each.
+#[test]
+fn a_zero_length_array_is_a_flexible_array_member() {
+    for (decl, name, fields, size, align) in [
+        ("struct z0 { int4 n; char data[0]; };", "z0", &[("n", 0), ("data", 4)][..], 4, 4),
+        ("struct z0d { char n; float8 data[0]; };", "z0d", &[("n", 0), ("data", 8)][..], 8, 8),
+        ("struct z0a { char n; int4 data[0][3]; };", "z0a", &[("n", 0), ("data", 4)][..], 4, 4),
+        ("struct __attribute__((packed)) z0p { char n; int4 data[0]; };", "z0p", &[("n", 0), ("data", 1)][..], 1, 1),
+        ("struct z0al { char n; int2 data[0] __attribute__((aligned(8))); };", "z0al", &[("n", 0), ("data", 8)][..], 8, 8),
+    ] {
+        assert_eq!(layout(decl, name), (at(fields), size, align), "{decl}");
+    }
+    let f = factory();
+    parse(&f, "typedef struct { int4 len; char data[0]; } Zero;").unwrap();
+    let zero = f.find_by_name("Zero").unwrap().unwrap();
+    assert!(zero.is_variable_length());
+    assert_eq!(zero.get_size(), 4);
+}
+
+#[test]
+fn a_pragma_pack_caps_member_alignment_as_gcc_and_clang_do() {
+    for (decl, name, fields, size, align) in [
+        ("_Pragma(\"pack(1)\") struct pp1 { char a; int4 b; int2 c; };", "pp1", &[("a", 0), ("b", 1), ("c", 5)][..], 7, 1),
+        (
+            "_Pragma(\"pack(2)\") struct pq2 { char a; int4 b; float8 c; char d; };",
+            "pq2",
+            &[("a", 0), ("b", 2), ("c", 6), ("d", 14)][..],
+            16,
+            2,
+        ),
+        (
+            "_Pragma(\"pack(push, 4)\") struct pr4 { char a; float8 b; float8 c; char d; };",
+            "pr4",
+            &[("a", 0), ("b", 4), ("c", 12), ("d", 20)][..],
+            24,
+            4,
+        ),
+        ("_Pragma( \"pack( 8 )\" ) struct pe8 { char a; float8 b; };", "pe8", &[("a", 0), ("b", 8)][..], 16, 8),
+        (
+            "_Pragma(\"pack(2)\") struct __attribute__((aligned(16))) pb2 { char a; int4 b; };",
+            "pb2",
+            &[("a", 0), ("b", 2)][..],
+            16,
+            16,
+        ),
+        (
+            "_Pragma(\"pack(2)\") struct pd2 { char a; struct pd2in { float8 x; } i; char z; };",
+            "pd2",
+            &[("a", 0), ("i", 2), ("z", 10)][..],
+            12,
+            2,
+        ),
+        (
+            "_Pragma(\"pack(1)\") struct pn1 { char a; struct pn1in { char b; int4 c; } in; int2 d; };",
+            "pn1",
+            &[("a", 0), ("in", 1), ("d", 6)][..],
+            8,
+            1,
+        ),
+        ("_Pragma(\"pack(2)\") union pu2 { char a; float8 b; int4 c[3]; };", "pu2", &[("a", 0), ("b", 0), ("c", 0)][..], 12, 2),
+        ("_Pragma(\"pack(2)\") struct pf2 { char a; float8 d[]; };", "pf2", &[("a", 0), ("d", 2)][..], 2, 2),
+        ("_Pragma(\"pack(4)\") struct pz4 { char a; float8 d[0]; };", "pz4", &[("a", 0), ("d", 4)][..], 4, 4),
+        ("_Pragma(\"pack(16)\") struct pk16 { char a; float8 b; int2 c; };", "pk16", &[("a", 0), ("b", 8), ("c", 16)][..], 24, 8),
+        ("_Pragma(\"pack(1)\") _Pragma(\"pack()\") struct pnone { char a; int4 b; };", "pnone", &[("a", 0), ("b", 4)][..], 8, 4),
+    ] {
+        assert_eq!(layout(decl, name), (at(fields), size, align), "{decl}");
+    }
+    // The inner record a packed declaration defines is packed too.
+    let f = factory();
+    parse(&f, "_Pragma(\"pack(1)\") struct po { char a; struct pi { char b; int4 c; } in; };").unwrap();
+    assert_eq!(f.find_by_name("pi").unwrap().unwrap().get_size(), 5);
+    // A pack sets the declaration it opens, not the next one.
+    parse(&f, "struct after_pack { char a; int4 b; };").unwrap();
+    assert_eq!(f.find_by_name("after_pack").unwrap().unwrap().get_size(), 8);
+}
+
+#[test]
+fn msvc_declspec_align_aligns_as_aligned_does() {
+    for (decl, name, fields, size, align) in [
+        ("struct __declspec(align(32)) ds32 { int4 x; char y; };", "ds32", &[("x", 0), ("y", 4)][..], 32, 32),
+        ("__declspec(align(32)) struct ds32b { int4 x; char y; };", "ds32b", &[("x", 0), ("y", 4)][..], 32, 32),
+        (
+            "struct dsm { char c; __declspec(align(16)) int4 x; char d; };",
+            "dsm",
+            &[("c", 0), ("x", 16), ("d", 20)][..],
+            32,
+            16,
+        ),
+        (
+            "struct dsn { char c; __declspec(align(16)) struct dsin { int4 q; } in; char d; };",
+            "dsn",
+            &[("c", 0), ("in", 16), ("d", 32)][..],
+            48,
+            16,
+        ),
+        (
+            "_Pragma(\"pack(2)\") struct __declspec(align(16)) dsp { char c; int4 x; };",
+            "dsp",
+            &[("c", 0), ("x", 2)][..],
+            16,
+            16,
+        ),
+    ] {
+        assert_eq!(layout(decl, name), (at(fields), size, align), "{decl}");
+    }
+    let f = factory();
+    parse(&f, "typedef __declspec(align(16)) struct { int4 q; } DsT;").unwrap();
+    assert_eq!(f.find_by_name("DsT").unwrap().unwrap().get_size(), 16);
+}
+
+#[test]
+fn a_pragma_or_declspec_without_one_reading_is_refused() {
+    let f = factory();
+    parse(&f, "struct __declspec(align(16)) t16 { int4 a; };").unwrap();
+    for (decl, error) in [
+        ("_Pragma(\"pack(pop)\") struct e1 { char a; int4 b; };", "pack stack"),
+        ("_Pragma(\"pack(push, r, 1)\") struct e2 { char a; int4 b; };", "pack stack"),
+        ("_Pragma(\"pack(3)\") struct e3 { char a; int4 b; };", "1, 2, 4, 8 or 16"),
+        ("_Pragma(\"once\") struct e4 { char a; int4 b; };", "Unsupported pragma"),
+        ("struct e5 { char a; _Pragma(\"pack(1)\") int4 b; };", "inside a declaration"),
+        ("_Pragma(\"pack(1)\") struct e6 { char a; int4 b : 3; int4 c; };", "bitfields under #pragma pack"),
+        // GCC and Clang drop the straddle padding under any pack: sizes 8, 8,
+        // 8 and 4 where the record without one is 12, 12, 12 and 6.
+        ("_Pragma(\"pack(4)\") struct e6b { char a; int4 b : 30; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(16)\") struct e6c { char a; int4 b : 30; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(push, 8)\") struct e6d { char a; int4 b : 30; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(8)\") struct e6e { char a; int2 b : 12; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(0|8) open\") struct e6f { char a; int2 b : 12; char c; };", "open, and this record's bitfields"),
+        ("_Pragma(\"pack(2)\") struct e7 { char a; int4 b __attribute__((aligned(8))); };", "MSVC keeps it"),
+        ("_Pragma(\"pack(2)\") struct e8 { char a; _Alignas(8) int4 b; };", "MSVC keeps it"),
+        ("_Pragma(\"pack(2)\") struct e9 { char a; __declspec(align(8)) int4 b; };", "MSVC keeps it"),
+        ("_Pragma(\"pack(8)\") struct e10 { char a; struct t16 t; };", "MSVC keeps it"),
+        ("_Pragma(\"pack(4)\") struct e11 { char a; struct t16 t[2]; };", "MSVC keeps it"),
+        ("struct e12 { int4 x; } __declspec(dllimport) v;", "Unsupported declspec: dllimport"),
+        ("struct __declspec(novtable) e13 { int4 x; };", "Unsupported declspec: novtable"),
+        ("int4 \"text\";", "Illegal string constant"),
+        ("_Pragma(\"pack(0|1) the header leaves it open\") struct e14 { char a; int4 b; };", "the header leaves it open, and this record's layout depends on which pack applies"),
+        ("_Pragma(\"pack(2|4) either\") struct e15 { char a; int4 b; };", "depends on which pack applies"),
+        ("_Pragma(\"pack(1|3) bad\") struct e16 { char a; };", "Unsupported pragma"),
+        ("_Pragma(\"pack(1) tail\") struct e17 { char a; };", "Unsupported pragma"),
+    ] {
+        let got = parse(&f, decl).expect_err(decl);
+        assert!(got.contains(error), "{decl}: {got}");
+    }
+    // Packs the header leaves open that all give one layout lay it out.
+    assert_eq!(
+        layout("_Pragma(\"pack(0|8) open\") struct either8 { char a; int4 b; float8 c; };", "either8"),
+        (at(&[("a", 0), ("b", 4), ("c", 8)]), 16, 8)
+    );
+    assert_eq!(
+        layout("_Pragma(\"pack(4|8) open\") struct either4 { char a; int4 b; int2 c; };", "either4"),
+        (at(&[("a", 0), ("b", 4), ("c", 8)]), 12, 4)
+    );
+    // `pack()` is no pack, and bitfields keep the grammar's own layout there.
+    assert_eq!(
+        layout("_Pragma(\"pack()\") struct pbits { char a; int2 b : 12; char c; };", "pbits"),
+        layout("struct pbits0 { char a; int2 b : 12; char c; };", "pbits0")
+    );
+    // A stated alignment the pack does not lower has one reading.
+    assert_eq!(
+        layout("_Pragma(\"pack(8)\") struct ok8 { char a; int4 b __attribute__((aligned(8))); int2 c; };", "ok8"),
+        (at(&[("a", 0), ("b", 8), ("c", 12)]), 16, 8)
+    );
 }

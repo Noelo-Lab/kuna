@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6784,
-    6784
+    6788,
+    6788
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -27,6 +27,8 @@
     "data:A mapped zero saved PC can re-enter the handler",
     "data:A noncanonical N32 PC still transfers to the sampled value",
     "data:A nullable read-only pointer retains its byte addend",
+    "data:A pack(1) record reads its member at offset 5",
+    "data:A pack(2) record reads its member at offset 2",
     "data:A parameter read only at 0x1000 and 0x1004 is a pointer",
     "data:A parameter read only past 0x48a0 is a pointer, to a record read past its start",
     "data:A part split off the jumping function is one of its cases",
@@ -51,6 +53,7 @@
     "data:A writable error slot retains fall-through for the same instructions",
     "data:A writable slot keeps its data import's name",
     "data:A zero-extended high N32 PC cannot reach its low-word alias",
+    "data:A zero-length array member is indexed",
     "data:ABI reloads preserve the returning import identity",
     "data:ACLE #10: a pointer tagging its own granule is __arm_mte_set_tag",
     "data:ACLE #11: the tagged pointer flows from irg through stg to the return",
@@ -2638,6 +2641,7 @@
     "data:Narrow tail result #9: a float result's register does not become the 16-byte vector register",
     "data:No O64 Octeon image ends in bad instruction data",
     "data:No field offset prints as a subscript of a function",
+    "data:No raw offset into a packed record",
     "data:No scalar writes to the whole structure",
     "data:No v0 spelling survives",
     "data:O0DETECT #1: by default unget, whose epilogue zeroes its parameter registers, prints its flat guard (pass 1)",
