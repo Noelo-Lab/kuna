@@ -4599,6 +4599,14 @@ Exercised by `tests/stages/kuna-x86-evex-fp16-disp8.xml`,
 `tests/stages/kuna-x86-w-ignored-gpr-32.xml` and
 `tests/stages/kuna-x86-w-ignored-gpr-compat32.xml`.
 
+The EVEX `VPBROADCASTB`, `VPBROADCASTW`, `VPBROADCASTD` and `VPBROADCASTQ` forms
+in 66.0F38 7A, 7B and 7C read a general register named by ModRM.rm, and the
+broadcast takes that register as its source operand. Only mod=3 encodes them,
+and B and W require W0. The memory spellings and W1 B and W raise #UD and do not
+decode. The 256-bit byte merge mask `YmmOpMask8` covers all 32 lanes, so a masked
+byte operation on a YMM register keeps lanes 30 and 31 when their mask bits are
+clear. Exercised by `tests/stages/kuna-x86-evex-gpr-broadcast.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op

@@ -1008,6 +1008,8 @@ writeup, not here.
 
 | `kuna-x86-w-ignored-gpr-compat32.xml` | Authored x86-64 compatibility-mode VEX.W1 and EVEX.W1 GPR-size forms | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` W1 `VMOVD`, `KMOVD`, `VCVTUSI2SS` and `VPBROADCASTD` decode as their 32-bit forms, not `VMOVQ XMM0, qword ptr` with RAX, and `BLSR` with a VEX.vvvv destination decodes under 32-bit addressing |
 
+| `kuna-x86-evex-gpr-broadcast.xml` | Authored x86-64 EVEX broadcasts from a general register | S1 decode-table (x86 spec-fix, no option) | `vpbroadcastd %esi,%zmm0` printed as `vpbroadcastd_avx512f()` and is `vpbroadcastd_avx512f(a1)`; the B, W and Q forms, R8D through EVEX.B and the masked byte form also read their register, and a masked YMM byte broadcast merges lanes 30 and 31 under the mask instead of copying them |
+
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
 | `gh1674-subpiece-shadow-wide-const.xml` | [Kuna #1674](https://github.com/Noelo-Lab/kuna/issues/1674) | P6 merge (cover intersection, partial copy shadow; no option) | a constant truncated by 8 or more bytes reads 0 instead of shifting a 64-bit offset by 64 or more bits, so the function decompiles in a build with overflow checks |
