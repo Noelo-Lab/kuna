@@ -65,30 +65,43 @@ pub(crate) fn identifier(name: &str) -> bool {
 
 pub(crate) fn display(arch: &Architecture, fd: &Funcdata) -> Option<String> {
     let name = display_at(arch, fd.get_address(), fd.get_display_name())?;
-    Some(if plt_local_stub(arch, fd.get_address()) { stub_name(arch, &name) } else { name })
+    Some(match plt_local_place(arch, fd.get_address(), &name) {
+        Some(place) => stub_name(arch, &name, place),
+        None => name,
+    })
 }
 
-/// (kuna `pltlocal`) Is `address` a PLT stub the image binds to a function it
-/// defines? The loader names that stub after the definition, so a project would
-/// define the name twice.
-fn plt_local_stub(arch: &Architecture, address: &kuna_base::address::Address) -> bool {
-    let Some(target) = kuna_decomp::kuna_pltlocal::target_of(&arch.plt_local, address.get_offset()) else {
-        return false;
-    };
-    let Some(space) = address.get_space() else { return false };
+/// (kuna `pltlocal`) Where `address` stands among the PLT stubs the image binds
+/// to a function it defines under the same `name`, in address order, or `None`
+/// when it is no such stub. The loader names that stub after the definition, so
+/// a project would define the name twice; a definition printed under another
+/// name (an alias) is no clash, and its stub keeps the name its callers print.
+fn plt_local_place(arch: &Architecture, address: &kuna_base::address::Address, name: &str) -> Option<usize> {
+    let stub = address.get_offset();
+    let target = kuna_decomp::kuna_pltlocal::target_of(&arch.plt_local, stub)?;
+    let space = address.get_space()?;
     let definition = kuna_base::address::Address::new(std::rc::Rc::clone(space), target);
-    arch.symboltab.function_display_name_across_scopes(&definition).is_some()
+    (arch.symboltab.function_display_name_across_scopes(&definition)? == name)
+        .then(|| place(&arch.plt_local, stub, target))
 }
 
-/// The stub's own C name, `<name>_plt` (objdump's `<name>@plt`), numbered when
-/// a global symbol already holds it. Calls keep the definition's name.
-fn stub_name(arch: &Architecture, name: &str) -> String {
+/// How many stubs before `stub` in `table` (ascending by stub) bind `target`.
+fn place(table: &[(u64, u64)], stub: u64, target: u64) -> usize {
+    table.iter().filter(|&&(s, t)| t == target && s < stub).count()
+}
+
+/// The stub's own C name: `<name>_plt` (objdump's `<name>@plt`) for the first
+/// stub of a definition and `<name>_plt_<place>` for a later one, numbered again
+/// when a global symbol already holds that spelling. Calls keep the
+/// definition's name.
+fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
     let db = &arch.symboltab;
     let taken = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
-    let mut candidate = format!("{name}_plt");
+    let base = if place == 0 { format!("{name}_plt") } else { format!("{name}_plt_{place}") };
+    let mut candidate = base.clone();
     let mut n = 1;
     while taken(&candidate) {
-        candidate = format!("{name}_plt_{n}");
+        candidate = format!("{base}_{n}");
         n += 1;
     }
     candidate
@@ -112,6 +125,13 @@ fn display_at(
 #[cfg(test)]
 mod tests {
     use super::identifier;
+
+    #[test]
+    fn stubs_of_one_definition_are_placed_by_address() {
+        let table = [(0x1040, 0x2000), (0x1050, 0x3000), (0x1060, 0x2000), (0x1070, 0x2000)];
+        let places: Vec<_> = table.iter().map(|&(stub, target)| super::place(&table, stub, target)).collect();
+        assert_eq!(places, [0, 0, 1, 2]);
+    }
     #[test]
     fn only_unqualified_c_identifiers_are_candidates() {
         for name in ["helper_linkage", "_worker", "sample2"] {
