@@ -11,7 +11,9 @@
 //! resolved to, and the `--json` record of such a target carries the same fact
 //! as `interior_to` (absent everywhere else, so every other document is
 //! byte-identical). A `--define-function` at the address makes it an entry,
-//! which is the way to say the fragment is meant.
+//! which is the way to say the fragment is meant. (kuna #2122) The entry is
+//! named only while its own flow may reach the address
+//! (`ConsoleProgram::selection_owners`).
 
 use std::collections::BTreeMap;
 
@@ -41,7 +43,7 @@ pub(crate) fn selections(prog: &ConsoleProgram, args: &Args, targets: &[Function
         return found;
     }
     let bytes: Vec<u64> = targets.iter().map(|t| t.addr.get_offset()).collect();
-    for (byte, owner) in bytes.iter().zip(prog.entries_containing(&bytes)) {
+    for (byte, owner) in bytes.iter().zip(prog.selection_owners(&bytes)) {
         let Some(owner) = owner else {
             if let Some(note) = past_flow_note(prog, *byte) {
                 eprintln!("{note}");
