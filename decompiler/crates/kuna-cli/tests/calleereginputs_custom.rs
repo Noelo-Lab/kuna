@@ -9,7 +9,9 @@
 //! counterexamples. `calleeregflow_pe_i386.exe` (same recipe) places the
 //! caller's write across a call, in a loop, and on one branch arm.
 //! `vcall_pe_i386.exe` checks that `custom` keeps the virtual-call receiver `on`
-//! gives.
+//! gives. `calleeregeax_pe_i386.exe` (same recipe) covers `usercall`: EAX, EDX
+//! and ECX arguments, a call result as the next call's EAX, a second round, and
+//! the slot-reserving, unset-site and SEH-helper counterexamples.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -32,9 +34,12 @@ fn bodies(mode: &str, extra: &[&str]) -> std::collections::HashMap<String, Strin
 }
 
 fn bodies_of(name: &str, mode: &str, extra: &[&str]) -> std::collections::HashMap<String, String> {
-    let fixture = common::fixture(name);
+    bodies_at(&common::fixture(name), mode, extra)
+}
+
+fn bodies_at(path: &str, mode: &str, extra: &[&str]) -> std::collections::HashMap<String, String> {
     let mut command = Command::new(kuna());
-    command.args(["decompile-all", &fixture, "--option", "calleereginputs", mode, "--json"]).args(extra);
+    command.args(["decompile-all", path, "--option", "calleereginputs", mode, "--json"]).args(extra);
     let output = process::required_output(&mut command);
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     document["functions"]
@@ -184,4 +189,72 @@ fn custom_surfaces_agree_or_say_why_not() {
         "custom",
     ]);
     assert!(ok && stderr.contains("calleereginputs custom has no effect"), "--stream:\n{stderr}");
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn usercall_recovers_eax_edx_ecx_arguments_two_sided() {
+    let custom = bodies_of("calleeregeax_pe_i386.exe", "custom", &[]);
+    let user = bodies_of("calleeregeax_pe_i386.exe", "usercall", &[]);
+    for (callee, signature) in [
+        ("0x401000", "int sub_401000(int a0,int a1)"),
+        ("0x401010", "int sub_401010(int a0)"),
+        ("0x401020", "int sub_401020(int a0,int a1)"),
+        ("0x401030", "int sub_401030(int a0,struct_0 *a1)"),
+        ("0x401060", "int sub_401060(int a0)"),
+    ] {
+        assert!(user[callee].contains(signature), "usercall: {signature}:\n{}", user[callee]);
+        assert!(!custom[callee].contains(signature), "custom takes no EAX:\n{}", custom[callee]);
+    }
+    let entry = &user["0x4010b0"];
+    for call in [
+        "sub_401010(sub_401000(5,3))",
+        "sub_401020(2,dat_403020)",
+        "sub_401030(dat_403020,&dat_403000)",
+        "sub_401040(4)",
+        "sub_401060(6)",
+        "sub_4010a0()",
+        "sub_401080()",
+        "sub_401160()",
+        "sub_401190()",
+    ] {
+        assert!(entry.contains(call), "usercall: {call}:\n{entry}");
+    }
+    assert!(user["0x401060"].contains("sub_401000(a0,9)"), "forward passes its EAX on:\n{}", user["0x401060"]);
+
+    // slot's `push eax` only reserves a local; eaxhalf's one site is unset's
+    // first instruction, whose EAX is unset's own; sehish links an SEH frame;
+    // bytelocal's ECX only sits in the slot its `push ecx` reserves; stackarg
+    // pushes its ECX for a call, which a reserved slot looks the same as.
+    for (callee, why) in [
+        ("0x401040", "slot"),
+        ("0x401070", "unset site"),
+        ("0x401080", "SEH helper"),
+        ("0x4010a0", "unset"),
+        ("0x401160", "byte local"),
+        ("0x401190", "stack argument"),
+    ] {
+        assert_eq!(user[callee], custom[callee], "{callee} ({why}) must be unchanged");
+    }
+    assert!(user["0x401070"].contains("int sub_401070(void)"), "eaxhalf:\n{}", user["0x401070"]);
+    assert!(user["0x401080"].contains("int sub_401080(void)"), "sehish:\n{}", user["0x401080"]);
+
+    let fixture = common::fixture("calleeregeax_pe_i386.exe");
+    let (_, stderr, ok) = run(&["decompile-all", &fixture, "--jobs", "2", "--option", "calleereginputs", "usercall"]);
+    assert!(!ok && stderr.contains("calleereginputs usercall and --jobs are exclusive"), "--jobs:\n{stderr}");
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn usercall_leaves_a_borland_image_to_custom() {
+    // The same code in an image naming Borland: Delphi and C++Builder pass EAX,
+    // EDX and ECX everywhere, so `usercall` decides as `custom` does.
+    let bytes = std::fs::read(common::fixture("calleeregeax_pe_i386.exe")).unwrap();
+    let at = bytes.windows(7).position(|w| w == b"Acmecor").expect("vendor tag slot");
+    let mut patched = bytes.clone();
+    patched[at..at + 7].copy_from_slice(b"Borland");
+    let path = common::scratch_file("calleeregeax-borland", "exe");
+    std::fs::write(&path, &patched).unwrap();
+    let path = path.to_str().unwrap();
+    assert_eq!(bodies_at(path, "usercall", &[]), bodies_at(path, "custom", &[]));
 }

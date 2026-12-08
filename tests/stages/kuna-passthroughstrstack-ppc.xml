@@ -1,0 +1,82 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default">
+<!--
+    A register a 32-bit PowerPC caller stores into the first stack-argument
+    slot is no stack argument when the callee takes fewer than all eight
+    argument registers.
+
+        typedef struct { int a, b, c; } P;
+        int adv7(void *d, int a, int b, int c, int e, int f, P p)
+        { return a + b + c + e + f + p.a + p.b + p.c + (d != 0); }
+        int adv2(int a, P p) { return a + p.a + p.b + p.c; }
+        int four(int a, int b, int c, int d) { return a * b + c - d; }
+        int wrap7(void *d, int a, int b, int c, int e, int f)
+        { P p; memset(&p, 0, sizeof p); return adv7(d, a, b, c, e, f, p); }
+        int wrap2(int a) { P p; memset(&p, 0, sizeof p); return adv2(a, p); }
+        int wrap2b(int a, int b) { P p = { a * 3, b, a ^ b }; return adv2(a, p); }
+        int volw(int a, int b)
+        { volatile int x[3]; x[0] = a; x[1] = b; x[2] = 0; return four(a, b, 3, 4) + x[1]; }
+
+    powerpc-linux-gnu-gcc 12 -O2, linked -static -nostdlib with its own
+    memset; the .text section verbatim below.  gcc passes the struct by
+    reference to a copy at 0x20(r1) in r9 and also zeroes the dead local at
+    8(r1) through r10: li r10,0; addi r9,r1,0x20; stw r10,8(r1);
+    stw r10,0xc(r1); stw r10,0x10(r1); ...; bl adv7.  8(r1) is where the
+    first stack argument goes, and r10 is written before the call, so the
+    rule that counts a register stored there as a stack argument (ARM's
+    str r4,[sp]) read wrap7's call as adv7(a0,...,a5,&v1,0,0,0,0) - the eighth
+    register and three stack words.  A stack argument is passed only past a
+    full register file, and adv7 never reads r10 (takes_short_of_stack),
+    so the call keeps its seven arguments.
+
+    Stage: P4 call arguments (kuna_passthrough.rs stores_first_stack_arg,
+    option passthrough, on by default).
+-->
+<bytechunk space="ram" offset="0x100000c0" readonly="true">
+9421ffc07c0802a6429f00053940000093c100387fc802a63fde000139210020
+3bde7f3490010044914100089141000c91410010914100209141002491410028
+480001398001004483c10038382100407c0803a64e8000206000000060000000
+9421ffc07c0802a6429f00053920000093c100387fc802a63fde000138810020
+3bde7ed490010044912100089121000c91210010912100209121002491210028
+4800010d8001004483c10038382100407c0803a64e8000206000000060000000
+9421ffc07c0802a6429f00051d0300037c8a23787c69227893c100387fc802a6
+3fde0001388100203bde7e7490010044914100249121002891010020480000b1
+8001004483c10038382100407c0803a64e800020600000006000000060000000
+9421ffe07c0802a6429f00053900000038c0000438a0000393c100187fc802a6
+3fde0001900100243bde7e14906100089081000c91010010480000718121000c
+8001002483c10018382100207c634a147c0803a64e8000207c842a147c843214
+7c843a147c844214814900007c845214814900047c845214812900087c844a14
+3063ffff7c6401944e800020812400007c634a14812400047c634a1481240008
+7c634a144e8000207c6321d67c632a147c6618504e8000208923000069290001
+992300004e8000202c0500004d8200203923ffff7ca903a69c89000138a5ffff
+4200fff84e80002048000000
+</bytechunk>
+<symbol space="ram" offset="0x100000c0" name="wrap7"/>
+<symbol space="ram" offset="0x10000120" name="wrap2"/>
+<symbol space="ram" offset="0x10000180" name="wrap2b"/>
+<symbol space="ram" offset="0x100001e0" name="volw"/>
+<symbol space="ram" offset="0x10000238" name="adv7"/>
+<symbol space="ram" offset="0x1000026c" name="adv2"/>
+<symbol space="ram" offset="0x10000288" name="four"/>
+<symbol space="ram" offset="0x10000298" name="sinkp"/>
+<symbol space="ram" offset="0x100002a8" name="memset"/>
+<symbol space="ram" offset="0x100002c8" name="_start"/>
+</binaryimage>
+<script>
+  <com>lo fu wrap7</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wrap2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wrap2b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu volw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="passthroughstrstack-ppc #1: the seven-argument call keeps its seven arguments" min="1" max="1">return adv7\(a0,a1,a2,a3,a4,a5,&amp;v1\);</stringmatch>
+<stringmatch name="passthroughstrstack-ppc #2: no call takes a local's zero as a stack argument" min="0" max="0">,0,0,0\)</stringmatch>
+</decompilertest>
