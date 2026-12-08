@@ -2448,7 +2448,8 @@ mod tests {
         // and kuna-c-pragma-pack / a record a _Pragma("pack(N)") lays out, and a zero-length array member
         // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
-        assert_eq!(count, 1073, "corpus file count drifted");
+        // and kuna-c-bitfield-layout / a struct with bitfields is laid out as GCC and Clang lay it out
+        assert_eq!(count, 1074, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
