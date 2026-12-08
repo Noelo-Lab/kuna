@@ -2,8 +2,10 @@
 //! the vector register SIB.index names (EVEX.V' is bit 4 of it), the user-op's
 //! address operand is computed from the base and that register, scatters and
 //! prefetches name the element size, and a qword index is valid in every mode. A
-//! VSIB form without a SIB byte is #UD.
+//! VSIB form without a SIB byte is #UD. An EVEX gather merges one opmask bit per
+//! data element, and a gather of two dwords into an XMM register zeroes it above them.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -217,4 +219,157 @@ fn a_vsib_form_without_a_sib_byte_does_not_decode() {
 
 fn text(mode: Mode, bytes: &[u8]) -> Option<String> {
     decode(mode, bytes).map(|d| d.1)
+}
+
+/// Byte-addressed register state; a byte never written reads as zero.
+#[derive(Default)]
+struct State(HashMap<(String, u64), u8>);
+
+impl State {
+    fn read(&self, space: &str, offset: u64, size: u32) -> Vec<u8> {
+        (0..size as u64).map(|i| *self.0.get(&(space.to_string(), offset + i)).unwrap_or(&0)).collect()
+    }
+    fn write(&mut self, space: &str, offset: u64, bytes: &[u8]) {
+        for (i, b) in bytes.iter().enumerate() {
+            self.0.insert((space.to_string(), offset + i as u64), *b);
+        }
+    }
+    fn value(&self, v: &(String, u64, u32)) -> Vec<u8> {
+        if v.0 == "const" {
+            return resize(&v.1.to_le_bytes(), v.2 as usize);
+        }
+        self.read(&v.0, v.1, v.2)
+    }
+}
+
+fn resize(bytes: &[u8], size: usize) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    out.resize(size, 0);
+    out
+}
+
+fn small(bytes: &[u8]) -> u64 {
+    assert!(bytes.iter().skip(8).all(|b| *b == 0), "a wide operand where a small one was expected");
+    bytes.iter().take(8).rev().fold(0, |acc, b| acc << 8 | *b as u64)
+}
+
+fn bits_to_bytes(bits: Vec<bool>) -> Vec<u8> {
+    bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |acc, (j, b)| acc | (*b as u8) << j)).collect()
+}
+
+fn shl(v: &[u8], n: u64) -> Vec<u8> {
+    let bits = 8 * v.len() as u64;
+    bits_to_bytes((0..bits).map(|i| i >= n && v[((i - n) / 8) as usize] >> ((i - n) % 8) & 1 == 1).collect())
+}
+
+fn add(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut carry = 0u16;
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| {
+            let s = *x as u16 + *y as u16 + carry;
+            carry = s >> 8;
+            s as u8
+        })
+        .collect()
+}
+
+/// Runs one instruction's p-code; the user-op returns byte 0x80 + i at byte i.
+fn run(ops: &[Op], st: &mut State) {
+    for (code, out, ins) in ops {
+        let v: Vec<Vec<u8>> = ins.iter().map(|i| st.value(i)).collect();
+        let size = out.as_ref().map_or(0, |o| o.2) as usize;
+        let r = match code {
+            OpCode::CPUI_CALLOTHER if out.is_none() => continue,
+            OpCode::CPUI_CALLOTHER => (0..size).map(|i| 0x80 + i as u8).collect(),
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => resize(&v[0], size),
+            OpCode::CPUI_INT_SEXT => {
+                let fill = if v[0].last().is_some_and(|b| b & 0x80 != 0) { 0xff } else { 0 };
+                (0..size).map(|i| *v[0].get(i).unwrap_or(&fill)).collect()
+            }
+            OpCode::CPUI_SUBPIECE => resize(&v[0][small(&v[1]) as usize..], size),
+            OpCode::CPUI_INT_AND => v[0].iter().zip(&v[1]).map(|(a, b)| a & b).collect(),
+            OpCode::CPUI_INT_OR => v[0].iter().zip(&v[1]).map(|(a, b)| a | b).collect(),
+            OpCode::CPUI_INT_ADD => add(&v[0], &v[1]),
+            // a multiply by a small value: a sum of shifted copies
+            OpCode::CPUI_INT_MULT => {
+                let (wide, k) = if v[1].iter().skip(8).all(|b| *b == 0) { (&v[0], small(&v[1])) } else { (&v[1], small(&v[0])) };
+                (0..64).filter(|b| k >> b & 1 == 1).fold(vec![0; size], |acc, b| add(&acc, &shl(wide, b)))
+            }
+            OpCode::CPUI_INT_RIGHT => resize(&(small(&v[0]) >> small(&v[1])).to_le_bytes(), size),
+            OpCode::CPUI_BOOL_NEGATE => vec![(small(&v[0]) == 0) as u8],
+            other => panic!("unhandled {other:?}"),
+        };
+        let o = out.as_ref().unwrap();
+        st.write(&o.0, o.1, &resize(&r, size));
+    }
+}
+
+/// ZMM1 = 0x10.., `k` in K1 and K6; the gather's ZMM1 afterwards.
+fn gather(bytes: &[u8], text: &str, k: u64) -> Vec<u8> {
+    let ops = check(Mode::Long, bytes, text);
+    let mut st = State::default();
+    let z1 = reg("ZMM1");
+    st.write("register", z1.0, &(0..64u8).map(|i| 0x10 + i).collect::<Vec<_>>());
+    for kr in ["K1", "K6"] {
+        st.write("register", reg(kr).0, &k.to_le_bytes());
+    }
+    run(&ops, &mut st);
+    st.read("register", z1.0, 64)
+}
+
+/// The expected ZMM1: dword j < n from the user-op when bit j of `k` is set, else the old value; zero above.
+fn merged(n: usize, k: u64) -> Vec<u8> {
+    let old: Vec<u8> = (0..64u8).map(|i| 0x10 + i).collect();
+    let new: Vec<u8> = (0..64u8).map(|i| 0x80 + i).collect();
+    (0..64).map(|i| if i >= 4 * n { 0 } else if k >> (i / 4) & 1 == 1 { new[i] } else { old[i] }).collect()
+}
+
+#[test]
+fn vgatherqps_merges_one_opmask_bit_per_dword() {
+    // vgatherqps ymm1{k6},[rsi+zmm2*4]: the CPU loads dwords 0, 2, 4, 6 under k6 = 0x55
+    let bytes = [0x62, 0xf2, 0x7d, 0x4e, 0x93, 0x0c, 0x96];
+    for k in [0x55, 0xaa, 0x0f, 0x81, 0xff, 0] {
+        assert_eq!(gather(&bytes, "VGATHERQPS YMM1{K6}, dword ptr [RSI + ZMM2*0x4]", k), merged(8, k), "k={k:#x}");
+    }
+    // vgatherqps xmm1{k1},[rsi+ymm2*4]: four dwords
+    let bytes = [0x62, 0xf2, 0x7d, 0x29, 0x93, 0x0c, 0x96];
+    for k in [0x5, 0xa, 0x6, 0xf] {
+        assert_eq!(gather(&bytes, "VGATHERQPS XMM1{K1}, dword ptr [RSI + YMM2*0x4]", k), merged(4, k), "k={k:#x}");
+    }
+}
+
+#[test]
+fn a_two_dword_gather_zeroes_the_xmm_destination_above_them() {
+    // vgatherqps / vpgatherqd xmm1{k1},[rsi+xmm2*4]: two qword indices, two dwords
+    for (op, mn) in [(0x93, "VGATHERQPS"), (0x91, "VPGATHERQD")] {
+        let bytes = [0x62, 0xf2, 0x7d, 0x09, op, 0x0c, 0x96];
+        for k in [0, 0x1, 0x2, 0x3, 0xc, 0xf] {
+            let text = format!("{mn} XMM1{{K1}}, dword ptr [RSI + XMM2*0x4]");
+            assert_eq!(gather(&bytes, &text, k), merged(2, k), "{mn} k={k:#x}");
+        }
+    }
+}
+
+#[test]
+fn a_vsib_displacement_is_sign_extended_and_a_segment_override_adds_its_base() {
+    // vgatherdps zmm1{k1},[rsi+zmm0*4-8] in 64-bit mode, and [esi+zmm0*4-8] outside it
+    let sext_minus_8 = |ops: &[Op], size: u32| {
+        ops.iter().any(|(c, _, i)| *c == OpCode::CPUI_INT_SEXT && i[0].0 == "const" && i[0].2 == size && i[0].1 == (u64::MAX - 7) & (u64::MAX >> (64 - 8 * size)))
+    };
+    let ops = check(Mode::Long, &[0x62, 0xf2, 0x7d, 0x49, 0x92, 0x4c, 0x86, 0xfe], "VGATHERDPS ZMM1{K1}, dword ptr [RSI + ZMM0*0x4 + -0x8]");
+    assert!(sext_minus_8(&ops, 8), "{ops:?}");
+    for mode in [Mode::Compat, Mode::Legacy] {
+        let ops = check(mode, &[0x62, 0xf2, 0x7d, 0x49, 0x92, 0x4c, 0x86, 0xfe], "VGATHERDPS ZMM1{K1}, dword ptr [ESI + ZMM0*0x4 + -0x8]");
+        assert!(sext_minus_8(&ops, 4), "{mode:?}: {ops:?}");
+    }
+    // fs: and gs: vgatherdps zmm1{k1},[rsi+zmm0*4]
+    for (prefix, seg, base) in [(0x64, "FS", "FS_OFFSET"), (0x65, "GS", "GS_OFFSET")] {
+        let text = format!("VGATHERDPS ZMM1{{K1}}, dword ptr {seg}:[RSI + ZMM0*0x4]");
+        let ops = check(Mode::Long, &[prefix, 0x62, 0xf2, 0x7d, 0x49, 0x92, 0x0c, 0x86], &text);
+        let srcs = userop_sources(&ops);
+        assert!(reads(&srcs, reg(base)) && reads(&srcs, reg("RSI")) && reads(&srcs, reg("ZMM0")), "{text}: {ops:?}");
+    }
+    let ops = check(Mode::Long, &[0x62, 0xf2, 0x7d, 0x49, 0x92, 0x0c, 0x86], "VGATHERDPS ZMM1{K1}, dword ptr [RSI + ZMM0*0x4]");
+    assert!(!reads(&userop_sources(&ops), reg("FS_OFFSET")));
 }

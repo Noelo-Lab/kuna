@@ -4619,21 +4619,47 @@ is not 1111b; kuna does not check that in any mode. Exercised by
 `tests/stages/kuna-x86-high-bits-ignored-32.xml` and
 `tests/stages/kuna-x86-high-bits-ignored-compat32.xml`.
 
+An EVEX store under an opmask changes only the elements whose mask bit is set.
+The 0x7F `VMOVDQA32/64` and `VMOVDQU8/16/32/64` stores split into register and
+memory forms like `VMOVUPS`. The register form merges or zeroes through the mask
+and clears the bits above the vector length. The memory form is modelled as a
+read-modify-write of the whole vector: it reads the old memory and writes it
+back with the selected elements replaced, so a masked-off element appears as a
+rewrite of its old value. The CPU does not access masked-off elements and does
+not fault on them, which the lift does not model. The merge is one AND/OR of the
+whole vector through a mask that widens each opmask bit to its element, a few
+multiplies and masks per qword (the `StoreMask` tables in `avx512.sinc`), so a
+64-byte byte store prints as eight mask lines and one merge rather than 64
+per-byte merges. Without a mask the memory form lifts as a plain store of the
+whole vector. The EVEX `VMOVSD` 0x11 memory form stores its source only when
+mask bit 0 is set or there is no mask, as a branch, and its register form
+writes ModRM.rm.
+`VPBLENDMB/W/D/Q` and `VBLENDMPS/PD` take masked-off lanes from their first
+source (vvvv), not from the destination. The 512-bit register forms of `VMOVUPS`
+and `VMOVUPD` 0x11 require mod=3, so they no longer resolve to the 128-bit
+constructor, which also matches L'L=10 because `VEX_L128` tests only EVEX.L.
+Exercised by `tests/stages/kuna-x86-evex-masked-store-blend.xml`.
+
 A gather, scatter or gather prefetch addresses memory through a vector of
 indices (VSIB): ModRM.rm is 100, and SIB.index names a vector register, with
 VEX.X or EVEX.X as bit 3 and EVEX.V' as bit 4. A dword index with qword elements
 uses the register half the data width (XMM for YMM data, YMM for ZMM data), and
 a qword index with dword elements the register twice the data width. The VSIB
-operand exports `zext(base) + index * scale + disp` over the whole index
-register, the expression the scalar address tables use. It names the registers
-and the scale a gather reads but is not a per-element address. Every gather and
-scatter passes it to its user-op, and the operand prints the element size
-(`dword ptr` or `qword ptr`), as objdump does. An EVEX gather or scatter clears
-its opmask, and a VEX gather clears its whole mask register. A qword index
-needs no 64-bit mode, so every qword-index form decodes in x86-32 and in
+operand exports `zext(base) + sext(disp) + index * scale` over the whole index
+register (a displacement without a base zero-extends), the expression the
+scalar address tables use, plus the segment base under an FS or GS override. It names the registers and the scale a gather reads
+but is not a per-element address. Every gather and scatter passes it to its
+user-op, and the operand prints the element size (`dword ptr` or `qword ptr`),
+as objdump does. An EVEX gather merges its result into the destination under one
+opmask bit per data element, so `VGATHERQPS` merges by dword. A gather of two
+dwords into an XMM register (`VGATHERQPS` and `VPGATHERQD` with a 128-bit index)
+zeroes the destination above them. On completion an EVEX gather or scatter
+clears its opmask, and a VEX gather clears its whole mask register. A qword
+index needs no 64-bit mode, so every qword-index form decodes in x86-32 and in
 compatibility mode. A form without a SIB byte raises #UD and does not decode. A
-gather or scatter with k0 or {z}, and a gather that names one register twice
-among its destination, index and mask, also raise #UD but still decode.
+gather, scatter or prefetch with k0, a gather or scatter with {z}, and a gather
+that names one register twice among its destination, index and mask, also raise
+#UD but still decode.
 Exercised by
 `tests/stages/kuna-x86-vsib-index.xml`,
 `tests/stages/kuna-x86-vsib-index-32.xml` and

@@ -122,6 +122,31 @@ fn parse_int(s: &str) -> Option<uintb> {
     }
 }
 
+/// (kuna) The convention C bitfields follow on `archid`: MSVC's when the cspec
+/// said so or the compiler id is Windows. On 32-bit ARM, the old APCS for an
+/// `:apcs` compiler id or an Apple image (`apple`), else AAPCS. On 64-bit ARM,
+/// System V for an Apple image or the `AppleSilicon` language (Apple's arm64
+/// lays bitfields out as x86-64 does), else AAPCS. Everything else System V.
+/// GCC 12 and Clang 14 agree on each (aarch64/arm Linux, arm64-apple-macos,
+/// armv7-apple-ios).
+fn bitfield_convention(
+    archid: &str,
+    cspec: crate::dtype::BitfieldConvention,
+    apple: bool,
+) -> crate::dtype::BitfieldConvention {
+    use crate::dtype::BitfieldConvention;
+    if cspec == BitfieldConvention::Msvc || crate::kuna_fastfailnoreturn::archid_is_windows(archid) {
+        return BitfieldConvention::Msvc;
+    }
+    if archid.starts_with("ARM:") {
+        return if apple || archid.ends_with(":apcs") { BitfieldConvention::Apcs } else { BitfieldConvention::Aapcs };
+    }
+    if archid.starts_with("AARCH64:") && !apple && !archid.contains(":AppleSilicon:") {
+        return BitfieldConvention::Aapcs;
+    }
+    BitfieldConvention::Sysv
+}
+
 // ---------------------------------------------------------------------------
 // Warning sink (the CommentDatabase slice the Funcdata warning path needs)
 // ---------------------------------------------------------------------------
@@ -5772,10 +5797,29 @@ impl Architecture {
                         self.types.decode_alignment_map(&pairs)?;
                     }
                 }
+                // (kuna) `<bitfield_packing><use_MS_convention value="true"/>`
+                // marks an MSVC target, whose bitfields kuna keeps on upstream's
+                // layout (`kuna_bitfieldlayout`).
+                "bitfield_packing" => {
+                    let ms = find_child(child, "use_MS_convention")
+                        .and_then(|c| attr_str(&c, "value"))
+                        .is_some_and(|v| decode_bool_attr(&v));
+                    if ms {
+                        self.types.set_bitfield_convention(crate::dtype::BitfieldConvention::Msvc);
+                    }
+                }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// (kuna) Set the type factory's bitfield convention from the cspec, the
+    /// language id and [`Self::image_apple`]. `load file` calls it again once
+    /// it has read the image.
+    pub fn refresh_bitfield_convention(&self) {
+        let convention = bitfield_convention(&self.archid, self.types.bitfield_convention(), self.image_apple);
+        self.types.set_bitfield_convention(convention);
     }
 
     /// Finish the type factory: set up the default sizes (C++
@@ -5788,6 +5832,7 @@ impl Architecture {
         // (architecture.cc:1268) before the type factory's `setupSizes` defaults
         // run, so spec-given sizes (e.g. gcc's `wchar_size=4`) take precedence.
         let _ = self.decode_data_organization();
+        self.refresh_bitfield_convention();
         let manage = self.manage();
         let default_size = manage.get_default_size();
         let default_data_addr_size = manage

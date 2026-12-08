@@ -1213,74 +1213,74 @@ m80fp: "extended double ptr" Mem    is Mem      { export *:10 Mem; }
 
 vaddr32x: [Base + Xmm_vsib*ss]					is mod=0 & r_m=4; Xmm_vsib & Base & ss					{ local tmp=zext(Base)+Xmm_vsib*ss; export tmp; }
 vaddr32x: [Xmm_vsib*ss + simm32_32]				is mod=0 & r_m=4; Xmm_vsib & base=5 & ss;	simm32_32	{ local tmp=zext(simm32_32)+Xmm_vsib*ss; export tmp; }
-vaddr32x: [Base + Xmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Xmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+zext(simm8_32)+Xmm_vsib*ss; export tmp; }
-vaddr32x: [Base + Xmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Xmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+zext(simm32_32)+Xmm_vsib*ss; export tmp; }
+vaddr32x: [Base + Xmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Xmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+sext(simm8_32)+Xmm_vsib*ss; export tmp; }
+vaddr32x: [Base + Xmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Xmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+sext(simm32_32)+Xmm_vsib*ss; export tmp; }
 
 vaddr32y: [Base + Ymm_vsib*ss]					is mod=0 & r_m=4; Ymm_vsib & Base & ss					{ local tmp=zext(Base)+Ymm_vsib*ss; export tmp; }
 vaddr32y: [Ymm_vsib*ss + simm32_32]				is mod=0 & r_m=4; Ymm_vsib & base=5 & ss;	simm32_32	{ local tmp=zext(simm32_32)+Ymm_vsib*ss; export tmp; }
-vaddr32y: [Base + Ymm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Ymm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+zext(simm8_32)+Ymm_vsib*ss; export tmp; }
-vaddr32y: [Base + Ymm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Ymm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+zext(simm32_32)+Ymm_vsib*ss; export tmp; }
+vaddr32y: [Base + Ymm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Ymm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+sext(simm8_32)+Ymm_vsib*ss; export tmp; }
+vaddr32y: [Base + Ymm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Ymm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+sext(simm32_32)+Ymm_vsib*ss; export tmp; }
 
 vaddr32z: [Base + Zmm_vsib*ss]					is mod=0 & r_m=4; Zmm_vsib & Base & ss					{ local tmp=zext(Base)+Zmm_vsib*ss; export tmp; }
 vaddr32z: [Zmm_vsib*ss + simm32_32]				is mod=0 & r_m=4; Zmm_vsib & base=5 & ss;	simm32_32	{ local tmp=zext(simm32_32)+Zmm_vsib*ss; export tmp; }
-vaddr32z: [Base + Zmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Zmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+zext(simm8_32)+Zmm_vsib*ss; export tmp; }
-vaddr32z: [Base + Zmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Zmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+zext(simm32_32)+Zmm_vsib*ss; export tmp; }
+vaddr32z: [Base + Zmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Zmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+sext(simm8_32)+Zmm_vsib*ss; export tmp; }
+vaddr32z: [Base + Zmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Zmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+sext(simm32_32)+Zmm_vsib*ss; export tmp; }
 
 @ifdef IA64
 vaddr64x: [Base64 + Xmm_vsib*ss]				is mod=0 & r_m=4; Xmm_vsib & Base64 & ss				{ local tmp=zext(Base64)+Xmm_vsib*ss; export tmp; }
 vaddr64x: [Xmm_vsib*ss + simm32_64]				is mod=0 & r_m=4; Xmm_vsib & base64=5 & ss;	simm32_64	{ local tmp=zext(simm32_64)+Xmm_vsib*ss; export tmp; }
-vaddr64x: [Base64 + Xmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Xmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+zext(simm8_64)+Xmm_vsib*ss; export tmp; }
-vaddr64x: [Base64 + Xmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Xmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+zext(simm32_64)+Xmm_vsib*ss; export tmp; }
+vaddr64x: [Base64 + Xmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Xmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+sext(simm8_64)+Xmm_vsib*ss; export tmp; }
+vaddr64x: [Base64 + Xmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Xmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+sext(simm32_64)+Xmm_vsib*ss; export tmp; }
 
 vaddr64y: [Base64 + Ymm_vsib*ss]				is mod=0 & r_m=4; Ymm_vsib & Base64 & ss				{ local tmp=zext(Base64)+Ymm_vsib*ss; export tmp; }
 vaddr64y: [Ymm_vsib*ss + simm32_64]				is mod=0 & r_m=4; Ymm_vsib & base64=5 & ss;	simm32_64	{ local tmp=zext(simm32_64)+Ymm_vsib*ss; export tmp; }
-vaddr64y: [Base64 + Ymm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Ymm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+zext(simm8_64)+Ymm_vsib*ss; export tmp; }
-vaddr64y: [Base64 + Ymm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Ymm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+zext(simm32_64)+Ymm_vsib*ss; export tmp; }
+vaddr64y: [Base64 + Ymm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Ymm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+sext(simm8_64)+Ymm_vsib*ss; export tmp; }
+vaddr64y: [Base64 + Ymm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Ymm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+sext(simm32_64)+Ymm_vsib*ss; export tmp; }
 
 vaddr64z: [Base64 + Zmm_vsib*ss]				is mod=0 & r_m=4; Zmm_vsib & Base64 & ss				{ local tmp=zext(Base64)+Zmm_vsib*ss; export tmp; }
 vaddr64z: [Zmm_vsib*ss + simm32_64]				is mod=0 & r_m=4; Zmm_vsib & base64=5 & ss;	simm32_64	{ local tmp=zext(simm32_64)+Zmm_vsib*ss; export tmp; }
-vaddr64z: [Base64 + Zmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Zmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+zext(simm8_64)+Zmm_vsib*ss; export tmp; }
-vaddr64z: [Base64 + Zmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Zmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+zext(simm32_64)+Zmm_vsib*ss; export tmp; }
+vaddr64z: [Base64 + Zmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Zmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+sext(simm8_64)+Zmm_vsib*ss; export tmp; }
+vaddr64z: [Base64 + Zmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Zmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+sext(simm32_64)+Zmm_vsib*ss; export tmp; }
 @endif
 
 
 vMem32x: segWide^vaddr32x	is addrsize=1 & segWide; vaddr32x					{ export vaddr32x; }
-vMem32x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ export vaddr32x; }
+vMem32x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ local tmp:16 = zext(segWide) + vaddr32x; export tmp; }
 
 vMem32y: segWide^vaddr32y	is addrsize=1 & segWide; vaddr32y					{ export vaddr32y; }
-vMem32y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ export vaddr32y; }
+vMem32y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ local tmp:32 = zext(segWide) + vaddr32y; export tmp; }
 
 vMem32z: segWide^vaddr32z	is addrsize=1 & segWide; vaddr32z					{ export vaddr32z; }
-vMem32z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z 		{ export vaddr32z; }
+vMem32z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z 		{ local tmp:64 = zext(segWide) + vaddr32z; export tmp; }
 
 # A qword VSIB index is valid outside 64-bit mode as well
 vMem64x: segWide^vaddr32x	is addrsize=1 & segWide; vaddr32x 					{ export vaddr32x; }
-vMem64x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ export vaddr32x; }
+vMem64x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ local tmp:16 = zext(segWide) + vaddr32x; export tmp; }
 
 vMem64y: segWide^vaddr32y	is addrsize=1 & segWide; vaddr32y 					{ export vaddr32y; }
-vMem64y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ export vaddr32y; }
+vMem64y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ local tmp:32 = zext(segWide) + vaddr32y; export tmp; }
 
 vMem64z: segWide^vaddr32z	is addrsize=1 & segWide; vaddr32z 					{ export vaddr32z; }
-vMem64z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z		{ export vaddr32z; }
+vMem64z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z		{ local tmp:64 = zext(segWide) + vaddr32z; export tmp; }
 
 @ifdef IA64
 vMem32x: segWide^vaddr64x	is addrsize=2 & segWide; vaddr64x             		{ export vaddr64x; }
-vMem32x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ export vaddr64x; }
+vMem32x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ local tmp:16 = zext(segWide) + vaddr64x; export tmp; }
 
 vMem32y: segWide^vaddr64y	is addrsize=2 & segWide; vaddr64y             		{ export vaddr64y; }
-vMem32y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ export vaddr64y; }
+vMem32y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ local tmp:32 = zext(segWide) + vaddr64y; export tmp; }
 
 vMem32z: segWide^vaddr64z	is addrsize=2 & segWide; vaddr64z             		{ export vaddr64z; }
-vMem32z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ export vaddr64z;}
+vMem32z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ local tmp:64 = zext(segWide) + vaddr64z; export tmp; }
 
 vMem64x: segWide^vaddr64x	is addrsize=2 & segWide; vaddr64x             		{ export vaddr64x; }
-vMem64x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ export vaddr64x; }
+vMem64x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ local tmp:16 = zext(segWide) + vaddr64x; export tmp; }
 
 vMem64y: segWide^vaddr64y	is addrsize=2 & segWide; vaddr64y             		{ export vaddr64y; }
-vMem64y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ export vaddr64y; }
+vMem64y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ local tmp:32 = zext(segWide) + vaddr64y; export tmp; }
 
 vMem64z: segWide^vaddr64z	is addrsize=2 & segWide; vaddr64z             		{ export vaddr64z; }
-vMem64z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ export vaddr64z; }
+vMem64z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ local tmp:64 = zext(segWide) + vaddr64z; export tmp; }
 @endif
 
 # VSIB operands print their element size, and export the base plus the scaled index vector
