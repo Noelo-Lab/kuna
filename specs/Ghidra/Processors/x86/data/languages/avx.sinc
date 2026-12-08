@@ -186,31 +186,31 @@ define pcodeop vblendps_avx ;
 
 # BLENDVPD 3-83 PAGE 653 LINE 35684
 define pcodeop vblendvpd_avx ;
-:VBLENDVPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x4B; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VBLENDVPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, XmmIs4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x4B; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; XmmIs4
 {
-	local tmp:16 = vblendvpd_avx( vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 );
+	local tmp:16 = vblendvpd_avx( vexVVVV_XmmReg, XmmReg2_m128, XmmIs4 );
 	ZmmReg1 = zext(tmp);
 }
 
 # BLENDVPD 3-83 PAGE 653 LINE 35688
-:VBLENDVPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x4B; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+:VBLENDVPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, YmmIs4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x4B; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; YmmIs4
 {
-	local tmp:32 = vblendvpd_avx( vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 );
+	local tmp:32 = vblendvpd_avx( vexVVVV_YmmReg, YmmReg2_m256, YmmIs4 );
 	ZmmReg1 = zext(tmp);
 }
 
 # BLENDVPS 3-85 PAGE 655 LINE 35789
 define pcodeop vblendvps_avx ;
-:VBLENDVPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x4A; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VBLENDVPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, XmmIs4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x4A; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; XmmIs4
 {
-	local tmp:16 = vblendvps_avx( vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 );
+	local tmp:16 = vblendvps_avx( vexVVVV_XmmReg, XmmReg2_m128, XmmIs4 );
 	ZmmReg1 = zext(tmp);
 }
 
 # BLENDVPS 3-85 PAGE 655 LINE 35793
-:VBLENDVPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x4A; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+:VBLENDVPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, YmmIs4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x4A; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; YmmIs4
 {
-	local tmp:32 = vblendvps_avx( vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 );
+	local tmp:32 = vblendvps_avx( vexVVVV_YmmReg, YmmReg2_m256, YmmIs4 );
 	ZmmReg1 = zext(tmp);
 }
 
@@ -1663,9 +1663,9 @@ define pcodeop vpavgw_avx ;
 
 # PBLENDVB 4-234 PAGE 1354 LINE 70296
 define pcodeop vpblendvb_avx ;
-:VPBLENDVB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x4C; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPBLENDVB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, XmmIs4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x4C; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; XmmIs4
 {
-	local tmp:16 = vpblendvb_avx( vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 );
+	local tmp:16 = vpblendvb_avx( vexVVVV_XmmReg, XmmReg2_m128, XmmIs4 );
 	ZmmReg1 = zext(tmp);
 }
 
