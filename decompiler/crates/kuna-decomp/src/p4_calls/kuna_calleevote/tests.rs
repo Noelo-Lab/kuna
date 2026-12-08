@@ -568,3 +568,54 @@ fn a_statement_without_a_pointer_vote_is_not_pointers_only() {
     let got = decide_ledger(&l, 8, &all_calls(&l));
     assert!(!got[0].1.pointers_only);
 }
+
+/// Filing a function's calls replaces exactly what it filed before, as the scan
+/// of every recorded call it replaces did: the same calls per callee in the
+/// same order, the same emptied lists, after any mix of redos and forgets,
+/// including two functions at one offset in different spaces.
+#[test]
+fn filing_calls_matches_the_scan_of_every_recorded_call() {
+    fn scan(sites: &mut HashMap<(int4, uintb), Vec<CallSite>>, caller: uintb, calls: Vec<((int4, uintb), CallSite)>) {
+        for list in sites.values_mut() {
+            list.retain(|s| s.caller != caller);
+        }
+        for (callee, site) in calls {
+            sites.entry(callee).or_default().push(site);
+        }
+    }
+    fn shape(sites: &HashMap<(int4, uintb), Vec<CallSite>>) -> Vec<((int4, uintb), Vec<(uintb, uintb)>)> {
+        let mut out: Vec<_> = sites.iter().map(|(k, v)| (*k, v.iter().map(|s| (s.caller, s.at)).collect())).collect();
+        out.sort_unstable();
+        out
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for round in 0..200 {
+        let mut l = Ledger::default();
+        let mut reference: HashMap<(int4, uintb), Vec<CallSite>> = HashMap::new();
+        for step in 0..60 {
+            let caller = 0x1000 + next(12) * 0x10;
+            let key = (next(2) as int4, caller);
+            if next(5) == 0 {
+                l.forget(key);
+                scan(&mut reference, caller, Vec::new());
+            } else {
+                let calls: Vec<((int4, uintb), CallSite)> = (0..next(5))
+                    .map(|i| {
+                        let callee = (next(2) as int4, 0x1000 + next(12) * 0x10);
+                        (callee, CallSite { caller, at: caller + 4 * i + step, args: Vec::new() })
+                    })
+                    .collect();
+                let copy = calls.iter().map(|(k, s)| (*k, CallSite { caller: s.caller, at: s.at, args: Vec::new() })).collect();
+                l.file_calls(caller, calls);
+                scan(&mut reference, caller, copy);
+            }
+            assert_eq!(shape(&l.sites), shape(&reference), "round {round} step {step}");
+        }
+    }
+}
