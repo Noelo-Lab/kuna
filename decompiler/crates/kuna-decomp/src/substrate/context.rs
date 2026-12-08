@@ -2532,8 +2532,19 @@ impl ArchContext {
         };
         let mut popped = crate::fspec::FuncProto::new();
         popped.copy(&proto);
-        popped.set_extra_pop(expop);
+        self.apply_function_extra_pop(&mut popped, expop);
         Some(std::rc::Rc::new(popped))
+    }
+
+    /// Give `proto` the extrapop [`Self::query_function_extra_pop`] found. One
+    /// a host front-end sent is marked unconfirmed
+    /// ([`crate::p4_calls::kuna_hostpop`]); `option extrapop` is the user's.
+    pub fn apply_function_extra_pop(&self, proto: &mut crate::fspec::FuncProto, expop: int4) {
+        if self.remote_scope.is_some() {
+            proto.set_host_extra_pop(expop);
+        } else {
+            proto.set_extra_pop(expop);
+        }
     }
 
     /// The extrapop parked on the FunctionSymbol starting at `entry` (C++
@@ -2661,7 +2672,7 @@ impl ArchContext {
         };
         let mut popped = crate::fspec::FuncProto::new();
         popped.copy(&proto);
-        popped.set_extra_pop(expop);
+        self.apply_function_extra_pop(&mut popped, expop);
         Some((name, addr, std::rc::Rc::new(popped)))
     }
 

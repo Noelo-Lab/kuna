@@ -136,6 +136,21 @@ fn a_push_and_ret_is_unbalanced_by_an_exact_amount() {
 }
 
 #[test]
+fn a_pushed_constant_is_noted_through_its_temporary() {
+    // x86's `push imm32` copies the constant to a temporary before the store.
+    let f = fx();
+    let t = vn(&f.tmp, 0x100, 4);
+    let push_imm = vec![
+        (OpCode::CPUI_COPY, Some(t.clone()), vec![f.c(0x4011ae)]),
+        f.add(SP, SP, -4),
+        (OpCode::CPUI_STORE, None, vec![vn(&f.cst, 3, 8), f.r(SP), t]),
+    ];
+    let steps = f.run(&[push_imm, f.push(0)]);
+    assert_eq!(steps[0].pushed, Some(0x4011ae));
+    assert_eq!(steps[1].pushed, None);
+}
+
+#[test]
 fn a_call_is_reported_with_the_return_address_pushed() {
     let f = fx();
     let steps = f.run(&[f.call(0x401000)]);

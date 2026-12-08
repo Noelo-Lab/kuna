@@ -195,7 +195,10 @@ pub fn declared(data: &Funcdata, i: int4, slot: &Address, name: &str) -> Option<
         }
     }
     let pop = if stated { declared_pop } else { fc.proto().get_extra_pop() };
-    fp.set_extra_pop(arch.query_function_extra_pop(slot).unwrap_or(pop));
+    match arch.query_function_extra_pop(slot) {
+        Some(expop) => arch.apply_function_extra_pop(&mut fp, expop),
+        None => fp.set_extra_pop(pop),
+    }
     Some(Rc::new(fp))
 }
 

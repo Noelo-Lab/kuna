@@ -1697,10 +1697,11 @@ fn ghidra_sim_x86_callee_pops_come_from_the_host() {
     });
     assert_structure(&run);
     // inner pops its one argument; outer8's last three were pushed before it.
+    // inner and outer8 read ECX, so each takes `this` first.
     let nested = &run.docs[0].c_text;
-    assert!(nested.contains("v1 = sub_401070(&v2);"), "inner takes outer8's pushes:\n{nested}");
+    assert!(nested.contains("v2 = sub_401070(a0,&v3);"), "inner takes outer8's pushes:\n{nested}");
     assert!(
-        nested.contains("return sub_401080(a0 + 0x164,a2,0xd0198,a0,v1,v3,v4,v5);"),
+        nested.contains("return sub_401080(v1,(int)a0 + 0x164,a2,0xd0198,a0,v2,v4,v5,v6);"),
         "outer8 loses its arguments or reads p a slot low:\n{nested}"
     );
     // lookup pops 8 under a one-parameter signature, so x and y stay in place.
@@ -1710,6 +1711,52 @@ fn ghidra_sim_x86_callee_pops_come_from_the_host() {
         point_in.contains("(!(x < *v1))) && (!(y < v1[1]))"),
         "x and y are read a slot low after lookup:\n{point_in}"
     );
+}
+
+/// Ghidra's pop for a callee is a fallback. `inner` is served a purge of 0
+/// (Ghidra reading a first `ret` that is not the exit); its own `ret 4`
+/// proves 8, and that wins. `opaque` jumps through a pointer, so no walk
+/// settles it, and it is served the `__cdecl` default of 4 though it pops 8:
+/// `joined`'s two paths meet level only if it popped them, and that
+/// statement of the caller's own stack overrules the host. `delphi`, declared
+/// with its two parameters, returns through a pushed continuation before its
+/// `ret 8` and is served the purge of 0 Ghidra reads off that first `ret`: that
+/// `ret` states no pop, so the declaration's 8 stands.
+#[test]
+fn ghidra_sim_x86_host_pops_yield_to_the_callee_and_the_caller() {
+    let binary = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/hostpop_pe_i386.exe");
+    let run = run_session_with(&binary, &["sub_401000", "sub_401160", "sub_4011c0"], |oracle| {
+        oracle.pspec = "x86.pspec".to_string();
+        oracle.cspec = "x86win.cspec".to_string();
+        for (entry, extrapop) in [(0x401070, 4), (0x401080, 0x24), (0x401150, 4), (0x4011a0, 4)] {
+            oracle.extrapop_overrides.insert(entry, extrapop);
+        }
+        let int = oracle.prog.arch().types().get_base(4, kuna_decomp::dtype::type_metatype::TYPE_INT).unwrap();
+        oracle.callee_pieces.insert(
+            0x4011a0,
+            kuna_decomp::fspec::PrototypePieces {
+                name: "delphi".into(),
+                outtype: Some(Rc::clone(&int)),
+                intypes: vec![Rc::clone(&int), int],
+                innames: vec!["a".into(), "b".into()],
+                first_var_arg_slot: -1,
+                ..Default::default()
+            },
+        );
+    });
+    assert_structure(&run);
+    let nested = &run.docs[0].c_text;
+    assert!(nested.contains("v2 = sub_401070(a0,&v3);"), "inner keeps the host's pop:\n{nested}");
+    assert!(
+        nested.contains("return sub_401080(v1,(int)a0 + 0x164,a2,0xd0198,a0,v2,v4,v5,v6);"),
+        "outer8 reads its arguments a slot off:\n{nested}"
+    );
+    let joined = &run.docs[1].c_text;
+    assert!(joined.contains("sub_401150(1,2);"), "opaque loses its arguments:\n{joined}");
+    assert!(joined.contains("return a0;"), "the argument is read a slot off after opaque:\n{joined}");
+    let after = &run.docs[2].c_text;
+    assert!(after.contains("sub_4011a0(1,2);"), "delphi loses its arguments:\n{after}");
+    assert!(after.contains("return a0;"), "the argument is read a slot off after delphi:\n{after}");
 }
 
 /// Java sends a component ordinal for a bitfield, including fields sharing a byte.

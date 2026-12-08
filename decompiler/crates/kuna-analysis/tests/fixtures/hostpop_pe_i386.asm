@@ -11,6 +11,17 @@
 ;                       reads x and y after lookup returns
 ;   lookup    0x401100  Obj *__thiscall Registry::Lookup(unsigned id, unsigned *last)
 ;                       reads only id, still ret 8
+;   opaque    0x401150  a stub that jumps through a pointer to a `ret 8` body,
+;                       so no walk of it settles its pop
+;   joined    0x401160  calls opaque on one path; the paths meet level only
+;                       if the call popped its 8 bytes
+;   hook      0x401190  a stub that jumps through a pointer to a bare `ret`,
+;                       so no walk reads what it does to the stack
+;   delphi    0x4011a0  calls hook, then pushes a continuation and `ret`s to
+;                       it (Delphi's try/finally exit) before it pops 8
+;                       (`ret 8`); the first `ret` is the one Ghidra reads a
+;                       purge of 0 off
+;   after     0x4011c0  calls delphi, then reads its own argument
 ;
 ; Build: nasm -f bin -I . -o hostpop_pe_i386.exe hostpop_pe_i386.asm
 
@@ -127,6 +138,59 @@ entry:                                  ; 0x401110
     push g_obj
     mov ecx, g_engine
     call nested
+    push 5
+    call joined
+    push 6
+    call after
+    ret
+
+    align 16, db 0xcc
+opaque:                                 ; 0x401150
+    jmp [g_fn]
+
+    align 16, db 0xcc
+joined:                                 ; 0x401160
+    mov eax, [esp+4]                    ; c
+    test eax, eax
+    jz .skip
+    push 2
+    push 1
+    call opaque                         ; pops 8
+.skip:
+    mov eax, [esp+4]                    ; c, where both paths agree
+    ret 4
+
+    align 16, db 0xcc
+target:                                 ; 0x401180, what g_fn points at
+    mov eax, [esp+4]
+    add eax, [esp+8]
+    ret 8
+
+    align 16, db 0xcc
+hook:                                   ; 0x401190
+    jmp [g_hook]
+
+    align 16, db 0xcc
+delphi:                                 ; 0x4011a0
+    push ebp
+    mov ebp, esp
+    call hook
+    push .cont
+    ret                                 ; jumps to .cont
+.cont:
+    pop ebp
+    ret 8
+
+    align 16, db 0xcc
+after:                                  ; 0x4011c0
+    push 2
+    push 1
+    call delphi                         ; pops 8
+    mov eax, [esp+4]                    ; c
+    ret 4
+
+    align 16, db 0xcc
+bare:                                   ; what g_hook points at
     ret
 
 section .rdata
@@ -140,5 +204,7 @@ g_registry: dd 0
 g_last:     dd 0
 g_obj:      times 8 dd 0
 g_engine:   times 0x5a dd 0
+g_fn:       dd target
+g_hook:     dd bare
 
 %include "pe32_data_end.inc"

@@ -279,10 +279,17 @@ relocated the lazy model to the seams the kuna pipeline actually reads
   stack shift. kuna keeps it on the function's global entry, and every call to
   the function takes it, locked signature or not, as `FuncProto::decode` does.
   On x86-32 Windows, where `__stdcall` and `__thiscall` leave the model's
-  extrapop unknown, it is what places the stack after each call: an inner call
-  no longer takes the arguments an outer call pushed before it, and a callee
-  declared with fewer parameters than its `ret n` pops no longer moves the
-  caller's own parameters a slot.
+  extrapop unknown, it places the stack after a call kuna cannot settle itself:
+  an inner call no longer takes the arguments an outer call pushed before it,
+  and a callee declared with fewer parameters than its `ret n` pops no longer
+  moves the caller's own parameters a slot. It is a fallback
+  (`kuna_hostpop`). Ghidra reads a purge off the first `ret` it reaches, pads a
+  by-value argument of a library signature, and sends `__cdecl`'s 4 for a
+  purge it never measured. So the pop kuna proves from the callee's own returns
+  wins, a caller whose paths meet or whose fixed frame re-reserves the popped
+  bytes overrules the host, and a callee kuna's walk finds moving the stack or
+  returning through a pushed continuation (Delphi's try/finally) keeps the pop
+  its parameter list implies instead.
 - **Tracked registers**: the pspec `<tracked_set>` decodes as the static default,
   and `ContextGhidra` is wired for real — decompileAt issues getTrackedRegisters
   at the entry (cached until flushNative) and merges the host's values OVER the

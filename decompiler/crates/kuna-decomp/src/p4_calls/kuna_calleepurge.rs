@@ -162,11 +162,15 @@ pub fn callee_extra_pop(arch: &Architecture, entry: &Address) -> Option<int4> {
 
 /// Does every call in `data` have a pop its prototype states or its callee's
 /// returns prove or state? One only the returns' constants state counts where
-/// no call [`shares_cleanup`].
+/// no call [`shares_cleanup`], and a host front-end's pop nothing confirmed
+/// ([`crate::p4_calls::kuna_hostpop`]) does not count.
 pub fn every_pop_settled(data: &crate::funcdata::Funcdata) -> bool {
     let mut stated = false;
     let all = (0..data.num_calls()).all(|i| {
         let fc = data.get_call_specs(i);
+        if crate::p4_calls::kuna_hostpop::unconfirmed(fc) {
+            return false;
+        }
         if fc.get_extra_pop() != EXTRAPOP_UNKNOWN || fc.callee_purge().is_some() {
             return true;
         }
@@ -177,11 +181,13 @@ pub fn every_pop_settled(data: &crate::funcdata::Funcdata) -> bool {
 }
 
 /// Does every call in `data` have a pop its prototype states or its callee's
-/// returns prove, not only state by their constants?
+/// returns prove, not only state by their constants? A host front-end's pop
+/// nothing confirmed does not count.
 pub fn every_pop_proven(data: &crate::funcdata::Funcdata) -> bool {
     (0..data.num_calls()).all(|i| {
         let fc = data.get_call_specs(i);
-        fc.get_extra_pop() != EXTRAPOP_UNKNOWN || fc.callee_purge().is_some()
+        !crate::p4_calls::kuna_hostpop::unconfirmed(fc)
+            && (fc.get_extra_pop() != EXTRAPOP_UNKNOWN || fc.callee_purge().is_some())
     })
 }
 
@@ -253,6 +259,12 @@ pub fn callee_return_pop(arch: &Architecture, entry: &Address) -> Option<u32> {
         return None;
     }
     s.own_pop.map(|ep| (ep - 4) as u32)
+}
+
+/// Does the direct call target `entry` reach a return after pushing an address
+/// in its own code ([`Summary::continues`])?
+pub fn pushes_continuation(arch: &Architecture, entry: &Address) -> bool {
+    applies(arch) && !entry.is_invalid() && summary(arch, entry, DEPTH).continues
 }
 
 /// Does the direct call target `entry` return with its caller's stack pointer
@@ -405,6 +417,10 @@ pub struct Summary {
     /// (`calleeargs`) A return leaves a stack address in a caller-saved
     /// register.
     pub returns_stack: bool,
+    /// A return is reached after the callee pushed an address in its own code
+    /// the walk never reached (Delphi's `push <continuation>; ...; ret` in a
+    /// try/finally), so that return may jump on instead of returning.
+    pub continues: bool,
 }
 
 const UNKNOWN: Summary = Summary {
@@ -414,7 +430,12 @@ const UNKNOWN: Summary = Summary {
     ret_pops: None,
     own_pop: None,
     returns_stack: false,
+    continues: false,
 };
+
+/// How far past the last instruction a walk reached a pushed continuation may
+/// lie (Delphi puts it right after the `ret` and two `jmp`s).
+const CONTINUATION_SLACK: uintb = 0x40;
 
 /// One instruction's p-code and length.
 type Decoded = Rc<(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>, uintb)>;
@@ -788,6 +809,8 @@ pub(crate) struct Step {
     pub arg_end: i64,
     /// An access the walk cannot place, or an argument's address handed on.
     pub unplaced: bool,
+    /// A constant stored to the stack (`push imm32`).
+    pub pushed: Option<uintb>,
 }
 
 /// Note an access of `size` bytes at `at`: a stack address wholly below the
@@ -851,10 +874,12 @@ pub(crate) fn step_with(
         writes: 0,
         arg_end: 4,
         unplaced: false,
+        pushed: None,
     };
     let start_sp = state.0[SP].unwrap_or(Val::Opaque { own: true });
     let mut temps: Vec<(u64, Option<Val>)> = Vec::new();
     let mut loaded_from: Vec<(u64, uintb)> = Vec::new();
+    let mut copied: Vec<(u64, uintb)> = Vec::new();
     let mut trapped: Vec<u64> = Vec::new();
     let mut lost_temps: Vec<u64> = Vec::new();
     let mut sp_adds: i64 = 0;
@@ -884,7 +909,12 @@ pub(crate) fn step_with(
         let vals: Vec<Option<Val>> = ins.iter().map(|v| eval(v, &s)).collect();
         let any_stack = vals.iter().any(|v| v.is_some());
         let result: Option<Val> = match opc {
-            OpCode::CPUI_COPY => vals.first().copied().flatten(),
+            OpCode::CPUI_COPY => {
+                if let (Some(o), Some(c)) = (out.as_ref().filter(|o| unique(o)), ins.first().and_then(konst)) {
+                    copied.push((o.offset, c as u32 as uintb));
+                }
+                vals.first().copied().flatten()
+            }
             OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if ins.len() == 2 => {
                 let plus = *opc == OpCode::CPUI_INT_ADD;
                 let to_sp = out.as_ref().and_then(|o| regs.exact(o)) == Some(SP);
@@ -932,6 +962,11 @@ pub(crate) fn step_with(
                 let size = ins.get(2).map_or(4, |v| v.size);
                 let at = vals.get(1).copied().flatten();
                 let value = vals.get(2).copied().flatten();
+                if let (Some(Val::Stack { .. }), 4, Some(v)) = (at, size, ins.get(2)) {
+                    let c = konst(v).map(|c| c as u32 as uintb);
+                    let temp = || copied.iter().rev().find(|(t, _)| unique(v) && *t == v.offset).map(|&(_, c)| c);
+                    s.pushed = s.pushed.or(c).or_else(temp);
+                }
                 touch(at, size, &mut s.arg_end, &mut s.unplaced);
                 escape(value, &mut s.unplaced);
                 if track {
@@ -1080,6 +1115,7 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
     let mut extrapop: Option<int4> = None;
     let mut returns = false;
     let mut returns_stack = false;
+    let mut pushed: Vec<uintb> = Vec::new();
     let track = arch.kuna_calleeargs;
     let mut steps = 0usize;
     while let Some((at, incoming)) = work.pop() {
@@ -1105,6 +1141,7 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
         };
         let (ops, len) = (&insn.0, &insn.1);
         let mut s = step_with(ops, &regs, state, track);
+        pushed.extend(s.pushed);
         writes |= s.writes;
         incomplete |= s.unknown;
         unplaced |= s.unplaced;
@@ -1201,6 +1238,11 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
         work.extend(s.targets.iter().map(|&t| (t, s.state)));
     }
     let arg_bytes = (!incomplete && !unplaced).then(|| (((arg_end + 3) & !3) - 4) as u32);
+    let last = seen.keys().copied().max().unwrap_or(0);
+    let continues = returns
+        && pushed.iter().any(|&c| {
+            c > entry.get_offset() && c <= last.saturating_add(CONTINUATION_SLACK) && !seen.contains_key(&c)
+        });
     let own_pop = ret_pops.filter(|_| !incomplete && !mixed && !strayed);
     unknown |= incomplete;
     let effect = if unbalanced {
@@ -1214,7 +1256,7 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
     } else {
         Effect::NoReturn
     };
-    Some((Summary { effect, writes, arg_bytes, ret_pops, own_pop, returns_stack }, need))
+    Some((Summary { effect, writes, arg_bytes, ret_pops, own_pop, returns_stack, continues }, need))
 }
 
 #[cfg(test)]

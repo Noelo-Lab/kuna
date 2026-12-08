@@ -640,7 +640,7 @@ impl Action for ActionDefaultParams {
                 // own extrapop, which `option extrapop <n> <name>` may have set.
                 if has_funcdata {
                     if let Some(expop) = arch.query_function_extra_pop(data.get_call_specs(i).get_entry_address()) {
-                        data.get_call_specs_mut(i).proto_mut().set_extra_pop(expop);
+                        arch.apply_function_extra_pop(data.get_call_specs_mut(i).proto_mut(), expop);
                     }
                 }
             } else if arch.callee_proto_model(data.get_call_specs(i).get_entry_address()).is_some() {
@@ -742,6 +742,10 @@ impl Action for ActionExtraPopSetup {
         let sb_addr = Address::new(point_space, point.offset);
         let sb_size = point.size as int4;
 
+        // (kuna) See [`crate::p4_calls::kuna_hostpop`].
+        for i in 0..data.num_calls() {
+            crate::p4_calls::kuna_hostpop::settle(data.get_call_specs_mut(i));
+        }
         let exact = crate::p4_calls::kuna_calleepurge::every_pop_settled(data);
         let proven = crate::p4_calls::kuna_calleepurge::every_pop_proven(data);
         let defer = crate::p4_calls::kuna_declaredpop::allowed(data, proven);
@@ -758,8 +762,11 @@ impl Action for ActionExtraPopSetup {
             if extrapop == 0 {
                 continue;
             }
-            // (kuna) See [`crate::p4_calls::kuna_declaredpop`].
-            if crate::p4_calls::kuna_declaredpop::deferred(data, i, defer) {
+            // (kuna) See [`crate::p4_calls::kuna_declaredpop`] and
+            // [`crate::p4_calls::kuna_hostpop`].
+            if crate::p4_calls::kuna_declaredpop::deferred(data, i, defer)
+                || crate::p4_calls::kuna_hostpop::unconfirmed(data.get_call_specs(i))
+            {
                 extrapop = EXTRAPOP_UNKNOWN;
             }
             let fc_op = data.get_call_specs(i).get_op();

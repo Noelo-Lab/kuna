@@ -15,24 +15,26 @@
 
     Pass 1 (model extrapop): `g(1); return 2;`
     Pass 2 (`option extrapop 12 g`): `g(1,2); return a0;`
-    k calls g through ecx; the deindirected call takes the same
+    Pass 3: k calls g through ecx; the deindirected call takes the same
     extrapop, so [esp+8] after it is k's second argument.
-    d pushes 6 and 5, calls g once g is declared with one parameter, and
-    returns [esp+4] + 7. The call spec copies the declaration, and g's
-    extrapop comes with it (it used to keep the model's 4, so [esp+4] read
-    the pushed 6 and d printed `return 0xd;`).
-
-    Pass 4 (`parse line extern int g(int a);`): `g(5); return a0 + 7;`
+    Pass 4 (`parse line extern int h(int a);`, then `option extrapop 12 h`):
+    d pushes 6 and 5, calls h (`ret 8`), and returns [esp+4] + 7. The call
+    spec copies h's declaration, and the extrapop set on h after it comes
+    with it, as upstream's callee FuncProto carries it: `h(5); return a0 + 7;`
+    (kuna kept the model's 4, so [esp+4] read the pushed 6 and d printed
+    `return 0xd;`).
 
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 6a026a01e8170000008b442404c39090909090909090909090909090909090908b442404c20800909090909090909090
-6a046a03b920001000ffd18b442408c36a066a05e8d7ffffff8b44240483c007c3
+6a046a03b920001000ffd18b442408c36a066a05e8170000008b44240483c007c3
+9090909090909090909090909090908b442404c20800
 </bytechunk>
 <symbol space="ram" offset="0x100000" name="f"/>
 <symbol space="ram" offset="0x100020" name="g"/>
 <symbol space="ram" offset="0x100030" name="k"/>
 <symbol space="ram" offset="0x100040" name="d"/>
+<symbol space="ram" offset="0x100060" name="h"/>
 </binaryimage>
 <script>
   <com>lo fu f</com>
@@ -44,7 +46,8 @@
   <com>lo fu k</com>
   <com>decompile</com>
   <com>print C</com>
-  <com>parse line extern int g(int a);</com>
+  <com>parse line extern int h(int a);</com>
+  <com>option extrapop 12 h</com>
   <com>lo fu d</com>
   <com>decompile</com>
   <com>print C</com>
@@ -54,6 +57,6 @@
 <stringmatch name="EXTRAPOP #2: extrapop 12 pops both arguments, so [esp+4] is the caller's argument" min="1" max="1">return a0;</stringmatch>
 <stringmatch name="EXTRAPOP #3: the call sees both pushed arguments" min="1" max="1">g\(1,2\);</stringmatch>
 <stringmatch name="EXTRAPOP #4: a call through a register to g pops its arguments too" min="1" max="1">return a1;</stringmatch>
-<stringmatch name="EXTRAPOP #5: a declared g keeps its extrapop, so [esp+4] is d's argument" min="1" max="1">return a0 \+ 7;</stringmatch>
-<stringmatch name="EXTRAPOP #6: the declared call takes its one argument" min="1" max="1">g\(5\);</stringmatch>
+<stringmatch name="EXTRAPOP #5: an extrapop set on a declared h reaches the call, so [esp+4] is d's argument" min="1" max="1">return a0 \+ 7;</stringmatch>
+<stringmatch name="EXTRAPOP #6: the declared call takes its one argument" min="1" max="1">h\(5\);</stringmatch>
 </decompilertest>

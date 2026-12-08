@@ -867,8 +867,9 @@ Four front-ends drive one engine assembly:
   <n> <name>` (`GlobalEntry::func_extra_pop`), so `ActionDefaultParams`, the
   declared-prototype copy flow makes, and `ActionDeindirect` all give the call
   that pop, whether or not the signature is locked; under `x86win.cspec`,
-  whose models leave extrapop unknown, it is the only exact statement of how
-  far a `ret n` callee moves the stack.  A function
+  whose models leave extrapop unknown, it states how far a `ret n` callee
+  moves the stack where kuna's own evidence does not (`kuna_hostpop`, chapter
+  [04](04-calls-and-prototypes.md)).  A function
   answer's RAW name and its `label` stay
   SPLIT (the upstream `Funcdata` name/displayName pair): the raw name is the
   Funcdata identity `HighFunction.decode`'s name echo compares against, the
