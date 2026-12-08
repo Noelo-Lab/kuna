@@ -9430,7 +9430,14 @@ saved slot, or `R` itself, loaded through, passed to a call or returned, or
 turned into another 64-bit value (`carries_pointer`; a flag, a comparison or
 the `eax` half `xor %eax,%eax` reads is none of these), except `R` stored as a
 value into a frame slot, the `va_list`'s `reg_save_area` field (a `va_arg` loop
-that keeps `R` in a register and adds `gp_offset` to it is refused); a load
+that keeps `R` in a register and adds `gp_offset` to it is refused), and `R`
+itself as an input of a call once the body has stored `R` into such a field:
+gcc builds `reg_save_area` in a scratch register (`lea 0x20(%rsp),%rcx; mov
+%rcx,0x18(%rsp)`), and a call through a pointer, whose prototype is not known,
+lists every live argument register as an input, so libtiff's `TIFFErrorExtR`
+handing its `va_list` to an error handler looked like a callee given the save
+area. That callee holds the same pointer the `va_list` gives it, and reading the
+area through it is reading it as `va_arg` does. A load
 from a `va_list` whose `reg_save_area` field holds `R` (an unoptimized
 `va_arg` reloads `gp_offset` and `reg_save_area`, whose stored constants would
 resolve the read to a saved slot); and a realigned stack pointer.
@@ -9446,8 +9453,9 @@ parameters, and `ActionInputPrototype` gives the recovered prototype its `...`
 v4 = __builtin_dwarf_cfa(); v5 = v2;`), and `va_arg` in a function's own body
 is not recognised. `protoorder` still declines a variadic recovered prototype
 (`Decline::Variadic`), so callers recover their own arguments to such a
-function. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
-shapes and the option off. Windows x64 and every other target are untouched.
+function. `tests/stages/kuna-varargsave.xml` checks three folded functions (one handing
+`R` to an indirect call in a scratch register), the two refused shapes and the
+option off. Windows x64 and every other target are untouched.
 
 ### (kuna) A Windows x64 argument register spilled to its home slot (`kuna_homespill.rs`)
 

@@ -46,7 +46,11 @@
 //!   a flag or the `eax` half `xor %eax,%eax` reads is neither);
 //! * the save area's address `R` is used that way other than as the value a
 //!   store puts in a frame slot (the `va_list`'s `reg_save_area` field), such as
-//!   indexed by a `gp_offset` held in a register;
+//!   indexed by a `gp_offset` held in a register. Once a store has put `R` in
+//!   such a field, a call given `R` as an input is no such use: gcc builds the
+//!   field's value in a scratch register, a call through a pointer lists every
+//!   live argument register as an input, and a callee holding `R` holds what
+//!   the `va_list` gives it;
 //! * a load reads a `va_list` whose `reg_save_area` field is filled with `R`
 //!   (an unoptimized `va_arg` reloads `gp_offset` and `reg_save_area`, and the
 //!   constants it reloads resolve the read to a saved slot);
@@ -436,6 +440,11 @@ fn body_reads_save_area(
     let sp_addr = fd.vbank().get(sp).map(|v| v.get_addr().clone());
     let mut fields: Vec<(i64, i64)> = Vec::new();
     let mut loads: Vec<(&Offsets, i64)> = Vec::new();
+    let base_handed = fr.uses.iter().any(|&(vn, op, slot)| {
+        slot == 2
+            && fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_STORE)
+            && fr.values[&vn].single() == Some(area)
+    });
     for &(vn, op, slot) in &fr.uses {
         let Some(o) = fd.obank().get(op) else {
             continue;
@@ -465,6 +474,15 @@ fn body_reads_save_area(
                 return true;
             }
             _ => {}
+        }
+        if to_base
+            && !to_saved
+            && slot >= 1
+            && matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+            && base_handed
+            && offsets.single() == Some(area)
+        {
+            continue;
         }
         if (to_base || to_saved) && carries_pointer(fd, o) {
             return true;
