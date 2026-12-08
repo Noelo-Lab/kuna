@@ -2450,11 +2450,12 @@ mod tests {
         // and kuna-c-bitfield-layout / a struct with bitfields is laid out as GCC and Clang lay it out
         // and kuna-x86-evex-masked-store-blend / EVEX stores and blends follow their opmask
         // and kuna-x86-vsib-index/-32/-compat32 / gathers and scatters index with a vector register in every mode
+        // and kuna-x86-evex-compress-cvtps2ph / a compress packs its selected elements, VCVTPS2PH writes every half
         // and kuna-passthroughretcall / a wrapper returns the result of a callee it passes a stack argument
         // and kuna-passthroughstrstack-arm / ARM stack arguments stored from registers count
         // and kuna-returnfilledslot-arm / a frame slot a call fills is a computed return
         // and kuna-passthroughstrstack-ppc / a PowerPC local's store is no stack argument of a short callee
-        assert_eq!(count, 1081, "corpus file count drifted");
+        assert_eq!(count, 1082, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

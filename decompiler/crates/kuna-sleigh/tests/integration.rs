@@ -106,6 +106,8 @@ mod x86_high_bits_outside_64;
 mod x86_evex_masked_store;
 #[path = "x86_vsib_index.rs"]
 mod x86_vsib_index;
+#[path = "x86_evex_compress.rs"]
+mod x86_evex_compress;
 
 #[path = "octeon_core.rs"]
 mod octeon_core;
