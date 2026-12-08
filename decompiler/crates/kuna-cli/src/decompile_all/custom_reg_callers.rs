@@ -242,18 +242,19 @@ pub(crate) fn decide_selection(prog: &mut ConsoleProgram, mut plan: CustomRegPla
 }
 
 /// (a selection) The direct callees of the `selected` functions their printed
-/// calls name (`calls`, per callee the `(caller, site)` pairs), that `listed`
-/// accepts and that are not selected themselves: the lowest
+/// calls name (`calls`, per callee the `(caller, site)` pairs, in any order),
+/// that `listed` accepts and that are not selected themselves: the lowest
 /// [`SELECTION_CALLEES_MAX`] by address, so the choice, and every decision and
-/// call that follows from it, does not depend on the map's iteration order.
-fn selection_callees<S: std::hash::BuildHasher>(
-    calls: &std::collections::HashMap<u64, BTreeSet<(u64, u64)>, S>,
+/// call that follows from it, does not depend on the order `calls` comes in
+/// (the engine's map iterates in a per-process order).
+fn selection_callees<'a>(
+    calls: impl IntoIterator<Item = (&'a u64, &'a BTreeSet<(u64, u64)>)>,
     selected: &BTreeSet<u64>,
     listed: impl Fn(u64) -> bool,
 ) -> BTreeSet<u64> {
     let qualifying: BTreeSet<u64> = calls
-        .iter()
-        .filter(|(&callee, sites)| {
+        .into_iter()
+        .filter(|&(&callee, sites)| {
             !selected.contains(&callee) && listed(callee) && sites.iter().any(|(caller, _)| selected.contains(caller))
         })
         .map(|(&callee, _)| callee)
@@ -697,25 +698,27 @@ fn scan_caller(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::hash_map::RandomState;
-    use std::collections::HashMap;
 
-    /// More callees qualify than the cap: every map, each with its own randomly
-    /// keyed hasher and so its own iteration order, gives the same lowest ones.
+    /// More callees qualify than the cap: every order the calls come in gives
+    /// the same lowest ones.
     #[test]
-    fn selection_callees_take_the_lowest_whatever_the_map_order() {
+    fn selection_callees_take_the_lowest_whatever_the_order() {
         let selected: BTreeSet<u64> = [0x1000, 0x2000].into_iter().collect();
+        let n = 3 * SELECTION_CALLEES_MAX as u64;
+        let mut calls: Vec<(u64, BTreeSet<(u64, u64)>)> =
+            (0..n).map(|i| (0x5000 + 0x10 * i, [(0x1000 + 0x1000 * (i % 2), 0x1004 + i)].into_iter().collect())).collect();
+        // Not called from the selection, selected itself, and not listed.
+        calls.push((0x10, [(0x3000, 0x3004)].into_iter().collect()));
+        calls.push((0x2000, [(0x1000, 0x1008)].into_iter().collect()));
+        calls.push((0x20, [(0x1000, 0x100c)].into_iter().collect()));
         let want: BTreeSet<u64> = (0..SELECTION_CALLEES_MAX as u64).map(|i| 0x5000 + 0x10 * i).collect();
-        for _ in 0..16 {
-            let mut calls: HashMap<u64, BTreeSet<(u64, u64)>, RandomState> = HashMap::with_hasher(RandomState::new());
-            for i in 0..3 * SELECTION_CALLEES_MAX as u64 {
-                calls.insert(0x5000 + 0x10 * i, [(0x1000 + 0x1000 * (i % 2), 0x1004 + i)].into_iter().collect());
-            }
-            // Not called from the selection, selected itself, or not listed.
-            calls.insert(0x10, [(0x3000, 0x3004)].into_iter().collect());
-            calls.insert(0x2000, [(0x1000, 0x1008)].into_iter().collect());
-            calls.insert(0x20, [(0x1000, 0x100c)].into_iter().collect());
-            assert_eq!(selection_callees(&calls, &selected, |callee| callee != 0x20), want);
+        let len = calls.len();
+        for stride in [1, 7, 11, 17, len - 1] {
+            // A permutation of the calls: stride is prime to len.
+            let order: Vec<(&u64, &BTreeSet<(u64, u64)>)> =
+                (0..len).map(|k| &calls[k * stride % len]).map(|(callee, sites)| (callee, sites)).collect();
+            assert_eq!(order.iter().map(|&(c, _)| *c).collect::<BTreeSet<_>>().len(), len, "stride {stride}");
+            assert_eq!(selection_callees(order, &selected, |callee| callee != 0x20), want, "stride {stride}");
         }
     }
 }
