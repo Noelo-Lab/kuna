@@ -100,6 +100,8 @@ mod x86_element_w_ignored;
 mod x86_gpr_w_and_fp16_disp8;
 #[path = "x86_evex_gpr_broadcast.rs"]
 mod x86_evex_gpr_broadcast;
+#[path = "x86_evex_masked_store.rs"]
+mod x86_evex_masked_store;
 
 #[path = "octeon_core.rs"]
 mod octeon_core;

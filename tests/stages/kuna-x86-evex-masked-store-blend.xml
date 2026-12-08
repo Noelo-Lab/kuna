@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    EVEX stores and blends under an opmask.  masked_tail and masked_put are
+    clang -O2 -mavx512bw -mavx512vl output for _mm_mask_storeu_epi8 and
+    _mm_mask_store_sd; blend and zmm_copy are authored:
+
+      masked_tail  kmovd %esi,%k1; vmovdqu8 %xmm0,(%rdi){%k1}   62 f1 7f 09 7f 07
+      masked_put   kmovd %esi,%k1; vmovsd %xmm0,(%rdi){%k1}     62 f1 ff 09 11 07
+      blend        vpblendmd %xmm1,%xmm0,%xmm2{%k1}             62 f2 7d 09 64 d1
+                   vmovdqu %xmm2,(%rdi)
+      zmm_copy     vmovups %zmm1,%zmm3 (0x11 form)              62 f1 7c 48 11 cb
+
+    Stage: S1 decode-table (x86 spec-fix, no option).  A masked store writes
+    only the elements whose mask bit is set, VMOVSD's store writes its source
+    when mask bit 0 is set, a blend takes masked-off lanes from its first
+    source, and the 512-bit register form of VMOVUPS 0x11 names ZMM registers.
+-->
+<bytechunk space="ram" offset="0x1000">
+c5fb92ce62f17f097f07c3c5fb92ce62f1ff091107c3c5fb92ce62f27d0964d1
+c5fa7f17c362f17c4811cbc3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="masked_tail"/>
+<symbol space="ram" offset="0x100b" name="masked_put"/>
+<symbol space="ram" offset="0x1016" name="blend"/>
+<symbol space="ram" offset="0x1025" name="zmm_copy"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1025 0x102c</com>
+  <com>lo fu masked_tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu masked_put</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu blend</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the masked byte store takes the mask as its second parameter" min="1" max="1">^void masked_tail\(uint1 \*a0,uint4 a1\)</stringmatch>
+<stringmatch name="the masked byte store keeps byte 15 when mask bit 15 is clear" min="1" max="1">^  a0\[0xf\] = v\d+ \* SUB161\(v\d+,0xf\) \| !v\d+ \* a0\[0xf\];</stringmatch>
+<stringmatch name="the masked byte store does not write the whole vector" min="0" max="0">^  \*a0 = vmovdqu8_avx512vl\(</stringmatch>
+<stringmatch name="the masked scalar store writes its source when mask bit 0 is set" min="1" max="1">^  \*a1 = \(uint8\)\(a2 &amp; 1\) \* a0 \+ \(uint8\)!\(bool\)\(a2 &amp; 1\) \* \*a1;</stringmatch>
+<stringmatch name="the blend fills masked-off lanes from its first source" min="4" max="4">^  (\*a0|a0\[[1-3]\]) = \(uint4\)v\d+ \* SUB164\(v\d+,(0|4|8|0xc)\) \| \(uint4\)!v\d+ \* SUB164\(v\d+,(0|4|8|0xc)\);</stringmatch>
+<stringmatch name="the blend reads no lane of its destination" min="0" max="0">// xmm2</stringmatch>
+<stringmatch name="the 512-bit VMOVUPS 0x11 register form names ZMM registers" min="1" max="1">^0x0+1025: VMOVUPS +ZMM3, ZMM1</stringmatch>
+</decompilertest>

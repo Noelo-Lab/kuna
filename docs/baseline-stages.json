@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6768,
-    6768
+    6775,
+    6775
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6491,6 +6491,7 @@
     "data:terminal call has a local contract",
     "data:the 32x4 broadcast reads 16 bytes at offset 0x20",
     "data:the 32x4 extract stores 16 bytes at offset 0x20",
+    "data:the 512-bit VMOVUPS 0x11 register form names ZMM registers",
     "data:the 64x4 insert displays its displacement as 0x20",
     "data:the 64x4 insert reads the second 32-byte half",
     "data:the EVEX 0F C5 word extract names the ModRM.reg register",
@@ -6533,6 +6534,8 @@
     "data:the W1 shift is a 32-bit shift",
     "data:the W1 unsigned conversion reads dword 3",
     "data:the W1 vmovd pair returns its argument",
+    "data:the blend fills masked-off lanes from its first source",
+    "data:the blend reads no lane of its destination",
     "data:the bounded local policy never leaves a pointer assigned to the Pair object",
     "data:the byte broadcast reads byte 3",
     "data:the byte compress displays its displacement as 5",
@@ -6564,6 +6567,10 @@
     "data:the loaded pair reaches the first call as two slots",
     "data:the masked byte broadcast displays its register source",
     "data:the masked byte broadcast reads its second parameter",
+    "data:the masked byte store does not write the whole vector",
+    "data:the masked byte store keeps byte 15 when mask bit 15 is clear",
+    "data:the masked byte store takes the mask as its second parameter",
+    "data:the masked scalar store writes its source when mask bit 0 is set",
     "data:the method body is kept",
     "data:the mixed record keeps its double field",
     "data:the mixed record keeps its short field",

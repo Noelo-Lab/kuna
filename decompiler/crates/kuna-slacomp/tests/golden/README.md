@@ -123,6 +123,13 @@ a general register gained that register as an operand, and the 256-bit byte
 merge mask `YmmOpMask8` gained lanes 30 and 31. Ghidra 12.1's C++ `sleigh_opt`
 reproduces the previous three digests on the previous sources, and it and
 `slacomp` produce the same three new digests.
+They were regenerated again when the EVEX 0x7F stores began to apply their
+opmask, the EVEX `VPBLENDM*`/`VBLENDMP*` blends began to take masked-off lanes
+from their first source, the EVEX `VMOVSD` 0x11 forms began to write their
+destination under mask bit 0, and the 512-bit `VMOVUPS`/`VMOVUPD` 0x11 register
+forms began to name ZMM registers. Ghidra 12.1's C++ `sleigh_opt` reproduces
+the previous three digests on the previous sources, and it and `slacomp`
+produce the same three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four

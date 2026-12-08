@@ -4607,6 +4607,19 @@ decode. The 256-bit byte merge mask `YmmOpMask8` covers all 32 lanes, so a maske
 byte operation on a YMM register keeps lanes 30 and 31 when their mask bits are
 clear. Exercised by `tests/stages/kuna-x86-evex-gpr-broadcast.xml`.
 
+An EVEX store under an opmask writes only the elements whose mask bit is set.
+The 0x7F `VMOVDQA32/64` and `VMOVDQU8/16/32/64` stores split into register and
+memory forms like `VMOVUPS`: the memory form merges the old memory through the
+mask, and the register form merges or zeroes through the mask and clears the
+bits above the vector length. Without a mask the memory form lifts as a plain
+store of the whole vector. The EVEX `VMOVSD` 0x11 memory form writes its source
+when mask bit 0 is set or there is no mask, and its register form writes ModRM.rm.
+`VPBLENDMB/W/D/Q` and `VBLENDMPS/PD` take masked-off lanes from their first
+source (vvvv), not from the destination. The 512-bit register forms of `VMOVUPS`
+and `VMOVUPD` 0x11 require mod=3, so they no longer resolve to the 128-bit
+constructor, which also matches L'L=10 because `VEX_L128` tests only EVEX.L.
+Exercised by `tests/stages/kuna-x86-evex-masked-store-blend.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op
