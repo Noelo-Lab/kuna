@@ -1336,21 +1336,44 @@ functions use, and every access of a function that used another type `T` is
 rewritten `(*(T *)&name)`: the same bytes, read or written at the type that
 function printed, so a signed compare or a division computes what it did. That
 function's `globals` then name the chosen declaration, so
-`global_declarations` declares the global once. The accesses are found from the
-same records: the printer also records where each variable token it emits
-begins (`kuna_pointerargs::Record::names`) in a render for an export, which the
-`--jobs` wire carries and a
-worker's structure rename moves, and each site must still spell the global's
-name as a whole identifier. A function that uses the global at two types,
-functions that use it at two widths (a wide store gcc merged from adjacent
-fields, which the overlap guard below must still see), a function whose render
-recorded none of its accesses, a site that no longer spells the name, an
-aggregate, an array, or a name two addresses share leaves the global as before,
-undeclared with its comment. A function's agnostic integer placeholder yields to
-the typed reads first, as in the declarations, so a global with one typed
-declaration is declared by that rule and gets no casts. The calls' recorded sites
-move with the rewritten text, so a cast argument that is such a global is cast
-around the rewritten access.
+`global_declarations` declares the global once.
+
+The rewrite is an lvalue of another type over the declared object, which C
+(C11 6.5p7) defines only for a signed or unsigned variant of one integer type
+and for the character types, so only those pairs are reconciled: `short` with
+`unsigned short`, `int` with `unsigned int`, `long` with `unsigned long`,
+`long long` with `unsigned long long`, and `char`, `signed char` and `unsigned
+char`. Any other pair of one width (a `float` and an `unsigned int`, a `long`
+and a `long long`, which are distinct types on an LP64 target, a pointer and an
+integer) leaves the global undeclared with the header's comment naming both
+types. Equal width is not enough, and an export is compiled with the compiler's
+default aliasing rules, so no `-fno-strict-aliasing` is assumed. Two other
+rewrites were weighed and not taken: a value conversion (`(T)name`) changes the
+bits a `float` reader sees, and a `memcpy` through a local would need every
+store, compound assignment and address-of rewritten as statements. The refusal
+keeps what the header did before.
+
+The accesses are found from the same records: in a render for an export the
+printer records every variable token it emits, with where it begins and, for a
+token it printed as a named global, the program-data address it resolved the
+token to (`kuna_pointerargs::Record::names`). The `--jobs` wire carries them
+and a worker's structure rename moves them. A token is an access of the global
+only when that address is the global's own, and each site must still spell the
+name as a whole identifier. Every function that uses the global, whether or
+not it needs casts, must have such a record; that checks the recorded tokens
+and does not prove the render recorded every access. A function that uses the
+global at two types, functions that use it at two widths (a wide store gcc
+merged from adjacent fields, which the overlap guard below must still see), a
+function whose render recorded none of its accesses, a token that spells the
+name but was not resolved to its address, a site that no longer spells the
+name, an aggregate, an array, a name two addresses share, or a global whose
+extent another global overlaps (the header omits such a declaration, so a cast
+around it would only hide the diagnostic) leaves the global and every
+function's text as before, undeclared with its comment. A function's agnostic
+integer placeholder yields to the typed reads first, as in the declarations, so
+a global with one typed declaration is declared by that rule and gets no casts.
+The calls' recorded sites move with the rewritten text, so a cast argument that
+is such a global is cast around the rewritten access.
 
 **Casts C already performs (kuna `castimplied`).** `is_extension_cast_implied`
 hides an extension only when integer arithmetic, or a comparison against an

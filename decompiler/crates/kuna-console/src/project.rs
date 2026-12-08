@@ -2271,7 +2271,7 @@ mod tests {
             elem: false,
             integer: true,
         };
-        let at = |line, column| Name { text: "mode".into(), position: Position { line, column } };
+        let at = |line, column| Name { text: "mode".into(), position: Position { line, column }, storage: Some(0x5000) };
         let call = |column, expression: &str| Call {
             callee: ("ram".into(), 0x4000),
             index: 0,
@@ -2335,21 +2335,101 @@ mod tests {
             let mut r = streamed("void f(void);", "long");
             r.code = Some(code.into());
             r.globals = types.iter().map(|ty| global(ty)).collect();
-            let names = vec![Name { text: "mode".into(), position: Position { line: 1, column } }];
+            let names = vec![Name { text: "mode".into(), position: Position { line: 1, column }, storage: Some(0x5000) }];
             r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
             r
         };
         let mut wide = function("w = mode;", &["unsigned int"], 4);
         wide.globals[0].size = 4;
+        let unrecorded = |code: &str, ty: &str| {
+            let mut r = function(code, &[ty], 4);
+            r.pointerargs = None;
+            r
+        };
+        let shadowed = |code: &str, ty: &str| {
+            let mut r = function(code, &[ty], 4);
+            if let Some(record) = r.pointerargs.as_mut() {
+                record.names[0].storage = None;
+            }
+            r
+        };
         for results in [
             vec![function("x = mode;", &["short", "unsigned short"], 4), function("y = mode;", &["unsigned short"], 4)],
             vec![function("x = mode;", &["short"], 3), function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
             vec![wide, function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
+            // Equal widths C does not let alias, and a pointer with an integer.
+            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), function("z = mode;", &["unsigned int"], 4)],
+            vec![function("x = mode;", &["long"], 4), function("y = mode;", &["long long"], 4), function("z = mode;", &["long long"], 4)],
+            vec![function("x = mode;", &["char *"], 4), function("y = mode;", &["unsigned long"], 4), function("z = mode;", &["unsigned long"], 4)],
+            // A function that already has the chosen type but no record of its access.
+            vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), unrecorded("z = mode;", "unsigned short")],
+            // A token spelled like the global that the render did not resolve to it.
+            vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), shadowed("z = mode;", "unsigned short")],
         ] {
             let mut after = results.clone();
             crate::kuna_globaltypes::reconcile(&mut after);
             assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
             assert!(global_declarations(&after).contains("read at two types"));
+        }
+    }
+
+    /// `dat_5000` read as `long` and `unsigned long` would be cast, but a direct
+    /// `dat_5004` lies inside its eight bytes, so the header omits it: the text
+    /// and the recorded types stay as they were.
+    #[test]
+    fn a_global_the_header_omits_for_overlap_is_not_rewritten() {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let global = |address: u64, ty: &str, size: i64| super::GlobalInfo {
+            address,
+            name: format!("dat_{address:x}"),
+            declaration: format!("{ty} dat_{address:x}"),
+            size,
+            unknown: false,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+        };
+        let function = |ty: &str, extra: Option<super::GlobalInfo>| {
+            let mut r = streamed("void f(void);", "long");
+            r.code = Some("x = dat_5000;".into());
+            r.globals = vec![global(0x5000, ty, 8)];
+            r.globals.extend(extra);
+            let names =
+                vec![Name { text: "dat_5000".into(), position: Position { line: 1, column: 4 }, storage: Some(0x5000) }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r
+        };
+        let results = vec![
+            function("long", Some(global(0x5004, "int", 4))),
+            function("unsigned long", None),
+            function("unsigned long", None),
+        ];
+        let mut after = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut after);
+        assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
+        let header = global_declarations(&after);
+        assert!(!header.contains("extern "), "{header}");
+    }
+
+    #[test]
+    fn a_global_read_as_signed_and_unsigned_of_one_rank_is_the_only_pair_reconciled() {
+        for (a, b, ok) in [
+            ("short", "unsigned short", true),
+            ("int", "unsigned int", true),
+            ("long", "unsigned long", true),
+            ("char", "unsigned char", true),
+            ("signed char", "char", true),
+            ("unsigned long long", "long long", true),
+            ("float", "unsigned int", false),
+            ("double", "unsigned long", false),
+            ("long", "long long", false),
+            ("int", "short", false),
+            ("char *", "long", false),
+            ("const int", "unsigned int", false),
+        ] {
+            let rank = |ty: &str| crate::kuna_globaltypes::alias_rank(&format!("{ty} v"), "v");
+            assert_eq!(rank(a).is_some() && rank(a) == rank(b), ok, "{a} and {b}");
         }
     }
 
@@ -2370,7 +2450,7 @@ mod tests {
                 elem: false,
                 integer: true,
             }];
-            let names = vec![Name { text: "mode".into(), position: Position { line: 1, column: 4 } }];
+            let names = vec![Name { text: "mode".into(), position: Position { line: 1, column: 4 }, storage: Some(0x5000) }];
             r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
             r
         };

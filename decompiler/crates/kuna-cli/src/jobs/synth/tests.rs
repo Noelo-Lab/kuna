@@ -126,7 +126,7 @@ fn a_structure_rename_rebases_recorded_pointer_arguments() {
             storage: (("register".into(), 0x38), 8), actual: "long *".into(),
             position: Position { line: 1, column: 17 }, expression: "&v1".into(),
         }],
-        names: vec![Name { text: "v1".into(), position: Position { line: 1, column: 18 } }],
+        names: vec![Name { text: "v1".into(), position: Position { line: 1, column: 18 }, storage: Some(0x5000) }],
     });
     let own = [Some(("struct_3".into(), Some(request(4))))];
     let serial = [Some(("struct_100".into(), Some(request(4))))];

@@ -2504,7 +2504,11 @@ impl PrintC {
                 let n = n.as_ref().unwrap_or(&atom.name);
                 if self.options.header_carries_types {
                     if let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) {
-                        record.names.push(crate::kuna_pointerargs::Name { text: n.clone(), position: emit.position() });
+                        let storage = match atom.data {
+                            crate::printlanguage::AtomData::Vn(key) => self.named_globals.site(key),
+                            _ => None,
+                        };
+                        record.names.push(crate::kuna_pointerargs::Name { text: n.clone(), position: emit.position(), storage });
                     }
                 }
                 self.emit.tag_variable(n, to_emit_hl(atom.highlight), &markup)
@@ -12505,6 +12509,7 @@ impl PrintC {
                 if self.out_lang == crate::kuna_lang::OutLang::C {
                     let write = fd.obank().get(op).and_then(|o| o.get_out()) == Some(vn);
                     self.named_globals.record_named(fd, arch, vn, write, &name);
+                    self.named_globals.note_site(vn_key(vn), fd, arch, vn);
                 }
                 // Symbol-mapped struct/union member access (C++ `PrintC::
                 // pushSymbolDetail` -> `pushPartialSymbol`, printlanguage.cc:256-258

@@ -234,4 +234,55 @@ fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    // Link and run it: a driver defines `mode` as the header declares it, stores
+    // through `set_mode` and compares both readers with what the fixture source
+    // computes (`mode / 4` as a short, `(unsigned short)mode / 4`), where a
+    // reader that took the other signedness differs at every negative value.
+    // Under -O2, where an access through an unrelated type could be reordered.
+    let driver = dir.join("twotype_driver.c");
+    std::fs::write(
+        &driver,
+        r#"
+#include <stdio.h>
+unsigned short mode;
+void quarter(), scaled(), set_mode();
+int main(void) {
+  static const short VAL[] = {-32768, -32767, -8, -5, -4, -1, 0, 1, 3, 4, 5, 8, 32767};
+  int bad = 0;
+  for (unsigned i = 0; i < sizeof VAL / sizeof VAL[0]; i++) {
+    short v = VAL[i];
+    ((void (*)(unsigned short))(void (*)(void))set_mode)((unsigned short)v);
+    int q = ((int (*)(void))(void (*)(void))quarter)();
+    unsigned s = ((unsigned (*)(void))(void (*)(void))scaled)();
+    if (mode != (unsigned short)v) { printf("set_mode(%d) left mode %u\n", v, mode); bad++; }
+    if (q != v / 4) { printf("quarter after %d: %d, want %d\n", v, q, v / 4); bad++; }
+    if (s != (unsigned short)v / 4u) { printf("scaled after %d: %u, want %u\n", v, s, (unsigned short)v / 4u); bad++; }
+  }
+  return bad != 0;
+}
+"#,
+    )
+    .unwrap();
+    let executable = dir.join("twotype_run");
+    for opt in ["-O0", "-O2"] {
+        let object = dir.join("twotype_export.o");
+        process::required_output(
+            Command::new("cc")
+                .args([opt, "-std=gnu11", "-c", "-Dmain=exported_main", "-D_start=exported_start", "-DKUNA_DECLARE_HELPERS"])
+                .args(common::CC_GCC15_DEMOTE)
+                .arg("-I")
+                .arg(&dir)
+                .arg(&c)
+                .arg("-o")
+                .arg(&object),
+        );
+        process::required_output(Command::new("cc").args([opt, "-std=gnu11"]).arg(&driver).arg(&object).arg("-o").arg(&executable));
+        let run = process::output_with_timeout(
+            &mut Command::new(&executable),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(10),
+        )
+        .expect("run the export");
+        assert!(run.status.success(), "{fixture} at {opt}:\n{}", String::from_utf8_lossy(&run.stdout));
+    }
 }

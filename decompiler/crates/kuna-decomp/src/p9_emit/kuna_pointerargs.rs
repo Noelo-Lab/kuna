@@ -41,12 +41,16 @@ pub struct Call {
     pub expression: String,
 }
 
-/// One variable token the render printed, where it begins. A batch finds the
-/// accesses of a global by these, to cast them to its declaration.
+/// One variable token the render printed: its spelling and where it begins.
+/// `storage` is the program-data address the render resolved the token to when
+/// it printed it as a named global, and `None` for any other token, which a
+/// batch never takes to be a global's access. The record does not say what a
+/// batch does with a token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
     pub text: String,
     pub position: Position,
+    pub storage: Option<u64>,
 }
 
 /// Facts from the same successful render as the function's code. A prototype

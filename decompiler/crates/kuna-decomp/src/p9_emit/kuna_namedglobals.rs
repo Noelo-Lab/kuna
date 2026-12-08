@@ -21,6 +21,7 @@ struct Accesses {
 pub struct References {
     objects: BTreeMap<(u64, String), Rc<Datatype>>,
     accesses: BTreeMap<(u64, String), Accesses>,
+    sites: BTreeMap<u64, u64>,
 }
 
 impl References {
@@ -83,29 +84,42 @@ impl References {
         }
     }
 
+    /// The program-data storage a varnode printed by a global's name is: its
+    /// own, or that of the instance merged into its variable that is.
+    fn storage_of(fd: &Funcdata, arch: &Architecture, value: VarnodeId) -> Option<Address> {
+        let vn = fd.vbank().get(value)?;
+        let data = arch.manage().get_default_data_space().map(|s| s.get_index());
+        let in_data = |v: &crate::varnode::Varnode| v.get_addr().get_space().map(|s| s.get_index()) == data;
+        if in_data(vn) {
+            return Some(vn.get_addr().clone());
+        }
+        let high = vn.get_high().and_then(|h| fd.high_bank().get(h))?;
+        (0..high.num_instances())
+            .filter_map(|i| fd.vbank().get(high.get_instance(i)))
+            .find(|v| in_data(v))
+            .map(|v| v.get_addr().clone())
+    }
+
     /// A varnode printed by a global's name: one in program data is that
     /// storage, and a register copy merged into the global's variable reads
     /// the storage of the instance that is.
     pub fn record_named(&mut self, fd: &Funcdata, arch: &Architecture, value: VarnodeId, write: bool, name: &str) {
-        let Some(vn) = fd.vbank().get(value) else {
-            return;
-        };
-        let data = arch.manage().get_default_data_space().map(|s| s.get_index());
-        let in_data = |v: &crate::varnode::Varnode| v.get_addr().get_space().map(|s| s.get_index()) == data;
-        let storage = if in_data(vn) {
-            Some(vn.get_addr().clone())
-        } else {
-            let high = vn.get_high().and_then(|h| fd.high_bank().get(h));
-            high.and_then(|h| {
-                (0..h.num_instances())
-                    .filter_map(|i| fd.vbank().get(h.get_instance(i)))
-                    .find(|v| in_data(v))
-                    .map(|v| v.get_addr().clone())
-            })
-        };
-        if let Some(address) = storage {
+        if let Some(address) = Self::storage_of(fd, arch, value) {
             self.record_access(fd, arch, &address, value, write, false, name);
         }
+    }
+
+    /// Remember the storage the token printed for `value` (the printer's
+    /// `key` for it) denotes, for the access sites a render records.
+    pub fn note_site(&mut self, key: u64, fd: &Funcdata, arch: &Architecture, value: VarnodeId) {
+        if let Some(address) = Self::storage_of(fd, arch, value) {
+            self.sites.insert(key, address.get_offset());
+        }
+    }
+
+    /// The program-data address the token printed for `key` was resolved to.
+    pub fn site(&self, key: u64) -> Option<u64> {
+        self.sites.get(&key).copied()
     }
 
     /// The types to declare an object at, empty for its own type. A read

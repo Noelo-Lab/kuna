@@ -699,6 +699,13 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
         put_str(out, &name.text);
         put_u64(out, name.position.line as u64);
         put_u64(out, name.position.column as u64);
+        match name.storage {
+            Some(address) => {
+                out.push(1);
+                put_u64(out, address);
+            }
+            None => out.push(0),
+        }
     }
 }
 
@@ -766,6 +773,11 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
         names.push(Name {
             text: r.string()?,
             position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
+            storage: match r.u8()? {
+                0 => None,
+                1 => Some(r.u64()?),
+                _ => return None,
+            },
         });
     }
     Some(Some(Record { entry, parameters, calls, names }))
