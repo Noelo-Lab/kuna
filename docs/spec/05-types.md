@@ -3888,17 +3888,22 @@ Option `framepointee` (default off) treats a frame like upstream's
 structure. For a pointer into the middle of a structure, upstream already
 hands back only `unknown1 *` across a compare. With the option on,
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_framepointee.rs (compare_crosses_frame)`
-makes a compare between a frame address and a value that is not one do the
-same. A frame address is the stack pointer moved by copies, casts, offsets
-and indexes, or a join every input of which is one, at most 64 Varnodes back
-(`kuna_framepointee.rs (frame_address)`). A constant, two frame addresses or
-two other values pass types as before. Only edges between the compare's
-inputs change, so the boolean output keeps its type. The parameter becomes a
-byte pointer of unknown sign, which the printer spells `char *`, unless its
-own accesses say more.
-Where an `INT_ADD` or `PTRADD` whose base is a frame address and whose other
-term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum of
-those) would hand the base's type to its result,
+makes a compare between a value that is surely a frame address and one that
+never is do the same. A value is surely a frame address when it is the stack
+pointer moved by copies, casts, offsets and indexes, or a join every input of
+which is one (`kuna_framepointee.rs (frame_address)`). It is never one when no
+input of any join on the way is one
+(`kuna_framepointee.rs (may_be_frame_address)`). Each walk visits at most 64
+Varnodes, and a walk that runs out counts as "maybe". A compare against a
+constant, or one where either side is only sometimes in the frame, passes
+types as before. A C++ string's data pointer, which is its local buffer or a
+heap block, keeps meeting that buffer as upstream does. Only edges between
+the compare's inputs change, so the boolean output keeps its type. The
+parameter becomes a byte pointer of unknown sign, which the printer spells
+`char *`, unless its own accesses say more.
+Where an `INT_ADD` or `PTRADD` whose base is surely a frame address and whose
+other term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum
+of those) would hand the base's type to its result,
 `kuna_framepointee.rs (below_frame_object)` hands a bare pointer instead. The
 alloca block then takes the type its own stores give it (`int *idxarr`), and a
 block nothing types stays a byte pointer. A negated `x & c` with `c` below

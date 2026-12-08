@@ -13,10 +13,10 @@
 //!   address of the frame object at the rounded stack pointer plus the negated
 //!   size, so the block takes that object's element type.
 //!
-//! With the option on, a compare between a frame address and a value that is
-//! not one passes only a bare pointer, as upstream does for a pointer into the
-//! middle of a record, and an address a negated offset moves below a frame
-//! object is a bare pointer too.
+//! With the option on, a compare between a value that is surely a frame
+//! address and one that never is passes only a bare pointer, as upstream does
+//! for a pointer into the middle of a record, and an address a negated offset
+//! moves below a frame object is a bare pointer too.
 
 use std::rc::Rc;
 
@@ -29,8 +29,8 @@ use crate::dtype::{type_metatype, Datatype};
 use crate::funcdata::Funcdata;
 
 /// Should the compare edge from `invn` to `outvn` pass a bare pointer for
-/// `alttype`? Only a pointer, and only where exactly one side is a frame
-/// address.
+/// `alttype`? Only a pointer, and only where one side is surely a frame
+/// address and the other never is one.
 pub(crate) fn compare_crosses_frame(
     data: &Funcdata,
     alttype: &Rc<Datatype>,
@@ -43,7 +43,8 @@ pub(crate) fn compare_crosses_frame(
     if data.vbank().get(outvn).map_or(true, |v| v.is_constant()) {
         return false;
     }
-    frame_address(data, invn) != frame_address(data, outvn)
+    let only_one = |a: VarnodeId, b: VarnodeId| frame_address(data, a) && !may_be_frame_address(data, b);
+    only_one(invn, outvn) || only_one(outvn, invn)
 }
 
 /// Should the add edge from base slot `inslot` of `op` to its output pass a
@@ -70,25 +71,36 @@ pub(crate) fn below_frame_object(
     negated(data, other, 4) && frame_address(data, base)
 }
 
-/// Is `vn` an address in the frame: the stack pointer moved by copies, casts,
-/// offsets and indexes, or a join every input of which is one? At most 64
-/// Varnodes are visited.
+/// Is `vn` surely an address in the frame: the stack pointer moved by copies,
+/// casts, offsets and indexes, or a join every input of which is one? At most
+/// 64 Varnodes are visited.
 pub(crate) fn frame_address(data: &Funcdata, vn: VarnodeId) -> bool {
     let mut path: smallvec::SmallVec<[VarnodeId; 16]> = smallvec::SmallVec::new();
-    let mut budget = 64u32;
-    frame_rec(data, vn, &mut path, &mut budget)
+    frame_rec(data, vn, true, &mut path, &mut 64)
 }
 
+/// Can `vn` be an address in the frame on some path: a join any input of which
+/// is one counts? Past 64 Varnodes the answer is yes.
+fn may_be_frame_address(data: &Funcdata, vn: VarnodeId) -> bool {
+    let mut path: smallvec::SmallVec<[VarnodeId; 16]> = smallvec::SmallVec::new();
+    let mut budget = 64u32;
+    frame_rec(data, vn, false, &mut path, &mut budget) || budget == 0
+}
+
+/// `every`: a join is a frame address when every input is one, else when any is.
+/// A loop back to a join on `path` is decided by the join's other inputs.
 fn frame_rec(
     data: &Funcdata,
     vn: VarnodeId,
+    every: bool,
     path: &mut smallvec::SmallVec<[VarnodeId; 16]>,
     budget: &mut u32,
 ) -> bool {
     if path.contains(&vn) {
-        return true; // a loop back to a join on the path: decided by its other inputs
+        return every;
     }
     if *budget == 0 || path.len() >= 16 {
+        *budget = 0;
         return false;
     }
     *budget -= 1;
@@ -104,12 +116,17 @@ fn frame_rec(
         | OpCode::CPUI_PTRSUB
         | OpCode::CPUI_PTRADD
         | OpCode::CPUI_INT_SUB
-        | OpCode::CPUI_INDIRECT => o.get_in(0).is_some_and(|x| frame_rec(data, x, path, budget)),
+        | OpCode::CPUI_INDIRECT => o.get_in(0).is_some_and(|x| frame_rec(data, x, every, path, budget)),
         OpCode::CPUI_INT_ADD => {
-            [o.get_in(0), o.get_in(1)].into_iter().flatten().any(|x| frame_rec(data, x, path, budget))
+            [o.get_in(0), o.get_in(1)].into_iter().flatten().any(|x| frame_rec(data, x, every, path, budget))
         }
         OpCode::CPUI_MULTIEQUAL => {
-            (0..o.num_input()).all(|i| o.get_in(i).is_some_and(|x| frame_rec(data, x, path, budget)))
+            let mut ins = (0..o.num_input()).map(|i| o.get_in(i));
+            if every {
+                ins.all(|x| x.is_some_and(|x| frame_rec(data, x, every, path, budget)))
+            } else {
+                ins.any(|x| x.is_some_and(|x| frame_rec(data, x, every, path, budget)))
+            }
         }
         _ => false,
     };
