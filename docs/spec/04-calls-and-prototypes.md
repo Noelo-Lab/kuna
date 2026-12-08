@@ -1806,8 +1806,42 @@ that machinery.
   single-function decompile, a narrowed run (which
   says so on stderr), a streamed export and `decompile-graph` (which warn) decide
   nothing, and naming `custom` alongside `--jobs N` is refused, since the decision
-  does not cross a worker process. EAX and EDX as custom inputs (the
-  Borland/Delphi EAX,EDX,ECX register convention) are not covered by `custom`.
+  does not cross a worker process.
+
+  (kuna `calleereginputs usercall`) The `usercall` value adds the scratch
+  registers EAX, ECX and EDX to the same two-sided rule: the further inputs an
+  MSVC whole-program custom convention passes (clang gives an internal function
+  ECX and EDX). A scratch register's entry value is often junk the code never
+  meant to read, so the callee half follows it more strictly
+  (`kuna_calleereginputs.rs (reaches_use)`): a call reads the input only as its
+  target or a register parameter, and a callee that hands one only to a call's
+  stack arguments is left to `custom` (`SCRATCH_STACK_ARGUMENT`), since copy
+  propagation folds the slot a prologue `push ecx` reserves into a later
+  call's stack arguments just as it folds a register pushed for the call; a
+  value merged into a stack local (`mov byte [ebp-1],al` over that slot) is
+  followed through the local, which is not followed past a call that may
+  write it through its address; the bytes a partial write leaves above it
+  (`mov al,[esi]` then `push eax`) are not a use; and once an op has dropped
+  the low byte, the rest only counts where it reaches memory, a call or a
+  branch, not the undefined bytes of a narrow return (EAX over a `bool` in
+  AL). On the caller side a call's result is a write of EAX (not after a
+  stack-moving helper), and every call clears ECX and EDX
+  (`custom_reg_callers.rs (Kills)`). A callee the opening-line decode already
+  gives `__thiscall` or `__fastcall` keeps that model; an SEH helper (its body
+  reads or writes `fs:[0]`) or a stack probe (it compares EAX with the page size,
+  as `___chkstk_ms` and `_alloca` do) takes only what `custom` gives it
+  (`custom_reg_callers.rs (frame_helper)`); and a Borland or Delphi image (a
+  `CODE` or `.itext` section, the `DVCLAL` string or the vendor's name, and no
+  MSVC Rich header), whose `register` convention passes EAX, EDX and ECX to every
+  function, takes `custom` alone (`custom_reg_callers.rs (borland_image)`). A
+  callee every site of which writes every register it reads takes them all;
+  otherwise it falls back to its callee-saved registers, and the callees
+  `custom` alone decides are budgeted first, in its order. The registers lead
+  the parameter list in the order EAX, EDX, ECX (ECX before EDX without EAX, as
+  `__fastcall` has them), then EBX, ESI, EDI. A second round
+  (`callee_first.rs (custom_reg_round)`) decides a callee that only hands its
+  EAX, ECX or EDX on to a callee the first round decided, once its redo shows
+  the call taking the register.
 
   A register the callee reads is an argument whatever the caller's own data
   flow says, and the trial scoring that would let it veto the stack slots

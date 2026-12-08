@@ -2422,6 +2422,23 @@ on one arm of a branch; `ebxloop`@`0x401050` is called in a loop whose back edge
 crosses its own call with no rewrite of EBX. Used by
 `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
 
+### EAX, EDX and ECX arguments of a static function
+
+`calleeregeax_pe_i386.exe` (2,048 bytes, PE32/i386, SHA-256
+`fa205ca4a77da055bec2baf3be154430244c4d843c5a52723d04a4a5c13497ac`) is clean-room
+(`nasm -f bin -I . -o calleeregeax_pe_i386.exe calleeregeax_pe_i386.asm`, NASM
+2.15.05): `eaxarg`@`0x401000` adds a stack argument to EAX, `chained`@`0x401010` is
+called with the previous call's result in EAX, `edxlate`@`0x401020` and
+`ecxlate`@`0x401030` read EDX or ECX only past a branch, and `forward`@`0x401060`
+hands its EAX on to `eaxarg`. `slot`@`0x401040` pushes EAX only to reserve a local,
+`eaxhalf`@`0x401070` is called first thing in `unset`@`0x4010a0`, and
+`sehish`@`0x401080` links an SEH frame through `fs:[0]`. `bytelocal`@`0x401160`
+keeps ECX only in the slot its `push ecx` reserves, clears that slot's top byte
+and hands its address to `setbyte`@`0x401180`; `stackarg`@`0x401190` tests EDX and
+pushes ECX for `cdeclsum`@`0x4011b0`. The `.data` string
+`Acmecor` is a slot a test overwrites with a vendor name. Used by
+`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
 ### Calls through the vtable of the object in ECX
 
 `vcall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
