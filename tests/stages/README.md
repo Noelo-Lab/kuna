@@ -1036,6 +1036,8 @@ writeup, not here.
 
 | `kuna-x86-vsib-index-compat32.xml` | The same bytes under `x86:LE:64:compat32` | S1 decode-table (x86 spec-fix, no option) | the qword-index VEX gathers were bad instruction data in compatibility mode and now decode and pass `base + index * scale` |
 
+| `kuna-x86-evex-scatter-store.xml` | clang x86-64 `_mm512_i32scatter_epi32`, `_mm512_mask_i32scatter_epi32` and `_mm512_i64scatter_pd` | S2 p-code lift (x86 spec-fix, no option) | every scatter was an opaque user-op of the whole index register that wrote no memory, and now each selected element is stored at its own index in element order, which types the pointer the scatter stores through |
+
 | `kuna-x86-evex-compress-cvtps2ph.xml` | clang x86-64 `_mm512_mask_compressstoreu_epi32/epi8`, `_mm512_maskz_compress_epi32`, `_mm_cvtps_ph` stored with `_mm_storel_epi64`, and `_mm256_maskz_cvtps_ph` | S2 p-code lift (x86 spec-fix, no option) | the compress store merged each element in place and the register compress masked its result lane by lane, and now both loop over the source and pack the selected elements; `vpcompressd zmm0{k1}{z},zmm0` printed XMM0; the VEX.128 `vcvtps2ph` to memory stored nothing and now stores its qword; the EVEX 256-bit `vcvtps2ph` dropped its upper four halves (`field_0x8 = 0`) |
 
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |

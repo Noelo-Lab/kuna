@@ -1788,7 +1788,12 @@ that machinery.
   itself reads that register on entry, since the decision can make the register
   its input, which takes it out of the callee's `<unaffected>` set
   (`custom_reg_callers.rs (Kills)`). The caller's own entry value never counts,
-  nor does a write a branch can bypass. A register one site does not set
+  nor does a write a branch can bypass. "Every path" means every path the decode
+  reaches: it follows direct branches only, not a jump table's targets or an
+  exception handler's entry, so a case or handler that joins the call without
+  writing the register goes unseen. A callee is trusted to keep what its model
+  says it keeps, so one that overwrites ESI without saving it, against the ABI,
+  does not count as a change. A register one site does not set
   disproves the callee for every site (no partial models). A synthesized model
   carrying the decided registers as leading parameters, in the order EBX, ESI,
   EDI before the stack arguments, is built once per register set
@@ -1802,11 +1807,37 @@ that machinery.
   whose every call site writes the registers in the call's own basic block, then
   the rest, shortest first in each (`callee_first.rs (custom_reg_round)`); a
   callee whose group does not fit is dropped from the decision before any redo,
-  so a callee and its callers never disagree about the argument. A
-  single-function decompile, a narrowed run (which
-  says so on stderr), a streamed export and `decompile-graph` (which warn) decide
-  nothing, and naming `custom` alongside `--jobs N` is refused, since the decision
-  does not cross a worker process.
+  so a callee and its callers never disagree about the argument. A streamed
+  export and `decompile-graph` (which warn) decide nothing, and naming `custom`
+  alongside `--jobs N` is refused, since the decision does not cross a worker
+  process.
+
+  (kuna `calleereginputs custom`, selection) A run that selects its functions
+  (`kuna decompile`, `--addr` or `--functions` on `decompile-all` or
+  `decompile-project`) decides them and their direct callees from the image's
+  call graph (`decompile_all.rs (decide_selected)`). After the selection's
+  first decompile, each direct callee the plan lists (at most 64) is
+  decompiled once so its reads are known; the selection's functions are
+  decided as callees against every site the call graph lists, and so are those
+  callees (`custom_reg_callers.rs (decide_selection)`). A call to a function
+  the run did not decompile may change every custom register (`Kills::of` with
+  the run's known set), so its caller half is stricter than the whole-binary
+  run's, and its callees' reads can differ, as they are decompiled outside the
+  callee-first order. There is no redo budget, so a selection also decides a
+  group the whole-binary run's budget drops: a function's prototype and calls
+  under a selection can differ from the whole-binary run's in either direction.
+  When more than 64 direct callees qualify, the 64 lowest by address are taken,
+  so the same selection decides the same way on every run. Under `usercall` the
+  selection and those callees are decompiled again under the first decision and
+  decided once more (`SELECTION_ROUNDS`), and the selection is then decompiled
+  again under the decision. On an image the value can act on (an x86-32 Windows
+  language, else a 32-bit x86 PE or COFF image:
+  `decompile_all.rs (custom_may_apply)`), `kuna decompile` runs in process when
+  either value is named, and an address selection keeps the preset's function
+  discovery so the call graph lists every caller; elsewhere naming the value
+  changes nothing. A narrowed callee-first run (`--option
+  protoorder` named) limits the plan the same way. A whole-binary run outside
+  the callee-first order says on stderr that it decides nothing.
 
   (kuna `calleereginputs usercall`) The `usercall` value adds the scratch
   registers EAX, ECX and EDX to the same two-sided rule: the further inputs an

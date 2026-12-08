@@ -4648,9 +4648,8 @@ a qword index with dword elements the register twice the data width. The VSIB
 operand exports `zext(base) + sext(disp) + index * scale` over the whole index
 register (a displacement without a base zero-extends), the expression the
 scalar address tables use, plus the segment base under an FS or GS override. It names the registers and the scale a gather reads
-but is not a per-element address. Every gather and scatter passes it to its
-user-op, and the operand prints the element size (`dword ptr` or `qword ptr`),
-as objdump does. An EVEX gather merges its result into the destination under one
+but is not a per-element address. Every gather passes it to its user-op, and the
+operand prints the element size (`dword ptr` or `qword ptr`), as objdump does. An EVEX gather merges its result into the destination under one
 opmask bit per data element, so `VGATHERQPS` merges by dword. A gather of two
 dwords into an XMM register (`VGATHERQPS` and `VPGATHERQD` with a 128-bit index)
 zeroes the destination above them. On completion an EVEX gather or scatter
@@ -4664,6 +4663,21 @@ Exercised by
 `tests/stages/kuna-x86-vsib-index.xml`,
 `tests/stages/kuna-x86-vsib-index-32.xml` and
 `tests/stages/kuna-x86-vsib-index-compat32.xml`.
+
+A scatter (`VPSCATTERDD/DQ/QD/QQ`, `VSCATTERDPS/DPD/QPS/QPD`) lifts as a loop
+over its elements. The loop stores each element its opmask selects, in element
+order, at `((base + disp + index * scale) & wrap) + segment base` for that
+element's index. The `vsibIdxX/Y/Z`, `vsibScale`, `vsibBase` and `vsibWrap`
+tables in `ia.sinc` supply the terms. A dword index is sign-extended, and a sum
+wraps to the address size before an FS or GS base is added, so a 32-bit address
+zero-extends. An 8-bit displacement uses the N that its VSIB operand set, because
+reading `evexDisp8N` a second time can change N. Elements whose addresses are
+equal or overlap are stored lowest first, so memory ends as the CPU leaves it.
+The lift writes only the selected elements, never the whole vector. It assumes
+that no element faults. On a fault the CPU has completed the elements below the
+faulting one and cleared their mask bits, which p-code does not express, so the
+lift clears the whole opmask on completion. Exercised by
+`tests/stages/kuna-x86-evex-scatter-store.xml`.
 
 A compress (`VPCOMPRESSB/W/D/Q`, `VCOMPRESSPS/PD`) packs the elements its opmask
 selects, in element order, into the low elements of its destination. The
