@@ -44,6 +44,16 @@ down by `0x400`. The pinned C++ SLEIGH runtime reproduced all 269 original
 lift lines from the base spec and supplied the new capture. All 161 changed
 lines preserve the instruction, operands, widths and temporary aliasing.
 
+`floatprint.txt`, `promotecompare.txt` and `gh7139-x86-16-disp16-signed.txt` were
+refreshed when the x86 EVEX displacement table gained eight `evexDisp8N` rows for
+the AVX512-FP16 16-bit broadcasts. Each row's `offs` operand takes one unique-space
+slot, so every temporary allocated after the table moves up by `0x800`. None of the
+three functions contains an EVEX instruction. Every changed line differs only in a
+unique-space offset, by exactly `0x800`, and the old-to-new map is one-to-one.
+Compiling the same specs without the eight rows restores the previous offsets. The
+refreshed lines are the Rust runtime's output over specs compiled by `slacomp`, which
+gives the same three x86 digests as the pinned C++ compiler.
+
 ## Regeneration
 
 ```bash
