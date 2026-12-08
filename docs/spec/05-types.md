@@ -3889,8 +3889,8 @@ structure. For a pointer into the middle of a structure, upstream already
 hands back only `unknown1 *` across a compare. With the option on,
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_framepointee.rs (compare_crosses_frame)`
 makes a compare between a frame address and a value that is not one do the
-same. A frame address is a Varnode computed from the stack pointer through
-copies, casts, offsets, indexes and joins, at most 32 Varnodes back
+same. A frame address is the stack pointer moved by copies, casts, offsets
+and indexes, or a join every input of which is one, at most 64 Varnodes back
 (`kuna_framepointee.rs (frame_address)`). A constant, two frame addresses or
 two other values pass types as before. Only edges between the compare's
 inputs change, so the boolean output keeps its type. The parameter becomes a
@@ -3906,6 +3906,14 @@ block nothing types stays a byte pointer. A negated `x & c` with `c` below
 (`kuna_framepointee.rs (alignment_slop)`): rounding a buffer's address down
 to 64 bytes keeps the buffer's type. An address that a positive offset moves
 within or past an object keeps the object's type, as before.
+
+The option stays off, and out of the `aggressive` preset, because a bare
+byte pointer is weaker evidence than the frame type it replaces. Pointer
+arithmetic carries a byte pointer through any sum, so in i386 glibc 2.27's
+`printf_positional` a pointer compared with a work buffer reaches the
+`int done` count, which prints as `char *`. A parameter that really
+addresses the same words as the buffer loses their sign: scrypt's
+`uint32_t *inout` prints as `int *`.
 
 ## 5.3 Ranges & consume bits
 

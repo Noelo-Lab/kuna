@@ -70,37 +70,51 @@ pub(crate) fn below_frame_object(
     negated(data, other, 4) && frame_address(data, base)
 }
 
-/// Is `vn` computed from the stack pointer -- an address in the frame on some
-/// path? Copies, offsets, indexes and joins; at most 32 varnodes.
+/// Is `vn` an address in the frame: the stack pointer moved by copies, casts,
+/// offsets and indexes, or a join every input of which is one? At most 64
+/// Varnodes are visited.
 pub(crate) fn frame_address(data: &Funcdata, vn: VarnodeId) -> bool {
-    let mut work: smallvec::SmallVec<[VarnodeId; 64]> = smallvec::smallvec![vn];
-    let mut seen: smallvec::SmallVec<[VarnodeId; 32]> = smallvec::SmallVec::new();
-    while let Some(v) = work.pop() {
-        if seen.len() >= 32 {
-            return false;
-        }
-        if seen.contains(&v) {
-            continue;
-        }
-        seen.push(v);
-        let Some(node) = data.vbank().get(v) else { continue };
-        if node.is_spacebase() && !node.is_constant() {
-            return true;
-        }
-        let Some(o) = node.get_def().and_then(|d| data.obank().get(d)) else { continue };
-        match o.code() {
-            OpCode::CPUI_COPY
-            | OpCode::CPUI_CAST
-            | OpCode::CPUI_PTRSUB
-            | OpCode::CPUI_PTRADD
-            | OpCode::CPUI_INT_SUB
-            | OpCode::CPUI_INDIRECT => work.extend(o.get_in(0)),
-            OpCode::CPUI_INT_ADD => work.extend([o.get_in(0), o.get_in(1)].into_iter().flatten()),
-            OpCode::CPUI_MULTIEQUAL => work.extend((0..o.num_input()).filter_map(|i| o.get_in(i))),
-            _ => {}
-        }
+    let mut path: smallvec::SmallVec<[VarnodeId; 16]> = smallvec::SmallVec::new();
+    let mut budget = 64u32;
+    frame_rec(data, vn, &mut path, &mut budget)
+}
+
+fn frame_rec(
+    data: &Funcdata,
+    vn: VarnodeId,
+    path: &mut smallvec::SmallVec<[VarnodeId; 16]>,
+    budget: &mut u32,
+) -> bool {
+    if path.contains(&vn) {
+        return true; // a loop back to a join on the path: decided by its other inputs
     }
-    false
+    if *budget == 0 || path.len() >= 16 {
+        return false;
+    }
+    *budget -= 1;
+    let Some(node) = data.vbank().get(vn) else { return false };
+    if node.is_spacebase() && !node.is_constant() {
+        return true;
+    }
+    let Some(o) = node.get_def().and_then(|d| data.obank().get(d)) else { return false };
+    path.push(vn);
+    let r = match o.code() {
+        OpCode::CPUI_COPY
+        | OpCode::CPUI_CAST
+        | OpCode::CPUI_PTRSUB
+        | OpCode::CPUI_PTRADD
+        | OpCode::CPUI_INT_SUB
+        | OpCode::CPUI_INDIRECT => o.get_in(0).is_some_and(|x| frame_rec(data, x, path, budget)),
+        OpCode::CPUI_INT_ADD => {
+            [o.get_in(0), o.get_in(1)].into_iter().flatten().any(|x| frame_rec(data, x, path, budget))
+        }
+        OpCode::CPUI_MULTIEQUAL => {
+            (0..o.num_input()).all(|i| o.get_in(i).is_some_and(|x| frame_rec(data, x, path, budget)))
+        }
+        _ => false,
+    };
+    path.pop();
+    r
 }
 
 /// Is `vn` a negated size: `-x`, `x * -1`, `0 - x`, or a sum of such, where
