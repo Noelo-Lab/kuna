@@ -341,6 +341,10 @@ pub struct Architecture {
     /// of the direct calls in [`Self::litpool_const`], read on first use by
     /// [`crate::kuna_framealign`] and shared with every function.
     pub kuna_call_entries: Rc<std::cell::OnceCell<crate::kuna_framealign::CallEntries>>,
+    /// (kuna) What the image's unwind table states about the stack pointer
+    /// inside a function, which the object bootstrap installs on x86 images
+    /// with an `.eh_frame`; `None` on every other path.
+    pub kuna_stated_stack: Option<crate::kuna_framealign::StatedStack>,
     /// (kuna `poolextents`) Sorted, disjoint `[lo, hi)` word runs of the ARM32
     /// literal pools the analysis tier's Listing proves from trusted
     /// references (`kuna-analysis` `listing/kuna_poolextents.rs`), committed
@@ -2585,6 +2589,7 @@ impl Architecture {
             plt_local: Rc::new(Vec::new()),
             litpool_const: Rc::new(Vec::new()),
             kuna_call_entries: Rc::default(),
+            kuna_stated_stack: None,
             arm_pool_extents: Rc::new(Vec::new()),
             eh_sections: None,
             func_sizes: Rc::new(Vec::new()),
@@ -4182,6 +4187,7 @@ impl Architecture {
         ctx.dynreloc_const = Rc::clone(&self.dynreloc_const);
         ctx.litpool_const = Rc::clone(&self.litpool_const);
         ctx.kuna_call_entries = Rc::clone(&self.kuna_call_entries);
+        ctx.kuna_stated_stack = self.kuna_stated_stack.clone();
         ctx.func_sizes = Rc::clone(&self.func_sizes);
         // Carry the data-type-splitting toggle bits (C++ `glb->split_datatype_config`)
         // so `SplitDatatype` / `RuleSplit{Copy,Load,Store}` reach them per function.

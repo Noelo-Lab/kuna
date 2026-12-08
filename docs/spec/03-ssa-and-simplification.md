@@ -2328,7 +2328,24 @@ The residue holds only where a call enters the function (`call_entered`):
 a direct call (`E8 rel32`) in the image's code targets it, or a symbol of
 the image's own table starts it, other than gcc's `f.cold` part, or it opens
 a frame (`opens_frame`), and its entry lies inside no other function the
-symbol table sizes. The calls and symbols are read once per image. Opening
+symbol table sizes. The calls and symbols are read once per image. An entry
+strictly inside an `.eh_frame` FDE, such as a label given to
+`--define-function`, takes the stack the FDE states there instead
+(`StatedStack`, read on first use by
+`decompiler/crates/kuna-analysis/src/loader/kuna_ehstack.rs`), and only a
+direct call outranks it: a call's stack when the canonical frame address is
+the stack pointer plus `push` modulo 16, the body's when it is the stack
+pointer plus another offset. A frame address the FDE states through the frame
+register or an expression, instructions that do not parse or evaluate (gimli
+also refuses more than four nested `remember_state`), and the FDE of the
+image entry, which the kernel enters without a call, state nothing, and the
+rule below applies. A stack-pointer offset of 8 or 12 modulo 16 on i386 reads
+as the body's, though the table fixes that residue too. gcc's shrink-wrapped prologue
+after an early exit (`test ecx,ecx; jne L; ret; L: push r15; push r14` in
+bash's `ignore_glob_matches`) is at the call's stack, while the same two
+pushes at a label that passes an 8-argument call's stack arguments are at the
+body's. Without the table the symbol extents take the first for the body's,
+and a stripped image takes the second for a call's. Opening
 a frame means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or
 on x86-64 two pushes of registers the callee saves, as the entry of a
 function a tail call or a pointer reaches does. A block only a jump enters
