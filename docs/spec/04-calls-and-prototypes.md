@@ -3176,9 +3176,14 @@ classified:
   when the call's callee stated nothing (no `protoorder` statement, an unlocked
   and non-variadic prototype) and the same entry walk shows the callee reading
   the register's low byte before writing it, for a value that reaches something
-  other than a store of the register itself. The trial is then the callee's
-  argument whatever the caller's data flow says, so it skips the realism and
-  only-use scoring: gcc -O2 `main` loads `-7.5f` with `movss` and calls
+  other than a store of the register itself. A `protoorder` statement counts
+  only where the image states its float convention (x86 and AArch64 always, an
+  ELF by its attributes): a raw ARM image states none, so `armfloatargs` cannot
+  pass a stated callee's `s` or `d` registers there and the body answers as for
+  a callee that stated nothing. Crazyflie's `kalmanCorePredict` kept the
+  argument of `sqrtf` on a raw dump only while the run stated no callee. An
+  active trial is the callee's argument whatever the caller's data flow says,
+  so it skips the realism and only-use scoring: gcc -O2 `main` loads `-7.5f` with `movss` and calls
   `set_gi_bits`, which stores `xmm0`, and printed `set_gi_bits()`; a caller that
   forwards its own `d0` (`double a3(double x) { if (x > 1.0) return half(x);
   ... }`) scored that input as no argument and printed `half()`. Where the model
