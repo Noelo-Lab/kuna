@@ -104,10 +104,14 @@ pub(crate) fn decompile_callee_first(
     };
     // (kuna `calleereginputs custom`) Each eligible callee's call sites, listed
     // while the graph is alive; decided after the first pass.
-    let custom_plan = match &graph {
+    let mut custom_plan = match &graph {
         Ok(graph) => super::custom_reg_callers::analyze(prog, graph, &args.binary, args.slice_pref()),
         _ => super::custom_reg_callers::CustomRegPlan::empty(),
     };
+    // A selection knows the reads of its own functions only.
+    if !args.addrs.is_empty() || args.names.is_some() {
+        custom_plan.limit_to(targets.iter().map(|t| t.addr.get_offset()).collect());
+    }
     let previous_settling = std::mem::replace(&mut prog.arch_mut().kuna_settle_caller_reads, graph.is_ok());
     drop(graph);
     crate::kuna_allocrelease::after_analysis();

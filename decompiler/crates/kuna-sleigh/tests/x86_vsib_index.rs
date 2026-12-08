@@ -4,6 +4,7 @@
 //! prefetches name the element size, and a qword index is valid in every mode. A
 //! VSIB form without a SIB byte is #UD. An EVEX gather merges one opmask bit per
 //! data element, and a gather of two dwords into an XMM register zeroes it above them.
+//! A scatter stores each selected element, in order, at its own address.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,8 +103,14 @@ fn decode(mode: Mode, bytes: &[u8]) -> Option<(i32, String, Vec<Op>)> {
 
 /// The (offset, size) of a register in x86-64.sla.
 fn reg(name: &str) -> (u64, u32) {
+    reg_in(Mode::Long, name)
+}
+
+/// The (offset, size) of a register in the spec `mode` decodes with.
+fn reg_in(mode: Mode, name: &str) -> (u64, u32) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let sla = std::fs::read(root.join("specs/Ghidra/Processors/x86/data/languages/x86-64.sla")).unwrap();
+    let sla = if matches!(mode, Mode::Legacy) { "x86.sla" } else { "x86-64.sla" };
+    let sla = std::fs::read(root.join("specs/Ghidra/Processors/x86/data/languages").join(sla)).unwrap();
     let mut sleigh = Sleigh::new(Box::new(Bytes(Vec::new())), Box::new(ContextInternal::new()));
     sleigh.initialize_from_sla(&sla).unwrap();
     let v = sleigh.base().get_register(name.as_bytes()).unwrap();
@@ -193,7 +200,8 @@ fn scatters_name_their_element_size_and_index_width() {
         (&[0x62, 0xf2, 0xfd, 0x49, 0xa3, 0x0c, 0xc7][..], "VSCATTERQPD qword ptr [RDI + ZMM0*0x8]{K1}, ZMM1", "ZMM0"),
     ] {
         let ops = check(Mode::Long, bytes, text);
-        assert!(reads(&userop_sources(&ops), reg(index)), "{text}: {ops:?}");
+        let k = ops.iter().position(|o| o.0 == OpCode::CPUI_STORE).expect("a scatter stores");
+        assert!(reads(&sources(&ops, k), reg(index)), "{text}: {ops:?}");
     }
 }
 
@@ -372,4 +380,148 @@ fn a_vsib_displacement_is_sign_extended_and_a_segment_override_adds_its_base() {
     }
     let ops = check(Mode::Long, &[0x62, 0xf2, 0x7d, 0x49, 0x92, 0x0c, 0x86], "VGATHERDPS ZMM1{K1}, dword ptr [RSI + ZMM0*0x4]");
     assert!(!reads(&userop_sources(&ops), reg("FS_OFFSET")));
+}
+
+fn shr(v: &[u8], n: u64) -> Vec<u8> {
+    let bits = 8 * v.len() as u64;
+    bits_to_bytes((0..bits).map(|i| i + n < bits && v[((i + n) / 8) as usize] >> ((i + n) % 8) & 1 == 1).collect())
+}
+
+/// Runs one instruction's p-code with its branches and returns its stores, in order, as (address, bytes).
+fn run_stores(ops: &[Op], st: &mut State) -> Vec<(u64, Vec<u8>)> {
+    let mut stores = Vec::new();
+    let mut pc = 0usize;
+    while pc < ops.len() {
+        let (code, out, ins) = &ops[pc];
+        let v: Vec<Vec<u8>> = ins.iter().map(|i| st.value(i)).collect();
+        let size = out.as_ref().map_or(0, |o| o.2) as usize;
+        let jump = |pc: usize| (pc as i64 + ins[0].1 as u32 as i32 as i64) as usize;
+        let r = match code {
+            OpCode::CPUI_BRANCH => {
+                pc = jump(pc);
+                continue;
+            }
+            OpCode::CPUI_CBRANCH => {
+                pc = if small(&v[1]) != 0 { jump(pc) } else { pc + 1 };
+                continue;
+            }
+            OpCode::CPUI_STORE => {
+                stores.push((small(&v[1]), v[2].clone()));
+                st.write("ram", small(&v[1]), &v[2]);
+                pc += 1;
+                continue;
+            }
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => resize(&v[0], size),
+            OpCode::CPUI_INT_SEXT => {
+                let fill = if v[0].last().is_some_and(|b| b & 0x80 != 0) { 0xff } else { 0 };
+                (0..size).map(|i| *v[0].get(i).unwrap_or(&fill)).collect()
+            }
+            OpCode::CPUI_SUBPIECE => resize(&v[0][small(&v[1]) as usize..], size),
+            OpCode::CPUI_INT_AND => v[0].iter().zip(&v[1]).map(|(a, b)| a & b).collect(),
+            OpCode::CPUI_INT_ADD => add(&v[0], &v[1]),
+            OpCode::CPUI_INT_MULT => {
+                let k = small(&v[1]);
+                (0..64).filter(|b| k >> b & 1 == 1).fold(vec![0; size], |acc, b| add(&acc, &shl(&v[0], b)))
+            }
+            OpCode::CPUI_INT_RIGHT => resize(&shr(&v[0], small(&v[1])), size),
+            OpCode::CPUI_INT_EQUAL => vec![(v[0] == v[1]) as u8],
+            OpCode::CPUI_INT_LESS => vec![(small(&v[0]) < small(&v[1])) as u8],
+            other => panic!("unhandled {other:?}"),
+        };
+        let o = out.as_ref().unwrap();
+        st.write(&o.0, o.1, &resize(&r, size));
+        pc += 1;
+    }
+    stores
+}
+
+/// Element `j` of `v`, `size` bytes wide, as a signed value.
+fn elem(v: &[u8], j: usize, size: usize) -> i64 {
+    let mut b = v[j * size..(j + 1) * size].to_vec();
+    let fill = if b[size - 1] & 0x80 != 0 { 0xff } else { 0 };
+    b.resize(8, fill);
+    i64::from_le_bytes(b.try_into().unwrap())
+}
+
+/// A scatter's stores and its opmask afterwards. `regs` sets registers; the index and data registers are
+/// `index` and `data`, and the opmask `k` reads `mask`.
+#[allow(clippy::too_many_arguments)]
+fn scatter(mode: Mode, bytes: &[u8], text: &str, regs: &[(&str, u64)], index: (&str, Vec<u8>), data: (&str, Vec<u8>), k: &str, mask: u64) -> (Vec<(u64, Vec<u8>)>, u64) {
+    let ops = check(mode, bytes, text);
+    let mut st = State::default();
+    for (name, value) in regs {
+        let (off, size) = reg_in(mode, name);
+        st.write("register", off, &resize(&value.to_le_bytes(), size as usize));
+    }
+    st.write("register", reg_in(mode, index.0).0, &index.1);
+    st.write("register", reg_in(mode, data.0).0, &data.1);
+    st.write("register", reg_in(mode, k).0, &mask.to_le_bytes());
+    let stores = run_stores(&ops, &mut st);
+    (stores, small(&st.read("register", reg_in(mode, k).0, 8)))
+}
+
+/// The stores a scatter of `n` elements makes: element j at addr(index j) when bit j of `mask` is set.
+fn expected(n: usize, isz: usize, dsz: usize, index: &[u8], data: &[u8], mask: u64, addr: impl Fn(i64) -> u64) -> Vec<(u64, Vec<u8>)> {
+    (0..n).filter(|j| mask >> j & 1 == 1).map(|j| (addr(elem(index, j, isz)), data[j * dsz..(j + 1) * dsz].to_vec())).collect()
+}
+
+fn dwords(v: &[i64]) -> Vec<u8> {
+    resize(&v.iter().flat_map(|x| (*x as u32).to_le_bytes()).collect::<Vec<_>>(), 64)
+}
+
+fn qwords(v: &[u64]) -> Vec<u8> {
+    resize(&v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>(), 64)
+}
+
+#[test]
+fn a_scatter_stores_each_selected_element_at_its_own_address_in_order() {
+    // vpscatterdd [rsi+zmm2*4-8]{k1},zmm1: repeated and negative indices; the later element is stored last
+    let index = dwords(&[0, 0, 1, -1, 5, 5, 2, 3, -4, 9, 9, 100, 7, 7, 0, -2]);
+    let data: Vec<u8> = (0..64u8).map(|i| 0x40 + i).collect();
+    let bytes = [0x62, 0xf2, 0x7d, 0x49, 0xa0, 0x4c, 0x96, 0xfe];
+    for mask in [0xffff, 0xa5c3, 0x8001, 0] {
+        let (stores, k) = scatter(Mode::Long, &bytes, "VPSCATTERDD dword ptr [RSI + ZMM2*0x4 + -0x8]{K1}, ZMM1", &[("RSI", 0x10000)], ("ZMM2", index.clone()), ("ZMM1", data.clone()), "K1", mask);
+        assert_eq!(stores, expected(16, 4, 4, &index, &data, mask, |x| (0x10000 - 8 + 4 * x) as u64), "mask={mask:#x}");
+        assert_eq!(k, 0, "the opmask reads zero afterwards");
+    }
+    // vscatterqpd [rdi+zmm0*8]{k1},zmm1: eight qword indices
+    let index = qwords(&[3, 0, u64::MAX, 7, 3, 1 << 20, 2, 5]);
+    let (stores, _) = scatter(Mode::Long, &[0x62, 0xf2, 0xfd, 0x49, 0xa3, 0x0c, 0xc7], "VSCATTERQPD qword ptr [RDI + ZMM0*0x8]{K1}, ZMM1", &[("RDI", 0x20000)], ("ZMM0", index.clone()), ("ZMM1", data.clone()), "K1", 0xbd);
+    assert_eq!(stores, expected(8, 8, 8, &index, &data, 0xbd, |x| (0x20000 + 8 * x) as u64));
+    // vpscatterdq [rdi+xmm2*8]{k1},ymm3: four dword indices, four qwords
+    let index = dwords(&[-1, 2, 0, 4]);
+    let (stores, _) = scatter(Mode::Long, &[0x62, 0xf2, 0xfd, 0x29, 0xa0, 0x1c, 0xd7], "VPSCATTERDQ qword ptr [RDI + XMM2*0x8]{K1}, YMM3", &[("RDI", 0x30000)], ("ZMM2", index.clone()), ("ZMM3", data.clone()), "K1", 0xf);
+    assert_eq!(stores, expected(4, 4, 8, &index, &data, 0xf, |x| (0x30000 + 8 * x) as u64));
+}
+
+#[test]
+fn a_scatter_with_32_bit_addresses_wraps_each_sum_before_adding_the_segment_base() {
+    // gs: vpscatterdd [edi+zmm0*4-8]{k1},zmm1 in 64-bit mode: the base is EDI, and each sum wraps to 32 bits
+    let index = dwords(&[-20, -21, -22, -23, -24, -25, -26, -27, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let data: Vec<u8> = (0..64u8).map(|i| 0x40 + i).collect();
+    let bytes = [0x67, 0x65, 0x62, 0xf2, 0x7d, 0x49, 0xa0, 0x4c, 0x87, 0xfe];
+    let regs = [("RDI", 0xdead_0000_0000_0010), ("GS_OFFSET", 0x7000_0000_1000)];
+    let (stores, _) = scatter(Mode::Long, &bytes, "VPSCATTERDD dword ptr GS:[EDI + ZMM0*0x4 + -0x8]{K1}, ZMM1", &regs, ("ZMM0", index.clone()), ("ZMM1", data.clone()), "K1", 0xffff);
+    assert_eq!(stores, expected(16, 4, 4, &index, &data, 0xffff, |x| 0x7000_0000_1000 + ((0x10 - 8 + 4 * x) as u64 & 0xffff_ffff)));
+    // vscatterqpd [eax+zmm0*8]{k1},zmm1 outside 64-bit mode: a qword index wraps to 32 bits too
+    let index = qwords(&[1 << 32 | 1, 2, u64::MAX, 0x8000_0000_0000_0003, 4, 5, 6, 7]);
+    for mode in [Mode::Compat, Mode::Legacy] {
+        let (stores, k) = scatter(mode, &[0x62, 0xf2, 0xfd, 0x49, 0xa3, 0x0c, 0xc0], "VSCATTERQPD qword ptr [EAX + ZMM0*0x8]{K1}, ZMM1", &[("EAX", 0x20000)], ("ZMM0", index.clone()), ("ZMM1", data.clone()), "K1", 0xff);
+        assert_eq!(stores, expected(8, 8, 8, &index, &data, 0xff, |x| 0x20000u64.wrapping_add((x as u64).wrapping_mul(8)) & 0xffff_ffff), "{mode:?}");
+        assert_eq!(k, 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_scatter_displacement_takes_the_n_of_its_tuple() {
+    // [rsi+zmm2*4-8] with disp8 -2: N is 4 for a dword element and 8 for a qword one, in the text and the stores
+    let index = dwords(&[0; 16]);
+    let data: Vec<u8> = (0..64u8).collect();
+    for (bytes, text, dsz) in [
+        (&[0x62, 0xf2, 0x7d, 0x49, 0xa2, 0x4c, 0x96, 0xfe][..], "VSCATTERDPS dword ptr [RSI + ZMM2*0x4 + -0x8]{K1}, ZMM1", 4i64),
+        (&[0x62, 0xf2, 0xfd, 0x49, 0xa2, 0x4c, 0x96, 0xfe][..], "VSCATTERDPD qword ptr [RSI + YMM2*0x4 + -0x10]{K1}, ZMM1", 8),
+    ] {
+        let (stores, _) = scatter(Mode::Long, bytes, text, &[("RSI", 0x10000)], ("ZMM2", index.clone()), ("ZMM1", data.clone()), "K1", 1);
+        assert_eq!(stores, vec![(0x10000 - 2 * dsz as u64, data[..dsz as usize].to_vec())], "{text}");
+    }
 }
