@@ -6,7 +6,7 @@
 ;                               the slot's address, the incoming EDX and the
 ;                               handle at [esi] for RegOpenKeyA (stdcall, 3
 ;                               arguments, no built-in prototype), stores the
-;                               result at [esi+4] and returns the slot. Both
+;                               result at [esi+4] and returns it. Both
 ;                               call sites set ESI and EDX. The opening-line
 ;                               walk takes `push edx` for a save, so the
 ;                               callee must not get an ESI-only model.
@@ -25,7 +25,6 @@ openkey:                                ; 0x401000
     push dword [esi]
     call [__imp_RegOpenKeyA]
     mov [esi+4], eax
-    mov eax, [esp]
     pop ecx
     ret
 

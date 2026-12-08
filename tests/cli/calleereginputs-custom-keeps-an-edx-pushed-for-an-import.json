@@ -18,7 +18,7 @@
   "repeat": 1,
   "target": {
     "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/calleeregpushedx_pe_i386.exe",
-    "binary_sha256": "1caccbc34324fe82ff023e9ea25b360be5d21b1c020765f9e8030b4d61926f17",
+    "binary_sha256": "2489dad299013b05b0d68b676d850b7b40dd5649643e18c26617a5ea0095a9fd",
     "binary_size": 2048,
     "binary_source": "in-repo",
     "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/calleeregpushedx_pe_i386.exe",
@@ -30,8 +30,8 @@
       "eq": 0
     },
     "stdout_matches": [
-      "RegOpenKeyA\\(v3->field_0x0,a1,&v2\\)",
-      "unsigned int sub_401000\\(unsigned int a0,unsigned int a1\\)"
+      "RegOpenKeyA\\(v1,a1,&v2\\)",
+      "void sub_401000\\(unsigned int a0,unsigned int a1\\)"
     ],
     "stdout_absent": [
       "RegOpenKeyA\\(v1\\)",
@@ -39,5 +39,5 @@
     ]
   },
   "notes": "openkey reads an object in ESI and pushes its incoming EDX as RegOpenKeyA's subkey, a push the opening-line walk takes for a save. Every caller sets ESI, but custom must leave the callee as on prints it: an ESI-only model drops EDX and every argument behind it.",
-  "probe_id": "p-f4ff0facb714"
+  "probe_id": "p-f67ebda2909e"
 }
