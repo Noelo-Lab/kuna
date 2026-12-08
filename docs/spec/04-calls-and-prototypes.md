@@ -1769,9 +1769,16 @@ that machinery.
   interior chunk inside another function's extent. After the pass
   (`custom_reg_callers.rs (decide)`) only the callees whose own reads include a
   custom register are examined. A callee is left alone when it also reads ECX or
-  EDX on entry, by its own post-heritage reads or the opening-line decode (it keeps
-  the ordinary `__thiscall`/`__fastcall` resolution, whose register parameter a
-  synthesized model would drop), when it is a stack-moving CRT helper
+  EDX on entry, by its own post-heritage reads, the opening-line decode or its
+  finished decompile, which also counts a register handed on only as a call's
+  stack argument in front of another (`kuna_calleereginputs.rs (used_inputs)`;
+  a `push edx` for an import, which the opening-line decode takes for a save).
+  Such a callee keeps the ordinary `__thiscall`/`__fastcall` resolution, whose
+  register parameter a synthesized model would drop, and with it the stack
+  arguments behind the register's slot. A call's last stack argument does not
+  count: the slot a prologue `push ecx` reserves lands there when copy
+  propagation folds it into the call, and the model costs the call only that
+  slot. A callee is also left alone when it is a stack-moving CRT helper
   (`_chkstk`/`__SEH_prolog`), or when some decompile printed a call to it from a
   site the call graph does not attribute to that caller (a `__finally` funclet
   two functions' flows reach, a call trampoline). Its callers are then decoded by
@@ -1866,7 +1873,9 @@ that machinery.
   MSVC Rich header), whose `register` convention passes EAX, EDX and ECX to every
   function, takes `custom` alone (`custom_reg_callers.rs (borland_image)`). A
   callee every site of which writes every register it reads takes them all;
-  otherwise it falls back to its callee-saved registers, and the callees
+  otherwise it falls back to the callee-saved registers `custom` would give it
+  (none when its finished body uses ECX or EDX, or hands either on in front of
+  another stack argument, as above), and the callees
   `custom` alone decides are budgeted first, in its order. The registers lead
   the parameter list in the order EAX, EDX, ECX (ECX before EDX without EAX, as
   `__fastcall` has them), then EBX, ESI, EDI. A second round
