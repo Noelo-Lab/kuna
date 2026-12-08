@@ -163,6 +163,12 @@ impl GlobalAliasNames {
         }
     }
 
+    /// Every word the observed records name, bodies included, kept after a
+    /// streamed export released the bodies themselves.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &str> {
+        self.occupied.iter().map(String::as_str)
+    }
+
     pub(crate) fn from_results(results: &[crate::project::FuncResult]) -> Self {
         let mut names = Self::default();
         for result in results {

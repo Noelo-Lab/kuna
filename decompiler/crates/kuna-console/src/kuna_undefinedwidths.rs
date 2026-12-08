@@ -10,30 +10,42 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+/// The widest `undefinedN` a typedef is written for; a wider token is no value
+/// the printer spells.
+const WIDEST: u32 = 4096;
+
 /// One `typedef struct { unsigned char b[N]; } undefinedN;` line for each width
-/// `texts` name that `prelude` does not define, in ascending order.
-pub(crate) fn typedefs<'a>(prelude: &str, texts: impl Iterator<Item = &'a str>) -> String {
+/// `texts` name that neither `prelude` nor a typedef in the type block `types`
+/// defines, in ascending order.
+pub(crate) fn typedefs<'a>(
+    prelude: &str,
+    types: &str,
+    texts: impl Iterator<Item = &'a str>,
+) -> String {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
     let mut widths = BTreeSet::new();
     for text in texts {
-        let mut rest = text;
-        while let Some(at) = rest.find("undefined") {
-            let before = rest[..at].chars().next_back();
-            let tail = &rest[at + "undefined".len()..];
+        for (at, _) in text.match_indices("undefined") {
+            let tail = &text[at + "undefined".len()..];
             let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            if digits > 0 && !word(before) && !word(tail[digits..].chars().next()) {
-                if let Ok(width) = tail[..digits].parse::<u32>() {
-                    widths.insert(width);
-                }
+            if digits == 0
+                || tail.starts_with('0')
+                || word(text[..at].chars().next_back())
+                || word(tail[digits..].chars().next())
+            {
+                continue;
             }
-            rest = &tail[digits..];
+            if let Ok(width @ 1..=WIDEST) = tail[..digits].parse::<u32>() {
+                widths.insert(width);
+            }
         }
     }
     let mut out = String::new();
     for width in widths {
         let name = format!("undefined{width}");
-        let declared = prelude.contains(&format!(" {name};")) || prelude.contains(&format!(" {name} "));
-        if width > 0 && !declared {
+        let in_prelude = prelude.contains(&format!(" {name};")) || prelude.contains(&format!(" {name} "));
+        let in_types = types.contains(&format!(" {name};")) || types.contains(&format!("}}{name};"));
+        if !in_prelude && !in_types {
             let _ = writeln!(out, "typedef struct {{ unsigned char b[{width}]; }} {name};");
         }
     }
@@ -52,12 +64,18 @@ mod tests {
             "extern undefined9 masks;",
             "undefined3 a; undefined8 b; undefined16 c; undefined12 d,undefined12 e;",
             "xundefined7 f; undefined7x g; my_undefined5 h; undefined0 i; undefined",
+            "undefinedundefined5 j; undefined1undefined2 k; undefined009 l; undefined4294967295 m;",
         ];
         assert_eq!(
-            typedefs(prelude, texts.into_iter()),
+            typedefs(prelude, "", texts.into_iter()),
             "typedef struct { unsigned char b[9]; } undefined9;\n\
              typedef struct { unsigned char b[12]; } undefined12;\n"
         );
-        assert_eq!(typedefs(prelude, ["int a;"].into_iter()), "");
+        assert_eq!(typedefs(prelude, "", ["int a;"].into_iter()), "");
+        let types = "typedef struct { unsigned char b[12]; } undefined12;\nstruct s { undefined9 f; };\n";
+        assert_eq!(
+            typedefs(prelude, types, texts.into_iter()),
+            "typedef struct { unsigned char b[9]; } undefined9;\n"
+        );
     }
 }

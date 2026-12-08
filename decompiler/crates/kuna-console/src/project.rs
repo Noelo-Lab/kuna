@@ -1538,8 +1538,10 @@ pub fn build_header_with_names(
     let globals = global_declarations(results, names, &[prelude, types]);
     let widths = crate::kuna_undefinedwidths::typedefs(
         prelude,
+        types,
         [types.as_str(), globals.as_str()]
             .into_iter()
+            .chain(names.words())
             .chain(results.iter().filter_map(|r| r.proto.as_deref()))
             .chain(results.iter().filter_map(|r| r.code.as_deref()))
             .chain(results.iter().flat_map(|r| r.call_declarations.iter().map(String::as_str)))
@@ -2320,6 +2322,16 @@ mod tests {
         let plain = streamed("void sample(int a0)", "int");
         let header = super::build_header("sample", prelude, "", std::slice::from_ref(&plain)).unwrap();
         assert!(!header.contains("widths the prelude does not define"), "{header}");
+        let mut body_only = plain.clone();
+        body_only.code = Some("void sample(int a0) { p = (undefined11 *)a0; }".into());
+        let names = super::GlobalAliasNames::from_results(std::slice::from_ref(&body_only));
+        body_only.code = None;
+        let records = std::slice::from_ref(&body_only);
+        let header = super::build_header_with_names("sample", prelude, "", records, &names).unwrap();
+        assert!(header.contains("} undefined11;\n"), "a released body still counts: {header}");
+        let typed = "typedef struct { unsigned char b[9]; } undefined9;\n";
+        let header = super::build_header("sample", prelude, typed, std::slice::from_ref(&result)).unwrap();
+        assert_eq!(header.matches("} undefined9;").count(), 1, "{header}");
     }
 
     #[test]

@@ -4686,8 +4686,10 @@ not, and `undefined32` as a byte-array struct. Any other width a project
 names (a 9-byte global's `undefined9`) is defined by the header right after
 the prelude as a byte-array struct of that width
 (`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`), from the widths its
-types, globals, prototypes, bodies, call declarations and variables name, so a
-streamed record whose body was released still contributes its variables'. The
+types, globals, prototypes, bodies, call declarations and variables name; a
+streamed export reads a released body's widths from the words it kept of it
+(`GlobalAliasNames`). A width the type block already typedefs, a width with a
+leading zero, and one wider than 4096 bytes get none. The
 non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the
