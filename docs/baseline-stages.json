@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6736,
-    6736
+    6745,
+    6745
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3315,6 +3315,15 @@
     "data:SDIVPOW2 THUMB #1: an it lt; addlt before asrs prints as the division",
     "data:SDIVPOW2 THUMB #2: an add taken out of line by blt prints as the division",
     "data:SDIVPOW2 THUMB #3: neither keeps a branch",
+    "data:SEHTHISCALL #1: runseh2 keeps its stack parameter",
+    "data:SEHTHISCALL #2: runseh2 reads the parameter, not the SEH state slot",
+    "data:SEHTHISCALL #3: runseh3 to runseh5 read their stack parameter",
+    "data:SEHTHISCALL #4: runseh keeps both stack parameters",
+    "data:SEHTHISCALL #5: Handle takes flag and buf, not the cookie",
+    "data:SEHTHISCALL #6: each method restores fs:[0] from the saved link",
+    "data:SEHTHISCALL #7: the __thiscall Check keeps its two stack arguments",
+    "data:SEHTHISCALL #8: runseh4 keeps its stack parameter past std::_Throw_C_error",
+    "data:SEHTHISCALL #9: runseh5 keeps its stack parameter past a __fastcall float import",
     "data:SELECTARITH #10: with selectarith keep width prints the arithmetic (pass 2)",
     "data:SELECTARITH #11: a char-returning select keeps its arithmetic under auto (a narrow constant return may leave the register's high bytes unset)",
     "data:SELECTARITH #1: set_name's returned select tests its comparison (pass 1)",
