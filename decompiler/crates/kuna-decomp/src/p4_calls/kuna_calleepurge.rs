@@ -544,6 +544,14 @@ fn is_entry(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> bool {
 /// data, not code to walk.
 fn is_import(arch: &Architecture, entry: &Address) -> bool {
     let externref = crate::varnode::varnode_flags::externref;
+    // In Ghidra mode the host's symbols mark the import slots; the local
+    // database holds none of them.
+    if let Some(remote) = &arch.remote_scope {
+        let usepoint = Address::new_invalid();
+        if remote.query_snapshot(entry).query_properties(entry, 4, &usepoint) & externref != 0 {
+            return true;
+        }
+    }
     if arch.symboltab.get_property(entry) & externref != 0 {
         return true;
     }

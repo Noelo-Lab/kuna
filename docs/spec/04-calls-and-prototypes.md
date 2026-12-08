@@ -1958,7 +1958,11 @@ that machinery.
   itself is not recorded as stack-moving. Every reachable return
   has to agree. An indirect jump, an undecodable instruction, a call target
   that is an import's address-table slot, or a walk past its
-  2048-instruction budget states nothing. `int3` falls through and `ud2` ends
+  2048-instruction budget states nothing. In Ghidra mode the local database
+  holds no import slots, so the slot test asks the host's symbols
+  (`kuna_calleepurge.rs (is_import)`); without that, a `call [slot]` walked the
+  slot's bytes as code and took a pop of 160 from whatever `ret` they decoded
+  to. `int3` falls through and `ud2` ends
   its path. Walks are cached on the architecture: one whose nested calls fit
   within the depth it was asked for is the answer at every greater depth, and
   one the depth limit cut short is kept per depth, so the answer never depends

@@ -61,6 +61,11 @@
     so it stays a loop (#21). With `option retpop on` guess's own `ret 4`
     states its pop, so no call's pop is left to the solver, and take reads
     r's eight dwords and the caller adds k (#22).
+    A callee whose locked prototype reads none of the block (Ghidra types an
+    unanalyzed callee `(void)`) would leave every expanded store dead, so the
+    copy would vanish: declared `void forward(void)`, the entry's copy for it
+    stays a loop (#8), the call takes nothing (#23) and neither does the call
+    after it (#24).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -146,6 +151,14 @@ c3
   <com>load addr 0x401240</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/repframecopy_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>map function r0x401130 forward</com>
+  <com>parse line extern void forward(void);</com>
+  <com>load addr 0x401180</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="REPFRAMECOPY #1: fill takes the copied struct and b" min="1" max="1">sub_401070\(v[0-9]+ \+ v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\)</stringmatch>
@@ -155,7 +168,7 @@ c3
 <stringmatch name="REPFRAMECOPY #5: a by-value parameter is passed on whole" min="1" max="1">sub_401000\(a0,a1,a2,a3,a4,a5,a6,a7,7\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #6: a global table passed by value" min="1" max="1">sub_401130\(dat_402000,dat_402004,dat_402008,dat_40200c,dat_402010,dat_402014,dat_402018,dat_40201c\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #7: the entry's other calls keep their pushed arguments" min="1" max="1">sub_401070\(0x402000,2,0\);</stringmatch>
-<stringmatch name="REPFRAMECOPY #8: the thirteen frame moves left alone (big_pass, zero_pass stosd and movsd, loop_fill, d_virtual, d_ptr, d_direct, cleanup, local, nested, stray, unsettled, quit without noreturn_known) stay loops, and only those" min="13" max="13">while \(v[0-9]+\) \{</stringmatch>
+<stringmatch name="REPFRAMECOPY #8: the fourteen frame moves left alone (big_pass, zero_pass stosd and movsd, loop_fill, d_virtual, d_ptr, d_direct, cleanup, local, nested, stray, unsettled, quit without noreturn_known, the block for a locked void callee) stay loops, and only those" min="14" max="14">while \(v[0-9]+\) \{</stringmatch>
 <stringmatch name="REPFRAMECOPY #8b: copy_global, which reaches no frame slot, is a memcpy (repstring)" min="1" max="1">^  builtin_memcpy\(a0,&amp;dat_402000,0x10\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #9: the indexed fill stays a loop" min="1" max="1">while \(v[0-9]+ &lt; 8\)</stringmatch>
 <stringmatch name="REPFRAMECOPY #10: an overlapping move at the stack pointer shifts the slots down" min="1" max="1">sub_401000\(1,2,3,4,5,6,7,8,8\);</stringmatch>
@@ -171,4 +184,6 @@ c3
 <stringmatch name="REPFRAMECOPY #20: once a stated pop settles every call, an earlier call's proven pop is stated too" min="1" max="1">sub_401040\(\*a0,a0\[1\],a0\[2\],a0\[3\],a0\[4\],a0\[5\],a0\[6\],a0\[7\]\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #21: a block whose stated pop would leave an earlier call's pop a guess is not expanded through the misplaced frame" min="0" max="0">sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\) \+ a0;</stringmatch>
 <stringmatch name="REPFRAMECOPY #22: with retpop on, an earlier call whose ret 4 states its pop leaves the block where the copy put it, and the caller adds its own k" min="1" max="1">^  return sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\) \+ a1;</stringmatch>
+<stringmatch name="REPFRAMECOPY #23: a callee locked as taking nothing is called with nothing" min="1" max="1">^  forward\(\);</stringmatch>
+<stringmatch name="REPFRAMECOPY #24: the call after it is not handed the block" min="2" max="2">^  sub_401150\(\);</stringmatch>
 </decompilertest>

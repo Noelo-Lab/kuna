@@ -1604,7 +1604,11 @@ reaches nothing but frame loads and stores, the stack pointer and the move's
 own pointers (`block_escapes`, so a local handed to a call in `ECX` or `EDX`
 is not one), and that call's direct callee reads into the block as its own
 code shows (chapter 04's `calleeargs` measure), or the pop its prototype
-states or its returns prove releases all of it. When the walk cannot settle
+states or its returns prove releases all of it. A callee whose prototype is
+locked, not variadic, and names no parameter in the block
+(`locked_inputs_read`; Ghidra sends
+an unanalyzed callee as a locked `(void)`) leaves the copy a loop: expanded,
+every store would be dead and the copy would vanish from the output. When the walk cannot settle
 the callee's stack effect (a call it cannot read, such as a string helper
 handed the argument's address), what the callee's own reached returns pop
 (`ret 0x20`) counts as that pop, but only when every return the walk reaches
