@@ -4645,16 +4645,20 @@ in place of `(void)`, in its prototype and its definition line alike, or in
 neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
-one jump), or a PE or Mach-O import thunk. A stub kuna recovered parameters for
-keeps them, and so does one whose input list is locked, as a library
-declaration's `void abort(void)` is: its callers pass what it says. A direct
-`jmp` to a decompiled function is not a stub, and an AArch64 PLT or Mach-O stub
-(`adrp; ldr; br`) or an ARM PLT stub (`add; add; ldr pc`) is several
-instructions. gcc before 13 at `-std=c2x` has no spelling for such a
-definition: it rejects `f(...)` and reads the definition `f()` as taking
-nothing, so there a call with arguments that follows the stub's definition
-still fails. Function bodies, every other prototype and the output
-of `kuna decompile` and `decompile-all` are unchanged.
+one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
+entry as GNU ld and lld write one (`project.rs (is_aarch64_plt_entry)`):
+`adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
+in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
+entry, matched by encoding, so a call that passes the import its arguments
+compiles there too. A stub kuna recovered parameters for keeps them, and so
+does one whose input list is locked, as a library declaration's
+`void abort(void)` is: its callers pass what it says. A direct `jmp` to a
+decompiled function is not a stub, and neither is a Mach-O arm64 stub
+(`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
+13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
+reads the definition `f()` as taking nothing, so there a call with arguments
+that follows the stub's definition still fails. Function bodies, every other
+prototype and the output of `kuna decompile` and `decompile-all` are unchanged.
 
 **The prototype — one token stream, two documents.** The prototype segment of
 §9.2's document walk was extracted verbatim into `printc.rs

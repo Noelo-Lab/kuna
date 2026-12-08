@@ -131,6 +131,37 @@ fn an_export_that_calls_through_jump_stubs_compiles() {
     }
 }
 
+/// An AArch64 PLT entry is a jump stub too: `adrp x16; ldr x17, [x16]; add x16;
+/// br x17` loads the import's GOT slot and branches through it, so it forwards
+/// whatever its caller passes. `plt_import_aarch64`'s `main` calls `strfry`
+/// through one with an argument, which a `(void)` stub refuses.
+#[test]
+fn an_aarch64_plt_stub_takes_any_arguments() {
+    let fixture = "plt_import_aarch64";
+    let dir = export(fixture);
+    let c = dir.join(format!("{fixture}.c"));
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(&c).unwrap();
+    let open = "strfry(KUNA_ANY_ARGS)";
+    assert!(header.lines().any(|line| line.ends_with(&format!(" {open};"))), "{header}");
+    let lines: Vec<&str> = body.lines().collect();
+    assert!(
+        lines.windows(2).any(|pair| pair[0].ends_with(open) && pair[1] == "{"),
+        "{fixture} does not define {open}:\n{body}"
+    );
+    assert!(!header.contains("strfry(void)") && !body.contains("strfry(void)"), "{header}\n{body}");
+    assert!(body.contains("strfry(v1)") || body.contains("strfry(&"), "main passes strfry its buffer:\n{body}");
+    if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("arguments to function call"), "{stderr}");
+    }
+}
+
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and
 /// then call it with arguments? gcc before 13 cannot at `-std=c2x`: it rejects
 /// `f(...)` and reads the definition `f()` as taking nothing.

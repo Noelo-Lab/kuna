@@ -1297,6 +1297,30 @@ fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
             .read_bytes(vma, 4)
             .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
             && prog.lone_jump_target(vma + 4) == Some(None))
+        || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
+}
+
+/// An AArch64 PLT entry, the stub GNU ld and lld write for each import:
+/// `adrp x16, slot; ldr x17, [x16, #slot]; add x16, x16, #slot; br x17`, after a
+/// `bti c` in a BTI entry, with `autia1716` or `autib1716` before the branch in a
+/// PAC entry. AArch64 instructions are little-endian in either data order.
+fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+    let word = |at: u64| {
+        prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let mut at = vma;
+    if word(at) == Some(0xd503_245f) {
+        at += 4;
+    }
+    let is = |at: u64, mask: u32, value: u32| word(at).is_some_and(|w| w & mask == value);
+    if !(is(at, 0x9f00_001f, 0x9000_0010)
+        && is(at + 4, 0xffc0_03ff, 0xf940_0211)
+        && is(at + 8, 0xff80_03ff, 0x9100_0210))
+    {
+        return false;
+    }
+    let branch = if matches!(word(at + 12), Some(0xd503_219f | 0xd503_21df)) { at + 16 } else { at + 12 };
+    word(branch) == Some(0xd61f_0220)
 }
 
 /// (kuna) Every name the type block introduces as a TYPEDEF name.
