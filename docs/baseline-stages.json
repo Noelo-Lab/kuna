@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6799,
-    6799
+    6801,
+    6801
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1091,6 +1091,8 @@
     "data:EXTRAPOP #2: extrapop 12 pops both arguments, so [esp+4] is the caller's argument",
     "data:EXTRAPOP #3: the call sees both pushed arguments",
     "data:EXTRAPOP #4: a call through a register to g pops its arguments too",
+    "data:EXTRAPOP #5: an extrapop set on a declared h reaches the call, so [esp+4] is d's argument",
+    "data:EXTRAPOP #6: the declared call takes its one argument",
     "data:Each forwarding wrapper takes the pointer as its parameter",
     "data:Every O64 Octeon image passes describe's five arguments to emit",
     "data:Every PPC64 ELFv2 linker stub form names strlen for the string its caller measures",

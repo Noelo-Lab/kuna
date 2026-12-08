@@ -792,6 +792,8 @@ fn slots_in(at: Option<Val>, size: u32) -> u64 {
 pub(crate) struct Regs {
     pub space: i32,
     pub offs: [u64; 8],
+    /// `CS`, which only a far return (`retf`) writes.
+    pub cs: Option<u64>,
 }
 
 impl Regs {
@@ -935,6 +937,7 @@ pub(crate) fn step_with(
     let mut trapped: Vec<u64> = Vec::new();
     let mut lost_temps: Vec<u64> = Vec::new();
     let mut sp_adds: i64 = 0;
+    let mut far = false;
     let unique = |v: &VarnodeData| kind(v) == Some(spacetype::IPTR_INTERNAL);
     for (opc, out, ins) in ops {
         let lost_of = |v: &VarnodeData, s: &Step| -> bool {
@@ -1038,7 +1041,12 @@ pub(crate) fn step_with(
                 None
             }
             OpCode::CPUI_RETURN => {
-                if ins.first().is_some_and(|d| kind(d) != Some(spacetype::IPTR_CONSTANT)) {
+                if far {
+                    // A far return (`retf`) pops a segment too, and in flat
+                    // code is a jump the walk cannot follow, not a return.
+                    s.unknown = true;
+                    s.falls_through = false;
+                } else if ins.first().is_some_and(|d| kind(d) != Some(spacetype::IPTR_CONSTANT)) {
                     let at = s.state.0[SP].unwrap_or(Val::Opaque { own: true });
                     s.ret = Some((start_sp, at));
                     s.ret_pop = Some(sp_adds);
@@ -1092,6 +1100,7 @@ pub(crate) fn step_with(
             _ if any_stack => Some(Val::Opaque { own: true }),
             _ => None,
         };
+        far |= out.as_ref().is_some_and(|o| Regs::space_of(o) == Some(regs.space) && regs.cs == Some(o.offset));
         let Some(o) = out else { continue };
         if let Some(r) = regs.exact(o) {
             s.writes |= saved_bit(r);
@@ -1141,7 +1150,8 @@ fn registers(arch: &Architecture) -> Option<Regs> {
         space = Some(idx);
         offs[i] = v.offset;
     }
-    Some(Regs { space: space?, offs })
+    let cs = t.get_register_data("CS").ok().filter(|v| v.space.as_ref().map(|s| s.get_index()) == space).map(|v| v.offset);
+    Some(Regs { space: space?, offs, cs })
 }
 
 /// The stack pointer after a call the walk cannot read: above it by at least

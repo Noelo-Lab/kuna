@@ -16,7 +16,7 @@ struct Fx {
 
 fn fx() -> Fx {
     let reg: Rc<AddrSpace> = Rc::new(OtherSpace::new(1));
-    let regs = Regs { space: reg.get_index(), offs: [0, 4, 8, 0xc, 0x10, 0x14, 0x18, 0x1c] };
+    let regs = Regs { space: reg.get_index(), offs: [0, 4, 8, 0xc, 0x10, 0x14, 0x18, 0x1c], cs: Some(0x100) };
     Fx {
         cst: Rc::new(ConstantSpace::new()),
         reg,
@@ -179,6 +179,21 @@ fn a_jump_the_host_made_a_call_and_return_is_followed() {
     assert_eq!(s.call, None);
     assert!(!s.falls_through);
     assert_eq!(s.ret, None);
+}
+
+#[test]
+fn a_far_return_is_no_return_the_walk_reads() {
+    // `retf`: pop EIP, pop CS, return.
+    let f = fx();
+    let mut ops = f.pop(0);
+    ops.extend(f.pop(1));
+    ops.push((OpCode::CPUI_SUBPIECE, Some(vn(&f.reg, 0x100, 2)), vec![f.r(1), f.c(0)]));
+    ops.push((OpCode::CPUI_RETURN, None, vec![f.r(0)]));
+    let s = step(&ops, &f.regs, State::at_entry());
+    assert!(s.unknown);
+    assert_eq!(s.ret, None);
+    assert_eq!(s.ret_pop, None);
+    assert!(!s.falls_through);
 }
 
 #[test]
