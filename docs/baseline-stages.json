@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6777,
-    6777
+    6789,
+    6789
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1331,6 +1331,18 @@
     "data:FRAME-RELOAD-A64 #1: get3 returns the float its frame holds",
     "data:FRAME-RELOAD-A64 #2: uw4 does not return its integer words as a float",
     "data:FRAME-RELOAD-A64 #3: the words bfi addresses store integers into stay integers",
+    "data:FRAMEPOINTEE alias64 #1: off (passes 1 and 3) out and in take the frame buffer's types through the alias checks",
+    "data:FRAMEPOINTEE alias64 #2: off, the check casts out to the buffer's element pointer",
+    "data:FRAMEPOINTEE alias64 #3: on (pass 2) out and in are byte pointers",
+    "data:FRAMEPOINTEE alias64 #4: on, the alias checks index out and in by bytes",
+    "data:FRAMEPOINTEE alias64 #5: on, the byte loop reads out and in through their own types",
+    "data:FRAMEPOINTEE alias64 #6: the frame buffer keeps its type in every pass",
+    "data:FRAMEPOINTEE alloca32 #1: off (passes 1 and 3) the alloca block takes tag's unsigned char",
+    "data:FRAMEPOINTEE alloca32 #2: off, every element is stored through an int cast",
+    "data:FRAMEPOINTEE alloca32 #3: on (pass 2) the alloca block is int *",
+    "data:FRAMEPOINTEE alloca32 #4: on, the block is indexed by element",
+    "data:FRAMEPOINTEE alloca32 #5: on, the copy loop reads the block as int",
+    "data:FRAMEPOINTEE alloca32 #6: tag keeps its unsigned char in every pass",
     "data:FRAMEPUBLISH-SEH #1: the push-ecx local below the published record does not make ECX a parameter",
     "data:FRAMEPUBLISH-SEH #2: the record's handler and state stores print",
     "data:FRAMEPUBLISH-SEH #3: stores below a published mid-array pointer that it indexes print",
