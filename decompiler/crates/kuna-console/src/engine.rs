@@ -677,6 +677,9 @@ pub struct ConsoleProgram {
     /// data exports, and the symbol table's spelling of each demangled
     /// `loader_data_objects` entry (`_ZN2ns7counterE` for `ns::counter`).
     loader_data_lookup_names: Vec<(u64, String)>,
+    /// (kuna) Each demangled loader data name with its symbol-table spelling,
+    /// `(addr, name, raw)`, for [`Self::use_linkage_data_names`].
+    loader_data_spellings: Vec<(u64, String, String)>,
     /// (kuna `mzsweep`) An MS-DOS executable's relocated module and relocation
     /// words, the evidence its raw-image call sweep reads.
     mz_evidence: Option<kuna_analysis::listing::kuna_mzsweep::MzEvidence>,
@@ -2362,6 +2365,35 @@ impl ConsoleProgram {
                 .map(|s| s.name.clone())
         });
         Some(DataName { address, section })
+    }
+
+    /// (kuna) Move each loader data symbol installed under a namespaced
+    /// demangled name (`ns::counter`) to the global scope under its
+    /// symbol-table spelling (`_ZN2ns7counterE`), for a C translation unit
+    /// (`decompile-project`), which can declare only that spelling. Lookups
+    /// resolve both spellings either way. Runs once per program.
+    pub fn use_linkage_data_names(&mut self) {
+        use kuna_decomp::varnode::varnode_flags::{namelock, typelock};
+        let spellings = std::mem::take(&mut self.loader_data_spellings);
+        let db = &mut self.arch_mut().symboltab;
+        let Some(global) = db.get_global_scope() else { return };
+        for (vma, name, raw) in spellings {
+            if !name.contains("::") || !db.find_by_name(global, &raw).is_empty() {
+                continue;
+            }
+            let (Some(scope), base) = db.resolve_scope_from_symbol_name(&name, "::", None) else { continue };
+            let found = db.find_by_name(scope, &base).into_iter().find_map(|sid| {
+                let sym = db.symbol(sid);
+                let [entry] = sym.mapentry.as_slice() else { return None };
+                let addr = db.entry(scope, *entry).addr.clone();
+                (addr.get_offset() == vma).then(|| (sid, addr, sym.dtype.clone(), sym.flags))
+            });
+            let Some((sid, addr, Some(ty), flags)) = found else { continue };
+            db.remove_symbol(sid);
+            if let Ok((moved, _)) = db.add_symbol_mapped(global, &raw, ty, &addr, &Address::new_invalid()) {
+                db.set_attribute(moved, flags & (namelock | typelock));
+            }
+        }
     }
 
     /// Global data symbols with their address-space identity retained.
@@ -4862,6 +4894,7 @@ fn empty_program(
         arm_frames: None,
         loader_data_objects: Vec::new(),
         loader_data_lookup_names: Vec::new(),
+        loader_data_spellings: Vec::new(),
         mz_evidence: None,
         flow_ends: None,
         data_name_aliases: HashMap::new(),
@@ -5995,8 +6028,13 @@ pub(crate) fn bootstrap_object(
     // the analysis commit, after DWARF and the detected strings have claimed their
     // addresses. See `ConsoleProgram::loader_data_objects`.
     let loader_data_objects = loader.data_symbols();
-    let loader_data_lookup_names: Vec<(u64, String)> =
-        loader.data_exports().iter().cloned().chain(loader.data_symbol_raw_names()).collect();
+    let loader_data_spellings = loader.data_symbol_raw_names();
+    let loader_data_lookup_names: Vec<(u64, String)> = loader
+        .data_exports()
+        .iter()
+        .cloned()
+        .chain(loader_data_spellings.iter().map(|(addr, _, raw)| (*addr, raw.clone())))
+        .collect();
     // The container entry and named section table, for the project README.
     let image_metadata = ProgramImageMetadata {
         entry: loader.image_entry(),
@@ -6134,6 +6172,7 @@ pub(crate) fn bootstrap_object(
     prog.analysis_image = Some((path.to_string(), bytes, proof_memo));
     prog.loader_data_objects = loader_data_objects;
     prog.loader_data_lookup_names = loader_data_lookup_names;
+    prog.loader_data_spellings = loader_data_spellings;
     prog.import_slots = crate::kuna_importslots::ImportSlots::new(import_slots);
     prog.function_address_aliases = function_address_aliases.into_iter().collect();
     prog.symbol_underscore_prefix = symbol_underscore_prefix;

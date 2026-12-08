@@ -12,6 +12,11 @@
     so they keep their symbol-table names. names-legacy.o and names-v0.o are
     one Rust object mangled with each scheme. On main every object prints
     mangled (_ZN2ns7counterE, _ZN5names7startup9allocator9ALLOCATOR17h...E).
+
+    clash-cxx: ns::h reads ::counter and ns::counter, so the namespace one
+    keeps its path; ns::k's ns::restrict and ns::_Bool are C keywords, so they
+    keep theirs; f's static n shares its demangled name with the member
+    function f::n, so it keeps its symbol-table name.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 </binaryimage>
@@ -31,6 +36,12 @@
 <com>load file tests/fixtures/data-symbol-names/names-v0.o</com>
 <com>read symbols</com>
 <com>load function bump</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file tests/fixtures/data-symbol-names/clash-cxx</com>
+<com>read symbols</com>
+<com>load addr 0x1200</com><com>decompile</com><com>print C</com>
+<com>load addr 0x1220</com><com>decompile</com><com>print C</com>
+<com>load addr 0x1280</com><com>decompile</com><com>print C</com>
 <com>quit</com>
 </script>
 <stringmatch name="GH2180 #1: A C++ namespace variable and a function-local static read by their qualified names" min="2" max="2">^ +return ns::counter \+ get_static::guarded;$</stringmatch>
@@ -42,4 +53,7 @@
 <stringmatch name="GH2180 #7: Legacy and v0 Rust statics read by their paths" min="2" max="2">^ +names::startup::allocator::ALLOCATOR \+= a0;$</stringmatch>
 <stringmatch name="GH2180 #8: A Rust static array keeps its path when indexed by address" min="2" max="2">^ +return \(uint8\)\*\(uint4 \*\)&amp;names::TABLE\[</stringmatch>
 <stringmatch name="GH2180 #9: No demangled object prints its mangled spelling" min="0" max="0">_ZN2ns|_ZN12_GLOBAL|_ZGV|_ZZ10|_ZN5names|_RNv</stringmatch>
+<stringmatch name="GH2180 #10: A namespace variable named like a global keeps its path" min="1" max="1">^ +return counter \+ a0 \+ ns::counter;$</stringmatch>
+<stringmatch name="GH2180 #11: A namespace variable named by a C keyword keeps its path" min="2" max="2">^ +(ns::restrict \+= a0|return ns::restrict \+ ns::_Bool);$</stringmatch>
+<stringmatch name="GH2180 #12: A static named like a member function keeps its symbol-table name" min="3" max="3">^ +_ZZ1fiE1n (\+= 1|= a0);$</stringmatch>
 </decompilertest>

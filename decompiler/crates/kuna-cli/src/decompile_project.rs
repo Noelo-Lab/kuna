@@ -265,6 +265,9 @@ pub(crate) fn decompile_project(
         Some(watch) => watch.load(args)?,
         None => load_program(args, DriverDefaults::Decompile)?,
     };
+    // The `.c` declares its globals in C, so a namespaced data name keeps
+    // its symbol-table spelling.
+    prog.use_linkage_data_names();
     let load_seconds = load_started.elapsed().as_secs_f64();
     // Per-function watchdog — same driver policy as `decompile-all` (10 s for
     // an unfiltered fast export, 120 s otherwise, 0 disables): a non-converging

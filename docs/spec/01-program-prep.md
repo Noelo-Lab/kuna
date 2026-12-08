@@ -845,14 +845,20 @@ v0, reads by its path (`startup::allocator::ALLOCATOR`, not
 `_ZN6vexide7startup9allocator9ALLOCATOR17h…E`). The name-only form spells an
 Itanium special name as a phrase (`typeinfo for ns::Foo`) or as `{vtable}` for every
 class, so the object is labelled after its entity the way the Itanium RTTI pass
-labels a class's tables: `ns::Foo_vtable`, `ns::Foo_VTT`, `ns::Foo_typeinfo`,
-`ns::Foo_typeinfo_name`, `get_static::guarded_guard_variable`,
-`f::x_reference_temporary_0`. A name the reduced form cannot tell apart keeps its
-symbol-table spelling: a construction vtable, an MSVC string literal (`??_C@…`
-demangles to `string`), the vftable of a secondary base or a vbtable, and two
-objects that reduce to one name (the static locals `_ZZ4pickiE1n` and
-`_ZZ4pickiE1n_0` both read `pick::n`). A clone suffix the demangler drops stays on
-the name (`counter.lto_priv.0`). The symbol-table spelling stays a lookup name, so
+labels a class's tables, template arguments included (`ns::Foo_vtable`,
+`ns::Foo_VTT`, `ns::Foo_typeinfo`, `ns::Foo_typeinfo_name`, `Box_int_vtable` for
+`Box<int>`), and an object's helpers after the object
+(`get_static::guarded_guard_variable`, `f::x_reference_temporary_0`). A name the
+reduced form cannot tell apart keeps its symbol-table spelling: a construction
+vtable, an MSVC string literal (`??_C@…` demangles to `string`), the vftable of a
+secondary base or a vbtable, two objects that reduce to one name (the static
+locals `_ZZ4pickiE1n` and `_ZZ4pickiE1n_0` both read `pick::n`), and an object
+named like a function at another address (`int f(int)`'s static `n` beside the
+member function `f::n`). A clone suffix the demangler drops stays on the name
+(`counter.lto_priv.0`, a Rust static's `MAIN.0`). The Rust demangler reads the
+symbol in front of that suffix, so a closure's legacy static
+(`…$u7b$$u7b$closure$u7d$$u7d$1Z17h…E.0`) is demangled rather than read as an
+Itanium name with its `$u7b$` escapes. The symbol-table spelling stays a lookup name, so
 `xrefs --to _ZN2ns7counterE` and `kuna read _ZN2ns7counterE` still resolve, and the
 listings that name data (`xrefs --from`, the project's data tail, the browser's data
 view) list a namespaced object under its full path.

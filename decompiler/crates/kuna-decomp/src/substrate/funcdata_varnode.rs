@@ -1242,15 +1242,7 @@ impl Funcdata {
                         let name = if scope_path.is_empty() || code {
                             display_name
                         } else {
-                            let used = |name: &str| {
-                                self.get_scope_local().is_some_and(|lm| lm.local_name_used(name))
-                            };
-                            crate::coreaction_cleanup::kuna_qualify_global_name(
-                                &display_name,
-                                &scope_path,
-                                &crate::coreaction_cleanup::kuna_function_namespace_path(self.get_display_name()),
-                                &used,
-                            )
+                            crate::coreaction_cleanup::kuna_global_print_name(self, &display_name, &scope_path)
                         };
                         (name, sym_off, sym_type, false)
                     })

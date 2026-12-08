@@ -434,6 +434,7 @@ fn resolve_mode(
 /// name (default: the binary's basename) names the artifacts. No
 /// `canonicalize()` — WASI virtual paths are used as given.
 fn project(binary: &str, prog: &mut ConsoleProgram, display: &str) -> Result<String, String> {
+    prog.use_linkage_data_names();
     let targets = resolve_targets(prog, &Cmd::DecompileAll)?;
     if targets.is_empty() {
         return Err(format!("no functions discovered in {binary}"));

@@ -716,6 +716,9 @@ fn run_jobs_worker(args: &Args) -> Result<(), String> {
     if let Some(rejected) = prog.assertion_outcomes().iter().find(|o| o.status != "applied") {
         return Err(format!("worker refused {}: {:?}", rejected.directive, rejected.detail));
     }
+    if args.jobs_types {
+        prog.use_linkage_data_names();
+    }
     if !args.jobs_objects {
         kuna_decomp::kuna_elemptr::without_objects(prog.arch_mut());
     }

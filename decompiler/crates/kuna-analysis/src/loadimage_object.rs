@@ -741,14 +741,20 @@ fn data_names(raw: Vec<u8>, mode: NameChars) -> (Vec<u8>, Option<Vec<u8>>) {
 
 /// `datasyms` with the raw spelling back on each demangled name that objects
 /// of different raw names share (`main::x` for both `_ZZ4mainE1x` and
-/// `_ZZ4mainE1x_0`), so distinct objects keep distinct names.
-fn distinct_data_names(mut datasyms: Vec<DataSym>) -> Vec<DataSym> {
+/// `_ZZ4mainE1x_0`), or that a function in `functions` has (`f::n`), so
+/// distinct objects keep distinct names.
+fn distinct_data_names(mut datasyms: Vec<DataSym>, functions: &[&[FuncSym]]) -> Vec<DataSym> {
     let mut spellings: std::collections::HashMap<Vec<u8>, HashSet<Vec<u8>>> = std::collections::HashMap::new();
     for s in &datasyms {
         spellings.entry(s.name.clone()).or_default().insert(s.raw.clone().unwrap_or_else(|| s.name.clone()));
     }
+    let mut function_names: std::collections::HashMap<&[u8], Vec<u64>> = std::collections::HashMap::new();
+    for f in functions.iter().flat_map(|f| f.iter()) {
+        function_names.entry(f.name.as_slice()).or_default().push(f.addr);
+    }
     for s in &mut datasyms {
-        if spellings.get(&s.name).is_some_and(|raw| raw.len() > 1) {
+        let function = function_names.get(s.name.as_slice()).is_some_and(|at| at.iter().any(|&a| a != s.addr));
+        if function || spellings.get(&s.name).is_some_and(|raw| raw.len() > 1) {
             if let Some(raw) = s.raw.take() {
                 s.name = raw;
             }
@@ -1377,12 +1383,12 @@ impl ObjectLoadImage {
             segment_info,
             executable_segments,
             inaccessible_segments,
+            datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
             func_split_parts,
             reloc_sections: Vec::new(),
             reloc_symbols: Vec::new(),
-            datasyms: distinct_data_names(datasyms),
             data_exports: crate::loader::pe_iat::data_exports(&file)
                 .into_iter()
                 .chain(crate::loader::macho_stubs::data_exports(&file))
@@ -1587,12 +1593,12 @@ impl ObjectLoadImage {
             segment_info: Vec::new(),
             executable_segments: Vec::new(),
             inaccessible_segments: Vec::new(),
+            datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
             func_split_parts: Vec::new(),
             reloc_sections,
             reloc_symbols,
-            datasyms: distinct_data_names(datasyms),
             data_exports: Vec::new(),
             data_objects,
             flash_objects: Vec::new(),
@@ -1844,12 +1850,15 @@ impl ObjectLoadImage {
     }
 
     /// The symbol table's own spelling of each [`Self::data_symbols`] entry whose
-    /// name is demangled, as `(vma, raw name)`: `_ZN2ns7counterE` for
-    /// `ns::counter`. They name addresses for lookup only.
-    pub fn data_symbol_raw_names(&self) -> Vec<(u64, String)> {
+    /// name is demangled, as `(vma, name, raw name)`: `_ZN2ns7counterE` for
+    /// `ns::counter`.
+    pub fn data_symbol_raw_names(&self) -> Vec<(u64, String, String)> {
         self.datasyms
             .iter()
-            .filter_map(|s| Some((s.addr, String::from_utf8_lossy(s.raw.as_ref()?).into_owned())))
+            .filter_map(|s| {
+                let raw = String::from_utf8_lossy(s.raw.as_ref()?).into_owned();
+                Some((s.addr, String::from_utf8_lossy(&s.name).into_owned(), raw))
+            })
             .collect()
     }
 
@@ -3556,7 +3565,7 @@ mod tests {
         let names: std::collections::HashMap<String, u64> =
             image.data_symbols().into_iter().map(|(addr, name, _)| (name, addr)).collect();
         let raw: std::collections::HashMap<String, u64> =
-            image.data_symbol_raw_names().into_iter().map(|(addr, name)| (name, addr)).collect();
+            image.data_symbol_raw_names().into_iter().map(|(addr, _, raw)| (raw, addr)).collect();
         for (name, mangled) in [
             ("ns::counter", "_ZN2ns7counterE"),
             ("ns::Foo::sval", "_ZN2ns3Foo4svalE"),
