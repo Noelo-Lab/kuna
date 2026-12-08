@@ -4676,7 +4676,8 @@ to syntax-check the header can macro-remap `main` before inclusion. The public d
 generates the typedef block that makes the other two renders compile: one
 standard-C typedef per interned *core* scalar type (`typedef unsigned int
 uint4;`, …; 8-byte integers always spell `long long` so the text is
-data-model independent; `bool` is covered by `#include <stdbool.h>`;
+data-model independent; `bool` is covered by `#include <stdbool.h>`, and
+the `NULL` a body prints for a null pointer by `#include <stddef.h>`;
 `char`/`void` are real C and emit nothing), then the fixed Ghidra/kuna
 `undefined` family — `undefined`, `undefined1..8` (3/5/6/7 mapped to the next
 larger unsigned integer, each carrying a sizeof-divergence note),
