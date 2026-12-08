@@ -200,9 +200,10 @@ fn an_export_that_calls_imports_through_their_got_slots_compiles() {
 }
 
 /// A body prints a null pointer as `NULL`, so an export's prelude declares it.
-/// `calleescratchbody_x86_64`'s `chkstk`, MSVC's stack probe, sets the lowest
-/// address it probes to a null pointer when the frame it is asked for is larger
-/// than the address space below the stack.
+/// `calleescratchbody_x86_64`'s `chkstk`, MSVC's stack probe, sets the limit it
+/// computes to a null pointer when the frame it is asked for is larger than the
+/// address space below the stack (`cmovc` on the unsigned underflow). The test
+/// compiles the export; it does not run the probe.
 #[test]
 fn an_export_whose_body_prints_null_compiles() {
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
