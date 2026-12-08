@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6797,
-    6797
+    6801,
+    6801
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1638,6 +1638,9 @@
     "data:GOWRITEBARRIER #2: the flag guard renders under off and folds under always",
     "data:GOWRITEBARRIER #3: off carries the buffer write plus both real stores",
     "data:GOWRITEBARRIER #4: the program's own store survives both passes, once each",
+    "data:GSCOOKIE #1: launch's std::_Throw_Cpp_error calls do not return",
+    "data:GSCOOKIE #2: launch and total pass the check only the cookie",
+    "data:GSCOOKIE #3: no cookie check takes a second argument",
     "data:GUARDARM #1: OFF inverts the guard and nests the body one level deeper (pass 1 only)",
     "data:GUARDARM #2: ON keeps the guard flat with the fatal call as its clause (pass 2 only)",
     "data:GUARDARM #3: the no-return clause call is emitted in BOTH passes",
@@ -3324,9 +3327,10 @@
     "data:SDIVPOW2 THUMB #1: an it lt; addlt before asrs prints as the division",
     "data:SDIVPOW2 THUMB #2: an add taken out of line by blt prints as the division",
     "data:SDIVPOW2 THUMB #3: neither keeps a branch",
+    "data:SEHTHISCALL #10: runseh6 keeps its stack parameter past an unlisted no-return import",
     "data:SEHTHISCALL #1: runseh2 keeps its stack parameter",
     "data:SEHTHISCALL #2: runseh2 reads the parameter, not the SEH state slot",
-    "data:SEHTHISCALL #3: runseh3 to runseh5 read their stack parameter",
+    "data:SEHTHISCALL #3: runseh3 to runseh6 read their stack parameter",
     "data:SEHTHISCALL #4: runseh keeps both stack parameters",
     "data:SEHTHISCALL #5: Handle takes flag and buf, not the cookie",
     "data:SEHTHISCALL #6: each method restores fs:[0] from the saved link",
