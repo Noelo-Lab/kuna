@@ -11322,9 +11322,9 @@ the Ghidra front-end all state nothing, and the option then changes nothing.
 
 On such an image the library prototypes that declare a `float` or `double`
 are parked before the first decompile
-(`kuna_armfloatreturn.rs (park_float_library_prototypes)`): the libc rows that
-x86 and AArch64 take at load, and the `<math.h>` table chapter 01 describes, on
-the names the image imports. They are parked before the first function's
+(`kuna_armfloatreturn.rs (park_float_library_prototypes)`): the libc float rows
+and the `<math.h>` table that x86 and AArch64 take at load (chapter 01), on the
+names the image imports. They are parked before the first function's
 `Funcdata` is built, since each `Funcdata` takes its snapshot of the parked
 callee prototypes when it is created: parked any later, the first function
 decompiled (the only one, for `kuna decompile`) reads none of them. A function
