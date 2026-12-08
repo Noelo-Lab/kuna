@@ -2446,10 +2446,11 @@ mod tests {
         // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
         // and kuna-sehthiscall / a callee that calls an import pops what the import's declaration states
         // and kuna-c-pragma-pack / a record a _Pragma("pack(N)") lays out, and a zero-length array member
+        // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
         // and kuna-passthroughretcall / a wrapper returns the result of a callee it passes a stack argument
         // and kuna-passthroughstrstack-arm / ARM stack arguments stored from registers count
         // and kuna-returnfilledslot-arm / a frame slot a call fills is a computed return
-        assert_eq!(count, 1073, "corpus file count drifted");
+        assert_eq!(count, 1075, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
