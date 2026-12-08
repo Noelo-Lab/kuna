@@ -1647,6 +1647,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         proto: None,
         emitted_c_name: None,
         call_declarations: Vec::new(),
+        registers: Vec::new(),
         callwide_prototypes: Vec::new(),
         variables: Vec::new(),
         types: Vec::new(),
@@ -2084,6 +2085,11 @@ mod tests {
             proto: Some("void main(void);".into()),
             emitted_c_name: Some("main_linkage".into()),
             call_declarations: vec!["int external_value(int value);".into()],
+            registers: vec![kuna_decomp::kuna_unitregisters::RegisterDecl {
+                name: "mpidr_el1".into(),
+                size: 8,
+                declaration: "unsigned long mpidr_el1".into(),
+            }],
             callwide_prototypes: vec![kuna_decomp::kuna_callwide::ExportPrototype {
                 name: "proved".into(), entry: 0x401020, signed: true,
                 inputs: vec![true, false], definition: false,
@@ -2195,6 +2201,7 @@ mod tests {
             && a.proto == b.proto
             && a.emitted_c_name == b.emitted_c_name
             && a.call_declarations == b.call_declarations
+            && a.registers == b.registers
             && a.callwide_prototypes == b.callwide_prototypes
             && a.aliases == b.aliases
             && a.object_location == b.object_location
@@ -2280,6 +2287,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -2338,6 +2346,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -2893,6 +2902,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
