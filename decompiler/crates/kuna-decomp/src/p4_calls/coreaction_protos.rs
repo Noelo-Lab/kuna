@@ -743,9 +743,7 @@ impl Action for ActionExtraPopSetup {
         let sb_size = point.size as int4;
 
         // (kuna) See [`crate::p4_calls::kuna_hostpop`].
-        for i in 0..data.num_calls() {
-            crate::p4_calls::kuna_hostpop::settle(data.get_call_specs_mut(i));
-        }
+        crate::p4_calls::kuna_hostpop::settle_all(data);
         let exact = crate::p4_calls::kuna_calleepurge::every_pop_settled(data);
         let proven = crate::p4_calls::kuna_calleepurge::every_pop_proven(data);
         let defer = crate::p4_calls::kuna_declaredpop::allowed(data, proven);

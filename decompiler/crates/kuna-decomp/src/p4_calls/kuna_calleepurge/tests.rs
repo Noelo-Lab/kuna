@@ -167,6 +167,21 @@ fn an_unread_call_bounds_the_stack_pointer_by_the_return_address() {
 }
 
 #[test]
+fn a_jump_the_host_made_a_call_and_return_is_followed() {
+    // Ghidra's CALL_RETURN flow override on `jmp 0x40cb72`.
+    let f = fx();
+    let ops = [
+        (OpCode::CPUI_CALL, None, vec![vn(&f.ram, 0x40cb72, 4)]),
+        (OpCode::CPUI_RETURN, None, vec![f.c(0)]),
+    ];
+    let s = step(&ops, &f.regs, State::at_entry());
+    assert_eq!(s.targets, vec![0x40cb72]);
+    assert_eq!(s.call, None);
+    assert!(!s.falls_through);
+    assert_eq!(s.ret, None);
+}
+
+#[test]
 fn direct_jump_is_followed_and_ends_the_path() {
     let f = fx();
     let s = step(&[(OpCode::CPUI_BRANCH, None, vec![vn(&f.ram, 0x5fa1c0, 4)])], &f.regs, State::at_entry());

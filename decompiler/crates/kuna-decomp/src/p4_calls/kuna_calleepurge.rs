@@ -1043,6 +1043,12 @@ pub(crate) fn step_with(
                     s.ret = Some((start_sp, at));
                     s.ret_pop = Some(sp_adds);
                     s.falls_through = false;
+                } else if let Some(Call::Direct(t)) = s.call {
+                    // Ghidra's CALL_RETURN flow override of a tail jump
+                    // (`CALL t; RETURN 0`): walk on into `t`, as the jump does.
+                    s.call = None;
+                    s.targets.push(t);
+                    s.falls_through = false;
                 }
                 None
             }

@@ -5576,6 +5576,8 @@ pub struct FuncProto {
     host_extrapop: int4,
     /// (kuna) The extrapop the prototype had before the host's replaced it.
     pre_host_extrapop: int4,
+    /// (kuna) The host's extrapop is confirmed but stays the solver's guess.
+    host_guess: bool,
 }
 
 impl std::fmt::Debug for FuncProto {
@@ -5613,6 +5615,7 @@ impl FuncProto {
             return_bytes_consumed: 0,
             host_extrapop: EXTRAPOP_UNKNOWN,
             pre_host_extrapop: EXTRAPOP_UNKNOWN,
+            host_guess: false,
         }
     }
 
@@ -5627,6 +5630,7 @@ impl FuncProto {
         self.injectid = op2.injectid;
         self.host_extrapop = op2.host_extrapop;
         self.pre_host_extrapop = op2.pre_host_extrapop;
+        self.host_guess = op2.host_guess;
     }
 
     /// Copy properties that affect data-flow (C++ `copyFlowEffects`).
@@ -6029,10 +6033,23 @@ impl FuncProto {
             }
         }
         self.host_extrapop = EXTRAPOP_UNKNOWN;
+        self.host_guess = false;
     }
     /// (kuna) Take the extrapop as confirmed: it is no host statement now.
     pub fn clear_host_pop(&mut self) {
         self.host_extrapop = EXTRAPOP_UNKNOWN;
+        self.host_guess = false;
+    }
+    /// (kuna) Keep the confirmed extrapop `ep` as the stack solver's guess for
+    /// the call rather than an exact pop ([`crate::p4_calls::kuna_hostpop`]).
+    pub fn set_host_guess(&mut self, ep: int4) {
+        self.extrapop = ep;
+        self.host_extrapop = ep;
+        self.host_guess = true;
+    }
+    /// (kuna) Is the extrapop a confirmed host pop kept as a guess?
+    pub fn is_host_guess(&self) -> bool {
+        self.host_guess && self.is_host_pop()
     }
     /// (kuna) Is the extrapop still the unconfirmed one a host front-end
     /// stated ([`crate::p4_calls::kuna_hostpop`])?

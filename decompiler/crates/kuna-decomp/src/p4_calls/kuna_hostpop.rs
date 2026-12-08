@@ -25,14 +25,30 @@
 use kuna_base::types::int4;
 
 use crate::fspec::{FuncCallSpecs, EXTRAPOP_UNKNOWN};
+use crate::funcdata::Funcdata;
 use crate::p4_calls::kuna_calleepurge::PopEvidence;
 
+/// Settle every call's host pop in `data` ([`settle`]). A pop the callee's
+/// returns confirm is exact only where every pop in the function is then
+/// settled ([`crate::p4_calls::kuna_calleepurge::every_pop_settled`]), as
+/// with a proven pop standalone: next to a guessed call it stays the call's
+/// first guess, so the guesses stay coherent with each other.
+pub fn settle_all(data: &mut Funcdata) {
+    let confirmed: Vec<(int4, int4)> =
+        (0..data.num_calls()).filter_map(|i| settle(data.get_call_specs_mut(i)).map(|ep| (i, ep))).collect();
+    if confirmed.is_empty() || crate::p4_calls::kuna_calleepurge::every_pop_settled(data) {
+        return;
+    }
+    for (i, ep) in confirmed {
+        data.get_call_specs_mut(i).proto_mut().set_host_guess(ep);
+    }
+}
+
 /// Settle call spec `fc`'s host pop against its callee's own returns: take
-/// the pop they prove or state when there is one, and return whether the
-/// host's pop is left unconfirmed (the solver's guess for the call).
-pub fn settle(fc: &mut FuncCallSpecs) -> bool {
+/// the pop they confirm ([`confirmed`]), and return it.
+pub fn settle(fc: &mut FuncCallSpecs) -> Option<int4> {
     if !fc.proto().is_host_pop() || fc.get_model_extra_pop() != EXTRAPOP_UNKNOWN {
-        return false;
+        return None;
     }
     // A callee that leaves the caller's stack moved, or reaches a `ret` after
     // pushing an address in its own code (a `ret` that jumps on), with no pop
@@ -40,23 +56,26 @@ pub fn settle(fc: &mut FuncCallSpecs) -> bool {
     // pop it had without the host's, or else its parameter list's.
     if fc.callee_moves_stack() || (fc.callee_continues() && fc.callee_purge().is_none()) {
         fc.proto_mut().drop_host_pop();
-        return false;
+        return None;
     }
-    match PopEvidence::of_declared(fc).extra_pop() {
-        Some(ep) => {
-            fc.proto_mut().set_extra_pop(ep);
-            fc.proto_mut().clear_host_pop();
-            false
-        }
-        None => true,
-    }
+    let ep = confirmed(fc)?;
+    fc.proto_mut().set_extra_pop(ep);
+    fc.proto_mut().clear_host_pop();
+    Some(ep)
 }
 
-/// Is call spec `fc`'s pop the host's and unconfirmed ([`settle`])?
+/// The pop call spec `fc`'s callee confirms for its host pop: one its walk
+/// proves, or the `ret N` every return it reaches takes.
+fn confirmed(fc: &FuncCallSpecs) -> Option<int4> {
+    PopEvidence::of_declared(fc).extra_pop()
+}
+
+/// Is call spec `fc`'s pop the host's and only a guess: unconfirmed
+/// ([`settle`]), or confirmed next to a guessed call ([`settle_all`])?
 pub fn unconfirmed(fc: &FuncCallSpecs) -> bool {
     fc.proto().is_host_pop()
         && fc.get_model_extra_pop() == EXTRAPOP_UNKNOWN
-        && PopEvidence::of_declared(fc).extra_pop().is_none()
+        && (fc.proto().is_host_guess() || confirmed(fc).is_none())
 }
 
 /// The host pop call spec `fc` leaves to the stack solver as a guess, if any.
