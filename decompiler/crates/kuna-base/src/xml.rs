@@ -2444,7 +2444,7 @@ mod tests {
         // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
         // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
         // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
-        assert_eq!(count, 1068, "corpus file count drifted");
+        assert_eq!(count, 1069, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
