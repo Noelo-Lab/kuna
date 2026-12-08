@@ -2442,10 +2442,9 @@ mod tests {
         // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
         // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
         // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
-        // and kuna-x86-evex-tuple-disp8 / an EVEX element access reads at the displacement its tuple encodes
-        // and kuna-x86-vex-w-ignored, kuna-x86-vex-w-ignored-32 / a VEX.W1 element extract or insert decodes as its W0 form
+        // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
         // and kuna-c-pragma-pack / a record a _Pragma("pack(N)") lays out, and a zero-length array member
-        assert_eq!(count, 1061, "corpus file count drifted");
+        assert_eq!(count, 1066, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

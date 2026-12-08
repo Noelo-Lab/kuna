@@ -1558,6 +1558,23 @@ mod tests {
     }
 
     #[test]
+    fn l_names_a_long_double_only_on_a_floating_conversion() {
+        for spec in ["%Lf", "%LF", "%Le", "%LE", "%Lg", "%LG", "%La", "%LA", "%.1Lf"] {
+            assert_eq!(parse_output_types(spec), vec![Spec::LongDouble], "spec {spec}");
+        }
+        assert_eq!(parse_output_types("%Lf %d"), vec![Spec::LongDouble, Spec::Int]);
+        assert_eq!(parse_output_types("%d %Lf"), vec![Spec::Int, Spec::LongDouble]);
+        assert_eq!(parse_output_types("%*Lf"), vec![Spec::Int, Spec::LongDouble]);
+        // `verifyConversionPair` takes `L` on floats only: glibc reads `%Ld` as a
+        // long long and other C libraries reject it, so no list.
+        for spec in ["%Ld", "%Lu", "%Lx", "%Ln", "%Lf %Ld"] {
+            assert!(parse_output_types(spec).is_empty(), "spec {spec}");
+        }
+        // scanf is unchanged: `%Lf` stores through a pointer.
+        assert_eq!(parse_input_types("%Lf"), vec![Spec::VoidPtr]);
+    }
+
+    #[test]
     fn star_width_and_precision_each_consume_an_int() {
         assert_eq!(parse_output_types("%*d"), vec![Spec::Int, Spec::Int]);
         assert_eq!(parse_output_types("%.*s"), vec![Spec::Int, Spec::CharPtr]);

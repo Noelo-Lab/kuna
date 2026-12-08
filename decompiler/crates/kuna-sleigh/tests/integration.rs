@@ -96,6 +96,8 @@ mod x86_vector_extract;
 mod x86_evex_tuple_disp8;
 #[path = "x86_element_w_ignored.rs"]
 mod x86_element_w_ignored;
+#[path = "x86_gpr_w_and_fp16_disp8.rs"]
+mod x86_gpr_w_and_fp16_disp8;
 
 #[path = "octeon_core.rs"]
 mod octeon_core;

@@ -625,10 +625,20 @@ stored value keeps the string type and the pointer keeps its own evidence.
 The words of a string argument's `PIECE` take their field types as their
 local types (`kuna_gostringtypes.rs (piece_word_type)`, read in
 `input_type_local_with`): the most significant word is the length, an `int64`,
-and the least is the data pointer, a `*uint8`. Without it a `PIECE` input
-suggested only an unknown type, so a word read nowhere else stayed untyped and
-a word read elsewhere took that reader's type alone (chapter 04 covers the
-callee votes).
+and the least is the data pointer, a `*uint8`. A 16-byte `INT_ZEXT` of one
+word that a string argument reads whole is the `PIECE` of a zero length over
+it, an empty string, so its input is the data pointer. Without it a `PIECE`
+input suggested only an unknown type and a zero extension's input an unsigned
+integer, so a word read nowhere else lost the pointer type a call taking the
+two words separately gives it, and a word read elsewhere took that reader's
+type alone (chapter 04 covers the callee votes, which read both ops the same
+way). The `ptrptr` audit above reads a string's words the same way
+(`kuna_gostringtypes.rs (moved_word_type)`): a string argument's `PIECE` or
+zero extension reads each word as its field, and a `SUBPIECE` of a string,
+such as the function's own joined input, yields one. The data word is a
+pointer, so a pointer it is stored through, such as the write-barrier buffer
+slot in `r11`, stays `**byte`; the length word is a number. Without it these
+ops counted as integer arithmetic on the word.
 
 **The dereferenced-only parameter (`ptrfromuse`).** A parameter the body only
 ever uses as a memory base is declared as an integer, and which integer it is
@@ -1115,7 +1125,14 @@ are only ever arithmetic, and to a pointer only when something names the pointee
 — a loaded element already typed `char *` by the callee it is passed to, a stored
 `FILE *`, a pointee a callee declares for the base — because an unnamed `void **`
 would pre-empt the `char **` argv `calleevote` states on a later decompile of the
-same function; used both ways, or neither, it declines.
+same function; used both ways, or neither, it declines. (kuna `gostringargs`)
+A Go string argument's `PIECE`, or the zero extension that stands for an empty
+string, reads a loaded element as the string field it fills
+(`kuna_gostringtypes.rs (moved_word_type)`), as a call taking that word on its
+own does: the data word is a pointer use and the length a number. Counted as an
+unsigned extension instead, the zero extension made a `*byte` element look like
+a number too, and `v := a[i]; a[i+1] = v; f(unsafe.String(v, 0))` lost the
+`**byte` slice base that option off keeps.
 
 The refusals: a second access width (a record, not an array), a scale that is not
 the element, a record stride, a non-zero `PTRSUB` field, integer arithmetic on the
