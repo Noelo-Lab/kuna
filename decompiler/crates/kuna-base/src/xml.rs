@@ -2458,8 +2458,9 @@ mod tests {
         // and kuna-passthroughstrstack-ppc / a PowerPC local's store is no stack argument of a short callee
         // and kuna-x86-evex-scatter-store / a scatter stores each selected element at its own address
         // and gh2180-data-symbol-demangle / data objects print under their demangled names
+        // and kuna-libmprotos / an x86 or AArch64 call to a <math.h> import or difftime passes its declared arguments
         // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
-        assert_eq!(count, 1086, "corpus file count drifted");
+        assert_eq!(count, 1087, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

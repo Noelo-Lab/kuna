@@ -9,9 +9,11 @@
 //! counterexamples. `calleeregflow_pe_i386.exe` (same recipe) places the
 //! caller's write across a call, in a loop, and on one branch arm.
 //! `vcall_pe_i386.exe` checks that `custom` keeps the virtual-call receiver `on`
-//! gives. `calleeregeax_pe_i386.exe` (same recipe) covers `usercall`: EAX, EDX
-//! and ECX arguments, a call result as the next call's EAX, a second round, and
-//! the slot-reserving, unset-site and SEH-helper counterexamples.
+//! gives, and `calleeregpushedx_pe_i386.exe` that a callee pushing its incoming
+//! EDX for an import keeps the default. `calleeregeax_pe_i386.exe` (same recipe)
+//! covers `usercall`: EAX, EDX and ECX arguments, a call result as the next
+//! call's EAX, a second round, and the slot-reserving, unset-site and SEH-helper
+//! counterexamples.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -140,6 +142,25 @@ fn custom_keeps_the_virtual_call_receiver() {
     assert!(custom["0x4010c0"].contains("(*a0 + 0x24))(a0,6);"), "ecxcopy:\n{}", custom["0x4010c0"]);
     // gccsret stores this at [esp+4], behind the hidden return pointer.
     assert!(custom["0x4010d0"].contains("(*a1 + 0x28))(a0,a1);") && off["0x4010d0"] == custom["0x4010d0"], "gccsret:\n{}", custom["0x4010d0"]);
+}
+
+/// A callee that reads ESI and hands its incoming EDX on only as an import's
+/// stack argument (`push edx`, which the opening-line walk takes for a save)
+/// keeps the default: an ESI-only model would drop EDX and every argument behind
+/// it, `RegOpenKeyA(v1)`.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn custom_leaves_a_callee_that_pushes_edx_for_a_call() {
+    let on = bodies_of("calleeregpushedx_pe_i386.exe", "on", &[]);
+    let custom = bodies_of("calleeregpushedx_pe_i386.exe", "custom", &[]);
+    let call = |body: &str| {
+        let at = body.find("RegOpenKeyA(").map(|i| i + "RegOpenKeyA(".len());
+        at.and_then(|i| body[i..].find(')').map(|j| body[i..i + j].to_string())).unwrap_or_default()
+    };
+    assert_eq!(call(&on["0x401000"]).matches(',').count(), 2, "on: three arguments:\n{}", on["0x401000"]);
+    for f in ["0x401000", "0x401020"] {
+        assert_eq!(custom[f], on[f], "{f}: custom must match on");
+    }
 }
 
 #[test]
