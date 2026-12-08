@@ -2459,7 +2459,6 @@ mod tests {
         // and kuna-x86-evex-scatter-store / a scatter stores each selected element at its own address
         // and gh2180-data-symbol-demangle / data objects print under their demangled names
         assert_eq!(count, 1085, "corpus file count drifted");
-        assert_eq!(count, 1084, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
