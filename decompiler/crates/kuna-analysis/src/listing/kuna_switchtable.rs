@@ -79,6 +79,7 @@
 //! those. Nothing runs anywhere but at a computed jump, and the fold sees no
 //! instruction the walk did not already decode.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use kuna_base::space::{spacetype, AddrSpace};
@@ -221,6 +222,10 @@ pub(super) struct Reach<'a> {
     /// (kuna `switchflow`) The decoded branches into an address: where the
     /// slice may cross a block boundary and a far range check is believed.
     pub entered: Option<&'a dyn Fn(u64) -> Entry>,
+    /// (kuna `switchflow`) The dispatching body's walk has drained: every
+    /// path into the dispatch is decoded but those only an unread table
+    /// reaches, so a range check against a register is read.
+    pub drained: bool,
 }
 
 impl Reach<'_> {
@@ -262,7 +267,10 @@ pub(super) fn register_targets(
     // temporary: `jmp qword ptr [__imp_X]` branches on a data-space varnode and
     // is a forwarding veneer, which is the shape this must never walk back from.
     let Some(want) = key_of(branch, data_space) else { return TableRead::default() };
-    let (slice, gap, crossed) = dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool);
+    // (kuna `switchflow`) Set where a range check compares against a register.
+    let held = Cell::new(false);
+    let (slice, gap, crossed) =
+        dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool, Some(&held));
     let Fold { dispatch, call, index, .. } =
         fold_slice(slice.iter(), Vec::new(), from, data_space, pool, reach.preserved);
     let shape = match dispatch {
@@ -293,14 +301,21 @@ pub(super) fn register_targets(
         let order: Vec<&(u64, Vec<FullOp>)> = slice.iter().collect();
         kuna_switchflow::map_read(&order, at, op, ops, from, Vec::new(), data_space, pool, reach.preserved)
     };
-    let guard = guard_limit(translate, code_space, data_space, decoded, from, reach, index, crossed, (&map_at, Some(pool)));
+    let guard = guard_limit(
+        translate, code_space, data_space, decoded, from, reach, index, crossed, (&map_at, Some(pool)), Some(&held),
+    );
+    // A register's constant holds on the paths decoded so far; wait for the
+    // rest before the table is read through it.
+    if held.get() && !reach.drained {
+        return TableRead { deferred: true, ..TableRead::default() };
+    }
     if crossed && guard.is_err() && masked.is_none() {
         return TableRead { gap, ..TableRead::default() };
     }
     match (guard, masked) {
         (Ok(limit), masked) => {
             let limit = masked.map_or(limit, |n| n.min(limit));
-            TableRead { cases: read(limit), stated: Some(limit), gap: None, unbounded: false }
+            TableRead { cases: read(limit), stated: Some(limit), ..TableRead::default() }
         }
         (Err(gap), None) => match shape {
             // (kuna `calltable`) A pointer table with no count runs to the
@@ -314,7 +329,7 @@ pub(super) fn register_targets(
                         cases.truncate(at);
                     }
                 }
-                TableRead { cases, stated: None, gap: None, unbounded: !call }
+                TableRead { cases, stated: None, unbounded: !call, ..TableRead::default() }
             }
             // (kuna `switchextent`) A relative table with no range check ends
             // where the function's next jump table begins.
@@ -326,7 +341,7 @@ pub(super) fn register_targets(
                     .filter(|&n| n >= MIN_ENTRIES && n <= max_entries);
                 match count.map(|n| (n, read(n))) {
                     Some((n, cases)) if cases.len() == n => {
-                        TableRead { cases, stated: Some(n), gap: None, unbounded: false }
+                        TableRead { cases, stated: Some(n), ..TableRead::default() }
                     }
                     _ => TableRead { gap, ..TableRead::default() },
                 }
@@ -334,7 +349,7 @@ pub(super) fn register_targets(
             _ => TableRead { gap, ..TableRead::default() },
         },
         (Err(gap), masked) => match masked.map(|n| (n, read(n))) {
-            Some((n, cases)) if cases.len() == n => TableRead { cases, stated: Some(n), gap: None, unbounded: false },
+            Some((n, cases)) if cases.len() == n => TableRead { cases, stated: Some(n), ..TableRead::default() },
             _ => TableRead { gap, ..TableRead::default() },
         },
     }
@@ -458,6 +473,12 @@ fn leaving_branch(ops: &[FullOp], at: u64, len: u32) -> Option<usize> {
     })
 }
 
+/// Whether the instruction at `at` is a computed call.
+fn is_call(translate: &dyn Translate, code_space: &Rc<AddrSpace>, at: u64) -> bool {
+    let mut cap = FullCapture::default();
+    decode(translate, at, code_space, &mut cap).is_some() && cap.ops().iter().any(|op| op.opcode == OpCode::CPUI_CALLIND)
+}
+
 /// How many entries a table needs whose index is masked rather than checked,
 /// or `None` unless that is provable here.
 ///
@@ -542,6 +563,9 @@ pub(super) struct TableRead {
     /// the entries run to the first non-code word. That is a call table's
     /// shape; a table read this way is never taken as a switch.
     pub unbounded: bool,
+    /// (kuna `switchflow`) The range check compares against a register
+    /// ([`kuna_switchflow::held_constant`]): read again once the body drains.
+    pub deferred: bool,
 }
 
 /// How many cases the range check ahead of the dispatch admits, or `None` when
@@ -576,6 +600,10 @@ pub(super) struct TableRead {
 /// out of, the check counts map entries, and the table has one entry per
 /// value they take ([`kuna_switchflow::map_cases`]), read out of `image`;
 /// with no `image` the count is the check's own.
+///
+/// (kuna `switchflow`) A comparison of the index register against another
+/// register reads that register's constant ([`kuna_switchflow::held_constant`])
+/// and sets `held`, so the caller can wait for the body to drain.
 #[allow(clippy::too_many_arguments)]
 fn guard_limit(
     translate: &dyn Translate,
@@ -587,8 +615,23 @@ fn guard_limit(
     index: Option<(u64, usize, Key)>,
     crossed: bool,
     (map_at, image): (MapAt, Option<&PoolImage>),
+    held: Option<&Cell<bool>>,
 ) -> Result<usize, Option<u64>> {
     let max_entries = reach.max_entries;
+    let resolver = |at: u64| {
+        move |key: Key, before: &[FullOp]| -> Option<u64> {
+            let (entered, held) = (reach.entered?, held?);
+            // An indexed call's table is read as before.
+            if is_call(translate, code_space, from) {
+                return None;
+            }
+            let c = kuna_switchflow::held_constant(
+                translate, code_space, data, decoded, entered, reach.preserved, at, before, key, from,
+            )?;
+            held.set(true);
+            Some(c)
+        }
+    };
     let mut cap = FullCapture::default();
     let mut cur = from;
     let mut ends_at: Option<u64> = None;
@@ -626,12 +669,14 @@ fn guard_limit(
             (true, Some(m), Some(image)) => kuna_switchflow::map_cases(image, &m, n, max_entries).ok_or(None),
             (true, ..) => Ok(n),
         };
+        let resolve = resolver(cur);
+        let held: Held = selector.key().map(|k| (&resolve as &dyn Fn(Key, &[FullOp]) -> Option<u64>, k));
         match &guard {
             None => {
                 if let Some(at) = leaving_branch(ops, cur, len) {
                     let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
                     let (reads, feeding) = feeders(&ops[..at], want, data);
-                    if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, false, checked) {
+                    if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, false, checked, held) {
                         return if !checked { Ok(n) } else { checked_count(n, reads) };
                     }
                     let reads = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
@@ -643,7 +688,8 @@ fn guard_limit(
                 let written: Vec<Key> = writes.filter(|w| reads.iter().any(|r| keys_overlap(*r, *w))).collect();
                 if !written.is_empty() {
                     let (compared, feeding) = feeders(ops, written, data);
-                    let n = guard_cases(ops, &feeding, branch, *at, data, max_entries, false, checked).ok_or(None)?;
+                    let n = guard_cases(ops, &feeding, branch, *at, data, max_entries, false, checked, held)
+                        .ok_or(None)?;
                     return if !checked { Ok(n) } else { checked_count(n, compared) };
                 }
             }
@@ -655,6 +701,11 @@ fn guard_limit(
     }
     Err(None)
 }
+
+/// (kuna `switchflow`) What [`guard_cases`] asks for a range check against a
+/// register: the register's constant at the comparison, given the
+/// comparison's ops ahead of it, and the table index it must compare.
+type Held<'h> = Option<(&'h dyn Fn(Key, &[FullOp]) -> Option<u64>, Key)>;
 
 /// How far above a dispatch block's head the branch into it may sit: clang
 /// puts the dispatch of a `switch` on a second value range after the first
@@ -690,7 +741,7 @@ fn entering_guard(
         };
         let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
         let (reads, feeding) = feeders(&ops[..at], want, data);
-        if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, true, false) {
+        if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, true, false, None) {
             return Ok(n);
         }
         let reads: Vec<Key> = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
@@ -709,7 +760,7 @@ fn entering_guard(
             let written: Vec<Key> = writes.filter(|w| reads.iter().any(|r| keys_overlap(*r, *w))).collect();
             if !written.is_empty() {
                 let (_, feeding) = feeders(ops, written, data);
-                return guard_cases(ops, &feeding, &branch, at, data, max_entries, true, false).ok_or(None);
+                return guard_cases(ops, &feeding, &branch, at, data, max_entries, true, false, None).ok_or(None);
             }
             ends_at = above;
         }
@@ -737,7 +788,10 @@ fn entering_guard(
 ///
 /// (kuna `switchflow`) An `exact` count also evaluates the condition with the
 /// selector equal to `c`, and leaves `c` out when the check sends it away from
-/// the dispatch.
+/// the dispatch. With `held`, a comparison of the table index (the [`Key`])
+/// against another register reads that register's constant from the resolver,
+/// given the comparison's ops ahead of it, and is counted exactly; a comparison
+/// with a constant side never asks.
 #[allow(clippy::too_many_arguments)]
 fn guard_cases(
     writer: &[FullOp],
@@ -748,6 +802,7 @@ fn guard_cases(
     max_entries: usize,
     entering: bool,
     exact: bool,
+    held: Held,
 ) -> Option<usize> {
     let ops = if writer.is_empty() { branch } else { writer };
     let mut best: Option<u64> = None;
@@ -759,9 +814,28 @@ fn guard_cases(
             _ => continue,
         };
         let (Some(a), Some(b)) = (op.ins.first(), op.ins.get(1)) else { continue };
-        let (sel, c, above) = match (constant_in(&ops[..i], a, data), constant_in(&ops[..i], b, data)) {
-            (None, Some(c)) => (a, c, 0),
-            (Some(c), None) => (b, c, 1),
+        // A register's constant is counted exactly, whatever the window.
+        let (sel, c, above, exact) = match (constant_in(&ops[..i], a, data), constant_in(&ops[..i], b, data)) {
+            (None, Some(c)) => (a, c, 0, exact),
+            (Some(c), None) => (b, c, 1, exact),
+            (None, None) => {
+                let Some((resolve, index)) = held else { continue };
+                let (Some(ka), Some(kb)) = (register_in(&ops[..i], a, data), register_in(&ops[..i], b, data)) else {
+                    continue;
+                };
+                let (ia, ib) = (keys_overlap(ka, index), keys_overlap(kb, index));
+                match (ia, ib) {
+                    (true, false) => match resolve(kb, &ops[..i]) {
+                        Some(c) => (a, c, 0, true),
+                        None => continue,
+                    },
+                    (false, true) => match resolve(ka, &ops[..i]) {
+                        Some(c) => (b, c, 1, true),
+                        None => continue,
+                    },
+                    _ => continue,
+                }
+            }
             _ => continue,
         };
         if c == 0 {
@@ -804,6 +878,20 @@ fn constant_in(ops: &[FullOp], vn: &VarnodeData, data: Option<&Rc<AddrSpace>>) -
     let def = ops.iter().rev().find(|op| op.out.as_ref().and_then(|o| key_of(o, data)) == Some(key))?;
     let src = def.ins.first().filter(|_| def.opcode == OpCode::CPUI_COPY)?;
     is_constant(src).then_some(src.offset)
+}
+
+/// (kuna `switchflow`) The register `vn` is, or the one a temporary `ops`
+/// copied it from (x86 SLEIGH spells `cmp ecx, r12d` as `tmp = r12d; CF = ecx
+/// < tmp`).
+fn register_in(ops: &[FullOp], vn: &VarnodeData, data: Option<&Rc<AddrSpace>>) -> Option<Key> {
+    match key_of(vn, data)? {
+        key @ Key::Reg(..) => Some(key),
+        key @ Key::Tmp(..) => {
+            let def = ops.iter().rev().find(|op| op.out.as_ref().and_then(|o| key_of(o, data)) == Some(key))?;
+            let src = def.ins.first().filter(|_| def.opcode == OpCode::CPUI_COPY)?;
+            key_of(src, data).filter(|k| matches!(k, Key::Reg(..)))
+        }
+    }
 }
 
 /// The guard's condition when the op at `set` (in `writer`, or in `branch`
@@ -940,6 +1028,7 @@ fn dispatch_slice(
     want: Key,
     reach: &Reach,
     pool: &PoolImage,
+    held: Option<&Cell<bool>>,
 ) -> (Vec<(u64, Vec<FullOp>)>, Option<u64>, bool) {
     let mut cap = FullCapture::default();
     let mut need: Vec<Key> = vec![want];
@@ -973,7 +1062,7 @@ fn dispatch_slice(
             _ => return None,
         };
         let bounded = *bounded.get_or_init(|| {
-            guard_limit(translate, code_space, data, decoded, from, reach, fold.index, true, (&map_at, None)).is_ok()
+            guard_limit(translate, code_space, data, decoded, from, reach, fold.index, true, (&map_at, None), held).is_ok()
                 || fold.index.and_then(|at| mask_limit(translate, code_space, data, decoded, from, at, reach.max_entries)).is_some()
         });
         if !bounded {
@@ -1332,7 +1421,7 @@ fn spans_overlap(a_off: u64, a_size: u32, b_off: u64, b_size: u32) -> bool {
     a_off < b_end && b_off < a_end
 }
 
-fn mask(size: u32) -> u64 {
+pub(super) fn mask(size: u32) -> u64 {
     if size == 0 || size >= 8 {
         u64::MAX
     } else {
@@ -1518,7 +1607,7 @@ mod tests {
             .filter(|w| reads.iter().any(|r| keys_overlap(*r, *w)))
             .collect();
         let (_, feeding) = feeders(writer, written, None);
-        guard_cases(writer, &feeding, branch, at, None, max, false, false)
+        guard_cases(writer, &feeding, branch, at, None, max, false, false, None)
     }
 
     /// `ja` sends the selectors above `c` away: the dispatch sees `c + 1`.
@@ -1573,7 +1662,7 @@ mod tests {
                 .filter(|w| reads.iter().any(|r| keys_overlap(*r, *w)))
                 .collect();
             let (_, feeding) = feeders(&cmp, written, None);
-            guard_cases(&cmp, &feeding, branch, at, None, 1024, false, exact)
+            guard_cases(&cmp, &feeding, branch, at, None, 1024, false, exact, None)
         };
         assert_eq!(exact(&ja, true), Some(6));
         assert_eq!(exact(&jae, true), Some(5));
