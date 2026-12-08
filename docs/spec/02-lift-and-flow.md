@@ -4572,6 +4572,33 @@ and broadcasts from memory use the operand's own size. `VPINSRB` and
 32x4 and 64x2 broadcasts, inserts and extracts by 16, and the 32x8 and 64x4
 ones by 32. Exercised by `tests/stages/kuna-x86-evex-tuple-disp8.xml`.
 
+The VEX encodings of `VPEXTRB`, `VPEXTRW`, `VPINSRB` and `VPINSRW` ignore
+VEX.W, as the CPU does, so a W1 spelling decodes as its W0 twin. `VPEXTRD`
+and `VPINSRD` need W0 in 64-bit mode, where W1 selects `VPEXTRQ` and
+`VPINSRQ`. Outside 64-bit mode their VEX and EVEX encodings ignore W, and the
+EVEX memory forms scale an 8-bit displacement by 4 for either W. Exercised by
+`tests/stages/kuna-x86-vex-w-ignored.xml` and
+`tests/stages/kuna-x86-vex-w-ignored-32.xml`.
+
+The AVX512-FP16 forms scale an 8-bit displacement by their own element size.
+A packed form broadcasts a 16-bit element, so it scales by 2 under EVEX.b and by
+its Full, Half or Quarter vector size without it. A scalar form scales by the
+size it reads: 2, or 4 or 8 for the complex and wider-type scalars and for a GPR
+source. `VPCOMPRESSB/W` and `VPEXPANDB/W` scale by their element size, 1 or 2.
+`VPMOVSX/ZX` `BD` and `WQ` scale by a quarter of the vector length, and `BQ` by
+an eighth. `VCVT(T)SS2(U)SI` scales by 4 for either W.
+
+The VEX and EVEX forms whose W selects a 64-bit general register follow the same
+rule as `VPEXTRD`: W1 picks the 64-bit form only in 64-bit mode, and outside it
+W1 decodes as the W0 twin. These are BMI1, BMI2, `KMOVD`, `VMOVD`,
+`VCVT(T)SS/SD/SH2(U)SI`, `VCVT(U)SI2SS/SD/SH` and `VPBROADCASTD` from a GPR. The
+EVEX forms with a dword GPR or memory operand scale an 8-bit displacement by 4
+there. The `BLSI`, `BLSMSK`, `BLSR` and `MULX` destinations in VEX.vvvv decode
+under 32-bit addressing too, that is in compat32 or after an address-size prefix.
+Exercised by `tests/stages/kuna-x86-evex-fp16-disp8.xml`,
+`tests/stages/kuna-x86-w-ignored-gpr-32.xml` and
+`tests/stages/kuna-x86-w-ignored-gpr-compat32.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op

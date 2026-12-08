@@ -48,9 +48,11 @@
     double there, and strlist (0x401760), whose vjoin("%lld",s,NULL) is no
     printf. varargstale_ld_x86_64 (x86-64 ELF, GCC 11.4 -O0 -g) is off
     target: human passes sprintf a long double on the stack, in the slot
-    adjust_value's argument used, as coreutils human_readable does. #17
-    checks that no sprintf there takes two arguments for it, which the
-    slot rules gave it when they also ran on x86-64.
+    adjust_value's argument used, as coreutils human_readable does. The
+    slot rules gave each sprintf two arguments for it when they also ran on
+    x86-64. With the Listing on, the format-string resolver types the %Lf
+    as one 10-byte argument (kuna-formatstring-static.xml passes 33 to 35),
+    and #17 checks that each of the three sprintf calls takes exactly one.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -96,6 +98,7 @@ c3
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/varargstale_ld_x86_64</com>
+  <com>option listing on</com>
   <com>read symbols</com>
   <com>load function human</com>
   <com>decompile</com>
@@ -118,5 +121,5 @@ c3
 <stringmatch name="VARARGSTALE #14: an import called through a register takes its own arguments" min="1" max="1">_pushstring\(L,setlocale\(category,locale\)\);</stringmatch>
 <stringmatch name="VARARGSTALE #15: a %Lf long double over an earlier double's slot stays one argument" min="1" max="1">_trace\(L,"%Lf %d\\n",[^,]*s-&gt;ld,k\);</stringmatch>
 <stringmatch name="VARARGSTALE #16: a string list whose first string reads like a format is no printf" min="1" max="1">_vjoin\("%lld",s,0\);</stringmatch>
-<stringmatch name="VARARGSTALE #17: x86-64 does not split a long double sprintf argument; the slot rules are x86-32 only" min="0" max="0">sprintf\(buf,"%\.[01]Lf",[^,)]*,[^)]*\);</stringmatch>
+<stringmatch name="VARARGSTALE #17: x86-64 passes each long double sprintf argument whole, as one argument" min="3" max="3">sprintf\(buf,"%\.[01]Lf",[^,]+\);</stringmatch>
 </decompilertest>

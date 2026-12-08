@@ -3144,7 +3144,9 @@ classified:
   real argument the callee reads and is kept; only a push ABOVE it is the pad.
   The evidence is the format resolver (chapter 1): for a printf-family call with
   a constant format it already recovers the full argument list, and the number
-  of those arguments the ABI puts on the stack is parked by the call's VMA
+  of 8-byte slots the ABI puts those arguments in on the stack (one each, but
+  two for an x86-64 `long double`, which sits at a 16-byte boundary, so an
+  argument pushed after it is not taken for the pad) is parked by the call's VMA
   (`Architecture::format_stack_args`), so the probe, reaching that call in the
   callee's body, reads the count straight off. The walk follows each push as a
   stack slot at its offset from the stack pointer; at the call the slots rising
@@ -3251,7 +3253,8 @@ The words of such an argument still carry their fields' classes when
 (family_refuses)`). A word read by the string's `PIECE` is read as the length
 integer or the data pointer, as a stated parameter would read it, so a
 pointer vote from another callee does not turn a forwarded length into
-`*[32]byte`.
+`*[32]byte`. A zero length simplifies the `PIECE` to a 16-byte `INT_ZEXT` of
+the data word, which is read as the data pointer.
 
 A register inside a piece of a joined string parameter is a possible input of
 the prototype, as it was when the words were two parameters
@@ -3262,7 +3265,8 @@ argument was just moved into `RAX:RBX` read as set up variadic, so a function
 forwarding its own registers into such a call stated them as a variadic tail
 and its callers dropped them, and a grouped function's own data word failed
 `passthrough`'s check that the register it forwards is one of its inputs.
-The data word of a joined argument is a pointer the declaration proves for
+The data word of a joined argument, in its `PIECE` or the zero extension of
+an empty string, is a pointer the declaration proves for
 `callerptr` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callerptr.rs
 (declared_pointer_argument)`), as a declared `*byte` parameter proved it
 before. `string_argument` sees through the cast emission puts between the
@@ -5476,7 +5480,9 @@ rules (`stale`, the heritage guard, the split and the join) run only on x86-32
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargstale.rs (lined_up)`),
 where callee pops decide whether the slots line up. On x86-64 every pop is known
 already, and joining a stack-passed long double's 8- and 2-byte pieces changed
-coreutils `human_readable` (`sprintf(buf,"%.1Lf",v14,v16)` at -O0).
+coreutils `human_readable` (`sprintf(buf,"%.1Lf",v14,v16)` at -O0). There the
+format-string resolver declares the `%Lf` as one 10-byte argument instead
+(chapter [01](01-program-prep.md), `formatstring`).
 `mylog(0,"%f %d\n",s[k].d,k)` after `takes_d(k,s->d)` printed the `double` as
 `SUB84(s[k].d,0)` and its shifted high half, and `sprintf(buf,"%I64d|%d",x +
 1,a)` printed `x + 1` as two words.
