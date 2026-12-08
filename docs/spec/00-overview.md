@@ -1929,7 +1929,12 @@ the document names. `build_header` passes the type block through
 definition only when a prototype, a body, an exported variable row or a field of
 another kept definition names it. The test reads names and never needs a body,
 so it also holds for streamed records, whose `code` is already `None` by the
-time the header is built.
+time the header is built. It reads the document once: every result's text and
+every kept definition's members are split into identifiers and looked up among
+the minted names, so its cost follows the text rather than the text times the
+number of minted names, which no longer has a cap. The sweep's own scan for
+results naming a superseded structure hashes those names once in the same way
+(`project.rs (TypeNames)`).
 
 (kuna) **The worker pool.** The per-function loop is ~96% of a whole-binary run's
 wall clock, and the engine is structurally single-threaded: a `Funcdata` holds

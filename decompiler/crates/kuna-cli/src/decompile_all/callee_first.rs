@@ -811,10 +811,11 @@ fn converge_callee_first(
     if stale.is_empty() {
         return;
     }
+    let names = kuna_console::project::TypeNames::new(&stale);
     let naming: BTreeSet<usize> = plan
         .iter()
         .map(|&(index, _)| index)
-        .filter(|&index| slots.get(index).is_some_and(|r| kuna_console::project::names_any_type(&r, &stale)))
+        .filter(|&index| slots.get(index).is_some_and(|r| names.named_by(&r)))
         .collect();
     let queue = naming
         .iter()
