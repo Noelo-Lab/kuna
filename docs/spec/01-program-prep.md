@@ -11904,6 +11904,65 @@ entry with its top bit set indexes below the table, so neither is read. A check
 inside the near window keeps its reading, so only a read that crossed, or a far
 check, counts through a map.
 
+A range check against a register (`decompiler/crates/kuna-analysis/src/listing/kuna_switchflow.rs (held_constant)`)
+is read when the register holds one constant on every decoded path into the
+comparison. MSVC keeps a loop switch's last case in a register when a case sets
+the selector from it (`mov r12d,8` above the loop, `cmp ecx,r12d; ja` at its
+head). When exactly one of the two registers is the selector, the other is
+followed up the straight run to the instruction that sets it to a constant (a
+`mov`, a write of its 64-bit parent at the low end, or `xor` with itself), and
+each decoded branch into the run between that set and the comparison is
+followed back through what it passes, and through the branches into that, to
+the same constant, to an instruction already known to hold it, or around a loop
+that never writes the register. Any other write, a call the calling convention
+does not preserve the register across, an address more than one branch enters,
+or code that no decoded path falls into, reads nothing. A loop's latch is decoded
+after its head, so such a read waits until the dispatching body's queue has
+drained, one dispatch at a time; the case bodies, which only the table reaches,
+are then the only paths into the head the walk has not decoded. A path through
+them can only make the table longer, so a constant the decoded paths carry is
+never past its end.
+
+An index built from comparisons
+(`decompiler/crates/kuna-analysis/src/listing/kuna_switchrange.rs (range_limit)`)
+bounds a table that nothing else bounds. MSVC `/O2` and clang 21 emit no range
+check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) + (y > hi)`:
+MSVC sums a `cmovae`, a `setae`, a `cmova` and a `seta`, clang a `seta`, an
+`sbb eax,-1` and a `lea`, 0 to 8 in both. The table-address sum's index is then
+evaluated over intervals, forward along the straight run that falls into the
+jump, from the first instruction a decoded branch enters (a `cmov`'s skip to its
+own end is no such branch) or from 64 instructions up, with every register
+unknown at the top. Constants and comparison results (0 or 1) start intervals;
+addition, subtraction, negation, multiplication and shifts by a constant, `and`,
+`or`, `xor`, extensions and a register's low part carry them modulo the
+register's width; a `cmov` is the hull of both outcomes; a call forgets what the
+calling convention does not preserve. An interval narrower than 64 values also
+lists which of them it takes, and the arithmetic inside one instruction is
+followed as a multiple of one register plus a constant, so `lea eax,[rax+rax+2]`
+of a comparison result takes 2 and 4 but not 3. A load, an unknown register or
+the width of a register gives no bound: tar's token byte indexes a table that
+another one follows directly. The table is read when the interval runs from 0
+to a whole number of entries, between two and `jumptablemax` of them, and every
+entry read is a code address; the cases are the entries the index's values
+select. clang fills a table's unselected entry (a Swift enum tag's byte count
+is 0, 1, 2 or 4) with the end of the function, which is padding, and that entry
+is not followed. Otherwise nothing is read, as before. As with a mask, the count
+is the code's own arithmetic, and it is too long only where the compiler proved
+a tighter range than the interval. Over 2,476 inputs (decbench x86-64 at three
+levels and stripped, 889 x64 PEs, the repo fixtures, system libraries) the walk
+reads 17 more tables in 10 binaries, all by this rule, and none fewer, and no
+reference or function is lost: Rust's `f64::classify` match (five cases), gimli's `sete`
+dispatch, gdb's ModRM `reg` field masked out of a byte it then stores, and the
+Swift table above.
+
+A loop counter as the selector is still not read.
+`for (i = 0; i < 9; i++) switch (i)` dispatches at the loop head with no range
+check: MSVC proves `i < 9` per case (cases 0 to 7 jump back with `i + 1`, case
+8 leaves the loop), and clang 21 peels the first iteration and counts a second
+register down. The bound holds only by induction over the case bodies, which
+the table is needed to decode, so the walk, `kuna decompile` and Ghidra all
+leave these tables unread, and the coverage note stays.
+
 Over 831 binaries (decbench x86-64, ARM and i386 PE at three optimization
 levels, MSVC and MinGW x64 PEs, Rust, AArch64 and system libraries up to
 libavcodec) the reference walk reads 154 more switches in 33 binaries and no

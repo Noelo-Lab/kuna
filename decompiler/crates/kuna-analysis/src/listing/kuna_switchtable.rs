@@ -267,9 +267,13 @@ pub(super) fn register_targets(
     // temporary: `jmp qword ptr [__imp_X]` branches on a data-space varnode and
     // is a forwarding veneer, which is the shape this must never walk back from.
     let Some(want) = key_of(branch, data_space) else { return TableRead::default() };
-    // (kuna `switchflow`) Set where a range check compares against a register.
+    // (kuna `switchflow`) Set where a range check compares against a register;
+    // an indexed call's table is read as before.
     let held = Cell::new(false);
-    let (slice, gap, crossed) = dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool, &held);
+    let jump = !is_call(translate, code_space, from);
+    let held_at = jump.then_some(&held);
+    let (slice, gap, crossed) =
+        dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool, held_at);
     let Fold { dispatch, call, index, .. } =
         fold_slice(slice.iter(), Vec::new(), from, data_space, pool, reach.preserved);
     let shape = match dispatch {
@@ -301,7 +305,7 @@ pub(super) fn register_targets(
         kuna_switchflow::map_read(&order, at, op, ops, from, Vec::new(), data_space, pool, reach.preserved)
     };
     let guard =
-        guard_limit(translate, code_space, data_space, decoded, from, reach, index, crossed, (&map_at, Some(pool)), &held);
+        guard_limit(translate, code_space, data_space, decoded, from, reach, index, crossed, (&map_at, Some(pool)), held_at);
     // A register's constant holds on the paths decoded so far; wait for the
     // rest before the table is read through it.
     if held.get() && !reach.drained {
@@ -316,7 +320,7 @@ pub(super) fn register_targets(
         Shape::Relative { width, .. } => u64::from(width),
     };
     let ranged = match (&guard, masked) {
-        (Err(_), None) => index.and_then(|at| {
+        (Err(_), None) if jump => index.and_then(|at| {
             super::kuna_switchrange::range_limit(
                 translate, code_space, data_space, decoded, reach.entered, from, at, stride, reach.preserved,
                 max_entries,
@@ -332,8 +336,12 @@ pub(super) fn register_targets(
         (Err(gap), None) => match shape {
             // (kuna `switchrange`) An index built from comparisons bounds the
             // table where nothing else does.
-            _ if ranged.is_some() => match ranged.map(|n| (n, read(n))) {
-                Some((n, cases)) if cases.len() == n => TableRead { cases, stated: Some(n), ..TableRead::default() },
+            _ if ranged.is_some() => match ranged.map(|(n, taken)| (n, taken, read(n))) {
+                Some((n, taken, cases)) if cases.len() == n => TableRead {
+                    cases: taken.iter().map(|&i| cases[i]).collect(),
+                    stated: Some(n),
+                    ..TableRead::default()
+                },
                 _ => TableRead { gap, ..TableRead::default() },
             },
             // (kuna `calltable`) A pointer table with no count runs to the
@@ -491,6 +499,12 @@ fn leaving_branch(ops: &[FullOp], at: u64, len: u32) -> Option<usize> {
     })
 }
 
+/// Whether the instruction at `at` is a computed call.
+fn is_call(translate: &dyn Translate, code_space: &Rc<AddrSpace>, at: u64) -> bool {
+    let mut cap = FullCapture::default();
+    decode(translate, at, code_space, &mut cap).is_some() && cap.ops().iter().any(|op| op.opcode == OpCode::CPUI_CALLIND)
+}
+
 /// How many entries a table needs whose index is masked rather than checked,
 /// or `None` unless that is provable here.
 ///
@@ -627,12 +641,12 @@ fn guard_limit(
     index: Option<(u64, usize, Key)>,
     crossed: bool,
     (map_at, image): (MapAt, Option<&PoolImage>),
-    held: &Cell<bool>,
+    held: Option<&Cell<bool>>,
 ) -> Result<usize, Option<u64>> {
     let max_entries = reach.max_entries;
     let resolver = |at: u64| {
         move |key: Key, before: &[FullOp]| -> Option<u64> {
-            let entered = reach.entered?;
+            let (entered, held) = (reach.entered?, held?);
             let c = kuna_switchflow::held_constant(
                 translate, code_space, data, decoded, entered, reach.preserved, at, before, key, from,
             )?;
@@ -1035,7 +1049,7 @@ fn dispatch_slice(
     want: Key,
     reach: &Reach,
     pool: &PoolImage,
-    held: &Cell<bool>,
+    held: Option<&Cell<bool>>,
 ) -> (Vec<(u64, Vec<FullOp>)>, Option<u64>, bool) {
     let mut cap = FullCapture::default();
     let mut need: Vec<Key> = vec![want];
