@@ -3041,6 +3041,20 @@ its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
 `tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
 
+### `interiorflow_pe_i386.exe`, `interiorseh_pe_i386.dll` — where a function's code ends (#2122)
+
+Both are written byte for byte by their generators (`python3 interiorflow_pe_i386.py`,
+`python3 interiorseh_pe_i386.py`). `interiorflow_pe_i386.exe` (1,024 bytes, SHA-256
+`846061ffbe3c0672f8fd2f64a3a6b6961c1f414858c36e44726673193c6d41e5`): the entry `sub_401000`
+jumps through a four-word table in `.text` at `0x401040`, its cases call `0x401070`,
+`0x401080`, `0x401090` and `0x4010a0` placed after the table, and its default case calls all
+four. `interiorseh_pe_i386.dll` (1,536 bytes, SHA-256
+`49a3cb771486e889e582f9b724897ef3b2a483480419db3d3c18197ff7451dbe`) exports `SehInline`
+(`0x10001000`, which stores its exception frame to `fs:[0]` itself) and `SehHelper`
+(`0x10001060`, which installs it through a `__SEH_prolog4`-shaped helper at `0x100010a0`);
+each places an `__except` block after its `ret 4` (`0x10001049`, `0x10001085`) that only the
+scope table in `.rdata` reaches. Used by `kuna-cli/tests/decompile_cli.rs`.
+
 ### `dwarfpop_vararg_pe_i386.exe` — variadic slots and a cleanup pop once every pop is right
 
 `dwarfpop_vararg_pe_i386.exe` (20,723 bytes, PE32/i386 with DWARF, SHA-256
