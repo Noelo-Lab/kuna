@@ -1008,6 +1008,10 @@ writeup, not here.
 
 | `kuna-x86-w-ignored-gpr-compat32.xml` | Authored x86-64 compatibility-mode VEX.W1 and EVEX.W1 GPR-size forms | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` W1 `VMOVD`, `KMOVD`, `VCVTUSI2SS` and `VPBROADCASTD` decode as their 32-bit forms, not `VMOVQ XMM0, qword ptr` with RAX, and `BLSR` with a VEX.vvvv destination decodes under 32-bit addressing |
 
+| `kuna-x86-high-bits-ignored-32.xml` | Authored i386 VEX/EVEX forms with vvvv bit 3, is4 bit 7 or EVEX.V' set | S1 decode-table (x86 spec-fix, no option) | outside 64-bit mode the CPU uses only the low three bits of vvvv and is4: `andn` and `shlx` with vvvv bit 3 set were bad instruction data and are `~a1 & a0` and `a0 << (a1 & 0x1f)`, `vpaddd` reads XMM2 instead of XMM10, `vpblendvb` takes XMM4 instead of XMM12, and EVEX.V'=0 (#UD) is bad instruction data instead of a read of XMM18 |
+
+| `kuna-x86-high-bits-ignored-compat32.xml` | Authored x86-64 compatibility-mode VEX/EVEX forms with B, R', vvvv bit 3, is4 bit 7 or V' set | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` VEX.B, EVEX.B and EVEX.R' no longer select R9D, `[R9D]`, ZMM11 or ZMM17, vvvv bit 3 no longer selects XMM10 or R10D, is4 bit 7 no longer selects XMM12, and EVEX.V'=0 is bad instruction data |
+
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
 | `gh1674-subpiece-shadow-wide-const.xml` | [Kuna #1674](https://github.com/Noelo-Lab/kuna/issues/1674) | P6 merge (cover intersection, partial copy shadow; no option) | a constant truncated by 8 or more bytes reads 0 instead of shifting a 64-bit offset by 64 or more bits, so the function decompiles in a build with overflow checks |

@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    Outside 64-bit mode the CPU uses only the low three bits of a VEX or EVEX
+    vvvv register and of an is4 register in imm8[7:4], and EVEX.V'=0 is #UD.
+    Each instruction below sets one of those bits:
+
+      and_not     andn %eax,%edx,%eax       c4 e2 28 f2 c0      vvvv[3] set
+      shift_left  shlx %ecx,%eax,%eax       c4 e2 31 f7 c0      vvvv[3] set
+      add_lanes   vpaddd %xmm3,%xmm2,%xmm1  c4 e1 29 fe cb      vvvv[3] set
+                  vpaddd %xmm3,%xmm2,%xmm1  62 f1 2d 08 fe cb   vvvv[3] set
+      blend       vpblendvb %xmm4,...       c4 e3 69 4c cb c0   imm8[7] set
+      bad_vprime  62 f1 6d 00 fe cb (EVEX.V'=0), #UD
+
+    Stage: S1 decode-table (x86 spec-fix, no option).
+-->
+<bytechunk space="ram" offset="0x1000">
+8b4424048b542408c4e228f2c0c38b4424048b4c2408c4e231f7c0c3c4e129fe
+cb62f12d08fecbc3c4e3694ccbc0c362f16d00fecbc3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="and_not"/>
+<symbol space="ram" offset="0x100e" name="shift_left"/>
+<symbol space="ram" offset="0x101c" name="add_lanes"/>
+<symbol space="ram" offset="0x1028" name="blend"/>
+<symbol space="ram" offset="0x102f" name="bad_vprime"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x101c 0x102f</com>
+  <com>lo fu and_not</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu shift_left</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bad_vprime</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ANDN with vvvv bit 3 set reads EDX" min="1" max="1">return ~a1 &amp; a0;</stringmatch>
+<stringmatch name="SHLX with vvvv bit 3 set shifts by ECX" min="1" max="1">return a0 &lt;&lt; \(a1 &amp; 0x1f\);</stringmatch>
+<stringmatch name="the VEX add reads XMM2" min="1" max="1">^0x0+101c: VPADDD +XMM1, XMM2, XMM3</stringmatch>
+<stringmatch name="the EVEX add reads XMM2" min="1" max="1">^0x0+1021: VPADDD +XMM1, XMM2, XMM3</stringmatch>
+<stringmatch name="the blend mask is XMM4" min="1" max="1">^0x0+1028: VPBLENDVB XMM1, XMM2, XMM3, XMM4</stringmatch>
+<stringmatch name="EVEX.V' clear is bad instruction data" min="1" max="1">^void bad_vprime\(void\) // warn: Control flow encountered bad instruction data</stringmatch>
+<stringmatch name="only bad_vprime is bad instruction data" min="1" max="1">halt_baddata</stringmatch>
+<stringmatch name="no register above 7 appears" min="0" max="0">\b[XYZ]MM([89]|[12][0-9]|3[01])\b|\bR([89]|1[0-5])D\b</stringmatch>
+</decompilertest>

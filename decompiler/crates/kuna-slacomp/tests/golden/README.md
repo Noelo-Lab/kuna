@@ -118,6 +118,11 @@ their memory operand, and the VEX and EVEX forms whose W selects a 64-bit
 general register began to ignore W outside 64-bit mode. Ghidra 12.1's C++
 `sleigh_opt` reproduces the previous three digests on the previous sources,
 and it and `slacomp` produce the same three new digests.
+They were regenerated again when the VEX and EVEX prefixes outside 64-bit mode
+began to ignore VEX.B, EVEX.B, EVEX.R' and bit 3 of vvvv, to reject EVEX.V'=0,
+and the is4 register began to ignore imm8[7] there. Ghidra 12.1's C++
+`sleigh_opt` reproduces the previous three digests on the previous sources, and
+it and `slacomp` produce the same three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four
