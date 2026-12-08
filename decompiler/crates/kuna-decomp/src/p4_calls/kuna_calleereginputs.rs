@@ -419,9 +419,9 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             }
         }
     }
-    // An ECX or EDX pushed for a call (`push edx` for an import, which the
-    // straight-line walk takes for a save) is an argument a model of only the
-    // callee-saved registers would drop.
+    // An ECX or EDX the finished body uses, or pushes for a call (`push edx` for
+    // an import, which the straight-line walk takes for a save), is an argument
+    // a model of only the callee-saved registers would drop.
     let custom = CUSTOM.iter().fold(0u8, |acc, &(_, bit)| acc | bit);
     if mask & custom != 0 && mask & READS_ECX_EDX == 0 {
         let (used, stack_argument) = used_inputs(arch, data, &[("ECX", READS_ECX_EDX), ("EDX", READS_ECX_EDX)], true);
