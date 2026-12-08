@@ -114,7 +114,7 @@ c3
 <stringmatch name="libcnames-addr #8: fread's ptr names no structure" min="1" max="1">^  if \(fread\(&amp;v1,0x10,1,a0\) == 1\)$</stringmatch>
 <stringmatch name="libcnames-addr #9: explicit_bzero is no evidence, gettimeofday names tv" min="1" max="1">^  explicit_bzero\(&amp;tv,0x10\);
 ^  gettimeofday\(&amp;tv,NULL\);$</stringmatch>
-<stringmatch name="libcnames-addr #10: an array passed to the program's own function keeps its number" min="1" max="1">^  keep\(v1\);$</stringmatch>
+<stringmatch name="libcnames-addr #10: an array passed to the program's own function keeps its number" min="1" max="1">^  return keep\(v1\);$</stringmatch>
 <stringmatch name="libcnames-addr #17: a scalar that read and waitpid name two ways keeps its number" min="1" max="1">^    waitpid\(v1,&amp;v1,0\);$</stringmatch>
 <stringmatch name="libcnames-addr #11: renaming buf renames the buffer alone" min="1" max="1">^  char block \[256\]; // stack - 0x108
 ^  int8 n; // rax
