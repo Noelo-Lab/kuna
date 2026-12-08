@@ -17,7 +17,8 @@
 //! address and one that never is passes only a bare pointer, as upstream does
 //! for a pointer into the middle of a record, when the frame object's element
 //! does not fit the other side's own loads and stores. An address a negated
-//! offset moves below a frame object is a bare pointer too.
+//! offset moves below a frame object takes no type from the object when its
+//! own loads and stores of computed values are not the object's elements.
 
 use std::rc::Rc;
 
@@ -63,7 +64,7 @@ pub(crate) fn compare_crosses_frame(
     };
     let Some(unit) = frametype.and_then(|t| element_size(&t)) else { return false };
     roots.push(other);
-    accesses_misfit(data, &roots, unit)
+    accesses_misfit(data, &roots, unit, false)
 }
 
 /// The size of the element a pointer type `t` walks: its pointee, or the
@@ -92,9 +93,10 @@ fn element_size(t: &Rc<Datatype>) -> Option<int4> {
 
 /// Is some load or store whose address is computed from `roots` (through
 /// copies, joins, offsets, indexes and byte indexes) not a whole number of
-/// `unit`-byte elements? The nearest accesses are found first; false when none
-/// is found within 1024 Varnodes.
-fn accesses_misfit(data: &Funcdata, roots: &[VarnodeId], unit: int4) -> bool {
+/// `unit`-byte elements? With `exact`, is some load, or store of a value that
+/// is not a constant, not one element? The nearest accesses are found first;
+/// false when none is found within 1024 Varnodes.
+fn accesses_misfit(data: &Funcdata, roots: &[VarnodeId], unit: int4, exact: bool) -> bool {
     let mut work: std::collections::VecDeque<VarnodeId> = roots.iter().copied().collect();
     let mut seen: std::collections::HashSet<VarnodeId> = std::collections::HashSet::new();
     let mut misfit = false;
@@ -111,7 +113,11 @@ fn accesses_misfit(data: &Funcdata, roots: &[VarnodeId], unit: int4) -> bool {
             let slot = o.get_slot(v);
             let size = match o.code() {
                 OpCode::CPUI_LOAD if slot == 1 => o.get_out().and_then(|x| data.vbank().get(x)).map(|x| x.get_size()),
-                OpCode::CPUI_STORE if slot == 1 => o.get_in(2).and_then(|x| data.vbank().get(x)).map(|x| x.get_size()),
+                OpCode::CPUI_STORE if slot == 1 => o
+                    .get_in(2)
+                    .and_then(|x| data.vbank().get(x))
+                    .filter(|x| !(exact && x.is_constant()))
+                    .map(|x| x.get_size()),
                 OpCode::CPUI_COPY
                 | OpCode::CPUI_CAST
                 | OpCode::CPUI_MULTIEQUAL
@@ -136,7 +142,7 @@ fn accesses_misfit(data: &Funcdata, roots: &[VarnodeId], unit: int4) -> bool {
                 _ => None,
             };
             if let Some(n) = size {
-                if n % unit != 0 {
+                if if exact { n != unit } else { n % unit != 0 } {
                     misfit = true;
                     break;
                 }
@@ -146,10 +152,11 @@ fn accesses_misfit(data: &Funcdata, roots: &[VarnodeId], unit: int4) -> bool {
     misfit
 }
 
-/// Should the add edge from base slot `inslot` of `op` to its output pass a
-/// bare pointer for the base's pointer type `alttype`? Where the base is a
+/// Should the add edge from base slot `inslot` of `op` to its output pass no
+/// type instead of the base's pointer type `alttype`? Where the base is a
 /// frame address and the other term is a negated value, the result lies below
-/// the object the base names.
+/// the object the base names, and it does when a load or a store of a
+/// computed value through the result is not one of the object's elements.
 pub(crate) fn below_frame_object(
     data: &Funcdata,
     alttype: &Rc<Datatype>,
@@ -166,8 +173,12 @@ pub(crate) fn below_frame_object(
         OpCode::CPUI_INT_ADD if inslot == 0 || inslot == 1 => o.get_in(1 - inslot),
         _ => return false,
     };
-    let (Some(base), Some(other)) = (o.get_in(inslot), other) else { return false };
-    negated(data, other, 4) && frame_address(data, base)
+    let (Some(base), Some(other), Some(out)) = (o.get_in(inslot), other, o.get_out()) else { return false };
+    if !negated(data, other, 4) || !frame_address(data, base) {
+        return false;
+    }
+    let Some(unit) = element_size(alttype) else { return false };
+    accesses_misfit(data, &[out], unit, true)
 }
 
 /// Is `vn` surely an address in the frame: the stack pointer moved by copies,

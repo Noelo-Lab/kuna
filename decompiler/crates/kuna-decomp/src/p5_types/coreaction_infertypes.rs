@@ -1047,9 +1047,9 @@ fn propagate_type(
         // TypeOpIntAdd: pointer add / constant-folded int (typeop.cc:1183).
         OpCode::CPUI_INT_ADD => {
             let newtype = propagate_int_add(data, Rc::clone(&alttype), op, outvn, inslot, outslot);
-            // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+            // (kuna `framepointee`) An address moved below a frame object takes nothing from it.
             if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
-                return spacebase_pointer(data, alttype.get_size());
+                return None;
             }
             newtype
         }
@@ -1113,9 +1113,9 @@ fn propagate_type(
                 None // Don't propagate pointer types this direction
             } else {
                 let newtype = propagate_add_in2_out(data, Rc::clone(&alttype), op, inslot);
-                // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+                // (kuna `framepointee`) An address moved below a frame object takes nothing from it.
                 if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
-                    return spacebase_pointer(data, alttype.get_size());
+                    return None;
                 }
                 newtype
             }

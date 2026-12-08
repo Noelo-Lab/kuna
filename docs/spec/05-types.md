@@ -3924,13 +3924,19 @@ counter in a compare, and the counter reaches the `int done` count and the
 return through a reused spill slot. A byte pointer absorbs any sum, so
 treating that length as a frame address printed `done` as `char *`.
 
-Where an `INT_ADD` or `PTRADD` whose base is surely a frame address and whose
-other term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum
-of those) would hand the base's type to its result,
-`kuna_framepointee.rs (below_frame_object)` hands a bare pointer instead. The
-alloca block then takes the type its own stores give it (`int *idxarr`), and a
-block nothing types stays a byte pointer. A negated `x & c` with `c` below
-0x1000 is an alignment slop, not a size
+An `INT_ADD` or `PTRADD` whose base is surely a frame address and whose other
+term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum of
+those) computes an alloca block below the object the base names.
+`kuna_framepointee.rs (below_frame_object)` makes that edge pass no type when
+some load through the block, or some store of a computed value, is not one of
+the object's elements (`accesses_misfit` in its exact mode). The block then
+takes the type its own stores give it (`int *idxarr`). A block whose accesses
+are the object's elements, or only stores of constants such as the name
+MinGW's `__shmem_grab` builds in a `char` block, keeps the object's type, so
+its string stores still print as `strncpy`. The edge passes no type rather
+than a bare pointer: a byte pointer absorbs any sum, and in i386 glibc
+2.27's `strtof128_l` internals one turned an integer local into `char *`.
+A negated `x & c` with `c` below 0x1000 is an alignment slop, not a size
 (`kuna_framepointee.rs (alignment_slop)`): rounding a buffer's address down
 to 64 bytes keeps the buffer's type. An address that a positive offset moves
 within or past an object keeps the object's type, as before. `option
