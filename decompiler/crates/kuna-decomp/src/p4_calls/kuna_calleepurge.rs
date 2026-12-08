@@ -156,12 +156,29 @@ impl PopEvidence {
 
 /// The extrapop (`4 + purge`) of the direct call target `entry`, when the
 /// language is x86-32 under a default model that leaves extrapop unknown and
-/// the callee's own returns prove it.
+/// the callee's own returns prove it, or the callee is an import thunk
+/// ([`thunk_extra_pop`]).
 pub fn callee_extra_pop(arch: &Architecture, entry: &Address) -> Option<int4> {
     if !applies(arch) || entry.is_invalid() {
         return None;
     }
     match summary(arch, entry, DEPTH).effect {
+        Effect::Balanced(ep) => Some(ep),
+        _ => thunk_extra_pop(arch, entry),
+    }
+}
+
+/// The extrapop of the import thunk at `entry`: its first instruction jumps
+/// through an import's address-table slot (`jmp [slot]`, which MSVC emits for
+/// an import called without `__declspec(dllimport)`), so the call returns
+/// where the import returns, popping what the import's declaration pops
+/// ([`declared_import_pop`]). Only the call's own pop: a walk through a caller
+/// of the thunk still reads nothing past it.
+fn thunk_extra_pop(arch: &Architecture, entry: &Address) -> Option<int4> {
+    let space = entry.get_space()?;
+    let insn = decode(arch, space, entry.get_offset())?;
+    let slot = step(&insn.0, &registers(arch)?, State::at_entry()).tail?;
+    match slot_effect(arch, &Address::new(Rc::clone(space), slot)).effect {
         Effect::Balanced(ep) => Some(ep),
         _ => None,
     }
@@ -424,7 +441,7 @@ const UNKNOWN: Summary = Summary {
 };
 
 /// One instruction's p-code and length.
-type Decoded = Rc<(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>, uintb)>;
+pub(crate) type Decoded = Rc<(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>, uintb)>;
 
 /// Decoded instructions kept for the walks, at most.
 const DECODED: usize = 1 << 12;
@@ -607,9 +624,18 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     if !is_import(arch, slot) {
         return None;
     }
-    let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
-    let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
-    let model = arch.declared_model_at(slot, &pieces.name)?;
+    // In Ghidra mode the host resolves the import's function at its slot.
+    let (pieces, model) = match &arch.remote_scope {
+        Some(remote) => (remote.callee_pieces_at(slot)?, remote.callee_model_at(slot)?),
+        None => {
+            let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
+            let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
+            let model = Rc::clone(arch.declared_model_at(slot, &pieces.name)?);
+            (pieces.clone(), model)
+        }
+    };
+    let pieces = &pieces;
+    let model = &model;
     if model.get_extra_pop() != EXTRAPOP_UNKNOWN {
         return Some(model.get_extra_pop());
     }
@@ -632,7 +658,7 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
 
 /// The instruction at `at`, decoded once for every walk that reaches it. On a
 /// host front-end it is decoded again after a flush only if its bytes changed.
-fn decode(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> Option<Decoded> {
+pub(crate) fn decode(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> Option<Decoded> {
     let host = arch.remote_scope.is_some();
     let hit = arch.kuna_callee_purge.borrow().decoded.get(&at).cloned();
     if let Some(hit) = hit {
@@ -951,6 +977,9 @@ pub(crate) struct Step {
     /// before its `RETURN` (`RET 0x14`: 0x18).
     pub ret_pop: Option<i64>,
     pub call: Option<Call>,
+    /// The address-table slot an indirect jump reads its target from (an
+    /// import thunk's `jmp [slot]`).
+    pub tail: Option<uintb>,
     /// An indirect jump: the walk cannot follow it.
     pub unknown: bool,
     /// A software interrupt (`int3`, `int 0x29`).
@@ -1019,6 +1048,7 @@ pub(crate) fn step_with(
         ret: None,
         ret_pop: None,
         call: None,
+        tail: None,
         unknown: false,
         interrupt: false,
         writes: 0,
@@ -1032,6 +1062,14 @@ pub(crate) fn step_with(
     let mut lost_temps: Vec<u64> = Vec::new();
     let mut sp_adds: i64 = 0;
     let unique = |v: &VarnodeData| kind(v) == Some(spacetype::IPTR_INTERNAL);
+    // The slot a call or jump target is read from: a memory operand, or a
+    // temporary loaded from a constant address.
+    let slot_of = |d: &VarnodeData, loaded_from: &[(u64, uintb)]| {
+        if memory(d, regs) {
+            return Some(d.offset);
+        }
+        unique(d).then(|| loaded_from.iter().find(|(o, _)| *o == d.offset).map(|(_, a)| *a)).flatten()
+    };
     for (opc, out, ins) in ops {
         let lost_of = |v: &VarnodeData, s: &Step| -> bool {
             if let Some(r) = regs.exact(v) {
@@ -1144,7 +1182,9 @@ pub(crate) fn step_with(
                 None
             }
             OpCode::CPUI_BRANCHIND => {
-                let trap = ins.first().is_some_and(|d| unique(d) && trapped.contains(&d.offset));
+                let target = ins.first();
+                let trap = target.is_some_and(|d| unique(d) && trapped.contains(&d.offset));
+                s.tail = target.filter(|_| !trap).and_then(|d| slot_of(d, &loaded_from));
                 s.unknown |= !trap;
                 s.interrupt |= trap;
                 s.falls_through = false;
@@ -1161,13 +1201,7 @@ pub(crate) fn step_with(
                 let interrupt = target.is_some_and(|d| unique(d) && trapped.contains(&d.offset));
                 s.interrupt |= interrupt;
                 if !interrupt {
-                    let slot = target.and_then(|d| {
-                        if memory(d, regs) {
-                            return Some(d.offset);
-                        }
-                        unique(d).then(|| loaded_from.iter().find(|(o, _)| *o == d.offset).map(|(_, a)| *a)).flatten()
-                    });
-                    s.call = Some(Call::Indirect(slot));
+                    s.call = Some(Call::Indirect(target.and_then(|d| slot_of(d, &loaded_from))));
                 }
                 None
             }

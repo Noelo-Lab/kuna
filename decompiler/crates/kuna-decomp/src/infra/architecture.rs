@@ -3645,6 +3645,8 @@ impl Architecture {
             remote.clear();
         }
         self.kuna_callee_purge.get_mut().forget_walks();
+        // The register inputs read callee code the host may have patched.
+        self.kuna_callee_reginputs.get_mut().clear();
         self.types.clear_noncore();
         self.commentdb.clear();
         self.string_manager.borrow_mut().base.clear();

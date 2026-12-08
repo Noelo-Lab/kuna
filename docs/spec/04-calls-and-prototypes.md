@@ -1649,7 +1649,14 @@ that machinery.
   a recovered register result of its width, as the call output's local type
   (`declared_result_type`, the vote `TypeOpCall::getOutputLocal` otherwise
   casts only for a locked output), so `hModule = LoadLibraryW(a0)` needs no
-  cast. And every declared stack parameter has to be a slot
+  cast. In Ghidra mode the host maps an import's slot as an external reference
+  and resolves the import's own function at the slot (getExternalRef), so a
+  slot with both is the import's, as the loader's import symbol at the slot is,
+  rather than an untyped pointer
+  (`decompiler/crates/kuna-decomp/src/substrate/context.rs (indirect_slot_type)`):
+  before, every `call [slot]` there kept an unknown pop until de-indirection,
+  and a function calling an import never counted its pops as settled. And
+  every declared stack parameter has to be a slot
   the caller wrote for this call (`backed`): a walk back from the call over the
   raw p-code, through blocks entered from a single predecessor, tracks the
   stack pointer; a push or a store through the stack pointer writes a slot, a
@@ -1738,7 +1745,10 @@ that machinery.
   `_chkstk`), or the routine captures every register (`__report_gsfailure`,
   `_invoke_watson`), and an ECX parameter would steal a value the call does not
   take. The import table is never walked, and the answer is cached per callee
-  on the architecture. Arguments in a callee-saved register (a static function
+  on the architecture. In Ghidra mode the cache is dropped at each flush, so a
+  patched callee is read again, and the callee's instructions come from the
+  callee walks' decoded instructions, used only while the host's bytes under
+  them are unchanged (*Pop evidence from the callee's code*, below). Arguments in a callee-saved register (a static function
   MSVC `/O2` passes a count in EDI, a buffer in ESI or EBX) are recovered only
   under the `custom` value (below): reading EBX, ESI or EDI on entry is as often
   a frame or funclet convention as an argument and no spec model states one, so
@@ -1936,7 +1946,16 @@ that machinery.
   when a callee-pops convention meets an open `...` tail, or when it has a
   floating-point parameter that the spec places in a register: MSVC's
   `__fastcall` passes floats on the stack, but `x86win.cspec` gives them ECX
-  and EDX. Without this, a destructor that frees through `operator
+  and EDX. A direct call to an import thunk, a function whose first
+  instruction jumps through such a slot (`jmp [slot]`, which MSVC emits for an
+  import called without `__declspec(dllimport)`), pops what the import's
+  declaration pops (`kuna_calleepurge.rs (thunk_extra_pop)`). That is the
+  call's own pop only: a walk through a caller of the thunk still states
+  nothing past it, as before. Without it, a call to `SetLastError` through a
+  thunk left every pop in its caller unsettled, and in Ghidra mode a helper's
+  proven `ret 8` under a host prototype listing the one parameter it reads
+  went back to that prototype's pop: the caller read its float parameters one
+  slot low (GH-2119, `thunkpop_pe_i386.exe`). Without this, a destructor that frees through `operator
   delete` stays unsettled, so every method that calls it keeps the solver's
   guesses for all of its calls (see `every_pop_settled` below). In an MSVC
   `__thiscall` method under an SEH frame whose helpers end in `ret 8`, those
@@ -1989,7 +2008,8 @@ that machinery.
   holds no import slots, so the slot test asks the host's symbols
   (`kuna_calleepurge.rs (is_import)`); without that, a `call [slot]` walked the
   slot's bytes as code and took a pop of 160 from whatever `ret` they decoded
-  to. `int3` falls through and `ud2` ends
+  to. The pop a slot's import declares is then read off the function the host
+  resolves at the slot (`kuna_calleepurge.rs (declared_import_pop)`). `int3` falls through and `ud2` ends
   its path. Walks are cached on the architecture: one whose nested calls fit
   within the depth it was asked for is the answer at every greater depth, and
   one the depth limit cut short is kept per depth, so the answer never depends
