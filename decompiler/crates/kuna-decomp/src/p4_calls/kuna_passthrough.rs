@@ -687,13 +687,14 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
     false
 }
 
-/// Does the callee of call spec `idx` take fewer than all of its convention's
-/// argument registers, by its `protoorder` statement or the leading run its
-/// complete body decode takes ([`taken_run`])? A stack argument is passed
-/// only past a full register file, so a register store into the first
-/// stack-argument slot of such a call fills a local of the caller: PowerPC
-/// gcc zeroes a struct at `8(r1)` through `r10` before a call taking `r3`..`r9`
-/// (`li r10,0; stw r10,8(r1)`).
+/// Does the callee of call spec `idx` decline the last of its convention's
+/// argument registers: its `protoorder` statement names only registers, not
+/// that one, or its complete body decode shows it never takes it
+/// ([`crate::kuna_calleedeadarg::CalleeEntryDead::never_takes`])? A stack
+/// argument is passed only past a full register file, so a register store
+/// into the first stack-argument slot of such a call fills a local of the
+/// caller: PowerPC gcc zeroes a struct at `8(r1)` through `r10` before a call
+/// taking `r3`..`r9` (`li r10,0; stw r10,8(r1)`).
 fn takes_short_of_stack(data: &Funcdata, idx: int4) -> bool {
     let fc = data.get_call_specs(idx);
     let (proto, entry) = (fc.proto(), fc.get_entry_address());
@@ -707,9 +708,7 @@ fn takes_short_of_stack(data: &Funcdata, idx: int4) -> bool {
             is_register(a) && !(within(a, *s, last, *last_size) || within(last, *last_size, a, *s))
         });
     }
-    data.kuna_callee_entry_dead(entry)
-        .filter(|dead| dead.is_complete())
-        .is_some_and(|dead| taken_run(dead, data.kuna_callee_entry_through(entry), &regs, true).len() < regs.len())
+    data.kuna_callee_entry_dead(entry).is_some_and(|dead| dead.is_complete() && dead.never_takes(last, *last_size))
 }
 
 /// Does the target pass a stack argument only as a register it stores, having
@@ -1537,23 +1536,45 @@ pub(crate) fn returned_calls(data: &Funcdata) -> Vec<OpId> {
     calls
 }
 
-/// Does gcc's `-O0` end of a `void` x86 function follow the call `call`: a
-/// `nop`, then `leave` or `pop %rbp`, then `ret`? gcc puts that `nop` after a
-/// function's last call when it returns nothing (`call f; nop; leave; ret`);
-/// `return f();` ends `call f; leave; ret`.
+/// Does gcc's `-O0` end of a `void` x86 function follow the direct call
+/// `call` (`e8 rel32`): a `nop`, the reloads of callee-saved registers from
+/// the frame (`mov -0x8(%rbp),%rbx`), then `leave` or `pop %rbp`, then `ret`?
+/// gcc puts that `nop` after a function's last call when it returns nothing
+/// (`call f; nop; leave; ret`); `return f();` ends `call f; leave; ret`.
 fn void_call_end(data: &Funcdata, call: OpId) -> bool {
     let arch = data.get_arch();
-    if !arch.archid.starts_with("x86:") {
+    if !(arch.x64_float_lane || arch.x86_32_slots) {
         return false;
     }
     let Some(at) = data.obank().get(call).map(|o| o.get_addr().clone()) else { return false };
-    let Some(space) = at.get_space() else { return false };
-    let Some(len) = arch.translate().instruction_length(&at).ok().filter(|&l| l > 0) else { return false };
     let Some(loader) = arch.loader.as_ref() else { return false };
     let Ok(mut image) = loader.try_borrow_mut() else { return false };
-    let mut bytes = [0u8; 3];
-    let next = Address::new(std::rc::Rc::clone(space), at.get_offset().wrapping_add(len as u64));
-    image.load_fill(&mut bytes, &next).is_ok() && bytes[0] == 0x90 && matches!(bytes[1], 0xc9 | 0x5d) && bytes[2] == 0xc3
+    let mut bytes = [0u8; 24];
+    if image.load_fill(&mut bytes, &at).is_err() || bytes[0] != 0xe8 || bytes[5] != 0x90 {
+        return false;
+    }
+    let mut k = 6;
+    loop {
+        // mov disp8(%rbp/%ebp),reg for rbx/ebx, esi, edi (reg 3, 6, 7) or, under REX.WR, r12..r15.
+        let (rex, modrm) = match bytes[k] {
+            0x48 | 0x4c if bytes[k + 1] == 0x8b => (Some(bytes[k]), bytes[k + 2]),
+            0x8b if arch.x86_32_slots => (None, bytes[k + 1]),
+            _ => break,
+        };
+        let reg = (modrm >> 3) & 7;
+        let saved = match rex {
+            Some(0x4c) => reg >= 4,
+            _ => matches!(reg, 3 | 6 | 7),
+        };
+        if modrm & 0xc7 != 0x45 || !saved {
+            return false;
+        }
+        k += if rex.is_some() { 4 } else { 3 };
+        if k + 4 > bytes.len() {
+            return false;
+        }
+    }
+    matches!(bytes[k], 0xc9 | 0x5d) && bytes[k + 1] == 0xc3
 }
 
 fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp) -> bool) -> Option<OpId> {

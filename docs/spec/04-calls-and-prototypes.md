@@ -6352,16 +6352,23 @@ once the `passthrough` claim has settled. When exactly two trials are active, of
 one width, in little-endian registers, and the model returns one of them alone
 and not the other, the first's value at every live RETURN is a call's result (its
 output, its INDIRECT creation, or a phi of those) and the second's is not, the
-second stays only when it was computed on purpose at every RETURN. `bl g32s;
-smull r1,r3,r2,r4; ...; pop {r4,pc}` then returns `g32s`'s result alone, not
-`CONCAT44(junk,g32s(a0))`. A zero stays: `bl g; mov r1,#0` is a zero extension as
-well, and by then dead code has removed the rest of a `-fzero-call-used-regs`
-scrub that would tell the two apart.
+second is dropped only when, at every RETURN, it is the unused word of a
+widening multiply (`dead_multiply_word`): its instruction's p-code multiplies
+into a product twice its width and writes another register the function reads,
+and nothing but a RETURN reads the word. `bl g32s; smull r1,r3,r2,r4; ...; pop
+{r4,pc}` then returns `g32s`'s result alone, not `CONCAT44(junk,g32s(a0))`. Any
+other second word stays. A pair load writes two registers as well, and its
+second is the high half the function returns: gcc's Thumb `bl g; ...; ldrd
+r2,r1,[r1]; pop {r3,pc}` and AArch64's `ldp x3,x1,[x1]` return
+`CONCAT44(hi,g())`. A zero stays: `bl g; mov r1,#0` is a zero extension as well,
+and by then dead code has removed the rest of a `-fzero-call-used-regs` scrub
+that would tell the two apart.
 
 `tests/stages/kuna-retcallhalf.xml` pins the ARM callers and the controls in
 single-function mode: the dummy pop and the `svc` argument stay `void`, and the
 callers holding the `smull` word and the hardening zero return the result `g32s`
-states, without the `smull` word. And `kuna-cli/tests/call_result_pair_returns.rs` compiles
+states, without the `smull` word, while `ldpair` (`ldm r3,{r1,r2}`) returns the
+loaded high word beside it. And `kuna-cli/tests/call_result_pair_returns.rs` compiles
 the ARM, MIPS and i386 output of `decompile-all` back with gcc and clang and runs
 it against the source.
 
@@ -7868,7 +7875,11 @@ caller that reads the return register decides whether a wrapper returns
 and declines one whose directives cannot be replayed alone, and `decompile-all`
 of a raw image has no callee-first order to state one either. A callee recovered `void`, one that returns a value
 on some paths only and one that ends in a call that does not return state no
-output, and the function stays `void`. A `void` function whose last act calls a
+output, and the function stays `void`. So does an x86 function whose call is
+followed by gcc's `-O0` end of a `void` function (`void_call_end`: `call f;
+nop; leave; ret`, or `pop %rbp` for `leave`), in either mode: gcc emits that
+`nop` after the last call of a function that returns nothing, and `return
+f();` ends `call f; leave; ret`. A `void` function whose last act calls a
 value-returning callee gains that value, as it already did in `decompile-all`.
 Over the decbench x86-64 programs at O0, O2 and O2-noinline, the 32-bit ARM
 firmware and two AArch64 programs (81,738 functions decompiled one at a time),
@@ -8226,7 +8237,15 @@ them, and `getopt_long` returns `internal`'s result (*returned callees*, in the
 bootstrap above), as do AArch64, PowerPC and ARM-mode builds of a
 nine-argument chain. A
 register the caller did not write since the last call (an incoming value
-saved in the slot) is still no argument. The entry walk also passes the mode
+saved in the slot) is still no argument, and neither is any register stored
+for a callee that declines the convention's last argument register, by a
+`protoorder` statement that names only other registers or a complete body
+decode that never takes it (`takes_short_of_stack`): a stack argument is
+passed only past a full register file, so the slot is then the caller's own
+local. PowerPC gcc zeroes a struct
+at `8(r1)` through `r10` before zstd's seven-argument
+`ZDICT_addEntropyTablesFromBuffer_advanced` call (`li r10,0; stw r10,8(r1)`),
+which otherwise read as an eighth register and three stack arguments. The entry walk also passes the mode
 switch a Thumb `bl` makes before a CALL it hands a stack argument (a user op
 with no output, no trap, and a direct CALL after it in its own instruction),
 where it used to end the path and lose the call. MIPS stays on the x86 terms: o32 code saves

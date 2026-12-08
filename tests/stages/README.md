@@ -1595,12 +1595,19 @@ refuses the unnamed bitfields.
 stack argument makes the call no tail jump: a single-function decompile
 returns `internal`'s result, while the same wrappers of a void callee, of one
 that returns a value on one path only and of one that does not return get no
-result. Under `option passthrough off` `getopt_long` is void.
+result. Under `option passthrough off` `getopt_long` is void. Its gcc -O0
+wrappers that end `call g; nop; leave; ret` or `call g; nop; pop %rbp; ret`
+stay void, and the one that ends `call g; leave; ret` returns `g(a0)`.
 
 `kuna-passthroughstrstack-arm.xml` checks gcc -O2 Thumb-2 forwarders that pass
 stack arguments with `str` of registers they loaded or zeroed: a
 single-function decompile passes all seven arguments to `internal` and all
 eight to `internal_r`. Under `option passthrough off` the call has none.
+
+`kuna-passthroughstrstack-ppc.xml` checks 32-bit PowerPC gcc -O2 `wrap7`,
+which zeroes a dead local at `8(r1)` through `r10` before calling the
+seven-argument `adv7`: the call keeps `adv7(a0,a1,a2,a3,a4,a5,&v1)`, where
+counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
 
 `kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
 forwards `r0`) of a callee that returns a buffer slot its own call filled

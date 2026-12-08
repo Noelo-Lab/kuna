@@ -31,6 +31,19 @@
     returned-callee bootstrap (decompile_drive.rs bootstrap_tail_callees).
     Pass 1 is the default; pass 2 sets passthrough off, where getopt_long is
     void again.
+
+    The second chunk is gcc 11.4 -O0 (same flags, -Ttext=0x404000):
+
+        int g(int a) { return a * 3; }
+        void vw(int a) { g(a); }
+        int rw(int a) { return g(a); }
+        void vw2(int a) { int x = a + 1; g(x); }
+        void vw0(void) { g(1); }
+
+    gcc -O0 ends a function that returns nothing with a `nop` after its last
+    call (`call g; nop; leave; ret`, `call g; nop; pop %rbp; ret`), and
+    `return g(a);` with `call g; leave; ret`, so vw, vw2 and vw0 stay void
+    while rw returns g's result (void_call_end).
 -->
 <bytechunk space="ram" offset="0x403000" readonly="true">
 4101f944034c240844890df12000004d85c07403418938488b060fbe120fbe00
@@ -46,6 +59,12 @@ f4ebfd0fbe028905142000000f1f4000f4ebfd66662e0f1f8400000000006690
 893dba1f0000662e0f1f840000000000f4ebfd662e0f1f8400000000000f1f00
 50c70424000000004531c9e890feffff59c3
 </bytechunk>
+<bytechunk space="ram" offset="0x404000" readonly="true">
+554889e5897dfc8b55fc89d001c001d05dc3554889e54883ec08897dfc8b45fc
+89c7e8d9ffffff90c9c3554889e54883ec08897dfc8b45fc89c7e8c1ffffffc9
+c3554889e54883ec18897dec8b45ec83c0018945fc8b45fc89c7e8a1ffffff90
+c9c3554889e5bf01000000e890ffffff905dc3
+</bytechunk>
 <symbol space="ram" offset="0x403000" name="internal"/>
 <symbol space="ram" offset="0x403030" name="quiet"/>
 <symbol space="ram" offset="0x403070" name="count"/>
@@ -57,6 +76,11 @@ f4ebfd0fbe028905142000000f1f4000f4ebfd66662e0f1f8400000000006690
 <symbol space="ram" offset="0x403130" name="getopt_fatal"/>
 <symbol space="ram" offset="0x403140" name="stop"/>
 <symbol space="ram" offset="0x403160" name="getopt_long_c"/>
+<symbol space="ram" offset="0x404000" name="g"/>
+<symbol space="ram" offset="0x404012" name="vw"/>
+<symbol space="ram" offset="0x40402a" name="rw"/>
+<symbol space="ram" offset="0x404041" name="vw2"/>
+<symbol space="ram" offset="0x404062" name="vw0"/>
 </binaryimage>
 <script>
   <com>lo fu getopt_long</com>
@@ -74,6 +98,18 @@ f4ebfd0fbe028905142000000f1f4000f4ebfd66662e0f1f8400000000006690
   <com>lo fu getopt_fatal</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu vw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu vw2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu vw0</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option passthrough off</com>
   <com>lo fu getopt_long</com>
   <com>decompile</com>
@@ -83,4 +119,6 @@ f4ebfd0fbe028905142000000f1f4000f4ebfd66662e0f1f8400000000006690
 <stringmatch name="passthroughretcall #1: the gcc and clang wrappers return internal's result" min="2" max="2">return internal\(a0,a1,a2,a3,a4,0,0\);</stringmatch>
 <stringmatch name="passthroughretcall #2: a void callee, one that returns a value on one path only, and one that does not return give their wrappers no result" min="0" max="0">return (quiet|some|fatal)\(</stringmatch>
 <stringmatch name="passthroughretcall #3: only with passthrough off is getopt_long void" min="1" max="1">void getopt_long\(</stringmatch>
+<stringmatch name="passthroughretcall #4: gcc -O0 wrappers that end call; nop; leave or pop; ret stay void" min="3" max="3">^void (vw|vw2|vw0)\(</stringmatch>
+<stringmatch name="passthroughretcall #5: the gcc -O0 wrapper that returns g's result returns it" min="1" max="1">return g\(a0\);</stringmatch>
 </decompilertest>
