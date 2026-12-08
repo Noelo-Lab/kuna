@@ -618,3 +618,66 @@ fn a_byte_index_table_or_a_block_one_run_enters_reaches_exactly_the_cases() {
 fn a_sparse_byte_table_or_branches_with_different_bases_read_no_table() {
     assert_unread(&index_of("switchflow2_x86_64"), &UNREAD2);
 }
+
+/// The dispatches of `switchflow3_x86_64` (issue #1824's second follow-up)
+/// whose range check compares against a register that holds one constant on
+/// every decoded path into it, once with `ja` and once with `jae`.
+const FLOW3: [Gcc; 2] = [
+    Gcc {
+        shape: "MSVC: a range check against a register the loop head is entered with",
+        dispatch: 0x100010,
+        branch: 0x100036,
+        cases: [0x100038, 0x100042, 0x10004b, 0x100057],
+        callees: [0x10029d, 0x10029f, 0x1002a1, 0x1002a3],
+    },
+    Gcc {
+        shape: "MSVC: a jae against a register, which sends the register's value away",
+        dispatch: 0x1003a4,
+        branch: 0x1003ca,
+        cases: [0x1003cc, 0x1003d8, 0x1003e1, 0x1003ed],
+        callees: [0x100406, 0x100408, 0x10040a, 0x10040c],
+    },
+];
+
+/// The code `held_jae`'s fifth word names, which its `jae` keeps out of the
+/// table, and the function only it calls.
+const PAST_JAE: (u64, u64) = (0x100400, 0x10040e);
+
+/// Dispatches of `switchflow3_x86_64` that must read no table: three indexes
+/// built from comparisons with no range check, whose table a `default` the
+/// compiler was told is unreachable sizes by the case labels rather than by
+/// the values the index takes; a bound register the loop's latch overwrites, a
+/// check of two registers neither of which is the index, a loop head two
+/// branches enter, a bound register set from an argument, an index that adds
+/// a loaded byte, and an index a branch enters halfway through its computation.
+const UNREAD3: [(&str, u64, [u64; 4]); 9] = [
+    ("index from a cmov and a setae", 0x100091, [0x1002a5, 0x1002a7, 0x1002a9, 0x1002ab]),
+    ("index from a seta, an sbb and a seta", 0x1000ca, [0x1002ad, 0x1002af, 0x1002b1, 0x1002b3]),
+    ("index from a lea of twice a setae and two cmovs", 0x10010b, [0x1002b5, 0x1002b7, 0x1002bb, 0x1002bd]),
+    ("bound register the latch overwrites", 0x10014c, [0x1002bf, 0x1002c1, 0x1002c3, 0x1002c5]),
+    ("check of two registers neither of which is the index", 0x100197, [0x1002c7, 0x1002c9, 0x1002cb, 0x1002cd]),
+    ("loop head two branches enter", 0x1001dd, [0x1002cf, 0x1002d1, 0x1002d3, 0x1002d5]),
+    ("bound register set from an argument", 0x100226, [0x1002d7, 0x1002d9, 0x1002db, 0x1002dd]),
+    ("index that adds a loaded byte", 0x100263, [0x1002df, 0x1002e1, 0x1002e3, 0x1002e5]),
+    ("index a branch enters halfway", 0x100293, [0x1002e7, 0x1002e9, 0x1002eb, 0x1002ed]),
+];
+
+/// A register bound proven constant on every decoded path reads exactly the
+/// cases although another table follows, and a `jae` against it admits one
+/// case fewer than a `ja`.
+#[test]
+fn a_register_bound_reaches_exactly_the_cases() {
+    let idx = index_of("switchflow3_x86_64");
+    let wrong = exact_cases(&idx, &FLOW3);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let (past, callee) = PAST_JAE;
+    assert!(idx.refs_to(past).is_empty(), "the word past the table at {past:#x} is filed");
+    assert!(idx.refs_to(callee).is_empty(), "{callee:#x} is reached");
+}
+
+/// A bound register that is not one constant on every decoded path, a check
+/// of another value, or an index with no range check, reads no table.
+#[test]
+fn a_register_bound_that_varies_or_an_index_with_no_range_check_reads_no_table() {
+    assert_unread(&index_of("switchflow3_x86_64"), &UNREAD3);
+}
