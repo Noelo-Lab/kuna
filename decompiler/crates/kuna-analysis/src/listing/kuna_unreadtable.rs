@@ -4,7 +4,7 @@
 //! [`super::kuna_switchtable`] reads a switch's table only when it can prove the
 //! table's base and length. Where it cannot (a base kept in a caller-saved
 //! register across a call, a base loaded from the GOT or a stack slot, a range
-//! check it does not model, an unchecked float-derived index), the dispatch has
+//! check it does not model, an unchecked loop counter), the dispatch has
 //! no successor and the case bodies are never decoded: every reference they
 //! make is missing, and nothing in the answer said so.
 //!
