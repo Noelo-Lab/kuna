@@ -9450,7 +9450,8 @@ function. `tests/stages/kuna-varargsave.xml` checks two folded functions, the tw
 shapes and the option off. Windows x64 and every other target are untouched.
 
 On AArch64 (AAPCS64, `kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
-language whose image is not Apple's) the prologue has no guard. `va_start`
+language under no Windows compiler spec, whose image is not Apple's) the
+prologue has no guard. `va_start`
 stores the incoming general registers from the first unnamed one to `x7` into
 slots that end at the entry stack pointer (`__gr_top`), `x(k)` at
 `-8*(8-k)`, and, unless the function passes no floating-point argument, the
@@ -9468,9 +9469,12 @@ frame walk also takes a constant through a copy or an extension
 pointer into a saved slot or at either area's top (the entry stack pointer, or
 `__vr_top`) is put to any use but a store into a frame slot outside the areas,
 the `va_list` field it fills (an inline `va_arg` adds `__gr_offs` to `__gr_top`
-and loads through the sum); a call or a return may take a top the body stored
-into such a field, which a register still holds when the first heritage pass
-lists their trial inputs; and the fold is refused when the stack pointer is
+and loads through the sum); a load of such a field may only be stored again or
+handed to a call, as a `va_list` copy is, so a `va_arg` that reloads
+`__gr_top` (at `-O0`, or after passing `ap` to a call) is refused; the body
+must store `__gr_top` into a field, as `va_start` does; a call may take the
+very value the body stored into such a field, and a return a top, since a
+register still holds it when the first heritage pass lists their trial inputs; and the fold is refused when the stack pointer is
 realigned. When it
 matches, the save stores are destroyed, so the unnamed general and vector
 registers are not parameters, and the prototype ends in `...`:

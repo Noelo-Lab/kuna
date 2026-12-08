@@ -72,9 +72,13 @@
 //! as one 16-byte store or two 8-byte halves. The fold destroys those stores. It is refused when a load reads a saved slot,
 //! and when a pointer into a saved slot or at either area's top is put to any
 //! use but a store into a frame slot outside the areas, the `va_list` field it
-//! fills: an inline `va_arg` adds `__gr_offs` to `__gr_top`. A call or a
-//! return may take a top the body stored into such a field as an input, since
-//! a register still holds it when their trial inputs are listed. gcc moves an
+//! fills: an inline `va_arg` adds `__gr_offs` to `__gr_top`. A load of such a
+//! field may only be stored again, or handed to a call (a `va_list` copy): a
+//! `va_arg` that reloads `__gr_top` is refused. The body must store `__gr_top`
+//! into a field, as `va_start` does. A call may take the very value the body
+//! stored into a field, and a return a top, since a register still holds it
+//! when their trial inputs are listed. Windows ARM64 spills all eight
+//! argument registers, so it is excluded with Apple. gcc moves an
 //! immediate into a temporary before it adds it to the stack pointer, so
 //! [`frame`] follows such copies here. Apple images are left alone.
 
@@ -755,6 +759,27 @@ fn vector_part(fd: &Funcdata, vn: VarnodeId, vr: &[Reg]) -> Option<(u32, i64)> {
     Some((j as u32, size as i64))
 }
 
+/// Is every use of `vn`, through copies and pieces, the value a store writes
+/// or an input a call or a return takes? A `va_list` copy loads its fields
+/// and stores them again, in registers a call then lists as trial inputs; a
+/// `va_arg` that reloads `__gr_top` adds `__gr_offs` to it and loads through
+/// the sum.
+fn only_stored(fd: &Funcdata, vn: VarnodeId, depth: usize) -> bool {
+    let Some(v) = fd.vbank().get(vn) else {
+        return false;
+    };
+    v.descend_iter().all(|op| {
+        fd.obank().get(op).is_some_and(|o| match o.code() {
+            OpCode::CPUI_STORE => o.get_in(2) == Some(vn) && o.get_in(1) != Some(vn),
+            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN => o.get_in(0) != Some(vn),
+            OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => {
+                depth > 0 && o.get_out().is_some_and(|out| only_stored(fd, out, depth - 1))
+            }
+            _ => false,
+        })
+    })
+}
+
 /// The entry block and the blocks that follow it in a straight line.
 fn entry_line(fd: &Funcdata) -> Vec<BlockId> {
     let blocks = fd.bblocks_ref();
@@ -778,24 +803,32 @@ fn entry_line(fd: &Funcdata) -> Vec<BlockId> {
 /// saved slot does, and so does a pointer into a saved slot or at an area's
 /// top (`tops`: `__gr_top`, the entry stack pointer, and `__vr_top`) put to
 /// any use but a store into a frame slot outside the areas, the `va_list`
-/// field it fills: an inline `va_arg` adds `__gr_offs` to `__gr_top`. A call
-/// or a return may also take a top the body stored into such a field, as a
-/// register that still holds it: the callee reads through it what the
-/// `va_list` gives it, and a return reads nothing. A realigned stack pointer
-/// refuses the fold, as for System V.
+/// field it fills: an inline `va_arg` adds `__gr_offs` to `__gr_top`. A load
+/// from such a field may only be stored again (a `va_list` copy): a `va_arg`
+/// that reloads `__gr_top` adds `__gr_offs` to it. The body must store
+/// `__gr_top` into a field, as `va_start` does. A call may also take a top
+/// the body stored into a field, as a register that still holds it (the
+/// first heritage pass lists every argument register as a trial input): the
+/// callee reads through it what the `va_list` gives it. A return may take a
+/// top, which it does not read through. A realigned stack pointer refuses the
+/// fold, as for System V.
 fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i64)], tops: &[i64]) -> bool {
     let sp_addr = fd.vbank().get(sp).map(|v| v.get_addr().clone());
     let field_of = |o: &crate::op::PcodeOp| o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single());
-    let stored_tops: Vec<i64> = fr
+    let stored: Vec<(VarnodeId, i64, i64)> = fr
         .uses
         .iter()
         .filter_map(|&(vn, op, slot)| {
             let o = fd.obank().get(op)?;
             let top = fr.values[&vn].single().filter(|t| tops.contains(t))?;
-            (o.code() == OpCode::CPUI_STORE && slot == 2 && field_of(o).is_some_and(|f| !overlaps(f, 8, saved)))
-                .then_some(top)
+            let field = field_of(o).filter(|&f| !overlaps(f, 8, saved))?;
+            (o.code() == OpCode::CPUI_STORE && slot == 2).then_some((vn, top, field))
         })
         .collect();
+    if !stored.iter().any(|&(_, top, _)| top == 0) {
+        return true;
+    }
+    let fields: Vec<(i64, i64)> = stored.iter().map(|&(_, _, f)| (f, f + 8)).collect();
     for &(vn, op, slot) in &fr.uses {
         let Some(o) = fd.obank().get(op) else {
             continue;
@@ -816,6 +849,11 @@ fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i
                 if offsets.wide || offsets.at.iter().any(|&a| overlaps(a, size, saved)) {
                     return true;
                 }
+                if offsets.at.iter().any(|&a| overlaps(a, size, &fields))
+                    && !o.get_out().is_some_and(|out| only_stored(fd, out, 16))
+                {
+                    return true;
+                }
                 continue;
             }
             (OpCode::CPUI_INT_AND, _)
@@ -823,11 +861,12 @@ fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i
             {
                 return true;
             }
-            (OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN, 1..)
-                if offsets.single().is_some_and(|t| stored_tops.contains(&t)) =>
+            (OpCode::CPUI_CALL | OpCode::CPUI_CALLIND, 1..)
+                if offsets.single().is_some_and(|t| stored.iter().any(|&(_, top, _)| top == t)) =>
             {
                 continue;
             }
+            (OpCode::CPUI_RETURN, 1..) if offsets.single().is_some_and(|t| tops.contains(&t)) => continue,
             _ => {}
         }
         if pointed && carries_pointer(fd, o) {

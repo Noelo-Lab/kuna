@@ -1280,8 +1280,9 @@ pub struct ArchContext {
     /// (kuna) `option varargsave`: fold the x86-64 System V variadic
     /// register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub vararg_save: bool,
-    /// (kuna) The language is AArch64's and the image is not Apple's, whose
-    /// variadic arguments go on the stack: `varargsave` folds the AAPCS64
+    /// (kuna) The language is AArch64's, under no Windows compiler spec, and the
+    /// image is not Apple's, whose variadic arguments go on the stack: Windows
+    /// spills all eight argument registers. `varargsave` folds the AAPCS64
     /// register-save prologue there.
     pub vararg_save_aapcs64: bool,
     /// (kuna) The language is x86-64 under a Windows compiler spec, whose
