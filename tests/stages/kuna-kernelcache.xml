@@ -47,7 +47,7 @@
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="KERNELCACHE #1: off leaves the kext and its kernel callee unnamed" min="1" max="1">^  sub_fffffff007007000\(a0,7\);</stringmatch>
+<stringmatch name="KERNELCACHE #1: off leaves the kext and its kernel callee unnamed" min="1" max="1">^  return sub_fffffff007007000\(a0,7\);</stringmatch>
 <stringmatch name="KERNELCACHE #2: the selected kext entry carries its own symbol" min="1" max="1">^void widget_start\(</stringmatch>
 <stringmatch name="KERNELCACHE #3: the kext's direct call into the kernel is bound by name" min="1" max="1">^  kernel_add\(a0,7\);</stringmatch>
 <stringmatch name="KERNELCACHE #4: the kext's __stubs call is named" min="1" max="1">^  kernel_add\(a0,8\);</stringmatch>
