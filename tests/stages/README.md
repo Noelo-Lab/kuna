@@ -1580,3 +1580,12 @@ leading `_Pragma("pack(push, 1)")` and `_Pragma("pack(2)")`, and one ending in
 GNU's zero-length array `char data[0]`, over clang's x86-64 getters for them:
 the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
 `m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
+
+`kuna-importslot.xml` loads a hand-assembled x86-64 PE whose unbound IAT slots
+for `terminate` and `__std_terminate` hold hint/name RVAs that decode as
+`and [rcx],ah` and `xor [rcx],ah`. A call bound through a slot names the slot
+as its callee, and the callee-body probe decoded it, so `passthrough` gave the
+`terminate` thunk a parameter and passed `crash`'s zero to `terminate(0)`. The
+probes skip an import slot now, so both thunks take nothing and the call takes
+nothing (#1 to #3), and `__std_terminate` is no-return (#4). Main fails #1, #3
+and #4.

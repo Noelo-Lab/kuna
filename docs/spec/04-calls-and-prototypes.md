@@ -2807,9 +2807,18 @@ classified:
   named separately because the "written before every terminator" test is a
   conjunction and holds vacuously over an empty list — for every register at
   once. It arises whenever every path closes back onto an address the walk has
-  already visited: a body that is one endless loop, and, in practice, a PE
-  import whose entry address is its IAT slot, so the walk is decoding pointer
-  bytes as instructions. An
+  already visited: a body that is one endless loop. An import's address slot
+  (a PE IAT entry, an ELF GOT or Mach-O bind slot the loaders paint
+  `externref`) is the callee of a call bound through it, but it holds the
+  loader's pointer, so it is never decoded: its probe proves nothing, like a
+  body that does not decode
+  (`decompiler/crates/kuna-decomp/src/infra/architecture.rs (Architecture::kuna_is_import_slot)`).
+  Decoded, an x64 IAT entry still holding its hint/name RVA reads argument
+  registers (RVA `0x2120` is `and [rcx],ah`), which `passthrough` made a
+  parameter of the import's `jmp [slot]` thunk and an argument at each
+  `call [slot]`: `void terminate(unsigned long long a0)` and `terminate(0)`.
+  The return-write, callee-memory, wide-return and `swiftself` probes skip
+  the slot the same way. An
   instruction whose p-code branches inside itself is scored against the set it
   was entered with and credits none of its writes, so a conditionally-executed
   write cannot hide a later read. ARM's conditional execution branches to the

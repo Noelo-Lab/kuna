@@ -1,0 +1,59 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:windows">
+<!--
+    kuna testcase: an import's address slot is never decoded as code.
+
+    Stage:      P4 calls - the callee-body probes
+                (`p4_calls/kuna_calleedeadarg.rs`, `probe_cached`, read by
+                `passthrough`), keyed on
+                `infra/architecture.rs (Architecture::kuna_is_import_slot)`,
+                and the PE no-return list
+                (`kuna-analysis/data/PEFunctionsThatDoNotReturn`).
+
+    importslot_pe_x86_64.exe (hand-assembled, generator
+    importslot_pe_x86_64.py): a call bound through an IAT slot names the
+    slot as its callee. The slots of terminate (0x140002000) and
+    __std_terminate (0x140002018) still hold their hint/name RVAs, whose
+    bytes decode as `and [rcx],ah` and `xor [rcx],ah`, so a probe of the
+    slot said the import reads rcx. passthrough then gave terminate's
+    `jmp [slot]` thunk (0x140001000) a parameter, and gave crash's
+    `call [slot]` (0x140001040) the zero in ecx as an argument. Neither
+    import takes one (#1, #3). __std_terminate does not return, and its
+    thunk (0x140001010) and guarded's call through it (0x140001020) say so
+    (#2, #4).
+
+    Main fails #1, #3 and #4. With __std_terminate listed but the slots
+    still decoded, #1 to #3 fail.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/importslot_pe_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>function bounds 0x140001000 as terminate_thunk</com>
+  <com>load function terminate_thunk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x140001010 as std_thunk</com>
+  <com>load function std_thunk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x140001020 as guarded</com>
+  <com>load function guarded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x140001040 as crash</com>
+  <com>load function crash</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="IMPORTSLOT #1: the terminate thunk takes no parameter" min="1" max="1">^void terminate_thunk\(void\)</stringmatch>
+<stringmatch name="IMPORTSLOT #2: the __std_terminate thunk takes no parameter" min="1" max="1">^void std_thunk\(void\)</stringmatch>
+<stringmatch name="IMPORTSLOT #3: crash calls terminate with no argument" min="1" max="1">^    terminate\(\); // no-return</stringmatch>
+<stringmatch name="IMPORTSLOT #4: guarded ends its path at __std_terminate" min="1" max="1">^    std_thunk\(\); // no-return</stringmatch>
+</decompilertest>

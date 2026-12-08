@@ -3206,7 +3206,11 @@ the range, so the slot read now carries `persist|externref` and `ActionDeindirec
 resolves it against the `FunctionSymbol` the IAT walk already registered at that
 same slot VA — kuna's `Architecture::query_function` keys on the Varnode's own
 address, where upstream indirects through `ExternRefSymbol::refaddr`, so no extra
-symbol is needed. The flow half rides the same gate: `query_function` also carries
+symbol is needed. The callee of a call bound that way is the slot itself, which
+holds data, so no walk of a callee's body decodes it (chapter 04, *Callee-body
+evidence*). The PE list names vcruntime's `__std_terminate` too, which vcruntime
+declares `__declspec(noreturn)` (a kuna divergence). The flow half rides the
+same gate: `query_function` also carries
 the resolved callee's no-return flag onto the prototype it hands `ActionDeindirect`
 (the snapshot in
 `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (Database::build_global_query)`

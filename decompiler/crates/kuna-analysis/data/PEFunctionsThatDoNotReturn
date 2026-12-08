@@ -33,6 +33,9 @@ longjmp
 quick_exit
 RpcRaiseException
 terminate
+# (kuna divergence) vcruntime's noexcept helper: `extern "C"
+# __declspec(noreturn) void __cdecl __std_terminate()` (ehhelpers.cpp).
+std_terminate
 ___raise_securityfailure
 ___report_rangecheckfailure
 ?_Xregex_error@std@@YAXW4error_type@regex_constant@1@@Z
