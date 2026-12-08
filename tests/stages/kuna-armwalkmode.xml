@@ -20,7 +20,7 @@
     Pass 2, the same image, default: the `bl` target keeps the caller's A32
     mode, so the A32 helper returns `a0 + 1`, the `blx` target still decodes
     as Thumb and returns 7, and the entry passes the Thumb result to the A32
-    helper.
+    helper and returns what that helper returns.
 
     Pass 3, `arm_interwork_bl_first_le32` (the two calls swapped), default:
     the A32 helper returns `a0 + 1`.
@@ -75,6 +75,7 @@ c3
 <stringmatch name="ARMWALKMODE #1: off, the A32 helper after the blx target decodes as Thumb" min="1" max="1">halt_missing</stringmatch>
 <stringmatch name="ARMWALKMODE #2: default, the bl target keeps A32 in both call orders" min="2" max="2">return a0 \+ 1;</stringmatch>
 <stringmatch name="ARMWALKMODE #3: default, the blx target decodes as Thumb and returns 7" min="1" max="1">return 7;</stringmatch>
-<stringmatch name="ARMWALKMODE #4: default, the entry passes the Thumb result to the A32 helper" min="1" max="1">sub_2000080\(sub_2000040\(\)\)</stringmatch>
+<stringmatch name="ARMWALKMODE #4: default, the entry passes the Thumb result to the A32 helper and returns its result" min="1" max="1">v1 = sub_2000040\(\);
+return sub_2000080\(v1\);</stringmatch>
 <stringmatch name="ARMWALKMODE #5: default, a pointer-only Thumb function keeps the mode a blx below it wrote" min="1" max="1">v2 \+= sub_10158\(v1\);</stringmatch>
 </decompilertest>
