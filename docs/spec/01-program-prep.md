@@ -10214,10 +10214,20 @@ code names as an address, decoded or not: every pointer-aligned read-only
 address that four bytes of a code section spell (the displacement of `jmp
 *tbl(,%rdi,8)`, a pool word) is collected once, on the first such read
 (`decompiler/crates/kuna-analysis/src/listing/kuna_poolref.rs (code_named)`).
-The walk reads a switch whose operand names its table up to the first word
-that is not code, with no count, and votes that read by the strict rule for
-an unchecked table, so a switch table that runs on into a table of known
-functions stays a switch. The vote (`decompiler/crates/kuna-analysis/src/listing/kuna_calltable.rs
+The walk reads a switch whose operand names its table (non-PIE `jmp
+*tbl(,%rax,8)`, i386 `jmp *tbl(,%eax,4)`) as far as the range check above the
+jump states, found and counted as for a table reached through a register.
+Read up to the first word that is not code, a non-PIE clang `-O2` table of
+nine cases ran on through every table after it, 57 entries. A mask does not
+bound such a table: clang dispatches a loop switch again at the loop's latch,
+and the `and $1` ending the one case body that falls into the latch bounds
+only that path. With no range check the read runs to the first word that is not code, and `switchextent`
+ends it at the function's next table, or before the first entry past the
+first whose slot code names and whose target lies outside the function's
+extent (its entry to the next known entry): the next function's table. The
+read states no count and is voted by the strict rule for an unchecked table,
+so a switch table that runs on into a table of known functions stays a
+switch. The vote (`decompiler/crates/kuna-analysis/src/listing/kuna_calltable.rs
 (is_call_table)`): an indexed call calls every entry; a jump through a
 range-checked table whose distinct targets are 40% or more other functions'
 entries is a table of tail calls; a jump through an unchecked table is one
@@ -11851,7 +11861,18 @@ dispatch `c + 1` cases. A branch taken for the small one leaves it the selectors
 from `c` up, which bounds an unsigned `w`-byte selector at `2^(8w) - c` when that
 is within `jumptablemax` and is no bound otherwise: bash's `cmp
 $0xfffffffb,%r12d; jb default` guards a five-case table indexed by `sel + 5`, and
-reading it as `0xfffffffb + 1` cases ran on into the table after it. The
+reading it as `0xfffffffb + 1` cases ran on into the table after it. When the
+comparison reads the register the table is indexed by (followed up from the
+jump through copies and extensions, with nothing between the comparison and
+its branch writing it), a third evaluation, with the selector equal to the
+constant (a `<` false, a `<=` true, the equality flag set), leaves the constant
+out when the branch takes it: `ja` after `cmp $c` admits `c + 1` cases, and
+`jae`, or a `jb` into the dispatch's block, admits `c`. Read as `c + 1`, a `cmp
+$4; jae default` took the word after its table as a fifth case, the next
+table's first entry or a code address that is no case at all. Where that
+evaluation does not follow, or the comparison reads another value, the check
+admits `c + 1` as before: a check of a field the dispatch block does not index
+by proves no count, and moving it by one would only move a guess. The
 comparison may have its constant on either side and in a temporary of the same
 instruction, which is how AArch64 SLEIGH spells `cmp x8, #6` (`tmp = 6; tmpCY =
 tmp <= x8`). Nothing checks that the comparison is on the selector: the nearest
@@ -11902,9 +11923,8 @@ register the table is indexed by, followed up from the table-address sum through
 copies, extensions and scaling by a constant, and past a call only in a register
 the calling convention preserves; no decoded branch may enter the run
 between the check and the jump; the branch-into-the-block form is not used; and
-the count is exact. The condition is evaluated a third time, with the selector
-equal to the constant (a `<` false, a `<=` true, the equality flag set), so `ja`
-after `cmp $c` admits `c + 1` cases and `jae` admits `c`. Without such a check
+the count is exact: the third evaluation of the condition, with the selector
+equal to the constant, must follow. Without such a check
 only a mask bounds the table. The same rule admits a check past the sixteen
 instructions, up to 128 above the jump in one straight run, which is where clang
 leaves `if (op < 8)`'s and where AArch64 `va_start` code puts the `cmp` of a
@@ -11913,7 +11933,7 @@ selector before such a check and indexes the table by the copy (`mov r10d,ecx;
 cmp ecx,8; jae default; ...; mov ecx,[rdx+r10*4+rvas]`), so a copy made in the
 straight run just above the comparison, with neither register written in
 between, counts as the selector. A check inside the near window is read as
-before, the nearest one counted with the comparison's constant in range.
+before, the nearest one, with no such conditions.
 
 Two more MSVC shapes are crossed the same way. A head that several decoded
 branches enter is crossed when all of them sit in one straight run: every
