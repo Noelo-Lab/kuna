@@ -1525,6 +1525,16 @@ or as a register its body only stores. The wrapper still takes the pointer in
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
 
+`kuna-passthrough-overstated-arm.xml` checks two Cortex-M wrappers of a callee
+whose recovered prototype names four registers, of which its body reads two:
+a tail call and ChibiOS's lock, call, unlock shape. The callee's alignment pad
+is read as a stack argument of a call it makes, and that gives it r2 and r3.
+Its list fills the register file and names registers the body does not take,
+so `passthrough` refused all of it, and both wrappers printed `(void)` with
+`waitS();` once the callee was stated. They now take and pass the two
+registers the callee's body reads, as for a callee that stated nothing, with
+one pass.
+
 `kuna-casp-pairs.xml` and `kuna-casp-pairs-be.xml` check the comparison,
 replacement and observed values of AArch64 doubleword pairs in both byte
 orders, including XZR in either pair.
