@@ -521,7 +521,7 @@ fn with_print_hands_back_the_configured_printer_after_a_render_panic() {
 /// bitfields; 32- and 64-bit ARM use AAPCS's except Apple's arm64 and APCS.
 #[test]
 fn bitfield_convention_follows_the_cspec_and_the_compiler_id() {
-    use crate::dtype::BitfieldConvention::{Aapcs, Msvc, Sysv};
+    use crate::dtype::BitfieldConvention::{Aapcs, Apcs, Msvc, Sysv};
     let mut arch = Architecture::new("x86:LE:64:default:gcc", bare_sleigh());
     arch.set_cspec_xml(
         b"<compiler_spec><data_organization><bitfield_packing><use_MS_convention value=\"true\"/>\
@@ -530,18 +530,29 @@ fn bitfield_convention_follows_the_cspec_and_the_compiler_id() {
     );
     arch.decode_data_organization().unwrap();
     assert_eq!(arch.types.bitfield_convention(), Msvc);
-    for (archid, want) in [
-        ("x86:LE:64:default:gcc", Sysv),
-        ("x86:LE:32:default:windows", Msvc),
-        ("x86:LE:64:default:clangwindows", Msvc),
-        ("ARM:LE:32:v8:default", Aapcs),
-        ("ARM:LE:32:v8:apcs", Sysv),
-        ("ARM:LE:32:v8:windows", Msvc),
-        ("AARCH64:LE:64:v8A:default", Aapcs),
-        ("AARCH64:LE:64:AppleSilicon:default", Sysv),
-        ("MIPS:LE:32:default:default", Sysv),
+    // (archid, convention, convention for an Apple image)
+    for (archid, want, apple) in [
+        ("x86:LE:64:default:gcc", Sysv, Sysv),
+        ("x86:LE:32:default:windows", Msvc, Msvc),
+        ("x86:LE:64:default:clangwindows", Msvc, Msvc),
+        ("ARM:LE:32:v8:default", Aapcs, Apcs),
+        ("ARM:LE:32:v8:apcs", Apcs, Apcs),
+        ("ARM:LE:32:v8:windows", Msvc, Msvc),
+        ("AARCH64:LE:64:v8A:default", Aapcs, Sysv),
+        ("AARCH64:LE:64:AppleSilicon:default", Sysv, Sysv),
+        ("MIPS:LE:32:default:default", Sysv, Sysv),
     ] {
-        assert_eq!(bitfield_convention(archid, Sysv), want, "{archid}");
+        assert_eq!(bitfield_convention(archid, Sysv, false), want, "{archid}");
+        assert_eq!(bitfield_convention(archid, Sysv, true), apple, "{archid} (Apple)");
+        // `load file` decides again from the first answer.
+        assert_eq!(bitfield_convention(archid, want, true), apple, "{archid} (again)");
     }
-    assert_eq!(bitfield_convention("x86:LE:64:default:gcc", Msvc), Msvc);
+    assert_eq!(bitfield_convention("x86:LE:64:default:gcc", Msvc, false), Msvc);
+    // An Apple image read after the factory was finished changes the answer.
+    let mut arch = Architecture::new("AARCH64:LE:64:v8A:default", bare_sleigh());
+    arch.refresh_bitfield_convention();
+    assert_eq!(arch.types.bitfield_convention(), Aapcs);
+    arch.image_apple = true;
+    arch.refresh_bitfield_convention();
+    assert_eq!(arch.types.bitfield_convention(), Sysv);
 }

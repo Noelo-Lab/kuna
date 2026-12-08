@@ -545,6 +545,9 @@ pub enum BitfieldConvention {
     Aapcs,
     /// MSVC (cspec `<use_MS_convention>`, or a Windows compiler id).
     Msvc,
+    /// 32-bit ARM's old APCS (an `:apcs` compiler id, or an Apple image), where
+    /// a bitfield's type does not align it.
+    Apcs,
 }
 
 /// A field within a structure that is not aligned/sized on byte boundaries

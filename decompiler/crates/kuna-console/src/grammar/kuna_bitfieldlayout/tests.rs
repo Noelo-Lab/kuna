@@ -159,26 +159,33 @@ fn a_flexible_array_follows_the_bitfields() {
     assert_eq!(shape(&ct, &["n", "d"]), (4, 4, named(&[("n", 0), ("d", 8)])));
 }
 
-/// MSVC and big-endian targets keep upstream's layout, which has no reading of
-/// an unnamed or zero-width bitfield.
+/// MSVC, 32-bit ARM APCS and big-endian targets keep upstream's layout, which
+/// has no reading of an unnamed or zero-width bitfield.
 #[test]
-fn msvc_and_big_endian_targets_keep_upstream_layout() {
+fn msvc_apcs_and_big_endian_targets_keep_upstream_layout() {
     let msvc = factory(BitfieldConvention::Msvc, false);
+    let apcs = factory(BitfieldConvention::Apcs, false);
     let big = factory(BitfieldConvention::Sysv, false);
     big.set_truncate_big_endian(true);
-    for f in [&msvc, &big] {
+    for f in [&msvc, &apcs, &big] {
         let ct = record(f, "struct X { char a; int4 b : 3; int4 c; };", "X");
         assert_eq!((ct.get_size(), parts(&ct).0[1].offset), (12, 8));
         for decl in ["struct U { char a; int4 : 3; char b; };", "struct Z { char a; int4 : 0; char b; };"] {
             assert!(refusal(f, decl).starts_with("An unnamed or zero-width bitfield is not supported"), "{decl}");
         }
     }
+    // APCS does not align a bitfield by its type: clang's armv7-apple-ios puts
+    // `b` at bit 7, as upstream's run does, where GCC's rule would start it at 8.
+    let ct = record(&apcs, "struct S { char a : 7; char b : 2; char c; };", "S");
+    assert_eq!(bits_of(&ct)[1], ("b".to_string(), 0, 2, 7));
+    let ct = record(&factory(BitfieldConvention::Aapcs, false), "struct S { char a : 7; char b : 2; char c; };", "S");
+    assert_eq!(bits_of(&ct)[1], ("b".to_string(), 1, 1, 0));
 }
 
 /// What C does not allow is refused on every target, where upstream read it.
 #[test]
 fn bitfields_c_does_not_allow_are_refused() {
-    for convention in [BitfieldConvention::Sysv, BitfieldConvention::Msvc] {
+    for convention in [BitfieldConvention::Sysv, BitfieldConvention::Msvc, BitfieldConvention::Apcs] {
         let f = factory(convention, false);
         for (decl, reason) in [
             ("struct A { float4 f : 3; };", "A bitfield must have an integer, bool or enum type"),

@@ -20,8 +20,9 @@
 //! already laid out right keeps the same bitfields. The record is installed
 //! verbatim ([`TypeFactory::set_fields_struct_raw`]).
 //!
-//! A big-endian or MSVC target keeps upstream's layout, and an unnamed or
-//! zero-width bitfield is refused there. On every target a bitfield must have
+//! A big-endian, MSVC or 32-bit ARM APCS target (an `:apcs` compiler id, or
+//! an Apple armv7 image) keeps upstream's layout, and an unnamed or zero-width
+//! bitfield is refused there. Apple's arm64 follows the System V rules. On every target a bitfield must have
 //! an integer, bool or enum type, a width no wider than that type (and at most
 //! 64), and a nonzero width when it is named, as C requires.
 
@@ -79,8 +80,8 @@ impl CParse<'_> {
     /// Check a union's bitfield. A union holds it as a member of its full type,
     /// so one whose bytes, rounded to its type's alignment, are fewer than its
     /// type's is refused, as GCC and Clang give the union that smaller size
-    /// (`union { long long b : 3; }` is 4 bytes on i386). MSVC gives it the
-    /// whole type.
+    /// (`union { long long b : 3; }` is 4 bytes on i386). A target that keeps
+    /// upstream's layout keeps the whole type, as MSVC does.
     pub(super) fn check_union_bitfield(&mut self, decl: &TypeDeclarator, ty: &Datatype) -> KunaResult<()> {
         self.check_bitfield(decl, ty)?;
         if decl.get_identifier().is_empty() {
@@ -89,15 +90,22 @@ impl CParse<'_> {
         let bits = decl.get_num_bits();
         let align = ty.get_alignment().max(1);
         let storage = ((bits + 7) / 8 + align - 1) / align * align;
-        if self.factory.bitfield_convention() != BitfieldConvention::Msvc && storage < ty.get_size() {
+        if !self.keeps_upstream_layout() && storage < ty.get_size() {
             return self.layout_error("A union bitfield that GCC and Clang store in fewer bytes than its type is not supported");
         }
         Ok(())
     }
 
+    /// Does this target keep upstream's bitfield layout: big-endian, MSVC, or
+    /// 32-bit ARM's APCS, none of whose rules are modeled here?
+    fn keeps_upstream_layout(&self) -> bool {
+        matches!(self.factory.bitfield_convention(), BitfieldConvention::Msvc | BitfieldConvention::Apcs)
+            || self.factory.is_big_endian()
+    }
+
     /// Check the bitfields in `declist`, then lay the struct out as GCC and
-    /// Clang do and complete `res`. `None` leaves a big-endian or MSVC target's
-    /// struct to upstream's layout.
+    /// Clang do and complete `res`. `None` leaves a big-endian, MSVC or APCS
+    /// target's struct to upstream's layout.
     pub(super) fn complete_bitfield_struct(
         &mut self,
         res: &Rc<Datatype>,
@@ -125,12 +133,14 @@ impl CParse<'_> {
             types.push(ty);
         }
         let convention = self.factory.bitfield_convention();
-        if convention == BitfieldConvention::Msvc || self.factory.is_big_endian() {
+        if self.keeps_upstream_layout() {
             let unnamed = declist
                 .iter()
                 .any(|decl| decl.get_num_bits() != 0 && (decl.get_num_bits() == ZERO_WIDTH || decl.get_identifier().is_empty()));
             if unnamed {
-                return self.layout_error("An unnamed or zero-width bitfield is not supported on a big-endian or MSVC target");
+                return self.layout_error(
+                    "An unnamed or zero-width bitfield is not supported on a big-endian, MSVC or ARM APCS target",
+                );
             }
             return Ok(None);
         }

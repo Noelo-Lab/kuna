@@ -3035,16 +3035,20 @@ bits between them shares one container over its bytes, at most 8, as upstream's
 run does, so a struct upstream already laid out right keeps the same bitfields.
 The convention is the architecture's
 (`decompiler/crates/kuna-decomp/src/infra/architecture.rs (bitfield_convention)`):
-MSVC for a cspec's `<use_MS_convention>` or a Windows compiler id, AAPCS for 32-
-and 64-bit ARM other than Apple's arm64 and APCS, System V otherwise; gcc 12 and
-clang 14 agree on each. 2,160 generated records (mixed widths, unnamed and
+MSVC for a cspec's `<use_MS_convention>` or a Windows compiler id; on 32-bit
+ARM the old APCS for an `:apcs` compiler id or an Apple image, else AAPCS; on
+64-bit ARM System V for an Apple image (Mach-O, which `load file` records as
+`image_apple` and then decides again) or the `AppleSilicon` language, else
+AAPCS; System V otherwise. gcc 12 and clang 14 agree on each, and clang's
+arm64-apple-macos and arm64-apple-ios lay bitfields out as x86-64 does. 2,160 generated records (mixed widths, unnamed and
 zero-width bitfields of every integer width, `_Bool` and an enum, arrays, nested
 records and unions) match gcc and clang on x86-64, i386 and AArch64, and their
 layouts on MIPS, RISC-V and 32-bit ARM equal those; 160 of them are the unit
-test's corpus. An MSVC or big-endian target keeps upstream's layout (MSVC gives
-each bitfield type its own unit, and the MIPS datatest's declaration is written
-for upstream's big-endian order) and refuses an unnamed or zero-width bitfield,
-which upstream has no reading of. On every target a bitfield must have an
+test's corpus. An MSVC, APCS or big-endian target keeps upstream's layout (MSVC
+gives each bitfield type its own unit, APCS does not align a bitfield by its
+type, and the MIPS datatest's declaration is written for upstream's big-endian
+order) and refuses an unnamed or zero-width bitfield, which upstream has no
+reading of. On every target a bitfield must have an
 integer, `_Bool` or enum type and a width no wider than that type and at most
 64, and only an unnamed one may have width 0, as C requires; upstream read
 `int z : 0` as a whole `int`. A union holds a bitfield as a member of its full
