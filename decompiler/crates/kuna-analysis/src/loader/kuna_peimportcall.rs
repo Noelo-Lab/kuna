@@ -150,7 +150,6 @@ mod tests {
             "?_Xlength_error@std@@YAXPEBD@Z",
             "?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z",
             "_Thrd_exit",
-            "__std_terminate",
             "__report_gsfailure",
         ] {
             assert!(name_matches(want, &exact, &wildcard), "missing {want}");

@@ -67,7 +67,6 @@ ___report_rangecheckfailure
 ?_ReportUnobservedException@details@Concurrency@@YAXXZ
 _Thrd_abort
 _Thrd_exit
-__std_terminate
 __report_gsfailure
 __report_securityfailure
 __report_securityfailureEx

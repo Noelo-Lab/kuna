@@ -3218,10 +3218,12 @@ and x64 manglings msvcp140 exports: `std::_Throw_Cpp_error`,
 `std::_Throw_C_error`, `std::_Xinvalid_argument`, `std::_Xruntime_error`,
 `std::_Xoverflow_error`, the x64 `_Xlength_error` and `_Xout_of_range`,
 `_XGetLastError`, the future and `exception_ptr` rethrows, `_Thrd_exit`,
-`_Thrd_abort`, `__std_terminate`, `__report_gsfailure` and
-`__report_securityfailure[Ex]`. MSVC declares each `[[noreturn]]` or
-`__declspec(noreturn)`; `_amsg_exit` and `_purecall` are not declared so and
-stay out. An ELF
+`_Thrd_abort`, `__report_gsfailure` and `__report_securityfailure[Ex]`. MSVC
+declares each `[[noreturn]]` or `__declspec(noreturn)`; `_amsg_exit` and
+`_purecall` are not declared so and stay out. `__std_terminate` does not
+return either but stays out: an x64 import thunk the list marks no-return
+gains parameters the `passthrough` probe reads from the bytes of its import
+address table slot. An ELF
 image runs no such pass, but a MIPS relocatable object's loader makes import
 slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
