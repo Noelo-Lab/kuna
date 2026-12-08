@@ -9394,7 +9394,7 @@ option off, upstream's refusal applies.
 
 ### (kuna) `varargsave` — the System V and AAPCS64 variadic register-save prologues
 
-(kuna) `varargsave` (default on, x86-64 System V and non-Apple AArch64 only,
+(kuna) `varargsave` (default on, x86-64 System V and AArch64 (not Apple's, not Windows) only,
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargsave.rs (fold)`) folds
 the prologue a variadic function that calls `va_start` opens with. The callee
 stores the argument registers a caller may have filled past the named
@@ -9467,15 +9467,25 @@ the stack pointer through a temporary it copied the immediate into, so here the
 frame walk also takes a constant through a copy or an extension
 (`copied_constant`). The fold is refused when a load reads a saved slot, or a
 pointer into a saved slot or at either area's top (the entry stack pointer, or
-`__vr_top`) is put to any use but a store into a frame slot outside the areas,
-the `va_list` field it fills (an inline `va_arg` adds `__gr_offs` to `__gr_top`
-and loads through the sum); a load of such a field may only be stored again or
-handed to a call, as a `va_list` copy is, so a `va_arg` that reloads
-`__gr_top` (at `-O0`, or after passing `ap` to a call) is refused; the body
-must store `__gr_top` into a field, as `va_start` does; a call may take the
-very value the body stored into such a field, and a return a top, since a
-register still holds it when the first heritage pass lists their trial inputs; and the fold is refused when the stack pointer is
-realigned. When it
+`__vr_top`) is put to any use but one: storing exactly a top into a frame slot
+outside the areas, the `va_list` field it fills (an inline `va_arg` adds
+`__gr_offs` to `__gr_top` and loads through the sum). A pointer into the middle
+of a saved slot is refused wherever it is stored, because the reload of the
+slot it was spilled to is not followed. A load of such a field may only be
+stored again, or passed to a call when the same value is also stored (a
+`va_list` copy), so a `va_arg` that reloads `__gr_top` (at `-O0`, or after
+passing `ap` to a call) is refused. A call that takes a `va_list` and another
+frame address may write that address (a `va_copy` done by a helper), so the
+address's 32 bytes count as fields too and a `va_arg` on them is refused. The
+body must store `__gr_top` into a field, as `va_start` does. Two uses stay
+allowed, because a register still holds the value when the first heritage pass
+lists every argument register as a call's trial input: the very value (the same
+varnode) the body stored into a field may be a call's input, and a top may be
+returned. A top computed again for a call is a real argument, which may read
+through it, and refuses. The fold is also refused when the stack pointer is
+realigned. A `va_list` handed to a callee (`vsink(tag, fmt, ap)`) is not a read
+the body does: the recovered `...` stands for what `va_start` saved, as on
+System V, and the `va_list` field assignments stay as written. When it
 matches, the save stores are destroyed, so the unnamed general and vector
 registers are not parameters, and the prototype ends in `...`:
 `int report(int a0,unsigned char *a1,...)` where it printed eight parameters,
