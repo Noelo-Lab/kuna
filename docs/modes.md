@@ -229,6 +229,13 @@ are inert off their target). These are not, and the invariant test's
   `f ? a / b : c`) then keeps only the high word or returns nothing, where the
   default returns every word.
 
+- **`importtestedarg`** — it passes an undeclared x86-64 import the values its
+  caller loads into argument registers and tests. A compiler also tests a value
+  it does not pass where it sits: GCC tests a flag in `edi` right before
+  `call g_io_error_quark@plt` in Ubuntu's `gio`, and on generated clang -O2
+  callers the rule invents arguments at 36 to 43 of 132 calls. In the preset
+  those invented arguments would be the default output under 500 KiB.
+
 - **`jnicalls`** — the Android native-to-Java call walk. Across 13 real APK
   libraries (C++ JNI code, Flutter, Xamarin) it resolved one Java call, and its
   load-time walk added 8.4% instructions on the ARM Xamarin runtime
@@ -239,7 +246,8 @@ are inert off their target). These are not, and the invariant test's
 These therefore stay manual per-run opt-ins (`--option dwarf_lines on`,
 `--option formatstring full`,
 `--option msvcstrappend on`, `--option bejoin on`, `--option regsigned on`,
-`--option regionedgeorder on`, `--option libgccsigs on`, `--option jnicalls on`)
+`--option regionedgeorder on`, `--option libgccsigs on`, `--option importtestedarg on`,
+`--option jnicalls on`)
 even under `--mode aggressive`; a named `--option` still wins over the preset by
 last-write precedence. For `formatstring` only the `full` loop above is excluded:
 its `static` default reads the same format constants out of the image at load, so

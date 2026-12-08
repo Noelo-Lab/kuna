@@ -8122,7 +8122,9 @@ symbol beside it. One with an FDE or a direct call is still found by those passe
 `.gcc_except_table` LSDA, decode the call-site table, and emit each landing pad as
 an entry; a catch/cleanup block is reached only by the unwinder, so nothing else
 can see it. CFI itself (`DW_CFA_*`) is deliberately not recovered — kuna's own
-frame analysis rebuilds the stack frame from the code.
+frame analysis rebuilds the stack frame from the code. The one exception is a
+stack-pointer offset an FDE states at a function entry strictly inside it, which
+decides the x86 entry alignment there (§3.2, `call_entered`).
 
 **(kuna) FDE interiors are not function starts** (`fdeinterior`, always on,
 DIV-61; `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_fdeinterior.rs`).

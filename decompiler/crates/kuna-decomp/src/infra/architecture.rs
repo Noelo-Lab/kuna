@@ -325,6 +325,10 @@ pub struct Architecture {
     /// of the direct calls in [`Self::litpool_const`], read on first use by
     /// [`crate::kuna_framealign`] and shared with every function.
     pub kuna_call_entries: Rc<std::cell::OnceCell<crate::kuna_framealign::CallEntries>>,
+    /// (kuna) What the image's unwind table states about the stack pointer
+    /// inside a function, which the object bootstrap installs on x86 images
+    /// with an `.eh_frame`; `None` on every other path.
+    pub kuna_stated_stack: Option<crate::kuna_framealign::StatedStack>,
     /// (kuna `poolextents`) Sorted, disjoint `[lo, hi)` word runs of the ARM32
     /// literal pools the analysis tier's Listing proves from trusted
     /// references (`kuna-analysis` `listing/kuna_poolextents.rs`), committed
@@ -725,6 +729,10 @@ pub struct Architecture {
     /// argument registers is an argument in the later one.  See
     /// [`crate::p4_calls::kuna_copiedconst`].
     pub copied_const: bool,
+    /// (kuna) `option importtestedarg`: a register an undeclared import takes
+    /// that the caller also tests is an argument.  See
+    /// [`crate::p4_calls::kuna_importtestedarg`].
+    pub import_tested_arg: bool,
     /// (kuna) `option bejoin`: when a two-register value joins with its high
     /// word in the first register where the ABI puts it there.  Read by
     /// [`crate::p4_calls::kuna_bejoin`] through the `ArchContext` handle.
@@ -2574,6 +2582,7 @@ impl Architecture {
             plt_local: Rc::new(Vec::new()),
             litpool_const: Rc::new(Vec::new()),
             kuna_call_entries: Rc::default(),
+            kuna_stated_stack: None,
             arm_pool_extents: Rc::new(Vec::new()),
             eh_sections: None,
             func_sizes: Rc::new(Vec::new()),
@@ -2677,6 +2686,7 @@ impl Architecture {
             stack_addr_arg_trial: false,
             callee_filled_arg: false, // (kuna) option calleefilledarg; reset_defaults sets the shipped default
             copied_const: false, // (kuna) option copiedconst; reset_defaults sets the shipped default
+            import_tested_arg: false, // (kuna) option importtestedarg; reset_defaults sets the shipped default
             be_join: crate::kuna_bejoin::BeJoinMode::Off, // (kuna) option bejoin; reset_defaults sets the shipped default
             be_join_pass: crate::kuna_bejoinpass::BeJoinPassMode::Off, // (kuna) option bejoinpass; reset_defaults sets the shipped default
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off, // (kuna) option octeoneffects; reset_defaults sets the shipped default
@@ -3072,6 +3082,7 @@ impl Architecture {
         self.ret_split_limit = Some(crate::p8_structure::kuna_retsplitlimit::DEFAULT_LIMIT); // (kuna) GH-1034 default-on: a return block whose split would clone more than 2^20 ops keeps its gotos
         self.stack_addr_arg_trial = false;
         self.copied_const = true; // (kuna) option copiedconst default-on: a constant an undeclared import takes in two argument registers is an argument in the later one
+        self.import_tested_arg = false; // (kuna) option importtestedarg default-off: on x86-64, a call to an undeclared ELF import that recovered no argument keeps the leading registers the caller only tests and passes; a compiler also keeps test-only values there, so it can invent arguments
         self.callee_filled_arg = true; // (kuna) option calleefilledarg default-on: at an objc_msgSend$<sel> selector stub, a definitely-unused argument register the stub writes before reading is no parameter slot, so the positional rule does not end the list there; inert outside Objective-C (0/675)
         self.be_join = crate::kuna_bejoin::BeJoinMode::Callers; // (kuna) option bejoin default `callers` (#904): a big-endian or AVR pair joins high word first, as the ABI returns it, only where the instructions prove one wide value (a sign or zero extension, a product's halves made apart, two adjacent loads, a proven callee's pair) or a caller reads the second register after the call; `evidence` drops the callers, `on` is the instruction-shape guess, which also reads an int over the high half of a 64-bit temporary as that long long
         self.octeon_effects = crate::kuna_octeoneffects::OcteonEffectsMode::Atomic; // (kuna) option octeoneffects default `atomic` (0/675)
@@ -3862,6 +3873,8 @@ impl Architecture {
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;
         ctx.copied_const = self.copied_const && crate::p4_calls::kuna_copiedconst::applies_to(&self.archid);
+        ctx.import_tested_arg =
+            self.import_tested_arg && crate::p4_calls::kuna_importtestedarg::applies_to(&self.archid);
         ctx.frame_record_kept = self.archid.starts_with("AARCH64:");
         // (kuna) carry the big-endian pair-order gate so `kuna_bejoin` reaches
         // `option bejoin` via `glb`.
@@ -4173,6 +4186,7 @@ impl Architecture {
         ctx.dynreloc_const = Rc::clone(&self.dynreloc_const);
         ctx.litpool_const = Rc::clone(&self.litpool_const);
         ctx.kuna_call_entries = Rc::clone(&self.kuna_call_entries);
+        ctx.kuna_stated_stack = self.kuna_stated_stack.clone();
         ctx.func_sizes = Rc::clone(&self.func_sizes);
         // Carry the data-type-splitting toggle bits (C++ `glb->split_datatype_config`)
         // so `SplitDatatype` / `RuleSplit{Copy,Load,Store}` reach them per function.
@@ -4216,8 +4230,7 @@ impl Architecture {
                 ctx.callee_protos
                     .iter()
                     .filter_map(|(space_index, offset, pieces)| {
-                        self.explicit_or_named_model(Some((*space_index, *offset)), &pieces.name)
-                            .or_else(|| self.declared_proto_models_at.get(&(*space_index, *offset)))
+                        self.declared_model_keyed((*space_index, *offset), &pieces.name)
                             .map(|m| (*space_index, *offset, Rc::clone(m)))
                     })
                     .collect()
@@ -5506,6 +5519,16 @@ impl Architecture {
             }
             self.declared_proto_models_at.insert((space.get_index(), addr.get_offset()), model);
         }
+    }
+
+    /// The convention the function at `addr`, declared as `name`, was declared
+    /// under, as a caller's `ActionDefaultParams` takes it, or `None`.
+    pub fn declared_model_at(&self, addr: &Address, name: &str) -> Option<&Rc<ProtoModel>> {
+        self.declared_model_keyed((addr.get_space()?.get_index(), addr.get_offset()), name)
+    }
+
+    fn declared_model_keyed(&self, key: (int4, uintb), name: &str) -> Option<&Rc<ProtoModel>> {
+        self.explicit_or_named_model(Some(key), name).or_else(|| self.declared_proto_models_at.get(&key))
     }
 
     fn explicit_or_named_model(&self, key: Option<(int4, uintb)>, name: &str) -> Option<&Rc<ProtoModel>> {

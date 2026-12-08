@@ -786,6 +786,12 @@ pub struct Funcdata {
     /// (kuna `calleereadarg`) The CALL ops set up as variadic calls, recorded
     /// before heritage whatever `passthrough` decides.
     kuna_readarg_vararg_calls: Vec<crate::context::OpId>,
+    /// (kuna `importtestedarg`) Each value a finalized call was offered in a
+    /// trial slot, with that call, whether or not the call kept it.
+    kuna_offered_args: crate::kuna_fasthash::FxHashMap<VarnodeId, Vec<OpId>>,
+    /// (kuna `calloverlap`) The calls to an ELF import whose float result only
+    /// the import clause of the output guard connected.
+    kuna_import_float_reads: Vec<OpId>,
     /// (kuna `passthrough`) Is this function itself variadic -- does its entry
     /// block read the return register, which carries no argument, before it
     /// writes it (`test %al,%al` in a SysV register-save prologue)?
@@ -1111,6 +1117,8 @@ impl Funcdata {
             kuna_passthrough_stack_arg_calls: Vec::new(),
             kuna_msvc_byval_sites: Vec::new(),
             kuna_readarg_vararg_calls: Vec::new(),
+            kuna_offered_args: Default::default(),
+            kuna_import_float_reads: Vec::new(),
             kuna_passthrough_variadic: false,
             kuna_entry_reads: None,
             kuna_moved_back_returns: Vec::new(),
@@ -2275,6 +2283,33 @@ impl Funcdata {
     /// (kuna `calleereadarg`) The CALL ops set up as variadic calls.
     pub fn kuna_readarg_vararg_calls(&self) -> &[crate::context::OpId] {
         &self.kuna_readarg_vararg_calls
+    }
+
+    /// (kuna `importtestedarg`) Record that call `op` was offered `vns` in its
+    /// trial slots.
+    pub fn kuna_note_offered_args(&mut self, op: OpId, vns: impl IntoIterator<Item = VarnodeId>) {
+        for v in vns {
+            self.kuna_offered_args.entry(v).or_default().push(op);
+        }
+    }
+
+    /// (kuna `importtestedarg`) Was `vn` offered to a finalized call other than `op`?
+    pub fn kuna_offered_elsewhere(&self, vn: VarnodeId, op: OpId) -> bool {
+        self.kuna_offered_args.get(&vn).is_some_and(|ops| ops.iter().any(|&o| o != op))
+    }
+
+    /// (kuna `calloverlap`) Record that only the import clause of the output
+    /// guard connected the float result of call `op`.
+    pub fn kuna_note_import_float_read(&mut self, op: OpId) {
+        if !self.kuna_import_float_reads.contains(&op) {
+            self.kuna_import_float_reads.push(op);
+        }
+    }
+
+    /// (kuna `calloverlap`) Did only the import clause of the output guard
+    /// connect the float result of call `op`?
+    pub fn kuna_import_float_read(&self, op: OpId) -> bool {
+        self.kuna_import_float_reads.contains(&op)
     }
 
     /// (kuna `passthrough`) Record whether this function is itself variadic.
@@ -5196,6 +5231,8 @@ impl Funcdata {
         self.kuna_passthrough_stack_arg_calls.clear();
         self.kuna_msvc_byval_sites.clear();
         self.kuna_readarg_vararg_calls.clear();
+        self.kuna_offered_args.clear();
+        self.kuna_import_float_reads.clear();
         self.kuna_passthrough_variadic = false;
         self.kuna_entry_reads = None;
         self.kuna_moved_back_returns.clear();

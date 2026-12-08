@@ -1924,9 +1924,36 @@ that machinery.
   RETURN`, extrapop 0x18), and it has to be a multiple of 4 and at most 0x404.
   A direct call inside the callee moves the stack pointer by that callee's own
   proven extrapop, read the same way three levels down; a call to a function
-  the image names as not returning ends the path. Any other call (an indirect
-  or import call, a callee the walk cannot settle) leaves the stack pointer
-  bounded but unplaced, so the callee's returns are then proven only by
+  the image names as not returning ends the path. A call through an import's
+  address-table slot (`call [slot]`, which i386 SLEIGH lifts as a copy out of
+  the slot rather than a load) moves it by what the import's declaration pops
+  (`kuna_calleepurge.rs (declared_import_pop)`): the pop of the convention it
+  names when that convention fixes one (`__cdecl`, which C runtime imports and
+  MSVC-mangled `__cdecl` names carry), or the size of its declared parameter
+  list under a convention that leaves the pop to the callee (`__stdcall`,
+  `__thiscall`, `__fastcall`). A variadic `__cdecl` import pops what
+  `__cdecl` fixes. A declaration states nothing when it names no convention,
+  when a callee-pops convention meets an open `...` tail, or when it has a
+  floating-point parameter that the spec places in a register: MSVC's
+  `__fastcall` passes floats on the stack, but `x86win.cspec` gives them ECX
+  and EDX. Without this, a destructor that frees through `operator
+  delete` stays unsettled, so every method that calls it keeps the solver's
+  guesses for all of its calls (see `every_pop_settled` below). In an MSVC
+  `__thiscall` method under an SEH frame whose helpers end in `ret 8`, those
+  guesses drop the stack parameters, read them from the SEH state slot, and
+  restore `fs:[0]` from the wrong slot (GH-2121,
+  `tests/stages/kuna-sehthiscall.xml`). A declaration does not prove that
+  the import returns. An MSVC STL thrower that no no-return list names, such
+  as `std::_Throw_C_error`, leaves its argument on the stack, so a walk that
+  continues past it reaches the return 4 bytes low. The walk marks each path
+  that took a pop from a declaration. If such a path reaches a return with
+  the stack pointer off its entry value, or climbs above that value, the
+  declaration is refuted, and the walk is redone with every declared pop left
+  unknown, as before declarations were read. The callee is not marked a stack
+  mover, whose register writes would unsettle every framed caller. Any other
+  call (an indirect call, an
+  import whose declaration states no pop, a callee the walk cannot settle)
+  leaves the stack pointer bounded but unplaced, so the callee's returns are then proven only by
   restoring it from a frame pointer the callee set itself (`mov esp,ebp`,
   `leave`). Where none restores it, the `RET`'s own constant still states
   the extrapop under `option retpop on` (default off): the *return
@@ -3137,6 +3164,11 @@ classified:
   leave. Only this rule's question changes; the dead-argument veto and every
   other reader of the walk see every push as a read. `off` counts every push
   again.
+- **Tested import argument** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_importtestedarg.rs (capture)`,
+  `importtestedarg`, x86-64, default off): an import's PLT stub has no body to
+  read, so a call to an undeclared import whose list came out empty takes the
+  leading argument registers the caller loads, tests and passes (§4.4). It can
+  invent arguments, since a compiler also tests a value where it sits.
 - **Callee-read float argument** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleefloatreads.rs (read_width)`, always on):
   the callee-read argument rule above leaves floating-point registers alone, and
   this rule takes them on narrower evidence. A trial at the low end of a model
@@ -9466,6 +9498,76 @@ callee whose declared prototype fixes every argument and a call with an entry
 before the candidate the positional rules drop keep upstream's answer. With the
 option off, upstream's refusal applies.
 
+### (kuna) `importtestedarg` — an argument an undeclared import takes that the caller also tests
+
+(kuna) `importtestedarg` (default off; x86-64 only, inert elsewhere,
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_importtestedarg.rs (extend_pending)`)
+keeps the arguments of a call to an ELF import with no declared prototype when
+the caller also tests them. gcc -O2 findutils `pred_newer` loads the two
+`tv_sec` fields into `rdi` and `rsi`, compares them, and on the unequal path
+calls `difftime@plt`. `onlyOpUse` refuses both trials, since a `CBRANCH` reads
+the values too, and with nothing active behind them they end the list:
+`difftime()`. For an in-image callee the body answers (*Callee-read argument*,
+`calleearitybody`), but a PLT stub is one jump through the GOT and reads
+nothing, and with no declared prototype nothing else speaks for the import.
+
+The caller's code is the only evidence left, and it does not prove the value
+is passed. A compiler calls an import through a stub it cannot see past, so a
+value it wrote into an argument register is passed or is a leftover whose last
+use came before the call, and a leftover that was only tested looks the same
+as an argument that was also tested. GCC tests a global flag in the first
+argument register, `mov flag(%rip),%edi; test %edi,%edi`, right before `call
+g_io_error_quark@plt` (Ubuntu 22.04 `/usr/bin/gio`) and `call
+BIO_ADDR_new@plt` (`/usr/bin/openssl`), and clang compares a value it loaded
+over its dead pointer register, `mov (%rdi),%rdi`, before `call rand@plt`; all
+three callees take no argument. So the option is off by default. Turned on, at
+a direct `CALL` whose callee is in `Architecture::loader_call_imports`, with no
+locked input and no `...`, whose input list came out empty once every other
+rule settled it, the leading run of general register trials is kept while each
+trial:
+
+* was refused by the scoring although `ancestor_op_use` accepted a value the
+  caller wrote, and is not an earlier call's output left where that call put
+  it (a result the caller moved there counts as written);
+* was made, through copies, extensions, truncations and merges, from values
+  the caller computed or loaded: not its own incoming register, a constant or a
+  register a call left alone (an `INDIRECT`). A copy out of memory, a global or
+  a frame slot a callee filled through a pointer (`DH_get0_pqg(dh,&p,..);
+  if (p) BN_num_bits(p)`), is a load and counts;
+* reaches, from those values forward through comparisons, flag arithmetic,
+  integer arithmetic, extensions, copies and merges, nothing but this call's
+  slot and the condition of at least one branch: no store, load, other call,
+  return or other argument slot, no persistent or address-tied storage, and no
+  call settled earlier was offered it (`Funcdata::kuna_note_offered_args`, filed
+  as each call's inputs are set). The last makes the answer independent of the
+  order calls are settled in: a value loaded into `rdi` that one path passes to
+  one import and another path to another proves neither.
+
+The capture runs while the call's trials are built
+(`kuna_importtestedarg::capture`, beside the callee-read capture), and the
+extension after the other pending extensions and before `passthrough`
+(`coreaction_protos.rs`), only on a list still empty, so no run of inactive
+slots the positional rules count is shortened. Extending a list that already
+has arguments was measured and rejected: over decbench x86-64 O0, O2 and
+O2-noinline it gained 25 arguments and invented 16, as a loop bound GCC left in
+`rdx` (`lea 0x80(%rsp),%rdx` bounding a fill loop) read as a third argument of
+`signal`. Measured against DWARF and header prototypes, the empty-list rule
+restores 56 arguments at 52 calls over that corpus (696 binaries, 207,136
+functions, all GCC 11) and invents none, but over generated clang-12 and
+clang-14 -O2 callers that test more loaded values than they pass it invents
+arguments at 36 to 43 of 132 calls per build (`imp0(v1)` for `long
+imp0(void)`), and on the
+Ubuntu binaries above it invents the arguments shown. Calls to declared imports
+never change.
+
+The rule serves x86-64 only (`kuna_importtestedarg.rs (applies_to)`, read when
+the architecture builds its context): on AArch64 and ARM compilers allocate a
+test-only value from `x0` and `r0` up, where it would invent more. A call
+through a `-fno-plt` GOT slot (`call *elapsed@GOTPCREL(%rip)`) is a `CALLIND`
+and is left alone, as is the caller's own incoming register forwarded untouched
+(`passthrough`'s), a value also stored, returned or passed elsewhere, and a
+register behind a gap. With the option off, upstream's refusal applies.
+
 ### (kuna) `varargsave` — the System V variadic register-save prologue
 
 (kuna) `varargsave` (default on, x86-64 System V only,
@@ -11577,7 +11679,13 @@ tail-calling a complex-double `cboth`, recovered as a 16-byte join, returns
 float holds a float, and a call that writes more of the register than its
 callee returns says nothing (`kuna_voidret.rs (wider_than_return)`): `q0`, read
 whole after a call that returns a `double` in `d0`, is the caller keeping the
-register. Each of these filed a function whose redo printed the same float
+register. Nor does a read of an x86-64 ELF import's result that only the
+import case of `calloverlap`'s output guard connects
+(`Funcdata::kuna_import_float_read`, chapter 03): without that case the read
+was unassigned and filed nothing, and the stub's float is what its callers
+read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps the bits
+of `sqlite3_value_double`'s result, no longer turns the stub `void` for every
+other caller. Each of these filed a function whose redo printed the same float
 again. On AArch64 glibc libm, 19 such redos, one of them the 1-second
 `__kernel_standard`, made `decompile-all` 10 to 17% slower once doubles stopped
 returning `q0` (`kuna_zerofillreturn.rs`).

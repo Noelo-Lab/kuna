@@ -2944,6 +2944,45 @@ there, so `kuna decompile --json` of an entry stays byte-identical to its
 `--define-function` at the address registers an entry there before the
 question is asked, which is how a caller says the fragment is meant.
 
+(kuna #2122) The inventory is the one the decompiling load holds, and a load
+that skips discovery for latency holds fewer entries than `kuna functions`
+lists. The text `decompile` leaves out the non-x86-64 discovery bundle, and an
+address selection turns `fast_funcdisc` off, which in `--mode fast` drops the
+discovery walk entirely. The entry in front then reached over functions that
+load never found, so a function `kuna functions` lists was called interior to
+the one before it, at an offset equal to that one's size. The owner is kept only
+while its own flow may reach the selection
+(`decompiler/crates/kuna-console/src/engine/kuna_interiorflow.rs (ConsoleProgram::selection_owners)`,
+used by both `function containing` and `selections`). The flow runs from the
+owner's entry through jumps and fall-throughs, with calls returning. A jump to
+another entry ends the path. An x86 jump through a table at a fixed address
+reaches every table word that names code, and the table's own bytes count as
+reached. A jump through one fixed word that names no code (an import slot) ends
+the path. A word an instruction loads from code within 4 KiB after itself (an
+ARM literal pool, read as a fixed memory operand or a `LOAD` of a constant
+address) counts as reached. Code the unwinder enters through a table, and a
+block the owner only calls into, is reached by no jump, so the owner is also
+kept while the image states a body for it that holds the selection: a sized
+function symbol (`Architecture::func_sizes`), or the single-function
+`.eh_frame` FDE, `.pdata` record or Go `pclntab` extent that starts at the
+entry (`Architecture::kuna_function_bodies`). An owner the image states no
+body for is kept whenever the image carries landing-pad tables
+(`.gcc_except_table`, `.ARM.extab`, `__gcc_except_tab`), since a pad may sit
+anywhere in its extent. On a 4-byte address space it is kept too when its flow
+stores to `fs:[0]`, or when a call in its first 0x40
+bytes reaches a helper whose straight-line start does (`__SEH_prolog4`,
+`__EH_prolog3`): the function installs an i386 exception frame, whose handlers
+may sit anywhere in its extent. When none of this holds and every instruction
+reached ends at or before the selection, the owner is dropped and no note is
+printed. Another computed jump, bytes that do not decode, or more than 8,192
+instructions keep the owner, so the check only removes notes and never names a
+different function. An x64 filter or catch funclet is a function of its own:
+its parent's `.pdata` record does not hold it. What remains is still a claim about
+the decompiling load. A function that load did not find and that
+the owner reaches by a jump reads as part of the owner, as that load decompiles
+it. An address that no entry of the load covers draws no note, even where `kuna
+functions` lists a function around it.
+
 (kuna) **The C the assertion plane accepts is the C it prints.** Six directives
 carry a C declaration, and every one of them goes through the console's
 C-declaration grammar (`decompiler/crates/kuna-console/src/grammar.rs (CParse)`),
