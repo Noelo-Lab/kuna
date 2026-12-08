@@ -209,18 +209,9 @@ const SELECTION_CALLEES_MAX: usize = 64;
 /// more ([`SELECTION_ROUNDS`]).
 pub(crate) fn decide_selection(prog: &mut ConsoleProgram, mut plan: CustomRegPlan, targets: &[FunctionEntry]) -> bool {
     let selected: BTreeSet<u64> = targets.iter().map(|t| t.addr.get_offset()).collect();
-    let callees: BTreeSet<u64> = prog
-        .arch()
-        .kuna_custom_reg_calls
-        .iter()
-        .filter(|(callee, sites)| {
-            !selected.contains(callee)
-                && plan.sites.contains_key(callee)
-                && sites.iter().any(|(caller, _)| selected.contains(caller))
-        })
-        .map(|(&callee, _)| callee)
-        .take(SELECTION_CALLEES_MAX)
-        .collect();
+    let callees = selection_callees(&prog.arch().kuna_custom_reg_calls, &selected, |callee| {
+        plan.sites.contains_key(&callee)
+    });
     let entries: Vec<FunctionEntry> = prog
         .function_entries_canonical()
         .into_iter()
@@ -248,6 +239,26 @@ pub(crate) fn decide_selection(prog: &mut ConsoleProgram, mut plan: CustomRegPla
         install(prog, &keys);
     }
     !keys.is_empty()
+}
+
+/// (a selection) The direct callees of the `selected` functions their printed
+/// calls name (`calls`, per callee the `(caller, site)` pairs), that `listed`
+/// accepts and that are not selected themselves: the lowest
+/// [`SELECTION_CALLEES_MAX`] by address, so the choice, and every decision and
+/// call that follows from it, does not depend on the map's iteration order.
+fn selection_callees<S: std::hash::BuildHasher>(
+    calls: &std::collections::HashMap<u64, BTreeSet<(u64, u64)>, S>,
+    selected: &BTreeSet<u64>,
+    listed: impl Fn(u64) -> bool,
+) -> BTreeSet<u64> {
+    let qualifying: BTreeSet<u64> = calls
+        .iter()
+        .filter(|(&callee, sites)| {
+            !selected.contains(&callee) && listed(callee) && sites.iter().any(|(caller, _)| selected.contains(caller))
+        })
+        .map(|(&callee, _)| callee)
+        .collect();
+    qualifying.into_iter().take(SELECTION_CALLEES_MAX).collect()
 }
 
 /// (a selection, `usercall`) The decisions a selection makes: the second
@@ -681,4 +692,30 @@ fn scan_caller(
         expected = Some(at.wrapping_add(insn.len));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::hash_map::RandomState;
+    use std::collections::HashMap;
+
+    /// More callees qualify than the cap: every map, each with its own randomly
+    /// keyed hasher and so its own iteration order, gives the same lowest ones.
+    #[test]
+    fn selection_callees_take_the_lowest_whatever_the_map_order() {
+        let selected: BTreeSet<u64> = [0x1000, 0x2000].into_iter().collect();
+        let want: BTreeSet<u64> = (0..SELECTION_CALLEES_MAX as u64).map(|i| 0x5000 + 0x10 * i).collect();
+        for _ in 0..16 {
+            let mut calls: HashMap<u64, BTreeSet<(u64, u64)>, RandomState> = HashMap::with_hasher(RandomState::new());
+            for i in 0..3 * SELECTION_CALLEES_MAX as u64 {
+                calls.insert(0x5000 + 0x10 * i, [(0x1000 + 0x1000 * (i % 2), 0x1004 + i)].into_iter().collect());
+            }
+            // Not called from the selection, selected itself, or not listed.
+            calls.insert(0x10, [(0x3000, 0x3004)].into_iter().collect());
+            calls.insert(0x2000, [(0x1000, 0x1008)].into_iter().collect());
+            calls.insert(0x20, [(0x1000, 0x100c)].into_iter().collect());
+            assert_eq!(selection_callees(&calls, &selected, |callee| callee != 0x20), want);
+        }
+    }
 }

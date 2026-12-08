@@ -1561,6 +1561,30 @@ pub(crate) fn custom_value(value: &str) -> Option<&'static str> {
     ["custom", "usercall"].into_iter().find(|v| value.trim().eq_ignore_ascii_case(v))
 }
 
+/// (kuna `calleereginputs custom`, `usercall`) Can the value act on `binary`
+/// once it is loaded (`custom_applies`): an x86-32 Windows language `target`
+/// names, or with none, a 32-bit x86 PE or COFF image? Elsewhere naming the
+/// value must change nothing. An image this cannot read counts, so the load
+/// decides.
+pub(crate) fn custom_may_apply(binary: &str, slice: Option<&str>, target: Option<&str>) -> bool {
+    if let Some(id) = target.and_then(kuna_analysis::loadimage_object::explicit_language_target) {
+        if id.contains(':') {
+            // A language id names its compiler spec last; with none the load picks it.
+            return id.starts_with("x86:LE:32:")
+                && (id.split(':').count() < 5 || kuna_decomp::kuna_fastfailnoreturn::archid_is_windows(id));
+        }
+    }
+    let pref = kuna_analysis::loader::macho_fat::slice_pref(slice, target);
+    let Ok(bytes) = crate::image::image_bytes(binary, pref) else { return true };
+    match object::File::parse(&*bytes) {
+        Ok(file) => {
+            file.architecture() == object::Architecture::I386
+                && matches!(file.format(), object::BinaryFormat::Pe | object::BinaryFormat::Coff)
+        }
+        Err(_) => true,
+    }
+}
+
 /// [`decompile_entries`] for a run that selects its targets (`kuna decompile`,
 /// a narrowed `decompile-all`).
 pub(crate) fn decompile_selected(
@@ -3396,12 +3420,14 @@ pub(crate) fn parse_args_with_filters(
         mode_and_options_for_binary(mode.as_deref(), &binary, options)?;
     options = merged;
     // (kuna `calleereginputs custom`, `usercall`) Deciding a selection takes
-    // the preset's whole inventory: its call graph must list every caller.
+    // the preset's whole inventory: its call graph must list every caller. Only
+    // on an image the value can act on.
     let custom = options
         .iter()
         .rev()
         .find(|(name, _)| name == "calleereginputs")
-        .is_some_and(|(_, value)| custom_value(value).is_some());
+        .is_some_and(|(_, value)| custom_value(value).is_some())
+        && custom_may_apply(&binary, slice.as_deref(), target.as_deref());
     if names.is_none() && !addrs.is_empty() && !explicit_fast_funcdisc && apply_rust_signatures.is_none() && !custom {
         options.push(("fast_funcdisc".into(), "off".into()));
     }

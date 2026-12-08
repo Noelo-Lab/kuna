@@ -295,6 +295,21 @@ fn usercall_decides_a_selected_caller_and_its_callees() {
     assert!(ok && text.contains("int sub_401020(int a0,int a1)"), "selected callee:\n{text}");
 }
 
+/// Off x86-32 Windows the value is inert, so naming it changes nothing: the
+/// text surface still takes `--raw`, and prints what it prints without it.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn naming_custom_off_target_changes_nothing() {
+    let fixture = common::fixture("passthrough_bodyreads_x86_64");
+    let (without, stderr, ok) = run(&["decompile", &fixture, "mix", "--raw"]);
+    assert!(ok, "--raw:\n{stderr}");
+    for value in ["custom", "usercall"] {
+        let (with, stderr, ok) = run(&["decompile", &fixture, "mix", "--raw", "--option", "calleereginputs", value]);
+        assert!(ok, "{value}: --raw refused off target:\n{stderr}");
+        assert_eq!(with, without, "{value}: output changed off target");
+    }
+}
+
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn usercall_leaves_a_borland_image_to_custom() {

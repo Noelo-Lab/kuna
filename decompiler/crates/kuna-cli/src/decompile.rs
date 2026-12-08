@@ -1164,12 +1164,14 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
     }
 
     // (kuna `calleereginputs custom`, `usercall`) The decision reads the call
-    // graph the in-process driver holds, so the text surface takes it too.
+    // graph the in-process driver holds, so the text surface takes it too, on
+    // an image the value can act on.
     let custom = options
         .iter()
         .rev()
         .find(|(name, _)| name == "calleereginputs")
-        .and_then(|(_, value)| decompile_all::custom_value(value));
+        .and_then(|(_, value)| decompile_all::custom_value(value))
+        .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
     if json || apply_rust_signatures.is_some() || custom.is_some() {
         if !json && record_flag.is_some() {
             return Err("--omit and --no-vars require --json".into());
