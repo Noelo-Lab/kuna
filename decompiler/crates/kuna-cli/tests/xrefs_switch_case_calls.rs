@@ -150,7 +150,8 @@ fn a_register_bound_reaches_the_case_callees() {
 /// range check on the way into a loop the dispatch heads, and a table base set
 /// ahead of the loop give the case callees their dispatcher; a second check of
 /// a value computed from the index or read from memory, and a base another
-/// decoded path sets differently or a call may change, give none.
+/// decoded path sets differently or a call may change, and a check wider
+/// than a table another table follows, give none.
 #[test]
 fn a_check_or_a_base_on_the_way_into_a_loop_reaches_the_case_callees() {
     let binary = common::fixture("switchflow4_x86_64");
@@ -161,7 +162,7 @@ fn a_check_or_a_base_on_the_way_into_a_loop_reaches_the_case_callees() {
             assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
         }
     }
-    for callee in ["t_d_0", "t_d_1", "t_m_0", "t_w_0", "t_y_0"] {
+    for callee in ["t_d_0", "t_d_1", "t_m_0", "t_w_0", "t_y_0", "t_s_0", "t_p_0"] {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");
     }
 }

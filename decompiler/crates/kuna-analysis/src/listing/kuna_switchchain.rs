@@ -40,6 +40,13 @@
 //!   entry for each. Code only the table reaches can only bring more values.
 //!   A check of a copy, of memory, or of the index a second time gives no
 //!   bound.
+//! - A check wider than the case labels is not a table's length when the
+//!   `default` is unreachable: the compiler then sizes the table by the
+//!   labels, and the last entries read belong to whatever follows. Either
+//!   rule's table is therefore read only when every entry is code in the
+//!   dispatching function, between the known entries around it, and no other
+//!   table the function dispatches through starts inside it
+//!   ([`super::kuna_switchtable::Reach::within`]).
 
 use std::rc::Rc;
 

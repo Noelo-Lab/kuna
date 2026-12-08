@@ -226,6 +226,11 @@ pub(super) struct Reach<'a> {
     /// path into the dispatch is decoded but those only an unread table
     /// reaches, so a range check against a register is read.
     pub drained: bool,
+    /// (kuna `switchchain`) Whether a table read from `from`, given
+    /// `(from, table, end, targets)`, stays inside its function: every target
+    /// lies between the known entry at or below `from` and the next one, and
+    /// no other table the function dispatches through starts before `end`.
+    pub within: Option<&'a dyn Fn(u64, u64, u64, &[u64]) -> bool>,
 }
 
 impl Reach<'_> {
@@ -309,6 +314,24 @@ pub(super) fn register_targets(
     // Read only now, on a jump that really does index a table: without the
     // switch's own case count there is nothing to stop the scan at the end of
     // it, and a delta table's neighbour reads as more cases.
+    let stride = match shape {
+        Shape::Delta { .. } => 4,
+        Shape::Pointer { .. } => u64::from(pool.ptr_width()),
+        Shape::Relative { width, .. } => u64::from(width),
+    };
+    let table = match shape {
+        Shape::Delta { table, .. } | Shape::Pointer { table } | Shape::Relative { table, .. } => table,
+    };
+    // (kuna `switchchain`) A check above a switch whose `default` is
+    // unreachable can admit more values than the table holds, which the
+    // compiler sized by the case labels: the read then runs into whatever
+    // follows. A table read through a base or a check found on the way into a
+    // loop must therefore target only its own function's code, and no other
+    // table of that function may start inside it.
+    let ends_clear = |cases: &[u64], n: usize| {
+        let end = (n as u64).checked_mul(stride).and_then(|len| table.checked_add(len));
+        end.is_some_and(|end| reach.within.is_some_and(|within| within(from, table, end, cases)))
+    };
     let read = |limit: usize| {
         let cases = match shape {
             Shape::Delta { table, base } => delta_targets(table, base, from, pool, exec, Some(limit), max_entries),
@@ -318,8 +341,9 @@ pub(super) fn register_targets(
             }
         };
         // (kuna `switchchain`) A base from the paths into a loop is believed
-        // only for a table that is code throughout.
-        if based && cases.len() != limit { Vec::new() } else { cases }
+        // only for a table that is code throughout and ends where nothing
+        // else does.
+        if based && !(cases.len() == limit && ends_clear(&cases, limit)) { Vec::new() } else { cases }
     };
     // A masked index bounds the table whatever the nearest check compares:
     // clang guards `switch (x & 3)` under `if (y <= 200)` with the `cmp $0xc8`,
@@ -373,7 +397,9 @@ pub(super) fn register_targets(
         }
         (Err(gap), None) => match shape {
             _ if chained.is_some() => match chained.map(|n| (n, read(n))) {
-                Some((n, cases)) if cases.len() == n => TableRead { cases, stated: Some(n), ..TableRead::default() },
+                Some((n, cases)) if cases.len() == n && ends_clear(&cases, n) => {
+                    TableRead { cases, stated: Some(n), ..TableRead::default() }
+                }
                 _ => TableRead { gap, ..TableRead::default() },
             },
             // (kuna `calltable`) A pointer table with no count runs to the

@@ -3508,7 +3508,10 @@ selector once on each arm of an `if/else` above the switch). A check above
 checks of other arguments (gcc's `cmp edi,8; ja out; test edx,edx; jle out`
 ahead of the dispatch) is read when it is the only check of the index on the one
 decoded path from the function's entry, and every check on that path compares
-registers the function was entered with. With no check at all, nothing is read.
+registers the function was entered with. Since a `default` the compiler knows is
+unreachable leaves a table shorter than such a check admits, these tables are
+read only when every entry is code in the dispatching function and no other table
+of that function starts inside them. With no check at all, nothing is read.
 An index built from comparisons, such as the region code MSVC and clang build
 from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
 `default` the compiler knows is unreachable makes the table only as long as the

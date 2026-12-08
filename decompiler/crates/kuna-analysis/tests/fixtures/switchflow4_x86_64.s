@@ -347,3 +347,113 @@ loop_clobber:
 .Ly_jt:
 	.long	.Ly_c0-.Ly_jt, .Ly_c1-.Ly_jt, .Ly_c2-.Ly_jt, .Ly_c3-.Ly_jt
 	.long	.Lk_c0-.Lk_jt, .Lk_c1-.Lk_jt, .Lk_c2-.Lk_jt, .Lk_c3-.Lk_jt
+
+# Appended after the tables, so the addresses above hold. Must read nothing:
+# the check admits six values, but the switch's default is unreachable, so
+# the compiler sized its table by the four case labels. The next function's
+# table follows, so a read of six entries reaches that function's code.
+	.globl	chain_short
+	.type	chain_short, @function
+chain_short:
+	cmp	$5, %edi
+	ja	.Ls_out
+	test	%edx, %edx
+	jle	.Ls_out
+	lea	.Ls_jt(%rip), %rdx
+	mov	%edi, %edi
+	movslq	(%rdx,%rdi,4), %rax
+	add	%rdx, %rax
+	jmp	*%rax
+.Ls_c0:
+	jmp	t_s_0
+.Ls_c1:
+	jmp	t_s_1
+.Ls_c2:
+	jmp	t_s_2
+.Ls_c3:
+	jmp	t_s_3
+.Ls_out:
+	mov	$-1, %eax
+	ret
+	.size	chain_short, .-chain_short
+
+# The function whose table follows chain_short's, read by its own check.
+	.globl	chain_next
+	.type	chain_next, @function
+chain_next:
+	cmp	$1, %edi
+	ja	.Ln_out
+	lea	.Ln_jt(%rip), %rdx
+	mov	%edi, %edi
+	movslq	(%rdx,%rdi,4), %rax
+	add	%rdx, %rax
+	jmp	*%rax
+.Ln_c0:
+	jmp	t_n_0
+.Ln_c1:
+	jmp	t_n_1
+.Ln_out:
+	ret
+	.size	chain_next, .-chain_next
+
+# Must read nothing: the same short table, followed by the table of a second
+# switch in the same function, whose entries measured from the first table
+# land in the function's own code.
+	.globl	chain_pair
+	.type	chain_pair, @function
+chain_pair:
+	cmp	$5, %edi
+	ja	.Lp_second
+	test	%edx, %edx
+	jle	.Lp_second
+	lea	.Lp_jt(%rip), %rdx
+	mov	%edi, %edi
+	movslq	(%rdx,%rdi,4), %rax
+	add	%rdx, %rax
+	jmp	*%rax
+.Lp_c0:
+	jmp	t_p_0
+.Lp_c1:
+	jmp	t_p_1
+.Lp_c2:
+	jmp	t_p_2
+.Lp_c3:
+	jmp	t_p_3
+.Lp_second:
+	cmp	$3, %esi
+	ja	.Lp_out
+	lea	.Lp_jt2(%rip), %rdx
+	mov	%esi, %esi
+	movslq	(%rdx,%rsi,4), %rax
+	add	%rdx, %rax
+	jmp	*%rax
+.Lp_d0:
+	jmp	t_p_4
+.Lp_d1:
+	jmp	t_p_5
+.Lp_d2:
+	jmp	t_p_6
+.Lp_d3:
+	jmp	t_p_7
+.Lp_out:
+	ret
+	.size	chain_pair, .-chain_pair
+
+	.irp	f, t_s_0, t_s_1, t_s_2, t_s_3, t_n_0, t_n_1, t_p_0, t_p_1, t_p_2, t_p_3, t_p_4, t_p_5, t_p_6, t_p_7
+	.globl	\f
+	.type	\f, @function
+\f:
+	nop
+	ret
+	.endr
+
+	.p2align 2
+.Ls_jt:
+	.long	.Ls_c0-.Ls_jt, .Ls_c1-.Ls_jt, .Ls_c2-.Ls_jt, .Ls_c3-.Ls_jt
+.Ln_jt:
+	.long	.Ln_c0-.Ln_jt, .Ln_c1-.Ln_jt
+.Lp_jt:
+	.long	.Lp_c0-.Lp_jt, .Lp_c1-.Lp_jt, .Lp_c2-.Lp_jt, .Lp_c3-.Lp_jt
+.Lp_jt2:
+	.long	.Lp_d0-.Lp_jt2, .Lp_d1-.Lp_jt2, .Lp_d2-.Lp_jt2, .Lp_d3-.Lp_jt2
+	.long	.Lk_c0-.Lk_jt, .Lk_c1-.Lk_jt

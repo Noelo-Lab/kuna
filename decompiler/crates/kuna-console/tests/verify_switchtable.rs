@@ -703,13 +703,17 @@ const FLOW4: [Gcc; 4] = [
 /// Dispatches of `switchflow4_x86_64` that must read no table: a second check
 /// of a value computed from the index (only two of the four values the first
 /// admits reach the two-entry table), a second check of memory, a base the
-/// latch sets to another table, and a base in a register a call on the latch
-/// does not preserve.
-const UNREAD4: [(&str, u64, [u64; 4]); 4] = [
+/// latch sets to another table, a base in a register a call on the latch does
+/// not preserve, and a check that admits six values above a four-entry table
+/// (an unreachable `default`) followed by another function's table or by the
+/// same function's next one.
+const UNREAD4: [(&str, u64, [u64; 4]); 6] = [
     ("second check of a value computed from the index", 0x100181, [0x100279, 0x10027b, 0x100279, 0x10027b]),
     ("second check of memory", 0x1001ad, [0x10027d, 0x10027f, 0x100281, 0x100283]),
     ("base the latch sets to another table", 0x1001f4, [0x100285, 0x100287, 0x100289, 0x10028b]),
     ("base a call on the latch may change", 0x100235, [0x10028d, 0x10028f, 0x100291, 0x100293]),
+    ("check wider than a table another function's follows", 0x100349, [0x1003b8, 0x1003ba, 0x1003bc, 0x1003be]),
+    ("check wider than a table the function's next follows", 0x10038e, [0x1003c4, 0x1003c6, 0x1003c8, 0x1003ca]),
 ];
 
 /// A range check on a path in from the function's entry whose other checks
@@ -722,8 +726,10 @@ fn a_check_or_a_base_on_the_way_into_a_loop_reaches_exactly_the_cases() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A second check of a value the index or memory may bound, or a base that is
-/// not one constant on every decoded path, reads no table.
+/// A second check of a value the index or memory may bound, a base that is
+/// not one constant on every decoded path, or a check whose count would run
+/// the table into another function's code or the function's next table,
+/// reads no table.
 #[test]
 fn a_check_of_a_derived_value_or_a_base_that_varies_reads_no_table() {
     assert_unread(&index_of("switchflow4_x86_64"), &UNREAD4);
