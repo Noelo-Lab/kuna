@@ -11918,7 +11918,9 @@ followed back through what it passes, and through the branches into that, to
 the same constant, to an instruction already known to hold it, or around a loop
 that never writes the register. Any other write, a call the calling convention
 does not preserve the register across, an address more than one branch enters,
-or code that no decoded path falls into, reads nothing. A loop's latch is decoded
+or code that no decoded path falls into, reads nothing. The count is exact
+whatever the window: a `jae` against the register sends its value away, so
+`mov r12d,4; ...; cmp ecx,r12d; jae` admits four cases. A loop's latch is decoded
 after its head, so such a read waits until the dispatching body's queue has
 drained, one dispatch at a time; the case bodies, which only the table reaches,
 are then the only paths into the head the walk has not decoded. A path through
