@@ -3491,7 +3491,7 @@ impl PrintC {
                         let (front, back) = declarator_parts(&ty, self.rt_ctx.clone());
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
-                        let kind = crate::kuna_pointerargs::kind(&ty);
+                        let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
                         if !self.emit.emits_markup() && self.emit_fd.is_some() && !proto.is_dotdotdot()
                             && kind.is_some()
                         {

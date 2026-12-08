@@ -228,6 +228,10 @@ fn an_address_meets_an_integer_but_never_another_pointer() {
     declared(&mut callee, "long", Kind::Integer);
     let edits = insertions(&caller, &definitions([&callee]));
     assert_eq!(apply("sink(0,&v1);", &edits).code, "sink(0,(long)&v1);");
+    let printed_cast = Insertion { position: Position { line: 1, column: 13 }, ..edits[0].clone() };
+    let applied = apply("sink(0,(long)&v1);", &[printed_cast]);
+    assert_eq!(applied.code, "sink(0,(long)&v1);", "an address the printer already cast keeps one cast");
+    assert_eq!(applied.skipped.len(), 1);
     declared(&mut callee, "struct_1 *", Kind::Pointer);
     assert!(insertions(&caller, &definitions([&callee])).is_empty());
 }

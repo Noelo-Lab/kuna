@@ -25,7 +25,7 @@ pub enum Kind {
     BytePointer,
     /// Any other pointer, or an array, which a call passes as its address.
     Pointer,
-    /// An integer, or an unknown value of a register's width or less.
+    /// An integer, or an unknown value of 1, 2, 4 or 8 bytes.
     Integer,
 }
 
@@ -37,7 +37,7 @@ pub fn kind(ty: &Rc<Datatype>) -> Option<Kind> {
     match ty.get_metatype() {
         type_metatype::TYPE_PTR | type_metatype::TYPE_ARRAY => Some(Kind::Pointer),
         type_metatype::TYPE_INT | type_metatype::TYPE_UINT => Some(Kind::Integer),
-        type_metatype::TYPE_UNKNOWN if ty.get_size() <= 8 => Some(Kind::Integer),
+        type_metatype::TYPE_UNKNOWN if matches!(ty.get_size(), 1 | 2 | 4 | 8) => Some(Kind::Integer),
         _ => None,
     }
 }
@@ -178,7 +178,7 @@ pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> 
                 position: call.position,
                 expression: call.expression.clone(),
                 spelling: target.spelling.clone(),
-                whole: matches!(call.site, Site::Value(_)),
+                whole: matches!(call.site, Site::Value(_)) || target.kind == Kind::Integer,
             })
         })
         .collect();

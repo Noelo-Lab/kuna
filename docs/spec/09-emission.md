@@ -1309,9 +1309,11 @@ pointer or an array and the parameter an integer (`safecat((long)v8,…)` for
 `char v8[64]` passed to a `long` the callee indexes), or the variable an integer
 and the parameter a pointer; an address `&v1` is cast to an integer parameter
 too. Both say exactly the bits the call passes, which is all the machine code
-states. The cast goes in only where the recorded name is the whole argument,
-between `(` or `,` and `,` or `)`, so a subscript, member, dereference or
-expression around it leaves the call as it was.
+states. The cast goes in only where the recorded name or address is the whole
+argument, between `(` or `,` and `,` or `)`, so a subscript, member,
+dereference, printed cast or expression around it leaves the call as it was.
+An unknown value counts as an integer only at 1, 2, 4 or 8 bytes, and a
+parameter declared with an array or function suffix is never a cast target.
 
 The printer records declarations and exact argument positions with each result,
 only for a driver that asks; the batch that returns the final results applies them.
