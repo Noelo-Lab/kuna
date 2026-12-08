@@ -663,7 +663,7 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             let file = object::File::parse(&*bytes).unwrap();
             for measured in [false, true] {
-                let mut graph = CallGraph::walk(&prog, &file, measured);
+                let mut graph = CallGraph::walk(&prog, &ObjectView::new(&file), measured);
                 assert!(graph.is_entry(0x1600));
                 assert_eq!(graph.direct_callers(0x1100), Some(vec![0x1500]));
                 assert_eq!(graph.owner_of(0x1754), Some(0x1500));
@@ -723,7 +723,7 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             let file = object::File::parse(&*bytes).unwrap();
             for measured in [false, true] {
-                let mut graph = CallGraph::walk(&prog, &file, measured);
+                let mut graph = CallGraph::walk(&prog, &ObjectView::new(&file), measured);
                 assert!(graph.is_entry(0x1600));
                 assert_eq!(graph.direct_callers(0x1100), Some(vec![0x1500]));
                 assert_eq!(graph.owner_of(0x1754), Some(0x1500));
