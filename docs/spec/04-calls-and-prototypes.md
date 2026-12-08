@@ -1924,9 +1924,36 @@ that machinery.
   RETURN`, extrapop 0x18), and it has to be a multiple of 4 and at most 0x404.
   A direct call inside the callee moves the stack pointer by that callee's own
   proven extrapop, read the same way three levels down; a call to a function
-  the image names as not returning ends the path. Any other call (an indirect
-  or import call, a callee the walk cannot settle) leaves the stack pointer
-  bounded but unplaced, so the callee's returns are then proven only by
+  the image names as not returning ends the path. A call through an import's
+  address-table slot (`call [slot]`, which i386 SLEIGH lifts as a copy out of
+  the slot rather than a load) moves it by what the import's declaration pops
+  (`kuna_calleepurge.rs (declared_import_pop)`): the pop of the convention it
+  names when that convention fixes one (`__cdecl`, which C runtime imports and
+  MSVC-mangled `__cdecl` names carry), or the size of its declared parameter
+  list under a convention that leaves the pop to the callee (`__stdcall`,
+  `__thiscall`, `__fastcall`). A variadic `__cdecl` import pops what
+  `__cdecl` fixes. A declaration states nothing when it names no convention,
+  when a callee-pops convention meets an open `...` tail, or when it has a
+  floating-point parameter that the spec places in a register: MSVC's
+  `__fastcall` passes floats on the stack, but `x86win.cspec` gives them ECX
+  and EDX. Without this, a destructor that frees through `operator
+  delete` stays unsettled, so every method that calls it keeps the solver's
+  guesses for all of its calls (see `every_pop_settled` below). In an MSVC
+  `__thiscall` method under an SEH frame whose helpers end in `ret 8`, those
+  guesses drop the stack parameters, read them from the SEH state slot, and
+  restore `fs:[0]` from the wrong slot (GH-2121,
+  `tests/stages/kuna-sehthiscall.xml`). A declaration does not prove that
+  the import returns. An MSVC STL thrower that no no-return list names, such
+  as `std::_Throw_C_error`, leaves its argument on the stack, so a walk that
+  continues past it reaches the return 4 bytes low. The walk marks each path
+  that took a pop from a declaration. If such a path reaches a return with
+  the stack pointer off its entry value, or climbs above that value, the
+  declaration is refuted, and the walk is redone with every declared pop left
+  unknown, as before declarations were read. The callee is not marked a stack
+  mover, whose register writes would unsettle every framed caller. Any other
+  call (an indirect call, an
+  import whose declaration states no pop, a callee the walk cannot settle)
+  leaves the stack pointer bounded but unplaced, so the callee's returns are then proven only by
   restoring it from a frame pointer the callee set itself (`mov esp,ebp`,
   `leave`). Where none restores it, the `RET`'s own constant still states
   the extrapop under `option retpop on` (default off): the *return
