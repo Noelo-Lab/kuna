@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6848,
-    6848
+    6860,
+    6860
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
