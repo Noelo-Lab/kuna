@@ -64,7 +64,7 @@ use kuna_decomp::fspec::PrototypePieces;
 
 mod kuna_enumlayout;
 mod kuna_recordlayout;
-use kuna_recordlayout::{is_layout_word, merged, Layout};
+use kuna_recordlayout::{is_layout_word, merged, Layout, PackPragma};
 
 // =============================================================================
 // Default-data-space context (the `glb->getDefaultDataSpace()` info the C++
@@ -1261,6 +1261,8 @@ enum PToken {
     Punct(u8),
     Number(uintb),
     Identifier(String),
+    /// (kuna) The string operand of `_Pragma`, quotes included.
+    StringLiteral(String),
     StorageClassSpecifier(String),
     TypeQualifier(String),
     FunctionSpecifier(String),
@@ -1314,6 +1316,15 @@ pub struct CParse<'a> {
     /// (kuna) Decorations stated on the declaration rather than on a record
     /// ([`kuna_recordlayout`]), checked once its type is known.
     declaration_layout: Layout,
+    /// (kuna) An MSVC `__declspec(align(N))` read before `struct` or `union`,
+    /// which sets the record that follows.
+    pending_record: Layout,
+    /// (kuna) What the declaration's `_Pragma("pack(..)")` says of every record
+    /// it defines.
+    record_pack: PackPragma,
+    /// (kuna) The lexer is reading a `_Pragma` operand, the one string literal
+    /// the grammar takes.
+    pragma_operand: bool,
 }
 
 impl<'a> CParse<'a> {
@@ -1353,6 +1364,9 @@ impl<'a> CParse<'a> {
             anonymous_serial: 0,
             anonymous_names: Vec::new(),
             declaration_layout: Layout::default(),
+            pending_record: Layout::default(),
+            record_pack: PackPragma::None,
+            pragma_operand: false,
         }
     }
 
@@ -1395,6 +1409,9 @@ impl<'a> CParse<'a> {
         self.anonymous_serial = 0;
         self.anonymous_names.clear();
         self.declaration_layout = Layout::default();
+        self.pending_record = Layout::default();
+        self.record_pack = PackPragma::None;
+        self.pragma_operand = false;
     }
 
     /// C++ `CParse::setError(const string &msg)` (`grammar.cc:1318-1328`).
@@ -1488,6 +1505,7 @@ impl<'a> CParse<'a> {
                     IdentClass::Identifier => Ok(PToken::Identifier(s)),
                 }
             }
+            tok::STRINGVAL if self.pragma_operand => Ok(PToken::StringLiteral(t.get_string())),
             tok::STRINGVAL => {
                 self.set_error("Illegal string constant");
                 Err(KunaError::parse(self.lasterror.clone()))
@@ -1656,6 +1674,7 @@ impl<'a> CParse<'a> {
     fn parse_document(&mut self, doctype: DocType) -> KunaResult<()> {
         match doctype {
             DocType::Declaration => {
+                self.leading_pragmas()?;
                 let decls = self.declaration()?;
                 self.lastdecls = Some(decls);
             }
@@ -1758,7 +1777,7 @@ impl<'a> CParse<'a> {
             }
             PToken::Identifier(s) if is_layout_word(s) => {
                 let mut layout = self.declaration_layout;
-                self.layout_attributes(&mut layout)?;
+                self.specifier_layout(&mut layout)?;
                 self.declaration_layout = layout;
                 Ok(true)
             }
@@ -1978,7 +1997,7 @@ impl<'a> CParse<'a> {
     /// `struct_or_union_specifier` (`grammar.y:99-106`).
     fn struct_or_union_specifier(&mut self) -> KunaResult<Rc<Datatype>> {
         let is_struct = matches!(self.next()?, PToken::Struct);
-        let mut layout = Layout::default();
+        let mut layout = std::mem::take(&mut self.pending_record);
         self.layout_attributes(&mut layout)?;
         // optional IDENTIFIER, then optional '{' struct_declaration_list '}'.
         let ident = self.tag_identifier()?;
@@ -2001,6 +2020,7 @@ impl<'a> CParse<'a> {
             let declist = self.struct_declaration_list()?;
             self.expect_punct(b'}')?;
             self.record_attributes(&mut layout)?;
+            layout.pack = self.pack_for_record(&declist, layout)?;
             let has_flexible =
                 is_struct && declist.last().is_some_and(|(decl, _)| decl.is_flexible_array());
             let has_bitfields = declist.iter().any(|(decl, _)| decl.get_num_bits() != 0);
@@ -2071,7 +2091,7 @@ impl<'a> CParse<'a> {
         let mut any = false;
         loop {
             match self.peek()? {
-                PToken::Identifier(s) if is_layout_word(s) => self.layout_attributes(layout)?,
+                PToken::Identifier(s) if is_layout_word(s) => self.specifier_layout(layout)?,
                 // (kuna) A TYPE_NAME after the list already named a type is the
                 // member's name, not a second specifier.
                 PToken::TypeName(_) if spec.type_specifier.is_some() => break,
@@ -2345,7 +2365,8 @@ impl<'a> CParse<'a> {
                     } else {
                         let n = self.assignment_expression()?;
                         self.expect_punct(b']')?;
-                        dec = Self::new_array(dec, qual, n);
+                        // GNU's zero-length array is a flexible array member.
+                        dec = if n == 0 { Self::new_flexible_array(dec, qual) } else { Self::new_array(dec, qual, n) };
                     }
                 }
                 PToken::Punct(b'(') => {
@@ -2594,7 +2615,7 @@ impl<'a> CParse<'a> {
             let is_flex = flexible_tail && i + 1 == declist.len();
             let valid = if is_flex { decl.is_valid_flexible()? } else { decl.is_valid()? };
             if !valid {
-                self.set_error("Invalid structure declarator");
+                self.set_error(Self::record_declarator_error(decl, false, i + 1 == declist.len()));
                 return self.abandon_record(ident, &res);
             }
             let field_type = decl.build_type(self.factory, &self.org)?;
@@ -2752,7 +2773,7 @@ impl<'a> CParse<'a> {
         let mut sublist: Vec<TypeField> = Vec::new();
         for (i, decl) in declist.iter().enumerate() {
             if !decl.is_valid()? {
-                self.set_error("Invalid union declarator");
+                self.set_error(Self::record_declarator_error(decl, true, i + 1 == declist.len()));
                 return self.abandon_record(ident, &res);
             }
             let field_type = decl.build_type(self.factory, &self.org)?;

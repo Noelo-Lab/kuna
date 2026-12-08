@@ -1571,6 +1571,12 @@ symbol, so the v0 names read `__R…`; they print demangled
 legacy `core::panicking::panic_fmt`, and the C name `_start` keeps its
 spelling.
 
+`kuna-c-pragma-pack.xml` asserts two records through `parse line` with a
+leading `_Pragma("pack(push, 1)")` and `_Pragma("pack(2)")`, and one ending in
+GNU's zero-length array `char data[0]`, over clang's x86-64 getters for them:
+the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
+`m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
+
 `kuna-passthroughretcall.xml` checks gcc and clang -O2 x86-64 forwarders whose
 stack argument makes the call no tail jump: a single-function decompile
 returns `internal`'s result, while the same wrappers of a void callee, of one
