@@ -1284,6 +1284,20 @@ pub fn sanitize_guard(file_name: &str) -> String {
     s
 }
 
+/// Whether `declaration` declares `name` as an object, as a data import read
+/// through its GOT slot is declared, rather than as a function: no parameter
+/// list follows the name.
+fn declares_object(declaration: &str, name: &str) -> bool {
+    let text = declaration.trim().trim_end_matches(';');
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let after = text[at + name.len()..].chars().next();
+        !text[..at].chars().next_back().is_some_and(word)
+            && !after.is_some_and(word)
+            && after != Some('(')
+    })
+}
+
 /// Is the function at `vma` a jump stub: one indirect jump, such as an x86 PLT
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
@@ -1556,11 +1570,13 @@ pub fn build_header_with_names(
         .map(|proto| declarator_name(proto.trim().trim_end_matches(';')))
         .collect();
     let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut readers: BTreeMap<&str, usize> = BTreeMap::new();
     for declaration in results.iter().flat_map(|r| &r.call_declarations) {
         if kuna_decomp::kuna_unitcalls::is_helper(declaration) { continue; }
         let name = declarator_name(declaration.trim().trim_end_matches(';'));
         if !own.contains(&name) {
             calls.entry(name).or_default().insert(declaration.trim());
+            *readers.entry(declaration.trim()).or_default() += 1;
         }
     }
     let data: BTreeSet<_> = results.iter().flat_map(|r| &r.globals).map(|g| g.name.as_str()).collect();
@@ -1574,6 +1590,12 @@ pub fn build_header_with_names(
         let quoted = text.replace("/*", "/ *").replace("*/", "* /");
         if shadowed.contains(&name) {
             let _ = writeln!(out, "/* Call target declaration conflicts with a type: {quoted} */");
+        } else if declarations.len() > 1 && declarations.iter().all(|d| declares_object(d, &name)) {
+            let most = declarations.iter().copied().fold(None::<&str>, |kept, d| match kept {
+                Some(k) if readers[k] >= readers[d] => Some(k),
+                _ => Some(d),
+            });
+            let _ = writeln!(out, "extern {}", most.unwrap_or(text.as_str()));
         } else if declarations.len() > 1 {
             let _ = writeln!(out, "/* Call target declarations disagree: {quoted} */");
         } else {
@@ -2326,6 +2348,30 @@ mod tests {
         assert_eq!(header.matches("extern int external_value").count(), 1);
         assert!(!header.contains("extern int local"));
         assert!(!header.contains("extern int split") && !header.contains("extern long split"), "{header}");
+    }
+
+    #[test]
+    fn a_data_import_read_at_two_types_is_declared_at_the_one_most_functions_read() {
+        let reader = |proto: &str, address: u64, declarations: &[&str]| {
+            let mut result = streamed(proto, "int");
+            result.name = format!("sub_{address:x}");
+            result.address = address;
+            result.byte_address = address;
+            result.call_declarations = declarations.iter().map(|d| (*d).into()).collect();
+            result
+        };
+        let results = [
+            reader("int first(int a0);", 0x1000, &["unsigned long stderr;", "long feed;", "int feed(int);"]),
+            reader("int second(int a0);", 0x2000, &["unsigned long stderr;"]),
+            reader("int third(int a0);", 0x3000, &["FILE *stderr;"]),
+        ];
+        let header = super::build_header("fresh", "", "", &results).unwrap();
+        assert_eq!(header.matches("stderr;").count(), 1, "{header}");
+        assert!(header.contains("extern unsigned long stderr;\n"), "{header}");
+        assert!(!header.contains("extern long feed") && !header.contains("extern int feed"), "{header}");
+        assert!(super::declares_object("void (*hook)(int);", "hook"));
+        assert!(!super::declares_object("int hook(int);", "hook"));
+        assert!(!super::declares_object("long hooked;", "hook"));
     }
 
     #[test]

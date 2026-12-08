@@ -1693,7 +1693,7 @@ pub struct PrintC {
     unit_calls: crate::kuna_unitcalls::Calls,
     /// (kuna) The data imports the function names through their GOT slots, at
     /// the type it reads each at, for the export to declare.
-    import_data_names: std::collections::BTreeMap<String, std::rc::Rc<crate::dtype::Datatype>>,
+    import_data_names: std::collections::BTreeMap<String, (std::rc::Rc<crate::dtype::Datatype>, bool)>,
     /// Per-body spelling of a goto-target leaf whose address label another
     /// printed label already uses (see [`assign_label_names`](PrintC::assign_label_names)).
     label_names: std::collections::BTreeMap<BlockId, String>,
@@ -10327,10 +10327,13 @@ impl PrintC {
             Some(v) => v,
             None => return,
         };
-        if let Some(name) = arch.import_data.then(|| import_slot_name(fd, ptr)).flatten() {
+        if let Some((name, function)) = arch.import_data.then(|| import_slot_name(fd, arch, ptr)).flatten() {
             let read = fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.vbank().get(out));
-            if let Some(read) = read {
-                self.import_data_names.insert(name.clone(), read.get_type().clone());
+            if let Some(read) = read.filter(|_| !function) {
+                let kept = self.import_data_names.get(&name).is_some_and(|(_, loaded)| *loaded);
+                if !kept {
+                    self.import_data_names.insert(name.clone(), (read.get_type().clone(), true));
+                }
             }
             self.push_atom(&Atom::with_op_vn(
                 name,
@@ -12464,7 +12467,7 @@ impl PrintC {
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
                 if let Some(object) = v.get_type().get_ptr_to().filter(|t| t.get_size() > 0) {
-                    self.import_data_names.entry(name.clone()).or_insert(object);
+                    self.import_data_names.entry(name.clone()).or_insert((object, false));
                 }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
@@ -12934,13 +12937,14 @@ impl PrintC {
     /// (kuna) `T name;` for each data import the last function printed names
     /// through its GOT slot, at the type it reads the import at: the body's
     /// casts were printed against that type, so the declaration agrees with
-    /// every use. An address the function only takes is declared at the type
-    /// it points to. Names that are no C identifier are left out.
+    /// its uses; a function that reads it at two types keeps the first. An
+    /// address the function only takes is declared at the type it points to.
+    /// Names that are no C identifier are left out.
     pub fn import_data_declarations(&self, rt: RealTypeCtx) -> Vec<String> {
         self.import_data_names
             .iter()
             .filter(|(name, _)| crate::kuna_unitcalls::declarable(name))
-            .map(|(name, ty)| format!("{};", declaration_text(ty, name, rt.clone())))
+            .map(|(name, (ty, _))| format!("{};", declaration_text(ty, name, rt.clone())))
             .collect()
     }
 
@@ -14090,8 +14094,9 @@ impl PrintC {
 /// the import itself. Resolved like `ActionDeindirect` resolves a call through
 /// the same slot: `query_function` on the externref persist address. A pointer
 /// held in a named local resolves only while another statement still reads that
-/// local, so naming the import never leaves the local's assignment dead.
-fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
+/// local, so naming the import never leaves the local's assignment dead. Also
+/// whether the loader marks the slot as a function import's.
+fn import_slot_name(fd: &Funcdata, arch: &Architecture, mut vn: VarnodeId) -> Option<(String, bool)> {
     let mut named = None;
     while let Some(v) = fd.vbank().get(vn).filter(|v| v.is_written()) {
         if named.is_none() && !v.is_implied() {
@@ -14110,7 +14115,11 @@ fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
     if named.is_some_and(|local| local != vn && !read_beyond_loads(fd, local, 4)) {
         return None;
     }
-    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
+    let function = v
+        .get_addr()
+        .get_space()
+        .is_some_and(|space| arch.function_import_slots.contains(&(space.get_index(), v.get_addr().get_offset())));
+    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| (name, function))
 }
 
 /// The import whose address `op` reads when `vn` is an import slot itself, not

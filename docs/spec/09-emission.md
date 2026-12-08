@@ -4644,8 +4644,12 @@ since the body's casts were printed against that type; an import whose address
 the function only takes is recorded at the type that address points to. The
 function's call declarations take one `T name;` per such import, and the
 header declares it with the other call targets, `extern unsigned long stderr;`,
-once per name; functions that read it at two types get a comment instead, as
-two call target declarations that disagree do.
+once per name, at the type most functions read it at (a function that reads it
+at two types keeps the first). A slot the loader records as a function
+import's is not declared this way, so a function import keeps its
+`(KUNA_ANY_ARGS)` declaration. Code that includes a C library header declaring
+the import (`<stdio.h>`'s `extern FILE *stderr;`) gets two declarations that
+disagree, as for an import the code calls.
 
 **A jump stub takes any arguments in an export.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the

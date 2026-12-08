@@ -144,7 +144,10 @@ fn an_export_declares_the_data_imports_it_reads_through_their_got_slots() {
         let body = std::fs::read_to_string(&c).unwrap();
         for name in ["imported_counter", "environ", "stdout"] {
             assert!(body.contains(name), "{fixture} does not read {name}:\n{body}");
-            assert!(declares(&header, name), "{fixture}'s header does not declare {name}:\n{header}");
+            let object = |line: &str| {
+                line.starts_with("extern ") && !line.contains('(') && line.ends_with(&format!("{name};"))
+            };
+            assert!(header.lines().any(object), "{fixture}'s header does not declare the object {name}:\n{header}");
         }
         if process::optional_output(Command::new("cc").arg("--version")).is_none() {
             continue;
