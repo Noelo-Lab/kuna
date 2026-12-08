@@ -4619,13 +4619,21 @@ is not 1111b; kuna does not check that in any mode. Exercised by
 `tests/stages/kuna-x86-high-bits-ignored-32.xml` and
 `tests/stages/kuna-x86-high-bits-ignored-compat32.xml`.
 
-An EVEX store under an opmask writes only the elements whose mask bit is set.
+An EVEX store under an opmask changes only the elements whose mask bit is set.
 The 0x7F `VMOVDQA32/64` and `VMOVDQU8/16/32/64` stores split into register and
-memory forms like `VMOVUPS`: the memory form merges the old memory through the
-mask, and the register form merges or zeroes through the mask and clears the
-bits above the vector length. Without a mask the memory form lifts as a plain
-store of the whole vector. The EVEX `VMOVSD` 0x11 memory form writes its source
-when mask bit 0 is set or there is no mask, and its register form writes ModRM.rm.
+memory forms like `VMOVUPS`. The register form merges or zeroes through the mask
+and clears the bits above the vector length. The memory form is modelled as a
+read-modify-write of the whole vector: it reads the old memory and writes it
+back with the selected elements replaced, so a masked-off element appears as a
+rewrite of its old value. The CPU does not access masked-off elements and does
+not fault on them, which the lift does not model. The merge is one AND/OR of the
+whole vector through a mask that widens each opmask bit to its element, a few
+multiplies and masks per qword (the `StoreMask` tables in `avx512.sinc`), so a
+64-byte byte store prints as eight mask lines and one merge rather than 64
+per-byte merges. Without a mask the memory form lifts as a plain store of the
+whole vector. The EVEX `VMOVSD` 0x11 memory form stores its source only when
+mask bit 0 is set or there is no mask, as a branch, and its register form
+writes ModRM.rm.
 `VPBLENDMB/W/D/Q` and `VBLENDMPS/PD` take masked-off lanes from their first
 source (vvvv), not from the destination. The 512-bit register forms of `VMOVUPS`
 and `VMOVUPD` 0x11 require mod=3, so they no longer resolve to the 128-bit

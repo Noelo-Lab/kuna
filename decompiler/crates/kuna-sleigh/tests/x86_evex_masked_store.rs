@@ -1,7 +1,9 @@
-//! EVEX stores and blends under an opmask, run through a small p-code evaluator:
-//! a masked store writes only the elements whose mask bit is set, a blend takes
-//! masked-off lanes from its first source, and the EVEX `VMOVSD` store writes its
-//! source when mask bit 0 is set (or there is no mask).
+//! EVEX stores and blends under an opmask, run through a small p-code evaluator.
+//! A masked vector store is modelled as a full-width read-modify-write: it leaves
+//! the masked-off elements of memory with their old value, but rewrites them,
+//! where the CPU does not access them. A blend takes masked-off lanes from its
+//! first source, and the EVEX `VMOVSD` store happens only when mask bit 0 is set
+//! (or there is no mask).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -105,9 +107,9 @@ fn zmm(n: u64) -> u64 {
     0x1200 + 0x40 * n
 }
 
-/// Byte-addressed machine state; a byte never written reads as zero.
+/// Byte-addressed machine state; a byte never written reads as zero. Also counts the STOREs run.
 #[derive(Default)]
-struct State(HashMap<(String, u64), u8>);
+struct State(HashMap<(String, u64), u8>, usize);
 
 impl State {
     fn read(&self, space: &str, offset: u64, size: u32) -> Vec<u8> {
@@ -144,13 +146,23 @@ fn bytes(value: u128, size: u32) -> Vec<u8> {
 /// Runs one instruction's p-code. A CALLOTHER returns its last operand, which is what the
 /// unmasked move, store and blend operations used here compute.
 fn run(ops: &[Op], st: &mut State) {
-    for (code, out, ins) in ops {
+    let mut pc = 0;
+    while let Some((code, out, ins)) = ops.get(pc) {
+        pc += 1;
         let v: Vec<Vec<u8>> = ins.iter().map(|i| st.value(i)).collect();
         let size = out.as_ref().map_or(0, |o| o.2);
         let mask = |x: u128| if size >= 16 { x } else { x & ((1u128 << (8 * size)) - 1) };
         let r = match code {
             OpCode::CPUI_STORE => {
                 st.write("ram", int(&v[1]) as u64, &v[2]);
+                st.1 += 1;
+                continue;
+            }
+            // a branch within the instruction: the constant is a signed op offset
+            OpCode::CPUI_CBRANCH if ins[0].0 == "const" => {
+                if int(&v[1]) != 0 {
+                    pc = (pc as i64 - 1 + ins[0].1 as u32 as i32 as i64) as usize;
+                }
                 continue;
             }
             // space 0 is the constant space: an unmasked AVXOpMask loads its all-ones constant from it
@@ -164,6 +176,7 @@ fn run(ops: &[Op], st: &mut State) {
             OpCode::CPUI_INT_OR => bytes(int(&v[0]) | int(&v[1]), size),
             OpCode::CPUI_INT_XOR => bytes(int(&v[0]) ^ int(&v[1]), size),
             OpCode::CPUI_INT_NEGATE => bytes(mask(!int(&v[0])), size),
+            OpCode::CPUI_INT_2COMP => bytes(mask(int(&v[0]).wrapping_neg()), size),
             OpCode::CPUI_INT_ADD => bytes(mask(int(&v[0]).wrapping_add(int(&v[1]))), size),
             OpCode::CPUI_INT_MULT => bytes(mask(int(&v[0]).wrapping_mul(int(&v[1]))), size),
             OpCode::CPUI_INT_LEFT => bytes(mask(int(&v[0]).checked_shl(int(&v[1]) as u32).unwrap_or(0)), size),
@@ -218,16 +231,48 @@ const STORES: [(&str, u8, usize); 6] = [
     ("VMOVDQU64", 0xfe, 8),
 ];
 
+/// The ram LOADs and STOREs of one instruction's p-code, as (count, size of the first).
+fn memory_ops(ops: &[Op], code: OpCode) -> (usize, u32) {
+    let ram = |v: &(String, u64, u32)| v.0 == "const" && v.1 != 0;
+    let hits: Vec<u32> = ops
+        .iter()
+        .filter(|(c, _, ins)| *c == code && ram(&ins[0]))
+        .map(|(_, out, ins)| out.as_ref().map_or_else(|| ins[2].2, |o| o.2))
+        .collect();
+    (hits.len(), hits.first().copied().unwrap_or(0))
+}
+
+// A masked vector store is a full-width read-modify-write: the masked-off elements keep their
+// old value, but they appear as rewrites, where the CPU does not access them.
 #[test]
-fn a_masked_0x7f_store_writes_only_the_selected_elements() {
+fn a_masked_0x7f_store_merges_the_selected_elements_into_memory() {
     for (mn, p1, size) in STORES {
         for k in [0x0000_0000_0000_8001u64, 0x5a, 0x3, 0] {
             let st = exec(&[0x62, 0xf1, p1, 0x09, 0x7f, 0x07], &format!("{mn} xmmword ptr [RDI]{{K1}}, XMM0"), k);
             let want = merge(&start(0).read("register", zmm(0), 16), &start(0).read("ram", MEM, 16), size, k);
             assert_eq!(st.read("ram", MEM, 64), [want, start(0).read("ram", MEM + 16, 48)].concat(), "{mn} k={k:#x}");
         }
+        let ops = decode(Mode::Long, &[0x62, 0xf1, p1, 0x09, 0x7f, 0x07]).unwrap().2;
+        assert_eq!(memory_ops(&ops, OpCode::CPUI_LOAD), (1, 16), "{mn} reads the whole vector");
+        assert_eq!(memory_ops(&ops, OpCode::CPUI_STORE), (1, 16), "{mn} writes the whole vector");
         let st = exec(&[0x62, 0xf1, p1, 0x08, 0x7f, 0x07], &format!("{mn} xmmword ptr [RDI], XMM0"), 0);
         assert_eq!(st.read("ram", MEM, 16), start(0).read("register", zmm(0), 16), "{mn} unmasked");
+    }
+}
+
+#[test]
+fn a_masked_512_bit_store_merges_through_one_full_width_mask() {
+    // vmovdqu8/16/32/64 zmmword ptr [rdi]{k1}, zmm0: one merge of the whole vector, not one per element
+    for (mn, p1) in [("VMOVDQU8", 0x7f), ("VMOVDQU16", 0xff), ("VMOVDQU32", 0x7e), ("VMOVDQU64", 0xfe)] {
+        let bytes = [0x62, 0xf1, p1, 0x49, 0x7f, 0x07];
+        let (length, text, ops) = decode(Mode::Long, &bytes).unwrap();
+        assert_eq!((length as usize, text.as_str()), (bytes.len(), format!("{mn} zmmword ptr [RDI]{{K1}}, ZMM0").as_str()));
+        assert_eq!(memory_ops(&ops, OpCode::CPUI_LOAD), (1, 64), "{mn}");
+        assert_eq!(memory_ops(&ops, OpCode::CPUI_STORE), (1, 64), "{mn}");
+        let merges = ops.iter().filter(|(c, o, _)| *c == OpCode::CPUI_INT_OR && o.as_ref().is_some_and(|o| o.2 == 64)).count();
+        // 7 ORs assemble the 64-byte mask from its qwords, and 1 merges
+        assert_eq!(merges, 8, "{mn}: {ops:?}");
+        assert!(ops.len() < 120, "{mn}: {} ops", ops.len());
     }
 }
 
@@ -264,14 +309,16 @@ fn a_blend_takes_masked_off_lanes_from_its_first_source() {
 }
 
 #[test]
-fn the_evex_vmovsd_store_writes_its_source_unless_masked_off() {
+fn the_evex_vmovsd_store_happens_only_when_mask_bit_0_is_set() {
     let src = start(0).read("register", zmm(0), 8);
     let old = start(0).read("ram", MEM, 8);
     let st = exec(&[0x62, 0xf1, 0xff, 0x08, 0x11, 0x07], "VMOVSD qword ptr [RDI], XMM0", 0);
-    assert_eq!(st.read("ram", MEM, 8), src);
-    for (k, want) in [(1u64, &src), (0, &old), (0xfe, &old)] {
+    assert_eq!((st.read("ram", MEM, 8), st.1), (src.clone(), 1));
+    let ops = decode(Mode::Long, &[0x62, 0xf1, 0xff, 0x08, 0x11, 0x07]).unwrap().2;
+    assert_eq!(memory_ops(&ops, OpCode::CPUI_LOAD).0, 0, "an unmasked store reads nothing: {ops:?}");
+    for (k, want, stores) in [(1u64, &src, 1), (0, &old, 0), (0xfe, &old, 0)] {
         let st = exec(&[0x62, 0xf1, 0xff, 0x09, 0x11, 0x07], "VMOVSD qword ptr [RDI]{K1}, XMM0", k);
-        assert_eq!(&st.read("ram", MEM, 8), want, "k={k:#x}");
+        assert_eq!((&st.read("ram", MEM, 8), st.1), (want, stores), "k={k:#x}");
     }
     // vmovsd xmm3, xmm2, xmm1 (0x11 form): ModRM.rm is the destination
     let st = exec(&[0x62, 0xf1, 0xef, 0x08, 0x11, 0xcb], "VMOVSD XMM3, XMM2, XMM1", 0);

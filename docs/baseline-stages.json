@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6804,
-    6804
+    6807,
+    6807
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6597,9 +6597,12 @@
     "data:the masked byte broadcast displays its register source",
     "data:the masked byte broadcast reads its second parameter",
     "data:the masked byte store does not write the whole vector",
-    "data:the masked byte store keeps byte 15 when mask bit 15 is clear",
+    "data:the masked byte store merges no byte on its own",
+    "data:the masked byte store merges the vector into memory through the byte mask once",
     "data:the masked byte store takes the mask as its second parameter",
-    "data:the masked scalar store writes its source when mask bit 0 is set",
+    "data:the masked byte store widens mask bits 8-15 to the byte mask of bytes 8-15",
+    "data:the masked scalar store happens only when mask bit 0 is set",
+    "data:the masked scalar store writes its source",
     "data:the method body is kept",
     "data:the mixed record keeps its double field",
     "data:the mixed record keeps its short field",
