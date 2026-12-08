@@ -378,11 +378,12 @@ pub fn ecx_edx_key(arch: &Architecture, entry: &Address) -> u16 {
 pub const READS_ECX_EDX: u8 = 1 << 3;
 
 /// Record the callee-saved registers `entry`'s own body read on entry (the
-/// post-heritage entry reads), as [`CUSTOM`] bits plus [`READS_ECX_EDX`], and
-/// every direct call its decompile printed, for the two-sided decision after
-/// the pass. Unlike the straight-line walk the reads see a register used past
-/// the first branch or call (passed to a sub-call, then compared), which is the
-/// shape the `custom` rule exists for.
+/// post-heritage entry reads), as [`CUSTOM`] bits plus [`READS_ECX_EDX`] (also
+/// set when the finished body uses ECX or EDX, or hands either on as a call's
+/// stack argument), and every direct call its decompile printed, for the
+/// two-sided decision after the pass. Unlike the straight-line walk the reads
+/// see a register used past the first branch or call (passed to a sub-call,
+/// then compared), which is the shape the `custom` rule exists for.
 pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
@@ -418,10 +419,175 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             }
         }
     }
+    // An ECX or EDX pushed for a call (`push edx` for an import, which the
+    // straight-line walk takes for a save) is an argument a model of only the
+    // callee-saved registers would drop.
+    let custom = CUSTOM.iter().fold(0u8, |acc, &(_, bit)| acc | bit);
+    if mask & custom != 0 && mask & READS_ECX_EDX == 0 {
+        let (used, stack_argument) = used_inputs(arch, data, &[("ECX", READS_ECX_EDX), ("EDX", READS_ECX_EDX)], true);
+        if used != 0 || stack_argument {
+            mask |= READS_ECX_EDX;
+        }
+    }
     if mask != 0 {
         arch.kuna_custom_reg_reads.insert(entry.get_offset(), mask);
     }
 }
+
+/// The registers of `regs` whose incoming value the finished decompile still
+/// uses for something other than its return value: an input Varnode with a
+/// reader other than a `RETURN`, followed through copies, merges and a call's
+/// indirect effect. A saved register's push and pop are gone by then.
+/// `scratch` is set for ECX and EDX, registers a callee need not preserve,
+/// whose entry value is often junk ([`reaches_use`]).
+fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratch: bool) -> (u8, bool) {
+    let regs: Vec<(u64, u64, u8)> = regs
+        .iter()
+        .filter_map(|&(name, bit)| {
+            let v = arch.translate().get_register_data(name).ok()?;
+            Some((v.offset, v.offset + v.size as u64, bit))
+        })
+        .collect();
+    let Some(reg_idx) = arch.manage().get_space_by_name("register").map(|s| s.get_index()) else {
+        return (0, false);
+    };
+    let mut mask = 0u8;
+    let mut stack_argument = false;
+    for vn in data.vbank().iter_def_flag(crate::varnode::varnode_flags::input) {
+        let Some(v) = data.vbank().get(vn) else { continue };
+        if v.get_addr().get_space().map(|s| s.get_index()) != Some(reg_idx) {
+            continue;
+        }
+        let at = v.get_addr().get_offset();
+        let Some(&(_, _, bit)) = regs.iter().find(|&&(lo, hi, _)| (lo..hi).contains(&at)) else { continue };
+        if mask & bit == 0 {
+            match reaches_use(data, vn, scratch) {
+                Reach::Used => mask |= bit,
+                Reach::StackArgument => stack_argument = true,
+                Reach::Unused => {}
+            }
+        }
+    }
+    (mask, stack_argument)
+}
+
+/// Does `vn` reach a reader that is not a `RETURN`, through `COPY`,
+/// `MULTIEQUAL` and `INDIRECT`? A web past [`USE_WEB_MAX`] Varnodes counts as
+/// unused. With `scratch` the slot a prologue `push ecx` reserves does not
+/// count: a call reads the input only as its target or a register parameter
+/// (copy propagation folds the slot into a later call's stack arguments), a
+/// value merged into a stack local (`mov byte [ebp-1],al` over the slot) is
+/// followed through the local, and a stack local is not followed past a call
+/// that may write it through its address. Nor do the bytes above a partial
+/// write (`mov al,[esi]` then `push eax`). The value is followed through a
+/// `PIECE` or a `CAST`, and once an op
+/// has dropped the low byte (an `INT_AND` whose mask clears it, a right shift
+/// by 8 or more, a `SUBPIECE` above it) through any op that computes a value:
+/// what is left of the input then only fills the bytes a narrow return leaves
+/// undefined (a `bool` in AL over the caller's EAX), unless it reaches memory,
+/// a call or a branch.
+fn reaches_use(data: &Funcdata, vn: VarnodeId, scratch: bool) -> Reach {
+    let in_frame = |v: Option<VarnodeId>| {
+        v.and_then(|v| data.vbank().get(v))
+            .and_then(|v| v.get_addr().get_space().map(|s| s.get_type() == spacetype::IPTR_SPACEBASE))
+            .unwrap_or(false)
+    };
+    // Does the call `op` take `id` as its target or as a register parameter?
+    let register_argument = |op: OpId, id: VarnodeId| {
+        let Some(o) = data.obank().get(op) else { return true };
+        let fc = data.get_call_specs_index(op).map(|i| data.get_call_specs(i));
+        let register = |a: &Address| a.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_PROCESSOR);
+        (0..o.num_input()).filter(|&k| o.get_in(k) == Some(id)).any(|k| {
+            k == 0
+                || fc.is_some_and(|fc| match fc.final_input_storage().get(k as usize - 1) {
+                    Some((a, _)) => register(a),
+                    None => fc.proto().get_param(k as int4 - 1).is_some_and(|p| register(&p.get_address())),
+                })
+        })
+    };
+    // Is `o`'s output only ever the high half of a `PIECE`?
+    let merged_above = |o: &crate::op::PcodeOp| {
+        let Some(out) = o.get_out() else { return false };
+        data.vbank().get(out).is_some_and(|v| {
+            let mut readers = v.descend_iter().peekable();
+            readers.peek().is_some()
+                && readers.all(|r| {
+                    data.obank().get(r).is_some_and(|r| r.code() == OpCode::CPUI_PIECE && r.get_in(0) == Some(out))
+                })
+        })
+    };
+    let constant = |o: &crate::op::PcodeOp| {
+        (1..o.num_input())
+            .filter_map(|k| o.get_in(k).and_then(|v| data.vbank().get(v)))
+            .find(|v| v.is_constant())
+            .map(|v| v.get_offset())
+    };
+    let mut stack_argument = false;
+    // (Varnode, whether the low byte of the input is gone from it)
+    let mut work = vec![(vn, false)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((id, dropped)) = work.pop() {
+        if !seen.insert((id, dropped)) || seen.len() > USE_WEB_MAX {
+            continue;
+        }
+        let Some(cur) = data.vbank().get(id) else { continue };
+        for op in cur.descend_iter() {
+            let Some(o) = data.obank().get(op) else { continue };
+            let out = o.get_out();
+            let drops = scratch
+                && match o.code() {
+                    OpCode::CPUI_INT_AND => constant(o).is_some_and(|c| c & 0xff == 0),
+                    OpCode::CPUI_INT_RIGHT | OpCode::CPUI_INT_SRIGHT | OpCode::CPUI_SUBPIECE => {
+                        constant(o).is_some_and(|c| c >= if o.code() == OpCode::CPUI_SUBPIECE { 1 } else { 8 })
+                    }
+                    _ => false,
+                };
+            match o.code() {
+                OpCode::CPUI_RETURN => {}
+                OpCode::CPUI_SUBPIECE if scratch && (drops || dropped) && merged_above(o) => {}
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if scratch && !register_argument(op, id) => {
+                    stack_argument = true
+                }
+                OpCode::CPUI_INDIRECT if scratch && in_frame(out) => {}
+                OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT => {
+                    work.extend(out.map(|v| (v, dropped)))
+                }
+                OpCode::CPUI_PIECE | OpCode::CPUI_CAST if scratch => work.extend(out.map(|v| (v, dropped))),
+                _ if drops => work.extend(out.map(|v| (v, true))),
+                OpCode::CPUI_LOAD
+                | OpCode::CPUI_STORE
+                | OpCode::CPUI_CALL
+                | OpCode::CPUI_CALLIND
+                | OpCode::CPUI_CALLOTHER
+                | OpCode::CPUI_CBRANCH
+                | OpCode::CPUI_BRANCHIND => return Reach::Used,
+                // A value kept in a stack local is used only where the local is.
+                _ if scratch && in_frame(out) => work.extend(out.map(|v| (v, dropped))),
+                _ if dropped && out.is_some() => work.extend(out.map(|v| (v, true))),
+                _ => return Reach::Used,
+            }
+        }
+    }
+    if stack_argument {
+        Reach::StackArgument
+    } else {
+        Reach::Unused
+    }
+}
+
+/// What [`reaches_use`] finds of an input register's entry value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Unused,
+    Used,
+    /// (`scratch`) Read only as a call's stack argument: a register pushed for
+    /// the call, or the slot a prologue `push ecx` reserves folded into the
+    /// arguments, which the finished body cannot tell apart.
+    StackArgument,
+}
+
+/// The most Varnodes [`reaches_use`] follows from one input.
+const USE_WEB_MAX: usize = 256;
 
 /// Is the register `addr`/`size` a parameter of the model the callee's reads
 /// selected for `fc`, while the call still carries that model?
