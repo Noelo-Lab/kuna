@@ -133,7 +133,10 @@ fn skip(raw: &str) -> bool {
     }
     // Rust v0 mangling (`_R...`). Not in Ghidra's Itanium-only `skip`, but kuna
     // also feeds `rustc_demangle`, which owns this prefix; gate it the same way.
-    if raw.starts_with("_R") {
+    // Mach-O prepends an underscore to every symbol, so rustc's v0 names read
+    // `__R...` there, as its Itanium names read `__Z...` above. The v0 grammar,
+    // not the prefix, decides whether such a name demangles.
+    if raw.starts_with("_R") || raw.starts_with("__R") {
         return false;
     }
     if is_gnu2_or_3_pattern(raw) {
@@ -896,6 +899,45 @@ mod tests {
         // legacy rust `_ZN..` mangling, hash dropped by `{:#}`.
         let legacy = "_ZN3std2io5stdio6_print17h0123456789abcdefE";
         assert_eq!(demangle_name(legacy), Some("std::io::stdio::_print".to_string()));
+    }
+
+    /// Mach-O prepends an underscore to every symbol: rustc's v0 `_R…` reads
+    /// `__R…`, its legacy `_ZN…` and C++'s `_Z…` read `__ZN…`/`__Z…`, and a C
+    /// function `main` reads `_main`. Each mangled spelling demangles to the
+    /// same name as its unprefixed form; a C name stays undemangled.
+    #[test]
+    fn macho_platform_underscore_demangles_like_the_bare_name() {
+        for bare in [
+            "_RNvCs15kBYyAo9fc_7mycrate7example",
+            "_RNvMNtCs1km5h35Dsdd_6rmacho8geometryNtB2_5Point9manhattan",
+            "_RNvNtCsaHfKWZq67oM_4core9panicking9panic_fmt",
+            "_RINvNtC3std3mem8align_ofjE",
+            "_ZN3std2io5stdio6_print17h0123456789abcdefE",
+            "_ZNK3geo1P3lenEv",
+            "_Z6helperi",
+        ] {
+            let macho = format!("_{bare}");
+            assert!(demangle_name(bare).is_some(), "{bare} must demangle");
+            assert_eq!(demangle_name(&macho), demangle_name(bare), "{macho}");
+            assert_eq!(demangle_raw(&macho), demangle_raw(bare), "{macho}");
+        }
+        assert_eq!(
+            demangle_name("__RNvNtCs1km5h35Dsdd_6rmacho8geometry9manhattan").as_deref(),
+            Some("rmacho::geometry::manhattan")
+        );
+        assert_eq!(
+            demangle_name("__RNvNtCsaHfKWZq67oM_4core9panicking9panic_fmt").as_deref(),
+            Some("core::panicking::panic_fmt")
+        );
+        // C names, and `__R…` names outside the v0 grammar (the MSVC runtime
+        // checks among them), are not demangled.
+        for c in [
+            "_main", "_Runtime", "_RC4_set_key", "_Read", "__Runtime", "__RTC_CheckEsp",
+            "__RTC_InitBase", "__RTC_Shutdown", "__R", "__RNv", "___RNvCs15kBYyAo9fc_7mycrate7example",
+        ] {
+            assert_eq!(demangle_name(c), None, "{c}");
+            assert_eq!(demangle_raw(c), None, "{c}");
+        }
     }
 
     #[test]

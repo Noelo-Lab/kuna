@@ -31,8 +31,16 @@ all four to it, `stash` hands its data word to `stringLen` and then to
 `lenLow`, `lenHigh` and `dataByte` read the low half of the length, its high
 half and the low byte of the data pointer, and `straddle` spills both words
 and reloads the eight bytes that span them. `emptyAt`, with no DWARF, passes
-`stringLen` a zero length over `main.state`'s address. Their bytes follow every
-earlier function's, so those keep their addresses.
+`stringLen` a zero length over `main.state`'s address. After it, `writeBarrier`
+(no DWARF, a bare `ret`) stands in for the runtime's write-barrier helper.
+`barrierStore`, with no DWARF, hands its two words to `stringLen` and then
+stores the data word through the slot left in `r11`, the declared
+`ownBarrier` stores its own string's data word there, and `emptyBarrier`, with
+no DWARF, does the same after handing `stringLen` a zero length over it.
+`sliceCopy`, with no DWARF, is Go's code for loading element `i` of a slice of
+pointers, storing it in element `i+1` and handing `stringLen` a zero length over
+it, with `indexPanic` (a bare `ud2`) as the bounds panic. Their bytes follow
+every earlier function's, so those keep their addresses.
 
 `verify_godwarfsig.rs` compares compressed and uncompressed recoveries, checks
 rejected contracts against the disabled option, and compiles/executes eleven
