@@ -885,6 +885,14 @@ kuna decompile ./a.out sub_140004dcc --json \
   --assert 'prototype VirtualAlloc void *VirtualAlloc(void *p,unsigned int n,unsigned int a,unsigned int b)'
 ```
 
+A struct with bitfields takes the layout gcc and clang give it on a
+little-endian target other than Windows: `struct { char a; int b : 3; int c; }`
+is 8 bytes with `c` at 4, and unnamed (`int : 3`) and zero-width (`int : 0`)
+bitfields pad as they do there. An arm64 Mach-O follows Apple's rule, the same
+as x86-64's. Windows, big-endian and 32-bit ARM APCS targets (an armv7 Mach-O,
+or a `:apcs` compiler id) keep Ghidra's layout, which has no reading of an
+unnamed bitfield.
+
 An `enum` takes the layout gcc and clang give it: `int`-wide (signed if a
 constant is negative) unless a constant needs `long long`, with its unvalued
 constants counting on from the one before. gcc for `arm-none-eabi` defaults to
