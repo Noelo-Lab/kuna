@@ -413,7 +413,7 @@ const ZEXT_IMAGES: &[ZextImage] = &[
     },
 ];
 
-fn decompile_unprototyped(image: &ZextImage, mode: &str) -> String {
+fn decompile_unprototyped(image: &ZextImage, mode: &str, options: &[&str]) -> String {
     let path = common::scratch_file(&format!("zextword-{}", image.name), "bin");
     std::fs::write(&path, bytes(image.code)).unwrap();
     let mut args: Vec<String> = ["decompile-all", path.to_str().unwrap(), "--raw-image", "--target", image.target]
@@ -421,6 +421,7 @@ fn decompile_unprototyped(image: &ZextImage, mode: &str) -> String {
         .map(String::from)
         .collect();
     args.extend(["--base".into(), format!("{BASE:#x}"), "--option".into(), "narrowext".into(), mode.into()]);
+    args.extend(options.iter().map(|o| o.to_string()));
     for (name, start) in image.functions {
         let at = format!("{:#x}", BASE + start);
         args.extend(["--entry".into(), at.clone(), "--define-function".into(), format!("{at}={name}")]);
@@ -462,9 +463,12 @@ fn zext_round_trip(image: &ZextImage, text: &str, compilers: &[&str]) -> Result<
 fn a_zero_extended_word_return_round_trips_through_the_printed_c() {
     let compilers = host_compilers();
     for image in ZEXT_IMAGES {
-        let text = decompile_unprototyped(image, "abi");
+        let text = decompile_unprototyped(image, "abi", &[]);
         zext_round_trip(image, &text, &compilers).unwrap_or_else(|e| panic!("{}: {e}\n{text}", image.name));
-        let text = decompile_unprototyped(image, "off");
+        // In address order no caller's read widens the return (`protoorder`
+        // settles it from the callers callee-first), so only the extension
+        // decides it.
+        let text = decompile_unprototyped(image, "off", &["--option", "protoorder", "off"]);
         assert!(
             zext_round_trip(image, &text, &compilers).is_err(),
             "{}: the compiler spec's extension already round-trips:\n{text}",
