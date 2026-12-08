@@ -420,15 +420,17 @@ pub(crate) fn general_arg_registers(model: &crate::fspec::ProtoModel) -> Vec<(Ad
 }
 
 /// The leading run of `regs` a body takes: its own decode `dead` reads the low
-/// byte for a value that reaches something, or, for a register the body does
-/// not touch before a direct call, `through` shows that call's target taking
-/// it ([`crate::p4_calls::kuna_calleedeadarg::reads_through_calls`]).
+/// byte for a value that reaches something, other than only to store it in a
+/// pair (`only_paired`: the AArch64 variadic saves, gcc's `stp x1, x2` ..
+/// `stp x5, x6` then `str x7`), or, for a register the body does not touch
+/// before a direct call, `through` shows that call's target taking it
+/// ([`crate::p4_calls::kuna_calleedeadarg::reads_through_calls`]).
 ///
 /// A run that reaches the last register is no arity claim and comes back
 /// empty, the `RegisterFileFull` decline `protoorder` applies to a stated
-/// list: gcc's x86-64 variadic prologue saves `rsi`..`r9` one store each, and
-/// clang's AArch64 one saves `x1`..`x7`, so the run of a variadic callee, and
-/// of every function that reaches one on an error path, is the whole file.
+/// list: gcc's x86-64 variadic prologue saves `rsi`..`r9` one store each, so
+/// the run of a variadic callee, and of every function that reaches one on an
+/// error path, is the whole file.
 /// With `full` the whole file is kept: the call it is asked for hands the
 /// callee a stack argument ([`stores_first_stack_arg`]), which the convention passes
 /// only past a full register file.
@@ -441,7 +443,7 @@ pub(crate) fn taken_run(
     let run: Vec<(Address, int4)> = regs
         .iter()
         .take_while(|(a, s)| {
-            dead.reads_low_byte(a, *s, false, true)
+            (dead.reads_low_byte(a, *s, false, true) && !dead.only_paired(a, *s))
                 || through.is_some_and(|t| t.proves_input(a, *s) && !dead.proves_read(a, *s))
         })
         .cloned()
