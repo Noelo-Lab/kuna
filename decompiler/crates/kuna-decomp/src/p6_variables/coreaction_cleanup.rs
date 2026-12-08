@@ -2293,7 +2293,7 @@ fn bind_proto_partial_piece(
 ///   function's local scope (a parameter/local that shadows the global)?
 ///
 /// Returns the (possibly qualified) name, e.g. `::spam`, `a::spam`, or just `spam`.
-fn kuna_qualify_global_name(
+pub(crate) fn kuna_qualify_global_name(
     base: &str,
     sym_scope_path: &[String],
     func_ns_path: &[String],
@@ -2321,7 +2321,7 @@ fn kuna_qualify_global_name(
 /// ancestry that `Symbol::getResolutionDepth` walks; the function's local scope is a
 /// detached scope in the kuna port, so its namespace ancestry is recovered from the
 /// name the function was loaded under (`lo fu a::b::assign_vals`).
-fn kuna_function_namespace_path(display_name: &str) -> Vec<String> {
+pub(crate) fn kuna_function_namespace_path(display_name: &str) -> Vec<String> {
     let mut parts: Vec<&str> = display_name.split("::").collect();
     parts.pop(); // drop the function's own base name
     parts.into_iter().map(|s| s.to_string()).collect()

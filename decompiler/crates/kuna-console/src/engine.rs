@@ -673,8 +673,10 @@ pub struct ConsoleProgram {
     /// objects — `optind`, `stdin`, `stdout`, `optarg` — live). Empty on the XML
     /// datatest path and for a relocatable object.
     loader_data_objects: Vec<(u64, String, u64)>,
-    /// (kuna) A PE image's data exports, `(addr, name)`: lookup names only.
-    loader_data_exports: Vec<(u64, String)>,
+    /// (kuna) Lookup-only data names, `(addr, name)`: a PE or Mach-O image's
+    /// data exports, and the symbol table's spelling of each demangled
+    /// `loader_data_objects` entry (`_ZN2ns7counterE` for `ns::counter`).
+    loader_data_lookup_names: Vec<(u64, String)>,
     /// (kuna `mzsweep`) An MS-DOS executable's relocated module and relocation
     /// words, the evidence its raw-image call sweep reads.
     mz_evidence: Option<kuna_analysis::listing::kuna_mzsweep::MzEvidence>,
@@ -2321,7 +2323,8 @@ impl ConsoleProgram {
     /// whole-binary exporter cross-references against the `dat_<addr>` tokens
     /// the C printer generates for unnamed data.
     ///
-    /// Enumerates the global scope (`Database::get_global_scope`) via
+    /// Enumerates the global scope (`Database::get_global_scope`) and the
+    /// namespaces below it ([`Self::global_data_symbol_specs`]) via
     /// `scope_space_symbol_specs` over the default data space (`ram` on every
     /// vendored processor; Harvard-style splits follow the data space).
     /// FunctionSymbols live in the SAME per-space rangemap (`add_function` maps
@@ -2363,23 +2366,43 @@ impl ConsoleProgram {
 
     /// Global data symbols with their address-space identity retained.
     pub fn global_data_symbol_addresses(&self) -> Vec<(String, Address, i64)> {
+        let mut out: Vec<(String, Address, i64)> = self
+            .global_data_symbol_specs()
+            .into_iter()
+            .map(|(name, ct, addr)| (name, addr, i64::from(ct.get_size())))
+            .collect();
+        out.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+        out
+    }
+
+    /// The non-code symbols mapped in the default data space by the global
+    /// scope and by every namespace below it, as `(name, type, address)`. A
+    /// namespaced name carries its path (`ns::counter`), as printed C and
+    /// lookups spell it.
+    pub fn global_data_symbol_specs(&self) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address)> {
         use kuna_decomp::dtype::type_metatype;
         let arch = self.arch();
-        let Some(scope) = arch.symboltab.get_global_scope() else {
+        let db = &arch.symboltab;
+        let Some(global) = db.get_global_scope() else {
             return Vec::new();
         };
         let Some(data_space) = arch.manage().get_default_data_space() else {
             return Vec::new();
         };
         let space_index = data_space.get_index() as usize;
-        let mut out: Vec<(String, Address, i64)> = arch
-            .symboltab
-            .scope_space_symbol_specs(scope, space_index)
-            .into_iter()
-            .filter(|(_, ct, _, _)| ct.get_metatype() != type_metatype::TYPE_CODE)
-            .map(|(name, ct, addr, _)| (name, addr, i64::from(ct.get_size())))
-            .collect();
-        out.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+        let mut out = Vec::new();
+        let mut scopes = vec![global];
+        while let Some(scope) = scopes.pop() {
+            let path = db.get_full_name(scope);
+            for (name, ct, addr, _) in db.scope_space_symbol_specs(scope, space_index) {
+                if ct.get_metatype() == type_metatype::TYPE_CODE {
+                    continue;
+                }
+                let name = if path.is_empty() { name } else { format!("{path}::{name}") };
+                out.push((name, ct, addr));
+            }
+            scopes.extend(db.scope(scope).children.values().copied().filter(|&child| !db.scope(child).is_functional));
+        }
         out
     }
 
@@ -4838,7 +4861,7 @@ fn empty_program(
         analysis_image: None,
         arm_frames: None,
         loader_data_objects: Vec::new(),
-        loader_data_exports: Vec::new(),
+        loader_data_lookup_names: Vec::new(),
         mz_evidence: None,
         flow_ends: None,
         data_name_aliases: HashMap::new(),
@@ -5972,7 +5995,8 @@ pub(crate) fn bootstrap_object(
     // the analysis commit, after DWARF and the detected strings have claimed their
     // addresses. See `ConsoleProgram::loader_data_objects`.
     let loader_data_objects = loader.data_symbols();
-    let loader_data_exports = loader.data_exports().to_vec();
+    let loader_data_lookup_names: Vec<(u64, String)> =
+        loader.data_exports().iter().cloned().chain(loader.data_symbol_raw_names()).collect();
     // The container entry and named section table, for the project README.
     let image_metadata = ProgramImageMetadata {
         entry: loader.image_entry(),
@@ -6107,7 +6131,7 @@ pub(crate) fn bootstrap_object(
     drop(import_proofs);
     prog.analysis_image = Some((path.to_string(), bytes, proof_memo));
     prog.loader_data_objects = loader_data_objects;
-    prog.loader_data_exports = loader_data_exports;
+    prog.loader_data_lookup_names = loader_data_lookup_names;
     prog.import_slots = crate::kuna_importslots::ImportSlots::new(import_slots);
     prog.function_address_aliases = function_address_aliases.into_iter().collect();
     prog.symbol_underscore_prefix = symbol_underscore_prefix;
@@ -6374,7 +6398,7 @@ fn commit_analysis_output(
         .loader_data_objects
         .iter()
         .map(|(address, name, _)| (name.clone(), *address))
-        .chain(prog.loader_data_exports.iter().map(|(address, name)| (name.clone(), *address)))
+        .chain(prog.loader_data_lookup_names.iter().map(|(address, name)| (name.clone(), *address)))
         .chain(out.symbols.iter().filter(|s| s.kind == SymKind::Data).map(|s| (s.name.clone(), s.addr)))
         .chain(out.data_objects.iter().map(|d| (d.name.clone(), d.addr)))
         .chain(out.typed_data.iter().map(|d| (d.name.clone(), d.addr)))
