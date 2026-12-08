@@ -1,10 +1,10 @@
 # Jump-table dispatches from issue #1824's `bound_in_register` and
 # `loop_ifelse_switch` as gcc 11, clang 14, clang 21 and clang-cl build them:
 # a switch in a loop, checked once on the way in or with its table base set
-# ahead of the loop; then four that must still read nothing. Every case body
-# calls a function nothing else reaches, so a table the walk misses is a
-# missing call edge, and each jump table is followed by another, so a read
-# past its end reaches real code.
+# ahead of the loop; then four that must still read nothing, and the shapes
+# appended after the tables. Every case body calls a function nothing else
+# reaches, so a table the walk misses is a missing call edge, and each jump
+# table is followed by another, so a read past its end reaches real code.
 #
 # Build (binutils 2.38):
 #   as -o switchflow4_x86_64.o switchflow4_x86_64.s
@@ -456,4 +456,228 @@ chain_pair:
 	.long	.Lp_c0-.Lp_jt, .Lp_c1-.Lp_jt, .Lp_c2-.Lp_jt, .Lp_c3-.Lp_jt
 .Lp_jt2:
 	.long	.Lp_d0-.Lp_jt2, .Lp_d1-.Lp_jt2, .Lp_d2-.Lp_jt2, .Lp_d3-.Lp_jt2
+	.long	.Lk_c0-.Lk_jt, .Lk_c1-.Lk_jt
+
+# Appended after chain_pair's tables, so the addresses above hold. Must read
+# nothing (clang 14 -O2 -fPIE): the check admits six values above the first
+# switch's four-entry table, and the table that follows is a second switch's,
+# whose base is set ahead of a loop and kept across the loop's call, so only
+# the code that names its address says where it starts.
+	.globl	chain_named
+	.type	chain_named, @function
+chain_named:
+	push	%rbx
+	push	%r15
+	cmp	$5, %edi
+	ja	.Lu_second
+	test	%edx, %edx
+	jle	.Lu_second
+	lea	.Lu_jt(%rip), %rcx
+	mov	%edi, %eax
+	movslq	(%rcx,%rax,4), %rax
+	add	%rcx, %rax
+	jmp	*%rax
+.Lu_c0:
+	call	t_u_0
+	jmp	.Lu_out
+.Lu_c1:
+	call	t_u_1
+	jmp	.Lu_out
+.Lu_c2:
+	call	t_u_2
+	jmp	.Lu_out
+.Lu_c3:
+	call	t_u_3
+	jmp	.Lu_out
+.Lu_second:
+	cmp	$3, %esi
+	ja	.Lu_out
+	mov	%edx, %ebx
+	lea	.Lu_jt2(%rip), %r15
+.Lu_head:
+	call	t_u_tick
+	mov	%esi, %eax
+	movslq	(%r15,%rax,4), %rax
+	add	%r15, %rax
+	jmp	*%rax
+.Lu_d0:
+	call	t_u_4
+	jmp	.Lu_latch
+.Lu_d1:
+	call	t_u_5
+	jmp	.Lu_latch
+.Lu_d2:
+	call	t_u_6
+	jmp	.Lu_latch
+.Lu_d3:
+	call	t_u_7
+.Lu_latch:
+	dec	%ebx
+	jg	.Lu_head
+.Lu_out:
+	pop	%r15
+	pop	%rbx
+	ret
+	.size	chain_named, .-chain_named
+
+# Must read four (clang 14 -O2, `if (op > 3) return err(...); switch (op)`
+# with an unreachable default): `cmp $4,%dl; jb` enters the dispatch, the
+# error path falls through ahead of it, and the next function's table
+# follows. chain_jb_next is the same, followed by a word naming code.
+	.globl	chain_jb
+	.type	chain_jb, @function
+chain_jb:
+	push	%rbx
+	mov	%esi, %ebx
+	cmpb	$4, %dl
+	jb	.Lj_go
+	mov	%ebx, %edi
+	call	t_j_err
+	mov	%eax, %edi
+	pop	%rbx
+	jmp	t_j_err
+.Lj_go:
+	movzbl	%dl, %eax
+	lea	.Lj_jt(%rip), %rcx
+	movslq	(%rcx,%rax,4), %rax
+	add	%rcx, %rax
+	jmp	*%rax
+.Lj_c0:
+	call	t_j_0
+	jmp	.Lj_out
+.Lj_c1:
+	call	t_j_1
+	jmp	.Lj_out
+.Lj_c2:
+	call	t_j_2
+	jmp	.Lj_out
+.Lj_c3:
+	call	t_j_3
+.Lj_out:
+	pop	%rbx
+	ret
+	.size	chain_jb, .-chain_jb
+
+	.globl	chain_jb_next
+	.type	chain_jb_next, @function
+chain_jb_next:
+	push	%rbx
+	mov	%esi, %ebx
+	cmpb	$4, %dl
+	jb	.Li_go
+	mov	%ebx, %edi
+	call	t_j_err
+	mov	%eax, %edi
+	pop	%rbx
+	jmp	t_j_err
+.Li_go:
+	movzbl	%dl, %eax
+	lea	.Li_jt(%rip), %rcx
+	movslq	(%rcx,%rax,4), %rax
+	add	%rcx, %rax
+	jmp	*%rax
+.Li_c0:
+	call	t_i_0
+	jmp	.Li_out
+.Li_c1:
+	call	t_i_1
+	jmp	.Li_out
+.Li_c2:
+	call	t_i_2
+	jmp	.Li_out
+.Li_c3:
+	call	t_i_3
+.Li_out:
+	pop	%rbx
+	ret
+	.size	chain_jb_next, .-chain_jb_next
+
+# clang 14 -O2 -fPIE: a loop switch whose base is set ahead of the loop. The
+# head reads the table through the check on the way in; every case body but
+# the last jumps to the latch, which dispatches again, and the last falls into
+# it from an `and $1`, which bounds only its own path: the latch's dispatch
+# must not read two cases.
+	.globl	loop_mask
+	.type	loop_mask, @function
+loop_mask:
+	push	%rbp
+	push	%r15
+	push	%r14
+	push	%r12
+	push	%rbx
+	cmp	$3, %edi
+	ja	.Lv_out
+	test	%ecx, %ecx
+	jle	.Lv_out
+	mov	%rdx, %r14
+	mov	%ecx, %r12d
+	xor	%ebx, %ebx
+	mov	%edi, %eax
+	lea	.Lv_jt(%rip), %rbp
+	movslq	(%rbp,%rax,4), %rax
+	add	%rbp, %rax
+	xor	%r15d, %r15d
+	jmp	*%rax
+.Lv_c0:
+	call	t_v_0
+	xor	%eax, %eax
+	testb	$1, (%r14,%r15)
+	sete	%al
+	add	$2, %eax
+	jmp	.Lv_latch
+.Lv_c1:
+	call	t_v_1
+	movzbl	(%r14,%r15), %eax
+	and	$2, %eax
+	jmp	.Lv_latch
+.Lv_c2:
+	call	t_v_2
+	xor	%eax, %eax
+	testb	$4, (%r14,%r15)
+	sete	%al
+	lea	1(,%rax,2), %eax
+	jmp	.Lv_latch
+.Lv_c3:
+	call	t_v_3
+	movzbl	(%r14,%r15), %eax
+	shr	$2, %eax
+	and	$1, %eax
+.Lv_latch:
+	add	$1, %r15
+	cmp	%r15, %r12
+	je	.Lv_out
+	mov	%eax, %eax
+	movslq	(%rbp,%rax,4), %rax
+	add	%rbp, %rax
+	jmp	*%rax
+.Lv_out:
+	mov	%ebx, %eax
+	pop	%rbx
+	pop	%r12
+	pop	%r14
+	pop	%r15
+	pop	%rbp
+	ret
+	.size	loop_mask, .-loop_mask
+
+	.irp	f, t_u_0, t_u_1, t_u_2, t_u_3, t_u_4, t_u_5, t_u_6, t_u_7, t_u_tick, t_j_err, t_j_0, t_j_1, t_j_2, t_j_3, t_i_0, t_i_1, t_i_2, t_i_3, t_v_0, t_v_1, t_v_2, t_v_3
+	.globl	\f
+	.type	\f, @function
+\f:
+	nop
+	ret
+	.endr
+
+	.p2align 2
+.Lu_jt:
+	.long	.Lu_c0-.Lu_jt, .Lu_c1-.Lu_jt, .Lu_c2-.Lu_jt, .Lu_c3-.Lu_jt
+.Lu_jt2:
+	.long	.Lu_d0-.Lu_jt2, .Lu_d1-.Lu_jt2, .Lu_d2-.Lu_jt2, .Lu_d3-.Lu_jt2
+.Lj_jt:
+	.long	.Lj_c0-.Lj_jt, .Lj_c1-.Lj_jt, .Lj_c2-.Lj_jt, .Lj_c3-.Lj_jt
+.Li_jt:
+	.long	.Li_c0-.Li_jt, .Li_c1-.Li_jt, .Li_c2-.Li_jt, .Li_c3-.Li_jt
+	.long	.Lv_c0-.Li_jt
+.Lv_jt:
+	.long	.Lv_c0-.Lv_jt, .Lv_c1-.Lv_jt, .Lv_c2-.Lv_jt, .Lv_c3-.Lv_jt
 	.long	.Lk_c0-.Lk_jt, .Lk_c1-.Lk_jt

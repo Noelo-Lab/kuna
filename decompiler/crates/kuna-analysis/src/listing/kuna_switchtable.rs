@@ -346,9 +346,12 @@ pub(super) fn register_targets(
     };
     // A masked index bounds the table whatever the nearest check compares:
     // clang guards `switch (x & 3)` under `if (y <= 200)` with the `cmp $0xc8`,
-    // and a mask tighter than the check is the table's size.
+    // and a mask tighter than the check is the table's size. (kuna
+    // `switchchain`) Where the slice crossed into a block or the base came from
+    // the paths into a loop, the mask must be on every path into the dispatch.
     let masked = index.and_then(|at| {
-        mask_limit(translate, code_space, data_space, decoded, from, at, max_entries)
+        let entered = reach.entered.filter(|_| crossed || based);
+        mask_limit(translate, code_space, data_space, decoded, from, at, max_entries, entered)
     });
     let map_at = |at: u64, op: usize, ops: &[FullOp]| {
         let order: Vec<&(u64, Vec<FullOp>)> = slice.iter().collect();
@@ -389,10 +392,17 @@ pub(super) fn register_targets(
     if chained.is_some() && !reach.drained {
         return TableRead { deferred: true, ..TableRead::default() };
     }
+    // (kuna `switchchain`) A read that waited for the body to drain on a
+    // switchchain rule ends clear whichever check it then finds.
+    let waited = reach.drained && !held.get();
     match (guard, masked) {
         (Ok(limit), masked) => {
             let limit = masked.map_or(limit, |n| n.min(limit));
-            TableRead { cases: read(limit), stated: Some(limit), ..TableRead::default() }
+            let cases = read(limit);
+            if waited && !(cases.len() == limit && ends_clear(&cases, limit)) {
+                return TableRead { gap, ..TableRead::default() };
+            }
+            TableRead { cases, stated: Some(limit), ..TableRead::default() }
         }
         (Err(gap), None) => match shape {
             _ if chained.is_some() => match chained.map(|n| (n, read(n))) {
@@ -573,7 +583,13 @@ fn is_call(translate: &dyn Translate, code_space: &Rc<AddrSpace>, at: u64) -> bo
 /// value, the index is followed back over the code that falls into the
 /// dispatch, through scaling, copies and zero extensions, to an `and` with a
 /// constant. The caller takes the smaller of this and the range check, and with
-/// no range check requires every entry to be a case.
+/// no range check requires every entry to be a case. (kuna `switchchain`) With
+/// `entered`, an instruction below the `and` that a decoded direct branch
+/// enters ends the search: the mask is then on one path into the dispatch, not
+/// on all (a loop's latch, which every case body jumps back to, falls in from
+/// the last one's `and`). Neither a `cmov` or `rep` branching to its own next
+/// instruction nor a jump table's case ends it.
+#[allow(clippy::too_many_arguments)]
 fn mask_limit(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
@@ -582,12 +598,27 @@ fn mask_limit(
     from: u64,
     at: (u64, usize, Key),
     max_entries: usize,
+    entered: Option<&dyn Fn(u64) -> Entry>,
 ) -> Option<usize> {
     let (site, upto, mut key) = at;
     let mut cap = FullCapture::default();
     let mut cur = from;
     let mut ends_at: Option<u64> = None;
     let mut reached = false;
+    let mut probe = FullCapture::default();
+    let mut computed = |src: u64| {
+        decode(translate, src, code_space, &mut probe).is_some()
+            && probe.ops().iter().any(|op| op.opcode == OpCode::CPUI_BRANCHIND)
+    };
+    let mut joins = |entry: Entry, at: u64, above: u64| {
+        let mut direct = |src: u64| src != at && src != above && !computed(src);
+        match entry {
+            Entry::Unentered => false,
+            Entry::One(src) => direct(src),
+            Entry::Many { first, last, .. } => direct(first) || direct(last),
+            Entry::Several => true,
+        }
+    };
     for step in 0..MAX_GUARD_INSNS {
         let len = decode(translate, cur, code_space, &mut cap)?;
         if ends_at.is_some_and(|end| cur.wrapping_add(u64::from(len)) != end) {
@@ -623,8 +654,12 @@ fn mask_limit(
                 _ => return None,
             };
         }
+        let above = previous(decoded, cur)?;
+        if entered.is_some_and(|entered| joins(entered(cur), cur, above)) {
+            return None;
+        }
         ends_at = Some(cur);
-        cur = previous(decoded, cur)?;
+        cur = above;
     }
     None
 }
@@ -728,6 +763,9 @@ fn guard_limit(
     for step in 0..window {
         let near = step < reach.guard_insns();
         let checked = crossed || based || !near;
+        // (kuna `switchchain`) A read that waited for the body to drain counts
+        // whichever check it finds exactly.
+        let exact = checked || reach.drained;
         let len = decode(translate, cur, code_space, &mut cap).ok_or(None)?;
         if ends_at.is_some_and(|end| cur.wrapping_add(u64::from(len)) != end) {
             return Err(if near { ends_at } else { None });
@@ -737,7 +775,7 @@ fn guard_limit(
             // may be the one that branches into it.
             return match (guard, ends_at) {
                 (None, Some(head)) if !checked => {
-                    entering_guard(translate, code_space, data, decoded, head, max_entries)
+                    entering_guard(translate, code_space, data, decoded, head, max_entries, reach.drained)
                 }
                 _ => Err(None),
             };
@@ -766,7 +804,7 @@ fn guard_limit(
                 if let Some(at) = leaving_branch(ops, cur, len) {
                     let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
                     let (reads, feeding) = feeders(&ops[..at], want, data);
-                    if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, false, checked, held) {
+                    if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, false, exact, held) {
                         return if !checked { Ok(n) } else { checked_count(n, reads) };
                     }
                     let reads = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
@@ -778,7 +816,7 @@ fn guard_limit(
                 let written: Vec<Key> = writes.filter(|w| reads.iter().any(|r| keys_overlap(*r, *w))).collect();
                 if !written.is_empty() {
                     let (compared, feeding) = feeders(ops, written, data);
-                    let n = guard_cases(ops, &feeding, branch, *at, data, max_entries, false, checked, held)
+                    let n = guard_cases(ops, &feeding, branch, *at, data, max_entries, false, exact, held)
                         .ok_or(None)?;
                     return if !checked { Ok(n) } else { checked_count(n, compared) };
                 }
@@ -825,6 +863,8 @@ const MAX_ENTERING_INSNS: usize = 32;
 /// own instruction or the nearest one above it that writes what the condition
 /// reads, as [`guard_limit`] reads a branch that leaves. The error names the
 /// address no decoded instruction ends at when the search stopped there.
+/// (kuna `switchchain`) An `exact` count leaves `c` out where the branch does:
+/// `cmp $4,%dl; jb head` admits four cases.
 fn entering_guard(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
@@ -832,6 +872,7 @@ fn entering_guard(
     decoded: &dyn Fn(u64) -> bool,
     head: u64,
     max_entries: usize,
+    exact: bool,
 ) -> Result<usize, Option<u64>> {
     let mut cap = FullCapture::default();
     let mut cur = head;
@@ -847,7 +888,7 @@ fn entering_guard(
         };
         let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
         let (reads, feeding) = feeders(&ops[..at], want, data);
-        if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, true, false, None) {
+        if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, true, exact, None) {
             return Ok(n);
         }
         let reads: Vec<Key> = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
@@ -866,7 +907,7 @@ fn entering_guard(
             let written: Vec<Key> = writes.filter(|w| reads.iter().any(|r| keys_overlap(*r, *w))).collect();
             if !written.is_empty() {
                 let (_, feeding) = feeders(ops, written, data);
-                return guard_cases(ops, &feeding, &branch, at, data, max_entries, true, false, None).ok_or(None);
+                return guard_cases(ops, &feeding, &branch, at, data, max_entries, true, exact, None).ok_or(None);
             }
             ends_at = above;
         }
@@ -1171,7 +1212,12 @@ fn dispatch_slice(
         let bounded = *bounded.get_or_init(|| {
             guard_limit(translate, code_space, data, decoded, from, reach, fold.index, (true, false), (&map_at, None), held)
                 .is_ok()
-                || fold.index.and_then(|at| mask_limit(translate, code_space, data, decoded, from, at, reach.max_entries)).is_some()
+                || fold
+                    .index
+                    .and_then(|at| {
+                        mask_limit(translate, code_space, data, decoded, from, at, reach.max_entries, reach.entered)
+                    })
+                    .is_some()
         });
         if !bounded {
             return None;

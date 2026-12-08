@@ -3518,8 +3518,11 @@ ahead of the dispatch) is read when it is the only check of the index on the one
 decoded path from the function's entry, and every check on that path compares
 registers the function was entered with. Since a `default` the compiler knows is
 unreachable leaves a table shorter than such a check admits, these tables are
-read only when every entry is code in the dispatching function and no other table
-of that function starts inside them. With no check at all, nothing is read.
+read only when every entry is code in the dispatching function and nothing the
+function's code names, such as another table's address, lies inside them. The
+same holds for any check such a dispatch finds once the function's walk is done,
+and a `jb` into the dispatch after `cmp $c` then admits `c` cases. With no check
+at all, nothing is read.
 An index built from comparisons, such as the region code MSVC and clang build
 from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
 `default` the compiler knows is unreachable makes the table only as long as the

@@ -752,3 +752,56 @@ fn a_check_or_a_base_on_the_way_into_a_loop_reaches_exactly_the_cases() {
 fn a_check_of_a_derived_value_or_a_base_that_varies_reads_no_table() {
     assert_unread(&index_of("switchflow4_x86_64"), &UNREAD4);
 }
+
+/// Dispatches appended to `switchflow4_x86_64`: `cmp $4,%dl; jb` into the
+/// dispatch, the error path falling through ahead of it, admits four cases
+/// although the read waits for the walk to drain (twice, each followed by the
+/// next function's table); and a loop's head reads its table through the
+/// check on the way in.
+const FLOW4B: [Gcc; 3] = [
+    Gcc {
+        shape: "clang 14: cmp $4,%dl; jb into the dispatch, the next function's table after it",
+        dispatch: 0x10048e,
+        branch: 0x1004b6,
+        cases: [0x1004b8, 0x1004bf, 0x1004c6, 0x1004cd],
+        callees: [0x1005cc, 0x1005ce, 0x1005d0, 0x1005d2],
+    },
+    Gcc {
+        shape: "clang 14: the same, a word naming code after it",
+        dispatch: 0x1004d4,
+        branch: 0x1004fc,
+        cases: [0x1004fe, 0x100505, 0x10050c, 0x100513],
+        callees: [0x1005d4, 0x1005d6, 0x1005d8, 0x1005da],
+    },
+    Gcc {
+        shape: "clang 14: a loop's head, read through the check on the way in",
+        dispatch: 0x10051a,
+        branch: 0x10054b,
+        cases: [0x10054d, 0x100561, 0x100570, 0x100588],
+        callees: [0x1005dc, 0x1005de, 0x1005e0, 0x1005e2],
+    },
+];
+
+/// A check that admits six values above a four-entry table followed by a
+/// second switch's, whose base is set ahead of a loop and kept across its
+/// call so no fold of the function reaches it: the code names its address.
+const UNREAD4B: [(&str, u64, [u64; 4]); 1] =
+    [("check wider than a table only a named address ends", 0x100430, [0x1005b8, 0x1005ba, 0x1005bc, 0x1005be])];
+
+/// `loop_mask`'s latch, which every case body enters and the last falls into
+/// from an `and $1`: a mask on one path into the dispatch bounds nothing.
+const MASK_LATCH: u64 = 0x1005ab;
+
+/// A `jb` into the dispatch counts exactly the values below its constant, a
+/// table read through a check on the way in ends where the code names another
+/// object, and a mask on one of the paths into a dispatch states no count.
+#[test]
+fn a_jb_check_a_named_follower_and_a_latch_mask_bound_exactly() {
+    let idx = index_of("switchflow4_x86_64");
+    let wrong = exact_cases(&idx, &FLOW4B);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_unread(&idx, &UNREAD4B);
+    let latch: Vec<u64> =
+        idx.refs_from_instruction(MASK_LATCH).iter().filter(|r| r.kind == XrefKind::Jump).map(|r| r.to).collect();
+    assert!(latch.is_empty(), "the latch read its table through a mask on one path: {latch:#x?}");
+}

@@ -11821,7 +11821,13 @@ guards `switch (x & 3)` under `if (y <= 200) *p = y;` with the `cmp $0xc8`, whic
 read as 201 cases ran twenty entries into the next functions' tables, and the
 Duff's device checks the byte count against 32 above its `and $0x7` — and where
 no range check bounds the selector the mask is read only when all `m + 1`
-entries are cases.
+entries are cases. (kuna `switchchain`) Where the slice crossed into a block or
+the base came from the paths into a loop, the code followed back must be the
+only way into the dispatch: an instruction below the `and` that a decoded direct
+branch enters ends the search with no bound. A loop's latch that every case
+body jumps back to and the last one falls into from its own `and $1` would
+otherwise bound the latch's dispatch at two cases. Neither a `cmov` or `rep`
+branching to its own next instruction nor a jump table's case ends it.
 
 *A base far above the jump.* gcc `-O2` hoists the base out of a loop into a
 callee-saved register, as far as the prologue: diff's `main` loads its option
@@ -11952,8 +11958,15 @@ labels and the entries past them belong to what follows. Either rule's table is
 therefore read only when every entry decodes to code, every target lies between
 the known entry at or below the dispatch and the next one, and no other table
 the function dispatches through (`kuna_switchextent::FunctionTables`, whatever
-`switchextent` says) starts inside it; otherwise the table stays unread with its
-note. gcc 11's `loop_ifelse_switch` keeps its base in a caller-saved register
+`switchextent` says) starts inside it, nor any read-only address the function's
+code names as a constant (the same linear scan keeps them): a second switch's
+base set ahead of its loop and kept across the loop's call is beyond the fold,
+but its `lea` names the table. Otherwise the table stays unread with its
+note. A dispatch these rules made wait is read once the body drains by whatever
+bounds it then, and that read too counts its check exactly and ends clear:
+clang's `cmp $4,%dl; jb` into the dispatch of a switch whose `default` is
+unreachable admits four cases, where the near rule's `c + 1` took the next
+function's first entry as a fifth. gcc 11's `loop_ifelse_switch` keeps its base in a caller-saved register
 across calls whose bodies `-fipa-ra` has seen, which the calling-convention
 model does not admit, so it stays unread; `kuna decompile` does not read it
 either.
