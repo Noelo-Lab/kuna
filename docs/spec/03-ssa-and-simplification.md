@@ -1076,7 +1076,8 @@ The output side has the mirror exception
 (auto_float_output)`): a call whose output is not locked gets the output guard
 when the only model return slot inside the range is the model's first float
 return slot and sits at the range's low end, and nothing in the run states or
-has recovered a returned value for the callee. gcc -O2 findutils `pred_newer`
+has recovered a returned value for the callee, or the callee is an ELF import.
+gcc -O2 findutils `pred_newer`
 moves the `double` result of an unprototyped `difftime` with `movapd
 %xmm0,%xmm1`, a 16-byte read, and before this rule printed the sum of a
 variable nothing assigns after a bare `difftime();`. The guard proposes the
@@ -1092,12 +1093,25 @@ having marked the range unaffected, the pre-call `xmm0` would then pass
 through the call. A callee recovered `void` still takes the guard; the read it
 files is the evidence `voidret` redoes the callee with. Its callers are then
 decompiled again against the recovered return, which they state, so the guard
-does not run there a second time: in the default callee-first `decompile-all`
-an ELF import's PLT entry gains the `double` return (`double difftime(void)`)
-and its callers keep the read unassigned. A single-function decompile, a
-`decompile-all` with `protoorder off`, and a call through a PE import's IAT
-slot or a function pointer have no ledger entry for the callee, and connect
-the result. A tail call to a callee the run recovered or states returning a
+does not run there a second time. An ELF import is the exception: in the
+default callee-first `decompile-all` its PLT entry gains the `double` return
+(`double difftime(void)`) from its callers' reads, but the entry is one jump
+through the GOT, so that prototype says nothing about the import's result, and
+a caller that moves `xmm0` whole would keep the read unassigned. Its calls take
+the guard whatever the ledger holds (`Architecture::loader_call_imports`), as
+in a single-function decompile, which connects the result. A read only this
+case connects (`import_float_output`) is noted on the caller
+(`Funcdata::kuna_note_import_float_read`), and `voidret` never files it as a
+reader that refuses the stub's float (chapter 04): SQLite's
+`ieee754func_to_blob` keeps the double's bits as an integer (`movq
+%xmm0,%rax; bswap %rax`), and its refusal would withdraw the stub's `double`
+and leave every caller of `sqlite3_value_double` reading a `void` function.
+Such a caller prints the bits through a union, `((union { double from;
+unsigned long long to; }){ .from = sqlite3_value_double(*a2) }).to`, as a
+caller that reads the slot alone does. A
+`decompile-all` with `protoorder off` and a call through a PE import's IAT slot
+or a function pointer have no ledger entry for the callee, and connect the
+result. A tail call to a callee the run recovered or states returning a
 float narrower than the slot, at the slot's base, takes the guard at that
 width (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
 (float_lane_output)`): an x86-64 `float` is the low lane of `XMM0_Qa`
@@ -2332,7 +2346,24 @@ The residue holds only where a call enters the function (`call_entered`):
 a direct call (`E8 rel32`) in the image's code targets it, or a symbol of
 the image's own table starts it, other than gcc's `f.cold` part, or it opens
 a frame (`opens_frame`), and its entry lies inside no other function the
-symbol table sizes. The calls and symbols are read once per image. Opening
+symbol table sizes. The calls and symbols are read once per image. An entry
+strictly inside an `.eh_frame` FDE, such as a label given to
+`--define-function`, takes the stack the FDE states there instead
+(`StatedStack`, read on first use by
+`decompiler/crates/kuna-analysis/src/loader/kuna_ehstack.rs`), and only a
+direct call outranks it: a call's stack when the canonical frame address is
+the stack pointer plus `push` modulo 16, the body's when it is the stack
+pointer plus another offset. A frame address the FDE states through the frame
+register or an expression, instructions that do not parse or evaluate (gimli
+also refuses more than four nested `remember_state`), and the FDE of the
+image entry, which the kernel enters without a call, state nothing, and the
+rule below applies. A stack-pointer offset of 8 or 12 modulo 16 on i386 reads
+as the body's, though the table fixes that residue too. gcc's shrink-wrapped prologue
+after an early exit (`test ecx,ecx; jne L; ret; L: push r15; push r14` in
+bash's `ignore_glob_matches`) is at the call's stack, while the same two
+pushes at a label that passes an 8-argument call's stack arguments are at the
+body's. Without the table the symbol extents take the first for the body's,
+and a stripped image takes the second for a call's. Opening
 a frame means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or
 on x86-64 two pushes of registers the callee saves, as the entry of a
 function a tail call or a pointer reaches does. A block only a jump enters

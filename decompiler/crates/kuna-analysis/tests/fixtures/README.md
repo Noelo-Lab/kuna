@@ -2986,6 +2986,26 @@ under a frame with a cookie) and `sehebp`@`0x401240` (`key ^ ebp`, under an EBP
 frame with no cookie). Source and recipe (clang +
 lld-link) in `stackcookie_pe_i386.s`. Used by `tests/stages/kuna-stackcookie.xml`.
 
+### `sehthiscall_pe_i386.exe` — MSVC `__thiscall` methods under SEH whose callees pop
+
+`sehthiscall_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
+`50f68e663ba06c6d4941ffeb6fa8080fe079074416260ba2d85e6d8e60e142d6`) is clean-room and
+follows MSVC 8's `/O2 /GS /EHsc` prologue and epilogue (GH-2121). `runseh`@`0x401020`,
+`runseh2`@`0x4010e0` and `runseh3`@`0x401170` are `__thiscall` methods with stack
+parameters that link an SEH frame into `fs:[0]`, push a `/GS` cookie and call `__thiscall`
+helpers ending in `ret 8`. Each also calls a destructor that frees through an import:
+`dtor`@`0x401000` calls `??3@YAXPAX@Z` (`__cdecl`, from `msvcr80.dll`) and cleans up
+after it, and `hdtor`@`0x4011d0` calls `?Release@@YGXPAX@Z` (`__stdcall`, from
+`refcount.dll`), which pops its own argument. `runseh4`@`0x401330` and `runseh5`@`0x401390`
+share `runseh3`'s frame. Each calls a framed destructor whose helper calls an import that a
+declared pop alone gets wrong. `wdtor`@`0x4013f0` calls `_Check_C_return`@`0x401410`, which
+calls `?_Throw_C_error@std@@YAXH@Z` (from `msvcp140.dll`). That import is `[[noreturn]]` but
+on no no-return list, and no cleanup follows the call. `gdtor`@`0x401430` calls
+`Publish`@`0x401440`, which calls `int __fastcall Report(float, int)` (`?Report@@YIHMH@Z`)
+and pops the float that MSVC passes on the stack. Built from `sehthiscall_pe_i386.s` with
+clang 21, llvm-dlltool import libraries and lld-link (recipe in the `.s` header). Used by
+`tests/stages/kuna-sehthiscall.xml`.
+
 ### `byvalreuse_pe_i386.exe` — a by-value block reusing an earlier call's pushes
 
 `byvalreuse_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
@@ -3019,6 +3039,20 @@ its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 `twice`@`0x401050` calls `guess` twice and returns its second parameter. Source and
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
 `tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
+
+### `interiorflow_pe_i386.exe`, `interiorseh_pe_i386.dll` — where a function's code ends (#2122)
+
+Both are written byte for byte by their generators (`python3 interiorflow_pe_i386.py`,
+`python3 interiorseh_pe_i386.py`). `interiorflow_pe_i386.exe` (1,024 bytes, SHA-256
+`846061ffbe3c0672f8fd2f64a3a6b6961c1f414858c36e44726673193c6d41e5`): the entry `sub_401000`
+jumps through a four-word table in `.text` at `0x401040`, its cases call `0x401070`,
+`0x401080`, `0x401090` and `0x4010a0` placed after the table, and its default case calls all
+four. `interiorseh_pe_i386.dll` (1,536 bytes, SHA-256
+`49a3cb771486e889e582f9b724897ef3b2a483480419db3d3c18197ff7451dbe`) exports `SehInline`
+(`0x10001000`, which stores its exception frame to `fs:[0]` itself) and `SehHelper`
+(`0x10001060`, which installs it through a `__SEH_prolog4`-shaped helper at `0x100010a0`);
+each places an `__except` block after its `ret 4` (`0x10001049`, `0x10001085`) that only the
+scope table in `.rdata` reaches. Used by `kuna-cli/tests/decompile_cli.rs`.
 
 ### `dwarfpop_vararg_pe_i386.exe` — variadic slots and a cleanup pop once every pop is right
 
@@ -3227,6 +3261,23 @@ copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
 (`llvm-mc -triple=x86_64`, `ld.lld -shared`), is GCC 15.2's `-O0 -fomit-frame-pointer` code for
 `open("f", h)`, which stages the literal's address through rdx: x86-64 is not a target the rule
 serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.
+
+### `importtestedarg_x64.so` — undeclared imports whose arguments the caller also tests
+`importtestedarg_x64.so` (14312 bytes, SHA-256
+`58fca73ed42819ea2d81aa7f357d5a990ea49364d1f8c28f390cb84212491382`), from `importtestedarg_x64.s`
+(GNU as and ld 2.38, `as importtestedarg_x64.s -o t.o && ld -shared t.o -o importtestedarg_x64.so`),
+calls the undefined `elapsed`, `ext0`, `ext1`, `ext2` and `dval` through the PLT. `newer` is clang -O2's
+code for `if (s[0] == r[0] && s[1] == r[1]) return 0; return elapsed(s[0], r[0]) > 0.0;`: both
+values are loaded into `rdi` and `rsi`, compared, and passed. `zeroed` clears `eax` before the
+same compare, `single` tests a field in `rdi` and tail-calls `ext1` with it, and `later` moves
+`elapsed`'s result whole (`movapd %xmm0,%xmm1`) before adding it. The controls pass nothing:
+`stored` also stores the value to a global, `returned` also returns it, `other` loads it into
+`rdi` and calls `ext0` on one path and tail-calls `ext1` on the other, `incoming` tests the
+caller's own `rdi`, and `gap` tests a loaded `rsi` while `rdi` still holds the caller's argument.
+`half` multiplies `dval`'s `double` by 0.5, `bits` byte-swaps its bits (`movq %xmm0,%rax; bswap
+%rax`), and `magnitude` joins them with integer bits in `xmm0` before clearing the sign bit.
+The `.s` names itself with `.file`, so two builds give the same bytes. Used by
+`tests/stages/kuna-importtestedarg.xml` and `kuna-cli/tests/import_tested_args.rs`.
 
 ### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
 
