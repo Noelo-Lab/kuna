@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6707,
-    6707
+    6708,
+    6708
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6597,6 +6597,7 @@
     "data:varargsave-a64 #6: first0 reloads __gr_top from its va_list and is not folded",
     "data:varargsave-a64 #7: twice reloads its va_list after a call and is not folded",
     "data:varargsave-a64 #8: with the option off report takes eight parameters",
+    "data:varargsave-a64 #9: copied reads va_arg from its va_copy after a call and is not folded",
     "data:varargstackargs #1: the stack-passed variadic argument is never dropped",
     "data:varargstackargs #2: the variadic argument the ABI passes on the stack is recovered",
     "data:varsources #10: the independently computed loop bound does not borrow inputs",

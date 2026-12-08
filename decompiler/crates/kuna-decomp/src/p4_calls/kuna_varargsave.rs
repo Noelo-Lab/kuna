@@ -63,13 +63,16 @@
 //! spills its four argument registers to the caller's home area without an
 //! `al` test, and Apple's arm64 ABI passes variadic arguments on the stack.
 //!
-//! AArch64 (AAPCS64, [`fold_aapcs64`]) has no guard: `va_start` stores the
-//! incoming general registers from the first unnamed one to `x7` into slots
+//! AArch64 ([`fold_aapcs64`]) has no guard: gcc's `va_start`
+//! (`aarch64_setup_incoming_varargs`) stores the incoming general registers from the first unnamed one to `x7` into slots
 //! that end at the entry stack pointer (`__gr_top`), `x(k)` at `-8 * (8 - k)`,
 //! and, unless the function passes no floating-point argument, the vector
 //! registers from the first unnamed one to `q7` into 16-byte slots that end
 //! where the general area, rounded up to 16 bytes, begins (`__vr_top`), each
-//! as one 16-byte store or two 8-byte halves. The fold destroys those stores. It is refused when a load reads a saved slot,
+//! as one 16-byte store or two 8-byte halves. AAPCS64 leaves the frame layout
+//! open, and clang allocates both areas as ordinary stack objects, which this
+//! does not match, so a clang build keeps its parameters. The fold destroys
+//! those stores. It is refused when a load reads a saved slot,
 //! and when a pointer into a saved slot or at either area's top is put to any
 //! use but a store into a frame slot outside the areas, the `va_list` field it
 //! fills: an inline `va_arg` adds `__gr_offs` to `__gr_top`. A load of such a
@@ -759,6 +762,37 @@ fn vector_part(fd: &Funcdata, vn: VarnodeId, vr: &[Reg]) -> Option<(u32, i64)> {
     Some((j as u32, size as i64))
 }
 
+/// The frame slots a value loaded from a `va_list` field is stored into,
+/// through the copies and pieces [`only_stored`] follows (a `va_copy`'s
+/// destination, which a later `va_arg` reloads); `false` when a store's
+/// address is not one frame slot.
+fn copied_into(fd: &Funcdata, fr: &Frame, vn: VarnodeId, depth: usize, out: &mut Vec<(i64, i64)>) -> bool {
+    let Some(v) = fd.vbank().get(vn) else {
+        return false;
+    };
+    let size = v.get_size() as i64;
+    v.descend_iter().all(|op| {
+        let Some(o) = fd.obank().get(op) else {
+            return false;
+        };
+        match o.code() {
+            OpCode::CPUI_STORE if o.get_in(2) == Some(vn) => {
+                match o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single()) {
+                    Some(at) => {
+                        out.push((at, at + size));
+                        true
+                    }
+                    None => false,
+                }
+            }
+            OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => {
+                depth > 0 && o.get_out().is_some_and(|next| copied_into(fd, fr, next, depth - 1, out))
+            }
+            _ => true,
+        }
+    })
+}
+
 /// Is every use of `vn`, through copies and pieces, the value a store writes
 /// or an input a call or a return takes? A `va_list` copy loads its fields
 /// and stores them again, in registers a call then lists as trial inputs; a
@@ -828,7 +862,37 @@ fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i
     if !stored.iter().any(|&(_, top, _)| top == 0) {
         return true;
     }
-    let fields: Vec<(i64, i64)> = stored.iter().map(|&(_, _, f)| (f, f + 8)).collect();
+    let mut fields: Vec<(i64, i64)> = stored.iter().map(|&(_, _, f)| (f, f + 8)).collect();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for &(vn, op, slot) in &fr.uses {
+            let Some(o) = fd
+                .obank()
+                .get(op)
+                .filter(|o| o.code() == OpCode::CPUI_LOAD && slot == 1)
+            else {
+                continue;
+            };
+            let Some(out) = o.get_out() else {
+                continue;
+            };
+            let size = fd.vbank().get(out).map_or(1, |v| v.get_size()) as i64;
+            if !fr.values[&vn].at.iter().any(|&a| overlaps(a, size, &fields)) {
+                continue;
+            }
+            let mut to = Vec::new();
+            if !copied_into(fd, fr, out, 16, &mut to) {
+                return true;
+            }
+            for copy in to {
+                if !fields.contains(&copy) {
+                    fields.push(copy);
+                    grew = true;
+                }
+            }
+        }
+    }
     for &(vn, op, slot) in &fr.uses {
         let Some(o) = fd.obank().get(op) else {
             continue;

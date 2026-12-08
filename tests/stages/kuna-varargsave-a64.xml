@@ -13,7 +13,7 @@
     the first heritage pass, p4_calls/kuna_varargsave.rs, fold_aapcs64).
     P0 assertion: `option varargsave on|off` (default on).
     Chunk 0x100000: gcc 14.2 -O2 -fno-inline -fno-stack-protector -c
-    (aarch64-linux-musl), the three calls to vsink patched to its address:
+    (aarch64-linux-musl), the four calls to vsink patched to its address:
       volatile int seen;
       __attribute__((noipa))
       int vsink(int tag, const char *fmt, va_list ap) { seen = tag; return tag + fmt[0]; }
@@ -30,9 +30,12 @@
       long twice(int n, ...)     va_arg(ap, long), vsink(n, "", ap), then
                                  va_arg(ap, long) again: reloads the fields
                                  after the call
+      long copied(int n, ...)    va_copy(aq, ap), vsink(n, "", ap), then
+                                 va_arg(aq, long): reloads __gr_top from the
+                                 copy, which the copy's stores filled
     #1-#3 prove the fold (report and scaled print `...` after their named
-    parameters, and pass them on); #4-#7 are the refused controls (a body that
-    reads its own save area keeps its stores and prints no `...`); #8 proves
+    parameters, and pass them on); #4-#7 and #9 are the refused controls (a body
+    that reads its own save area keeps its stores and prints no `...`); #8 proves
     the bug with the option off (eight parameters).
 -->
 <bytechunk space="ram" offset="0x100000">
@@ -60,7 +63,12 @@ e2fcff37e2830191edffff17000080d2ff830191c0035fd61f2003d51f2003d5
 fd7baea9e9058012e80f8012fd030091ea830391eb830491eb2f04a9ea2b00f9
 e9230b2908000090f30b00f9f30301aafe7f42ade00703ade20f04adfe7f01ad
 e41705ade61f06ade18b0ea9e283009101010091e3930fa9e59b10a9e78f00f9
-74ffff97e02740f900005df86002008bf30b40f9fd7bd2a8c0035fd6
+74ffff97e02740f900005df86002008bf30b40f9fd7bd2a8c0035fd61f2003d5
+fd7bada9ea068012e90f8012fd030091e8c30391ebc30491eb2f03a9e82300f9
+08000090ea270929e08703adfeff41ade28f04ade49705adfeff00adfeff02ad
+e69f06ade18b0fa901010091e2430091e39310a9e59b11a9e79700f955ffff97
+e06b40b9e12b40f98000f837200040f9fd7bd3a8c0035fd61f1c00318affff54
+e12f40f921c0208b200040f9fd7bd3a8c0035fd6
 </bytechunk>
 <symbol space="ram" offset="0x100000" name="first0"/>
 <symbol space="ram" offset="0x1000d0" name="vsink"/>
@@ -69,6 +77,7 @@ e41705ade61f06ade18b0ea9e283009101010091e3930fa9e59b10a9e78f00f9
 <symbol space="ram" offset="0x1001a8" name="firstd"/>
 <symbol space="ram" offset="0x1001d0" name="lsum"/>
 <symbol space="ram" offset="0x1002a0" name="twice"/>
+<symbol space="ram" offset="0x100320" name="copied"/>
 </binaryimage>
 <script>
   <com>lo fu report</com>
@@ -89,6 +98,9 @@ e41705ade61f06ade18b0ea9e283009101010091e3930fa9e59b10a9e78f00f9
   <com>lo fu twice</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu copied</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option varargsave off</com>
   <com>lo fu report</com>
   <com>decompile</com>
@@ -102,4 +114,5 @@ e41705ade61f06ade18b0ea9e283009101010091e3930fa9e59b10a9e78f00f9
 <stringmatch name="varargsave-a64 #6: first0 reloads __gr_top from its va_list and is not folded" min="1" max="1">first0\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #7: twice reloads its va_list after a call and is not folded" min="1" max="1">twice\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #8: with the option off report takes eight parameters" min="1" max="1">report\([^)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #9: copied reads va_arg from its va_copy after a call and is not folded" min="1" max="1">copied\([^.)]*\)</stringmatch>
 </decompilertest>

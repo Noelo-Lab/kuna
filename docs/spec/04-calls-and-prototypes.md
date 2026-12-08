@@ -9449,9 +9449,9 @@ is not recognised. `protoorder` still declines a variadic recovered prototype
 function. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
 
-On AArch64 (AAPCS64, `kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
+On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
 language under no Windows compiler spec, whose image is not Apple's) the
-prologue has no guard. `va_start`
+prologue has no guard. gcc's `va_start` (`aarch64_setup_incoming_varargs`)
 stores the incoming general registers from the first unnamed one to `x7` into
 slots that end at the entry stack pointer (`__gr_top`), `x(k)` at
 `-8*(8-k)`, and, unless the function passes no floating-point argument, the
@@ -9481,6 +9481,12 @@ registers are not parameters, and the prototype ends in `...`:
 `int report(int a0,unsigned char *a1,...)` where it printed eight parameters,
 whose callers then failed with too many or too few arguments. Apple's arm64
 ABI passes variadic arguments on the stack, so its images are left alone.
+AAPCS64 leaves the frame layout open, and clang allocates both save areas as
+ordinary stack objects, which this does not match, so a clang build keeps its
+parameters. A `va_copy`'s destination is a `va_list` field too: a value loaded
+from a field and stored into another frame slot makes that slot a field, so a
+`va_arg` on the copy that reloads its `__gr_top` is refused like one on the
+original.
 
 ### (kuna) A Windows x64 argument register spilled to its home slot (`kuna_homespill.rs`)
 

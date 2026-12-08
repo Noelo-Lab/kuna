@@ -2672,7 +2672,7 @@ summary = "x86-64 System V and AArch64 (non-Apple) only (inert on every other ta
 use_when = "On by default: a variadic function's signature is `f(const char *a0,...)` and its body starts at the first statement of the source. Turn it off to see the save-area stores and the `al` test the machine code performs, for example when auditing a hand-written variadic routine."
 example = "option varargsave off"
 source_decompiler = "kuna"
-inspiration = "the System V AMD64 ABI register save area (section 3.5.7, `va_start`) and the AAPCS64 `va_list` (Procedure Call Standard for the Arm 64-bit Architecture, appendix B); gcc's ix86_setup_incoming_varargs and aarch64_setup_incoming_varargs, and clang's va_start lowering, emit these prologues"
+inspiration = "the System V AMD64 ABI register save area (section 3.5.7, `va_start`) and the AAPCS64 `va_list` (Procedure Call Standard for the Arm 64-bit Architecture, appendix 'Variable argument lists'); gcc's ix86_setup_incoming_varargs and aarch64_setup_incoming_varargs, and clang's x86-64 va_start lowering, emit these prologues"
 change_kind = "structure-recovery"
 tier = "transform"
 symptoms = "a variadic function opens with if (al) { v = a0; ... } storing xmm registers|a printf-style wrapper prints with fourteen parameters including eight unsigned long xmm ones|unnamed rsi..r9 parameters stored to stack slots that nothing reads|char v1; // al declared at the top of a function|an arm64 printf-style wrapper prints with eight parameters, a2..a7 stored to stack slots|calls to an arm64 variadic function fail with too many or too few arguments"
