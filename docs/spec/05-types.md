@@ -3848,6 +3848,48 @@ outranks it. A bit pattern such as `0xdeadbeef` names no sign and stays
 unsigned. MIPS64 and RISC-V take no vote: a zero-extended `0xffffffff` in their
 registers is no 32-bit value at all.
 
+### A frame object's element type stays on pointers into it (`kuna_framepointee.rs`)
+
+`propagateAcrossCompare` hands a pointer type from one side of a compare to
+the other unchanged, and `propagateAddIn2Out` hands a pointer's element type
+to an address computed from it. Since stack buffers are typed by their
+accesses (chapter [03](03-ssa-and-simplification.md)), two compiler shapes
+carry a local buffer's element type to storage the buffer does not describe.
+MSVC's vectorizer checks before a loop that a parameter's range does not
+overlap a local buffer, `&out[n-1] < &buf[0] || &buf[n-1] < out`. The
+buffer's `unsigned int *` crosses those compares into `out`, and the next
+check (`out` against `in`) carries it into `in`. libcrypto's
+`chacha20_poly1305_tls_cipher` prints `unsigned int *` for its
+`unsigned char *out` and `in`. gcc's `alloca` rounds the stack pointer down
+by the block's size, and the frame fold writes the block as the address of
+the frame object at the rounded stack pointer plus the negated size,
+`&tag[-size]`. glibc's `__wcsxfrm_l` then declares its `int32_t *idxarr` with
+the `unsigned char` of a 12-byte local, and compares pass that on to `n` and
+the return.
+
+Option `framepointee` (default off) treats a frame like upstream's
+structure. For a pointer into the middle of a structure, upstream already
+hands back only `unknown1 *` across a compare. With the option on,
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_framepointee.rs (compare_crosses_frame)`
+makes a compare between a frame address and a value that is not one do the
+same. A frame address is a Varnode computed from the stack pointer through
+copies, casts, offsets, indexes and joins, at most 32 Varnodes back
+(`kuna_framepointee.rs (frame_address)`). A constant, two frame addresses or
+two other values pass types as before. Only edges between the compare's
+inputs change, so the boolean output keeps its type. The parameter becomes a
+byte pointer of unknown sign, which the printer spells `char *`, unless its
+own accesses say more.
+Where an `INT_ADD` or `PTRADD` whose base is a frame address and whose other
+term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum of
+those) would hand the base's type to its result,
+`kuna_framepointee.rs (below_frame_object)` hands a bare pointer instead. The
+alloca block then takes the type its own stores give it (`int *idxarr`), and a
+block nothing types stays a byte pointer. A negated `x & c` with `c` below
+0x1000 is an alignment slop, not a size
+(`kuna_framepointee.rs (alignment_slop)`): rounding a buffer's address down
+to 64 bytes keeps the buffer's type. An address that a positive offset moves
+within or past an object keeps the object's type, as before.
+
 ## 5.3 Ranges & consume bits
 
 The rest of the S5 fact fabric (the framing derives from the study in

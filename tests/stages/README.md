@@ -1540,3 +1540,14 @@ indirect transfer.
 `kuna-mips-exception-pc-n32.xml` recovers a local continuation when both
 saved PCs contain its canonical sign-extended N32 address and the exception
 level is unknown. A zero-extended PC with the same low word stays indirect.
+
+`kuna-framepointee-alias64.xml` and `kuna-framepointee-alloca32.xml` check
+option `framepointee` (default off) on two hand-assembled shapes, whose
+sources and recipes are in `tests/fixtures/framepointee/`. Each file decompiles
+its function three times: with the default, with the option on and with it
+off. In the Windows x64 function, MSVC's alias checks compare `out` and `in`
+with a frame buffer of `unsigned int`. With the option off, `in` takes the
+buffer's element type and `out` stays an integer. With it on, both are byte
+pointers. In the i386 function, gcc's `alloca` block sits below an
+`unsigned char` local. With the option off, the block is that local's
+`unsigned char *`. With it on, it is the `int *` its stores give it.

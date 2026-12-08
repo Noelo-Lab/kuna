@@ -935,6 +935,9 @@ pub struct ArchContext {
     /// Read by `propagate_load_store` (`coreaction_infertypes`); the rule lives
     /// in `kuna_ptrptr`.
     pub ptr_ptr: bool,
+    /// (kuna `framepointee`) Keep a frame object's element type off pointers
+    /// that only address other storage; the rule lives in `kuna_framepointee`.
+    pub frame_pointee: bool,
     /// (kuna `calltargettype`) Give an indirect call's target the
     /// function-pointer type the call states; set only when `ctypes` is on too.
     /// Read by
@@ -1839,6 +1842,7 @@ impl ArchContext {
             rodata_string: false,        // (kuna) rodatastring
             ptrdepthcap: false,          // (kuna) option ptrdepthcap
             ptr_ptr: false,              // (kuna) option ptrptr
+            frame_pointee: false,        // (kuna) option framepointee
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
             call_ret_void_c: false,      // (kuna) option callrettype, C output
