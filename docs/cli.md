@@ -3440,7 +3440,15 @@ ecx,r12d; ja` at its head). With no check at all, a table is read when its index
 is built from comparisons that bound it, as MSVC and clang build a region code
 from float compares out of `setae`, `cmov` and `sbb`: the index must run from 0
 to a whole number of entries, and an entry none of its values selects is not
-followed. A loaded value, an argument or a loop counter
+followed. A switch inside a loop may be based and checked on the way in. A base
+set ahead of the loop is read when it holds one constant on every decoded path
+into the dispatch, and its check may sit below a branch into the dispatch block
+only when that branch is the same check (clang-cl tests the selector once on each
+arm of an `if/else` above the switch). A check above checks of other arguments
+(gcc's `cmp edi,8; ja out; test edx,edx; jle out` ahead of the dispatch) is read
+when it is the only check of the index on the one decoded path from the
+function's entry, and every check on that path compares registers the function
+was entered with. A loaded value, an argument or a loop counter
 bounds nothing, so `for (i = 0; i < 9; i++) switch (i)` is still not read.
 
 A table the walk does not read is not silent. A computed jump whose target is an

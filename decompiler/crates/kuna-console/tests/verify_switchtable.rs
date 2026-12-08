@@ -692,3 +692,68 @@ fn a_register_bound_or_an_index_from_comparisons_reaches_exactly_the_cases() {
 fn a_register_bound_that_varies_or_an_unbounded_index_reads_no_table() {
     assert_unread(&index_of("switchflow3_x86_64"), &UNREAD3);
 }
+
+/// The dispatches of `switchflow4_x86_64` (issue #1824's `bound_in_register`
+/// and `loop_ifelse_switch` from gcc 11, clang 14, clang 21 and clang-cl): a
+/// range check above a check of another argument, the same with the base set
+/// ahead of the loop a jmp enters, and a base set ahead of a loop whose head
+/// holds the check, once with calls in the loop.
+const FLOW4: [Gcc; 4] = [
+    Gcc {
+        shape: "gcc 11: a range check above a check of another argument",
+        dispatch: 0x100000,
+        branch: 0x10001e,
+        cases: [0x100020, 0x100025, 0x10002a, 0x10002f],
+        callees: [0x100255, 0x100257, 0x100259, 0x10025b],
+    },
+    Gcc {
+        shape: "clang 21, clang-cl: the checks and the base on the way into the loop",
+        dispatch: 0x10003d,
+        branch: 0x100068,
+        cases: [0x10006a, 0x100076, 0x10007f, 0x10008b],
+        callees: [0x10025d, 0x10025f, 0x100261, 0x100263],
+    },
+    Gcc {
+        shape: "clang 14: the base set ahead of the loop whose head holds the check",
+        dispatch: 0x10009e,
+        branch: 0x1000be,
+        cases: [0x1000c0, 0x1000cc, 0x1000d8, 0x1000e4],
+        callees: [0x100265, 0x100267, 0x100269, 0x10026b],
+    },
+    Gcc {
+        shape: "clang-cl: the base in a callee-saved register across the loop's calls",
+        dispatch: 0x1000f1,
+        branch: 0x10012f,
+        cases: [0x100141, 0x100148, 0x10014f, 0x100156],
+        callees: [0x10026d, 0x10026f, 0x100271, 0x100273],
+    },
+];
+
+/// Dispatches of `switchflow4_x86_64` that must read no table: a second check
+/// of a value computed from the index (only two of the four values the first
+/// admits reach the two-entry table), a second check of memory, a base the
+/// latch sets to another table, and a base in a register a call on the latch
+/// does not preserve.
+const UNREAD4: [(&str, u64, [u64; 4]); 4] = [
+    ("second check of a value computed from the index", 0x100181, [0x100279, 0x10027b, 0x100279, 0x10027b]),
+    ("second check of memory", 0x1001ad, [0x10027d, 0x10027f, 0x100281, 0x100283]),
+    ("base the latch sets to another table", 0x1001f4, [0x100285, 0x100287, 0x100289, 0x10028b]),
+    ("base a call on the latch may change", 0x100235, [0x10028d, 0x10028f, 0x100291, 0x100293]),
+];
+
+/// A range check on a path in from the function's entry whose other checks
+/// test other arguments, and a table base that holds one constant on every
+/// decoded path into the loop, read exactly the cases although another table
+/// follows each.
+#[test]
+fn a_check_or_a_base_on_the_way_into_a_loop_reaches_exactly_the_cases() {
+    let wrong = exact_cases(&index_of("switchflow4_x86_64"), &FLOW4);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A second check of a value the index or memory may bound, or a base that is
+/// not one constant on every decoded path, reads no table.
+#[test]
+fn a_check_of_a_derived_value_or_a_base_that_varies_reads_no_table() {
+    assert_unread(&index_of("switchflow4_x86_64"), &UNREAD4);
+}
