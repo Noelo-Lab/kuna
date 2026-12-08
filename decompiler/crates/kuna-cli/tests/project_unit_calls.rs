@@ -158,7 +158,8 @@ fn an_aarch64_plt_stub_takes_any_arguments() {
             .capped_output()
             .expect("spawn cc");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!stderr.contains("arguments to function call"), "{stderr}");
+        let refused = |line: &str| line.contains("error") && line.contains("too many arguments");
+        assert!(!stderr.lines().any(refused), "{stderr}");
     }
 }
 

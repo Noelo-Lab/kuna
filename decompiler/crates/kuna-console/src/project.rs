@@ -1288,9 +1288,10 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
 /// stub forwards whatever its caller passes, so in an export one kuna recovered
-/// no parameters for takes any. An AArch64 PLT or Mach-O stub (`adrp; ldr; br`)
-/// or an ARM PLT stub (`add; add; ldr pc`) is several instructions, and a direct
-/// `jmp` to a decompiled function keeps the parameters recovered for it.
+/// no parameters for takes any. On an AArch64 image an ELF PLT entry is one too
+/// ([`is_aarch64_plt_entry`]). A Mach-O arm64 stub (`adrp; ldr x16; br x16`) or
+/// an ARM PLT stub (`add; add; ldr pc`) is not, and a direct `jmp` to a
+/// decompiled function keeps the parameters recovered for it.
 fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
         || (prog
