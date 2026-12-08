@@ -2752,7 +2752,7 @@ two ceilings it establishes (the reading function itself dereferences 1,469 of
 the 9,443 fields; every function taking a pointer to the same record dereferences
 5,922 between them), is `docs/features/structmerge/recall.md`.
 
-[`structmerge`](../options.md) (`off|siblings`, default `off`) spends the second
+[`structmerge`](../options.md) (`off|siblings|flow`, default `off`) spends the second
 number. When nothing held answers a freshly measured layout, the lookup looks for
 a held structure the layout was measured to AGREE with and mints the UNION of the
 two in place of the layout alone
@@ -2841,6 +2841,43 @@ of a union neither side asked for -- both behave as `off`. The sweep is one pass
 so a union that supersedes a structure whose readers would themselves merge again
 can still leave a record with two names, which is the non-transitivity above
 rather than a new limit.
+
+**(kuna) One record through a call (`structmerge flow`).** Shape is weak
+evidence, which is why the ledger needs its bounds; a pointer passed from one
+function to another is not. The caller's argument and the callee's parameter
+hold the same object, so their records are one record. With
+[`structmerge`](../options.md) set to `flow`, each decompile of a whole-program
+callee-first run files the function's summary in the architecture's flow
+ledger (`decompiler/crates/kuna-decomp/src/p5_types/kuna_structflow.rs
+(record)`): the synthesized record of each parameter, every pointer value passed
+unchanged to a direct call with the record it has, every field loaded from a
+parameter at a constant offset and passed on, and what each RETURN returns.
+After the batch, `kuna_structflow.rs (decide)` joins, through every recorded
+call, the value passed with the parameter it lands in -- only where the callee
+already types that parameter as a synthesized record. Nothing is newly called a
+pointer or a record, so a `void *` sink such as `free` fuses nothing. Two
+classes join only where their records agree wherever both claim, the conflict
+test `siblings` uses (`kuna_structmerge.rs (shared_claims)`). An edge whose
+two sides disagree is dropped, and edges are taken in program order (caller,
+call, argument), so the answer does not depend on the decompile order. The
+union of a class is minted through the ledger, and a reader takes it only
+when the union claims at most four times its fields and eight times its bytes
+and lays out the reader's own measured layout field for field. The cap is
+looser than the ledger's own (two and four), because the evidence is identity
+rather than shape. The convergence sweep then decompiles every function naming
+a superseded record again. A function the sweep's line budget does not reach
+keeps its protoorder statements, so its callers keep the record it had
+(`decompiler/crates/kuna-cli/src/decompile_all/callee_first.rs`).
+
+Only a pointer passed unchanged joins: `&p->member` is a record inside a
+record, and a returned pointer is not followed. Only parameters are retyped.
+The sibling shape rule stays off under `flow`. Like the sweep, the merge needs
+one process that decompiles the whole program callee first: `kuna decompile`,
+`--jobs N`, `--stream` and `protoorder off|lock` behave as `off`.
+`tests/stages/structmerge-flow.xml` pins that a single-function decompile under
+`flow` is `off`'s, and `kuna-cli/tests/structmerge_flow.rs` is the end-to-end
+witness: `job_run` hands one `struct job *` to `job_name` and `job_due`, which
+share one record under `flow` and have one each under `off`.
 
 The convergence is a property of the eager batch (`decompile_targets`,
 `decompile_export_targets`). The streaming project export has already written a

@@ -2449,7 +2449,8 @@ mod tests {
         // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
         // and kuna-c-bitfield-layout / a struct with bitfields is laid out as GCC and Clang lay it out
         // and kuna-x86-evex-masked-store-blend / EVEX stores and blends follow their opmask
-        assert_eq!(count, 1074, "corpus file count drifted");
+        // and structmerge-flow / the merge through calls leaves single-function decompiles and the shape rule alone
+        assert_eq!(count, 1075, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

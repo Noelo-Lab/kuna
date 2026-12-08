@@ -600,6 +600,9 @@ mod stored_return_values;
 #[path = "forced_return_callers.rs"]
 mod forced_return_callers;
 
+#[path = "structmerge_flow.rs"]
+mod structmerge_flow;
+
 #[path = "strings_cli.rs"]
 mod strings_cli;
 
