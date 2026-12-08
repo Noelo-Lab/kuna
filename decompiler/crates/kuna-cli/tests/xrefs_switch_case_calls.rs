@@ -124,3 +124,25 @@ fn a_byte_index_table_or_a_block_one_run_enters_reaches_the_case_callees() {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");
     }
 }
+
+/// Issue #1824's second follow-up on fixed bytes (`switchflow3_x86_64`): a
+/// range check against a register that holds one constant on every decoded
+/// path gives the case callees their dispatcher, and a `jae` against it one
+/// case fewer than a `ja`; an index built from
+/// comparisons with no range check, a bound register that varies or comes
+/// from an argument, a check of another register, and an index with a loaded
+/// or branched-into part give none.
+#[test]
+fn a_register_bound_reaches_the_case_callees() {
+    let binary = common::fixture("switchflow3_x86_64");
+    let path = std::path::Path::new(&binary);
+    for (dispatcher, prefix) in [("held", "t_h"), ("held_jae", "t_hj")] {
+        for n in 0..4 {
+            let callee = format!("{prefix}_{n}");
+            assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
+        }
+    }
+    for callee in ["t_hj_4", "t_r_0", "t_s_0", "t_v_0", "t_v_3", "t_w_0", "t_o_0", "t_t_0", "t_a_0", "t_l_0", "t_j_0"] {
+        assert!(callers(path, callee, &[]).is_empty(), "{callee}");
+    }
+}
