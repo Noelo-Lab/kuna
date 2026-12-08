@@ -390,6 +390,47 @@ fn a_string_literal_passed_to_an_integer_parameter_is_cast_to_it() {
     std::fs::remove_file(input).unwrap();
 }
 
+/// A local the printer names on its own takes the cast as a parameter does.
+#[test]
+fn a_pointer_local_passed_to_an_integer_parameter_is_cast_to_it() {
+    // put: as above, (long, long).
+    let put: Func = (
+        "put",
+        vec![
+            0x48, 0x85, 0xff, 0x74, 0x0d, 0x48, 0x83, 0xc6, 0x01, 0xc6, 0x44, 0x37, 0xff, 0x41,
+            0xc6, 0x04, 0x37, 0x00, 0x48, 0x89, 0xf0, 0xc3,
+        ],
+        None,
+    );
+    // held: push rbx; mov rbx,[rdi+8]; mov rdi,rbx; mov esi,3; call put;
+    // movzx eax,[rbx]; pop rbx; ret.  It loads a char pointer into a local, passes
+    // it to put and reads through it.
+    let held: Func = (
+        "held",
+        vec![
+            0x53, 0x48, 0x8b, 0x5f, 0x08, 0x48, 0x89, 0xdf, 0xbe, 3, 0, 0, 0, 0xe8, 0, 0, 0, 0,
+            0x0f, 0xb6, 0x03, 0x5b, 0xc3,
+        ],
+        Some((13, "put")),
+    );
+    let main = r#"
+int main(void) {
+    char b[8] = "xyzw";
+    char *p[2] = {0, b};
+    if ((unsigned char)held((void *)p) != 'x' || b[3] != 'A' || b[4] != 0) return 1;
+    return 0;
+}
+"#;
+    let input = object(&[put, held]);
+    for extra in [vec![], vec!["--option", "protoorder", "off", "--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        assert!(printed.contains("long put(long a0,long a1)"), "{printed}");
+        assert!(printed.contains("put((long)v1,3)"), "a local: {printed}");
+        round_trip("", &printed, main);
+    }
+    std::fs::remove_file(input).unwrap();
+}
+
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
 }
