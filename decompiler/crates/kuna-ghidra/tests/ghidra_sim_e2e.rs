@@ -1760,6 +1760,26 @@ fn ghidra_sim_x86_host_pops_yield_to_the_callee_and_the_caller() {
     assert!(after.contains("return a0;"), "the argument is read a slot off after delphi:\n{after}");
 }
 
+/// Where kuna proves no pop, Ghidra's places the call. MinGW's `clear` calls
+/// the msvcrt import `puts`, so its walk settles nothing, and `add_cache`'s
+/// paths meet after it without stating the stack: Ghidra's 4 (its plain
+/// `ret`) leaves `ptr` where `copy` reads it.
+#[test]
+fn ghidra_sim_x86_host_pop_places_a_call_kuna_cannot_settle() {
+    let binary = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/dwarfpop_mingw_pe_i386.exe");
+    let run = run_session_with(&binary, &["add_cache"], |oracle| {
+        oracle.pspec = "x86.pspec".to_string();
+        oracle.cspec = "x86win.cspec".to_string();
+        // clear and copy, each a plain `ret`.
+        for entry in [0x401050, 0x4010a0] {
+            oracle.extrapop_overrides.insert(entry, 4);
+        }
+    });
+    assert_structure(&run);
+    let add_cache = &run.docs[0].c_text;
+    assert!(add_cache.contains("_copy(dst,ptr,len);"), "copy reads a stale slot after clear:\n{add_cache}");
+}
+
 /// Java sends a component ordinal for a bitfield, including fields sharing a byte.
 fn host_bitfields(oracle: &mut SimOracle, name: &str, fields: &[(&str, i64, i64, i64)]) -> u64 {
     use kuna_base::address::ATTRIB_FIRST;
