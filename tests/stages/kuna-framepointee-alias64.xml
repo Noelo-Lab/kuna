@@ -1,7 +1,7 @@
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:windows">
 <!--
-    option framepointee: a parameter does not take a frame buffer's element
+    option framepointee (default on): a parameter does not take a frame buffer's element
     type through the alias checks MSVC's vectorizer puts before a loop.
 
     Windows x64, hand-assembled in MSVC's shape after OpenSSL's
@@ -21,9 +21,10 @@
 
     propagateAcrossCompare passes ctr's uint4 * to the addresses it is
     compared with, and the out-against-in check passes it on to in, which is
-    declared uint4 *. With framepointee on, a compare between a frame address
-    and other storage passes a bare pointer: out and in are byte pointers and
-    the byte loop indexes them directly.
+    declared uint4 *. With framepointee on (the default), a compare between a
+    frame address and storage that is never one, whose own accesses are not
+    whole uint4s, passes a bare pointer: out and in are byte pointers and the
+    byte loop indexes them directly.
 -->
 <bytechunk space="ram" offset="0x140001000" readonly="true">
 5356574881ec800000004889d34c89c64c89cf31c089448420ffc083f81875f5
@@ -50,10 +51,10 @@ e1fc74158b040e33440c2089040b4883c1044c39c972edeb0231c94839f97313
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="FRAMEPOINTEE alias64 #1: off (passes 1 and 3) out and in take the frame buffer's types through the alias checks" min="2" max="2">^void xorctr\(unsigned long long a0,uint8 a1,uint4 \*a2,uint8 a3\) // return-dupe$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alias64 #2: off, the check casts out to the buffer's element pointer" min="2" max="2">^  v1 = \(uint4 \*\)\(a1 \+ \(a3 - 1\)\);$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alias64 #3: on (pass 2) out and in are byte pointers" min="1" max="1">^void xorctr\(unsigned long long a0,char \*a1,char \*a2,uint8 a3\) // return-dupe$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alias64 #4: on, the alias checks index out and in by bytes" min="1" max="1">\(&amp;a1\[a3 - 1\] &lt; a2 \|\| \(&amp;a2\[a3 - 1\] &lt; a1\)\)</stringmatch>
-<stringmatch name="FRAMEPOINTEE alias64 #5: on, the byte loop reads out and in through their own types" min="1" max="1">^    a1\[v2\] = a2\[v2\] \^ \(\(uint1 \*\)v3\)\[v2\];$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alias64 #1: off (pass 3) out and in take the frame buffer's types through the alias checks" min="1" max="1">^void xorctr\(unsigned long long a0,uint8 a1,uint4 \*a2,uint8 a3\) // return-dupe$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alias64 #2: off, the check casts out to the buffer's element pointer" min="1" max="1">^  v1 = \(uint4 \*\)\(a1 \+ \(a3 - 1\)\);$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alias64 #3: default and on (passes 1 and 2) out and in are byte pointers" min="2" max="2">^void xorctr\(unsigned long long a0,char \*a1,char \*a2,uint8 a3\) // return-dupe$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alias64 #4: default and on, the alias checks index out and in by bytes" min="2" max="2">\(&amp;a1\[a3 - 1\] &lt; a2 \|\| \(&amp;a2\[a3 - 1\] &lt; a1\)\)</stringmatch>
+<stringmatch name="FRAMEPOINTEE alias64 #5: default and on, the byte loop reads out and in through their own types" min="2" max="2">^    a1\[v2\] = a2\[v2\] \^ \(\(uint1 \*\)v3\)\[v2\];$</stringmatch>
 <stringmatch name="FRAMEPOINTEE alias64 #6: the frame buffer keeps its type in every pass" min="3" max="3">^  uint4 v[34] \[24\]; // stack - 0x78$</stringmatch>
 </decompilertest>

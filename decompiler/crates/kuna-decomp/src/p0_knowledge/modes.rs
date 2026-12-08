@@ -590,13 +590,6 @@ mod tests {
               // clang -O2 invents arguments at 36 to 43 of 132 generated calls
               // (see its catalog row), so the preset must not turn it on.
               "importtestedarg",
-              // `framepointee` hands a bare byte pointer to an address compared
-              // with a frame buffer or moved below one, and a byte pointer spreads
-              // through every sum it meets: in i386 glibc 2.27's printf_positional
-              // the alloca block's pointer reaches the `int done` count, which
-              // prints as `char *`, and scrypt's `uint32_t *inout` becomes
-              // `int *` (see its catalog row), so the preset must not turn it on.
-              "framepointee",
               // `regionedgeorder` changes which edge the region structurer cuts,
               // and with it which tail is wrapped and which becomes a guard
               // return. On the decbench corpus the preset's ordering matched the

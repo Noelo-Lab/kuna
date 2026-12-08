@@ -1,7 +1,7 @@
 <decompilertest>
 <binaryimage arch="x86:LE:32:default:gcc">
 <!--
-    option framepointee: an alloca block does not take the element type of
+    option framepointee (default on): an alloca block does not take the element type of
     the frame object its address is computed from.
 
     i386, hand-assembled in gcc's shape after glibc's __wcsxfrm_l (source and
@@ -21,7 +21,7 @@
     The frame fold writes the block as tag's address plus the negated size,
     &v6[-size], and propagateAddIn2Out hands it tag's uint1, which outranks
     the int4 its own stores give it: idxarr is declared uint1 * and every
-    element goes through a cast. With framepointee on, an address that a
+    element goes through a cast. With framepointee on (the default), an address that a
     negated offset moves below a frame object takes nothing from the object,
     and idxarr is int4 *.
 -->
@@ -52,10 +52,10 @@ a100a00408c3
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="FRAMEPOINTEE alloca32 #1: off (passes 1 and 3) the alloca block takes tag's unsigned char" min="2" max="2">^  uint1 \*v2; // eax \| edi$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alloca32 #2: off, every element is stored through an int cast" min="2" max="2">^      \*\(int4 \*\)&amp;v2\[v3 \* 4\] = v1\[v3\] \* 3;$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alloca32 #3: on (pass 2) the alloca block is int *" min="1" max="1">^  int4 \*v2; // eax \| edi$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alloca32 #4: on, the block is indexed by element" min="1" max="1">^      v2\[v3\] = v1\[v3\] \* 3;$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alloca32 #5: on, the copy loop reads the block as int" min="1" max="1">^      \*\(int4 \*\)\(a0 \+ v4 \* 4\) = v2\[v4\];$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #1: off (pass 3) the alloca block takes tag's unsigned char" min="1" max="1">^  uint1 \*v2; // eax \| edi$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #2: off, every element is stored through an int cast" min="1" max="1">^      \*\(int4 \*\)&amp;v2\[v3 \* 4\] = v1\[v3\] \* 3;$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #3: default and on (passes 1 and 2) the alloca block is int *" min="2" max="2">^  int4 \*v2; // eax \| edi$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #4: default and on, the block is indexed by element" min="2" max="2">^      v2\[v3\] = v1\[v3\] \* 3;$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #5: default and on, the copy loop reads the block as int" min="2" max="2">^      \*\(int4 \*\)\(a0 \+ v4 \* 4\) = v2\[v4\];$</stringmatch>
 <stringmatch name="FRAMEPOINTEE alloca32 #6: tag keeps its unsigned char in every pass" min="3" max="3">^  uint1 v6 \[92\]; // stack - 0x6c$</stringmatch>
 </decompilertest>

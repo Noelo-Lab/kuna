@@ -1582,7 +1582,7 @@ the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
 `m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
 
 `kuna-framepointee-alias64.xml` and `kuna-framepointee-alloca32.xml` check
-option `framepointee` (default off) on two hand-assembled shapes, whose
+option `framepointee` (default on) on two hand-assembled shapes, whose
 sources and recipes are in `tests/fixtures/framepointee/`. Each file decompiles
 its function three times: with the default, with the option on and with it
 off. In the Windows x64 function, MSVC's alias checks compare `out` and `in`

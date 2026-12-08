@@ -3884,23 +3884,46 @@ the frame object at the rounded stack pointer plus the negated size,
 the `unsigned char` of a 12-byte local, and compares pass that on to `n` and
 the return.
 
-Option `framepointee` (default off) treats a frame like upstream's
+Option `framepointee` (default on) treats a frame like upstream's
 structure. For a pointer into the middle of a structure, upstream already
-hands back only `unknown1 *` across a compare. With the option on,
+hands back only `unknown1 *` across a compare, because the two sides are
+likely different types and the other side can get its type elsewhere.
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_framepointee.rs (compare_crosses_frame)`
-makes a compare between a value that is surely a frame address and one that
-never is do the same. A value is surely a frame address when it is the stack
-pointer moved by copies, casts, offsets and indexes, or a join every input of
-which is one (`kuna_framepointee.rs (frame_address)`). It is never one when no
-input of any join on the way is one
-(`kuna_framepointee.rs (may_be_frame_address)`). Each walk visits at most 64
-Varnodes, and a walk that runs out counts as "maybe". A compare against a
-constant, or one where either side is only sometimes in the frame, passes
-types as before. A C++ string's data pointer, which is its local buffer or a
-heap block, keeps meeting that buffer as upstream does. Only edges between
-the compare's inputs change, so the boolean output keeps its type. The
-parameter becomes a byte pointer of unknown sign, which the printer spells
-`char *`, unless its own accesses say more.
+makes a compare do the same under three conditions.
+
+1. One side is surely a frame address
+   (`kuna_framepointee.rs (frame_address)`): the stack pointer moved by
+   copies, casts, constant offsets, indexes and alignment masks, or a join
+   every input of which is one. A difference of two addresses is a length,
+   not an address.
+2. The other side never is one
+   (`kuna_framepointee.rs (never_frame_address)`): it is computed only from
+   constants, function inputs, loads from such addresses and calls given only
+   such values. That walk visits at most 64 Varnodes, and a walk that runs out
+   counts as "maybe".
+3. Some load or store through the other side is not a whole number of the
+   frame object's elements (`kuna_framepointee.rs (accesses_misfit)`). The
+   walk starts at the other side and at the function inputs it is computed
+   from without a load, follows copies, joins, offsets, indexes and byte
+   indexes breadth first, and stops at the first misfit or after 1024
+   Varnodes.
+
+A compare against a constant, one where either side is only sometimes in the
+frame, and one whose other side reads and writes whole elements passes types
+as before. A C++ string's data pointer, which is its local buffer or a heap
+block, keeps meeting that buffer as upstream does, and scrypt's
+`uint32_t *inout`, which reads and writes the same words as its local
+`uint32_t x[16]`, keeps `unsigned int *`. Only edges between the compare's
+inputs change, so the boolean output keeps its type. The parameter becomes a
+byte pointer of unknown sign, which the printer spells `char *`, unless its
+own accesses say more.
+
+Condition 1 keeps a byte pointer out of counts. In i386 glibc 2.27's
+`printf_positional` the spilled length `workend - string` meets the loop
+counter in a compare, and the counter reaches the `int done` count and the
+return through a reused spill slot. A byte pointer absorbs any sum, so
+treating that length as a frame address printed `done` as `char *`.
+
 Where an `INT_ADD` or `PTRADD` whose base is surely a frame address and whose
 other term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum
 of those) would hand the base's type to its result,
@@ -3910,15 +3933,8 @@ block nothing types stays a byte pointer. A negated `x & c` with `c` below
 0x1000 is an alignment slop, not a size
 (`kuna_framepointee.rs (alignment_slop)`): rounding a buffer's address down
 to 64 bytes keeps the buffer's type. An address that a positive offset moves
-within or past an object keeps the object's type, as before.
-
-The option stays off, and out of the `aggressive` preset, because a bare
-byte pointer is weaker evidence than the frame type it replaces. Pointer
-arithmetic carries a byte pointer through any sum, so in i386 glibc 2.27's
-`printf_positional` a pointer compared with a work buffer reaches the
-`int done` count, which prints as `char *`. A parameter that really
-addresses the same words as the buffer loses their sign: scrypt's
-`uint32_t *inout` prints as `int *`.
+within or past an object keeps the object's type, as before. `option
+framepointee off` restores upstream's propagation exactly.
 
 ## 5.3 Ranges & consume bits
 
