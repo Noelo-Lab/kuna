@@ -23,11 +23,17 @@
     va_list handed to a hook through a pointer, `reg_save_area` built in rcx
     (`lea 0x20(%rsp),%rcx; mov %rcx,0x18(%rsp)`) and still live at the
     indirect call, as libtiff's TIFFErrorExtR does.
+    Chunk 0x100500: handsarea(fmt, ...), gcc 14.2 -O2 (x86_64-linux-musl),
+    its call patched to read its target from the padding:
+      hook2(ap[0].reg_save_area, ap)
+    gcc passes the save area itself in rdi, before the va_list in rsi, so a
+    callee reads it as its first parameter.
     #1-#3 and #8 prove the fold (report, scaled and hooked print `...`
     after their named parameters, and report and scaled pass those on);
     #4-#5 are the refused controls (a body
-    that reads its own save area keeps the stores); #6-#7 prove the bug with
-    the option off (fourteen parameters and the `if (v1)` block).
+    that reads its own save area keeps the stores), and #9 another (the save
+    area passed before the va_list); #6-#7 prove the bug with the option off
+    (fourteen parameters and the `if (v1)` block).
     The script pins `option dedupitetail on`: the default `latch` joins a loop
     latch gcc duplicated here, which changes the shape these asserts pin.
 -->
@@ -80,12 +86,25 @@ c0eb180f1f44000089ca83c00183c110
 000048894c2418ff15080000004881c4
 d8000000c30000000000000000
 </bytechunk>
+<bytechunk space="ram" offset="0x100500">
+4881ecd8000000488974242848895424
+3048894c24384c894424404c894c2448
+84c074370f294424500f294c24600f29
+5424700f299c24800000000f29a42490
+0000000f29ac24a00000000f29b424b0
+0000000f29bc24c0000000488d8424e0
+000000c744240808000000488d742408
+4889442410488d442420c744240c3000
+00004889c74889442418ff1508000000
+4881c4d8000000c30000000000000000
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="vsink"/>
 <symbol space="ram" offset="0x100010" name="report"/>
 <symbol space="ram" offset="0x1000a0" name="scaled"/>
 <symbol space="ram" offset="0x100140" name="firstd"/>
 <symbol space="ram" offset="0x100180" name="dsum"/>
 <symbol space="ram" offset="0x100400" name="hooked"/>
+<symbol space="ram" offset="0x100500" name="handsarea"/>
 </binaryimage>
 <script>
   <com>option dedupitetail on</com>
@@ -104,6 +123,9 @@ d8000000c30000000000000000
   <com>lo fu hooked</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu handsarea</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option varargsave off</com>
   <com>lo fu report</com>
   <com>decompile</com>
@@ -116,5 +138,6 @@ d8000000c30000000000000000
 <stringmatch name="varargsave #5: dsum indexes its save area itself and is not folded" min="1" max="1">float8 dsum\(float8 a0,float8 a1,</stringmatch>
 <stringmatch name="varargsave #8: hooked hands its save area to a call in rcx and is still folded" min="1" max="1">void hooked\([^,()]*a0,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave #6: with the option off report takes fourteen parameters" min="1" max="1">void report\(unsigned long a0,unsigned long a1,unsigned long a2,[^)]*unsigned long a13\)</stringmatch>
-<stringmatch name="varargsave #7: the al test prints only in dsum and with the option off" min="2" max="2">if \(v1\) \{</stringmatch>
+<stringmatch name="varargsave #7: the al test prints only in dsum, handsarea and with the option off" min="3" max="3">if \(v1\) \{</stringmatch>
+<stringmatch name="varargsave #9: handsarea passes its save area before its va_list and is not folded" min="1" max="1">void handsarea\(unsigned long a0,unsigned long a1,</stringmatch>
 </decompilertest>

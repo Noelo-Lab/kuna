@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6700,
-    6700
+    6701,
+    6701
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6588,8 +6588,9 @@
     "data:varargsave #4: firstd reads its saved xmm0 slot itself and is not folded",
     "data:varargsave #5: dsum indexes its save area itself and is not folded",
     "data:varargsave #6: with the option off report takes fourteen parameters",
-    "data:varargsave #7: the al test prints only in dsum and with the option off",
+    "data:varargsave #7: the al test prints only in dsum, handsarea and with the option off",
     "data:varargsave #8: hooked hands its save area to a call in rcx and is still folded",
+    "data:varargsave #9: handsarea passes its save area before its va_list and is not folded",
     "data:varargstackargs #1: the stack-passed variadic argument is never dropped",
     "data:varargstackargs #2: the variadic argument the ABI passes on the stack is recovered",
     "data:varsources #10: the independently computed loop bound does not borrow inputs",

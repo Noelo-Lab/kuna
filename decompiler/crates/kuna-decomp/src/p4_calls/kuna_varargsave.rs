@@ -46,12 +46,17 @@
 //!   a flag or the `eax` half `xor %eax,%eax` reads is neither);
 //! * the save area's address `R` is used that way other than as the value a
 //!   store puts in a frame slot (the `va_list`'s `reg_save_area` field), such as
-//!   indexed by a `gp_offset` held in a register. Once a store has put `R` in
-//!   such a field, a call through a pointer given `R` as an input is no such
-//!   use: gcc builds the field's value in a scratch register, such a call
-//!   lists every live argument register as an input, and a callee holding `R`
-//!   holds what the `va_list` gives it. A direct call has a known prototype and
-//!   gets no such allowance;
+//!   indexed by a `gp_offset` held in a register. A call through a pointer
+//!   may take `R` as an input in a register that is no integer parameter
+//!   (`rax`) or one past the parameter holding the address of a `va_list`
+//!   whose `reg_save_area` field holds `R`: gcc builds that field's value in a
+//!   scratch register, and such a call lists every live argument register as
+//!   an input, so libtiff's `TIFFErrorExtR` leaves `R` in `rcx` after `&ap` in
+//!   `rdx`. A callee whose prototype ends at its `va_list` cannot read it. `R`
+//!   at or before the `va_list`'s parameter, on the stack, or at a call given
+//!   no such `va_list` was passed on purpose and refuses the fold, as does `R`
+//!   at a direct call. Only source that passes `ap->reg_save_area` itself past
+//!   the `va_list` is folded wrongly, and the binary does not tell it apart;
 //! * a load reads a `va_list` whose `reg_save_area` field is filled with `R`
 //!   (an unoptimized `va_arg` reloads `gp_offset` and `reg_save_area`, and the
 //!   constants it reloads resolve the read to a saved slot);
@@ -437,15 +442,56 @@ fn body_reads_save_area(
     sp: VarnodeId,
     area: i64,
     saved: &[(i64, i64)],
+    gp: &[Reg],
 ) -> bool {
     let sp_addr = fd.vbank().get(sp).map(|v| v.get_addr().clone());
     let mut fields: Vec<(i64, i64)> = Vec::new();
     let mut loads: Vec<(&Offsets, i64)> = Vec::new();
-    let base_handed = fr.uses.iter().any(|&(vn, op, slot)| {
-        slot == 2
-            && fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_STORE)
-            && fr.values[&vn].single() == Some(area)
-    });
+    let va_lists: Vec<i64> = fr
+        .uses
+        .iter()
+        .filter(|&&(vn, op, slot)| {
+            slot == 2
+                && fd
+                    .obank()
+                    .get(op)
+                    .is_some_and(|o| o.code() == OpCode::CPUI_STORE)
+                && fr.values[&vn].single() == Some(area)
+        })
+        .filter_map(|&(_, op, _)| {
+            let field = fd
+                .obank()
+                .get(op)?
+                .get_in(1)
+                .and_then(|a| fr.values.get(&a))?
+                .single()?;
+            Some(field - VA_LIST_HEAD)
+        })
+        .collect();
+    let position = |x: VarnodeId| gp.iter().position(|r| is_reg(fd, x, r));
+    let in_registers = |x: VarnodeId| {
+        fd.vbank().get(x).is_some_and(|v| {
+            gp.first()
+                .is_some_and(|r| v.get_space().get_index() as usize == r.space)
+        })
+    };
+    let past_va_list = |o: &crate::op::PcodeOp, vn: VarnodeId| {
+        let va = (1..o.num_input())
+            .filter_map(|i| o.get_in(i))
+            .filter(|x| {
+                fr.values
+                    .get(x)
+                    .and_then(|a| a.single())
+                    .is_some_and(|a| va_lists.contains(&a))
+            })
+            .filter_map(position)
+            .min();
+        match (va, position(vn)) {
+            (Some(v), Some(r)) => r > v,
+            (Some(_), None) => in_registers(vn),
+            (None, _) => false,
+        }
+    };
     for &(vn, op, slot) in &fr.uses {
         let Some(o) = fd.obank().get(op) else {
             continue;
@@ -480,8 +526,8 @@ fn body_reads_save_area(
             && !to_saved
             && slot >= 1
             && o.code() == OpCode::CPUI_CALLIND
-            && base_handed
             && offsets.single() == Some(area)
+            && past_va_list(o, vn)
         {
             continue;
         }
@@ -616,7 +662,7 @@ fn find(fd: &Funcdata) -> Option<Plan> {
         .map(|&(k, _)| (area + 8 * k as i64, area + 8 * k as i64 + 8))
         .collect();
     saved.extend(xmm_saves.iter().map(|&(_, off)| (off, off + 16)));
-    if body_reads_save_area(fd, &fr, sp, area, &saved) {
+    if body_reads_save_area(fd, &fr, sp, area, &saved, &gp) {
         return None;
     }
     Some(Plan {
