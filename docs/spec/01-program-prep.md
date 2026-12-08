@@ -5198,6 +5198,17 @@ moves.
   member is brought to `msvc_demangler`'s (`dtor` is `destructor`) so a member
   reads the same whichever crate demangled it.
 
+  Mach-O prepends an underscore to every symbol, so Itanium names read `__Z…`
+  there and rustc's v0 names `__R…`. Upstream's `skip` admits `__Z`; the gate
+  (`skip`) admits `__R` beside `_R` the same way, and the v0 grammar still
+  decides: `__RTC_CheckEsp` and other names that do not parse stay as written,
+  and a C name such as `_main` or `_start` is never handed to a demangler. Each
+  demangles to the name of its bare spelling. Every recent rustc image carries at
+  least one v0 name, the panic handler `__rustc::rust_begin_unwind`, whatever
+  mangling the crate picks. `tests/stages/kuna-macho-rust-names.xml` loads
+  `macho_rust_names_v0_x86_64`, a linked Mach-O whose crate is mangled v0 and
+  whose `core` is legacy, and pins both spellings demangled.
+
   **(kuna, docs/multilang.md) Swift names demangle through a pure-Rust
   demangler written for kuna** (`decompiler/crates/kuna-analysis/src/analyzers/demangle/kuna_swift.rs
   (demangle_swift_name)`, with the parser in `kuna_swift/parse.rs`, the
