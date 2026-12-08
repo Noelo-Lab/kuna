@@ -123,6 +123,11 @@ a general register gained that register as an operand, and the 256-bit byte
 merge mask `YmmOpMask8` gained lanes 30 and 31. Ghidra 12.1's C++ `sleigh_opt`
 reproduces the previous three digests on the previous sources, and it and
 `slacomp` produce the same three new digests.
+They were regenerated again when the VEX and EVEX prefixes outside 64-bit mode
+began to ignore VEX.B, EVEX.B, EVEX.R' and bit 3 of vvvv, to reject EVEX.V'=0,
+and the is4 register began to ignore imm8[7] there. Ghidra 12.1's C++
+`sleigh_opt` reproduces the previous three digests on the previous sources, and
+it and `slacomp` produce the same three new digests.
 They were regenerated again when the EVEX 0x7F stores began to apply their
 opmask, the EVEX `VPBLENDM*`/`VBLENDMP*` blends began to take masked-off lanes
 from their first source, the EVEX `VMOVSD` 0x11 forms began to write their

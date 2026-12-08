@@ -4607,6 +4607,18 @@ decode. The 256-bit byte merge mask `YmmOpMask8` covers all 32 lanes, so a maske
 byte operation on a YMM register keeps lanes 30 and 31 when their mask bits are
 clear. Exercised by `tests/stages/kuna-x86-evex-gpr-broadcast.xml`.
 
+Outside 64-bit mode, in x86-32 and in x86-64 compatibility mode, a VEX or EVEX
+prefix cannot name registers 8 to 31. The CPU ignores VEX.B, EVEX.B and EVEX.R'
+and uses only the low three bits of a vvvv register and of an is4 register in
+imm8[7:4]. The 32-bit prefix constructors therefore leave `rexBprefix` and
+`evexRp` clear and keep three bits of vvvv, and `XmmIs4`/`YmmIs4` read imm8[6:4].
+VEX.R/X and EVEX.R/X must be 1 there, because clear bits make the bytes LES, LDS
+or BOUND. EVEX.V'=0 is #UD outside 64-bit mode, so the 32-bit EVEX prefix
+requires V'=1. An instruction that does not use vvvv still raises #UD when vvvv
+is not 1111b; kuna does not check that in any mode. Exercised by
+`tests/stages/kuna-x86-high-bits-ignored-32.xml` and
+`tests/stages/kuna-x86-high-bits-ignored-compat32.xml`.
+
 An EVEX store under an opmask writes only the elements whose mask bit is set.
 The 0x7F `VMOVDQA32/64` and `VMOVDQU8/16/32/64` stores split into register and
 memory forms like `VMOVUPS`: the memory form merges the old memory through the
