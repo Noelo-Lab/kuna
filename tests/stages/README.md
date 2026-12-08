@@ -1036,6 +1036,8 @@ writeup, not here.
 
 | `kuna-x86-vsib-index-compat32.xml` | The same bytes under `x86:LE:64:compat32` | S1 decode-table (x86 spec-fix, no option) | the qword-index VEX gathers were bad instruction data in compatibility mode and now decode and pass `base + index * scale` |
 
+| `kuna-x86-evex-compress-cvtps2ph.xml` | clang x86-64 `_mm512_mask_compressstoreu_epi32/epi8`, `_mm512_maskz_compress_epi32`, `_mm_cvtps_ph` stored with `_mm_storel_epi64`, and `_mm256_maskz_cvtps_ph` | S2 p-code lift (x86 spec-fix, no option) | the compress store merged each element in place and the register compress masked its result lane by lane, and now both loop over the source and pack the selected elements; `vpcompressd zmm0{k1}{z},zmm0` printed XMM0; the VEX.128 `vcvtps2ph` to memory stored nothing and now stores its qword; the EVEX 256-bit `vcvtps2ph` dropped its upper four halves (`field_0x8 = 0`) |
+
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
 | `gh1674-subpiece-shadow-wide-const.xml` | [Kuna #1674](https://github.com/Noelo-Lab/kuna/issues/1674) | P6 merge (cover intersection, partial copy shadow; no option) | a constant truncated by 8 or more bytes reads 0 instead of shifting a 64-bit offset by 64 or more bits, so the function decompiles in a build with overflow checks |
@@ -1523,6 +1525,16 @@ or as a register its body only stores. The wrapper still takes the pointer in
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
 
+`kuna-passthrough-overstated-arm.xml` checks two Cortex-M wrappers of a callee
+whose recovered prototype names four registers, of which its body reads two:
+a tail call and ChibiOS's lock, call, unlock shape. The callee's alignment pad
+is read as a stack argument of a call it makes, and that gives it r2 and r3.
+Its list fills the register file and names registers the body does not take,
+so `passthrough` refused all of it, and both wrappers printed `(void)` with
+`waitS();` once the callee was stated. They now take and pass the two
+registers the callee's body reads, as for a callee that stated nothing, with
+one pass.
+
 `kuna-casp-pairs.xml` and `kuna-casp-pairs-be.xml` check the comparison,
 replacement and observed values of AArch64 doubleword pairs in both byte
 orders, including XZR in either pair.
@@ -1596,3 +1608,26 @@ in the byte after `a`, `c` at 4, and the members after the unnamed and
 zero-width bitfields at 2 and 4, so the getters print `p->c`, `p->b`, `p->u`
 and `p->z`. On main `struct X` is 12 bytes with `c` at 8, and the grammar
 refuses the unnamed bitfields.
+
+`kuna-passthroughretcall.xml` checks gcc and clang -O2 x86-64 forwarders whose
+stack argument makes the call no tail jump: a single-function decompile
+returns `internal`'s result, while the same wrappers of a void callee, of one
+that returns a value on one path only and of one that does not return get no
+result. Under `option passthrough off` `getopt_long` is void. Its gcc -O0
+wrappers that end `call g; nop; leave; ret` or `call g; nop; pop %rbp; ret`
+stay void, and the one that ends `call g; leave; ret` returns `g(a0)`.
+
+`kuna-passthroughstrstack-arm.xml` checks gcc -O2 Thumb-2 forwarders that pass
+stack arguments with `str` of registers they loaded or zeroed: a
+single-function decompile passes all seven arguments to `internal` and all
+eight to `internal_r`. Under `option passthrough off` the call has none.
+
+`kuna-passthroughstrstack-ppc.xml` checks 32-bit PowerPC gcc -O2 `wrap7`,
+which zeroes a dead local at `8(r1)` through `r10` before calling the
+seven-argument `adv7`: the call keeps `adv7(a0,a1,a2,a3,a4,a5,&v1)`, where
+counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
+
+`kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
+forwards `r0`) of a callee that returns a buffer slot its own call filled
+(`spi_read32`): the callee states its return, so `get_id` returns the tail
+call's value.

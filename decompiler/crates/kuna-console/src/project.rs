@@ -87,6 +87,9 @@ pub struct FuncResult {
     pub emitted_c_name: Option<String>,
     /// Complete declarations for named callees, retained when bodies stream out.
     pub call_declarations: Vec<String>,
+    /// The registers the C names as variables (`mpidr_el1`), which the project
+    /// header declares. Empty unless the caller asked for prototypes.
+    pub registers: Vec<kuna_decomp::kuna_unitregisters::RegisterDecl>,
     /// Private project/worker contracts for live callwide proofs.
     pub callwide_prototypes: Vec<kuna_decomp::kuna_callwide::ExportPrototype>,
     pub variables: Vec<VarInfo>,
@@ -679,6 +682,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -721,6 +725,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -751,6 +756,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -1001,6 +1007,9 @@ pub fn decompile_pulled(
                         kuna_decomp::kuna_callprototypes::declarations(prog.arch(), &fd)?
                     } else { Default::default() };
                     let call_declarations = calls.declarations;
+                    let registers = if want_proto && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C {
+                        prog.arch().print().unit_registers().declarations()
+                    } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
                     let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
                     let mut variables =
@@ -1052,7 +1061,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1064,7 +1073,7 @@ pub fn decompile_pulled(
                 fd.set_display_name(&original_display);
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects)) => {
+                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1087,6 +1096,7 @@ pub fn decompile_pulled(
                         proto,
                         emitted_c_name: (header_carries_types && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C).then_some(emitted_name),
                         call_declarations,
+                        registers,
                         callwide_prototypes,
                         variables,
                         android_calls: None,
@@ -1115,6 +1125,7 @@ pub fn decompile_pulled(
                         proto: None,
                         emitted_c_name: None,
                         call_declarations: Vec::new(),
+                        registers: Vec::new(),
                         callwide_prototypes: Vec::new(),
                         variables: Vec::new(),
                         types: Vec::new(),
@@ -1144,6 +1155,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -1600,6 +1612,10 @@ pub fn build_header_with_names(
         results.iter().flat_map(|r| &r.call_declarations).map(String::as_str),
         |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
     );
+    let registers = kuna_decomp::kuna_unitregisters::header_block(
+        results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.registers),
+        |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
+    );
     if !calls.is_empty() { out.push_str("\n/* declared call targets */\n"); }
     for (name, declarations) in calls {
         let text = declarations.iter().copied().collect::<Vec<_>>().join(" ");
@@ -1613,6 +1629,7 @@ pub fn build_header_with_names(
         }
     }
     out.push_str(&helpers);
+    out.push_str(&registers);
     out.push_str("\n/* function prototypes */\n");
     for r in results {
         match (&r.proto, &r.error) {
@@ -2532,6 +2549,7 @@ mod tests {
             proto: Some(proto.into()),
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: vec![super::VarInfo {
                 name: "a0".into(),

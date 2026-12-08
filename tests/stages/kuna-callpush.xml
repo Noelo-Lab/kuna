@@ -38,6 +38,6 @@ c3
 <stringmatch name="Call push #1: the push before the call in the loop is never printed" min="0" max="0">\*\(unsigned long \*\)&amp;v9\[v5 \+ -8\] = 0x14e7;</stringmatch>
 <stringmatch name="Call push #2: the push before the call with stack arguments is never printed" min="0" max="0">\*\(unsigned long \*\)&amp;v9\[v5 \+ -0x18\] = 0x1557;</stringmatch>
 <stringmatch name="Call push #3: the call in the loop is kept" min="1" max="1">\*v1 = weigh\(0x2004,v7\);</stringmatch>
-<stringmatch name="Call push #4: a stack-passed argument is kept" min="1" max="1">\*\(unsigned long \*\)&amp;v9\[v5 \+ -0x10\] = v2;</stringmatch>
+<stringmatch name="Call push #4: a stack-passed argument is kept" min="1" max="1">\*\(unsigned long \*\)&amp;v10\[v5 \+ -0x10\] = v2;</stringmatch>
 <stringmatch name="Call push #5: the push call 1f reads back is kept" min="1" max="1">\*\(unsigned long \*\)&amp;v5\[v1 \+ -8\] = 0x1802;</stringmatch>
 </decompilertest>

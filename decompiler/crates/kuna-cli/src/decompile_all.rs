@@ -1545,9 +1545,9 @@ pub(crate) fn callee_first_decision(
 /// loop and are inert in exactly the same places.
 pub fn warn_protoorder_inert(options: &[(String, String)], surface: &str) {
     let named = |name: &str| options.iter().any(|(n, value)| n == name && value != "off");
-    let custom = options.iter().any(|(n, value)| n == "calleereginputs" && is_custom(value));
-    let inert = ["protoorder", "callbacktype"].into_iter().filter(|name| named(name));
-    for option in inert.chain(custom.then_some("calleereginputs custom")) {
+    let custom = options.iter().filter(|(n, _)| n == "calleereginputs").find_map(|(_, value)| custom_value(value));
+    let inert = ["protoorder", "callbacktype"].into_iter().map(String::from).filter(|name| named(name));
+    for option in inert.chain(custom.map(|value| format!("calleereginputs {value}"))) {
         eprintln!(
             "warning: --option {option} has no effect on `kuna {surface}`: the callee-first \
              order belongs to a buffered whole-program run (`decompile-all`, \
@@ -1556,20 +1556,21 @@ pub fn warn_protoorder_inert(options: &[(String, String)], surface: &str) {
     }
 }
 
-/// (kuna `calleereginputs custom`) Does `value` name the whole-image `custom`
-/// extension?
-fn is_custom(value: &str) -> bool {
-    value.trim().eq_ignore_ascii_case("custom")
+/// (kuna `calleereginputs custom`) The whole-image value `value` names
+/// (`custom` or `usercall`), if any.
+fn custom_value(value: &str) -> Option<&'static str> {
+    ["custom", "usercall"].into_iter().find(|v| value.trim().eq_ignore_ascii_case(v))
 }
 
-/// (kuna `calleereginputs custom`) Say so when the run names `custom` but is not
-/// the whole-binary callee-first run that decides it.
+/// (kuna `calleereginputs custom`) Say so when the run names `custom` or
+/// `usercall` but is not the whole-binary callee-first run that decides it.
 pub(crate) fn note_custom_inert(prog: &ConsoleProgram, selected: usize) {
     if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
+        let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
         eprintln!(
-            "note: --option calleereginputs custom acts only on a whole-binary callee-first \
+            "note: --option calleereginputs {value} acts only on a whole-binary callee-first \
              run; this run decompiles {selected} selected entries without that order, so no \
-             callee-saved register is an argument"
+             custom register is an argument"
         );
     }
 }
@@ -2800,6 +2801,7 @@ mod provenance_json_tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: vec![VarInfo {
                 name: "x".into(),
@@ -3411,13 +3413,14 @@ pub(crate) fn parse_args_with_filters(
             );
         }
         // (kuna `calleereginputs custom`) Nor does the whole-image decision.
-        if options.iter().any(|(name, value)| name == "calleereginputs" && is_custom(value)) {
-            return Err(
-                "--option calleereginputs custom and --jobs are exclusive: whether a callee-saved \
-                 register is an argument is decided over every caller and callee of the load, \
-                 which does not cross a worker process. Re-run with --jobs 1."
-                    .into(),
-            );
+        if let Some(value) =
+            options.iter().filter(|(name, _)| name == "calleereginputs").find_map(|(_, value)| custom_value(value))
+        {
+            return Err(format!(
+                "--option calleereginputs {value} and --jobs are exclusive: whether a register \
+                 is an argument is decided over every caller and callee of the load, which does \
+                 not cross a worker process. Re-run with --jobs 1."
+            ));
         }
     }
 

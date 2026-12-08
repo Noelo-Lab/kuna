@@ -83,6 +83,12 @@ pub const CUSTOM_DEFAULT: bool = false;
 /// deterministic order they are printed (register-space order).
 pub const CUSTOM: [(&str, u8); 3] = [("EBX", 1), ("ESI", 2), ("EDI", 4)];
 
+/// The argument registers the `usercall` value adds, with their bits in the
+/// same per-callee mask, in the order a key holding EAX prints them: GCC's
+/// `regparm` and Borland's `register` pass the first three arguments in EAX,
+/// EDX and ECX.
+pub const USERCALL: [(&str, u8); 3] = [("EAX", 1 << 4), ("EDX", 1 << 6), ("ECX", 1 << 5)];
+
 /// The spec model a callee's register inputs select.
 pub(crate) fn model_name(inputs: u8) -> Option<&'static str> {
     if inputs & ECX == 0 || inputs & FOREIGN != 0 {
@@ -324,6 +330,29 @@ pub const KEY_ECX: u16 = 1;
 pub const KEY_EDX: u16 = 1 << 1;
 /// The custom (EBX/ESI/EDI) mask shifts into key bits 2..5.
 pub const KEY_CUSTOM_SHIFT: u16 = 2;
+/// (`usercall`) EAX as an input.
+pub const KEY_EAX: u16 = 1 << 5;
+
+/// The model key of a per-callee mask of [`CUSTOM`] and [`USERCALL`] bits.
+pub fn mask_key(mask: u8) -> u16 {
+    let mut key = ((mask & 7) as u16) << KEY_CUSTOM_SHIFT;
+    for (name, bit) in USERCALL {
+        if mask & bit != 0 {
+            key |= match name {
+                "EAX" => KEY_EAX,
+                "ECX" => KEY_ECX,
+                _ => KEY_EDX,
+            };
+        }
+    }
+    key
+}
+
+/// Can the `usercall` value act on this image: `custom` applies and the value
+/// is `usercall`.
+pub fn usercall_applies(arch: &Architecture) -> bool {
+    custom_applies(arch) && arch.callee_reginputs_usercall
+}
 
 /// Can the `custom` extension act on this image at all: x86-32 Windows under a
 /// default model whose extrapop is unknown, with the `custom` value on? The
@@ -337,22 +366,34 @@ pub fn custom_applies(arch: &Architecture) -> bool {
         && arch.default_fp().map(|m| m.get_extra_pop()) == Some(EXTRAPOP_UNKNOWN)
 }
 
-/// The register names an input-register key names, in printed (ECX, EDX, then
-/// register-space) order, and whether it is the `__thiscall` shape (ECX only).
+/// The register names an input-register key names, in printed order, and
+/// whether it is the `__thiscall` shape (ECX only). A key with EAX prints EAX,
+/// EDX, ECX (the `regparm`/`register` order); one without prints ECX, EDX (the
+/// `__fastcall` order). The callee-saved registers follow in register order.
 pub fn key_registers(key: u16) -> (Vec<&'static str>, bool) {
     let mut regs = Vec::new();
-    if key & KEY_ECX != 0 {
-        regs.push("ECX");
-    }
-    if key & KEY_EDX != 0 {
-        regs.push("EDX");
+    if key & KEY_EAX != 0 {
+        regs.push("EAX");
+        if key & KEY_EDX != 0 {
+            regs.push("EDX");
+        }
+        if key & KEY_ECX != 0 {
+            regs.push("ECX");
+        }
+    } else {
+        if key & KEY_ECX != 0 {
+            regs.push("ECX");
+        }
+        if key & KEY_EDX != 0 {
+            regs.push("EDX");
+        }
     }
     for (name, bit) in CUSTOM {
         if key & ((bit as u16) << KEY_CUSTOM_SHIFT) != 0 {
             regs.push(name);
         }
     }
-    (regs, key & KEY_ECX != 0 && key & KEY_EDX == 0)
+    (regs, key & KEY_ECX != 0 && key & (KEY_EDX | KEY_EAX) == 0)
 }
 
 /// The ECX/EDX part of a callee's input-register key, from the #1575 straight-line
@@ -376,14 +417,20 @@ pub fn ecx_edx_key(arch: &Architecture, entry: &Address) -> u16 {
 /// ECX or EDX on entry: such a callee keeps the ordinary `__thiscall` /
 /// `__fastcall` resolution and takes no custom model.
 pub const READS_ECX_EDX: u8 = 1 << 3;
+/// (`usercall`) A read-mask bit: EAX, ECX or EDX reaches a call only as a
+/// stack argument ([`Reach::StackArgument`]), so `usercall` decides nothing
+/// beyond what `custom` does for the callee.
+pub const SCRATCH_STACK_ARGUMENT: u8 = 1 << 7;
 
 /// Record the callee-saved registers `entry`'s own body read on entry (the
-/// post-heritage entry reads), as [`CUSTOM`] bits plus [`READS_ECX_EDX`] (also
-/// set when the finished body uses ECX or EDX, or hands either on as a call's
-/// stack argument), and every direct call its decompile printed, for the
-/// two-sided decision after the pass. Unlike the straight-line walk the reads
-/// see a register used past the first branch or call (passed to a sub-call,
-/// then compared), which is the shape the `custom` rule exists for.
+/// post-heritage entry reads, kept only where the finished body still uses the
+/// incoming value), as [`CUSTOM`] bits plus [`READS_ECX_EDX`] (also set when
+/// the finished body uses ECX or EDX, or hands either on as a call's stack
+/// argument; and under `usercall` the [`USERCALL`] registers its finished body
+/// uses), and every direct call its decompile printed, for the two-sided
+/// decision after the pass. Unlike the straight-line walk the reads see a register used past the
+/// first branch or call (passed to a sub-call, then compared), which is the
+/// shape the `custom` rule exists for.
 pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
@@ -419,18 +466,32 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             }
         }
     }
+    // A read the first heritage saw that the finished body no longer makes (the
+    // merge a `mov bh,1` makes with the rest of the entry EBX) is not an input.
+    let custom = CUSTOM.iter().fold(0u8, |acc, &(_, bit)| acc | bit);
+    if mask & custom != 0 {
+        mask &= !custom | used_inputs(arch, data, &CUSTOM, false).0;
+    }
     // An ECX or EDX the finished body uses, or pushes for a call (`push edx` for
     // an import, which the straight-line walk takes for a save), is an argument
     // a model of only the callee-saved registers would drop.
-    let custom = CUSTOM.iter().fold(0u8, |acc, &(_, bit)| acc | bit);
     if mask & custom != 0 && mask & READS_ECX_EDX == 0 {
         let (used, stack_argument) = used_inputs(arch, data, &[("ECX", READS_ECX_EDX), ("EDX", READS_ECX_EDX)], true);
         if used != 0 || stack_argument {
             mask |= READS_ECX_EDX;
         }
     }
+    if arch.callee_reginputs_usercall {
+        let (used, stack_argument) = used_inputs(arch, data, &USERCALL, true);
+        mask |= used;
+        if stack_argument {
+            mask |= SCRATCH_STACK_ARGUMENT;
+        }
+    }
     if mask != 0 {
         arch.kuna_custom_reg_reads.insert(entry.get_offset(), mask);
+    } else {
+        arch.kuna_custom_reg_reads.remove(&entry.get_offset());
     }
 }
 
@@ -438,8 +499,8 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
 /// uses for something other than its return value: an input Varnode with a
 /// reader other than a `RETURN`, followed through copies, merges and a call's
 /// indirect effect. A saved register's push and pop are gone by then.
-/// `scratch` is set for ECX and EDX, registers a callee need not preserve,
-/// whose entry value is often junk ([`reaches_use`]).
+/// `scratch` is set for EAX, ECX and EDX, registers a callee need not
+/// preserve, whose entry value is often junk ([`reaches_use`]).
 fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratch: bool) -> (u8, bool) {
     let regs: Vec<(u64, u64, u8)> = regs
         .iter()
