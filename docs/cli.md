@@ -502,6 +502,37 @@ and an object's `.text+0xOFF` answer the same way, and so do `decompile-all` and
 note per record. With `--json` the record of such a
 target carries it as `interior_to`: `{name,address,address_hex,offset}`. No other
 record has the key, so every other document is byte-for-byte what it was.
+The extent is the one in the load that decompiles. That load can list fewer
+entries than `kuna functions`: the text `decompile` leaves out discovery on
+non-x86-64 images, and an `--addr` selection turns `fast_funcdisc` off. So the
+function whose extent holds the address is named only while one of these holds:
+
+- its own flow may reach the address. The flow runs from the entry through jumps
+  and fall-throughs, with calls returning. A word an instruction loads from code
+  within 4 KiB after itself (an ARM literal pool) counts as reached. A computed
+  jump the flow cannot follow, bytes that do not decode and a flow of more than
+  8,192 instructions keep the note;
+- the image states a body for it that holds the address: a sized function
+  symbol, or the `.eh_frame` FDE or `.pdata` record that starts at its entry;
+- the image states no body for it but carries landing-pad tables
+  (`.gcc_except_table`, `.ARM.extab`, Mach-O `__gcc_except_tab`), so a landing
+  pad may sit anywhere in its extent;
+- on i386, it installs an exception frame (a store to `fs:[0]`, in its own code
+  or in a helper it calls in its first 64 bytes), so a handler may sit anywhere
+  in its extent.
+
+Otherwise every instruction the function reaches ends at or before the address
+(the next function, or padding after the last instruction), and no note is
+printed. Code the function reaches by jumping to an address where this load
+lists no entry still counts as the function's, as this load decompiles it.
+These draw no note although they belong to the function: a block it only calls
+into, when the image states no body for it; an i386 `__except` block whose frame
+a helper called after the first 64 bytes installs; and a pool word an
+instruction loads through a register (`adr`, then `ldr`). An x64 filter or catch
+funclet is a function of its own (the linker map names it, and its parent's
+`.pdata` record does not hold it), so an address in one is not named as its
+parent's. An address that no listed extent covers draws no note.
+
 On a DOS program, where a function's extent ends with its flow (see `size` under
 `kuna functions`), an address after that end and short of the next function is
 in no function: it has no `interior_to`, and stderr says whose flow ended before
@@ -868,6 +899,27 @@ constants counting on from the one before. gcc for `arm-none-eabi` defaults to
 `-fshort-enums`, which makes enums as narrow as their constants; state that
 layout, or any packed enum, with C23's underlying type, `typedef enum Mode :
 unsigned char { IDLE, RUN };`.
+
+A `struct` or `union` takes the layout its decorations give it under GCC and
+Clang: `__attribute__((packed))`, `__attribute__((aligned(N)))`, `_Alignas(N)`
+and MSVC's `__declspec(align(N))` on the record or a member. A `#pragma pack`
+is written as the `_Pragma` operator in front of the declaration, and caps the
+alignment of every member of each record the declaration defines:
+
+```bash
+kuna decompile ./net hdr_port \
+  --assert 'typedef _Pragma("pack(push, 1)") struct Hdr { unsigned char kind; unsigned int len; unsigned short port; } Hdr;' \
+  --assert 'typedef struct Msg { int n; char data[0]; } Msg;'
+```
+
+`pack(N)` and `pack(push, N)` take N of 1, 2, 4, 8 or 16, and `pack()` means
+none. A struct may end in a flexible array member, `char data[]` or GNU's
+`char data[0]`. Rejected with the reason: `pop` and named pushes (one
+declaration has no pack stack), a `_Pragma` inside a declaration, a record
+with bitfields under any pack (GCC and Clang drop a bitfield's padding there),
+a pack that would lower a member's stated alignment
+(GCC and Clang lower it, MSVC keeps it), a `__declspec` other than `align`, and
+an attribute that changes a size (`mode`, `vector_size`).
 
 **A parameter may be named after a type.** kuna interns a type called `code`,
 and a `-g` binary interns every DWARF type name it uses, so the name you want
@@ -1412,7 +1464,18 @@ attribute's `aligned` and `packed` entries, `_Alignas` and
 `__declspec(align(N))`, which lay a record and its members out as the compiler
 does (one the layout cannot represent, such as a packed or aligned record with
 bitfields, a packed enum or `aligned` without a value, is reported as
-rejected); a function body is
+rejected), and an attribute that changes a size or a layout kuna does not
+model (`mode`, `vector_size`, `ext_vector_type`, `ms_struct`, `gcc_struct`,
+`randomize_layout`), which is kept so its declaration is reported as rejected;
+`#pragma pack(..)` lines and `_Pragma("pack(..)")` operators are followed with
+their `push`/`pop` stack, and a record defined under a pack is laid out by it
+as GCC and Clang lay it out (a record with bitfields under a pack, or whose
+layout depends on a pragma the two compilers read differently, such as
+`pack(pop, 4)`, `pack(push, 2, name)` or a macro as the value, which only
+Clang expands, or, without `--types-cpp`, on one under an `#if` other than the
+include guard, is reported as rejected; a pragma continued over lines with `\`
+is read whole, and `--types-cpp` passes `-dD` so the macros stay visible); a
+function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C
@@ -1427,10 +1490,11 @@ its own row: an incomplete record until a definition completes it, and for an
 `enum` (C has no incomplete enum) a rejection unless the enum is already
 defined. A struct may end in a flexible array member (`char data[];`): it is
 laid out as C lays it out, adds nothing to the struct's size, and an indexed
-read of it prints as `p->data[i]`. Not read, and reported as rejected: `sizeof` in a
-constant expression, a flexible array member that is not a struct's last
-member or sits in a union, GNU's zero-length array (`data[0]`), an anonymous
-struct or union member,
+read of it prints as `p->data[i]`; GNU's zero-length array (`char data[0];`) as
+the last member is read the same way. Not read, and reported as rejected: `sizeof` in a
+constant expression, a flexible or zero-length array member that is not a
+struct's last member or sits in a union, a `#pragma pack` inside a record's
+braces, an anonymous struct or union member,
 and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
 
