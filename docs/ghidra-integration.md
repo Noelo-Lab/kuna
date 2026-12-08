@@ -186,7 +186,10 @@ shortcut is to disassemble locally and use the wire only for bytes/symbols. **Re
    language id (`SleighLanguage.encodeTranslator`); and `flushNative`'s cache semantics
    (Java flushes after every function) are designed around Java being the source of
    truth for all program facts. A local-SLEIGH kuna would need out-of-band language
-   resolution the protocol simply does not carry.
+   resolution the protocol simply does not carry. (kuna still needs the id for its
+   target passes, which test the engine's `archid`: registerProgram finds the sent
+   pspec and cspec among the repo's own spec files and names the language from
+   them; see `kuna-ghidra/src/langid.rs` and the spec chapter 00 "language id".)
 
 Consequence for kuna: `Architecture.translate` is today a **concrete `Sleigh`** field
 (`kuna-decomp/src/infra/architecture.rs:836`). Phase 2 introduces a `Translate` seam on
