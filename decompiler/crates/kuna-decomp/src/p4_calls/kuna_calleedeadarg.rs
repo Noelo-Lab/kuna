@@ -184,14 +184,18 @@ pub struct CalleeEntryDead {
     /// a register the body never set, ahead of `__snprintf_chk`'s three stack
     /// arguments. The pad is told from a real forwarded stack argument by the
     /// call's stack-argument count ([`at_call`]), which comes from the format
-    /// resolver. Read by [`Self::reads_low_byte`] with `pads`.
+    /// resolver. Nor does it hold a register an instruction that stores several
+    /// only copies into a temporary it stores (AArch64 `stp x5, x6, [sp, #72]`
+    /// of a variadic save), which [`Self::stored_read_bytes`] holds. Read by
+    /// [`Self::reads_low_byte`] with `pads`.
     unpadded_read_bytes: ByteSet,
     /// The register bytes left out of [`Self::live_read_bytes`] because the
     /// read only stored them with a single store. A variadic callee whose
     /// register save gcc bounds to the `va_arg`s it can reach stores just those
     /// (`str x2, [sp, #24]`), and only where a caller marks its variadic calls
-    /// (SysV's `xor %eax,%eax`) is a store alone evidence. Read by
-    /// [`Self::reads_low_byte`].
+    /// (SysV's `xor %eax,%eax`) is a store alone evidence. Also the register
+    /// bytes left out of [`Self::unpadded_read_bytes`] as stored in a pair.
+    /// Read by [`Self::reads_low_byte`].
     stored_read_bytes: ByteSet,
     /// The register bytes an instruction that stores several registers stores
     /// together with a register above them in the register file: gcc's
@@ -364,8 +368,9 @@ impl CalleeEntryDead {
     /// callee wrote first (`mov 0x8(%rbx),%cl; lea -0x4(%rcx),%edx`) is not an
     /// input, and without the reads [`Self::live_read_bytes`] leaves out. A
     /// read that only stores the register counts with `stores`, and one that
-    /// only pushes it as an alignment pad above a call's stack arguments
-    /// ([`Self::unpadded_read_bytes`]) does not count with `pads`. A walk that
+    /// only pushes it as an alignment pad above a call's stack arguments, or
+    /// only stores it in a pair ([`Self::unpadded_read_bytes`]), does not
+    /// count with `pads`. A walk that
     /// met an undecodable instruction answers `false`. Read by
     /// [`crate::p4_calls::kuna_calleereadarg`].
     pub fn reads_low_byte(&self, addr: &Address, size: int4, stores: bool, pads: bool) -> bool {
@@ -1829,6 +1834,9 @@ fn step_instruction(
     } else {
         None
     };
+    // An instruction that stores two or more values: AArch64 `stp x1, x2,
+    // [sp, #16]` copies each register into a temporary it stores.
+    let stores_several = emit.ops.iter().filter(|o| o.opc == OpCode::CPUI_STORE).count() >= 2;
     let push = push_copies(emit, res.reg_idx);
     if let Some((sp, _)) = &push {
         if pushed.sp.is_some_and(|s| s != *sp) {
@@ -1863,6 +1871,11 @@ fn step_instruction(
                     res.reads_live.push((idx, off, sz));
                 }
                 let stored = op.opc == OpCode::CPUI_STORE && i == 2;
+                // A register an instruction that stores several only copies
+                // into a stored temporary is no argument it takes, as one
+                // `str x7, [sp, #40]` stores is not: gcc's AArch64 variadic
+                // save is `stp x1, x2` .. `stp x5, x6` then `str x7`.
+                let paired = stores_several && !pushing && copied_to_store(emit, k);
                 if stored && multi_store {
                     let below = stored_top.is_some_and(|top| off + v.size as u64 <= top);
                     let into = if below { &mut res.stored_below_bytes } else { &mut res.stored_top_bytes };
@@ -1870,14 +1883,16 @@ fn step_instruction(
                 }
                 if !formal && !(stored && multi_store) {
                     let consumed = !stored && !pushing && !copied_to_store(emit, k);
-                    let into = if stored { &mut res.stored_read_bytes } else { &mut res.live_read_bytes };
                     for b in off..off + v.size as u64 {
                         if !base.contains(&(idx, b)) {
+                            let into = if stored { &mut res.stored_read_bytes } else { &mut res.live_read_bytes };
                             into.insert((idx, b));
                             if consumed {
                                 res.consumed_read_bytes.insert((idx, b));
                             }
-                            if !stored {
+                            if paired {
+                                res.stored_read_bytes.insert((idx, b));
+                            } else if !stored {
                                 let unpadded = if pushing { &mut this_push } else { &mut res.unpadded_read_bytes };
                                 unpadded.insert((idx, b));
                             }

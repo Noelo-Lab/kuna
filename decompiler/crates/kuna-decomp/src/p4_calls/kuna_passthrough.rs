@@ -291,13 +291,13 @@ pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
     let Some(stated) = data.kuna_protoorder_types(entry) else {
         return body_width(data, fc, addr, size);
     };
+    if stated.vararg_tail.iter().any(|a| a == addr) {
+        return None;
+    }
     if refuses_core_registers(data, fc.proto(), entry, stated) {
         if let Some(width) = body_width(data, fc, addr, size) {
             return Some(width);
         }
-    }
-    if stated.vararg_tail.iter().any(|a| a == addr) {
-        return None;
     }
     let (stated_size, stated_type) = stated
         .inputs
