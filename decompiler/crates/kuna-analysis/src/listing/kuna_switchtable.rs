@@ -366,20 +366,6 @@ pub(super) fn register_targets(
     if chained.is_some() && !reach.drained {
         return TableRead { deferred: true, ..TableRead::default() };
     }
-    let stride = match shape {
-        Shape::Delta { .. } => 4,
-        Shape::Pointer { .. } => u64::from(pool.ptr_width()),
-        Shape::Relative { width, .. } => u64::from(width),
-    };
-    let ranged = match (&guard, masked) {
-        (Err(_), None) if jump && chained.is_none() => index.and_then(|at| {
-            super::kuna_switchrange::range_limit(
-                translate, code_space, data_space, decoded, reach.entered, from, at, stride, reach.preserved,
-                max_entries,
-            )
-        }),
-        _ => None,
-    };
     match (guard, masked) {
         (Ok(limit), masked) => {
             let limit = masked.map_or(limit, |n| n.min(limit));
@@ -388,16 +374,6 @@ pub(super) fn register_targets(
         (Err(gap), None) => match shape {
             _ if chained.is_some() => match chained.map(|n| (n, read(n))) {
                 Some((n, cases)) if cases.len() == n => TableRead { cases, stated: Some(n), ..TableRead::default() },
-                _ => TableRead { gap, ..TableRead::default() },
-            },
-            // (kuna `switchrange`) An index built from comparisons bounds the
-            // table where nothing else does.
-            _ if ranged.is_some() => match ranged.map(|(n, taken)| (n, taken, read(n))) {
-                Some((n, taken, cases)) if cases.len() == n => TableRead {
-                    cases: taken.iter().map(|&i| cases[i]).collect(),
-                    stated: Some(n),
-                    ..TableRead::default()
-                },
                 _ => TableRead { gap, ..TableRead::default() },
             },
             // (kuna `calltable`) A pointer table with no count runs to the

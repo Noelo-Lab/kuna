@@ -11925,37 +11925,19 @@ are then the only paths into the head the walk has not decoded. A path through
 them can only make the table longer, so a constant the decoded paths carry is
 never past its end.
 
-An index built from comparisons
-(`decompiler/crates/kuna-analysis/src/listing/kuna_switchrange.rs (range_limit)`)
-bounds a table that nothing else bounds. MSVC `/O2` and clang 21 emit no range
-check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) + (y > hi)`:
-MSVC sums a `cmovae`, a `setae`, a `cmova` and a `seta`, clang a `seta`, an
-`sbb eax,-1` and a `lea`, 0 to 8 in both. The table-address sum's index is then
-evaluated over intervals, forward along the straight run that falls into the
-jump, from the first instruction a decoded branch enters (a `cmov`'s skip to its
-own end is no such branch) or from 64 instructions up, with every register
-unknown at the top. Constants and comparison results (0 or 1) start intervals;
-addition, subtraction, negation, multiplication and shifts by a constant, `and`,
-`or`, `xor`, extensions and a register's low part carry them modulo the
-register's width; a `cmov` is the hull of both outcomes; a call forgets what the
-calling convention does not preserve. An interval narrower than 64 values also
-lists which of them it takes, and the arithmetic inside one instruction is
-followed as a multiple of one register plus a constant, so `lea eax,[rax+rax+2]`
-of a comparison result takes 2 and 4 but not 3. A load, an unknown register or
-the width of a register gives no bound: tar's token byte indexes a table that
-another one follows directly. The table is read when the interval runs from 0
-to a whole number of entries, between two and `jumptablemax` of them, and every
-entry read is a code address; the cases are the entries the index's values
-select. clang fills a table's unselected entry (a Swift enum tag's byte count
-is 0, 1, 2 or 4) with the end of the function, which is padding, and that entry
-is not followed. Otherwise nothing is read, as before. As with a mask, the count
-is the code's own arithmetic, and it is too long only where the compiler proved
-a tighter range than the interval. Over 2,476 inputs (decbench x86-64 at three
-levels and stripped, 889 x64 PEs, the repo fixtures, system libraries) the walk
-reads 17 more tables in 10 binaries, all by this rule, and none fewer, and no
-reference or function is lost: Rust's `f64::classify` match (five cases), gimli's `sete`
-dispatch, gdb's ModRM `reg` field masked out of a byte it then stores, and the
-Swift table above.
+An index built from comparisons bounds no table. MSVC `/O2` and clang 21 emit
+no range check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) +
+(y > hi)`: MSVC sums a `cmovae`, a `setae`, a `cmova` and a `seta`, clang a
+`seta`, an `sbb eax,-1` and a `lea`, 0 to 8 in both. The values an index takes
+are not the table's length, though. Where the `default` is unreachable
+(`__builtin_unreachable()`, `__assume(0)`, `llvm_unreachable`), the compiler
+sizes the table by the case labels: clang 14 gives that region code with cases
+0 to 6 a seven-entry table, and LLVM's `APFloat` switches over two packed
+categories, whose index runs to 35, have sixteen entries. The image does not
+say which kind of `default` a switch had, and a read to the end of the index's
+range runs on into the next table, whose entries are code addresses measured
+from the wrong base, often in the middle of an instruction. These tables stay
+unread, and their coverage note stays.
 
 A loop counter as the selector is still not read.
 `for (i = 0; i < 9; i++) switch (i)` dispatches at the loop head with no range

@@ -619,51 +619,28 @@ fn a_sparse_byte_table_or_branches_with_different_bases_read_no_table() {
     assert_unread(&index_of("switchflow2_x86_64"), &UNREAD2);
 }
 
-/// The dispatches of `switchflow3_x86_64` (issue #1824's second follow-up):
-/// a range check against a register that holds one constant on every decoded
-/// path into it, and three indexes built from comparisons with no range check,
-/// the last of which selects four of its table's five entries.
-const FLOW3: [Gcc; 4] = [
-    Gcc {
-        shape: "MSVC: a range check against a register the loop head is entered with",
-        dispatch: 0x100010,
-        branch: 0x100036,
-        cases: [0x100038, 0x100042, 0x10004b, 0x100057],
-        callees: [0x10029d, 0x10029f, 0x1002a1, 0x1002a3],
-    },
-    Gcc {
-        shape: "MSVC: an index from a cmov and a setae",
-        dispatch: 0x10006a,
-        branch: 0x100091,
-        cases: [0x100093, 0x100098, 0x10009d, 0x1000a2],
-        callees: [0x1002a5, 0x1002a7, 0x1002a9, 0x1002ab],
-    },
-    Gcc {
-        shape: "clang 21: an index from a seta, an sbb and a seta",
-        dispatch: 0x1000a7,
-        branch: 0x1000ca,
-        cases: [0x1000cc, 0x1000d1, 0x1000d6, 0x1000db],
-        callees: [0x1002ad, 0x1002af, 0x1002b1, 0x1002b3],
-    },
-    Gcc {
-        shape: "clang: 0, 1, 2 or 4 from a lea of twice a setae and two cmovs",
-        dispatch: 0x1000e0,
-        branch: 0x10010b,
-        cases: [0x10010d, 0x100112, 0x100117, 0x100121],
-        callees: [0x1002b5, 0x1002b7, 0x1002b9, 0x1002bd],
-    },
-];
+/// The dispatch of `switchflow3_x86_64` (issue #1824's second follow-up)
+/// whose range check compares against a register that holds one constant on
+/// every decoded path into it.
+const FLOW3: [Gcc; 1] = [Gcc {
+    shape: "MSVC: a range check against a register the loop head is entered with",
+    dispatch: 0x100010,
+    branch: 0x100036,
+    cases: [0x100038, 0x100042, 0x10004b, 0x100057],
+    callees: [0x10029d, 0x10029f, 0x1002a1, 0x1002a3],
+}];
 
-/// The table entry no value of `region_hole`'s index selects, and the function
-/// only it reaches.
-const HOLE: (u64, u64) = (0x10011c, 0x1002bb);
-
-/// Dispatches of `switchflow3_x86_64` that must read no table: a bound
-/// register the loop's latch overwrites, a check of two registers neither of
-/// which is the index, a loop head two branches enter, a bound register set
-/// from an argument, an index that adds a loaded byte, and an index a branch
-/// enters halfway through its computation.
-const UNREAD3: [(&str, u64, [u64; 4]); 6] = [
+/// Dispatches of `switchflow3_x86_64` that must read no table: three indexes
+/// built from comparisons with no range check, whose table a `default` the
+/// compiler was told is unreachable sizes by the case labels rather than by
+/// the values the index takes; a bound register the loop's latch overwrites, a
+/// check of two registers neither of which is the index, a loop head two
+/// branches enter, a bound register set from an argument, an index that adds
+/// a loaded byte, and an index a branch enters halfway through its computation.
+const UNREAD3: [(&str, u64, [u64; 4]); 9] = [
+    ("index from a cmov and a setae", 0x100091, [0x1002a5, 0x1002a7, 0x1002a9, 0x1002ab]),
+    ("index from a seta, an sbb and a seta", 0x1000ca, [0x1002ad, 0x1002af, 0x1002b1, 0x1002b3]),
+    ("index from a lea of twice a setae and two cmovs", 0x10010b, [0x1002b5, 0x1002b7, 0x1002bb, 0x1002bd]),
     ("bound register the latch overwrites", 0x10014c, [0x1002bf, 0x1002c1, 0x1002c3, 0x1002c5]),
     ("check of two registers neither of which is the index", 0x100197, [0x1002c7, 0x1002c9, 0x1002cb, 0x1002cd]),
     ("loop head two branches enter", 0x1001dd, [0x1002cf, 0x1002d1, 0x1002d3, 0x1002d5]),
@@ -672,24 +649,18 @@ const UNREAD3: [(&str, u64, [u64; 4]); 6] = [
     ("index a branch enters halfway", 0x100293, [0x1002e7, 0x1002e9, 0x1002eb, 0x1002ed]),
 ];
 
-/// A register bound proven constant on every decoded path, and an index
-/// built from comparisons, read exactly the cases although another table
-/// follows each; an entry no value of the index selects is no case.
+/// A register bound proven constant on every decoded path reads exactly the
+/// cases although another table follows.
 #[test]
-fn a_register_bound_or_an_index_from_comparisons_reaches_exactly_the_cases() {
-    let idx = index_of("switchflow3_x86_64");
-    let wrong = exact_cases(&idx, &FLOW3);
+fn a_register_bound_reaches_exactly_the_cases() {
+    let wrong = exact_cases(&index_of("switchflow3_x86_64"), &FLOW3);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let (body, callee) = HOLE;
-    assert!(idx.refs_to(body).is_empty(), "the unselected entry {body:#x} is filed");
-    assert!(idx.refs_to(callee).is_empty(), "{callee:#x} is reached");
 }
 
 /// A bound register that is not one constant on every decoded path, a check
-/// of another value, or an index with a part no comparison bounds, reads no
-/// table.
+/// of another value, or an index with no range check, reads no table.
 #[test]
-fn a_register_bound_that_varies_or_an_unbounded_index_reads_no_table() {
+fn a_register_bound_that_varies_or_an_index_with_no_range_check_reads_no_table() {
     assert_unread(&index_of("switchflow3_x86_64"), &UNREAD3);
 }
 

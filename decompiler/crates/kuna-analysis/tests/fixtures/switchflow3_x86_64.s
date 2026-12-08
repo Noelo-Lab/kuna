@@ -1,8 +1,10 @@
-# Jump-table dispatches issue #1824's second follow-up reads: a range check
+# Jump-table dispatches from issue #1824's second follow-up: a range check
 # against a register that holds one constant on every decoded path into it
-# (MSVC /O2), and an index built from comparisons with no range check at all
-# (MSVC /O2, clang 21, and clang's Swift enum tag, whose table has an entry no
-# value selects); then six that must still read nothing. Every case body
+# (MSVC /O2), which is read; three indexes built from comparisons with no range
+# check at all (MSVC /O2, clang 21, and clang's Swift enum tag, whose table has
+# an entry no value selects), which are not, since a `default` the compiler is
+# told is unreachable sizes the table by the case labels and not by the values
+# the index takes; then six more that must read nothing. Every case body
 # calls a function nothing else reaches, so a table the walk misses is a
 # missing call edge, and each jump table is followed by another, so a read
 # past its end reaches real code.
@@ -60,8 +62,8 @@ held:
 	ret
 	.size	held, .-held
 
-# MSVC /O2: a region code from two comparisons, a cmov of 2 and a setae, so
-# the index is 0..3 and there is no range check.
+# Not read: MSVC /O2's region code from two comparisons, a cmov of 2 and a
+# setae, so the index is 0..3 and there is no range check.
 	.globl	region
 	.type	region, @function
 region:
@@ -87,8 +89,9 @@ region:
 	jmp	t_r_3
 	.size	region, .-region
 
-# clang 21: `sbb eax, -1` after a seta adds one less the carry (0..2), and a
-# second seta makes it 0..3, read through a table measured from itself.
+# Not read: clang 21's `sbb eax, -1` after a seta adds one less the carry
+# (0..2), and a second seta makes it 0..3, through a table measured from
+# itself.
 	.globl	region_sbb
 	.type	region_sbb, @function
 region_sbb:
@@ -115,9 +118,9 @@ region_sbb:
 	jmp	t_s_3
 	.size	region_sbb, .-region_sbb
 
-# clang: a Swift enum tag's byte count, 0, 1, 2 or 4, from `lea` of twice a
-# comparison plus two and two `cmov`s. The table runs to 4, and its entry 3,
-# which no value selects, is no case.
+# Not read: clang's Swift enum tag byte count, 0, 1, 2 or 4, from `lea` of
+# twice a comparison plus two and two `cmov`s. The table runs to 4, and its
+# entry 3 is selected by no value.
 	.globl	region_hole
 	.type	region_hole, @function
 region_hole:
