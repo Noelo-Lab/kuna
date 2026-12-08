@@ -3436,20 +3436,21 @@ must be every value up to the largest. A byte or halfword table indexed at
 another scale than its entry width, or sign-extended (`movsx`), is not read.
 A check against a register is read when that register holds one constant on
 every decoded path into the check (MSVC's `mov r12d,8` above a loop and `cmp
-ecx,r12d; ja` at its head). With no check at all, a table is read when its index
-is built from comparisons that bound it, as MSVC and clang build a region code
-from float compares out of `setae`, `cmov` and `sbb`: the index must run from 0
-to a whole number of entries, and an entry none of its values selects is not
-followed. A loaded value, an argument or a loop counter
-bounds nothing, so `for (i = 0; i < 9; i++) switch (i)` is still not read.
+ecx,r12d; ja` at its head). With no check at all, nothing is read. An index
+built from comparisons, such as the region code MSVC and clang build from float
+compares out of `setae`, `cmov` and `sbb`, takes known values, but a `default`
+the compiler knows is unreachable makes the table only as long as the case
+labels, so those values do not say where it ends. A loaded value, an argument or
+a loop counter bounds nothing either, so `for (i = 0; i < 9; i++) switch (i)` is
+not read.
 
 A table the walk does not read is not silent. A computed jump whose target is an
 entry read out of a table (a pointer at an index scaled by its width, or a
 narrower entry added back to a base), but whose base or range check the walk
 cannot prove, leaves its case bodies undecoded, and the references they make are
 in no answer: gcc `-fipa-ra` keeps the base in a caller-saved register across a
-call, a loop counter only the case bodies keep in range has no range check,
-MIPS PIC loads the base from
+call, a float-derived selector or a loop counter only the case bodies keep in
+range has no range check, MIPS PIC loads the base from
 the GOT. `--from` a function that dispatches through such a table says so in
 `coverage.notes`, as does `--from` the jump itself, and a `--to` that finds
 nothing names the first three in the image with their functions, since the

@@ -314,36 +314,12 @@ pub(super) fn register_targets(
     if crossed && guard.is_err() && masked.is_none() {
         return TableRead { gap, ..TableRead::default() };
     }
-    let stride = match shape {
-        Shape::Delta { .. } => 4,
-        Shape::Pointer { .. } => u64::from(pool.ptr_width()),
-        Shape::Relative { width, .. } => u64::from(width),
-    };
-    let ranged = match (&guard, masked) {
-        (Err(_), None) if jump => index.and_then(|at| {
-            super::kuna_switchrange::range_limit(
-                translate, code_space, data_space, decoded, reach.entered, from, at, stride, reach.preserved,
-                max_entries,
-            )
-        }),
-        _ => None,
-    };
     match (guard, masked) {
         (Ok(limit), masked) => {
             let limit = masked.map_or(limit, |n| n.min(limit));
             TableRead { cases: read(limit), stated: Some(limit), ..TableRead::default() }
         }
         (Err(gap), None) => match shape {
-            // (kuna `switchrange`) An index built from comparisons bounds the
-            // table where nothing else does.
-            _ if ranged.is_some() => match ranged.map(|(n, taken)| (n, taken, read(n))) {
-                Some((n, taken, cases)) if cases.len() == n => TableRead {
-                    cases: taken.iter().map(|&i| cases[i]).collect(),
-                    stated: Some(n),
-                    ..TableRead::default()
-                },
-                _ => TableRead { gap, ..TableRead::default() },
-            },
             // (kuna `calltable`) A pointer table with no count runs to the
             // first word that is not code of the section the transfer is in,
             // or to the first word code names, where another table starts.
