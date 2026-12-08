@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:Cortex">
+<!--
+    passthrough on Cortex-M: a callee's recovered prototype that over-reaches
+    must not cost a wrapper the registers the callee's body does take.
+
+    clang 14 (thumbv7em-none-eabi, -mcpu=cortex-m4) assembly in the shape of
+    ChibiOS chCondWaitTimeout over chCondWaitTimeoutS:
+
+        sink5:     ldr r3,[sp]; adds r0,r0,r1; adds r0,r0,r3; bx lr
+        waitS:     push {r3,r4,r5,lr}; mov r4,r0; mov r5,r1; ldr r2,[r4];
+                   ldr r3,[r4,#4]; movs r0,#7; mov r1,r5; bl sink5;
+                   ldr r1,[r4,#8]; adds r0,r0,r1; pop {r3,r4,r5,pc}
+        wait:      push {r3,lr}; movs r3,#48; msr BASEPRI,r3; bl waitS;
+                   movs r3,#0; msr BASEPRI,r3; pop {r3,pc}
+        wait_tail: b waitS
+
+    waitS reads r0 and r1. Its `push {r3,...}` alignment pad leaves r3 in the
+    first stack-argument slot at the call to sink5, so its recovery states four
+    parameters, r0 to r3. That list fills the register file, so it is no arity
+    claim, and it names r2 and r3, which waitS's body does not take: passthrough
+    refused every register of it. A callee that stated nothing is read by its
+    body, but a stated one was not, so wait_tail printed `wait_tail(void)` with
+    `return waitS();`. The statement made for that tail call stays for the
+    session, so wait, decompiled next, printed `wait(void)` and `waitS();` as
+    it does in a callee-first decompile-all. A statement refused for the core
+    registers now leaves them to the callee's body, as for a callee that
+    stated nothing: waitS reads r0 and r1, so both wrappers take and pass two.
+
+    Stage / sub-stage: P4 "active-input-trial-scoring" (passthrough's
+    stated_width and claim). A strict correctness fix with no option: one pass
+    pins the fixed output.
+-->
+<bytechunk space="ram" offset="0x10000" readonly="true">
+009b4018c018704738b504460d462268636807202946fff7f3ffa168401838bd
+08b5302383f31188fff7eeff002383f3118808bde8e7
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="sink5"/>
+<symbol space="ram" offset="0x10008" name="waitS"/>
+<symbol space="ram" offset="0x10020" name="wait"/>
+<symbol space="ram" offset="0x10034" name="wait_tail"/>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x10000] [ram,0x10036]</com>
+  <com>lo fu wait_tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="passthrough-overstated arm #1: the tail wrapper takes the two registers waitS reads" min="1" max="1">^[^(]* wait_tail\([^,()]* \*?a0,[^,()]* a1\)$</stringmatch>
+<stringmatch name="passthrough-overstated arm #2: and passes them on" min="1" max="1">^  return waitS\(a0,a1\); // tail-call$</stringmatch>
+<stringmatch name="passthrough-overstated arm #3: the locking wrapper passes the same two" min="1" max="1">waitS\(a0,a1\);$</stringmatch>
+<stringmatch name="passthrough-overstated arm #4: no call to waitS drops every argument" min="0" max="0">waitS\(\)</stringmatch>
+</decompilertest>

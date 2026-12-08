@@ -477,6 +477,8 @@ mod parameter_name_replay;
 #[path = "partial_global_load_guard.rs"]
 mod partial_global_load_guard;
 
+#[path = "passthrough_overstated.rs"]
+mod passthrough_overstated;
 #[path = "passthrough_own_return.rs"]
 mod passthrough_own_return;
 
@@ -841,6 +843,9 @@ mod project_call_declarations;
 
 #[path = "project_unit_calls.rs"]
 mod project_unit_calls;
+
+#[path = "project_registers.rs"]
+mod project_registers;
 
 #[path = "parameter_spill_reuse.rs"]
 mod parameter_spill_reuse;

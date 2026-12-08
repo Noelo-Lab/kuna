@@ -2411,6 +2411,19 @@ add esp,0x10; ret 0xc`. `consts`@`0x401060` defers a `__cdecl` cleanup past
 `push 3; pop ebx`. Source and recipe (clang + lld-link) in
 `epilogcleanup_pe_i386.s`. Used by `tests/stages/kuna-calleeargs.xml` (#33-#37).
 
+### Where a caller writes a callee-saved register argument
+
+`calleeregflow_pe_i386.exe` (2,048 bytes, PE32/i386, SHA-256
+`13a98cb4f65f9b0d97e96eb592745366b134a5c6c6fc64e969f8d8e62c5abed3`) is clean-room
+(`nasm -f bin -I . -o calleeregflow_pe_i386.exe calleeregflow_pe_i386.asm`, NASM
+2.15.05): `esiptr`@`0x401000` reads a pointer in ESI and is called with ESI set before
+a call to `helper`@`0x401010` (which never touches ESI), as a loop pointer rewritten
+after each call, and in the call's own block. `esiafter`@`0x401030`'s ESI crosses a
+call to `esinear`@`0x401020`, which reads ESI itself; `ediskip`@`0x401040`'s EDI is set
+on one arm of a branch; `ebxloop`@`0x401050` is called in a loop whose back edge
+crosses its own call with no rewrite of EBX. Used by
+`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
 ### Calls through the vtable of the object in ECX
 
 `vcall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256

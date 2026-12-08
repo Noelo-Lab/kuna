@@ -1203,6 +1203,11 @@ m128: "xmmword ptr" Mem	is Mem      { export *:16 Mem; }
 m256: "ymmword ptr" Mem	is Mem      { export *:32 Mem; }
 m512: "zmmword ptr" Mem is Mem      { export *:64 Mem; }
 
+# The address of a vector memory operand, for a store of only some of its elements
+m128addr: "xmmword ptr" Mem	is Mem      { export Mem; }
+m256addr: "ymmword ptr" Mem	is Mem      { export Mem; }
+m512addr: "zmmword ptr" Mem is Mem      { export Mem; }
+
 m32fp: "float ptr" Mem              is Mem      { export *:4 Mem; }
 m64fp: "double ptr" Mem             is Mem      { export *:8 Mem; }
 m80fp: "extended double ptr" Mem    is Mem      { export *:10 Mem; }

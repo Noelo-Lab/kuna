@@ -377,11 +377,12 @@ pub fn ecx_edx_key(arch: &Architecture, entry: &Address) -> u16 {
 pub const READS_ECX_EDX: u8 = 1 << 3;
 
 /// Record the callee-saved registers `entry`'s own body read on entry (the
-/// post-heritage entry reads), as [`CUSTOM`] bits plus [`READS_ECX_EDX`], and
-/// every direct call its decompile printed, for the two-sided decision after
-/// the pass. Unlike the straight-line walk the reads see a register used past
-/// the first branch or call (passed to a sub-call, then compared), which is the
-/// shape the `custom` rule exists for.
+/// post-heritage entry reads, kept only where the finished body still uses the
+/// incoming value), as [`CUSTOM`] bits plus [`READS_ECX_EDX`], and every direct
+/// call its decompile printed, for the two-sided decision after the pass.
+/// Unlike the straight-line walk the reads see a register used past the first
+/// branch or call (passed to a sub-call, then compared), which is the shape the
+/// `custom` rule exists for.
 pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
@@ -417,10 +418,70 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             }
         }
     }
+    // A read the first heritage saw that the finished body no longer makes (the
+    // merge a `mov bh,1` makes with the rest of the entry EBX) is not an input.
+    let custom = CUSTOM.iter().fold(0u8, |acc, &(_, bit)| acc | bit);
+    if mask & custom != 0 {
+        mask &= !custom | used_inputs(arch, data, &CUSTOM);
+    }
     if mask != 0 {
         arch.kuna_custom_reg_reads.insert(entry.get_offset(), mask);
     }
 }
+
+/// The registers of `regs` whose incoming value the finished decompile still
+/// uses for something other than its return value: an input Varnode with a
+/// reader other than a `RETURN`, followed through copies, merges and a call's
+/// indirect effect. A saved register's push and pop are gone by then.
+fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)]) -> u8 {
+    let regs: Vec<(u64, u64, u8)> = regs
+        .iter()
+        .filter_map(|&(name, bit)| {
+            let v = arch.translate().get_register_data(name).ok()?;
+            Some((v.offset, v.offset + v.size as u64, bit))
+        })
+        .collect();
+    let Some(reg_idx) = arch.manage().get_space_by_name("register").map(|s| s.get_index()) else { return 0 };
+    let mut mask = 0u8;
+    for vn in data.vbank().iter_def_flag(crate::varnode::varnode_flags::input) {
+        let Some(v) = data.vbank().get(vn) else { continue };
+        if v.get_addr().get_space().map(|s| s.get_index()) != Some(reg_idx) {
+            continue;
+        }
+        let at = v.get_addr().get_offset();
+        let Some(&(_, _, bit)) = regs.iter().find(|&&(lo, hi, _)| (lo..hi).contains(&at)) else { continue };
+        if mask & bit == 0 && reaches_use(data, vn) {
+            mask |= bit;
+        }
+    }
+    mask
+}
+
+/// Does `vn` reach a reader that is not a `RETURN`, through `COPY`,
+/// `MULTIEQUAL` and `INDIRECT`? A web past [`USE_WEB_MAX`] Varnodes counts as
+/// unused.
+fn reaches_use(data: &Funcdata, vn: VarnodeId) -> bool {
+    let mut work = vec![vn];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = work.pop() {
+        if !seen.insert(id) || seen.len() > USE_WEB_MAX {
+            continue;
+        }
+        let Some(cur) = data.vbank().get(id) else { continue };
+        for op in cur.descend_iter() {
+            let Some(o) = data.obank().get(op) else { continue };
+            match o.code() {
+                OpCode::CPUI_RETURN => {}
+                OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT => work.extend(o.get_out()),
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+/// The most Varnodes [`reaches_use`] follows from one input.
+const USE_WEB_MAX: usize = 256;
 
 /// Is the register `addr`/`size` a parameter of the model the callee's reads
 /// selected for `fc`, while the call still carries that model?
