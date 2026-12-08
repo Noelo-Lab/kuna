@@ -64,7 +64,34 @@ pub(crate) fn identifier(name: &str) -> bool {
 }
 
 pub(crate) fn display(arch: &Architecture, fd: &Funcdata) -> Option<String> {
-    display_at(arch, fd.get_address(), fd.get_display_name())
+    let name = display_at(arch, fd.get_address(), fd.get_display_name())?;
+    Some(if plt_local_stub(arch, fd.get_address()) { stub_name(arch, &name) } else { name })
+}
+
+/// (kuna `pltlocal`) Is `address` a PLT stub the image binds to a function it
+/// defines? The loader names that stub after the definition, so a project would
+/// define the name twice.
+fn plt_local_stub(arch: &Architecture, address: &kuna_base::address::Address) -> bool {
+    let Some(target) = kuna_decomp::kuna_pltlocal::target_of(&arch.plt_local, address.get_offset()) else {
+        return false;
+    };
+    let Some(space) = address.get_space() else { return false };
+    let definition = kuna_base::address::Address::new(std::rc::Rc::clone(space), target);
+    arch.symboltab.function_display_name_across_scopes(&definition).is_some()
+}
+
+/// The stub's own C name, `<name>_plt` (objdump's `<name>@plt`), numbered when
+/// a global symbol already holds it. Calls keep the definition's name.
+fn stub_name(arch: &Architecture, name: &str) -> String {
+    let db = &arch.symboltab;
+    let taken = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
+    let mut candidate = format!("{name}_plt");
+    let mut n = 1;
+    while taken(&candidate) {
+        candidate = format!("{name}_plt_{n}");
+        n += 1;
+    }
+    candidate
 }
 
 fn display_at(
