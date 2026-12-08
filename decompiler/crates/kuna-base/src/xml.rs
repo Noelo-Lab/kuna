@@ -2445,7 +2445,9 @@ mod tests {
         // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
         // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
         // and kuna-sehthiscall / a callee that calls an import pops what the import's declaration states
-        assert_eq!(count, 1069, "corpus file count drifted");
+        // and kuna-c-pragma-pack / a record a _Pragma("pack(N)") lays out, and a zero-length array member
+        // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
+        assert_eq!(count, 1072, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
