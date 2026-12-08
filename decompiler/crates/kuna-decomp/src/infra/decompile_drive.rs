@@ -1939,9 +1939,16 @@ const MAX_TAIL_CALLEE_INSTRUCTIONS: u32 = 512;
 /// the direct callee just before each tail call whose callee states its first
 /// parameter in a register `root` never touches, whose result the tail call
 /// may pass on, so the tail call passes through the callee's arguments and
-/// result the way a callee-first `decompile-all` sees them.  At most
-/// [`MAX_TAIL_CONTRACTS`] callees of at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`]
-/// instructions are tried, tail callees first.  Inert under `protoorder off`.
+/// result the way a callee-first `decompile-all` sees them.  Last come the
+/// direct callees whose result every RETURN hands back as it stands, after a
+/// call rather than a jump (`call f; add $8,%rsp; ret`), which `passthrough`
+/// returns the way it returns a tail call's; of such a callee only the return
+/// value is stated, for `passthrough` alone (inert under `passthrough off`),
+/// and its arguments stay the call site's own.  Not on a raw Thumb image, where
+/// a caller that reads the value decides the wrapper's return instead
+/// ([`with_caller_return_types`]).  At most [`MAX_TAIL_CONTRACTS`] callees of
+/// at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`] instructions are tried, tail
+/// callees first.  Inert under `protoorder off`.
 fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
     if !arch.protoorder.is_on() || root.num_calls() == 0 {
         return;
@@ -1959,6 +1966,7 @@ fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
         .collect();
     let entry_of = |op: OpId| root.get_call_specs_index(op).map(|i| root.get_call_specs(i).get_entry_address().clone());
     let tails = eligible_callees(arch, tail_calls.iter().filter_map(|&op| entry_of(op)).collect(), root.get_address());
+    let mut tried = tails.clone();
     let used = state_contracts(arch, tails, MAX_TAIL_CONTRACTS);
     let fed = |arch: &Architecture, op: OpId| {
         entry_of(op)
@@ -1974,14 +1982,43 @@ fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
         .filter_map(entry_of)
         .collect();
     let feeders = eligible_callees(arch, feeders, root.get_address());
-    state_contracts(arch, feeders, MAX_TAIL_CONTRACTS.saturating_sub(used));
+    tried.extend(feeders.iter().cloned());
+    let used = used + state_contracts(arch, feeders, MAX_TAIL_CONTRACTS.saturating_sub(used));
+    if !arch.pass_through || !arch.kuna_raw_thumb_call_returns.is_empty() {
+        return;
+    }
+    let returned: Vec<Address> = crate::p4_calls::kuna_passthrough::returned_calls(root)
+        .into_iter()
+        .filter(|op| !tail_calls.contains(op))
+        .filter_map(entry_of)
+        .filter(|entry| !tried.contains(entry))
+        .collect();
+    let returned = eligible_callees(arch, returned, root.get_address());
+    for (key, types) in recover_contracts(arch, returned, MAX_TAIL_CONTRACTS.saturating_sub(used)).0 {
+        if let Some(output) = types.output.clone() {
+            arch.kuna_returned_outputs.insert(key, Rc::new(output));
+        }
+    }
 }
 
 /// State the recovered prototypes of at most `budget` of `entries`, each
 /// against the statements made before this call; returns how many were tried.
 fn state_contracts(arch: &mut Architecture, entries: Vec<Address>, budget: usize) -> usize {
+    let (stated, tried) = recover_contracts(arch, entries, budget);
+    arch.kuna_protoorder_types.extend(stated);
+    tried
+}
+
+/// Recover the prototypes of at most `budget` of `entries`, each against the
+/// statements made before this call, without stating them; also returns how
+/// many were tried.
+fn recover_contracts(
+    arch: &mut Architecture,
+    entries: Vec<Address>,
+    budget: usize,
+) -> (Vec<((int4, kuna_base::types::uintb), Rc<crate::kuna_protoorder::RecoveredTypes>)>, usize) {
     if entries.is_empty() || budget == 0 {
-        return 0;
+        return (Vec::new(), 0);
     }
     let prior = std::mem::take(&mut arch.kuna_protoorder_types);
     let mut stated = Vec::new();
@@ -1998,8 +2035,7 @@ fn state_contracts(arch: &mut Architecture, entries: Vec<Address>, budget: usize
         }
     }
     arch.kuna_protoorder_types = prior;
-    arch.kuna_protoorder_types.extend(stated);
-    tried
+    (stated, tried)
 }
 
 /// Make the possible producers of a raw Thumb wrapper's observed return
@@ -2681,6 +2717,8 @@ fn decompile_func_full_with_objects_inner(
         }
         // (kuna `protoorder types`) The parameter types callees decompiled earlier stated.
         crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, &mut fd);
+        // (kuna `passthrough`) And the return values returned callees stated.
+        crate::p4_calls::kuna_passthrough::seed_returned_outputs(arch, &mut fd);
         // (kuna `callrettype`) And the return types they stated.
         crate::p4_calls::kuna_callrettype::seed(arch, &mut fd);
         crate::p4_calls::kuna_narrowret::seed(arch, &mut fd);

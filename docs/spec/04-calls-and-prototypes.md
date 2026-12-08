@@ -6423,9 +6423,32 @@ output: when it is computed from a narrower piece of the call's second register,
 as a Cortex-M `uxtb r1,r1` is, the call can still lose that register and leave it
 an uninitialized local (GH-851).
 
-`tests/stages/kuna-retcallhalf.xml` pins the ARM callers and the four controls
-(the `smull` word, the hardening zero, the dummy pop and the `svc` argument) in
-single-function mode, and `kuna-cli/tests/call_result_pair_returns.rs` compiles
+A first register the RETURN already takes is held to the same terms. Once a
+callee states its result, as `protoorder` makes it do in `decompile-all` and a
+single-function run does for a callee whose result the function hands back, the
+call's output reaches the RETURN as a value upstream accepts, and the second
+register is still scored on its own. `kuna_retcallhalf::drop_stray_second` runs
+once the `passthrough` claim has settled. When exactly two trials are active, of
+one width, in little-endian registers, and the model returns one of them alone
+and not the other, the first's value at every live RETURN is a call's result (its
+output, its INDIRECT creation, or a phi of those) and the second's is not, the
+second is dropped only when, at every RETURN, it is the unused word of a
+widening multiply (`dead_multiply_word`): its instruction's p-code multiplies
+into a product twice its width and writes another register the function reads,
+and nothing but a RETURN reads the word. `bl g32s; smull r1,r3,r2,r4; ...; pop
+{r4,pc}` then returns `g32s`'s result alone, not `CONCAT44(junk,g32s(a0))`. Any
+other second word stays. A pair load writes two registers as well, and its
+second is the high half the function returns: gcc's Thumb `bl g; ...; ldrd
+r2,r1,[r1]; pop {r3,pc}` and AArch64's `ldp x3,x1,[x1]` return
+`CONCAT44(hi,g())`. A zero stays: `bl g; mov r1,#0` is a zero extension as well,
+and by then dead code has removed the rest of a `-fzero-call-used-regs` scrub
+that would tell the two apart.
+
+`tests/stages/kuna-retcallhalf.xml` pins the ARM callers and the controls in
+single-function mode: the dummy pop and the `svc` argument stay `void`, and the
+callers holding the `smull` word and the hardening zero return the result `g32s`
+states, without the `smull` word, while `ldpair` (`ldm r3,{r1,r2}`) returns the
+loaded high word beside it. And `kuna-cli/tests/call_result_pair_returns.rs` compiles
 the ARM, MIPS and i386 output of `decompile-all` back with gcc and clang and runs
 it against the source.
 
@@ -7913,6 +7936,39 @@ argument. With `_helper` stated as well, `passthrough` passes `_helper`'s result
 to `_helper2` (*A result handed to the next call*, below), and `_helper`'s
 stated `int` parameter types `a0`.
 
+A call whose result a RETURN hands back is not always a tail jump. A forwarder
+that passes a stack argument keeps its frame across the call (clang -O2
+`getopt_long` is `push %rax; push $0; push $0; call internal; add $0x10,%rsp;
+pop %rcx; ret`), so nothing stated `internal` and the function printed `void
+getopt_long(...) { internal(a0,a1,a2,a3,a4,0,0); }` while `decompile-all`
+printed `return internal(...)`. With `passthrough` on, the bootstrap also
+recovers, within the same four, the direct callee of each CALL that produces a
+RETURN's value with nothing between them touching the convention's first
+general output register (`returned_calls`; gcc's `pop %rdx` after the call
+touches only the pair's high half). It keeps only that callee's output
+(`Architecture::kuna_returned_outputs`, read through
+`Funcdata::kuna_stated_output` by the passthrough return claim, *The tail
+call's result* below), not its inputs or types, so the call site recovers its
+arguments exactly as before. A raw Thumb image skips these callees: there a
+caller that reads the return register decides whether a wrapper returns
+(`with_caller_return_types`), which bounds each callee by its declared extent
+and declines one whose directives cannot be replayed alone, and `decompile-all`
+of a raw image has no callee-first order to state one either. A callee recovered `void`, one that returns a value
+on some paths only and one that ends in a call that does not return state no
+output, and the function stays `void`. So does an x86 function whose call is
+followed by gcc's `-O0` end of a `void` function (`void_call_end`: `call f;
+nop; leave; ret`, or `pop %rbp` for `leave`), in either mode: gcc emits that
+`nop` after the last call of a function that returns nothing, and `return
+f();` ends `call f; leave; ret`. A `void` function whose last act calls a
+value-returning callee gains that value, as it already did in `decompile-all`.
+Over the decbench x86-64 programs at O0, O2 and O2-noinline, the 32-bit ARM
+firmware and two AArch64 programs (81,738 functions decompiled one at a time),
+1,009 functions DWARF declares returning a value gained it and 120 declared
+`void` did, every one as `decompile-all` prints it. Such a function also prints
+its call the way `decompile-all` does: an argument read from memory, or the
+result of an inner call, is assigned to a local before the `return`
+(`v1 = sub_401190(0); return sub_4011b0(v1);`).
+
 A `decompile-all` that selects part of the binary (`--addr`, `--functions`,
 `--limit` and the triage filters) and `kuna decompile --json` have no
 callee-first order behind them either: `callee_first_decision` takes that order
@@ -8237,8 +8293,8 @@ moves followed back and the call instruction's own return-address push
 skipped). The convention passes an argument on the stack only past a full
 register file, so there the whole run is the list. A store of a register
 (`mov %rbx,(%rsp)`) is no such argument. Before heritage a temporary is not
-yet linked to the op that wrote it, so a store through an address computed
-into one (`mov $0,0x8(%rsp)`, ARM's `str r3,[sp,#0]`) is not seen. A `push`
+yet linked to the op that wrote it, so on x86 a store through an address
+computed into one (`mov $0,0x8(%rsp)`) is not seen. A `push`
 counts unless it is a prologue's push of a register that is no argument
 register of the callee's model (`prologue_push`: the instruction COPYs the
 register into the temporary it stores, and nothing back to the function's
@@ -8279,7 +8335,42 @@ whose pushed `%rbx` sits in that slot (`pid_plus` above, called through
 clang's stack canary there (`push %rax; mov %fs:0x28,%rax; mov %rax,(%rsp)`
 before the call): were the canary a stack argument, the forwarder's run would
 be the whole register file, which its caller declines, and `twice_cnt` would
-call `cnt_plus()`. A body the walk cannot finish --
+call `cnt_plus()`.
+
+ARM, AArch64, PowerPC and RISC-V have no push to pass an argument with: their
+compilers store every stack argument from a register, so on those targets
+(`stores_registers_as_arguments`) a register the caller wrote since the last
+call, branch or block start is an argument in that slot (`written_before`),
+and the address a store goes through is followed back through the temporaries
+its own instruction computes (`stack_offset`: ARM's `str r4,[sp]` adds 0 to
+`sp` in a temporary, `strd r4,r4,[sp,#4]` copies the sum once more). The
+entry walk counts a register the path wrote the same way. gcc -O2's Thumb
+`getopt_long` is `ldr r4,[sp,#24]; str r4,[sp]; movs r4,#0; strd
+r4,r4,[sp,#4]; bl internal`, and `internal` stores four registers into
+`internal_r`'s stack arguments before its `bl`; a single-function decompile
+printed `internal();` and `internal_r() + 1`, and `decompile-all`, whose
+forwarded registers then needed the caller's own store in the slot to keep a
+stack argument, printed four of the seven arguments. Both now print all of
+them, and `getopt_long` returns `internal`'s result (*returned callees*, in the
+bootstrap above), as do AArch64, PowerPC and ARM-mode builds of a
+nine-argument chain. A
+register the caller did not write since the last call (an incoming value
+saved in the slot) is still no argument, and neither is any register stored
+for a callee that declines the convention's last argument register, by a
+`protoorder` statement that names only other registers or a complete body
+decode that never takes it (`takes_short_of_stack`): a stack argument is
+passed only past a full register file, so the slot is then the caller's own
+local. PowerPC gcc zeroes a struct
+at `8(r1)` through `r10` before zstd's seven-argument
+`ZDICT_addEntropyTablesFromBuffer_advanced` call (`li r10,0; stw r10,8(r1)`),
+which otherwise read as an eighth register and three stack arguments. The entry walk also passes the mode
+switch a Thumb `bl` makes before a CALL it hands a stack argument (a user op
+with no output, no trap, and a direct CALL after it in its own instruction),
+where it used to end the path and lose the call. MIPS stays on the x86 terms: o32 code saves
+the global pointer it computed into the first stack-argument slot around each
+call (`sw gp,16(sp)`), which a written register would count.
+
+A body the walk cannot finish --
 an import, a thunk, a body past the budget -- states nothing, as before. The argument is as wide as the body reads
 it on a little-endian register file; on a big-endian one it is the whole
 register. All of the evidence above applies unchanged, with two additions,
@@ -8756,7 +8847,13 @@ passes the callee's `Funcdata` to `recovered_output`, which asks
 `kuna_returnuncomputed::every_return_computes`: each live RETURN must hand back a
 value produced in every byte and on every path -- no terminal reachable through the
 move-only operations may be an unwritten Varnode at the return register or an
-INDIRECT creation standing for a callee's clobber. The pair repair of §4.9 asks the
+INDIRECT creation standing for a callee's clobber. A slot of the function's own
+frame (below the entry stack pointer) that a call's INDIRECT guards before
+anything wrote it counts as computed (`filled_by_call`): heritage guards a slot
+at a call only where its address may reach the callee, and the callee fills it. Crazyflie's `dwSpiRead32` passes
+`&buf` to `dwSpiRead` and returns `buf`; read as an unwritten slot it stated no
+return, and `dwGetDeviceId` (`movs r2,#0; mov r1,r2; b.w dwSpiRead32`, which
+forwards `r0`) printed `void` in `decompile-all`. The pair repair of §4.9 asks the
 relaxed form of the same question, computed if *any* input of a phi or a `PIECE` is,
 because it is choosing between two halves of a wide return and must keep a genuine
 one; a caller about to adopt the whole value needs the strict form. gnulib's `void

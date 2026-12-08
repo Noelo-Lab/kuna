@@ -844,6 +844,9 @@ mod project_call_declarations;
 #[path = "project_unit_calls.rs"]
 mod project_unit_calls;
 
+#[path = "project_registers.rs"]
+mod project_registers;
+
 #[path = "parameter_spill_reuse.rs"]
 mod parameter_spill_reuse;
 
