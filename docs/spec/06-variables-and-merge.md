@@ -1210,6 +1210,19 @@ local is read but never assigned, as the binary reads the register's
 undefined upper half. Only register pieces change; real globals keep
 `dat_<addr>` (`tests/stages/kuna-regpiece.xml`).
 
+**A global prints under one spelling per object.** A global Symbol in a
+namespace is qualified for the body as upstream's `PrintC::pushSymbolScope`
+qualifies it, relative to the function's namespace, so `ns::Foo::f` reads
+`ns::counter` as `counter`. `coreaction_cleanup.rs (kuna_global_print_name)`
+keeps the Symbol's whole path instead when that shorter spelling is a C or C++
+keyword (`ns::restrict`, the Rust static `names::int`), names a type, or is
+one another mapped symbol could print under: inside `ns::h`, `ns::counter` reads
+`ns::counter` because the global `counter` exists, where it used to read
+`counter` beside `counter` for two objects. Any other mapped symbol whose
+qualified name ends with the shorter spelling counts, functions included.
+The `&` of a global (`funcdata_varnode.rs (link_symbol_reference)`) is
+qualified the same way. A global in the global scope prints as before.
+
 **A default name skips one a caller locked.** The `vN` allocator (and the
 `<prefix>Var<N>` arm under Ghidra names) used to hand out `v<base++>` without
 looking at the scope, so after `name v3 v1` the untouched local that came first
