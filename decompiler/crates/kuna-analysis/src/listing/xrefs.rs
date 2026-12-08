@@ -821,7 +821,17 @@ pub fn build_measured(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(&ObjectView::new(file), arch, translate, seeds, &[], (&[], &[]), true)
+    build_measured_in(&ObjectView::new(file), arch, translate, seeds)
+}
+
+/// [`build_measured`] over any image ([`ImageView`]), as [`build_in`] is [`build`].
+pub fn build_measured_in(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+) -> XrefIndex {
+    descend(view, arch, translate, seeds, &[], (&[], &[]), true)
 }
 
 /// [`build`], plus the addresses the CALLER named.

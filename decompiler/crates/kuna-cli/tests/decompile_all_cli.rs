@@ -1865,8 +1865,9 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
     assert!(ok, "raw decompile-all failed: {stderr}");
     assert!(stdout.contains("\"count\": 3"), "{stdout}");
     assert!(stdout.contains("return 7;"), "the sweep-only body must decompile:\n{stdout}");
-    // A raw image has no call graph, so the default `protoorder` stays out of the
-    // way silently; naming the option is what makes it say it had nothing to order.
+    // A raw image's call graph is walked over the bytes it loaded, so the
+    // default `protoorder` orders it silently, and naming the option finds the
+    // same graph rather than saying it has none.
     assert!(!stderr.contains("protoorder"), "the default spoke on a raw image:\n{stderr}");
     let (named, stderr, ok) = run_kuna(&[
         "decompile-all", &binary, "--json", "--raw-image", "--target", target,
@@ -1874,7 +1875,7 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
         "--sleighpath", &sp,
     ]);
     assert!(ok, "raw decompile-all --option protoorder types failed: {stderr}");
-    assert!(stderr.contains("--option protoorder: no call graph"), "{stderr}");
+    assert!(!stderr.contains("no call graph"), "{stderr}");
     assert_eq!(named, stdout, "naming protoorder moved a raw image's output");
 
     // `--addr` still narrows a raw run to the addresses named.

@@ -307,6 +307,73 @@ fn header_syntax_checks_with_cc() {
     );
 }
 
+/// (kuna `protoorder`) A headerless image takes the callee-first order, so
+/// the header declares a forwarding wrapper returning what its caller reads.
+///
+/// 56 bytes of AArch64: `sub_10000` calls the wrapper `sub_1001c` and adds one
+/// to its result, and the wrapper only calls `sub_10030`, which returns
+/// `a0 + 7`. Decompiled in address order, as a raw image was, the wrapper's
+/// call reached a callee nothing had recovered yet, so the header declared
+/// `void sub_1001c(unsigned long a0);` beside `return sub_1001c(0x20) + 1;`
+/// and the project did not compile.
+#[test]
+fn raw_image_project_declares_the_wrapper_result_its_caller_reads() {
+    let sp = specs();
+    let spec = PathBuf::from(&sp).join("Ghidra/Processors/AARCH64/data/languages/AARCH64.sla");
+    assert!(spec.exists(), "required processor spec missing; build specs before running integration tests");
+    #[rustfmt::skip]
+    let words: [u32; 14] = [
+        0xa9bf7bfd, 0x910003fd,             // 0x10000 stp x29,x30,[sp,#-0x10]!; mov x29,sp
+        0x52800400, 0x94000004,             // 0x10008 mov w0,#0x20; bl 0x1001c
+        0x91000400,                         // 0x10010 add x0,x0,#1
+        0xa8c17bfd, 0xd65f03c0,             // 0x10014 ldp x29,x30,[sp],#0x10; ret
+        0xa9bf7bfd, 0x910003fd,             // 0x1001c stp x29,x30,[sp,#-0x10]!; mov x29,sp
+        0x94000003,                         // 0x10024 bl 0x10030
+        0xa8c17bfd, 0xd65f03c0,             // 0x10028 ldp x29,x30,[sp],#0x10; ret
+        0x91001c00, 0xd65f03c0,             // 0x10030 add x0,x0,#7; ret
+    ];
+    let image = common::scratch_file("raw-a64-wrapper", "bin");
+    std::fs::write(&image, words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let file_name = image.file_name().unwrap().to_str().unwrap().to_owned();
+    let export = |tag: &str, options: &[&str]| {
+        let dir = out_dir(tag);
+        let mut args = vec![
+            "decompile-project", image.to_str().unwrap(), "--raw-image", "--target", "AARCH64:LE:64:v8A",
+            "--base", "0x10000", "--entry", "0x10000", "-o", dir.to_str().unwrap(), "--sleighpath", &sp,
+        ];
+        args.extend_from_slice(options);
+        let (_stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "raw decompile-project {options:?} failed: {stderr}");
+        let (c, h, _asm, _readme) = artifacts(&dir, &file_name);
+        let (code, header) = (std::fs::read_to_string(&c).unwrap(), std::fs::read_to_string(&h).unwrap());
+        (dir, c, code, header)
+    };
+
+    let (dir, c, code, header) = export("raw_wrapper", &[]);
+    assert!(code.contains("return sub_1001c(0x20) + 1;"), "{code}");
+    assert!(header.contains("\nlong sub_1001c(long a0);\n"), "{header}");
+    if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+        let out = Command::new("cc")
+            .args(["-std=gnu11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg(c.to_str().unwrap())
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "the project does not compile against its own header:\n{}\n{header}\n{code}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Without the order the wrapper recovers no result, as it did before.
+    let (dir, _c, _code, header) = export("raw_wrapper_off", &["--option", "protoorder", "off"]);
+    assert!(header.contains("\nvoid sub_1001c(unsigned long a0);\n"), "{header}");
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_file(image).unwrap();
+}
+
 /// (kuna) `stat` and `sigaction` are each a POSIX struct tag AND a POSIX
 /// function, and C keeps typedefs and functions in one file-scope namespace. The
 /// export must not emit both spellings as declarations, or the header stops
