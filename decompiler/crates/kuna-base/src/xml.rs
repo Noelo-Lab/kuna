@@ -2452,8 +2452,12 @@ mod tests {
         // and kuna-x86-vsib-index/-32/-compat32 / gathers and scatters index with a vector register in every mode
         // and kuna-x86-evex-compress-cvtps2ph / a compress packs its selected elements, VCVTPS2PH writes every half
         // and kuna-passthrough-overstated-arm / a callee's overstated list leaves its core registers to its body
+        // and kuna-passthroughretcall / a wrapper returns the result of a callee it passes a stack argument
+        // and kuna-passthroughstrstack-arm / ARM stack arguments stored from registers count
+        // and kuna-returnfilledslot-arm / a frame slot a call fills is a computed return
+        // and kuna-passthroughstrstack-ppc / a PowerPC local's store is no stack argument of a short callee
         // and gh2180-data-symbol-demangle / data objects print under their demangled names
-        assert_eq!(count, 1080, "corpus file count drifted");
+        assert_eq!(count, 1084, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
