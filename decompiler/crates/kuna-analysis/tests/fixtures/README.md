@@ -3312,6 +3312,36 @@ caller's own `rdi`, and `gap` tests a loaded `rsi` while `rdi` still holds the c
 The `.s` names itself with `.file`, so two builds give the same bytes. Used by
 `tests/stages/kuna-importtestedarg.xml` and `kuna-cli/tests/import_tested_args.rs`.
 
+### `libmprotos_{x64,i386,a64}.so` — callers of `<math.h>` imports and `difftime`
+Three shared objects built from `libmprotos.c`, whose nine functions each call one import through
+the PLT: `fmod`, `log10`, `fmodf`, `lround`, `frexp`, `sincos` (a tail call), `difftime`, `exp`
+and `pow`. On x86-64 `grown` and `raised` keep their first argument in `r14` across
+`__errno_location` and move it back whole (`movq %r14,%xmm0`) before `exp` or `pow`, then
+tail-call the unknown `rescale` with the result `movapd`'d back into `xmm0`. The assembly is
+`gcc -O2 -fPIC -fno-builtin -fno-asynchronous-unwind-tables -S`: GCC 11.4 for `libmprotos_x64.s`,
+Debian GCC 12.2 for `libmprotos_i386.s` and `aarch64-linux-gnu-gcc` 12.2 for `libmprotos_a64.s`.
+Each is linked with no libraries, so the imports stay undefined:
+`as libmprotos_x64.s -o t.o && ld -shared t.o -o libmprotos_x64.so` (14712 bytes, SHA-256
+`ffa5a690fd2e936f072550ec552e889c3cbfc53b623013e3ee0d07eb648137f8`),
+`as --32 libmprotos_i386.s -o t.o && ld -m elf_i386 -shared t.o -o libmprotos_i386.so` (13884 bytes,
+`14d1406c24fab93587315ccb7bff1ab962394ea828e3c5f1a7538660bd35f094`), with GNU binutils 2.38, and
+`aarch64-linux-gnu-as libmprotos_a64.s -o t.o && aarch64-linux-gnu-ld -shared -z max-page-size=4096
+t.o -o libmprotos_a64.so` (6640 bytes,
+`7fb8afd35c2093ccf6bf58209a1f489348a437bd6132c117f03e3aa10cc223de`), with GNU binutils 2.40. Two
+rebuilds give the same bytes. Used by `tests/stages/kuna-libmprotos.xml` and the `libcsigs` unit
+tests.
+
+### `latereads_x64.so` — register arguments found after dead-code removal began
+One x86-64 shared object built from `latereads.c`. Each function calls the unknown `use2`
+with `xmm1` set and `xmm0` holding something other than what was last written to it.
+`twice` leaves `sin`'s result in `xmm0`. `second` moves `b` back into `xmm0` from `rbp` after
+calling `tan`. `reloaded` moves `x` back from `r14` after calling the unknown `fetch`. The
+assembly is GCC 11.4 `gcc -O1 -fPIC -fno-builtin -fno-asynchronous-unwind-tables -S`. It is
+linked with no libraries: `as latereads_x64.s -o t.o && ld -shared t.o -o latereads_x64.so`
+(13992 bytes, SHA-256 `3e670ecbae5bcb925dcea3b2638a81446bce7e6ec8efdc3eb92117977b223908`),
+with GNU binutils 2.38. Two rebuilds give the same bytes. Used by
+`tests/stages/kuna-libmprotos.xml`.
+
 ### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
 
 Four shared objects, not stripped, built by Ubuntu GCC 15.2.0 and GNU Binutils 2.46:
