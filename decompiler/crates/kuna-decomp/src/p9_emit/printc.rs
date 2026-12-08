@@ -9910,7 +9910,7 @@ impl PrintC {
             for i in first_argument..nin {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(i)) {
                     self.pointer_candidate = if self.pointer_record.is_some() && !self.emit.emits_markup() {
-                        let view = PointerView { pc: self, fd, arch };
+                        let view = PointerView { pc: self, fd };
                         crate::kuna_pointerargs::argument(&view, fd, arch, op, i)
                             .or_else(|| crate::kuna_pointerargs::array_argument(&view, fd, op, i))
                             .or_else(|| crate::kuna_pointerargs::literal_argument(&view, fd, op, i))
@@ -15273,7 +15273,6 @@ fn cast_strategy_for(arch: &Architecture) -> Option<CastStrategyC> {
 struct PointerView<'a> {
     pc: &'a PrintC,
     fd: &'a Funcdata,
-    arch: &'a Architecture,
 }
 
 impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
@@ -15298,19 +15297,17 @@ impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
         self.pc.pointer_decls.address(&name).map(|ty| (name, ty))
     }
 
-    /// A whole symbol's name and type, or a local named on its own and the type
-    /// its declaration spells; never a part of a symbol.
+    /// A local this function declares, at the type its declaration spells, or
+    /// a whole symbol at its own type; never a part of a symbol.
     fn value(&self, vn: crate::context::VarnodeId) -> Option<(String, std::rc::Rc<crate::dtype::Datatype>)> {
         let v = self.fd.vbank().get(vn)?;
-        let (name, offset, symbol_type) = self.pc.emitted_high_symbol(self.fd, v.get_high()?)?;
-        match offset {
-            0 => Some((name, symbol_type.unwrap_or_else(|| v.get_type().clone()))),
-            -1 => {
-                let declared = self.pc.rendered_local_decl(self.fd, self.arch, v.get_high()?).4;
-                Some((name, declared.unwrap_or_else(|| v.get_type().clone())))
-            }
-            _ => None,
+        let high = v.get_high()?;
+        let (name, offset, symbol_type) = self.pc.emitted_high_symbol(self.fd, high)?;
+        let declared = self.pc.declared_local_index.get(&high).and_then(|&i| self.pc.declared_locals.get(i));
+        if let Some(local) = declared.filter(|local| local.name == name) {
+            return Some((name, local.ty.clone().unwrap_or_else(|| v.get_type().clone())));
         }
+        (offset == 0).then(|| (name, symbol_type.unwrap_or_else(|| v.get_type().clone())))
     }
 }
 

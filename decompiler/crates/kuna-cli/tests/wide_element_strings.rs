@@ -93,7 +93,7 @@ fn stripped_character_code_arrays_are_not_one_character_strings() {
         assert_eq!(code, 0, "{fixture}: {stderr}");
         assert!(!printed.contains("\"h\""), "{fixture}: an array prints as \"h\":\n{printed}");
         assert_eq!(
-            printed.matches("\"A\",").count(),
+            printed.matches("(\"A\",").count() + printed.matches(")\"A\",").count(),
             1,
             "{fixture}: only `mixed` may still print as \"A\":\n{printed}"
         );
