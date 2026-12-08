@@ -267,13 +267,10 @@ pub(super) fn register_targets(
     // temporary: `jmp qword ptr [__imp_X]` branches on a data-space varnode and
     // is a forwarding veneer, which is the shape this must never walk back from.
     let Some(want) = key_of(branch, data_space) else { return TableRead::default() };
-    // (kuna `switchflow`) Set where a range check compares against a register;
-    // an indexed call's table is read as before.
+    // (kuna `switchflow`) Set where a range check compares against a register.
     let held = Cell::new(false);
-    let jump = !is_call(translate, code_space, from);
-    let held_at = jump.then_some(&held);
     let (slice, gap, crossed) =
-        dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool, held_at);
+        dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool, Some(&held));
     let Fold { dispatch, call, index, .. } =
         fold_slice(slice.iter(), Vec::new(), from, data_space, pool, reach.preserved);
     let shape = match dispatch {
@@ -304,8 +301,9 @@ pub(super) fn register_targets(
         let order: Vec<&(u64, Vec<FullOp>)> = slice.iter().collect();
         kuna_switchflow::map_read(&order, at, op, ops, from, Vec::new(), data_space, pool, reach.preserved)
     };
-    let guard =
-        guard_limit(translate, code_space, data_space, decoded, from, reach, index, crossed, (&map_at, Some(pool)), held_at);
+    let guard = guard_limit(
+        translate, code_space, data_space, decoded, from, reach, index, crossed, (&map_at, Some(pool)), Some(&held),
+    );
     // A register's constant holds on the paths decoded so far; wait for the
     // rest before the table is read through it.
     if held.get() && !reach.drained {
@@ -623,6 +621,10 @@ fn guard_limit(
     let resolver = |at: u64| {
         move |key: Key, before: &[FullOp]| -> Option<u64> {
             let (entered, held) = (reach.entered?, held?);
+            // An indexed call's table is read as before.
+            if is_call(translate, code_space, from) {
+                return None;
+            }
             let c = kuna_switchflow::held_constant(
                 translate, code_space, data, decoded, entered, reach.preserved, at, before, key, from,
             )?;
