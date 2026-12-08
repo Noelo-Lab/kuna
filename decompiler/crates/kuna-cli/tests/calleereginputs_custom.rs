@@ -164,13 +164,39 @@ fn custom_surfaces_agree_or_say_why_not() {
     assert!(c.contains("int sub_401000(int a0)") && c.contains("sub_401000(4,1,2,3,4)"), "project .c:\n{c}");
     assert!(h.contains("int sub_401000(int a0);"), "project .h:\n{h}");
 
-    // A narrowed run is not the whole-binary decision: neither side changes, and
-    // the run says so.
-    let narrowed = bodies("custom", &["--addr", "0x401000", "--addr", "0x401060"]);
-    assert!(narrowed["0x401000"].contains("int sub_401000(void)"), "narrowed callee:\n{}", narrowed["0x401000"]);
-    assert!(narrowed["0x401060"].contains("sub_401000(1,2,3,4)"), "narrowed caller:\n{}", narrowed["0x401060"]);
-    let (_, stderr, _) = run(&["decompile-all", &fixture, "--addr", "0x401000", "--option", "calleereginputs", "custom"]);
-    assert!(stderr.contains("calleereginputs custom acts only on a whole-binary"), "narrowed note:\n{stderr}");
+    // A narrowed run decides its own functions and their direct callees from
+    // the call graph: the callee alone, the caller alone, or both, as the
+    // whole-binary run does.
+    for addrs in [&["--addr", "0x401000"][..], &["--addr", "0x401060"], &["--addr", "0x401000", "--addr", "0x401060"]] {
+        let narrowed = bodies("custom", addrs);
+        if let Some(callee) = narrowed.get("0x401000") {
+            assert!(callee.contains("int sub_401000(int a0)"), "narrowed callee {addrs:?}:\n{callee}");
+        }
+        if let Some(caller) = narrowed.get("0x401060") {
+            assert!(caller.contains("sub_401000(4,1,2,3,4)"), "narrowed caller {addrs:?}:\n{caller}");
+        }
+    }
+    // So does `kuna decompile`, text and JSON.
+    let (text, stderr, ok) = run(&["decompile", &fixture, "0x401060", "--addr", "--option", "calleereginputs", "custom"]);
+    assert!(ok && text.contains("sub_401000(4,1,2,3,4)"), "decompile caller:\n{text}\n{stderr}");
+    let (text, stderr, ok) = run(&["decompile", &fixture, "0x401000", "--addr", "--option", "calleereginputs", "custom"]);
+    assert!(ok && text.contains("int sub_401000(int a0)"), "decompile callee:\n{text}\n{stderr}");
+    let (json, _, ok) = run(&["decompile", &fixture, "0x401000", "--addr", "--json", "--option", "calleereginputs", "custom"]);
+    assert!(ok && json.contains("int sub_401000(int a0)"), "decompile --json callee:\n{json}");
+    let (text, _, ok) = run(&["decompile", &fixture, "0x401060", "--addr"]);
+    assert!(ok && text.contains("sub_401000(1,2,3,4)"), "default decompile caller:\n{text}");
+    let narrowed = common::scratch_file("calleeregcustom-narrowed", "kuna");
+    let narrowed = narrowed.to_str().unwrap();
+    let (_, stderr, ok) =
+        run(&["decompile-project", &fixture, "-o", narrowed, "--addr", "0x401060", "--option", "calleereginputs", "custom"]);
+    let c = std::fs::read_to_string(format!("{narrowed}/calleeregcustom_pe_i386.exe.c")).unwrap_or_default();
+    assert!(ok && c.contains("sub_401000(4,1,2,3,4)"), "narrowed project .c:\n{c}\n{stderr}");
+
+    // A whole-binary run outside the callee-first order decides nothing, and
+    // says so.
+    let (_, stderr, _) =
+        run(&["decompile-all", &fixture, "--option", "protoorder", "off", "--option", "calleereginputs", "custom"]);
+    assert!(stderr.contains("acts on a whole-binary run only in the callee-first order"), "protoorder off:\n{stderr}");
 
     // A worker pool cannot hold the whole-image decision, so naming it is refused.
     let (_, stderr, ok) = run(&["decompile-all", &fixture, "--jobs", "2", "--option", "calleereginputs", "custom"]);
@@ -242,6 +268,46 @@ fn usercall_recovers_eax_edx_ecx_arguments_two_sided() {
     let fixture = common::fixture("calleeregeax_pe_i386.exe");
     let (_, stderr, ok) = run(&["decompile-all", &fixture, "--jobs", "2", "--option", "calleereginputs", "usercall"]);
     assert!(!ok && stderr.contains("calleereginputs usercall and --jobs are exclusive"), "--jobs:\n{stderr}");
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn usercall_decides_a_selected_caller_and_its_callees() {
+    let fixture = common::fixture("calleeregeax_pe_i386.exe");
+    let (text, stderr, ok) = run(&["decompile", &fixture, "0x4010b0", "--addr", "--option", "calleereginputs", "usercall"]);
+    assert!(ok, "decompile failed:\n{stderr}");
+    // `forward` is decided by the second round; a selection synthesizes no
+    // struct for the callee's pointer, so `buf` prints as its address.
+    for call in [
+        "sub_401010(sub_401000(5,3))",
+        "sub_401020(2,dat_403020)",
+        "sub_401030(dat_403020,0x403000)",
+        "sub_401040(4)",
+        "sub_401060(6)",
+        "sub_4010a0()",
+        "sub_401080()",
+        "sub_401160()",
+        "sub_401190()",
+    ] {
+        assert!(text.contains(call), "selection: {call}:\n{text}");
+    }
+    let (text, _, ok) = run(&["decompile", &fixture, "0x401020", "--addr", "--option", "calleereginputs", "usercall"]);
+    assert!(ok && text.contains("int sub_401020(int a0,int a1)"), "selected callee:\n{text}");
+}
+
+/// Off x86-32 Windows the value is inert, so naming it changes nothing: the
+/// text surface still takes `--raw`, and prints what it prints without it.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn naming_custom_off_target_changes_nothing() {
+    let fixture = common::fixture("passthrough_bodyreads_x86_64");
+    let (without, stderr, ok) = run(&["decompile", &fixture, "mix", "--raw"]);
+    assert!(ok, "--raw:\n{stderr}");
+    for value in ["custom", "usercall"] {
+        let (with, stderr, ok) = run(&["decompile", &fixture, "mix", "--raw", "--option", "calleereginputs", value]);
+        assert!(ok, "{value}: --raw refused off target:\n{stderr}");
+        assert_eq!(with, without, "{value}: output changed off target");
+    }
 }
 
 #[test]

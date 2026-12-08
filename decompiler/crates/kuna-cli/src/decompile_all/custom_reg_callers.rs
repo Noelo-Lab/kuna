@@ -34,6 +34,8 @@ use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::PcodeEmit;
 use object::{Object, ObjectSection};
 
+use kuna_console::engine::FunctionEntry;
+
 use crate::callgraph::CallGraph;
 use crate::image::image_bytes;
 
@@ -50,11 +52,15 @@ pub(crate) struct CustomRegPlan {
     /// (`usercall`) EAX, ECX and EDX are decided too: the value is `usercall`
     /// and the image is not a Delphi or C++Builder one.
     usercall: bool,
+    /// (a selection, [`decompile_selection`]) The functions the run decompiled,
+    /// whose own reads are known; `None` on a whole-binary run, which has them
+    /// all.
+    known: Option<BTreeSet<u64>>,
 }
 
 impl CustomRegPlan {
     pub(crate) fn empty() -> Self {
-        CustomRegPlan { sites: BTreeMap::new(), entries: Vec::new(), usercall: false }
+        CustomRegPlan { sites: BTreeMap::new(), entries: Vec::new(), usercall: false, known: None }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -63,6 +69,13 @@ impl CustomRegPlan {
 
     pub(crate) fn usercall(&self) -> bool {
         self.usercall
+    }
+
+    /// (a selection) Decide only among `known`, the functions the run
+    /// decompiles: a call to any other may change every custom register.
+    pub(crate) fn limit_to(&mut self, known: BTreeSet<u64>) {
+        self.sites.retain(|callee, _| known.contains(callee));
+        self.known = Some(known);
     }
 }
 
@@ -176,8 +189,83 @@ pub(crate) fn analyze(prog: &ConsoleProgram, graph: &CallGraph, binary: &str, pr
             _ => {}
         }
     }
-    CustomRegPlan { sites, entries, usercall }
+    CustomRegPlan { sites, entries, usercall, known: None }
 }
+
+/// (a selection) The most direct callees of the selected functions a
+/// selection run decompiles first to learn their own reads.
+const SELECTION_CALLEES_MAX: usize = 64;
+
+/// (kuna `calleereginputs custom`, `usercall`) Decide, on a run that decompiles
+/// only `targets` and has already decompiled them once, the custom registers
+/// the selected functions and their direct callees take, and install them;
+/// `true` when anything was decided. Each direct callee of a selected function
+/// that `plan` lists (at most [`SELECTION_CALLEES_MAX`]) is decompiled first,
+/// so its own reads are known; the caller half is the whole-binary one over
+/// every call site the call graph lists, except that a call to a function this
+/// run did not decompile may change every custom register, since whether it
+/// reads one is unknown. There is no redo budget; under `usercall` the run's
+/// functions are decompiled again under the first decision and decided once
+/// more ([`SELECTION_ROUNDS`]).
+pub(crate) fn decide_selection(prog: &mut ConsoleProgram, mut plan: CustomRegPlan, targets: &[FunctionEntry]) -> bool {
+    let selected: BTreeSet<u64> = targets.iter().map(|t| t.addr.get_offset()).collect();
+    let callees = selection_callees(&prog.arch().kuna_custom_reg_calls, &selected, |callee| {
+        plan.sites.contains_key(&callee)
+    });
+    let entries: Vec<FunctionEntry> = prog
+        .function_entries_canonical()
+        .into_iter()
+        .filter(|e| callees.contains(&e.addr.get_offset()))
+        .collect();
+    let _ = kuna_console::project::decompile_targets_with(prog, entries.clone(), &Default::default());
+    plan.limit_to(selected.union(&callees).copied().collect());
+    let mut keys: BTreeMap<u64, u16> = BTreeMap::new();
+    for round in 0..if plan.usercall { SELECTION_ROUNDS } else { 1 } {
+        if round > 0 {
+            // (`usercall`) A callee that hands its EAX, ECX or EDX on to one the
+            // last round decided reads it once decompiled under that decision.
+            let again: Vec<FunctionEntry> = targets.iter().cloned().chain(entries.iter().cloned()).collect();
+            let _ = kuna_console::project::decompile_targets_with(prog, again, &Default::default());
+        }
+        let decision = decide(prog, &plan);
+        let before = keys.len();
+        // A later round only adds callees, as the whole-binary run's does.
+        for (callee, key) in decision.keys {
+            keys.entry(callee).or_insert(key);
+        }
+        if keys.len() == before {
+            break;
+        }
+        install(prog, &keys);
+    }
+    !keys.is_empty()
+}
+
+/// (a selection) The direct callees of the `selected` functions their printed
+/// calls name (`calls`, per callee the `(caller, site)` pairs, in any order),
+/// that `listed` accepts and that are not selected themselves: the lowest
+/// [`SELECTION_CALLEES_MAX`] by address, so the choice, and every decision and
+/// call that follows from it, does not depend on the order `calls` comes in
+/// (the engine's map iterates in a per-process order).
+fn selection_callees<'a>(
+    calls: impl IntoIterator<Item = (&'a u64, &'a BTreeSet<(u64, u64)>)>,
+    selected: &BTreeSet<u64>,
+    listed: impl Fn(u64) -> bool,
+) -> BTreeSet<u64> {
+    let qualifying: BTreeSet<u64> = calls
+        .into_iter()
+        .filter(|&(&callee, sites)| {
+            !selected.contains(&callee) && listed(callee) && sites.iter().any(|(caller, _)| selected.contains(caller))
+        })
+        .map(|(&callee, _)| callee)
+        .collect();
+    qualifying.into_iter().take(SELECTION_CALLEES_MAX).collect()
+}
+
+/// (a selection, `usercall`) The decisions a selection makes: the second
+/// decides a callee that only hands a scratch register on to a decided one, as
+/// the whole-binary run's second round does.
+const SELECTION_ROUNDS: usize = 2;
 
 /// Join the callee half the first pass recorded with the caller half, decoding
 /// only the callers of callees that read a custom register.
@@ -203,6 +291,7 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
         reads: prog.arch().kuna_custom_reg_reads.iter().map(|(&e, &m)| (e, m & tracked)).filter(|&(_, m)| m != 0).collect(),
         seen: Default::default(),
         result: if usercall { EAX_BIT } else { 0 },
+        known: plan.known.as_ref(),
     };
     // `custom` leaves a callee that reads ECX or EDX alone; `usercall` decides
     // those registers too.
@@ -361,6 +450,9 @@ struct Kills<'a> {
     seen: std::cell::RefCell<BTreeMap<Option<u64>, (u8, u8)>>,
     /// (`usercall`) The registers a call's result writes: EAX.
     result: u8,
+    /// (a selection) The direct callees whose reads are known: a call to any
+    /// other may change every custom register.
+    known: Option<&'a BTreeSet<u64>>,
 }
 
 impl Kills<'_> {
@@ -392,7 +484,9 @@ impl Kills<'_> {
                         })
                         .fold(0u8, |acc, &(_, _, bit)| acc | bit)
                 });
-                (changed | target.and_then(|t| self.reads.get(&t).copied()).unwrap_or(0), self.result)
+                let unknown = self.known.is_some_and(|k| target.is_some_and(|t| !k.contains(&t)));
+                let read = target.and_then(|t| self.reads.get(&t).copied()).unwrap_or(0);
+                (if unknown { ALL } else { changed | read }, self.result)
             }
         };
         self.seen.borrow_mut().insert(target, kill);
@@ -599,4 +693,32 @@ fn scan_caller(
         expected = Some(at.wrapping_add(insn.len));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// More callees qualify than the cap: every order the calls come in gives
+    /// the same lowest ones.
+    #[test]
+    fn selection_callees_take_the_lowest_whatever_the_order() {
+        let selected: BTreeSet<u64> = [0x1000, 0x2000].into_iter().collect();
+        let n = 3 * SELECTION_CALLEES_MAX as u64;
+        let mut calls: Vec<(u64, BTreeSet<(u64, u64)>)> =
+            (0..n).map(|i| (0x5000 + 0x10 * i, [(0x1000 + 0x1000 * (i % 2), 0x1004 + i)].into_iter().collect())).collect();
+        // Not called from the selection, selected itself, and not listed.
+        calls.push((0x10, [(0x3000, 0x3004)].into_iter().collect()));
+        calls.push((0x2000, [(0x1000, 0x1008)].into_iter().collect()));
+        calls.push((0x20, [(0x1000, 0x100c)].into_iter().collect()));
+        let want: BTreeSet<u64> = (0..SELECTION_CALLEES_MAX as u64).map(|i| 0x5000 + 0x10 * i).collect();
+        let len = calls.len();
+        for stride in [1, 7, 11, 17, len - 1] {
+            // A permutation of the calls: stride is prime to len.
+            let order: Vec<(&u64, &BTreeSet<(u64, u64)>)> =
+                (0..len).map(|k| &calls[k * stride % len]).map(|(callee, sites)| (callee, sites)).collect();
+            assert_eq!(order.iter().map(|&(c, _)| *c).collect::<BTreeSet<_>>().len(), len, "stride {stride}");
+            assert_eq!(selection_callees(order, &selected, |callee| callee != 0x20), want, "stride {stride}");
+        }
+    }
 }

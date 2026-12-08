@@ -1441,8 +1441,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
     let funcs = if callee_first {
         decompile_entries_callee_first(&mut prog, args, targets, explicit)
     } else {
-        note_custom_inert(&prog, targets.len());
-        decompile_entries(&mut prog, args, targets, /* pointer_arguments= */ true, !whole)
+        decompile_selected(&mut prog, args, targets, /* pointer_arguments= */ true, !whole)
     };
     Ok(AllRun { funcs, discovered, assertions: prog.assertion_outcomes(), interior, declared, code })
 }
@@ -1561,21 +1560,90 @@ pub fn warn_protoorder_inert(options: &[(String, String)], surface: &str) {
 
 /// (kuna `calleereginputs custom`) The whole-image value `value` names
 /// (`custom` or `usercall`), if any.
-fn custom_value(value: &str) -> Option<&'static str> {
+pub(crate) fn custom_value(value: &str) -> Option<&'static str> {
     ["custom", "usercall"].into_iter().find(|v| value.trim().eq_ignore_ascii_case(v))
 }
 
-/// (kuna `calleereginputs custom`) Say so when the run names `custom` or
-/// `usercall` but is not the whole-binary callee-first run that decides it.
-pub(crate) fn note_custom_inert(prog: &ConsoleProgram, selected: usize) {
-    if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
+/// (kuna `calleereginputs custom`, `usercall`) Can the value act on `binary`
+/// once it is loaded (`custom_applies`): an x86-32 Windows language `target`
+/// names, or with none, a 32-bit x86 PE or COFF image? Elsewhere naming the
+/// value must change nothing. An image this cannot read counts, so the load
+/// decides.
+pub(crate) fn custom_may_apply(binary: &str, slice: Option<&str>, target: Option<&str>) -> bool {
+    if let Some(id) = target.and_then(kuna_analysis::loadimage_object::explicit_language_target) {
+        if id.contains(':') {
+            // A language id names its compiler spec last; with none the load picks it.
+            return id.starts_with("x86:LE:32:")
+                && (id.split(':').count() < 5 || kuna_decomp::kuna_fastfailnoreturn::archid_is_windows(id));
+        }
+    }
+    let pref = kuna_analysis::loader::macho_fat::slice_pref(slice, target);
+    let Ok(bytes) = crate::image::image_bytes(binary, pref) else { return true };
+    match object::File::parse(&*bytes) {
+        Ok(file) => {
+            file.architecture() == object::Architecture::I386
+                && matches!(file.format(), object::BinaryFormat::Pe | object::BinaryFormat::Coff)
+        }
+        Err(_) => true,
+    }
+}
+
+/// [`decompile_entries`] for a run that selects its targets (`kuna decompile`,
+/// a narrowed `decompile-all`).
+pub(crate) fn decompile_selected(
+    prog: &mut ConsoleProgram,
+    args: &Args,
+    targets: Vec<FunctionEntry>,
+    pointer_arguments: bool,
+    tail_callees: bool,
+) -> Vec<FuncResult> {
+    decide_selected(prog, args, targets, &mut |prog, targets, _| {
+        decompile_entries(prog, args, targets, pointer_arguments, tail_callees)
+    })
+}
+
+/// One decompile pass over a selection; the flag is `true` on the first.
+pub(crate) type SelectionPass<'a> = dyn FnMut(&mut ConsoleProgram, Vec<FunctionEntry>, bool) -> Vec<FuncResult> + 'a;
+
+/// (kuna `calleereginputs custom`, `usercall`) Decompile a selection with
+/// `decompile` and, where the value applies, decide the selected functions and
+/// their direct callees from the call graph after that first pass
+/// ([`custom_reg_callers::decide_selection`]); the selection is decompiled
+/// again (`decompile`'s flag `false`) when anything was decided. A whole-binary
+/// run outside the callee-first order, or one with no call graph, says it
+/// decides nothing.
+pub(crate) fn decide_selected(
+    prog: &mut ConsoleProgram,
+    args: &Args,
+    targets: Vec<FunctionEntry>,
+    decompile: &mut SelectionPass<'_>,
+) -> Vec<FuncResult> {
+    if !kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
+        return decompile(prog, targets, true);
+    }
+    if args.addrs.is_empty() && args.names.is_none() {
         let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
         eprintln!(
-            "note: --option calleereginputs {value} acts only on a whole-binary callee-first \
-             run; this run decompiles {selected} selected entries without that order, so no \
-             custom register is an argument"
+            "note: --option calleereginputs {value} acts on a whole-binary run only in the \
+             callee-first order (protoorder); this run decompiles {} entries without it, so no \
+             custom register is an argument",
+            targets.len()
         );
+        return decompile(prog, targets, true);
     }
+    let plan = match CallGraph::build(prog, &args.binary, args.slice_pref()) {
+        Ok(graph) => custom_reg_callers::analyze(prog, &graph, &args.binary, args.slice_pref()),
+        Err(e) => {
+            let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
+            eprintln!("note: --option calleereginputs {value}: no call graph for {}: {e}", args.binary);
+            custom_reg_callers::CustomRegPlan::empty()
+        }
+    };
+    let first = decompile(prog, targets.clone(), true);
+    if plan.is_empty() || !custom_reg_callers::decide_selection(prog, plan, &targets) {
+        return first;
+    }
+    decompile(prog, targets, false)
 }
 
 /// Enumerate the program's full callable-symbol inventory, one
@@ -3355,7 +3423,16 @@ pub(crate) fn parse_args_with_filters(
     let ResolvedMode { name: concrete_mode, options: merged } =
         mode_and_options_for_binary(mode.as_deref(), &binary, options)?;
     options = merged;
-    if names.is_none() && !addrs.is_empty() && !explicit_fast_funcdisc && apply_rust_signatures.is_none() {
+    // (kuna `calleereginputs custom`, `usercall`) Deciding a selection takes
+    // the preset's whole inventory: its call graph must list every caller. Only
+    // on an image the value can act on.
+    let custom = options
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "calleereginputs")
+        .is_some_and(|(_, value)| custom_value(value).is_some())
+        && custom_may_apply(&binary, slice.as_deref(), target.as_deref());
+    if names.is_none() && !addrs.is_empty() && !explicit_fast_funcdisc && apply_rust_signatures.is_none() && !custom {
         options.push(("fast_funcdisc".into(), "off".into()));
     }
     let whole_binary = batch && names.is_none() && addrs.is_empty();

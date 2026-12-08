@@ -71,6 +71,14 @@ or scatter. Every changed line differs only in a unique-space offset, by exactly
 that amount, and the old-to-new map is one-to-one. The same specs without the
 review changes to the VSIB tables give the previous offsets.
 
+They were refreshed again when the scatters began to store each element. The
+`vsibBase` table that gives a scatter its base plus displacement takes unique-space
+slots, so every temporary allocated after it moves up by `0xb00` in
+`promotecompare.txt` and `gh7139-x86-16-disp16-signed.txt` and by `0xf00` in
+`floatprint.txt`. None of the three functions contains a scatter. Every changed line
+differs only in a unique-space offset, by exactly that amount, and the old-to-new
+map is one-to-one.
+
 ## Regeneration
 
 ```bash

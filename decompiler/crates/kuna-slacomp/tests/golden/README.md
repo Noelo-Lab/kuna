@@ -151,6 +151,11 @@ their opmask selects and to store only those elements, the 512-bit
 and the EVEX 256-bit `VCVTPS2PH` register form began to write all eight halves.
 Ghidra 12.1's C++ `sleigh_opt` reproduces the previous three digests on the
 previous sources, and it and `slacomp` produce the same three new digests.
+They were regenerated again when the EVEX scatters began to store each element
+the opmask selects at its own address, through the new `vsibIdxX/Y/Z`,
+`vsibScale`, `vsibBase` and `vsibWrap` tables. Ghidra 12.1's C++ `sleigh_opt`
+reproduces the previous three digests on the previous sources, and it and
+`slacomp` produce the same three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four
