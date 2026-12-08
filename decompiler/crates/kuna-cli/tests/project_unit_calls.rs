@@ -134,12 +134,14 @@ fn an_export_that_calls_through_jump_stubs_compiles() {
 /// An AArch64 PLT entry is a jump stub too: `adrp x16; ldr x17, [x16]; add x16;
 /// br x17` loads the import's GOT slot and branches through it, so it forwards
 /// whatever its caller passes. `plt_import_aarch64`'s `main` calls `strfry`
-/// through one with an argument, which a `(void)` stub refuses, and
+/// through one with an argument, which a `(void)` stub refuses,
 /// `plt_import_aarch64_bti_pac`'s entry opens with `bti c` and authenticates with
-/// `autia1716` before its `br x17`.
+/// `autia1716` before its `br x17`, and `plt_import_aarch64_lld_pauth`'s is
+/// lld's PAuth ABI entry, which ends `braa x17, x16` and has a nonzero slot
+/// offset.
 #[test]
 fn an_aarch64_plt_stub_takes_any_arguments() {
-    for fixture in ["plt_import_aarch64", "plt_import_aarch64_bti_pac"] {
+    for fixture in ["plt_import_aarch64", "plt_import_aarch64_bti_pac", "plt_import_aarch64_lld_pauth"] {
         an_aarch64_plt_stub_of(fixture);
     }
 }

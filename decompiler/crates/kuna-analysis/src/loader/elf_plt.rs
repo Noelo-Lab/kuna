@@ -574,19 +574,22 @@ fn x86_stub_start(data: &[u8], i: usize, endbr: &[u8; 4]) -> usize {
 // no-op, so those arches keep the pre-fix behavior.
 // ---------------------------------------------------------------------------
 
-/// AArch64 standard GNU `ld` import veneer (16-byte entry):
+/// AArch64 PLT entry as GNU `ld` and `lld` write it (16 bytes, or 20 and more
+/// with `bti c` and `autia1716`):
 /// ```text
+///     [bti c]
 ///     adrp x16, GOT_page          ; PC-relative page of the GOT slot
 ///     ldr  x17, [x16, #lo12]      ; 64-bit unsigned-offset load (scaled by 8)
 ///     add  x16, x16, #lo12
+///     [autia1716]
 ///     br   x17
 /// ```
 /// `got = (adrp_addr & !0xFFF) + (sign_extend_21(immhi:immlo) << 12) + imm12*8`.
-/// A64 is fixed 32-bit little-endian, so we scan at 4-byte alignment matching the
-/// `adrp x16` + `ldr x17,[x16]` pair; the 32-byte PLT0 header falls out of the
-/// pattern, and the GOT-vs-map cross-check drops the rest. A `bti c` that opens
-/// the entry (GNU ld's and lld's BTI PLT) is where the name goes, since callers
-/// branch there.
+/// A64 is fixed 32-bit little-endian, so we scan at 4-byte alignment for the
+/// shared prefix ([`aarch64_plt_prefix`]). PLT0's `adrp`/`ldr` pair matches it
+/// too, but reads the GOT's first slot, which no import owns, so the
+/// import-slot lookup in `record` drops it. A `bti c` that opens the entry is
+/// where the name goes, since callers branch there.
 fn decode_aarch64(
     vma: u64,
     data: &[u8],
@@ -594,18 +597,40 @@ fn decode_aarch64(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    for (i, pair) in data.windows(8).step_by(4).enumerate() {
+    let word = |at: u64| {
+        let from = usize::try_from(at.checked_sub(vma)?).ok()?;
+        Some(u32::from_le_bytes(data.get(from..from.checked_add(4)?)?.try_into().ok()?))
+    };
+    for i in 0..data.len() / 4 {
         let entry = vma.wrapping_add(i as u64 * 4);
-        if let Some(slot) = aarch64_slot(entry, pair) {
-            let bti = i > 0 && data[(i - 1) * 4..i * 4] == 0xd503_245f_u32.to_le_bytes();
-            record(if bti { entry - 4 } else { entry }, slot, map, out, named_got);
+        if let Some(prefix) = aarch64_plt_prefix(entry, word) {
+            record(entry, prefix.slot, map, out, named_got);
         }
     }
 }
 
-fn aarch64_slot(adrp_addr: u64, bytes: &[u8]) -> Option<u64> {
-    let adrp = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
-    let ldr = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+/// The part of an AArch64 PLT entry GNU `ld` and `lld` agree on: an optional
+/// `bti c`, then `adrp x16, page; ldr x17, [x16, #off]`. The one rule the
+/// loader names an entry by and the project export recognises a forwarding
+/// stub by (`kuna-console`'s `is_aarch64_plt_entry`), so the two cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Aarch64PltPrefix {
+    /// The GOT slot the `adrp`/`ldr` pair reads.
+    pub slot: u64,
+    /// The address of the instruction after the `ldr`.
+    pub next: u64,
+}
+
+/// [`Aarch64PltPrefix`] of the entry that starts at `entry`, reading
+/// instruction words through `word`.
+pub fn aarch64_plt_prefix(entry: u64, word: impl Fn(u64) -> Option<u32>) -> Option<Aarch64PltPrefix> {
+    const BTI_C: u32 = 0xd503_245f;
+    let adrp_at = if word(entry)? == BTI_C { entry.checked_add(4)? } else { entry };
+    let slot = aarch64_slot(adrp_at, word(adrp_at)?, word(adrp_at.checked_add(4)?)?)?;
+    Some(Aarch64PltPrefix { slot, next: adrp_at.checked_add(8)? })
+}
+
+fn aarch64_slot(adrp_addr: u64, adrp: u32, ldr: u32) -> Option<u64> {
     // adrp Xd, imm: op=1 (bit31), bits[28:24]=10000; immlo=bits[30:29],
     // immhi=bits[23:5], Rd=bits[4:0].
     let is_adrp = (adrp >> 31) & 1 == 1 && (adrp >> 24) & 0x1f == 0b1_0000;

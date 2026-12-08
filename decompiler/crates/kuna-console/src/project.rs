@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use kuna_analysis::loader::elf_plt::aarch64_plt_prefix;
 use kuna_base::address::Address;
 use kuna_decomp::decompile_drive::{
     extract_type_definitions, extract_variables, print_c, print_c_prototype,
@@ -1288,10 +1289,11 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
 /// stub forwards whatever its caller passes, so in an export one kuna recovered
-/// no parameters for takes any. On an AArch64 image an ELF PLT entry is one too
-/// ([`is_aarch64_plt_entry`]). A Mach-O arm64 stub (`adrp; ldr x16; br x16`) or
-/// an ARM PLT stub (`add; add; ldr pc`) is not, and a direct `jmp` to a
-/// decompiled function keeps the parameters recovered for it.
+/// no parameters for takes any. On an AArch64 image an ELF PLT entry the loader
+/// named for an import is one too ([`is_aarch64_plt_entry`]). A Mach-O arm64
+/// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
+/// not, and a direct `jmp` to a decompiled function keeps the parameters
+/// recovered for it.
 fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
         || (prog
@@ -1301,27 +1303,34 @@ fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
         || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
 }
 
-/// An AArch64 PLT entry, the stub GNU ld and lld write for each import:
-/// `adrp x16, slot; ldr x17, [x16, #slot]; add x16, x16, #slot; br x17`, after a
-/// `bti c` in a BTI entry, with `autia1716` or `autib1716` before the branch in a
-/// PAC entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. AArch64
-/// instructions are little-endian in either data order.
+/// An AArch64 PLT entry the loader named for an import, forwarding through its
+/// GOT slot. GNU ld and lld write the template
+/// `[bti c] adrp x16, slot; ldr x17, [x16, #slot]; add x16, x16, #slot`, then
+/// `[autia1716 | autib1716] br x17`, or `braa x17, x16` in lld's PAuth ABI
+/// entry. The loader decides what is an import entry and which instructions
+/// open it ([`aarch64_plt_prefix`]); this adds only the `add` and the branch,
+/// and compares no immediate, so it proves the instruction shape, not that the
+/// `ldr` and `add` offsets agree. AArch64 instructions are little-endian in
+/// either data order.
 fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+    let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
+        let entry = Address::new(std::rc::Rc::clone(space), vma);
+        prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
+    });
+    if !is_import_entry {
+        return false;
+    }
     let word = |at: u64| {
         prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     };
-    let mut at = vma;
-    if word(at) == Some(0xd503_245f) {
-        at += 4;
-    }
-    let is = |at: u64, mask: u32, value: u32| word(at).is_some_and(|w| w & mask == value);
-    if !(is(at, 0x9f00_001f, 0x9000_0010)
-        && is(at + 4, 0xffc0_03ff, 0xf940_0211)
-        && is(at + 8, 0xff80_03ff, 0x9100_0210))
-    {
+    let Some(prefix) = aarch64_plt_prefix(vma, word) else {
+        return false;
+    };
+    let at = prefix.next;
+    if !word(at).is_some_and(|w| w & 0xff80_03ff == 0x9100_0210) {
         return false;
     }
-    let branch = if matches!(word(at + 12), Some(0xd503_219f | 0xd503_21df)) { at + 16 } else { at + 12 };
+    let branch = if matches!(word(at + 4), Some(0xd503_219f | 0xd503_21df)) { at + 8 } else { at + 4 };
     matches!(word(branch), Some(0xd61f_0220 | 0xd71f_0a30))
 }
 
