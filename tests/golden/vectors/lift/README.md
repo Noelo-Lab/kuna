@@ -54,6 +54,14 @@ Compiling the same specs without the eight rows restores the previous offsets. T
 refreshed lines are the Rust runtime's output over specs compiled by `slacomp`, which
 gives the same three x86 digests as the pinned C++ compiler.
 
+The same three fixtures were refreshed again when the 256-bit byte merge mask
+`YmmOpMask8` gained its missing lanes 30 and 31. The two `conditionalAssign` lines
+take six unique-space slots, so every temporary allocated after the mask table moves
+up by `0x600`. None of the three functions contains a masked EVEX instruction. Every
+changed line differs only in a unique-space offset, by exactly `0x600`, and the
+old-to-new map is one-to-one. Compiling the previous sources with only the mask fix
+gives the same offsets, so the general-register broadcast change moves none of them.
+
 ## Regeneration
 
 ```bash
