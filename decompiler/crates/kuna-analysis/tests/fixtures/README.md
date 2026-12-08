@@ -3344,3 +3344,12 @@ AArch64 (`add w0,w0,w0,lsl 1; cbnz w1,1f; ret`): `early`, `reads` and `used` as 
 conditionally ahead of a tail call to `total`, which loads a global into `r0`, `early` calls
 the Thumb `still`, and the Thumb `moved` copies its value into `r0` ahead of the branch (`mov r0,r2`). Each `.s` names itself with `.file`, so two builds give the same bytes. Used by `tests/stages/kuna-preparedreturn.xml`
 and `kuna-cli/tests/prepared_return.rs`.
+
+## structflow_x86_64
+
+`structflow_x86_64` (16048 bytes, SHA-256
+`6e4f1081660b099388ac7256f9c406ecbd4f002217d256259806643b7de5d418`) is built from `structflow_x86_64.c` with
+`gcc -O2 -fno-inline -fno-stack-protector -fcf-protection=none -o structflow_x86_64 structflow_x86_64.c`
+(symbols kept, no DWARF). `job_run` hands one `struct job *` to `job_name`, which reads the name and
+the length, and to `job_due`, which reads the name and the deadline. Neither reader's fields contain
+the other's. Used by `kuna-cli/tests/structmerge_flow.rs`.

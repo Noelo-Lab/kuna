@@ -1681,6 +1681,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     crate::p4_calls::kuna_narrowret::seed(arch, fd);
     crate::p4_calls::kuna_voidret::seed(arch, fd);
     crate::p4_calls::kuna_calleevote::seed(arch, fd);
+    crate::kuna_structflow::seed(arch, fd);
     crate::p4_calls::kuna_callerargs::seed(arch, fd);
     crate::kuna_elemptr::seed(arch, fd);
     // The call-guard seam's view of the callee's writes; shares rustabi's
@@ -2726,6 +2727,8 @@ fn decompile_func_full_with_objects_inner(
         crate::p4_calls::kuna_voidret::seed(arch, &mut fd);
         // (kuna `calleevote`) What every caller of this function passes.
         crate::p4_calls::kuna_calleevote::seed(arch, &mut fd);
+        // (kuna `structmerge flow`) The record unions its parameters take.
+        crate::kuna_structflow::seed(arch, &mut fd);
         // (kuna `narrowargs callers`) The parameters every caller passes narrow.
         crate::p4_calls::kuna_callerargs::seed(arch, &mut fd);
         // (kuna `elemptr`) The globals another function of the batch disagrees about.

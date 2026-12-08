@@ -576,7 +576,7 @@ fn option_values_live_value_present_for_78() {
                             // `Architecture::struct_synth`.
                             | "structsynth"
                             // (kuna) `structmerge` takes a MODE
-                            // (`off|siblings`) over an enum field, for the same
+                            // (`off|siblings|flow`) over an enum field, for the same
                             // reason.  Its live value is
                             // `Architecture::struct_merge`.
                             | "structmerge"

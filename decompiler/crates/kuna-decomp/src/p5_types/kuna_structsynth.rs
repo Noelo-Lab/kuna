@@ -1075,7 +1075,14 @@ fn synthesize(data: &mut Funcdata) -> bool {
 
     let mut installs: Vec<(VarnodeId, Rc<Datatype>)> = Vec::new();
     for (base, _, fields, size, unclaimed, selfs) in asks {
-        let Some(st) = answer(data, types.as_ref(), fields, size, &unclaimed, &selfs) else {
+        // (kuna `structmerge flow`) A parameter whose record was merged with the
+        // records of the values passed to it takes the union where it fits.
+        let flowed = data.kuna_structflow_unions().and_then(|_| {
+            let want = ledger::layout_of_fields(&fields, size, &selfs);
+            let own: Vec<ledger::Member> = fields.iter().map(|f| ledger::Member::of_with(f, &selfs)).collect();
+            crate::kuna_structflow::fits(data, base, &want, &own, &unclaimed)
+        });
+        let Some(st) = flowed.or_else(|| answer(data, types.as_ref(), fields, size, &unclaimed, &selfs)) else {
             continue;
         };
         // The pointer is taken only once the structure is COMPLETE: completing a
