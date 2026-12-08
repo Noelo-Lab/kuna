@@ -761,7 +761,14 @@ Four front-ends drive one engine assembly:
   to the locked default. Namespace ids resolve once through getNamespacePath.
   A decoded LOCKED signature (typelocked params or a locked-void input) parks a
   `TypeCode` prototype for `query_callee_proto` plus `PrototypePieces` for
-  `ActionDefaultParams` and — for the current function — seeds the fresh
+  `ActionDefaultParams` (a call through an import slot takes the `TypeCode`'s
+  prototype). Code types are shared by signature and keep the parameter names
+  of the first function that made one, so a function whose names differ
+  parks a `TypeCode` of its own
+  (`decompiler/crates/kuna-decomp/src/substrate/dtype.rs (get_type_code_proto_own)`):
+  `Sleep`'s argument stays `dwMilliseconds` when the callee walks have
+  materialized `SetLastError(dwErrCode)` first. For the current function, it
+  seeds the fresh
   `Funcdata`'s prototype at `decompileAt`, whose display name now comes from
   the mapsym answer (the Java `Function.getName()` echo), getCodeLabel demoted
   to fallback. The decoded `<function noreturn>` fact truncates flow at
