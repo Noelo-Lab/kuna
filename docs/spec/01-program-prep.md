@@ -11925,6 +11925,49 @@ entry with its top bit set indexes below the table, so neither is read. A check
 inside the near window keeps its reading, so only a read that crossed, or a far
 check, counts through a map.
 
+A range check against a register (`decompiler/crates/kuna-analysis/src/listing/kuna_switchflow.rs (held_constant)`)
+is read when the register holds one constant on every decoded path into the
+comparison. MSVC keeps a loop switch's last case in a register when a case sets
+the selector from it (`mov r12d,8` above the loop, `cmp ecx,r12d; ja` at its
+head). When exactly one of the two registers is the selector, the other is
+followed up the straight run to the instruction that sets it to a constant (a
+`mov`, a write of its 64-bit parent at the low end, or `xor` with itself), and
+each decoded branch into the run between that set and the comparison is
+followed back through what it passes, and through the branches into that, to
+the same constant, to an instruction already known to hold it, or around a loop
+that never writes the register. Any other write, a call the calling convention
+does not preserve the register across, an address more than one branch enters,
+or code that no decoded path falls into, reads nothing. The count is exact
+whatever the window: a `jae` against the register sends its value away, so
+`mov r12d,4; ...; cmp ecx,r12d; jae` admits four cases. A loop's latch is decoded
+after its head, so such a read waits until the dispatching body's queue has
+drained, one dispatch at a time; the case bodies, which only the table reaches,
+are then the only paths into the head the walk has not decoded. A path through
+them can only make the table longer, so a constant the decoded paths carry is
+never past its end.
+
+An index built from comparisons bounds no table. MSVC `/O2` and clang 21 emit
+no range check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) +
+(y > hi)`: MSVC sums a `cmovae`, a `setae`, a `cmova` and a `seta`, clang a
+`seta`, an `sbb eax,-1` and a `lea`, 0 to 8 in both. The values an index takes
+are not the table's length, though. Where the `default` is unreachable
+(`__builtin_unreachable()`, `__assume(0)`, `llvm_unreachable`), the compiler
+sizes the table by the case labels: clang 14 gives that region code with cases
+0 to 6 a seven-entry table, and LLVM's `APFloat` switches over two packed
+categories, whose index runs to 35, have sixteen entries. The image does not
+say which kind of `default` a switch had, and a read to the end of the index's
+range runs on into the next table, whose entries are code addresses measured
+from the wrong base, often in the middle of an instruction. These tables stay
+unread, and their coverage note stays.
+
+A loop counter as the selector is still not read.
+`for (i = 0; i < 9; i++) switch (i)` dispatches at the loop head with no range
+check: MSVC proves `i < 9` per case (cases 0 to 7 jump back with `i + 1`, case
+8 leaves the loop), and clang 21 peels the first iteration and counts a second
+register down. The bound holds only by induction over the case bodies, which
+the table is needed to decode, so the walk, `kuna decompile` and Ghidra all
+leave these tables unread, and the coverage note stays.
+
 Over 831 binaries (decbench x86-64, ARM and i386 PE at three optimization
 levels, MSVC and MinGW x64 PEs, Rust, AArch64 and system libraries up to
 libavcodec) the reference walk reads 154 more switches in 33 binaries and no
