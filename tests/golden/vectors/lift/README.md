@@ -62,6 +62,15 @@ changed line differs only in a unique-space offset, by exactly `0x600`, and the
 old-to-new map is one-to-one. Compiling the previous sources with only the mask fix
 gives the same offsets, so the general-register broadcast change moves none of them.
 
+They were refreshed again when an FS or GS override began to add its segment base
+to a VSIB address. Each of the six (x86, x86-16) or twelve (x86-64) `vMem` tables
+for a segment override gained temporaries, so every temporary allocated after them
+moves up by `0x1200` in `promotecompare.txt` and `gh7139-x86-16-disp16-signed.txt`
+and by `0x2400` in `floatprint.txt`. None of the three functions contains a gather
+or scatter. Every changed line differs only in a unique-space offset, by exactly
+that amount, and the old-to-new map is one-to-one. The same specs without the
+review changes to the VSIB tables give the previous offsets.
+
 ## Regeneration
 
 ```bash

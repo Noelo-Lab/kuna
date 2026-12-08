@@ -10023,7 +10023,10 @@ caller gave the value. A function with a declared prototype, a `...`, an
 input-locked prototype, or a hidden, indirect-storage, `this` or type-locked
 parameter files no parameters and is never voted on. A later decompile of the
 same function replaces the calls it recorded; its parameters stay those of the
-first decompile (below).
+first decompile (below). The ledger also keeps, per caller, the callees it
+filed calls under (`Ledger::called`), so replacing or forgetting one function's
+calls reads only those callees' lists. Scanning every recorded call instead
+made the recording quadratic in the number of functions.
 
 **Knowing every caller.** The claim is about the whole program, so it is
 checked against the call graph, not against what the decompiles happened to
