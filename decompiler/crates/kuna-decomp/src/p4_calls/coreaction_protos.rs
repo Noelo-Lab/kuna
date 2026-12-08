@@ -1421,6 +1421,9 @@ impl Action for ActionActiveParam {
         // (kuna) `calleereadarg`: call sites whose callee reads a register the
         // caller's scoring refused.
         let mut pending_read = Vec::new();
+        // (kuna) `importtestedarg`: calls to an undeclared import whose caller
+        // also tests a register it passes.
+        let mut pending_import = Vec::new();
 
         // INDEX-BASED (CORRECTION-7 #3): keep the call specs ON `data.qlst` so
         // each sub-function's input-trial ancestor walk can look up the *other*
@@ -1536,6 +1539,9 @@ impl Action for ActionActiveParam {
                 if let Some(p) = fixup.read_arg {
                     pending_read.push(p);
                 }
+                if let Some(p) = fixup.import_arg {
+                    pending_import.push(p);
+                }
                 fc.clear_active_input();
                 data.restore_call_specs_at(idx, fc);
                 if let (Some(ac), Some(before)) = (aliascheck.as_mut(), before) {
@@ -1559,6 +1565,9 @@ impl Action for ActionActiveParam {
         // (kuna) `calleereadarg`: after every rule that settles a list from the
         // trials, so it only ever adds the registers the callee reads.
         crate::p4_calls::kuna_calleereadarg::extend_pending(data, &pending_read);
+        // (kuna) `importtestedarg`: then an undeclared import's tested arguments,
+        // which no callee body speaks for.
+        crate::p4_calls::kuna_importtestedarg::extend_pending(data, &pending_import);
         // (kuna) `passthrough`: last of all, so it only ever adds to a final list.
         crate::p4_calls::kuna_passthrough::extend_pending(data, &pending_pass);
         // (kuna) The MSVC frame cookie and the frame slots above it leave every

@@ -1,0 +1,116 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A label given as a function's entry inside a function its .eh_frame FDE
+    describes takes the stack the FDE states there: the stack a call leaves
+    when the canonical frame address is the stack pointer plus 8 (x86-64) or
+    4 (i386) modulo 16, the body's otherwise. tests/fixtures/eh-frame-stack
+    has the sources; the -stripped copies have no symbol table, so nothing
+    sizes the functions around the labels.
+
+    push64 is outer's .Lpush (x86-64), which pushes the stack arguments of an
+    8-argument call three saved registers below the entry (CFA rsp+32):
+
+        0x4000e9  push rbx; push r12; ...; call f8; add rsp,16
+        0x400115  sub rsp,0x30; lea rdi,[rsp+0x1f]; and rdi,-16; mov [rdi],9
+
+    Its buffer is entry - 0x20. The two pushes read as an entry's in a
+    stripped image, which put it at entry - 0x18, the slot of f8's return
+    address. frame32 is h's .Lframe (i386), which
+    opens a second frame at the body's stack (CFA esp+16): its buffer is
+    entry - 0x10, where the stripped image read entry - 0x1c.
+
+    save64 and save32 are shrink's .Lsave, the prologue after a
+    shrink-wrapped early exit (CFA rsp+8, esp+4), which is at the stack the
+    call left:
+
+        0x400139  test edi,edi; jne 0x400140; xor eax,eax; ret
+        0x400140  push rbx; push r12; sub rsp,0x28; lea rdi,[rsp+0x17]
+                  and rdi,-16
+
+    Its buffer is entry - 0x28 (i386 entry - 0x1c) with or without symbols;
+    the size of shrink's symbol read it as the body's, entry - 0x30
+    (entry - 0x20). tail64 is a function only jumper's jmp enters, at an
+    FDE's start, and keeps the call's stack, entry - 0x28.
+
+    Where the table states no stack-pointer offset, the rule without it
+    applies (ehfall64): start64 in the image entry's FDE, which the kernel
+    enters without a call, three pushes above the label, deep64 after five
+    nested remember_state, which gimli does not evaluate, and fp64, where
+    the frame address is rbp+16. Each label is at a call's residue and its
+    buffer is entry - 0x28; reading them as the body's put it at
+    entry - 0x30.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+</binaryimage>
+<script>
+<com>clear architecture</com>
+<com>load file tests/fixtures/eh-frame-stack/ehstack64-stripped</com>
+<com>read symbols</com>
+<com>map function r0x4000e9 push64</com>
+<com>lo fu push64</com><com>decompile</com><com>print C</com>
+<com>map function r0x400140 save64</com>
+<com>lo fu save64</com><com>decompile</com><com>print C</com>
+<com>map function r0x40016e tail64</com>
+<com>lo fu tail64</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file tests/fixtures/eh-frame-stack/ehstack64</com>
+<com>read symbols</com>
+<com>map function r0x400140 save64s</com>
+<com>lo fu save64s</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file tests/fixtures/eh-frame-stack/ehstack32-stripped</com>
+<com>read symbols</com>
+<com>map function r0x804809f frame32</com>
+<com>lo fu frame32</com><com>decompile</com><com>print C</com>
+<com>map function r0x80480cb save32</com>
+<com>lo fu save32</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file tests/fixtures/eh-frame-stack/ehstack32</com>
+<com>read symbols</com>
+<com>map function r0x80480cb save32s</com>
+<com>lo fu save32s</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file tests/fixtures/eh-frame-stack/ehfall64-stripped</com>
+<com>read symbols</com>
+<com>map function r0x4000c3 start64</com>
+<com>lo fu start64</com><com>decompile</com><com>print C</com>
+<com>map function r0x4000fc deep64</com>
+<com>lo fu deep64</com><com>decompile</com><com>print C</com>
+<com>map function r0x40013a fp64</com>
+<com>lo fu fp64</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Stack align eh #1: a label that pushes stack arguments rounds from the body's stack pointer" min="1" max="1">^void push64\(void\)
+\{
+  unsigned int v1; // ebx
+  unsigned int v2 \[2\]; // stack - 0x20$</stringmatch>
+<stringmatch name="Stack align eh #2: no buffer overlaps a return address" min="0" max="0">CONCAT44</stringmatch>
+<stringmatch name="Stack align eh #3: a stripped shrink-wrapped prologue rounds from the call's residue" min="1" max="1">^unsigned long save64\(unsigned int a0\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+<stringmatch name="Stack align eh #4: a function a tail call enters rounds from the call's residue" min="1" max="1">^void tail64\(void\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+<stringmatch name="Stack align eh #5: a sized shrink-wrapped prologue rounds from the call's residue" min="1" max="1">^unsigned long save64s\(unsigned int a0\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+<stringmatch name="Stack align eh #6: an i386 label that opens a second frame rounds from the body's stack pointer" min="1" max="1">^void frame32\(void\)
+\{
+  unsigned int v1 \[3\]; // stack - 0x10$</stringmatch>
+<stringmatch name="Stack align eh #7: a stripped i386 shrink-wrapped prologue rounds from the call's residue" min="1" max="1">^unsigned int save32\(unsigned int a0\)
+\{
+  unsigned int v1 \[5\]; // stack - 0x1c$</stringmatch>
+<stringmatch name="Stack align eh #8: a sized i386 shrink-wrapped prologue rounds from the call's residue" min="1" max="1">^unsigned int save32s\(unsigned int a0\)
+\{
+  unsigned int v1 \[5\]; // stack - 0x1c$</stringmatch>
+<stringmatch name="Stack align eh #9: a label in the image entry's FDE keeps the rule without the table" min="1" max="1">^void start64\(void\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+<stringmatch name="Stack align eh #10: a label after CFI gimli does not evaluate keeps the rule without the table" min="1" max="1">^unsigned long deep64\(unsigned int a0\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+<stringmatch name="Stack align eh #11: a label whose frame address is the frame register's keeps the rule without the table" min="1" max="1">^void fp64\(unsigned int a0\)
+\{
+  unsigned int v1 \[6\]; // stack - 0x28$</stringmatch>
+</decompilertest>

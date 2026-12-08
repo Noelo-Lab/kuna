@@ -20,7 +20,7 @@ fn fx() -> Fx {
     Fx {
         cst: Rc::new(ConstantSpace::new()),
         reg,
-        ram: Rc::new(OtherSpace::new(3)),
+        ram: Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 4, 1, 3, 0, 0, 0)),
         tmp: Rc::new(UniqueSpace::new(2, 0, false)),
         regs,
     }
@@ -215,6 +215,33 @@ fn an_import_call_names_its_slot() {
     ops.extend(f.push(0));
     ops.push((OpCode::CPUI_CALLIND, None, vec![t]));
     assert_eq!(step(&ops, &f.regs, State::at_entry()).call, Some(Call::Indirect(Some(0x40e0f0))));
+}
+
+#[test]
+fn an_import_call_copying_its_slot_names_it() {
+    // i386 `call [slot]`: the target is copied out of memory, not loaded.
+    let f = fx();
+    let t = vn(&f.tmp, 0x100, 4);
+    let mut ops = vec![(OpCode::CPUI_COPY, Some(t.clone()), vec![vn(&f.ram, 0x40e0f0, 4)])];
+    ops.extend(f.push(0));
+    ops.push((OpCode::CPUI_CALLIND, None, vec![t]));
+    assert_eq!(step(&ops, &f.regs, State::at_entry()).call, Some(Call::Indirect(Some(0x40e0f0))));
+    let direct = vec![(OpCode::CPUI_CALLIND, None, vec![vn(&f.ram, 0x40e0f0, 4)])];
+    assert_eq!(step(&direct, &f.regs, State::at_entry()).call, Some(Call::Indirect(Some(0x40e0f0))));
+}
+
+#[test]
+fn a_target_computed_from_a_slot_or_a_register_names_no_slot() {
+    let f = fx();
+    let t = vn(&f.tmp, 0x100, 4);
+    let rewritten = vec![
+        (OpCode::CPUI_COPY, Some(t.clone()), vec![vn(&f.ram, 0x40e0f0, 4)]),
+        (OpCode::CPUI_INT_ADD, Some(t.clone()), vec![t.clone(), f.c(4)]),
+        (OpCode::CPUI_CALLIND, None, vec![t.clone()]),
+    ];
+    assert_eq!(step(&rewritten, &f.regs, State::at_entry()).call, Some(Call::Indirect(None)));
+    let from_reg = vec![(OpCode::CPUI_COPY, Some(t.clone()), vec![f.r(0)]), (OpCode::CPUI_CALLIND, None, vec![t])];
+    assert_eq!(step(&from_reg, &f.regs, State::at_entry()).call, Some(Call::Indirect(None)));
 }
 
 #[test]
