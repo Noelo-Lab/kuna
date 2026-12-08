@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6927,
-    6927
+    6931,
+    6931
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2109,6 +2109,10 @@
     "data:KUNA-STRUCTDEFS #3: the tag gets the forward declaration the project header gives it",
     "data:KUNA-STRUCTDEFS #4: the signature is unchanged by the flip",
     "data:KUNA-STRUCTDEFS #5: the body is unchanged by the flip",
+    "data:KUNA-SWITCHCOUNT #1: the routine the fifth word of the relative jae table names is listed",
+    "data:KUNA-SWITCHCOUNT #2: the routine the word after the absolute jae table names is listed",
+    "data:KUNA-SWITCHCOUNT #3: every case body's callee is a function",
+    "data:KUNA-SWITCHCOUNT #4: no case body is a function",
     "data:KUNA-THUMBSWITCH #1: the bhi-guarded dispatcher is a function",
     "data:KUNA-THUMBSWITCH #2: the bhi-guarded case body is not a function",
     "data:KUNA-THUMBSWITCH #3: the bcs-guarded dispatcher is a function",

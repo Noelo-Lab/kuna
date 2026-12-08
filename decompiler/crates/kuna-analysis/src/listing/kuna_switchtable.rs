@@ -138,6 +138,28 @@ pub(super) fn targets(
     out
 }
 
+/// (kuna `switchextent`) How many of `cases`, read from `table` with no range
+/// check, are the table's own: the run ends at `next`, the function's next
+/// table, or at the first entry after the first whose slot code names and whose
+/// case body is not `within` the function, where the next function's table
+/// starts. A run that would end before [`MIN_ENTRIES`] is left whole.
+pub(super) fn run_end(
+    table: u64,
+    pool: &PoolImage,
+    cases: &[u64],
+    next: Option<u64>,
+    named: &dyn Fn(u64) -> bool,
+    within: impl Fn(u64) -> bool,
+) -> usize {
+    let stride = u64::from(pool.ptr_width());
+    let next = next.and_then(|next| usize::try_from(next.checked_sub(table)? / stride).ok());
+    let leaves = (1..cases.len()).find(|&i| !within(cases[i]) && named(table + i as u64 * stride));
+    match next.into_iter().chain(leaves).min() {
+        Some(end) if end >= MIN_ENTRIES => end.min(cases.len()),
+        _ => cases.len(),
+    }
+}
+
 /// The case bodies a **delta** table dispatches to: a run of 4-byte signed
 /// displacements at `table`, each measured from `base`.
 ///
@@ -397,12 +419,13 @@ pub(super) fn register_targets(
     let waited = reach.drained && !held.get();
     match (guard, masked) {
         (Ok(limit), masked) => {
-            let limit = masked.map_or(limit, |n| n.min(limit));
+            let masked = masked.filter(|&n| n < limit);
+            let limit = masked.unwrap_or(limit);
             let cases = read(limit);
             if waited && !(cases.len() == limit && ends_clear(&cases, limit)) {
                 return TableRead { gap, ..TableRead::default() };
             }
-            TableRead { cases, stated: Some(limit), ..TableRead::default() }
+            TableRead { cases, stated: Some(limit), table: Some(table), masked: masked.is_some(), ..TableRead::default() }
         }
         (Err(gap), None) => match shape {
             _ if chained.is_some() => match chained.map(|n| (n, read(n))) {
@@ -422,7 +445,7 @@ pub(super) fn register_targets(
                         cases.truncate(at);
                     }
                 }
-                TableRead { cases, stated: None, unbounded: !call, ..TableRead::default() }
+                TableRead { cases, stated: None, table: Some(table), unbounded: !call, ..TableRead::default() }
             }
             // (kuna `switchextent`) A relative table with no range check ends
             // where the function's next jump table begins.
@@ -434,7 +457,7 @@ pub(super) fn register_targets(
                     .filter(|&n| n >= MIN_ENTRIES && n <= max_entries);
                 match count.map(|n| (n, read(n))) {
                     Some((n, cases)) if cases.len() == n => {
-                        TableRead { cases, stated: Some(n), ..TableRead::default() }
+                        TableRead { cases, stated: Some(n), table: Some(table), ..TableRead::default() }
                     }
                     _ => TableRead { gap, ..TableRead::default() },
                 }
@@ -442,7 +465,9 @@ pub(super) fn register_targets(
             _ => TableRead { gap, ..TableRead::default() },
         },
         (Err(gap), masked) => match masked.map(|n| (n, read(n))) {
-            Some((n, cases)) if cases.len() == n => TableRead { cases, stated: Some(n), ..TableRead::default() },
+            Some((n, cases)) if cases.len() == n => {
+                TableRead { cases, stated: Some(n), table: Some(table), masked: true, ..TableRead::default() }
+            }
             _ => TableRead { gap, ..TableRead::default() },
         },
     }
@@ -674,6 +699,10 @@ pub(super) struct TableRead {
     pub cases: Vec<u64>,
     /// The case count the range check states.
     pub stated: Option<usize>,
+    /// The table the entries were read from.
+    pub table: Option<u64>,
+    /// The count is a mask's rather than the range check's.
+    pub masked: bool,
     /// Where the read stopped for want of a decoded instruction ending at this
     /// address: the walk reached the dispatch before the code falling into it.
     pub gap: Option<u64>,
@@ -775,7 +804,8 @@ fn guard_limit(
             // may be the one that branches into it.
             return match (guard, ends_at) {
                 (None, Some(head)) if !checked => {
-                    entering_guard(translate, code_space, data, decoded, head, max_entries, reach.drained)
+                    let index = selector.key().filter(|_| selector.map().is_none());
+                    entering_guard(translate, code_space, data, decoded, head, max_entries, index, reach.drained)
                 }
                 _ => Err(None),
             };
@@ -799,12 +829,26 @@ fn guard_limit(
         };
         let resolve = resolver(cur);
         let held: Held = selector.key().map(|k| (&resolve as &dyn Fn(Key, &[FullOp]) -> Option<u64>, k));
+        // A near check that compares the table's index is counted as exactly
+        // as its branch allows (`cmp $4; jae` admits four), and as `c + 1`
+        // where that does not follow; one that compares another value, which
+        // proves no count, is read as before.
+        let index = selector.key().filter(|_| selector.map().is_none());
+        let count = |writer: &[FullOp], feeding: &[usize], branch: &[FullOp], at: usize, compared: &[Key]| {
+            let cases = |exactly| guard_cases(writer, feeding, branch, at, data, max_entries, false, exactly, held);
+            let on_index = index.is_some_and(|k| compared.iter().any(|c| keys_overlap(*c, k)));
+            match () {
+                _ if exact => cases(true),
+                _ if on_index => cases(true).or_else(|| cases(false)),
+                _ => cases(false),
+            }
+        };
         match &guard {
             None => {
                 if let Some(at) = leaving_branch(ops, cur, len) {
                     let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
                     let (reads, feeding) = feeders(&ops[..at], want, data);
-                    if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, false, exact, held) {
+                    if let Some(n) = count(&[], &feeding, ops, at, &reads) {
                         return if !checked { Ok(n) } else { checked_count(n, reads) };
                     }
                     let reads = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
@@ -816,8 +860,7 @@ fn guard_limit(
                 let written: Vec<Key> = writes.filter(|w| reads.iter().any(|r| keys_overlap(*r, *w))).collect();
                 if !written.is_empty() {
                     let (compared, feeding) = feeders(ops, written, data);
-                    let n = guard_cases(ops, &feeding, branch, *at, data, max_entries, false, exact, held)
-                        .ok_or(None)?;
+                    let n = count(ops, &feeding, branch, *at, &compared).ok_or(None)?;
                     return if !checked { Ok(n) } else { checked_count(n, compared) };
                 }
             }
@@ -863,8 +906,12 @@ const MAX_ENTERING_INSNS: usize = 32;
 /// own instruction or the nearest one above it that writes what the condition
 /// reads, as [`guard_limit`] reads a branch that leaves. The error names the
 /// address no decoded instruction ends at when the search stopped there.
-/// (kuna `switchchain`) An `exact` count leaves `c` out where the branch does:
-/// `cmp $4,%dl; jb head` admits four cases.
+/// Where the comparison reads `index`, the register holding the table index
+/// at `head`, and nothing between it and the branch writes that register, the
+/// count leaves `c` out where the branch does: `cmp $4,%dl; jb head` admits
+/// four cases. (kuna `switchchain`) An `exact` count does so whatever the
+/// comparison reads, and gives none where that does not follow.
+#[allow(clippy::too_many_arguments)]
 fn entering_guard(
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
@@ -872,8 +919,18 @@ fn entering_guard(
     decoded: &dyn Fn(u64) -> bool,
     head: u64,
     max_entries: usize,
+    index: Option<Key>,
     exact: bool,
 ) -> Result<usize, Option<u64>> {
+    let reads_index = |compared: &[Key]| index.is_some_and(|k| compared.iter().any(|c| keys_overlap(*c, k)));
+    let count = |writer: &[FullOp], feeding: &[usize], branch: &[FullOp], at: usize, on_index: bool| {
+        let cases = |exactly| guard_cases(writer, feeding, branch, at, data, max_entries, true, exactly, None);
+        match () {
+            _ if exact => cases(true),
+            _ if on_index => cases(true).or_else(|| cases(false)),
+            _ => cases(false),
+        }
+    };
     let mut cap = FullCapture::default();
     let mut cur = head;
     for _ in 0..MAX_ENTERING_INSNS {
@@ -888,7 +945,7 @@ fn entering_guard(
         };
         let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
         let (reads, feeding) = feeders(&ops[..at], want, data);
-        if let Some(n) = guard_cases(&[], &feeding, ops, at, data, max_entries, true, exact, None) {
+        if let Some(n) = count(&[], &feeding, ops, at, reads_index(&reads)) {
             return Ok(n);
         }
         let reads: Vec<Key> = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
@@ -896,6 +953,7 @@ fn entering_guard(
         let mut ends_at = cur;
         let mut above = cur;
         let mut writer = FullCapture::default();
+        let mut kept = true;
         for _ in 0..MAX_GUARD_INSNS {
             above = previous(decoded, above).ok_or(Some(ends_at))?;
             let len = decode(translate, above, code_space, &mut writer).ok_or(None)?;
@@ -906,9 +964,11 @@ fn entering_guard(
             let writes = ops.iter().filter_map(|op| op.out.as_ref().and_then(|vn| key_of(vn, data)));
             let written: Vec<Key> = writes.filter(|w| reads.iter().any(|r| keys_overlap(*r, *w))).collect();
             if !written.is_empty() {
-                let (_, feeding) = feeders(ops, written, data);
-                return guard_cases(ops, &feeding, &branch, at, data, max_entries, true, exact, None).ok_or(None);
+                let (compared, feeding) = feeders(ops, written, data);
+                return count(ops, &feeding, &branch, at, kept && reads_index(&compared)).ok_or(None);
             }
+            let writes = ops.iter().filter_map(|op| op.out.as_ref().and_then(|vn| key_of(vn, data)));
+            kept &= !writes.into_iter().any(|w| index.is_some_and(|k| keys_overlap(w, k)));
             ends_at = above;
         }
         return Err(None);
