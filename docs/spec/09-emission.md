@@ -1330,8 +1330,8 @@ re-decompiles a function. Address order, recursive call ordering, filtered
 selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
-Structures, unions, members, other expressions, varargs and per-call
-prototype overrides abstain, and an address abstains for a non-character
+Structures, unions, members, other expressions, the arguments a callee's
+`...` takes, and per-call prototype overrides abstain, and an address abstains for a non-character
 pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A

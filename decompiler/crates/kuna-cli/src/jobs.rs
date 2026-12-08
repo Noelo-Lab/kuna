@@ -2327,7 +2327,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_thirteen_wire_layout() {
+    fn result_encoding_matches_the_version_fourteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2358,7 +2358,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES13\x01\x59\0\0\0".as_slice(),
+            b"KUNAJOBRES14\x01\x59\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
