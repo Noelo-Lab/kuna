@@ -2450,7 +2450,8 @@ mod tests {
         // and kuna-c-bitfield-layout / a struct with bitfields is laid out as GCC and Clang lay it out
         // and kuna-x86-evex-masked-store-blend / EVEX stores and blends follow their opmask
         // and kuna-x86-vsib-index/-32/-compat32 / gathers and scatters index with a vector register in every mode
-        assert_eq!(count, 1077, "corpus file count drifted");
+        // and kuna-x86-evex-compress-cvtps2ph / a compress packs its selected elements, VCVTPS2PH writes every half
+        assert_eq!(count, 1078, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
