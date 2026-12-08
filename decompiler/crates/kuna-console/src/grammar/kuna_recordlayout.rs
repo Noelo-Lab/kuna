@@ -20,7 +20,9 @@
 //! `_Pragma("pack(N)")` (`pack(push, N)` alike, `pack()` for none) caps the
 //! alignment of every member of each record the declaration defines at N, as
 //! GCC and Clang do; the record's own stated alignment still applies. A pack
-//! that caps no member leaves the record on the upstream path. One declaration
+//! that caps no member leaves the record on the upstream path. A record with
+//! bitfields is refused under any pack, since GCC and Clang then drop the
+//! padding that keeps a bitfield inside one unit of its type. One declaration
 //! has no pack stack, so `pop` and named pushes are refused; the `--types`
 //! loader follows a header's stack and states the pack in effect this way, or
 //! `pack(0|8) <reason>` where the header leaves it open, which refuses a record
@@ -40,7 +42,7 @@
 //! record is defined (clang lays the later definition out by it, GCC ignores
 //! it), a decoration on any other declaration unless it is a typedef whose
 //! alignment it leaves as it is, a `__declspec` other than `align`, bitfields in
-//! a record a pack caps, and a pack that would lower a member's stated alignment
+//! a record under a pack, and a pack that would lower a member's stated alignment
 //! (its own, or one a record type it holds states), which MSVC keeps. A refused
 //! typedef drops the anonymous record it defined; a tagged one stays defined,
 //! since its own layout is right.
@@ -316,13 +318,22 @@ impl<'a> CParse<'a> {
     /// The pack a record of members `declist` and own decorations `record` is
     /// laid out under: the declaration's, or 0 where it caps no member, which
     /// leaves the natural layout. Under [`PackPragma::Either`] the record is
-    /// refused unless no candidate caps a member.
+    /// refused unless no candidate caps a member. A record with bitfields is
+    /// refused under any pack: GCC and Clang then drop the padding that keeps a
+    /// bitfield inside one unit of its type, even where the pack caps nothing.
     pub(super) fn pack_for_record(&mut self, declist: &[(TypeDeclarator, Layout)], record: Layout) -> KunaResult<int4> {
         let (packs, reason) = match self.record_pack.clone() {
             PackPragma::None => return Ok(0),
             PackPragma::Pack(pack) => (vec![pack], None),
             PackPragma::Either(packs, reason) => (packs, Some(reason)),
         };
+        let bitfields = declist.iter().any(|(decl, _)| decl.get_num_bits() != 0);
+        if bitfields && packs.iter().any(|p| *p > 0) {
+            return self.layout_error(&match reason {
+                None => "A record with bitfields under #pragma pack is not supported".to_string(),
+                Some(reason) => format!("{reason}, and this record's bitfields are laid out differently under each"),
+            });
+        }
         let mut capping = Vec::new();
         for pack in packs.into_iter().filter(|p| *p > 0) {
             if self.pack_caps(declist, Layout { pack, ..record })? {
@@ -340,8 +351,7 @@ impl<'a> CParse<'a> {
     }
 
     /// Does `#pragma pack(record.pack)` lower the alignment of any member of
-    /// `declist`? A pack that caps nothing leaves the natural layout, bitfields
-    /// included. A member whose type does not build is left to the layout to
+    /// `declist`? A member whose type does not build is left to the layout to
     /// refuse. A member whose stated alignment the pack would lower is refused:
     /// GCC and Clang cap it, MSVC keeps it.
     pub(super) fn pack_caps(&mut self, declist: &[(TypeDeclarator, Layout)], record: Layout) -> KunaResult<bool> {

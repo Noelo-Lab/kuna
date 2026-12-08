@@ -876,8 +876,9 @@ kuna decompile ./net hdr_port \
 `pack(N)` and `pack(push, N)` take N of 1, 2, 4, 8 or 16, and `pack()` means
 none. A struct may end in a flexible array member, `char data[]` or GNU's
 `char data[0]`. Rejected with the reason: `pop` and named pushes (one
-declaration has no pack stack), a `_Pragma` inside a declaration, bitfields in
-a record a pack caps, a pack that would lower a member's stated alignment
+declaration has no pack stack), a `_Pragma` inside a declaration, a record
+with bitfields under any pack (GCC and Clang drop a bitfield's padding there),
+a pack that would lower a member's stated alignment
 (GCC and Clang lower it, MSVC keeps it), a `__declspec` other than `align`, and
 an attribute that changes a size (`mode`, `vector_size`).
 
@@ -1429,10 +1430,13 @@ model (`mode`, `vector_size`, `ext_vector_type`, `ms_struct`, `gcc_struct`,
 `randomize_layout`), which is kept so its declaration is reported as rejected;
 `#pragma pack(..)` lines and `_Pragma("pack(..)")` operators are followed with
 their `push`/`pop` stack, and a record defined under a pack is laid out by it
-as GCC and Clang lay it out (a record whose layout depends on a pragma the two
-compilers read differently, such as `pack(pop, 4)`, or, without
-`--types-cpp`, on one under an `#if` other than the include guard, is
-reported as rejected); a function body is
+as GCC and Clang lay it out (a record with bitfields under a pack, or whose
+layout depends on a pragma the two compilers read differently, such as
+`pack(pop, 4)`, `pack(push, 2, name)` or a macro as the value, which only
+Clang expands, or, without `--types-cpp`, on one under an `#if` other than the
+include guard, is reported as rejected; a pragma continued over lines with `\`
+is read whole, and `--types-cpp` passes `-dD` so the macros stay visible); a
+function body is
 dropped and its declaration kept; an `extern "C" {` wrapper is transparent; an
 enumerator value or an array bound that is an integer constant expression
 (`(1 << 4) | 3`, `10000 + 2`, an earlier enumerator) is replaced by the value C

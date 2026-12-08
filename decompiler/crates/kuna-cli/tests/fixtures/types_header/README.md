@@ -50,3 +50,9 @@ SHA-256 `217e638bd8b0471ca0380c720388e7a32ed12ccec302e0df19dd9cf374de356a`, 2424
 `pragma.h` lays `struct Hdr` out under `#pragma pack(push, 1)` (`port` at 5)
 and `struct Pair` under a nested `pack(push, 2)` (`b` at 2), and ends
 `struct Msg` in GNU's zero-length array (`data` at 4).
+
+`pragma_open.h` is a header only, read against `pragma.so`. GCC 11 and Clang 14
+lay its first three records out differently: `b` of `MacroPacked` at 4 and 1
+(only Clang expands `PACKVAL`), `b` of `ValueFirst` at 2 and 4 (only GCC reads
+`push, 2, nm`); `Bits` is 8 bytes under the `pack(push, 4)` continued over two
+lines and 12 without a pack.

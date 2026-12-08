@@ -170,6 +170,36 @@ fn a_pack_assertion_lays_out_and_one_without_a_reading_is_rejected() {
 }
 
 #[test]
+fn a_record_gcc_and_clang_lay_out_differently_is_rejected_with_the_reason() {
+    let image = fixture("pragma.so");
+    let header = fixture("pragma_open.h");
+    let mut runs = vec![vec!["--types", header.as_str()]];
+    if Command::new("cc").arg("--version").capped_output().is_ok_and(|o| o.status.success()) {
+        runs.push(vec!["--types", header.as_str(), "--types-cpp", "cc"]);
+    }
+    for extra in runs {
+        let mut args = vec!["decompile", image.as_str(), "hdr_port", "--json"];
+        args.extend(extra.iter().copied());
+        let (json, stderr, code) = common::run_kuna(&args);
+        assert_eq!(code, 0, "{extra:?}: {stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let rows = doc["assertions"].as_array().unwrap();
+        let got: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r["status"].as_str().unwrap(), r["detail"].as_str().unwrap_or_default()))
+            .collect();
+        assert_eq!(got.len(), 4, "{extra:?}: {json}");
+        assert_eq!(got[0].0, "rejected", "{extra:?}: {json}");
+        assert!(got[0].1.contains("Clang expands the macro in #pragma pack(push, PACKVAL)"), "{extra:?}: {json}");
+        assert_eq!(got[1].0, "rejected", "{extra:?}: {json}");
+        assert!(got[1].1.contains("GCC and Clang read #pragma pack(push, 2, nm) differently"), "{extra:?}: {json}");
+        assert_eq!(got[2].0, "rejected", "{extra:?}: {json}");
+        assert!(got[2].1.contains("bitfields under #pragma pack"), "{extra:?}: {json}");
+        assert_eq!(got[3].0, "applied", "{extra:?}: {json}");
+    }
+}
+
+#[test]
 fn an_assertion_outranks_the_header() {
     let (c, stderr, code) = decompile(&[
         "--assert",

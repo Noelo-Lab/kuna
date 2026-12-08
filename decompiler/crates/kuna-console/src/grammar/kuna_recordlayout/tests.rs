@@ -317,11 +317,6 @@ fn a_pragma_pack_caps_member_alignment_as_gcc_and_clang_do() {
     ] {
         assert_eq!(layout(decl, name), (at(fields), size, align), "{decl}");
     }
-    // A pack that caps no member leaves the record as it is, bitfields included.
-    assert_eq!(
-        layout("_Pragma(\"pack(4)\") struct pbits { char a; int4 b : 3; int4 c; };", "pbits"),
-        layout("struct pbits { char a; int4 b : 3; int4 c; };", "pbits")
-    );
     // The inner record a packed declaration defines is packed too.
     let f = factory();
     parse(&f, "_Pragma(\"pack(1)\") struct po { char a; struct pi { char b; int4 c; } in; };").unwrap();
@@ -376,6 +371,13 @@ fn a_pragma_or_declspec_without_one_reading_is_refused() {
         ("_Pragma(\"once\") struct e4 { char a; int4 b; };", "Unsupported pragma"),
         ("struct e5 { char a; _Pragma(\"pack(1)\") int4 b; };", "inside a declaration"),
         ("_Pragma(\"pack(1)\") struct e6 { char a; int4 b : 3; int4 c; };", "bitfields under #pragma pack"),
+        // GCC and Clang drop the straddle padding under any pack: sizes 8, 8,
+        // 8 and 4 where the record without one is 12, 12, 12 and 6.
+        ("_Pragma(\"pack(4)\") struct e6b { char a; int4 b : 30; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(16)\") struct e6c { char a; int4 b : 30; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(push, 8)\") struct e6d { char a; int4 b : 30; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(8)\") struct e6e { char a; int2 b : 12; char c; };", "bitfields under #pragma pack"),
+        ("_Pragma(\"pack(0|8) open\") struct e6f { char a; int2 b : 12; char c; };", "open, and this record's bitfields"),
         ("_Pragma(\"pack(2)\") struct e7 { char a; int4 b __attribute__((aligned(8))); };", "MSVC keeps it"),
         ("_Pragma(\"pack(2)\") struct e8 { char a; _Alignas(8) int4 b; };", "MSVC keeps it"),
         ("_Pragma(\"pack(2)\") struct e9 { char a; __declspec(align(8)) int4 b; };", "MSVC keeps it"),
@@ -400,6 +402,11 @@ fn a_pragma_or_declspec_without_one_reading_is_refused() {
     assert_eq!(
         layout("_Pragma(\"pack(4|8) open\") struct either4 { char a; int4 b; int2 c; };", "either4"),
         (at(&[("a", 0), ("b", 4), ("c", 8)]), 12, 4)
+    );
+    // `pack()` is no pack, and bitfields keep the grammar's own layout there.
+    assert_eq!(
+        layout("_Pragma(\"pack()\") struct pbits { char a; int2 b : 12; char c; };", "pbits"),
+        layout("struct pbits0 { char a; int2 b : 12; char c; };", "pbits0")
     );
     // A stated alignment the pack does not lower has one reading.
     assert_eq!(

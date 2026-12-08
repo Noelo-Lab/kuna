@@ -3240,9 +3240,12 @@ nested ones included, is laid out with each member's alignment capped at N, as
 GCC and Clang do; the record's own stated alignment still applies on top, so
 `struct __attribute__((aligned(16)))` under `pack(2)` has its members at
 2-byte steps and is 16-aligned. A pack that caps no member leaves the record on
-the grammar's own path, bitfields included. One declaration has no pack stack,
-so `pop`, a named push and any other pragma are refused, as is a `_Pragma`
-inside the declaration, bitfields in a record the pack caps, and a pack that
+the grammar's own path. One declaration has no pack stack, so `pop`, a named
+push and any other pragma are refused, as is a `_Pragma` inside the
+declaration, a record with bitfields under any pack (GCC and Clang then drop
+the padding that keeps a bitfield inside one unit of its type, even where the
+pack caps nothing: `struct { char a; int b : 30; char c; }` is 8 bytes under
+`pack(4)` or `pack(16)` and 12 without one), and a pack that
 would lower a member's stated alignment (its own `aligned`, `_Alignas` or
 `__declspec(align)`, or that of a record type it holds, an array of one
 included, whose alignment exceeds its members'): GCC and Clang lower it, MSVC
@@ -3254,10 +3257,17 @@ The loader follows the header's `#pragma pack` lines and leading
 named entries the compilers keep, and states each declaration that defines a
 record behind a `_Pragma("pack(N)")` for the pack in effect
 (`kuna_cheader.rs (PackState)`). It keeps the stack four ways. GCC and Clang
-disagree on a few forms: GCC ignores `pop, N` where Clang pops and then sets
-N, and GCC pops one entry for a `pop, name` no push gave where Clang ignores
-it; both ignore a value other than 0, 1, 2, 4, 8 or 16, a `pop` on an empty
-stack and a malformed pragma. And a header read without its preprocessor
+disagree on a few forms: GCC ignores `pop, N` and `pop, name, N` where Clang
+pops and then sets N, GCC reads `push, N, name` as `push, name, N` where Clang
+ignores it, GCC pops one entry for a `pop, name` no push gave where Clang
+ignores it, and Clang expands a macro in the pragma where GCC reads the name
+as written; both ignore a value other than 0, 1, 2, 4, 8 or 16, an argument
+that is neither a name nor an integer literal, a `pop` on an empty stack and
+any other malformed pragma. The loader keeps the object-like macros the
+headers `#define` for that, and a macro it cannot expand (a function-like one,
+or one defined under an `#if`) leaves the Clang reading open to every pack. A
+directive continued over lines ending in `\` is read as one line. And a
+header read without its preprocessor
 leaves its `#if`s unevaluated, so a pragma under an `#if`, `#ifdef` or
 `#ifndef` (other than an include guard, an `#ifndef X` or `#if !defined(X)`
 whose next directive is `#define X`) may or may not apply: Windows and macOS
@@ -3269,7 +3279,8 @@ Where they differ, it is stated behind the kuna form `_Pragma("pack(0|8)
 the grammar refuses the record unless no candidate caps one of its members, in
 which case every reading gives the natural layout (`kuna_recordlayout.rs
 (pack_for_record)`). Under `--types-cpp` the preprocessor has already decided
-every `#if`, and its output keeps the `#pragma pack` lines. A `#pragma pack`
+every `#if`, and its output keeps the `#pragma pack` lines and, with the `-dD`
+kuna adds, the `#define` lines. A `#pragma pack`
 line inside a declaration (between a record's braces) is left there as a
 `_Pragma` for the grammar to refuse, since GCC applies the pack in effect at
 the record's closing brace and Clang the one at its opening, and the stack
