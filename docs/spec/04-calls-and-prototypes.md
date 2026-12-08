@@ -1802,11 +1802,30 @@ that machinery.
   whose every call site writes the registers in the call's own basic block, then
   the rest, shortest first in each (`callee_first.rs (custom_reg_round)`); a
   callee whose group does not fit is dropped from the decision before any redo,
-  so a callee and its callers never disagree about the argument. A
-  single-function decompile, a narrowed run (which
-  says so on stderr), a streamed export and `decompile-graph` (which warn) decide
-  nothing, and naming `custom` alongside `--jobs N` is refused, since the decision
-  does not cross a worker process.
+  so a callee and its callers never disagree about the argument. A streamed
+  export and `decompile-graph` (which warn) decide nothing, and naming `custom`
+  alongside `--jobs N` is refused, since the decision does not cross a worker
+  process.
+
+  (kuna `calleereginputs custom`, selection) A run that selects its functions
+  (`kuna decompile`, `--addr` or `--functions` on `decompile-all` or
+  `decompile-project`) decides them and their direct callees from the image's
+  call graph (`decompile_all.rs (decide_selected)`). After the selection's
+  first decompile, each direct callee the plan lists (at most 64) is
+  decompiled once so its reads are known; the selection's functions are
+  decided as callees against every site the call graph lists, and so are those
+  callees (`custom_reg_callers.rs (decide_selection)`). A call to a function
+  the run did not decompile may change every custom register (`Kills::of` with
+  the run's known set), so its caller half is stricter than the whole-binary
+  run's, and its callees' reads can differ, as they are decompiled outside the
+  callee-first order. There is no redo budget; under `usercall` the selection
+  and those callees are decompiled again under the first decision and decided
+  once more (`SELECTION_ROUNDS`), and the selection is then decompiled again
+  under the decision. `kuna decompile` runs in process when either value is
+  named, and an address selection keeps the preset's function discovery so the
+  call graph lists every caller. A narrowed callee-first run (`--option
+  protoorder` named) limits the plan the same way. A whole-binary run outside
+  the callee-first order says on stderr that it decides nothing.
 
   (kuna `calleereginputs usercall`) The `usercall` value adds the scratch
   registers EAX, ECX and EDX to the same two-sided rule: the further inputs an
