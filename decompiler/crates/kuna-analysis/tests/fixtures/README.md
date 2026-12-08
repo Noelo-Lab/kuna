@@ -3298,6 +3298,17 @@ t.o -o libmprotos_a64.so` (6640 bytes,
 rebuilds give the same bytes. Used by `tests/stages/kuna-libmprotos.xml` and the `libcsigs` unit
 tests.
 
+### `latereads_x64.so` — register arguments found after dead-code removal began
+One x86-64 shared object built from `latereads.c`. Each function calls the unknown `use2`
+with `xmm1` set and `xmm0` holding something other than what was last written to it.
+`twice` leaves `sin`'s result in `xmm0`. `second` moves `b` back into `xmm0` from `rbp` after
+calling `tan`. `reloaded` moves `x` back from `r14` after calling the unknown `fetch`. The
+assembly is GCC 11.4 `gcc -O1 -fPIC -fno-builtin -fno-asynchronous-unwind-tables -S`. It is
+linked with no libraries: `as latereads_x64.s -o t.o && ld -shared t.o -o latereads_x64.so`
+(13992 bytes, SHA-256 `3e670ecbae5bcb925dcea3b2638a81446bce7e6ec8efdc3eb92117977b223908`),
+with GNU binutils 2.38. Two rebuilds give the same bytes. Used by
+`tests/stages/kuna-libmprotos.xml`.
+
 ### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
 
 Four shared objects, not stripped, built by Ubuntu GCC 15.2.0 and GNU Binutils 2.46:

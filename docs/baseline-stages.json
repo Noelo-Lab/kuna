@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6814,
-    6814
+    6819,
+    6819
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5502,7 +5502,12 @@
     "data:libmprotos #15: x86-64 and i386, exp takes the double",
     "data:libmprotos #16: x86-64, a tail call takes the exp or pow result moved back whole into xmm0",
     "data:libmprotos #17: and never the caller's own argument in its place",
+    "data:libmprotos #18: x86-64, overflowed takes the a0 the caller reloads from r14, not the result",
+    "data:libmprotos #19: a late xmm0 argument takes the sin result left in xmm0",
     "data:libmprotos #1: x86-64, fmod takes its two doubles",
+    "data:libmprotos #20: and the b moved back into xmm0 after tan",
+    "data:libmprotos #21: and the x moved back into xmm0 after an unknown call",
+    "data:libmprotos #22: whose result is kept",
     "data:libmprotos #2: and log10 its one",
     "data:libmprotos #3: and fmodf two floats",
     "data:libmprotos #4: and difftime its two time_t values",

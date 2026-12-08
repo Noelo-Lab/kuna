@@ -256,28 +256,6 @@ block and the walk stops at the first op that is not one), so it collects the ru
 off the block's intrusive op list rather than materializing every op of every
 successor once per CFG edge per pass.
 
-(kuna masked call output) A widened write is itself marked `writemask`, so a
-later pass's `collect` skips it and sees only the `PIECE`. A call's result can
-lose that `PIECE`: gawk's `do_exp` calls a declared `double exp(double)`, whose
-`XMM0_Qa` result is widened to the `xmm0` the caller then moves whole
-(`movapd %xmm0,%xmm1`). Copy propagation leaves nothing reading the `PIECE`, and
-dead-code removal takes it. Two passes later `ActionActiveParam` fills in the
-`xmm0` argument below the `xmm1` an unknown tail call reads. That read finds no
-write of the call and is linked to the caller's own `xmm0`:
-`make_number(a0,v2)` passes the caller's argument where `exp`'s result belongs.
-`collect` sets aside each masked call output that no op it feeds still writes
-over (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_maskedcallout.rs
-(lost_widening)`), and takes them back as writes when every new read of the
-range lies inside one of them (`kuna_maskedcallout.rs (reads_within)`). `guard`
-widens each once more, the read takes the result, and the widening folds away.
-A read of the upper bytes would keep the `PIECE` alive as a 16-byte local
-(`memcpy(&v[4],&v,0xc)` after a `cosf` in openal), so such a range is left as
-upstream leaves it, skipping every masked Varnode. The read then sees the
-result as it sees an undeclared call's. A move into the register that dead
-code removed between the call and the read stays lost either way: where the
-caller reloads its own `xmm0` before a call that is not the tail call, that
-call is passed the result.
-
 **Heritage's own reads.** Upstream gives each input slot of a new MULTIEQUAL,
 the input of each call or store guard INDIRECT, and the input of each persist
 RETURN COPY a free placeholder Varnode at the op's own storage, which renaming
@@ -1937,7 +1915,43 @@ the sub-query must not mutate P0, §0.7). The console `deadcode delay <space> <n
 (`kuna-console/src/ifacedecomp.rs (IfcDeadcodedelay)`) sets a space's delay for
 all functions when no function is loaded; the per-function form is refused
 because the console rebuilds the Funcdata (and its Override) on `decompile`, so
-the only live writer of the Override is `Heritage::bump_deadcode_delay`.
+the only live writers of the Override are `Heritage::bump_deadcode_delay` and
+the late-read raise and its decline below.
+
+(kuna late argument read) The one bump does not reach an argument that
+`ActionActiveParam` fills in two passes after the move feeding it died. In
+`r = tan(a); use2(b, r)` built by gcc -O1, `tan`'s result is moved into
+`xmm1` and `b` is moved back into `xmm0` from a callee-saved register. Until
+`use2`'s `xmm0` slot is filled in below its `xmm1`, nothing reads that move,
+and dead-code removal takes it. The late read then finds no write between
+the call to `tan` and its own, and is linked to `tan`'s result. The same
+happens to any value moved into a register that only a slot found later reads:
+the caller's own argument reloaded after a call, a spilled value, or a call's
+result that was widened and copied whole. When such a read reaches the driver
+after upstream's bump is already installed, `heritage.rs
+(Heritage::raise_late_read_delay)` raises the delay to the pass that found it
+and restarts. The read must be in a register space, consumed by a call, and
+first heritaged in a pass past the installed delay
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_latereaddelay.rs
+(raised_delay)`). The delay only grows and stops at pass 6, so the restarts
+end. In the restarted run the register's writes live until the read is
+linked, and the read takes its real reaching write. That write is the
+preceding call's result when that call defines the register, and otherwise
+the caller's value. Writes that removal would already have taken stay in the
+IR meanwhile. A range revisited under a raised delay is therefore sized by its
+live pieces (`kuna_latereaddelay.rs (live_width)`), so that a dead 16-byte
+write of `xmm0` does not stop the range from being refined. Without this, the
+8-byte markers an earlier pass placed at each half of `xmm0` would be removed
+with no guard to replace them. That includes the result of an undeclared call,
+so `v = fetch(s); use2(x, v)` would lose `v`. The dead uses kept also stop
+`RulePullsubIndirect` from narrowing a call's 8-byte guard to the 4 bytes read,
+and a range refined into 4-byte pieces can cut that guard. When the markers a
+revisited range with no new bytes would remove include an INDIRECT guarding a
+live call, no guard replaces it: a float tail call `return lg(t + s)` would
+return its own argument. `heritage.rs (Heritage::decline_late_read_delay)` then
+restores upstream's one bump, marks the function
+(`overrides.rs (Override::decline_late_reads)`, which survives the restart), and
+restarts. That function raises no delay again and keeps upstream's argument.
 
 (kuna early restart) Upstream finishes the pass that asked for
 the restart: every later mainloop iteration, the merges and the structuring of

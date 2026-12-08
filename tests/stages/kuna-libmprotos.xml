@@ -11,21 +11,30 @@
     frexp(double,int *)`, `void sincos(double,void *,void *)` and `double
     difftime(long,long)`, so each call passes what the C declaration says.
 
-    `grown` and `raised` (P3 heritage) keep their argument in r14 across
-    __errno_location, call exp or pow, and tail-call an unknown function with
-    the result moved back whole into xmm0. That callee's xmm0 argument is
-    found only on a later pass, after dead-code removal took the PIECE that
-    widened the result, and it used to read the caller's own a0. The result is
-    now collected as a write of xmm0 again, so the argument is the result.
-    The overflowed call on the ERANGE path is passed the result as well, as
-    after an undeclared exp: the move reloading a from r14 is dead code by
-    then, and no assertion pins that call.
+    P3 heritage, late argument reads. An unknown callee's xmm0 slot is filled
+    in below its xmm1 two passes after dead-code removal took the move that
+    fed it, and the read used to be linked past that move to an older write
+    of xmm0. The function is now decompiled again with removal in the
+    register space held back until that pass, so the read takes its real
+    reaching write:
+    - `grown` and `raised` tail-call `rescale` with the exp or pow result and
+      pass `overflowed` the caller's a0, which they reload from r14.
+    - In latereads_x64.so, `twice` passes sin's result, `second` passes its b
+      moved back from rbp, and `reloaded` passes its x moved back from r14.
+      `reloaded` also keeps the result of the unknown fetch. It used to lose
+      that result when a revisited xmm0 range was sized by dead 16-byte
+      writes.
+    - Where a revisited range would drop a call's guard, the function keeps
+      upstream's argument instead: kuna-guardrunjoin.xml's tail calls still
+      return their results.
 
     Stage: P1 library prototypes (load time) and P3 heritage. One pass over
-    three images built from the same source, x86-64, i386 and AArch64.
+    three images built from the same source, x86-64, i386 and AArch64, and
+    a fourth x86-64 image for the late reads.
 
     Images: decompiler/crates/kuna-analysis/tests/fixtures/libmprotos_x64.so,
-    libmprotos_i386.so and libmprotos_a64.so (libmprotos_*.s, libmprotos.c).
+    libmprotos_i386.so and libmprotos_a64.so (libmprotos_*.s, libmprotos.c),
+    and latereads_x64.so (latereads_x64.s, latereads.c).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -112,6 +121,18 @@
   <com>load function minutes</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/latereads_x64.so</com>
+  <com>read symbols</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function reloaded</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="libmprotos #1: x86-64, fmod takes its two doubles" min="1" max="1">return fmod\(a0,a1\) \+ dat_2000;</stringmatch>
@@ -131,4 +152,9 @@
 <stringmatch name="libmprotos #15: x86-64 and i386, exp takes the double" min="2" max="2">v2 = exp\(a0\);</stringmatch>
 <stringmatch name="libmprotos #16: x86-64, a tail call takes the exp or pow result moved back whole into xmm0" min="2" max="2">\(\*\(code \*\)rescale\)\(v2,v2\); // jump-as-call</stringmatch>
 <stringmatch name="libmprotos #17: and never the caller's own argument in its place" min="0" max="0">rescale\)\(a0,</stringmatch>
+<stringmatch name="libmprotos #18: x86-64, overflowed takes the a0 the caller reloads from r14, not the result" min="2" max="2">^    overflowed\(a0,v2\);</stringmatch>
+<stringmatch name="libmprotos #19: a late xmm0 argument takes the sin result left in xmm0" min="1" max="1">^  use2\(v1,v1\);</stringmatch>
+<stringmatch name="libmprotos #20: and the b moved back into xmm0 after tan" min="1" max="1">^  use2\(a1,v1\);</stringmatch>
+<stringmatch name="libmprotos #21: and the x moved back into xmm0 after an unknown call" min="1" max="1">^  use2\(a0,v1\);</stringmatch>
+<stringmatch name="libmprotos #22: whose result is kept" min="1" max="1">^  v1 = \(float8\)fetch\(\);</stringmatch>
 </decompilertest>
