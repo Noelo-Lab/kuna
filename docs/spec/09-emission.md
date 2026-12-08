@@ -4649,7 +4649,8 @@ one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
 entry as GNU ld and lld write one (`project.rs (is_aarch64_plt_entry)`):
 `adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
 in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
-entry, matched by encoding, so a call that passes the import its arguments
+entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry, matched by
+encoding, so a call that passes the import its arguments
 compiles there too. A stub kuna recovered parameters for keeps them, and so
 does one whose input list is locked, as a library declaration's
 `void abort(void)` is: its callers pass what it says. A direct `jmp` to a

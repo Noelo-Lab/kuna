@@ -1304,7 +1304,8 @@ fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
 /// An AArch64 PLT entry, the stub GNU ld and lld write for each import:
 /// `adrp x16, slot; ldr x17, [x16, #slot]; add x16, x16, #slot; br x17`, after a
 /// `bti c` in a BTI entry, with `autia1716` or `autib1716` before the branch in a
-/// PAC entry. AArch64 instructions are little-endian in either data order.
+/// PAC entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. AArch64
+/// instructions are little-endian in either data order.
 fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
     let word = |at: u64| {
         prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -1321,7 +1322,7 @@ fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
         return false;
     }
     let branch = if matches!(word(at + 12), Some(0xd503_219f | 0xd503_21df)) { at + 16 } else { at + 12 };
-    word(branch) == Some(0xd61f_0220)
+    matches!(word(branch), Some(0xd61f_0220 | 0xd71f_0a30))
 }
 
 /// (kuna) Every name the type block introduces as a TYPEDEF name.

@@ -3,7 +3,11 @@
  * GOT slot. The program has its own _start, so strfry is its only import.
  * Build: aarch64-linux-musl-gcc -O0 -g0 -nostdlib -shared -fPIC -o libplt_import_stub.so plt_import_aarch64_stub.c
  *        aarch64-linux-musl-gcc -O0 -g0 -nostdlib -no-pie -Wl,-z,max-page-size=4096 -o plt_import_aarch64 plt_import_aarch64.c -L. -lplt_import_stub
- *        aarch64-linux-musl-strip --strip-debug plt_import_aarch64 */
+ *        aarch64-linux-musl-strip --strip-debug plt_import_aarch64
+ * plt_import_aarch64_bti_pac is the same program linked with BTI and PAC PLT
+ * entries (bti c; adrp; ldr; add; autia1716; br x17):
+ *        aarch64-linux-musl-gcc -O0 -g0 -mbranch-protection=standard -nostdlib -no-pie -Wl,-z,max-page-size=4096 -Wl,-z,pac-plt -o plt_import_aarch64_bti_pac plt_import_aarch64.c -L. -lplt_import_stub
+ *        aarch64-linux-musl-strip --strip-debug plt_import_aarch64_bti_pac */
 extern char *strfry(char *);
 
 int main(void) {

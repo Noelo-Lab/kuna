@@ -583,8 +583,10 @@ fn x86_stub_start(data: &[u8], i: usize, endbr: &[u8; 4]) -> usize {
 /// ```
 /// `got = (adrp_addr & !0xFFF) + (sign_extend_21(immhi:immlo) << 12) + imm12*8`.
 /// A64 is fixed 32-bit little-endian, so we scan at 4-byte alignment matching the
-/// `adrp x16` + `ldr x17,[x16]` pair; the 32-byte PLT0 header and any leading
-/// `bti c` fall out of the pattern, and the GOT-vs-map cross-check drops the rest.
+/// `adrp x16` + `ldr x17,[x16]` pair; the 32-byte PLT0 header falls out of the
+/// pattern, and the GOT-vs-map cross-check drops the rest. A `bti c` that opens
+/// the entry (GNU ld's and lld's BTI PLT) is where the name goes, since callers
+/// branch there.
 fn decode_aarch64(
     vma: u64,
     data: &[u8],
@@ -595,7 +597,8 @@ fn decode_aarch64(
     for (i, pair) in data.windows(8).step_by(4).enumerate() {
         let entry = vma.wrapping_add(i as u64 * 4);
         if let Some(slot) = aarch64_slot(entry, pair) {
-            record(entry, slot, map, out, named_got);
+            let bti = i > 0 && data[(i - 1) * 4..i * 4] == 0xd503_245f_u32.to_le_bytes();
+            record(if bti { entry - 4 } else { entry }, slot, map, out, named_got);
         }
     }
 }
