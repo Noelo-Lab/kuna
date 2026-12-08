@@ -1003,6 +1003,7 @@ fn descend(
         named: Some(&named),
         next_table: arch.switch_extent.then_some(&next_table),
         entered: None,
+        drained: false,
     };
     let arm = view.architecture() == object::Architecture::Arm;
     let pic_image = pool.as_ref().map(|pool| kuna_picpool::Image {
@@ -1360,6 +1361,10 @@ fn descend(
         // (kuna) `switchtable`: the dispatches this body's decoding filled the gap
         // above, to read again once it drains.
         let mut woken: Vec<(u64, _, VarnodeData)> = Vec::new();
+        // (kuna `switchflow`) The dispatches whose range check compares against
+        // a register, read one at a time once nothing else is left to decode.
+        let mut deferred: VecDeque<(u64, _, VarnodeData)> = VecDeque::new();
+        let drained = kuna_switchtable::Reach { drained: true, ..reach };
         // Only collected when a base exists: the admission rule needs the whole
         // body before any of it can be attributed (`kuna_picbase::scope`), and
         // buffering it costs nothing on the overwhelmingly common `None` path.
@@ -1381,40 +1386,56 @@ fn descend(
         // cases as its own.
         while let Some((vma, mode)) = insn_queue.pop_front().or_else(|| {
             let p = pool.as_ref()?;
-            for (vma, mode, branch) in std::mem::take(&mut woken) {
-                let mut read = kuna_switchtable::TableRead::default();
-                if let Some(tables) = &a32_tables {
-                    let decoded = |at: u64| st.decoded.contains(&at);
-                    read = tables.targets(translate, &code_space, exec, &decoded, vma);
-                }
-                let predicated = a32_tables.is_some() && is_predicated(translate, &code_space, vma);
-                if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() && !predicated {
-                    read = branch_cases(
-                        translate,
-                        &code_space,
-                        data_space.as_ref(),
-                        &st,
-                        vma,
-                        Some(&branch),
-                        p,
-                        exec,
-                        &reach,
-                        thumb_tables.as_ref(),
-                    );
-                }
-                if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
-                    if let Some(gap) = read.gap {
-                        waiting.entry(gap).or_default().push((vma, mode, branch));
+            loop {
+                let (batch, reach) = if !woken.is_empty() {
+                    (std::mem::take(&mut woken), &reach)
+                } else if let Some(site) = deferred.pop_front() {
+                    (vec![site], &drained)
+                } else {
+                    break;
+                };
+                for (vma, mode, branch) in batch {
+                    let mut read = kuna_switchtable::TableRead::default();
+                    if let Some(tables) = &a32_tables {
+                        let decoded = |at: u64| st.decoded.contains(&at);
+                        read = tables.targets(translate, &code_space, exec, &decoded, vma);
                     }
-                    continue;
+                    let predicated = a32_tables.is_some() && is_predicated(translate, &code_space, vma);
+                    if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() && !predicated {
+                        read = branch_cases(
+                            translate,
+                            &code_space,
+                            data_space.as_ref(),
+                            &st,
+                            vma,
+                            Some(&branch),
+                            p,
+                            exec,
+                            reach,
+                            thumb_tables.as_ref(),
+                        );
+                    }
+                    if read.deferred {
+                        deferred.push_back((vma, mode, branch));
+                        continue;
+                    }
+                    if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
+                        if let Some(gap) = read.gap {
+                            waiting.entry(gap).or_default().push((vma, mode, branch));
+                        }
+                        continue;
+                    }
+                    let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
+                    st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
+                    picpool.cases(vma, &read.cases);
+                    if got_machine.is_some() {
+                        gotbase.cases(vma, &read.cases);
+                    }
+                    insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
                 }
-                let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
-                st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
-                picpool.cases(vma, &read.cases);
-                if got_machine.is_some() {
-                    gotbase.cases(vma, &read.cases);
+                if !insn_queue.is_empty() {
+                    break;
                 }
-                insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
             }
             insn_queue.pop_front()
         }) {
@@ -1676,6 +1697,9 @@ fn descend(
                             if read.cases.is_empty() && read.stated.is_none() {
                                 waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
                             }
+                        }
+                        if let Some(branch) = branch.filter(|_| read.deferred) {
+                            deferred.push_back((vma, mode, branch.clone()));
                         }
                         (cases, stated) = (read.cases, read.stated);
                         unbounded = read.unbounded;
