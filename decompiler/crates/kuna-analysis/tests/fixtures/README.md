@@ -2986,6 +2986,26 @@ under a frame with a cookie) and `sehebp`@`0x401240` (`key ^ ebp`, under an EBP
 frame with no cookie). Source and recipe (clang +
 lld-link) in `stackcookie_pe_i386.s`. Used by `tests/stages/kuna-stackcookie.xml`.
 
+### `sehthiscall_pe_i386.exe` — MSVC `__thiscall` methods under SEH whose callees pop
+
+`sehthiscall_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
+`50f68e663ba06c6d4941ffeb6fa8080fe079074416260ba2d85e6d8e60e142d6`) is clean-room and
+follows MSVC 8's `/O2 /GS /EHsc` prologue and epilogue (GH-2121). `runseh`@`0x401020`,
+`runseh2`@`0x4010e0` and `runseh3`@`0x401170` are `__thiscall` methods with stack
+parameters that link an SEH frame into `fs:[0]`, push a `/GS` cookie and call `__thiscall`
+helpers ending in `ret 8`. Each also calls a destructor that frees through an import:
+`dtor`@`0x401000` calls `??3@YAXPAX@Z` (`__cdecl`, from `msvcr80.dll`) and cleans up
+after it, and `hdtor`@`0x4011d0` calls `?Release@@YGXPAX@Z` (`__stdcall`, from
+`refcount.dll`), which pops its own argument. `runseh4`@`0x401330` and `runseh5`@`0x401390`
+share `runseh3`'s frame. Each calls a framed destructor whose helper calls an import that a
+declared pop alone gets wrong. `wdtor`@`0x4013f0` calls `_Check_C_return`@`0x401410`, which
+calls `?_Throw_C_error@std@@YAXH@Z` (from `msvcp140.dll`). That import is `[[noreturn]]` but
+on no no-return list, and no cleanup follows the call. `gdtor`@`0x401430` calls
+`Publish`@`0x401440`, which calls `int __fastcall Report(float, int)` (`?Report@@YIHMH@Z`)
+and pops the float that MSVC passes on the stack. Built from `sehthiscall_pe_i386.s` with
+clang 21, llvm-dlltool import libraries and lld-link (recipe in the `.s` header). Used by
+`tests/stages/kuna-sehthiscall.xml`.
+
 ### `byvalreuse_pe_i386.exe` — a by-value block reusing an earlier call's pushes
 
 `byvalreuse_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
