@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    Qword-index gathers and scatters outside 64-bit mode.  pickq, pickqs and
+    spreadq are clang -m32 -O2 -mavx512f -mavx2 output for
+    _mm256_i64gather_epi64, _mm256_i64gather_ps and _mm512_i64scatter_pd:
+
+      0x100c  vpgatherqq ymm1,QWORD PTR [eax+ymm0*8],ymm2        c4 e2 ed 91 0c c0
+      0x102c  vgatherqps xmm1,DWORD PTR [eax+ymm0*4],xmm2        c4 e2 6d 93 0c 80
+      0x1048  vscatterqpd QWORD PTR [eax+zmm0*8]{k1},zmm1        62 f2 fd 49 a3 0c c0
+
+    Stage: S1 decode-table (x86 spec-fix, no option).  A qword VSIB index is
+    valid in every mode; 32-bit x86 decoded all three as bad instruction data.
+-->
+<bytechunk space="ram" offset="0x1000">
+8b442404c5ed76d2c5f1efc9c4e2ed910cc0c5fd6fc1c3909090909090909090
+8b442404c5e976d2c5f057c9c4e26d930c80c5f828c1c5f877c3909090909090
+8b442404c5fc46c862f2fd49a30cc0c5f877c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="pickq"/>
+<symbol space="ram" offset="0x1020" name="pickqs"/>
+<symbol space="ram" offset="0x1040" name="spreadq"/>
+</binaryimage>
+<script>
+  <com>lo fu pickq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pickqs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu spreadq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>disassemble 0x100c 0x1012</com>
+  <com>disassemble 0x102c 0x1032</com>
+  <com>disassemble 0x1048 0x104f</com>
+  <com>quit</com>
+</script>
+<stringmatch name="no qword-index gather or scatter is bad instruction data" min="0" max="0">halt_baddata</stringmatch>
+<stringmatch name="the VEX qword-index gather of qwords decodes with a YMM index" min="1" max="1">^0x0+100c: VPGATHERQQ *YMM1, qword ptr \[EAX \+ YMM0\*0x8\], YMM2</stringmatch>
+<stringmatch name="the VEX qword-index gather of dwords decodes with a YMM index" min="1" max="1">^0x0+102c: VGATHERQPS *XMM1, dword ptr \[EAX \+ YMM0\*0x4\], XMM2</stringmatch>
+<stringmatch name="the EVEX qword-index scatter decodes with a ZMM index" min="1" max="1">^0x0+1048: VSCATTERQPD *qword ptr \[EAX \+ ZMM0\*0x8\]\{K1\}, ZMM1</stringmatch>
+<stringmatch name="the qword gather passes base plus scaled index" min="1" max="1">vpgatherqq\(SUB6432\(ZEXT1664\(0\),0\),ZEXT432\(.*\) \+ SUB6432\(v\d+,0\) \* 8,</stringmatch>
+<stringmatch name="the dword gather passes base plus scaled index" min="1" max="1">vgatherqps\(v\d+\._0_16_,ZEXT432\(.*\) \+ SUB6432\(v\d+,0\) \* 4,</stringmatch>
+<stringmatch name="the scatter passes base plus scaled index" min="1" max="1">vscatterqpd_avx512f\(ZEXT464\(.*\) \+ v\d+\._0_64_ \* 8,0xffff,</stringmatch>
+<stringmatch name="the qword gather takes its base parameter" min="1" max="1">^uint4 pickq\(uint4 a0\)</stringmatch>
+</decompilertest>

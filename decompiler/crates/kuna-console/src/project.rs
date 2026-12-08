@@ -87,6 +87,9 @@ pub struct FuncResult {
     pub emitted_c_name: Option<String>,
     /// Complete declarations for named callees, retained when bodies stream out.
     pub call_declarations: Vec<String>,
+    /// The registers the C names as variables (`mpidr_el1`), which the project
+    /// header declares. Empty unless the caller asked for prototypes.
+    pub registers: Vec<kuna_decomp::kuna_unitregisters::RegisterDecl>,
     /// Private project/worker contracts for live callwide proofs.
     pub callwide_prototypes: Vec<kuna_decomp::kuna_callwide::ExportPrototype>,
     pub variables: Vec<VarInfo>,
@@ -447,10 +450,11 @@ pub fn converge_synthesized_structs(
     if stale.is_empty() {
         return;
     }
+    let stale = TypeNames::new(&stale);
     let redo: Vec<usize> = out
         .iter()
         .enumerate()
-        .filter(|(i, r)| *i < targets.len() && names_any_type(r, &stale))
+        .filter(|(i, r)| *i < targets.len() && stale.named_by(r))
         .map(|(i, _)| i)
         .collect();
     for i in redo {
@@ -483,13 +487,44 @@ pub fn redo_replaces(first: &FuncResult, again: &FuncResult) -> bool {
 /// surface a type name reaches. The match is on whole identifiers, so `struct_1`
 /// does not answer for `struct_10`.
 pub fn names_any_type(r: &FuncResult, names: &[String]) -> bool {
-    let mut hit = |hay: &str| names.iter().any(|n| contains_identifier(hay, n));
-    r.code.as_deref().is_some_and(&mut hit)
-        || r.proto.as_deref().is_some_and(&mut hit)
-        || r.call_declarations.iter().any(|declaration| hit(declaration))
-        || r.variables.iter().any(|v| hit(&v.type_name))
-        || r.types.iter().any(|t| hit(&t.name))
-        || r.globals.iter().any(|g| hit(&g.declaration))
+    type_surfaces(r).any(|hay| names.iter().any(|n| contains_identifier(hay, n)))
+}
+
+/// Type names to look for in many results: [`names_any_type`] with the names
+/// hashed once, so a result's text is split into identifiers once rather than
+/// searched once per name.
+pub struct TypeNames {
+    words: std::collections::HashSet<String>,
+    /// Names that are not one run of identifier characters, searched as
+    /// [`names_any_type`] searches them.
+    others: Vec<String>,
+}
+
+impl TypeNames {
+    pub fn new(names: &[String]) -> Self {
+        let word = |n: &String| !n.is_empty() && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+        TypeNames {
+            words: names.iter().filter(|n| word(n)).cloned().collect(),
+            others: names.iter().filter(|n| !word(n)).cloned().collect(),
+        }
+    }
+
+    /// Does `r` spell any of the names as a type name?
+    pub fn named_by(&self, r: &FuncResult) -> bool {
+        type_surfaces(r).any(|hay| {
+            identifiers(hay).any(|w| self.words.contains(w)) || self.others.iter().any(|n| contains_identifier(hay, n))
+        })
+    }
+}
+
+/// Every text of `r` a type name can reach, in the order [`names_any_type`] reads them.
+fn type_surfaces(r: &FuncResult) -> impl Iterator<Item = &str> {
+    r.code.as_deref().into_iter()
+        .chain(r.proto.as_deref())
+        .chain(r.call_declarations.iter().map(String::as_str))
+        .chain(r.variables.iter().map(|v| v.type_name.as_str()))
+        .chain(r.types.iter().map(|t| t.name.as_str()))
+        .chain(r.globals.iter().map(|g| g.declaration.as_str()))
 }
 
 /// Is `needle` in `hay` as a whole C identifier?
@@ -647,6 +682,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -689,6 +725,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -719,6 +756,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -973,6 +1011,9 @@ pub fn decompile_pulled(
                         kuna_decomp::kuna_callprototypes::declarations(prog.arch(), &fd)?
                     } else { Default::default() };
                     let call_declarations = calls.declarations;
+                    let registers = if want_proto && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C {
+                        prog.arch().print().unit_registers().declarations()
+                    } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
                     let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
                     let mut variables =
@@ -1024,7 +1065,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1036,7 +1077,7 @@ pub fn decompile_pulled(
                 fd.set_display_name(&original_display);
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects)) => {
+                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1059,6 +1100,7 @@ pub fn decompile_pulled(
                         proto,
                         emitted_c_name: (header_carries_types && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C).then_some(emitted_name),
                         call_declarations,
+                        registers,
                         callwide_prototypes,
                         variables,
                         android_calls: None,
@@ -1087,6 +1129,7 @@ pub fn decompile_pulled(
                         proto: None,
                         emitted_c_name: None,
                         call_declarations: Vec::new(),
+                        registers: Vec::new(),
                         callwide_prototypes: Vec::new(),
                         variables: Vec::new(),
                         types: Vec::new(),
@@ -1116,6 +1159,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -1572,6 +1616,10 @@ pub fn build_header_with_names(
         results.iter().flat_map(|r| &r.call_declarations).map(String::as_str),
         |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
     );
+    let registers = kuna_decomp::kuna_unitregisters::header_block(
+        results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.registers),
+        |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
+    );
     if !calls.is_empty() { out.push_str("\n/* declared call targets */\n"); }
     for (name, declarations) in calls {
         let text = declarations.iter().copied().collect::<Vec<_>>().join(" ");
@@ -1585,6 +1633,7 @@ pub fn build_header_with_names(
         }
     }
     out.push_str(&helpers);
+    out.push_str(&registers);
     out.push_str("\n/* function prototypes */\n");
     for r in results {
         match (&r.proto, &r.error) {
@@ -1803,33 +1852,38 @@ fn declare_called_fields(types: &str, results: &[FuncResult]) -> String {
 /// superseded): only `struct_<digits>` is eligible, and one is dropped only when
 /// nothing left in the document names it -- no prototype, no body, no exported
 /// variable row, and no field of a definition that is itself kept.
+///
+/// It reads the document once: each result's text and each kept definition's
+/// members are split into identifiers once and looked up among the minted
+/// names, so the cost grows with the text, not with the text times the number
+/// of minted names.
 fn prune_unreferenced_synth_types(types: &str, results: &[FuncResult]) -> String {
     let minted: Vec<String> = synth_type_names(types);
     if minted.is_empty() {
         return types.to_string();
     }
-    let mut keep: Vec<String> = minted
-        .iter()
-        .filter(|n| names_any_type_in(results, std::slice::from_ref(*n)))
-        .cloned()
-        .collect();
-    // A kept definition's own fields can name another one.
-    loop {
-        let grown: Vec<String> = minted
-            .iter()
-            .filter(|n| !keep.contains(n))
-            .filter(|n| keep.iter().any(|k| body_of(types, k).is_some_and(|b| contains_identifier(b, n))))
-            .cloned()
-            .collect();
-        if grown.is_empty() {
-            break;
-        }
-        keep.extend(grown);
+    let eligible: std::collections::HashSet<&str> = minted.iter().map(String::as_str).collect();
+    let mut keep: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for hay in results.iter().flat_map(type_surfaces) {
+        keep.extend(identifiers(hay).filter_map(|w| eligible.get(w).copied()));
     }
-    if keep.len() == minted.len() {
+    // A kept definition's own fields can name another one.
+    let bodies = synth_bodies(types, &eligible);
+    let mut pending: Vec<&str> = keep.iter().copied().collect();
+    while let Some(kept) = pending.pop() {
+        for w in bodies.get(kept).into_iter().flat_map(|b| identifiers(b)) {
+            if let Some(&named) = eligible.get(w) {
+                if keep.insert(named) {
+                    pending.push(named);
+                }
+            }
+        }
+    }
+    let dropped: std::collections::HashSet<&str> =
+        eligible.iter().copied().filter(|n| !keep.contains(n)).collect();
+    if dropped.is_empty() {
         return types.to_string();
     }
-    let dropped: Vec<&String> = minted.iter().filter(|n| !keep.contains(n)).collect();
     let mut out = String::with_capacity(types.len());
     let mut skipping = false;
     let mut just_dropped = false;
@@ -1846,7 +1900,7 @@ fn prune_unreferenced_synth_types(types: &str, results: &[FuncResult]) -> String
         let head = line
             .strip_prefix("struct ")
             .and_then(|r| r.strip_suffix(" {"))
-            .filter(|n| dropped.iter().any(|d| d.as_str() == *n));
+            .filter(|n| dropped.contains(n));
         if head.is_some() {
             skipping = true;
             continue;
@@ -1854,7 +1908,7 @@ fn prune_unreferenced_synth_types(types: &str, results: &[FuncResult]) -> String
         let fwd = line
             .strip_prefix("typedef struct ")
             .and_then(|r| r.split_whitespace().next())
-            .filter(|n| dropped.iter().any(|d| d.as_str() == *n));
+            .filter(|n| dropped.contains(n));
         if fwd.is_some() {
             continue;
         }
@@ -1879,17 +1933,31 @@ fn is_synth_name(n: &str) -> bool {
     n.strip_prefix("struct_").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))
 }
 
-/// The member lines of one rendered definition, excluding its own header line.
-fn body_of<'a>(types: &'a str, name: &str) -> Option<&'a str> {
-    let head = format!("struct {name} {{\n");
-    let at = types.find(&head)? + head.len();
-    let end = types[at..].find("\n};")?;
-    Some(&types[at..at + end])
+/// The member lines of each of `names`' definitions, excluding the header
+/// line: from the first `struct <name> {` to the `};` after it.
+fn synth_bodies<'a>(
+    types: &'a str,
+    names: &std::collections::HashSet<&str>,
+) -> std::collections::HashMap<&'a str, &'a str> {
+    let ends: Vec<usize> = types.match_indices("\n};").map(|(at, _)| at).collect();
+    let mut bodies = std::collections::HashMap::new();
+    for (at, head) in types.match_indices("struct ") {
+        let rest = &types[at + head.len()..];
+        let name = &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len())];
+        if !names.contains(name) || !rest[name.len()..].starts_with(" {\n") || bodies.contains_key(name) {
+            continue;
+        }
+        let start = at + head.len() + name.len() + " {\n".len();
+        if let Some(&end) = ends.get(ends.partition_point(|&e| e < start)) {
+            bodies.insert(name, &types[start..end]);
+        }
+    }
+    bodies
 }
 
-/// Does any result name one of `names`?
-fn names_any_type_in(results: &[FuncResult], names: &[String]) -> bool {
-    results.iter().any(|r| names_any_type(r, names))
+/// The whole C identifiers in `hay`, in order.
+fn identifiers(hay: &str) -> impl Iterator<Item = &str> {
+    hay.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty())
 }
 
 // --- .c ------------------------------------------------------------------
@@ -2485,6 +2553,7 @@ mod tests {
             proto: Some(proto.into()),
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: vec![super::VarInfo {
                 name: "a0".into(),
@@ -2623,6 +2692,149 @@ mod tests {
             &[streamed("void sub_1000(long a0);", "long")],
         );
         assert!(!none.contains("struct struct_0 {"), "{none}");
+    }
+
+    /// (kuna `structsynth`) The one-pass prune keeps and drops exactly what the
+    /// pass it replaced did: that pass, kept here, asked every result about one
+    /// minted name at a time and grew the kept set by re-reading every kept body
+    /// each round. Generated documents mix whole and partial identifiers, names
+    /// a body or only a typedef line spells, defined-twice and empty records, a
+    /// definition never closed, and non-ASCII neighbours.
+    #[test]
+    fn the_one_pass_prune_matches_the_name_by_name_pass() {
+        fn reference(types: &str, results: &[FuncResult]) -> String {
+            fn body_of<'a>(types: &'a str, name: &str) -> Option<&'a str> {
+                let head = format!("struct {name} {{\n");
+                let at = types.find(&head)? + head.len();
+                let end = types[at..].find("\n};")?;
+                Some(&types[at..at + end])
+            }
+            let minted: Vec<String> = super::synth_type_names(types);
+            if minted.is_empty() {
+                return types.to_string();
+            }
+            let mut keep: Vec<String> = minted
+                .iter()
+                .filter(|n| results.iter().any(|r| super::names_any_type(r, std::slice::from_ref(*n))))
+                .cloned()
+                .collect();
+            loop {
+                let grown: Vec<String> = minted
+                    .iter()
+                    .filter(|n| !keep.contains(n))
+                    .filter(|n| keep.iter().any(|k| body_of(types, k).is_some_and(|b| contains_identifier(b, n))))
+                    .cloned()
+                    .collect();
+                if grown.is_empty() {
+                    break;
+                }
+                keep.extend(grown);
+            }
+            if keep.len() == minted.len() {
+                return types.to_string();
+            }
+            let dropped: Vec<&String> = minted.iter().filter(|n| !keep.contains(n)).collect();
+            let mut out = String::new();
+            let (mut skipping, mut just_dropped) = (false, false);
+            for line in types.lines() {
+                if skipping {
+                    skipping = line.trim() != "};";
+                    just_dropped = !skipping;
+                    continue;
+                }
+                if std::mem::take(&mut just_dropped) && line.trim().is_empty() {
+                    continue;
+                }
+                let named = |n: &str| dropped.iter().any(|d| d.as_str() == n);
+                if line.strip_prefix("struct ").and_then(|r| r.strip_suffix(" {")).is_some_and(named) {
+                    skipping = true;
+                    continue;
+                }
+                if line.strip_prefix("typedef struct ").and_then(|r| r.split_whitespace().next()).is_some_and(named) {
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+            out
+        }
+        let mut state = 0x2175_u64;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n
+        };
+        let mut changed = 0;
+        let decorate = ["", "my_", "x", "é", " ", "*", "(", "_"];
+        let trail = ["", "0", "x", "_", "é", " ", "*", ";", ")"];
+        for case in 0..3000 {
+            let names = 1 + next(12);
+            let spell = |next: &mut dyn FnMut(usize) -> usize| {
+                format!("{}struct_{}{}", decorate[next(decorate.len())], next(names + 2), trail[next(trail.len())])
+            };
+            let mut types = String::new();
+            for _ in 0..1 + next(names + 3) {
+                match next(9) {
+                    0 => types.push_str(&format!("typedef struct struct_{} struct_{0};\n", next(names))),
+                    1 => types.push_str("struct other {\n    int a;\n};\n\n"),
+                    2 => types.push_str(&format!("struct struct_{} {{\n}};\n\n", next(names))),
+                    3 => types.push_str(&format!("/* mystruct struct_{} {{\n */\n", next(names))),
+                    _ => {
+                        types.push_str(&format!("struct struct_{} {{\n", next(names)));
+                        for _ in 0..next(4) {
+                            types.push_str(&format!("    {} field_0x{:x};\n", spell(&mut next), next(64)));
+                        }
+                        types.push_str("};\n\n");
+                    }
+                }
+            }
+            if next(10) == 0 {
+                types.push_str(&format!("struct struct_{} {{\n    int open;\n", next(names)));
+            }
+            let mut results = Vec::new();
+            for _ in 0..next(4) {
+                let mut r = streamed(&format!("void f({} a0);", spell(&mut next)), &spell(&mut next));
+                if next(2) == 0 {
+                    r.code = Some(format!("{{ {} v; }}", spell(&mut next)));
+                }
+                if next(3) == 0 {
+                    r.call_declarations.push(format!("long g({} a0);", spell(&mut next)));
+                }
+                if next(4) == 0 {
+                    r.types.push(super::TypeInfo { name: spell(&mut next), definition: String::new(), size: 0 });
+                }
+                if next(4) == 0 {
+                    r.globals.push(super::GlobalInfo {
+                        address: 0x4000,
+                        name: "dat_4000".into(),
+                        declaration: format!("{} dat_4000", spell(&mut next)),
+                        size: 8,
+                        unknown: false,
+                        direct: true,
+                        aggregate: true,
+                        elem: false,
+                        integer: false,
+                    });
+                }
+                results.push(r);
+            }
+            let pruned = prune_unreferenced_synth_types(&types, &results);
+            assert_eq!(pruned, reference(&types, &results), "case {case}:\n{types}");
+            changed += usize::from(pruned != types);
+            // The convergence sweep's hashed lookup answers as the search does.
+            let wanted: Vec<String> = (0..next(4))
+                .map(|_| match next(6) {
+                    0 => format!("struct_{} *", next(names)),
+                    1 => format!("é struct_{}", next(names)),
+                    _ => format!("struct_{}", next(names + 2)),
+                })
+                .collect();
+            let hashed = super::TypeNames::new(&wanted);
+            for r in &results {
+                assert_eq!(hashed.named_by(r), super::names_any_type(r, &wanted), "case {case}: {wanted:?}");
+            }
+        }
+        // The cases both keep everything and drop something.
+        assert!((500..2500).contains(&changed), "{changed} of 3000 cases pruned");
     }
 
     /// (kuna `structsynth`) Under `--mode fast` the sweep's redo can run out of
