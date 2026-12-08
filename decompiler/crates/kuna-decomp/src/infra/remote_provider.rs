@@ -1658,11 +1658,10 @@ impl RemoteScope {
         if st.dirty {
             let mut entries = self.base.entries_cloned();
             entries.extend(st.entries.iter().cloned());
-            st.snapshot = Rc::new(GlobalQuery::new(
-                entries,
-                self.base.owned().clone(),
-                st.flagbase.clone(),
-            ));
+            st.snapshot = Rc::new(
+                GlobalQuery::new(entries, self.base.owned().clone(), st.flagbase.clone())
+                    .from_host(),
+            );
             st.dirty = false;
         }
         Rc::clone(&st.snapshot)

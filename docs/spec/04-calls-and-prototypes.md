@@ -1650,9 +1650,10 @@ that machinery.
   (`declared_result_type`, the vote `TypeOpCall::getOutputLocal` otherwise
   casts only for a locked output), so `hModule = LoadLibraryW(a0)` needs no
   cast. In Ghidra mode the host maps an import's slot as an external reference
-  and resolves the import's own function at the slot (getExternalRef), so a
-  slot with both is the import's, as the loader's import symbol at the slot is,
-  rather than an untyped pointer
+  and resolves the import's own function at the slot (getExternalRef), so in
+  a snapshot the host built (`GlobalQuery::from_host`) a slot with both is the
+  import's, as the loader's import symbol at the slot is, rather than an
+  untyped pointer
   (`decompiler/crates/kuna-decomp/src/substrate/context.rs (indirect_slot_type)`):
   before, every `call [slot]` there kept an unknown pop until de-indirection,
   and a function calling an import never counted its pops as settled. And
