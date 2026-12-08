@@ -2724,7 +2724,16 @@ reference is even computed â€” output is byte-identical to a markup-less build â
 but under `EmitMarkup` (selected by `printc.rs (PrintC::set_markup)`, the
 ghidra-mode front-end) `<variable>` elements carry `varref`/`opref` (declarations add `symref`) and `<op>` elements carry `opref`; plain `<syntax>` elements carry only color/content that resolve against the AST by
 construction, which is how the Ghidra client maps a clicked token back to
-p-code, and how statement groups map to addresses.
+p-code, and how statement groups map to addresses. The client finds the
+function a call names only through the name token's parent statement
+(`DecompilerUtils.getFunction`): navigation, the signature hover, the function
+colour and the rename and override actions all start there. Upstream prints
+every call as its own statement, but kuna can print a call inside an `if`,
+`while` or `switch` condition, which has no statement group, so
+`prettyprint.rs (EmitMarkup::tag_func_name)` puts a function name that carries
+an op reference and has neither a statement nor the prototype around it into a
+statement of its own with the call's op reference. Plain text, the token
+source map and line provenance do not change (kuna).
 
 **Token source map** (kuna). A front-end that links the C to the machine code
 needs every token of the *plain* text with its place in it, and the plain

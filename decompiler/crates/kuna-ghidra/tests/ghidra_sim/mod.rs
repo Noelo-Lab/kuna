@@ -69,6 +69,8 @@ pub const ELEM_VARNODES_ID: u32 = 119;
 pub const ELEM_BREAK_ID: u32 = 17;
 /// `<funcname>` (prettyprint.rs) → Java ClangFuncNameToken.
 pub const ELEM_FUNCNAME_ID: u32 = 19;
+/// `<statement>` (prettyprint.rs) → Java ClangStatement.
+pub const ELEM_STATEMENT_ID: u32 = 23;
 /// `<label>` (prettyprint.rs) → Java ClangLabelToken.
 pub const ELEM_LABEL_ID: u32 = 21;
 /// `<variable>` (prettyprint.rs) → Java ClangVariableToken.
@@ -715,6 +717,22 @@ pub struct ParsedDoc {
     /// How many of them do NOT resolve (the create-index fallback) — pinned,
     /// so the systemic case stays fixed and the residue can only shrink.
     pub vardecl_symref_unresolved: usize,
+    /// Every `<funcname>` token with the element it sits in.
+    pub funcnames: Vec<SimFuncName>,
+}
+
+/// A `<funcname>` token and its parent group.  Java resolves the function a
+/// call names (navigation, signature hover, the function colour, the rename and
+/// override actions) only through a parent `ClangStatement`
+/// (`DecompilerUtils.getFunction`).
+#[derive(Debug, Clone)]
+pub struct SimFuncName {
+    pub text: String,
+    pub opref: Option<u64>,
+    /// Element id of the enclosing group.
+    pub parent: u32,
+    /// The enclosing group's own `opref`, if it carries one.
+    pub parent_opref: Option<u64>,
 }
 
 /// Decode a `decompileAt` `<doc>` payload: an optional `<parammeasures>`, the
@@ -750,8 +768,10 @@ pub fn parse_decompile_doc(doc: &[u8], manager: &AddrSpaceManager) -> ParsedDoc 
             let mut refs = BTreeMap::new();
             let mut ctext = String::new();
             let mut mangled = 0usize;
-            flatten_markup(&mut dec, mid, &mut ctext, &mut refs, &mut mangled)
+            let mut funcnames = Vec::new();
+            flatten_markup(&mut dec, mid, (ELEM_FUNCTION_ID, None), &mut ctext, &mut refs, &mut mangled, &mut funcnames)
                 .expect("flatten markup <function>");
+            parsed.funcnames = funcnames;
             dec.close_element(mid).expect("close markup <function>");
             parsed.markup_oprefs = refs.get(&ATTRIB_OPREF_ID).cloned().unwrap_or_default();
             parsed.markup_varrefs = refs.get(&ATTRIB_VARREF_ID).cloned().unwrap_or_default();
@@ -1153,6 +1173,23 @@ pub fn vardecl_unresolved(parsed: &ParsedDoc) -> usize {
         .count()
 }
 
+/// Every `<funcname>` that names a call sits in a `<statement>` for that call,
+/// so the Java side resolves it as stock Ghidra does: a call printed inside a
+/// condition is otherwise unresolved there.
+pub fn assert_call_names_resolve(parsed: &ParsedDoc, label: &str) {
+    for name in &parsed.funcnames {
+        let Some(opref) = name.opref else { continue };
+        assert!(
+            name.parent == ELEM_STATEMENT_ID && name.parent_opref.is_some(),
+            "{label}: call token `{}` (opref {opref}) sits in element {} with no statement around \
+             it, so Ghidra cannot resolve the callee\n{}",
+            name.text,
+            name.parent,
+            parsed.c_text,
+        );
+    }
+}
+
 /// The Phase-4 Java hard-throw traps (r5 §3), asserted the way the Java
 /// consumers would fail: one violation would discard the WHOLE decompile
 /// result in the GUI.
@@ -1298,13 +1335,16 @@ pub fn assert_phase4_traps(parsed: &ParsedDoc, label: &str) {
 fn flatten_markup(
     dec: &mut PackedDecode,
     elem_id: u32,
+    parent: (u32, Option<u64>),
     out: &mut String,
     refs: &mut BTreeMap<u32, BTreeSet<u64>>,
     mangled: &mut usize,
+    funcnames: &mut Vec<SimFuncName>,
 ) -> Result<(), KunaError> {
     let mut indent: i64 = 0;
     let mut color: Option<u64> = None;
     let mut content: Option<String> = None;
+    let mut opref: Option<u64> = None;
     loop {
         let aid = dec.get_next_attribute_id()?;
         if aid == 0 {
@@ -1324,7 +1364,18 @@ fn flatten_markup(
         } else if aid == ATTRIB_OPREF_ID || aid == ATTRIB_VARREF_ID {
             let v = dec.read_unsigned_integer()?;
             refs.entry(aid).or_default().insert(v);
+            if aid == ATTRIB_OPREF_ID {
+                opref = Some(v);
+            }
         }
+    }
+    if elem_id == ELEM_FUNCNAME_ID {
+        funcnames.push(SimFuncName {
+            text: content.clone().unwrap_or_default(),
+            opref,
+            parent: parent.0,
+            parent_opref: parent.1,
+        });
     }
     if let Some(text) = content {
         let is_token_to_clean = matches!(
@@ -1353,7 +1404,7 @@ fn flatten_markup(
             break;
         }
         let id = dec.open_element()?;
-        flatten_markup(dec, id, out, refs, mangled)?;
+        flatten_markup(dec, id, (elem_id, opref), out, refs, mangled, funcnames)?;
         dec.close_element(id)?;
     }
     Ok(())
