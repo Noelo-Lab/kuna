@@ -557,20 +557,19 @@ pub fn accept(data: &Funcdata, active: &mut ParamActive, return_ops: &[OpId]) ->
     None
 }
 
-/// Return a call's result alone when the function writes the second register
-/// of its pair for another reason.
+/// Return a call's result alone when the second register of its pair holds
+/// only the unused word of a widening multiply.
 ///
 /// Upstream scores each return register on its own, so once the first register
 /// is a call's result the function hands back (the call's output, or a claimed
 /// `passthrough` result), any value the function leaves in the second one
 /// joins it: `bl g32s; smull r1,r3,r2,r4; ...; pop {r4,pc}` returned
 /// `CONCAT44(junk,g32s(a0))` from the dead low word of the `smull`. The second
-/// register, the one the output model never returns alone, stays only when it
-/// was computed on purpose ([`computed_on_purpose`]), the test [`accept`] puts
-/// to it beside a call's untouched result. A zero stays: `bl g; mov r1,#0` is
-/// also a zero extension, and by then dead code has removed the rest of a
-/// `-fzero-call-used-regs` scrub that would tell them apart. A second register
-/// that is itself a call's result (a callee's own pair) is left alone.
+/// register is dropped only when, at every RETURN, it is such a word
+/// ([`dead_multiply_word`]). Any other value stays: a pair load (`ldrd r2,r1`,
+/// AArch64 `ldp x3,x1`) writes two registers too, and its second word is as
+/// likely the high half the function returns. A second register that is
+/// itself a call's result (a callee's own pair) is left alone.
 pub fn drop_stray_second(data: &Funcdata, active: &mut ParamActive, return_ops: &[OpId]) {
     let rets: Vec<OpId> = return_ops
         .iter()
@@ -613,9 +612,31 @@ pub fn drop_stray_second(data: &Funcdata, active: &mut ParamActive, return_ops: 
     {
         return;
     }
-    if !seconds.iter().all(|&(r, vn)| computed_on_purpose(data, vn, r, MAX_DEPTH)) {
+    if seconds.iter().all(|&(_, vn)| dead_multiply_word(data, vn)) {
         active.get_trial_mut(second).mark_inactive();
     }
+}
+
+/// Is `vn` the word of a widening multiply nothing but a RETURN reads: written
+/// by an instruction whose p-code multiplies into a product twice its width
+/// and that also writes another register the function reads (`smull
+/// r1,r3,r2,r4`, which keeps the high word `r3`)?
+fn dead_multiply_word(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    let Some(op) = v.get_def().and_then(|d| data.obank().get(d)) else { return false };
+    if matches!(op.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT) {
+        return false;
+    }
+    let (pc, size) = (op.get_addr().clone(), v.get_size());
+    let widening = data.obank().iter_at(&pc).any(|(_, o)| {
+        data.obank().get(o).is_some_and(|o| {
+            o.code() == OpCode::CPUI_INT_MULT
+                && o.get_out().and_then(|w| data.vbank().get(w)).is_some_and(|w| w.get_size() == 2 * size)
+        })
+    });
+    let returned_only =
+        v.descend_iter().all(|d| data.obank().get(d).is_some_and(|o| o.code() == OpCode::CPUI_RETURN));
+    widening && returned_only && writes_elsewhere(data, &pc, v.get_addr(), size)
 }
 
 /// Is `vn` a call's result: its output, its INDIRECT creation

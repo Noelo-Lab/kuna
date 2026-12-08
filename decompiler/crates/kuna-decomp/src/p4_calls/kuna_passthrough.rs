@@ -664,7 +664,7 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
             };
             if at.is_some_and(|off| off + delta == slot) {
                 if from_registers {
-                    return written_before(data, prev, o.get_in(2));
+                    return written_before(data, prev, o.get_in(2)) && !takes_short_of_stack(data, idx);
                 }
                 return !holds_register(data, o.get_in(2)) && !prologue_push(data, prev, proto);
             }
@@ -685,6 +685,31 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
         cur = data.op_previous_op(prev);
     }
     false
+}
+
+/// Does the callee of call spec `idx` take fewer than all of its convention's
+/// argument registers, by its `protoorder` statement or the leading run its
+/// complete body decode takes ([`taken_run`])? A stack argument is passed
+/// only past a full register file, so a register store into the first
+/// stack-argument slot of such a call fills a local of the caller: PowerPC
+/// gcc zeroes a struct at `8(r1)` through `r10` before a call taking `r3`..`r9`
+/// (`li r10,0; stw r10,8(r1)`).
+fn takes_short_of_stack(data: &Funcdata, idx: int4) -> bool {
+    let fc = data.get_call_specs(idx);
+    let (proto, entry) = (fc.proto(), fc.get_entry_address());
+    if entry == data.get_address() || !proto.has_model() {
+        return false;
+    }
+    let regs = general_arg_registers(proto.model());
+    let Some((last, last_size)) = regs.last() else { return false };
+    if let Some(types) = data.kuna_protoorder_types(entry) {
+        return types.inputs.iter().all(|(a, s, _)| {
+            is_register(a) && !(within(a, *s, last, *last_size) || within(last, *last_size, a, *s))
+        });
+    }
+    data.kuna_callee_entry_dead(entry)
+        .filter(|dead| dead.is_complete())
+        .is_some_and(|dead| taken_run(dead, data.kuna_callee_entry_through(entry), &regs, true).len() < regs.len())
 }
 
 /// Does the target pass a stack argument only as a register it stores, having
@@ -1501,7 +1526,7 @@ pub(crate) fn returned_calls(data: &Funcdata) -> Vec<OpId> {
     for r in rets {
         let call = producing_call(data, r)
             .filter(|&c| data.obank().get(c).is_some_and(|o| o.code() == OpCode::CPUI_CALL))
-            .filter(|&c| !touched_between(data, c, r, &returns_in));
+            .filter(|&c| !touched_between(data, c, r, &returns_in) && !void_call_end(data, c));
         match call {
             Some(c) if !calls.contains(&c) => calls.push(c),
             Some(_) => {}
@@ -1510,6 +1535,25 @@ pub(crate) fn returned_calls(data: &Funcdata) -> Vec<OpId> {
         }
     }
     calls
+}
+
+/// Does gcc's `-O0` end of a `void` x86 function follow the call `call`: a
+/// `nop`, then `leave` or `pop %rbp`, then `ret`? gcc puts that `nop` after a
+/// function's last call when it returns nothing (`call f; nop; leave; ret`);
+/// `return f();` ends `call f; leave; ret`.
+fn void_call_end(data: &Funcdata, call: OpId) -> bool {
+    let arch = data.get_arch();
+    if !arch.archid.starts_with("x86:") {
+        return false;
+    }
+    let Some(at) = data.obank().get(call).map(|o| o.get_addr().clone()) else { return false };
+    let Some(space) = at.get_space() else { return false };
+    let Some(len) = arch.translate().instruction_length(&at).ok().filter(|&l| l > 0) else { return false };
+    let Some(loader) = arch.loader.as_ref() else { return false };
+    let Ok(mut image) = loader.try_borrow_mut() else { return false };
+    let mut bytes = [0u8; 3];
+    let next = Address::new(std::rc::Rc::clone(space), at.get_offset().wrapping_add(len as u64));
+    image.load_fill(&mut bytes, &next).is_ok() && bytes[0] == 0x90 && matches!(bytes[1], 0xc9 | 0x5d) && bytes[2] == 0xc3
 }
 
 fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp) -> bool) -> Option<OpId> {
@@ -1593,6 +1637,9 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
             own.push(r);
             continue;
         };
+        if void_call_end(data, call) {
+            return None;
+        }
         let idx = (0..data.num_calls()).find(|&i| data.get_call_specs(i).get_op() == call)?;
         let fc = data.get_call_specs(idx);
         if fc.proto().is_output_locked() || !fc.is_output_active() {
