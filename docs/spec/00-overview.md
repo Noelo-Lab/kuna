@@ -2965,16 +2965,19 @@ block the owner only calls into, is reached by no jump, so the owner is also
 kept while the image states a body for it that holds the selection: a sized
 function symbol (`Architecture::func_sizes`), or the single-function
 `.eh_frame` FDE, `.pdata` record or Go `pclntab` extent that starts at the
-entry (`Architecture::kuna_function_bodies`). On a 4-byte address space it
-is kept too when its flow stores to `fs:[0]`, or when a call in its first 0x40
+entry (`Architecture::kuna_function_bodies`). An owner the image states no
+body for is kept whenever the image carries landing-pad tables
+(`.gcc_except_table`, `.ARM.extab`, `__gcc_except_tab`), since a pad may sit
+anywhere in its extent. On a 4-byte address space it is kept too when its flow
+stores to `fs:[0]`, or when a call in its first 0x40
 bytes reaches a helper whose straight-line start does (`__SEH_prolog4`,
 `__EH_prolog3`): the function installs an i386 exception frame, whose handlers
 may sit anywhere in its extent. When none of this holds and every instruction
 reached ends at or before the selection, the owner is dropped and no note is
 printed. Another computed jump, bytes that do not decode, or more than 8,192
 instructions keep the owner, so the check only removes notes and never names a
-different function. An x64 filter or catch funclet has its own `.pdata` record,
-so its parent's record does not hold it. What remains is still a claim about
+different function. An x64 filter or catch funclet is a function of its own:
+its parent's `.pdata` record does not hold it. What remains is still a claim about
 the decompiling load. A function that load did not find and that
 the owner reaches by a jump reads as part of the owner, as that load decompiles
 it. An address that no entry of the load covers draws no note, even where `kuna

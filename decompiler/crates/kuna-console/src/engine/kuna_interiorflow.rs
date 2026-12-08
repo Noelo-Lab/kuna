@@ -22,15 +22,16 @@
 //! table, and a block the function only calls into. So the owner is also kept
 //! while the image states a body for it that holds the selection (a sized
 //! function symbol, or the `.eh_frame` FDE or `.pdata` record that starts at the
-//! entry: `Architecture::kuna_function_bodies`), and whenever an i386 flow
-//! installs an exception frame (a store to `fs:[0]`, in the function or in a
-//! prologue helper it calls first), since a handler of that frame may be
-//! anywhere in the extent. Anything else the flow cannot follow (another
-//! computed jump, bytes that do not decode, more than [`MAX_INSNS`]
-//! instructions) keeps the owner too, so this only ever removes a note. The
-//! decodes are speculative: the decoder context and the loader's read window
-//! are put back, so the decompile that follows reads the image as it would
-//! have.
+//! entry: `Architecture::kuna_function_bodies`); while it states none but the
+//! image carries landing-pad tables (`.gcc_except_table`, `.ARM.extab`,
+//! `__gcc_except_tab`), since a pad may sit anywhere in the extent; and whenever
+//! an i386 flow installs an exception frame (a store to `fs:[0]`, in the
+//! function or in a prologue helper it calls first), for the same reason.
+//! Anything else the flow cannot follow (another computed jump, bytes that do
+//! not decode, more than [`MAX_INSNS`] instructions) keeps the owner too, so
+//! this only ever removes a note. The decodes are speculative: the decoder
+//! context and the loader's read window are put back, so the decompile that
+//! follows reads the image as it would have.
 
 use super::*;
 
@@ -82,6 +83,7 @@ impl ConsoleProgram {
         let starts = self.entry_offsets();
         let code = crate::funcextent::spans(&self.sections(), &self.segments());
         let frame = self.seh_frame_register();
+        let pads = self.has_landing_pad_tables();
         // The reads are speculative: put the loader's staging window back, so
         // a later read whose first byte is unmapped answers as it would have.
         let loader = self.arch().translate().loader_rc();
@@ -93,8 +95,10 @@ impl ConsoleProgram {
                 let owner = owner?;
                 let want = self.thumb_normalized(vma);
                 let entry = owner.addr.get_offset();
-                if self.stated_body_holds(entry, want) {
-                    return Some(owner);
+                match self.stated_body_end(entry) {
+                    Some(end) if want < end => return Some(owner),
+                    None if pads => return Some(owner),
+                    _ => {}
                 }
                 let past = self.flow_stays_below(entry, want, &starts, &code, frame.as_ref());
                 (!past).then_some(owner)
@@ -106,20 +110,28 @@ impl ConsoleProgram {
         owners
     }
 
-    /// Whether the image states a body for the function at `entry` that holds
-    /// `want`: a sized function symbol, or a single-function unwind record
-    /// (`.eh_frame` FDE, `.pdata`, Go `pclntab`) starting at the entry.
-    fn stated_body_holds(&self, entry: u64, want: u64) -> bool {
+    /// Where the body the image states for the function at `entry` ends: a
+    /// sized function symbol, or a single-function unwind record (`.eh_frame`
+    /// FDE, `.pdata`, Go `pclntab`) starting at the entry; the later of the two.
+    fn stated_body_end(&self, entry: u64) -> Option<u64> {
         let mask = self.isa_mask();
         let sizes = &self.arch().func_sizes;
         let at = sizes.partition_point(|&(at, _)| at & mask < entry);
-        let symbol = sizes.get(at).filter(|&&(at, _)| at & mask == entry);
-        if symbol.is_some_and(|&(_, size)| want - entry < size) {
-            return true;
-        }
+        let symbol = sizes.get(at).filter(|&&(at, _)| at & mask == entry).map(|&(_, size)| entry + size);
         let bodies = &self.arch().kuna_function_bodies;
         let at = bodies.partition_point(|&(start, _)| start & mask < entry);
-        bodies.get(at).is_some_and(|&(start, end)| start & mask == entry && want < end)
+        let record = bodies.get(at).filter(|&&(start, _)| start & mask == entry).map(|&(_, end)| end);
+        symbol.max(record)
+    }
+
+    /// Whether the image carries landing-pad tables, whose pads only the
+    /// unwinder reaches.
+    fn has_landing_pad_tables(&self) -> bool {
+        self.image_metadata().is_some_and(|meta| {
+            meta.sections.iter().any(|s| {
+                s.name.starts_with(".gcc_except_table") || s.name.starts_with(".ARM.extab") || s.name == "__gcc_except_tab"
+            })
+        })
     }
 
     /// The register an i386 store to `fs:[0]` adds its offset to, which
