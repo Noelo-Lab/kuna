@@ -1754,7 +1754,12 @@ that machinery.
   with every direct call the decompile printed. These see a value the
   straight-line decode above cannot (one read past the first branch, or pushed to
   a sub-call and compared after it), while a value only saved in the prologue and
-  restored, or only stored, does not count. Before the pass, while the call graph
+  restored, or only stored, does not count. A read the finished decompile no
+  longer makes is dropped as well (`kuna_calleereginputs.rs (used_inputs)`): the
+  entry value must still reach a reader other than a `RETURN` in the final body,
+  through copies, merges and a call's indirect effect, so the merge a partial
+  write (`mov bh,1`) makes with the rest of the entry EBX does not count. Before
+  the pass, while the call graph
   is alive, each eligible callee's direct call sites and the functions they sit in
   are listed (`kuna-cli decompile_all/custom_reg_callers.rs (analyze)`). A callee
   is not eligible when its complete caller set is not a list of direct calls: its
@@ -1793,7 +1798,9 @@ that machinery.
   parameters match what its callers pass, as the callee's own evaluation model
   (`callmechanisms.rs (evaluation_model)` via `own_register_model`). Each decided
   callee is decompiled again together with all its callers, a whole group at a
-  time, shortest first, within the line budget the other caller-side rounds use
+  time, within the line budget the other caller-side rounds use: first the groups
+  whose every call site writes the registers in the call's own basic block, then
+  the rest, shortest first in each
   (`callee_first.rs (custom_reg_round)`); a callee whose group does not fit is
   dropped from the decision before any redo, so a callee and its callers never
   disagree about the argument. A single-function decompile, a narrowed run (which
