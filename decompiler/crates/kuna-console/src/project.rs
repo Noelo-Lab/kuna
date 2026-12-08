@@ -1535,6 +1535,20 @@ pub fn build_header_with_names(
     let mut out = String::new();
     out.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
     out.push_str(prelude);
+    let globals = global_declarations(results, names, &[prelude, types]);
+    let widths = crate::kuna_undefinedwidths::typedefs(
+        prelude,
+        [types.as_str(), globals.as_str()]
+            .into_iter()
+            .chain(results.iter().filter_map(|r| r.proto.as_deref()))
+            .chain(results.iter().filter_map(|r| r.code.as_deref()))
+            .chain(results.iter().flat_map(|r| r.call_declarations.iter().map(String::as_str)))
+            .chain(results.iter().flat_map(|r| r.variables.iter().map(|v| v.type_name.as_str()))),
+    );
+    if !widths.is_empty() {
+        out.push_str("\n/* the undefinedN widths the prelude does not define */\n");
+        out.push_str(&widths);
+    }
     if !types.is_empty() {
         out.push_str("\n/* user-defined types */\n");
         out.push_str(types);
@@ -1546,7 +1560,6 @@ pub fn build_header_with_names(
             let _ = writeln!(out, "/* {conflict} */");
         }
     }
-    let globals = global_declarations(results, names, &[prelude, types]);
     if !globals.is_empty() {
         out.push_str("\n/* globals the code names by address */\n");
         out.push_str(&globals);
@@ -2283,6 +2296,30 @@ mod tests {
             assert!(header.contains("whole is overlapped by part"), "{header}");
             assert!(!header.contains("#define part (*"), "{header}");
         }
+    }
+
+    #[test]
+    fn a_width_the_prelude_lacks_is_declared_as_a_byte_array_of_that_width() {
+        let prelude = "typedef unsigned char undefined1;\ntypedef unsigned long long undefined8;\n";
+        let mut result = streamed("void sample(undefined10 a0)", "undefined10");
+        result.globals = vec![super::GlobalInfo {
+            address: 0x5000, name: "masks".into(), declaration: "undefined9 masks".into(), size: 9,
+            unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+        }];
+        result.code = Some("void sample(undefined10 a0) { undefined8 v1; undefined12 v2; xundefined7 v3; }".into());
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&result)).unwrap();
+        for width in [9, 10, 12] {
+            let typedef = format!("typedef struct {{ unsigned char b[{width}]; }} undefined{width};\n");
+            assert!(header.contains(&typedef), "{header}");
+        }
+        assert!(!header.contains("} undefined8;") && !header.contains("} undefined7;"), "{header}");
+        assert!(header.find("} undefined9;") < header.find("masks"), "{header}");
+        result.code = None;
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("} undefined10;\n"), "a streamed record keeps its parameter's width: {header}");
+        let plain = streamed("void sample(int a0)", "int");
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&plain)).unwrap();
+        assert!(!header.contains("widths the prelude does not define"), "{header}");
     }
 
     #[test]

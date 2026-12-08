@@ -4682,7 +4682,13 @@ data-model independent; `bool` is covered by `#include <stdbool.h>`;
 larger unsigned integer, each carrying a sizeof-divergence note),
 `undefined16` as a one-byte-aligned `unsigned __int128` where the compiler has
 the type (and is not clang on Windows) and a byte-array struct where it does
-not, and `undefined32` as a byte-array struct. The non-printer half of
+not, and `undefined32` as a byte-array struct. Any other width a project
+names (a 9-byte global's `undefined9`) is defined by the header right after
+the prelude as a byte-array struct of that width
+(`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`), from the widths its
+types, globals, prototypes, bodies, call declarations and variables name, so a
+streamed record whose body was released still contributes its variables'. The
+non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the
 console engine, `decompiler/crates/kuna-console/src/engine.rs
