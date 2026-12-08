@@ -2111,17 +2111,27 @@ impl Heritage {
                             || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
                             .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
                             .flatten();
+                        // Only the import clause of `auto_float_output` would guard it.
+                        let by_import = lane.is_none()
+                            && overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                            && !super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
+                            && super::kuna_calloverlap::import_float_output(fd, fc, &trans_addr, size);
                         if crate::p4_calls::kuna_registerslots::guard_output(
                             fd, fc, addr, &trans_addr, size, write,
-                        ) || ((lane.is_some()
+                        ) {
+                            // Range is handled, don't do additional guarding.
+                            effecttype = effect_type::UNAFFECTED;
+                        } else if (lane.is_some()
                             || overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
                             || (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
                                 && (super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
                                     || super::kuna_calloverlap::auto_float_output(fd, fc, &trans_addr, size))))
                             && self
-                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write))
+                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write)
                         {
-                            // Range is handled, don't do additional guarding.
+                            if by_import {
+                                fd.kuna_note_import_float_read(fc.get_op());
+                            }
                             effecttype = effect_type::UNAFFECTED;
                         }
                     } else {
