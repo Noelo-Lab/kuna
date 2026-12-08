@@ -3908,6 +3908,10 @@ makes a compare do the same under three conditions.
    indexes breadth first, and stops at the first misfit or after 1024
    Varnodes.
 
+The walks read only the data-flow graph, which one `ActionInferTypes` run
+does not change, so their answers are kept until the run ends
+(`kuna_framepointee.rs (memo_run)`).
+
 A compare against a constant, one where either side is only sometimes in the
 frame, and one whose other side reads and writes whole elements passes types
 as before. A C++ string's data pointer, which is its local buffer or a heap
@@ -3927,15 +3931,18 @@ treating that length as a frame address printed `done` as `char *`.
 An `INT_ADD` or `PTRADD` whose base is surely a frame address and whose other
 term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum of
 those) computes an alloca block below the object the base names.
-`kuna_framepointee.rs (below_frame_object)` makes that edge pass no type when
-some load through the block, or some store of a computed value, is not one of
-the object's elements (`accesses_misfit` in its exact mode). The block then
-takes the type its own stores give it (`int *idxarr`). A block whose accesses
-are the object's elements, or only stores of constants such as the name
-MinGW's `__shmem_grab` builds in a `char` block, keeps the object's type, so
-its string stores still print as `strncpy`. The edge passes no type rather
-than a bare pointer: a byte pointer absorbs any sum, and in i386 glibc
-2.27's `strtof128_l` internals one turned an integer local into `char *`.
+`kuna_framepointee.rs (below_frame_object)` makes that edge pass a bare
+pointer when some load through the block, or some store of a computed value,
+is not one of the object's elements (`accesses_misfit` in its exact mode).
+The block then takes the type its own stores give it (`int *idxarr`), and a
+block nothing else types stays a byte pointer. A block whose accesses are the
+object's elements, or only stores of constants such as the name MinGW's
+`__shmem_grab` builds in a `char` block, keeps the object's type, so its
+string stores still print as `strncpy`. Without that test a byte pointer,
+which absorbs any sum, turned an integer local of i386 glibc 2.27's
+`strtof128_l` internals into `char *`. Passing no type at all would leave a
+block nothing else types an integer, as in MinGW's
+`_pei386_runtime_relocator`.
 A negated `x & c` with `c` below 0x1000 is an alignment slop, not a size
 (`kuna_framepointee.rs (alignment_slop)`): rounding a buffer's address down
 to 64 bytes keeps the buffer's type. An address that a positive offset moves

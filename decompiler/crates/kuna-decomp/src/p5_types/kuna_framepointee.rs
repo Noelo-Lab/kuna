@@ -17,18 +17,55 @@
 //! address and one that never is passes only a bare pointer, as upstream does
 //! for a pointer into the middle of a record, when the frame object's element
 //! does not fit the other side's own loads and stores. An address a negated
-//! offset moves below a frame object takes no type from the object when its
-//! own loads and stores of computed values are not the object's elements.
+//! offset moves below a frame object is a bare pointer too when its own loads
+//! and stores of computed values are not the object's elements.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use kuna_base::address::calc_mask;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
+use smallvec::SmallVec;
 
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
 use crate::funcdata::Funcdata;
+
+/// The walks' answers for one `ActionInferTypes` run. They read only the
+/// data-flow graph, which a run does not change.
+#[derive(Default)]
+struct Memo {
+    sure: HashMap<VarnodeId, bool>,
+    never: HashMap<VarnodeId, Option<SmallVec<[VarnodeId; 8]>>>,
+    misfit: HashMap<(VarnodeId, int4, bool), bool>,
+}
+
+thread_local! {
+    static MEMO: RefCell<Option<Memo>> = const { RefCell::new(None) };
+}
+
+/// Start (`true`) or end (`false`) the memo of one `ActionInferTypes` run.
+/// Outside a run every answer is computed afresh.
+pub(crate) fn memo_run(on: bool) {
+    MEMO.with(|m| *m.borrow_mut() = on.then(Memo::default));
+}
+
+fn memo_get<K, V: Clone>(pick: impl Fn(&Memo) -> &HashMap<K, V>, key: &K) -> Option<V>
+where
+    K: std::hash::Hash + Eq,
+{
+    MEMO.with(|m| m.borrow().as_ref().and_then(|m| pick(m).get(key).cloned()))
+}
+
+fn memo_put(put: impl FnOnce(&mut Memo)) {
+    MEMO.with(|m| {
+        if let Some(m) = m.borrow_mut().as_mut() {
+            put(m);
+        }
+    });
+}
 
 /// Should the compare edge from `invn` to `outvn` pass a bare pointer for
 /// `alttype`? Only a pointer, only where one side is surely a frame address
@@ -46,14 +83,13 @@ pub(crate) fn compare_crosses_frame(
     if data.vbank().get(outvn).map_or(true, |v| v.is_constant()) {
         return false;
     }
-    let mut roots: smallvec::SmallVec<[VarnodeId; 8]> = smallvec::SmallVec::new();
-    let (frame, other) = if frame_address(data, invn) && never_frame_address(data, outvn, &mut roots) {
-        (invn, outvn)
-    } else if frame_address(data, outvn) && {
-        roots.clear();
-        never_frame_address(data, invn, &mut roots)
-    } {
-        (outvn, invn)
+    let sides = |frame: VarnodeId, other: VarnodeId| {
+        if frame_address(data, frame) { never_frame_address(data, other) } else { None }
+    };
+    let (frame, other, mut roots) = if let Some(r) = sides(invn, outvn) {
+        (invn, outvn, r)
+    } else if let Some(r) = sides(outvn, invn) {
+        (outvn, invn, r)
     } else {
         return false;
     };
@@ -64,7 +100,7 @@ pub(crate) fn compare_crosses_frame(
     };
     let Some(unit) = frametype.and_then(|t| element_size(&t)) else { return false };
     roots.push(other);
-    accesses_misfit(data, &roots, unit, false)
+    accesses_misfit(data, other, &roots, unit, false)
 }
 
 /// The size of the element a pointer type `t` walks: its pointee, or the
@@ -96,7 +132,19 @@ fn element_size(t: &Rc<Datatype>) -> Option<int4> {
 /// `unit`-byte elements? With `exact`, is some load, or store of a value that
 /// is not a constant, not one element? The nearest accesses are found first;
 /// false when none is found within 1024 Varnodes.
-fn accesses_misfit(data: &Funcdata, roots: &[VarnodeId], unit: int4, exact: bool) -> bool {
+/// `key` names `roots` in the memo.
+fn accesses_misfit(data: &Funcdata, key: VarnodeId, roots: &[VarnodeId], unit: int4, exact: bool) -> bool {
+    if let Some(r) = memo_get(|m| &m.misfit, &(key, unit, exact)) {
+        return r;
+    }
+    let r = accesses_misfit_walk(data, roots, unit, exact);
+    memo_put(|m| {
+        m.misfit.insert((key, unit, exact), r);
+    });
+    r
+}
+
+fn accesses_misfit_walk(data: &Funcdata, roots: &[VarnodeId], unit: int4, exact: bool) -> bool {
     let mut work: std::collections::VecDeque<VarnodeId> = roots.iter().copied().collect();
     let mut seen: std::collections::HashSet<VarnodeId> = std::collections::HashSet::new();
     let mut misfit = false;
@@ -152,8 +200,8 @@ fn accesses_misfit(data: &Funcdata, roots: &[VarnodeId], unit: int4, exact: bool
     misfit
 }
 
-/// Should the add edge from base slot `inslot` of `op` to its output pass no
-/// type instead of the base's pointer type `alttype`? Where the base is a
+/// Should the add edge from base slot `inslot` of `op` to its output pass a
+/// bare pointer instead of the base's pointer type `alttype`? Where the base is a
 /// frame address and the other term is a negated value, the result lies below
 /// the object the base names, and it does when a load or a store of a
 /// computed value through the result is not one of the object's elements.
@@ -178,7 +226,7 @@ pub(crate) fn below_frame_object(
         return false;
     }
     let Some(unit) = element_size(alttype) else { return false };
-    accesses_misfit(data, &[out], unit, true)
+    accesses_misfit(data, out, &[out], unit, true)
 }
 
 /// Is `vn` surely an address in the frame: the stack pointer moved by copies,
@@ -186,11 +234,18 @@ pub(crate) fn below_frame_object(
 /// of which is one? A difference of two addresses is not one. At most 64
 /// Varnodes are visited.
 pub(crate) fn frame_address(data: &Funcdata, vn: VarnodeId) -> bool {
-    let mut path: smallvec::SmallVec<[VarnodeId; 16]> = smallvec::SmallVec::new();
-    sure_rec(data, vn, &mut path, &mut 64)
+    if let Some(r) = memo_get(|m| &m.sure, &vn) {
+        return r;
+    }
+    let mut path: SmallVec<[VarnodeId; 16]> = SmallVec::new();
+    let r = sure_rec(data, vn, &mut path, &mut 64);
+    memo_put(|m| {
+        m.sure.insert(vn, r);
+    });
+    r
 }
 
-fn sure_rec(data: &Funcdata, vn: VarnodeId, path: &mut smallvec::SmallVec<[VarnodeId; 16]>, budget: &mut u32) -> bool {
+fn sure_rec(data: &Funcdata, vn: VarnodeId, path: &mut SmallVec<[VarnodeId; 16]>, budget: &mut u32) -> bool {
     if path.contains(&vn) {
         return true; // a loop back to a join on the path: decided by its other inputs
     }
@@ -218,7 +273,7 @@ fn sure_rec(data: &Funcdata, vn: VarnodeId, path: &mut smallvec::SmallVec<[Varno
         OpCode::CPUI_INT_AND if high_mask(o.get_in(1)) => o.get_in(0).is_some_and(|x| sure_rec(data, x, path, budget)),
         OpCode::CPUI_INT_ADD => {
             let (a, b) = (o.get_in(0), o.get_in(1));
-            let base = |p: Option<VarnodeId>, q: Option<VarnodeId>, path: &mut smallvec::SmallVec<[VarnodeId; 16]>, budget: &mut u32| {
+            let base = |p: Option<VarnodeId>, q: Option<VarnodeId>, path: &mut SmallVec<[VarnodeId; 16]>, budget: &mut u32| {
                 q.is_some_and(|q| !negation(data, q)) && p.is_some_and(|p| sure_rec(data, p, path, budget))
             };
             base(a, b, path, budget) || base(b, a, path, budget)
@@ -250,25 +305,37 @@ fn negation(data: &Funcdata, vn: VarnodeId) -> bool {
 /// Can `vn` never be an address in the frame? Every value it is computed from
 /// must be a constant, a function input other than the stack pointer, a load
 /// from such an address, or what a call given only such values returns. The
-/// inputs reached without passing a load or a call are added to `roots`. Past
-/// 64 Varnodes the answer is no.
-fn never_frame_address(data: &Funcdata, vn: VarnodeId, roots: &mut smallvec::SmallVec<[VarnodeId; 8]>) -> bool {
-    let mut work: smallvec::SmallVec<[(VarnodeId, bool); 16]> = smallvec::smallvec![(vn, true)];
-    let mut seen: smallvec::SmallVec<[VarnodeId; 64]> = smallvec::SmallVec::new();
+/// answer is the inputs reached without passing a load or a call, or None
+/// when `vn` may be a frame address. Past 64 Varnodes the answer is None.
+fn never_frame_address(data: &Funcdata, vn: VarnodeId) -> Option<SmallVec<[VarnodeId; 8]>> {
+    if let Some(r) = memo_get(|m| &m.never, &vn) {
+        return r;
+    }
+    let r = never_walk(data, vn);
+    memo_put(|m| {
+        m.never.insert(vn, r.clone());
+    });
+    r
+}
+
+fn never_walk(data: &Funcdata, vn: VarnodeId) -> Option<SmallVec<[VarnodeId; 8]>> {
+    let mut roots: SmallVec<[VarnodeId; 8]> = SmallVec::new();
+    let mut work: SmallVec<[(VarnodeId, bool); 16]> = smallvec::smallvec![(vn, true)];
+    let mut seen: SmallVec<[VarnodeId; 64]> = SmallVec::new();
     while let Some((v, own)) = work.pop() {
         if seen.contains(&v) {
             continue;
         }
         if seen.len() >= 64 {
-            return false;
+            return None;
         }
         seen.push(v);
-        let Some(node) = data.vbank().get(v) else { return false };
+        let node = data.vbank().get(v)?;
         if node.is_constant() {
             continue;
         }
         if node.is_spacebase() {
-            return false;
+            return None;
         }
         let Some(o) = node.get_def().and_then(|d| data.obank().get(d)) else {
             if node.is_input() {
@@ -277,10 +344,10 @@ fn never_frame_address(data: &Funcdata, vn: VarnodeId, roots: &mut smallvec::Sma
                 }
                 continue;
             }
-            return false;
+            return None;
         };
         match o.code() {
-            OpCode::CPUI_CALLOTHER | OpCode::CPUI_NEW => return false,
+            OpCode::CPUI_CALLOTHER | OpCode::CPUI_NEW => return None,
             OpCode::CPUI_LOAD => work.extend(o.get_in(1).map(|x| (x, false))),
             OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                 work.extend((1..o.num_input()).filter_map(|i| o.get_in(i)).map(|x| (x, false)))
@@ -289,7 +356,7 @@ fn never_frame_address(data: &Funcdata, vn: VarnodeId, roots: &mut smallvec::Sma
             _ => work.extend((0..o.num_input()).filter_map(|i| o.get_in(i)).map(|x| (x, own))),
         }
     }
-    true
+    Some(roots)
 }
 
 /// Is `vn` a negated size: `-x`, `x * -1`, `0 - x`, or a sum of such, where
