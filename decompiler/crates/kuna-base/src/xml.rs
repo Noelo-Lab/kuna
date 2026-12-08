@@ -2443,8 +2443,9 @@ mod tests {
         // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
         // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
         // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
+        // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
         // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
-        assert_eq!(count, 1069, "corpus file count drifted");
+        assert_eq!(count, 1070, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -4599,6 +4599,14 @@ Exercised by `tests/stages/kuna-x86-evex-fp16-disp8.xml`,
 `tests/stages/kuna-x86-w-ignored-gpr-32.xml` and
 `tests/stages/kuna-x86-w-ignored-gpr-compat32.xml`.
 
+The EVEX `VPBROADCASTB`, `VPBROADCASTW`, `VPBROADCASTD` and `VPBROADCASTQ` forms
+in 66.0F38 7A, 7B and 7C read a general register named by ModRM.rm, and the
+broadcast takes that register as its source operand. Only mod=3 encodes them,
+and B and W require W0. The memory spellings and W1 B and W raise #UD and do not
+decode. The 256-bit byte merge mask `YmmOpMask8` covers all 32 lanes, so a masked
+byte operation on a YMM register keeps lanes 30 and 31 when their mask bits are
+clear. Exercised by `tests/stages/kuna-x86-evex-gpr-broadcast.xml`.
+
 Outside 64-bit mode, in x86-32 and in x86-64 compatibility mode, a VEX or EVEX
 prefix cannot name registers 8 to 31. The CPU ignores VEX.B, EVEX.B and EVEX.R'
 and uses only the low three bits of a vvvv register and of an is4 register in

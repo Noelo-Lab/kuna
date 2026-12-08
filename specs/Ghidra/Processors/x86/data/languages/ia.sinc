@@ -1743,6 +1743,8 @@ YmmOpMask8: AVXOpMask^YmmMaskMode is AVXOpMask & YmmMaskMode {
 	conditionalAssign(YmmResult[216,8], mask[27,1], YmmResult[216,8], YmmMask[216,8]);
 	conditionalAssign(YmmResult[224,8], mask[28,1], YmmResult[224,8], YmmMask[224,8]);
 	conditionalAssign(YmmResult[232,8], mask[29,1], YmmResult[232,8], YmmMask[232,8]);
+	conditionalAssign(YmmResult[240,8], mask[30,1], YmmResult[240,8], YmmMask[240,8]);
+	conditionalAssign(YmmResult[248,8], mask[31,1], YmmResult[248,8], YmmMask[248,8]);
 }
 
 YmmOpMask8: is evexOpmask=0 {
