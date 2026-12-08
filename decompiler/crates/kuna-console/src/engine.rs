@@ -33,6 +33,7 @@
 mod lazy_inventory;
 mod kuna_thunknames;
 mod kuna_signature_names;
+mod kuna_interiorflow;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

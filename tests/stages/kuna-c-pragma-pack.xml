@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A record a #pragma pack lays out, and a GNU zero-length array member.
+
+    The C grammar read neither: `#pragma pack` had no spelling in a
+    declaration (and the header loader dropped the line, laying the record
+    out naturally), and `char data[0]` was an invalid declarator. A declaration
+    now opens with `_Pragma("pack(N)")`, which caps each member's alignment at
+    N as GCC and Clang do, and `[0]` as the last member is a flexible array
+    member.
+
+    Stage: knowledge and configuration, the C grammar
+    (kuna-console grammar/kuna_recordlayout.rs).
+
+    Bytes: hdr_port, pair_b and msg_byte of
+    decompiler/crates/kuna-cli/tests/fixtures/types_header/pragma.so
+    (pragma.c over pragma.h, clang 14 -O2 -fcf-protection), at their
+    addresses there:
+
+        #pragma pack(push, 1)
+        struct Hdr { unsigned char kind; unsigned int len; unsigned short port; };
+        #pragma pack(push, 2)
+        struct Pair { char a; int b; };
+        #pragma pack(pop)
+        #pragma pack(pop)
+        struct Msg { int n; char data[0]; };
+        unsigned hdr_port(struct Hdr *h) { return h->port; }     port at 5
+        unsigned pair_b(struct Pair *p) { return p->b; }         b at 2
+        char msg_byte(struct Msg *m, long i) { return m->data[i]; }  data at 4
+-->
+<bytechunk space="ram" offset="0x1390" readonly="true">
+f30f1efa0fb74705c30f1f8000000000f30f1efa8b4702c30f1f840000000000
+f30f1efa8a443704c3
+</bytechunk>
+<symbol space="ram" offset="0x1390" name="hdr_port"/>
+<symbol space="ram" offset="0x13a0" name="pair_b"/>
+<symbol space="ram" offset="0x13b0" name="msg_byte"/>
+</binaryimage>
+<script>
+  <com>parse line _Pragma("pack(push, 1)") struct Hdr { uint1 kind; uint4 len; uint2 port; };</com>
+  <com>parse line _Pragma("pack(2)") struct Pair { char a; int4 b; };</com>
+  <com>parse line struct Msg { int4 n; char data[0]; };</com>
+  <com>parse line extern uint4 hdr_port(struct Hdr *h);</com>
+  <com>parse line extern uint4 pair_b(struct Pair *p);</com>
+  <com>parse line extern char msg_byte(struct Msg *m, int8 i);</com>
+  <com>lo fu hdr_port</com><com>decompile</com><com>print C</com>
+  <com>lo fu pair_b</com><com>decompile</com><com>print C</com>
+  <com>lo fu msg_byte</com><com>decompile</com><com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="A pack(1) record reads its member at offset 5" min="1" max="1">return h-&gt;port;</stringmatch>
+<stringmatch name="A pack(2) record reads its member at offset 2" min="1" max="1">return p-&gt;b;</stringmatch>
+<stringmatch name="A zero-length array member is indexed" min="1" max="1">return m-&gt;data\[i\];</stringmatch>
+<stringmatch name="No raw offset into a packed record" min="0" max="0">field_0x|\+ 1\)|\+ 4\]</stringmatch>
+</decompilertest>
