@@ -12,13 +12,25 @@
 //! and ends the path. An x86 jump through a table at a fixed address reaches
 //! every word of the table that names code, and the table's own bytes count as
 //! reached; a jump through one fixed word that names no code leaves the
-//! function. When every instruction that flow reaches ends at or before the
-//! selection, the selection is past the owner's code and the owner is dropped.
-//! Anything else the flow cannot follow (another computed jump, bytes that do
-//! not decode, more than [`MAX_INSNS`] instructions) keeps the owner, so this
-//! only ever removes a note. The decodes are speculative: the decoder context
-//! and the loader's read window are put back, so the decompile that follows
-//! reads the image as it would have.
+//! function. A word an instruction loads from code a little after itself (an
+//! ARM literal pool) counts as reached too. When every instruction that flow
+//! reaches ends at or before the selection, the selection is past the owner's
+//! code and the owner is dropped.
+//!
+//! Some code of a function is reached by no jump: an exception handler, a
+//! landing pad or a catch continuation, which the unwinder enters through a
+//! table, and a block the function only calls into. So the owner is also kept
+//! while the image states a body for it that holds the selection (a sized
+//! function symbol, or the `.eh_frame` FDE or `.pdata` record that starts at the
+//! entry: `Architecture::kuna_function_bodies`), and whenever an i386 flow
+//! installs an exception frame (a store to `fs:[0]`, in the function or in a
+//! prologue helper it calls first), since a handler of that frame may be
+//! anywhere in the extent. Anything else the flow cannot follow (another
+//! computed jump, bytes that do not decode, more than [`MAX_INSNS`]
+//! instructions) keeps the owner too, so this only ever removes a note. The
+//! decodes are speculative: the decoder context and the loader's read window
+//! are put back, so the decompile that follows reads the image as it would
+//! have.
 
 use super::*;
 
@@ -26,6 +38,13 @@ use super::*;
 const MAX_INSNS: usize = 8192;
 /// Words read from one jump table.
 const MAX_TABLE_WORDS: u64 = 1024;
+/// How far past a loading instruction a word it reads from code is still its
+/// own literal pool (the reach of an ARM `ldr` from the pc).
+const POOL_REACH: u64 = 4096;
+/// The prologue bytes whose calls may be a frame-installing helper
+/// (`__SEH_prolog4`, `__EH_prolog3`), and the instructions read of each.
+const PROLOG_BYTES: u64 = 0x40;
+const HELPER_INSNS: usize = 32;
 
 /// One instruction's p-code, every op whole.
 #[derive(Default)]
@@ -62,6 +81,7 @@ impl ConsoleProgram {
         }
         let starts = self.entry_offsets();
         let code = crate::funcextent::spans(&self.sections(), &self.segments());
+        let frame = self.seh_frame_register();
         // The reads are speculative: put the loader's staging window back, so
         // a later read whose first byte is unmapped answers as it would have.
         let loader = self.arch().translate().loader_rc();
@@ -72,7 +92,11 @@ impl ConsoleProgram {
             .map(|(&vma, owner)| {
                 let owner = owner?;
                 let want = self.thumb_normalized(vma);
-                let past = self.flow_stays_below(owner.addr.get_offset(), want, &starts, &code);
+                let entry = owner.addr.get_offset();
+                if self.stated_body_holds(entry, want) {
+                    return Some(owner);
+                }
+                let past = self.flow_stays_below(entry, want, &starts, &code, frame.as_ref());
                 (!past).then_some(owner)
             })
             .collect();
@@ -82,9 +106,42 @@ impl ConsoleProgram {
         owners
     }
 
+    /// Whether the image states a body for the function at `entry` that holds
+    /// `want`: a sized function symbol, or a single-function unwind record
+    /// (`.eh_frame` FDE, `.pdata`, Go `pclntab`) starting at the entry.
+    fn stated_body_holds(&self, entry: u64, want: u64) -> bool {
+        let mask = self.isa_mask();
+        let sizes = &self.arch().func_sizes;
+        let at = sizes.partition_point(|&(at, _)| at & mask < entry);
+        let symbol = sizes.get(at).filter(|&&(at, _)| at & mask == entry);
+        if symbol.is_some_and(|&(_, size)| want - entry < size) {
+            return true;
+        }
+        let bodies = &self.arch().kuna_function_bodies;
+        let at = bodies.partition_point(|&(start, _)| start & mask < entry);
+        bodies.get(at).is_some_and(|&(start, end)| start & mask == entry && want < end)
+    }
+
+    /// The register an i386 store to `fs:[0]` adds its offset to, which
+    /// installs a Windows exception frame; `None` on any other target.
+    fn seh_frame_register(&self) -> Option<VarnodeData> {
+        let space = self.arch().manage().get_default_code_space()?;
+        if space.get_addr_size() != 4 {
+            return None;
+        }
+        self.arch().translate().get_register_data("FS_OFFSET").ok()
+    }
+
     /// Whether every instruction the flow from `entry` reaches ends at or
     /// before `want`. `false` whenever the flow cannot be followed.
-    fn flow_stays_below(&self, entry: u64, want: u64, starts: &[u64], code: &[(u64, u64)]) -> bool {
+    fn flow_stays_below(
+        &self,
+        entry: u64,
+        want: u64,
+        starts: &[u64],
+        code: &[(u64, u64)],
+        frame: Option<&VarnodeData>,
+    ) -> bool {
         let Some(space) = self.arch().manage().get_default_code_space().cloned() else { return false };
         let translate = self.arch().translate();
         let _context = translate.decode_context_scope();
@@ -110,8 +167,15 @@ impl ConsoleProgram {
                 Ok(Ok(len)) if len > 0 => len as u64,
                 _ => return false,
             };
-            if at.saturating_add(len) > want {
+            if at.saturating_add(len) > want || self.reads_pool_past(&emit.ops, &space, at, want, code) {
                 return false;
+            }
+            if let Some(frame) = frame {
+                if Self::installs_frame(&emit.ops, frame)
+                    || (at.wrapping_sub(entry) < PROLOG_BYTES && self.calls_frame_helper(&emit.ops, &space, frame))
+                {
+                    return false;
+                }
             }
             let Some(next) = self.successors(&emit.ops, at + len, entry, want, starts, code) else {
                 return false;
@@ -119,6 +183,99 @@ impl ConsoleProgram {
             work.extend(next);
         }
         true
+    }
+
+    /// Whether the instruction at `at` loads a word from code after itself and
+    /// within [`POOL_REACH`] that ends past `want`: its literal pool reaches the
+    /// selection.
+    fn reads_pool_past(
+        &self,
+        ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)],
+        space: &Rc<AddrSpace>,
+        at: u64,
+        want: u64,
+        code: &[(u64, u64)],
+    ) -> bool {
+        let pool = |base: u64, size: u32| {
+            base > at
+                && base - at <= POOL_REACH
+                && base + u64::from(size) > want
+                && code.iter().any(|&(start, stop)| start <= base && base < stop)
+        };
+        ops.iter().enumerate().any(|(k, (opc, out, ins))| match opc {
+            OpCode::CPUI_LOAD => {
+                let (Some(out), Some(address)) = (out, ins.get(1)) else { return false };
+                matches!(Self::address_base(ops, k, address), Some((base, false)) if pool(base, out.size))
+            }
+            // A jump or call names its target; it reads nothing there.
+            OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL => false,
+            // A fixed memory operand (a Thumb `ldr rN,[pc,#imm]`).
+            _ => ins.iter().any(|vn| {
+                vn.space.as_ref().is_some_and(|sp| Rc::ptr_eq(sp, space)) && pool(vn.offset, vn.size)
+            }),
+        })
+    }
+
+    /// Whether one instruction stores to `fs:[0]`.
+    fn installs_frame(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], frame: &VarnodeData) -> bool {
+        ops.iter().enumerate().any(|(k, (opc, _, ins))| {
+            *opc == OpCode::CPUI_STORE
+                && ins.get(1).is_some_and(|address| match ops[..k].iter().rfind(|(_, out, _)| out.as_ref() == Some(address)) {
+                    Some((OpCode::CPUI_INT_ADD, _, sum)) => {
+                        sum.iter().any(|vn| vn == frame) && sum.iter().any(|vn| constant(vn) == Some(0))
+                    }
+                    Some((OpCode::CPUI_COPY, _, copied)) => copied.first() == Some(frame),
+                    _ => address == frame,
+                })
+        })
+    }
+
+    /// Whether one instruction calls a helper whose straight-line start stores
+    /// to `fs:[0]` (`__SEH_prolog4`, `__EH_prolog3`).
+    fn calls_frame_helper(
+        &self,
+        ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)],
+        space: &Rc<AddrSpace>,
+        frame: &VarnodeData,
+    ) -> bool {
+        let Some(callee) = ops.iter().find_map(|(opc, _, ins)| {
+            (*opc == OpCode::CPUI_CALL).then(|| ins.first().filter(|vn| constant(vn).is_none()))?
+        }) else {
+            return false;
+        };
+        let translate = self.arch().translate();
+        let mut emit = OpsEmit::default();
+        let mut at = callee.offset;
+        for _ in 0..HELPER_INSNS {
+            emit.ops.clear();
+            let addr = Address::new(Rc::clone(space), at);
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                translate.one_instruction(&mut emit, &addr)
+            }));
+            let len = match decoded {
+                Ok(Ok(len)) if len > 0 => len as u64,
+                _ => return false,
+            };
+            if Self::installs_frame(&emit.ops, frame) {
+                return true;
+            }
+            let branches = emit.ops.iter().any(|(opc, _, _)| {
+                matches!(
+                    opc,
+                    OpCode::CPUI_BRANCH
+                        | OpCode::CPUI_CBRANCH
+                        | OpCode::CPUI_BRANCHIND
+                        | OpCode::CPUI_CALL
+                        | OpCode::CPUI_CALLIND
+                        | OpCode::CPUI_RETURN
+                )
+            });
+            if branches {
+                return false;
+            }
+            at += len;
+        }
+        false
     }
 
     /// The addresses control reaches after one instruction ending at `end`;

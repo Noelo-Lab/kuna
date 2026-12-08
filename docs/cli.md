@@ -504,14 +504,33 @@ target carries it as `interior_to`: `{name,address,address_hex,offset}`. No othe
 record has the key, so every other document is byte-for-byte what it was.
 The extent is the one in the load that decompiles. That load can list fewer
 entries than `kuna functions`: the text `decompile` leaves out discovery on
-non-x86-64 images, and an `--addr` selection turns `fast_funcdisc` off. So a
-function is named only while its own flow, from its entry through jumps and
-fall-throughs with calls returning, may reach the address. If every instruction
-that flow reaches ends at or before the address (the next function, or padding
-after the last instruction), no note is printed. A computed jump the flow cannot
-follow keeps the note. Code the function reaches by jumping to an address where
-this load lists no entry still counts as the function's, as this load
-decompiles it. An address that no listed extent covers draws no note.
+non-x86-64 images, and an `--addr` selection turns `fast_funcdisc` off. So the
+function whose extent holds the address is named only while one of these holds:
+
+- its own flow may reach the address. The flow runs from the entry through jumps
+  and fall-throughs, with calls returning. A word an instruction loads from code
+  within 4 KiB after itself (an ARM literal pool) counts as reached. A computed
+  jump the flow cannot follow, bytes that do not decode and a flow of more than
+  8,192 instructions keep the note;
+- the image states a body for it that holds the address: a sized function
+  symbol, or the `.eh_frame` FDE or `.pdata` record that starts at its entry;
+- on i386, it installs an exception frame (a store to `fs:[0]`, in its own code
+  or in a helper it calls in its first 64 bytes), so a handler may sit anywhere
+  in its extent.
+
+Otherwise every instruction the function reaches ends at or before the address
+(the next function, or padding after the last instruction), and no note is
+printed. Code the function reaches by jumping to an address where this load
+lists no entry still counts as the function's, as this load decompiles it. Code
+that only an exception table or a call reaches (a landing pad, an `__except`
+block, a block the function calls into) draws no note when none of the three
+holds: in an image with neither a sized symbol nor an FDE for the function, or
+on i386 when the frame is installed by a helper called after the first 64
+bytes. So does a pool word an instruction loads through a register (`adr`, then
+`ldr`). An x64 filter or catch funclet has its own `.pdata` record, so an
+address in one is not named as its parent's. An address that no listed extent
+covers draws no note.
+
 On a DOS program, where a function's extent ends with its flow (see `size` under
 `kuna functions`), an address after that end and short of the next function is
 in no function: it has no `interior_to`, and stderr says whose flow ended before
