@@ -1,0 +1,103 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna #1918, P4 active-input trial scoring (option importtestedarg, default
+    off, x86-64 only): a call to an undeclared ELF import that recovered no
+    argument keeps the leading argument registers the caller only tests and
+    passes.  It is off by default because a compiler also keeps a value it
+    only tests in an argument register (GCC `mov flag(%rip),%edi; test
+    %edi,%edi` before `call g_io_error_quark@plt`), so the rule can invent
+    arguments.
+
+    clang -O2 loads `s[0]` and `r[0]` into rdi and rsi, compares them, and calls
+    elapsed@plt with them.  onlyOpUse refuses both trials because a CBRANCH also
+    reads the values, and the PLT stub's body reads nothing, so `newer` prints
+    `elapsed()`.  zeroed has eax cleared for its early return (the SysV vector
+    count of a variadic call), single tail-calls ext1 with the field it tested,
+    and later moves the double result whole with movapd.  The controls keep
+    their empty lists: stored also stores the value, returned also returns it,
+    other's value reaches ext0 and ext1 on two paths, incoming tests the
+    caller's own rdi, and gap tests rsi while rdi still holds the caller's own
+    argument.
+
+    Stage: P4 calls (input trial scoring).  Two passes over the image: the
+    default (the dropped arguments), then importtestedarg on.
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/importtestedarg_x64.so
+    (importtestedarg_x64.s).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/importtestedarg_x64.so</com>
+  <com>read symbols</com>
+  <com>load function newer</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function zeroed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function single</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function later</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function returned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function other</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function incoming</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function gap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option importtestedarg on</com>
+  <com>load function newer</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function zeroed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function single</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function later</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function returned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function other</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function incoming</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function gap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="importtestedarg #1: default, the calls whose arguments are also compared print none" min="3" max="3">\(float8\)elapsed\(\)</stringmatch>
+<stringmatch name="importtestedarg #2: on, newer and zeroed pass the two values they compare" min="2" max="2">return 0\.0 &lt; \(float8\)elapsed\(v1,v2\);</stringmatch>
+<stringmatch name="importtestedarg #3: on, later passes them too and adds the result" min="1" max="1">return \(float8\)v1 \+ \(float8\)elapsed\(v2,v3\);</stringmatch>
+<stringmatch name="importtestedarg #4: default, single's tail call drops the field it tested" min="1" max="1">^    ext1\(\); // tail-call</stringmatch>
+<stringmatch name="importtestedarg #5: on, it passes the field" min="1" max="1">^    ext1\(\(\(int8 \*\)a0\)\[1\]\); // tail-call</stringmatch>
+<stringmatch name="importtestedarg #6: a value also stored, returned, reaching another call, or the caller's own rdi is no argument" min="8" max="8">^    ext0\(\);</stringmatch>
+<stringmatch name="importtestedarg #7: and ext0 gains none" min="0" max="0">ext0\(\w</stringmatch>
+<stringmatch name="importtestedarg #8: other's second import gains no argument either" min="2" max="2">return ext1\(\); // tail-call</stringmatch>
+<stringmatch name="importtestedarg #9: a tested rsi behind the caller's own rdi is no argument" min="2" max="2">^    ext2\(\);</stringmatch>
+<stringmatch name="importtestedarg #10: and ext2 gains none" min="0" max="0">ext2\(\w</stringmatch>
+</decompilertest>

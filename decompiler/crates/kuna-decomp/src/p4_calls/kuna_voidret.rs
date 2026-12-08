@@ -313,6 +313,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             handed.insert(callee);
         }
         if arch.kuna_voidret.returns.get(&callee) == Some(&Returns::Float)
+            && !data.kuna_import_float_read(fc.get_op())
             && !wider_than_return(arch, callee, data, outvn)
             && !(arch.kuna_voidret.float_bits.contains(&callee) && elsewhere_than_return(arch, callee, data, result))
             && !held_as_float(data, outvn, result)
