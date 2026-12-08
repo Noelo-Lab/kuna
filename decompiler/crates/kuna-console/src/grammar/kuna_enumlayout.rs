@@ -30,7 +30,12 @@ impl CParse<'_> {
         if !matches!(self.peek()?, super::PToken::Punct(b':')) {
             return Ok(None);
         }
-        self.next()?;
+        let colon = self.next()?;
+        // `enum E : 3` in a record is an unnamed bitfield of type `enum E`.
+        if matches!(self.peek()?, super::PToken::Number(_)) {
+            self.push_back(colon);
+            return Ok(None);
+        }
         let mut layout = super::kuna_recordlayout::Layout::default();
         let spec = self.specifier_qualifier_list(&mut layout)?;
         if !layout.is_plain() {
