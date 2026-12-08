@@ -5998,6 +5998,10 @@ pub(crate) fn bootstrap_object(
     // stack probe is removed only there.
     sleigh.base_mut().unwrap().image_apple =
         image_family == kuna_decomp::kuna_formatstring::ImageFamily::Apple;
+    // (kuna `formatstring`) And whether it is Android, whose x86-64 `long
+    // double` is a binary128 passed in an XMM register.
+    sleigh.base_mut().unwrap().image_android =
+        kuna_analysis::loader::format::elf_userland::is_android_image(&bytes);
     // (kuna `callmechanisms`) And whether the loader validated PPC64 ELFv1
     // function descriptors (a linked image's or an object's `.opd`), whose ABI
     // reserves `0x28(r1)` for the TOC save: `option callmechanisms auto`
@@ -6761,12 +6765,23 @@ fn commit_analysis_output(
                     .is_ok()
                 {
                     // res[0] is the return; the parameters follow. A parameter
-                    // whose storage is in the stack space is a stack argument.
-                    let n = res
+                    // whose storage is in the stack space is a stack argument,
+                    // and each takes one 8-byte slot, except an x86-64 `long
+                    // double`: two, at a 16-byte boundary. Wider than a slot,
+                    // the count is the slots the arguments span.
+                    let on_stack: Vec<_> = res
                         .iter()
                         .skip(1)
                         .filter(|p| p.addr.get_space().is_some_and(|sp| sp.get_index() == stack_idx))
-                        .count();
+                        .map(|p| (p.addr.get_offset(), p.type_.as_ref().map_or(0, |t| t.get_size()) as u64))
+                        .collect();
+                    let n = if on_stack.iter().any(|&(_, size)| size > 8) {
+                        let lo = on_stack.iter().map(|&(at, _)| at).min().unwrap_or(0);
+                        let hi = on_stack.iter().map(|&(at, size)| at + size).max().unwrap_or(0);
+                        (hi - lo).div_ceil(8) as usize
+                    } else {
+                        on_stack.len()
+                    };
                     map.insert(site.callpoint, n);
                 }
             }
