@@ -1592,6 +1592,9 @@ pub struct Architecture {
     /// (kuna `calleevote`) The whole-binary run's record of call arguments and
     /// what the callers stated.
     pub kuna_calleevote: crate::kuna_calleevote::Ledger,
+    /// (kuna `structmerge flow`) The whole-binary run's per-function pointer
+    /// summaries and the record unions decided from them.
+    pub kuna_structflow: crate::kuna_structflow::Ledger,
     /// (kuna `narrowargs callers`) The whole-binary run's record of what each
     /// call passes in its argument registers, and the parameters it narrows.
     pub kuna_callerargs: crate::kuna_callerargs::Ledger,
@@ -2882,6 +2885,7 @@ impl Architecture {
             kuna_retpop: false,
             kuna_callbacktype: crate::kuna_callbacktype::Ledger::default(),
             kuna_calleevote: crate::kuna_calleevote::Ledger::default(),
+            kuna_structflow: crate::kuna_structflow::Ledger::default(),
             kuna_callerargs: crate::kuna_callerargs::Ledger::default(),
             kuna_callret_types: std::collections::HashMap::new(),
             kuna_narrowret: std::collections::HashMap::new(),

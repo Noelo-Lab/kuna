@@ -808,6 +808,9 @@ pub struct Funcdata {
     /// (kuna `calleevote`) The types every caller of this function passes for its
     /// inputs, copied off the `Architecture` after the flow build.
     kuna_calleevote_inputs: Option<std::rc::Rc<crate::kuna_calleevote::CallerTypes>>,
+    /// (kuna `structmerge flow`) The record unions this function's parameters
+    /// take, copied off the `Architecture` after the flow build.
+    kuna_structflow_unions: Option<std::rc::Rc<crate::kuna_structflow::Unions>>,
     /// (kuna `narrowargs callers`) The parameters every caller passes narrow.
     kuna_callerargs: Option<std::rc::Rc<Vec<crate::kuna_callerargs::NarrowParam>>>,
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
@@ -1120,6 +1123,7 @@ impl Funcdata {
             kuna_moved_back_returns: Vec::new(),
             kuna_pairs_first_low: false,
             kuna_calleevote_inputs: None,
+            kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
             kuna_go_receiver: None,
@@ -2009,6 +2013,16 @@ impl Funcdata {
     /// (kuna `calleevote`) What this function's callers pass for its inputs.
     pub fn kuna_calleevote_inputs(&self) -> Option<&crate::kuna_calleevote::CallerTypes> {
         self.kuna_calleevote_inputs.as_deref()
+    }
+
+    /// (kuna `structmerge flow`) Record the unions this function's parameters take.
+    pub fn kuna_set_structflow_unions(&mut self, unions: Option<std::rc::Rc<crate::kuna_structflow::Unions>>) {
+        self.kuna_structflow_unions = unions;
+    }
+
+    /// (kuna `structmerge flow`) The unions this function's parameters take.
+    pub fn kuna_structflow_unions(&self) -> Option<&crate::kuna_structflow::Unions> {
+        self.kuna_structflow_unions.as_deref()
     }
 
     /// (kuna `narrowargs callers`) Record the parameters every caller passes narrow.

@@ -922,6 +922,10 @@ pub fn decompile_pulled(
                 if prog.arch().kuna_calleevote.recording {
                     kuna_decomp::kuna_calleevote::record(prog.arch_mut(), &park_entry, &mut fd);
                 }
+                // (kuna `structmerge flow`) And which pointers it passes on unchanged.
+                if prog.arch().kuna_structflow.recording {
+                    kuna_decomp::kuna_structflow::record(prog.arch_mut(), &park_entry, &mut fd);
+                }
                 // (kuna `callbacktype`) Record every constant it hands to a
                 // declared callback slot.
                 if prog.arch().kuna_callbacktype.recording {

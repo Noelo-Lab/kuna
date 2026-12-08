@@ -122,6 +122,12 @@ pub(crate) fn decompile_callee_first(
     let mut slots = ResultStore::new(targets.len());
     kuna_decomp::kuna_elemptr::start(prog.arch_mut(), true);
     prog.arch_mut().kuna_voidret = Default::default();
+    // (kuna `structmerge flow`) Summarize every decompile for the merge the
+    // convergence sweep applies.
+    prog.arch_mut().kuna_structflow = kuna_decomp::kuna_structflow::Ledger {
+        recording: prog.arch().struct_merge.flows(),
+        ..Default::default()
+    };
     let mut reads = VoidReads::default();
     for &(index, park) in &plan {
         let first = decompile_planned(prog, &targets[index], park, &base);
@@ -143,6 +149,7 @@ pub(crate) fn decompile_callee_first(
         custom_reg_round(prog, &custom_plan, &targets, &plan, &base, &mut slots);
     }
     converge_callee_first(prog, &targets, &plan, &base, &mut slots);
+    prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_callbacktype.recording = false;
     if let (Some(refs), Some(open)) = (&callback_refs, &open) {
         if prog.arch().callbacktype.is_on() {
@@ -807,7 +814,20 @@ fn converge_callee_first(
     if prog.arch().protoorder == kuna_decomp::kuna_protoorder::ProtoOrderMode::Lock {
         return;
     }
-    let stale = kuna_console::project::superseded_struct_names(prog);
+    // (kuna `structmerge flow`) The records merged with the records of the
+    // values passed to them are as stale as a superseded one, and a union may
+    // supersede a record no flow reached.
+    let mut flowed = Vec::new();
+    if prog.arch().kuna_structflow.recording {
+        prog.arch_mut().kuna_structflow.recording = false;
+        flowed = kuna_decomp::kuna_structflow::decide(prog.arch_mut());
+    }
+    let mut stale = kuna_console::project::superseded_struct_names(prog);
+    if !flowed.is_empty() {
+        stale.extend(flowed);
+        stale.sort();
+        stale.dedup();
+    }
     if stale.is_empty() {
         return;
     }
@@ -831,9 +851,28 @@ fn converge_callee_first(
             admitted.len()
         );
     }
+    // (kuna `structmerge flow`) A function the budget does not reach keeps its
+    // first body, so what it stated about its parameters and its return still
+    // holds for a caller redone against it; only a redone function's statement
+    // is forgotten. The merge names more records stale than supersession does,
+    // and a caller that lost an unredone callee's whole statement lost every
+    // parameter type it read from it.
+    let unredone = prog.arch().struct_merge.flows().then(|| {
+        let arch = prog.arch();
+        let keep = |k: &(i32, u64)| !admitted.contains(k);
+        let protos: Vec<_> =
+            arch.kuna_protoorder_types.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
+        let rets: Vec<_> =
+            arch.kuna_callret_types.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
+        (protos, rets)
+    });
     kuna_decomp::kuna_protoorder::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_calleevote::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_callrettype::forget_statements_naming(prog.arch_mut(), &stale);
+    if let Some((protos, rets)) = unredone {
+        prog.arch_mut().kuna_protoorder_types.extend(protos);
+        prog.arch_mut().kuna_callret_types.extend(rets);
+    }
     for &(index, park) in plan {
         let key = vote_key(&targets[index]);
         if !naming.contains(&index) || key.is_some_and(|k| !admitted.contains(&k)) {
