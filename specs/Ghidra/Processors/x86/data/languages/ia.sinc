@@ -1302,6 +1302,33 @@ q_vm64x: "qword ptr "^vMem64x is vMem64x { export vMem64x; }
 q_vm64y: "qword ptr "^vMem64y is vMem64y { export vMem64y; }
 q_vm64z: "qword ptr "^vMem64z is vMem64z { export vMem64z; }
 
+# The parts of a VSIB operand a scatter computes each element's address from: the
+# index register, the scale, the base plus displacement, and the mask that wraps a
+# sum to the address size. An element's address is
+# ((vsibBase + index * vsibScale) & vsibWrap) + segWide. Only EVEX scatters use them. An
+# 8-bit displacement takes the N its VSIB operand already set, since reading
+# evexDisp8N a second time can change N.
+vsibIdxX: is r_m=4; Xmm_vsib	{ export Xmm_vsib; }
+vsibIdxY: is r_m=4; Ymm_vsib	{ export Ymm_vsib; }
+vsibIdxZ: is r_m=4; Zmm_vsib	{ export Zmm_vsib; }
+vsibScale: is r_m=4; ss			{ export *[const]:$(SIZE) ss; }
+
+vsibBase: is addrsize=1 & mod=0 & r_m=4; Base					{ local tmp:$(SIZE) = zext(Base); export tmp; }
+vsibBase: is addrsize=1 & mod=0 & r_m=4; base=5; simm32_32		{ local tmp:$(SIZE) = zext(simm32_32); export tmp; }
+vsibBase: d8 is addrsize=1 & mod=1 & r_m=4; Base; simm8 [ d8 = simm8 << evexDisp8; ]	{ local tmp:$(SIZE) = zext(Base + d8); export tmp; }
+vsibBase: is addrsize=1 & mod=2 & r_m=4; Base; simm32_32		{ local tmp:$(SIZE) = zext(Base + simm32_32); export tmp; }
+@ifdef IA64
+vsibBase: is addrsize=2 & mod=0 & r_m=4; Base64					{ export Base64; }
+vsibBase: is addrsize=2 & mod=0 & r_m=4; base64=5; simm32_64	{ export simm32_64; }
+vsibBase: d8 is addrsize=2 & mod=1 & r_m=4; Base64; simm8 [ d8 = simm8 << evexDisp8; ]	{ local tmp:8 = Base64 + d8; export tmp; }
+vsibBase: is addrsize=2 & mod=2 & r_m=4; Base64; simm32_64		{ local tmp:8 = Base64 + simm32_64; export tmp; }
+@endif
+
+vsibWrap: is addrsize=1		{ export 0xffffffff:$(SIZE); }
+@ifdef IA64
+vsibWrap: is addrsize=2		{ export 0xffffffffffffffff:8; }
+@endif
+
 Reg32_m8:     Rmr32     is mod=3 & Rmr32                     { export Rmr32; }
 Reg32_m8:     m8        is m8                                { local tmp:4 = zext(m8); export tmp; }
 Reg32_m16:    Rmr32     is mod=3 & Rmr32                     { export Rmr32; }
