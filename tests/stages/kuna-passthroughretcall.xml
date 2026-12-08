@@ -1,0 +1,86 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A wrapper that passes a stack argument does not return its callee's
+    result when it is decompiled alone.
+
+        int internal(int argc, char **argv, const char *opts, void *longopts,
+                     int *index, int long_only, int posix);
+        int getopt_long(int argc, char **argv, const char *opts, void *longopts, int *index)
+        { return internal(argc, argv, opts, longopts, index, 0, 0); }
+
+    getopt_long is gcc 11.4 -O2, getopt_long_c the same source under clang 14
+    -O2 (-fno-builtin -fno-stack-protector -fcf-protection=none
+    -fno-asynchronous-unwind-tables -fno-pic), linked -static -nostdlib
+    -Ttext=0x403000 -Tbss=0x405100; only .text is here.  gcc gives `push $0;
+    xor %r9d,%r9d; call internal; pop %rdx; ret` and clang `push %rax; movl
+    $0,(%rsp); xor %r9d,%r9d; call internal; pop %rcx; ret`: the stack
+    argument makes the call no tail jump, so a single-function decompile,
+    which states only tail callees before the function, never learned that
+    internal returns a value, and printed `void getopt_long(...)` with a bare
+    call, while decompile-all printed `return internal(...)`.
+
+    The same wrappers of callees that return nothing stay without the
+    callee's result: quiet is void, some returns without a value on one path
+    and ends in a call of a value-returning function on the other, and fatal
+    ends in a call that does not return (their wrappers pop the pushed 0
+    into rax, which is what they return).
+
+    Stage: P4 return recovery (kuna_passthrough.rs stated_tail_return, option
+    passthrough, on by default) fed by the single-function drive's
+    returned-callee bootstrap (decompile_drive.rs bootstrap_tail_callees).
+    Pass 1 is the default; pass 2 sets passthrough off, where getopt_long is
+    void again.
+-->
+<bytechunk space="ram" offset="0x403000" readonly="true">
+4101f944034c240844890df12000004d85c07403418938488b060fbe120fbe00
+01d04883f90183d8ffc3660f1f4400004989d24889ca488b0e4101f944034c24
+080fbe094101c9410fbe0a4101c944890dab2000004d85c074034189384885d2
+740783059720000001c3660f1f4400008d04fd00000000893d8320000029f8c3
+4889f08b74240883ff037e144101f94101f144890d67200000c3660f1f440000
+488b004883f90183dfff4983f8010fbe0083dfff01c70fbe0201c7ebb30f1f00
+4401cf037c2408893d332000004d85c07411488b060fbe008905222000006690
+f4ebfd0fbe028905142000000f1f4000f4ebfd66662e0f1f8400000000006690
+6a004531c9e8f6feffff5ac30f1f40006a004531c9e816ffffff58c30f1f4000
+6a004531c9e856ffffff58c30f1f40006a004531c9e886ffffff660f1f440000
+893dba1f0000662e0f1f840000000000f4ebfd662e0f1f8400000000000f1f00
+50c70424000000004531c9e890feffff59c3
+</bytechunk>
+<symbol space="ram" offset="0x403000" name="internal"/>
+<symbol space="ram" offset="0x403030" name="quiet"/>
+<symbol space="ram" offset="0x403070" name="count"/>
+<symbol space="ram" offset="0x403080" name="some"/>
+<symbol space="ram" offset="0x4030c0" name="fatal"/>
+<symbol space="ram" offset="0x403100" name="getopt_long"/>
+<symbol space="ram" offset="0x403110" name="getopt_quiet"/>
+<symbol space="ram" offset="0x403120" name="getopt_some"/>
+<symbol space="ram" offset="0x403130" name="getopt_fatal"/>
+<symbol space="ram" offset="0x403140" name="stop"/>
+<symbol space="ram" offset="0x403160" name="getopt_long_c"/>
+</binaryimage>
+<script>
+  <com>lo fu getopt_long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu getopt_long_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu getopt_quiet</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu getopt_some</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu getopt_fatal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option passthrough off</com>
+  <com>lo fu getopt_long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="passthroughretcall #1: the gcc and clang wrappers return internal's result" min="2" max="2">return internal\(a0,a1,a2,a3,a4,0,0\);</stringmatch>
+<stringmatch name="passthroughretcall #2: a void callee, one that returns a value on one path only, and one that does not return give their wrappers no result" min="0" max="0">return (quiet|some|fatal)\(</stringmatch>
+<stringmatch name="passthroughretcall #3: only with passthrough off is getopt_long void" min="1" max="1">void getopt_long\(</stringmatch>
+</decompilertest>

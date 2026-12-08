@@ -148,6 +148,12 @@
 //! `call f; ret` does. The claim yields to a return value the function computes
 //! itself in another storage class ([`returns_own_value`]): `bl f;
 //! vadd.f32 s0,s16,s16; pop {r4,pc}` returns `s0`, not `f`'s leftover `r0`.
+//! A callee with no `protoorder` statement states its return through a
+//! single-function drive, which decompiles each [`returned_calls`] callee
+//! first and keeps only its return value ([`seed_returned_outputs`],
+//! [`Funcdata::kuna_stated_output`]): clang's `push %rax; ...; call f; add
+//! $8,%rsp; ret` returns `f`'s result as `decompile-all` prints it, and the
+//! call keeps the arguments its own site recovers.
 //!
 //! The callees may state different widths at the same register (under
 //! `narrowret`, on a little-endian image). The widest is taken when every
@@ -1331,6 +1337,77 @@ pub(crate) fn producing_call(data: &Funcdata, ret: OpId) -> Option<OpId> {
     preceding_call(data, ret, |o| o.code() == OpCode::CPUI_CALLIND)
 }
 
+/// A callee's stated return value: its storage, width and recovered type.
+pub type ReturnedOutput = (Address, int4, std::rc::Rc<crate::dtype::Datatype>);
+
+/// The return values returned callees state, keyed by `(space index, entry
+/// offset)` like `protoorder` statements.
+pub type ReturnedOutputs = std::collections::HashMap<(int4, kuna_base::types::uintb), std::rc::Rc<ReturnedOutput>>;
+
+/// Copy the return value each callee `data` calls stated as a returned callee
+/// ([`returned_calls`]) onto `data`, for [`stated_tail_return`] alone; a callee
+/// with a `protoorder` statement answers from that.
+pub fn seed_returned_outputs(arch: &crate::architecture::Architecture, data: &mut Funcdata) {
+    if arch.kuna_returned_outputs.is_empty() {
+        return;
+    }
+    let found: Vec<_> = (0..data.num_calls())
+        .filter_map(|i| {
+            let e = data.get_call_specs(i).get_entry_address();
+            let key = (e.get_space()?.get_index(), e.get_offset());
+            (key != (data.get_address().get_space()?.get_index(), data.get_address().get_offset()))
+                .then(|| arch.kuna_returned_outputs.get(&key).map(|o| (key, std::rc::Rc::clone(o))))
+                .flatten()
+        })
+        .collect();
+    for (key, out) in found {
+        data.kuna_set_returned_output(key, out);
+    }
+}
+
+/// The direct calls whose result the RETURNs of the function may hand back as
+/// they stand: each RETURN's [`producing_call`], when no op between the two
+/// touches the register the default model returns an integer in first (x86-64
+/// `rax`: gcc's `call f; pop %rdx; ret` drops the stack argument through the
+/// pair's other half). Empty when a RETURN has no such call, unless
+/// `mixedtailret` lets a RETURN return its own value beside one. These are the
+/// callees whose recovered return [`stated_tail_return`] reads, which asks of
+/// the storage each one states again; asked of the raw p-code, before the
+/// pipeline.
+pub(crate) fn returned_calls(data: &Funcdata) -> Vec<OpId> {
+    let Some(model) = data.get_arch().default_fp() else { return Vec::new() };
+    let Some((space, base, size)) = model.output().get_entry().iter().find_map(|e| {
+        (e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL && e.get_space().get_type() == spacetype::IPTR_PROCESSOR)
+            .then(|| (e.get_space().get_index(), e.get_base(), e.get_size().max(0) as u64))
+    }) else {
+        return Vec::new();
+    };
+    let returns_in = |v: &Varnode| {
+        v.get_space().get_index() == space
+            && v.get_offset() < base + size
+            && base < v.get_offset().wrapping_add(v.get_size().max(0) as u64)
+    };
+    let rets: Vec<OpId> = data
+        .obank()
+        .iter_all()
+        .map(|(_, op)| op)
+        .filter(|&op| data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN && o.get_halt_type() == 0))
+        .collect();
+    let mut calls = Vec::new();
+    for r in rets {
+        let call = producing_call(data, r)
+            .filter(|&c| data.obank().get(c).is_some_and(|o| o.code() == OpCode::CPUI_CALL))
+            .filter(|&c| !touched_between(data, c, r, &returns_in));
+        match call {
+            Some(c) if !calls.contains(&c) => calls.push(c),
+            Some(_) => {}
+            None if data.get_arch().mixed_tail_ret => {}
+            None => return Vec::new(),
+        }
+    }
+    calls
+}
+
 fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp) -> bool) -> Option<OpId> {
     let mut cur = data.op_previous_op(ret);
     let mut bl = data.obank().get(ret)?.get_parent()?;
@@ -1417,7 +1494,7 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
         if fc.proto().is_output_locked() || !fc.is_output_active() {
             return None;
         }
-        let (addr, size, ct) = data.kuna_protoorder_types(fc.get_entry_address())?.output.clone()?;
+        let (addr, size, ct) = data.kuna_stated_output(fc.get_entry_address())?.clone();
         float |= ct.get_metatype() == crate::dtype::type_metatype::TYPE_FLOAT;
         let zero_extended = narrow_tails
             && fc.get_entry_address().get_space().is_some_and(|sp| {
@@ -1479,16 +1556,19 @@ fn narrowest_tail_width(data: &Funcdata, addr: &Address, widths: &[(int4, bool)]
 /// read or write a byte of `pieces`? An injected no-op ([`is_injected_noop`])
 /// moves nothing. A path the walk cannot follow back to `call` answers `true`.
 fn touched_after(data: &Funcdata, call: OpId, ret: OpId, pieces: &[(Address, int4)]) -> bool {
-    let hits = |v: Option<VarnodeId>| {
-        v.and_then(|v| data.vbank().get(v)).is_some_and(|v| {
-            let (voff, vend) = (v.get_offset(), v.get_offset().wrapping_add(v.get_size().max(0) as u64));
-            pieces.iter().any(|(a, s)| {
-                a.get_space().is_some_and(|sp| sp.get_index() == v.get_space().get_index())
-                    && a.get_offset() < vend
-                    && voff < a.get_offset().wrapping_add((*s).max(0) as u64)
-            })
+    touched_between(data, call, ret, &|v: &Varnode| {
+        let (voff, vend) = (v.get_offset(), v.get_offset().wrapping_add(v.get_size().max(0) as u64));
+        pieces.iter().any(|(a, s)| {
+            a.get_space().is_some_and(|sp| sp.get_index() == v.get_space().get_index())
+                && a.get_offset() < vend
+                && voff < a.get_offset().wrapping_add((*s).max(0) as u64)
         })
-    };
+    })
+}
+
+/// [`touched_after`] for the Varnodes `touches` picks.
+fn touched_between(data: &Funcdata, call: OpId, ret: OpId, touches: &dyn Fn(&Varnode) -> bool) -> bool {
+    let hits = |v: Option<VarnodeId>| v.and_then(|v| data.vbank().get(v)).is_some_and(touches);
     let Some(mut bl) = data.obank().get(ret).and_then(|o| o.get_parent()) else { return true };
     let mut cur = data.op_previous_op(ret);
     for _ in 0..RETURN_WALK_BLOCKS {
@@ -1778,7 +1858,7 @@ pub fn tail_return_type(data: &Funcdata, op: OpId, size: int4) -> Option<std::rc
         return None;
     }
     let fc = (0..data.num_calls()).map(|i| data.get_call_specs(i)).find(|fc| fc.get_op() == op)?;
-    let (_, osize, ct) = data.kuna_protoorder_types(fc.get_entry_address())?.output.as_ref()?;
+    let (_, osize, ct) = data.kuna_stated_output(fc.get_entry_address())?;
     (*osize == size && ct.get_size() == size).then(|| std::rc::Rc::clone(ct))
 }
 

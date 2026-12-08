@@ -1536,3 +1536,9 @@ indirect transfer.
 `kuna-mips-exception-pc-n32.xml` recovers a local continuation when both
 saved PCs contain its canonical sign-extended N32 address and the exception
 level is unknown. A zero-extended PC with the same low word stays indirect.
+
+`kuna-passthroughretcall.xml` checks gcc and clang -O2 x86-64 forwarders whose
+stack argument makes the call no tail jump: a single-function decompile
+returns `internal`'s result, while the same wrappers of a void callee, of one
+that returns a value on one path only and of one that does not return get no
+result. Under `option passthrough off` `getopt_long` is void.
