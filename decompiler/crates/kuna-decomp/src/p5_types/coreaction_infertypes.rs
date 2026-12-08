@@ -1016,6 +1016,15 @@ fn propagate_type(
         | OpCode::CPUI_INT_NOTEQUAL
         | OpCode::CPUI_INT_LESS
         | OpCode::CPUI_INT_LESSEQUAL => {
+            // (kuna `framepointee`) Between a frame address and other storage a
+            // compare says only that both are addresses: hand back a bare pointer.
+            if inslot != -1
+                && outslot != -1
+                && !invn_is_spacebase
+                && crate::kuna_framepointee::compare_crosses_frame(data, &alttype, invn, outvn)
+            {
+                return spacebase_pointer(data, alttype.get_size());
+            }
             propagate_across_compare(data, alttype, invn_is_spacebase, outvn, inslot, outslot)
         }
         // TypeOpIntSless / TypeOpIntSlessEqual override `propagateType` with a
@@ -1036,7 +1045,14 @@ fn propagate_type(
             Some(alttype)
         }
         // TypeOpIntAdd: pointer add / constant-folded int (typeop.cc:1183).
-        OpCode::CPUI_INT_ADD => propagate_int_add(data, alttype, op, outvn, inslot, outslot),
+        OpCode::CPUI_INT_ADD => {
+            let newtype = propagate_int_add(data, Rc::clone(&alttype), op, outvn, inslot, outslot);
+            // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+            if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
+                return spacebase_pointer(data, alttype.get_size());
+            }
+            newtype
+        }
         // TypeOpLoad / TypeOpStore: propagate the pointed-to type through the
         // pointer's `*T` <-> the loaded/stored `T` (typeop.cc:488, 559).
         OpCode::CPUI_LOAD => {
@@ -1096,7 +1112,12 @@ fn propagate_type(
             if inslot == -1 {
                 None // Don't propagate pointer types this direction
             } else {
-                propagate_add_in2_out(data, alttype, op, inslot)
+                let newtype = propagate_add_in2_out(data, Rc::clone(&alttype), op, inslot);
+                // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+                if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
+                    return spacebase_pointer(data, alttype.get_size());
+                }
+                newtype
             }
         }
         OpCode::CPUI_PTRSUB => {
@@ -2117,6 +2138,7 @@ pub fn run_infer_types(data: &mut Funcdata) -> bool {
     data.apply_type_recommendations();
     crate::kuna_stablenames::lock_retyped(data);
     crate::kuna_charbyte::begin(data);
+    crate::kuna_framepointee::memo_run(true); // (kuna `framepointee`)
     build_localtypes(data);
     propagate_all(data);
     // (kuna `charbyte`) re-seed the bytes a `char *` reached and propagate again.
@@ -2127,6 +2149,7 @@ pub fn run_infer_types(data: &mut Funcdata) -> bool {
         propagate_all(data);
         crate::kuna_charbyte::keep_or_restore(data, upstream);
     }
+    crate::kuna_framepointee::memo_run(false);
     write_back(data)
 }
 
