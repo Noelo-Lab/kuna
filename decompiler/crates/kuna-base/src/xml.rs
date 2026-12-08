@@ -2456,7 +2456,8 @@ mod tests {
         // and kuna-passthroughstrstack-arm / ARM stack arguments stored from registers count
         // and kuna-returnfilledslot-arm / a frame slot a call fills is a computed return
         // and kuna-passthroughstrstack-ppc / a PowerPC local's store is no stack argument of a short callee
-        assert_eq!(count, 1083, "corpus file count drifted");
+        // and kuna-x86-evex-scatter-store / a scatter stores each selected element at its own address
+        assert_eq!(count, 1084, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
