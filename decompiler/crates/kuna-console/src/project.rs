@@ -169,9 +169,12 @@ impl FuncResult {
 /// Workers carry facts without applying them to an incomplete shard. Calls are
 /// consumed, so a second reconciliation changes nothing. A recorded site that
 /// no longer matches the text leaves only that argument uncast; every
-/// successful result still supplies the declarations it printed.
+/// successful result still supplies the declarations it printed. A named
+/// global the functions read at two types is reconciled first
+/// ([`crate::kuna_globaltypes`]), which moves the calls' recorded sites with it.
 pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
     use kuna_decomp::kuna_pointerargs;
+    crate::kuna_globaltypes::reconcile(results);
     if !results.iter().any(|r| r.pointerargs.as_ref().is_some_and(|r| !r.calls.is_empty())) {
         return;
     }
@@ -2242,6 +2245,102 @@ mod tests {
         assert!(declarations.contains("float dat_5000"), "{declarations}");
     }
 
+    /// `mode` is a `short` to `quarter` and an `unsigned short` to `scaled` and
+    /// `set_mode`: the header declares it `unsigned short`, and `quarter` reads
+    /// the same bytes as a `short`. Its pointer-argument sites move with the text.
+    #[test]
+    fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
+        use kuna_decomp::kuna_pointerargs::{Call, Name, Position, Record};
+        let global = |ty: &str| super::GlobalInfo {
+            address: 0x5000,
+            name: "mode".into(),
+            declaration: format!("{ty} mode"),
+            size: 2,
+            unknown: false,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+        };
+        let at = |line, column| Name { text: "mode".into(), position: Position { line, column } };
+        let call = |column, expression: &str| Call {
+            callee: ("ram".into(), 0x4000),
+            index: 0,
+            storage: (("register".into(), 0x38), 8),
+            actual: "long *".into(),
+            position: Position { line: 3, column },
+            expression: expression.into(),
+        };
+        let function = |address: u64, code: &str, ty: &str, names: Vec<Name>, calls: Vec<Call>| {
+            let mut r = streamed("void f(void);", "long");
+            r.address = address;
+            r.code = Some(code.into());
+            r.globals = vec![global(ty)];
+            r.pointerargs = Some(Record { entry: ("ram".into(), address), parameters: vec![], calls, names });
+            r
+        };
+        let quarter = function(
+            0x1000,
+            "int quarter(void)\n{\n  sink(mode,&v1);\n  return mode / 4 + mode;\n}",
+            "short",
+            vec![at(3, 7), at(4, 9), at(4, 20)],
+            vec![call(7, "mode"), call(12, "&v1")],
+        );
+        let scaled = function(0x2000, "unsigned int scaled(void)\n{\n  return mode >> 2;\n}", "unsigned short", vec![at(3, 9)], vec![]);
+        let set = function(0x3000, "void set_mode(unsigned short a0)\n{\n  mode = a0;\n}", "unsigned short", vec![at(3, 2)], vec![]);
+        let mut results = vec![quarter, scaled.clone(), set.clone()];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("int quarter(void)\n{\n  sink((*(short *)&mode),&v1);\n  return (*(short *)&mode) / 4 + (*(short *)&mode);\n}")
+        );
+        let record = results[0].pointerargs.as_ref().unwrap();
+        assert_eq!((record.calls[0].position.column, record.calls[0].expression.as_str()), (7, "(*(short *)&mode)"));
+        assert_eq!((record.calls[1].position.column, record.calls[1].expression.as_str()), (25, "&v1"));
+        assert_eq!(results[1].code, scaled.code);
+        assert_eq!(results[2].code, set.code);
+        assert!(results.iter().all(|r| r.globals == vec![global("unsigned short")]));
+        assert_eq!(global_declarations(&results), "extern unsigned short mode;\n");
+        let once = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert!(results.iter().zip(&once).all(|(a, b)| a.code == b.code), "a second pass changes nothing");
+    }
+
+    /// A global is left undeclared, and no text changes, when a function uses
+    /// it at two types or a recorded site no longer spells its name.
+    #[test]
+    fn a_global_that_cannot_be_cast_everywhere_is_left_undeclared() {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let global = |ty: &str| super::GlobalInfo {
+            address: 0x5000,
+            name: "mode".into(),
+            declaration: format!("{ty} mode"),
+            size: 2,
+            unknown: false,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+        };
+        let function = |code: &str, types: &[&str], column| {
+            let mut r = streamed("void f(void);", "long");
+            r.code = Some(code.into());
+            r.globals = types.iter().map(|ty| global(ty)).collect();
+            let names = vec![Name { text: "mode".into(), position: Position { line: 1, column } }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r
+        };
+        for results in [
+            vec![function("x = mode;", &["short", "unsigned short"], 4), function("y = mode;", &["unsigned short"], 4)],
+            vec![function("x = mode;", &["short"], 3), function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
+        ] {
+            let mut after = results.clone();
+            crate::kuna_globaltypes::reconcile(&mut after);
+            assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
+            assert!(global_declarations(&after).contains("read at two types"));
+        }
+    }
+
     #[test]
     fn overlapping_direct_globals_are_not_split_into_two_objects() {
         let global = |address: u64, ty: &str, size: i64, direct: bool| super::GlobalInfo {
@@ -2616,6 +2715,7 @@ mod tests {
             entry: ("ram".into(), 0x1000),
             parameters: vec![Some(Parameter { storage: storage.clone(), spelling: "unsigned char *".into() })],
             calls: vec![],
+            names: vec![],
         });
         let mut caller = streamed("long caller(void);", "long");
         caller.code = Some("sink(&v1);".into());
@@ -2625,6 +2725,7 @@ mod tests {
                 callee: ("ram".into(), 0x1000), index: 0, storage, actual: "long *".into(),
                 position: Position { line: 1, column: 5 }, expression: "&v1".into(),
             }],
+            names: vec![],
         });
         for failed in [false, true] {
             let mut results = vec![caller.clone(), callee.clone()];

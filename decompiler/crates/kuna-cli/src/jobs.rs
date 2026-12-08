@@ -2268,6 +2268,10 @@ mod tests {
                 position: kuna_decomp::kuna_pointerargs::Position { line: 3, column: 7 },
                 expression: "&v1".into(),
             }],
+            names: vec![kuna_decomp::kuna_pointerargs::Name {
+                text: "mode".into(),
+                position: kuna_decomp::kuna_pointerargs::Position { line: 4, column: 2 },
+            }],
         });
         let warning = |address, text: &str, line| {
             kuna_decomp::kuna_functionwarnings::Warning { address, text: text.into(), line }
@@ -2333,7 +2337,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_fourteen_wire_layout() {
+    fn result_encoding_matches_the_version_fifteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2365,7 +2369,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES14\x01\x5d\0\0\0".as_slice(),
+            b"KUNAJOBRES15\x01\x5d\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2441,6 +2445,7 @@ mod tests {
                 spelling: "unsigned char *".into(),
             })],
             calls: Vec::new(),
+            names: Vec::new(),
         };
         for (before, warnings, records) in [
             (None, vec![at.clone(), shell.clone()], [at_bytes.as_slice(), &shell_bytes]),

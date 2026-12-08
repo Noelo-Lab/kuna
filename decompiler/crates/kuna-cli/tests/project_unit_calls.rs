@@ -198,3 +198,40 @@ fn an_export_that_calls_imports_through_their_got_slots_compiles() {
         );
     }
 }
+
+/// A global two functions read at two types is declared once, at the type
+/// most of them use, and a function that used the other one reads the same
+/// bytes at its own type. `twotype_global_x86_64`'s `mode` is a `short` to
+/// `quarter`, which divides it, and an `unsigned short` to `scaled` and
+/// `set_mode`: without this the header declared no `mode` at all.
+#[test]
+fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs: skipping (no `cc`)");
+        return;
+    }
+    let fixture = "twotype_global_x86_64";
+    let dir = export(fixture);
+    let c = dir.join(format!("{fixture}.c"));
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(&c).unwrap();
+    assert!(header.lines().any(|line| line == "extern unsigned short mode;"), "{fixture}'s header:\n{header}");
+    assert!(!header.contains("read at two types"), "{fixture}'s header:\n{header}");
+    let quarter = body.split("// Function: ").find(|f| f.starts_with("quarter")).unwrap_or_default();
+    assert!(quarter.contains("(*(short *)&mode)"), "quarter reads mode as a short:\n{body}");
+    assert!(!quarter.replace("(*(short *)&mode)", "").contains("mode"), "every read is cast:\n{body}");
+    for standard in ["-std=c11", "-std=c2x"] {
+        let out = Command::new("cc")
+            .args([standard, "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "{fixture}'s export failed cc {standard}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

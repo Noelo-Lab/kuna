@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES14";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES15";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -694,6 +694,12 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
         put_u64(out, call.position.column as u64);
         put_str(out, &call.expression);
     }
+    put_u32(out, record.names.len() as u32);
+    for name in &record.names {
+        put_str(out, &name.text);
+        put_u64(out, name.position.line as u64);
+        put_u64(out, name.position.column as u64);
+    }
 }
 
 fn put_warnings(out: &mut Vec<u8>, warnings: &[kuna_decomp::kuna_functionwarnings::Warning]) {
@@ -732,7 +738,7 @@ fn read_storage(r: &mut Reader<'_>) -> Option<kuna_decomp::kuna_pointerargs::Sto
 }
 
 fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_pointerargs::Record>> {
-    use kuna_decomp::kuna_pointerargs::{Call, Parameter, Position, Record};
+    use kuna_decomp::kuna_pointerargs::{Call, Name, Parameter, Position, Record};
     match r.u8()? { 0 => return Some(None), 1 => {}, _ => return None }
     let entry = read_entry(r)?;
     let n = r.u32()? as usize;
@@ -754,5 +760,13 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             expression: r.string()?,
         });
     }
-    Some(Some(Record { entry, parameters, calls }))
+    let n = r.u32()? as usize;
+    let mut names = r.sized(n);
+    for _ in 0..n {
+        names.push(Name {
+            text: r.string()?,
+            position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
+        });
+    }
+    Some(Some(Record { entry, parameters, calls, names }))
 }
