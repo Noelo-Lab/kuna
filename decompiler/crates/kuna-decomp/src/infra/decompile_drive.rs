@@ -1944,9 +1944,11 @@ const MAX_TAIL_CALLEE_INSTRUCTIONS: u32 = 512;
 /// call rather than a jump (`call f; add $8,%rsp; ret`), which `passthrough`
 /// returns the way it returns a tail call's; of such a callee only the return
 /// value is stated, for `passthrough` alone (inert under `passthrough off`),
-/// and its arguments stay the call site's own.  At most [`MAX_TAIL_CONTRACTS`]
-/// callees of at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`] instructions are tried,
-/// tail callees first.  Inert under `protoorder off`.
+/// and its arguments stay the call site's own.  Not on a raw Thumb image, where
+/// a caller that reads the value decides the wrapper's return instead
+/// ([`with_caller_return_types`]).  At most [`MAX_TAIL_CONTRACTS`] callees of
+/// at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`] instructions are tried, tail
+/// callees first.  Inert under `protoorder off`.
 fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
     if !arch.protoorder.is_on() || root.num_calls() == 0 {
         return;
@@ -1982,7 +1984,7 @@ fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
     let feeders = eligible_callees(arch, feeders, root.get_address());
     tried.extend(feeders.iter().cloned());
     let used = used + state_contracts(arch, feeders, MAX_TAIL_CONTRACTS.saturating_sub(used));
-    if !arch.pass_through {
+    if !arch.pass_through || !arch.kuna_raw_thumb_call_returns.is_empty() {
         return;
     }
     let returned: Vec<Address> = crate::p4_calls::kuna_passthrough::returned_calls(root)

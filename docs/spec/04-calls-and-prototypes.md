@@ -7862,7 +7862,11 @@ touches only the pair's high half). It keeps only that callee's output
 (`Architecture::kuna_returned_outputs`, read through
 `Funcdata::kuna_stated_output` by the passthrough return claim, *The tail
 call's result* below), not its inputs or types, so the call site recovers its
-arguments exactly as before. A callee recovered `void`, one that returns a value
+arguments exactly as before. A raw Thumb image skips these callees: there a
+caller that reads the return register decides whether a wrapper returns
+(`with_caller_return_types`), which bounds each callee by its declared extent
+and declines one whose directives cannot be replayed alone, and `decompile-all`
+of a raw image has no callee-first order to state one either. A callee recovered `void`, one that returns a value
 on some paths only and one that ends in a call that does not return state no
 output, and the function stays `void`. A `void` function whose last act calls a
 value-returning callee gains that value, as it already did in `decompile-all`.
