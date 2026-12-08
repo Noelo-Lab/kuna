@@ -9392,9 +9392,9 @@ callee whose declared prototype fixes every argument and a call with an entry
 before the candidate the positional rules drop keep upstream's answer. With the
 option off, upstream's refusal applies.
 
-### (kuna) `varargsave` — the System V variadic register-save prologue
+### (kuna) `varargsave` — the System V and AAPCS64 variadic register-save prologues
 
-(kuna) `varargsave` (default on, x86-64 System V only,
+(kuna) `varargsave` (default on, x86-64 System V and non-Apple AArch64 only,
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargsave.rs (fold)`) folds
 the prologue a variadic function that calls `va_start` opens with. The callee
 stores the argument registers a caller may have filled past the named
@@ -9448,6 +9448,35 @@ is not recognised. `protoorder` still declines a variadic recovered prototype
 (`Decline::Variadic`), so callers recover their own arguments to such a
 function. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
+
+On AArch64 (AAPCS64, `kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
+language whose image is not Apple's) the prologue has no guard. `va_start`
+stores the incoming general registers from the first unnamed one to `x7` into
+slots that end at the entry stack pointer (`__gr_top`), `x(k)` at
+`-8*(8-k)`, and, unless the function passes no floating-point argument, the
+vector registers from the first unnamed one to `q7` into 16-byte slots that
+end where the general area, rounded up to 16 bytes, begins (`__vr_top`), `q(j)`
+at `__vr_top - 16*(8-j)`, as one 16-byte store or two 8-byte halves (gcc
+stores halves when it addresses the slot through another register, as jansson's
+`error_set` does): gcc's `report(int tag, const char *fmt, ...)` stores
+`x2`..`x7` at `-0x30`..`-0x8` and `q0`..`q7` at `-0xb0`..`-0x40`. The stores are
+looked for in the entry block and the straight line of blocks after it, and
+both runs must be contiguous and end at `x7` and `q7`. gcc adds an immediate to
+the stack pointer through a temporary it copied the immediate into, so here the
+frame walk also takes a constant through a copy or an extension
+(`copied_constant`). The fold is refused when a load reads a saved slot, or a
+pointer into a saved slot or at either area's top (the entry stack pointer, or
+`__vr_top`) is put to any use but a store into a frame slot outside the areas,
+the `va_list` field it fills (an inline `va_arg` adds `__gr_offs` to `__gr_top`
+and loads through the sum); a call or a return may take a top the body stored
+into such a field, which a register still holds when the first heritage pass
+lists their trial inputs; and the fold is refused when the stack pointer is
+realigned. When it
+matches, the save stores are destroyed, so the unnamed general and vector
+registers are not parameters, and the prototype ends in `...`:
+`int report(int a0,unsigned char *a1,...)` where it printed eight parameters,
+whose callers then failed with too many or too few arguments. Apple's arm64
+ABI passes variadic arguments on the stack, so its images are left alone.
 
 ### (kuna) A Windows x64 argument register spilled to its home slot (`kuna_homespill.rs`)
 

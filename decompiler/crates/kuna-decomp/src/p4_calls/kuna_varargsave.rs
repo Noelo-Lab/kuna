@@ -59,9 +59,24 @@
 //! so `al`, the `xmm` registers and the unnamed general registers are not
 //! parameters. [`mark_variadic`] gives the recovered prototype its `...`.
 //!
-//! x86-64 System V only (`VarargFloats::VectorCount`): Windows x64 spills its
-//! four argument registers to the caller's home area without an `al` test, and
-//! no other target has this prologue.
+//! x86-64 System V (`VarargFloats::VectorCount`) and AArch64: Windows x64
+//! spills its four argument registers to the caller's home area without an
+//! `al` test, and Apple's arm64 ABI passes variadic arguments on the stack.
+//!
+//! AArch64 (AAPCS64, [`fold_aapcs64`]) has no guard: `va_start` stores the
+//! incoming general registers from the first unnamed one to `x7` into slots
+//! that end at the entry stack pointer (`__gr_top`), `x(k)` at `-8 * (8 - k)`,
+//! and, unless the function passes no floating-point argument, the vector
+//! registers from the first unnamed one to `q7` into 16-byte slots that end
+//! where the general area, rounded up to 16 bytes, begins (`__vr_top`), each
+//! as one 16-byte store or two 8-byte halves. The fold destroys those stores. It is refused when a load reads a saved slot,
+//! and when a pointer into a saved slot or at either area's top is put to any
+//! use but a store into a frame slot outside the areas, the `va_list` field it
+//! fills: an inline `va_arg` adds `__gr_offs` to `__gr_top`. A call or a
+//! return may take a top the body stored into such a field as an input, since
+//! a register still holds it when their trial inputs are listed. gcc moves an
+//! immediate into a temporary before it adds it to the stack pointer, so
+//! [`frame`] follows such copies here. Apple images are left alone.
 
 use std::collections::{HashMap, HashSet};
 
@@ -105,11 +120,13 @@ struct Plan {
 /// Fold the prologue of `fd` when it matches; called once, right after the
 /// first heritage pass.
 pub(crate) fn fold(fd: &mut Funcdata) -> bool {
-    if fd.get_heritage_pass() != 1
-        || !fd.get_arch().vararg_save
-        || fd.get_arch().vararg_floats != VarargFloats::VectorCount
-        || fd.kuna_vararg_save
-    {
+    if fd.get_heritage_pass() != 1 || !fd.get_arch().vararg_save || fd.kuna_vararg_save {
+        return false;
+    }
+    if fd.get_arch().vararg_save_aapcs64 {
+        return fold_aapcs64(fd);
+    }
+    if fd.get_arch().vararg_floats != VarargFloats::VectorCount {
         return false;
     }
     let Some(plan) = find(fd) else { return false };
@@ -119,6 +136,19 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
         return false;
     }
     for op in plan.gp_stores {
+        if fd.obank().get(op).is_some_and(|o| o.get_parent().is_some()) {
+            fd.op_destroy(op);
+        }
+    }
+    fd.kuna_vararg_save = true;
+    true
+}
+
+/// AArch64 (AAPCS64): destroy the stores of the incoming general registers
+/// from the first unnamed one to `x7` and of `q0`..`q7` to their save areas.
+fn fold_aapcs64(fd: &mut Funcdata) -> bool {
+    let Some(stores) = find_aapcs64(fd) else { return false };
+    for op in stores {
         if fd.obank().get(op).is_some_and(|o| o.get_parent().is_some()) {
             fd.op_destroy(op);
         }
@@ -309,6 +339,35 @@ struct Frame {
 }
 
 fn frame(fd: &Funcdata, sp: VarnodeId) -> Option<Frame> {
+    frame_with(fd, sp, constant)
+}
+
+/// A constant, also one an AArch64 instruction moves into a temporary first
+/// (`add x9, sp, #0x20` adds a copied immediate before constants propagate).
+fn copied_constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
+    let mut vn = vn;
+    for _ in 0..4 {
+        if let Some(c) = constant(fd, vn) {
+            return Some(c);
+        }
+        let o = def(fd, vn)?;
+        if !matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT) {
+            return None;
+        }
+        let input = o.get_in(0)?;
+        if o.code() == OpCode::CPUI_INT_SEXT {
+            let (from, to) = (fd.vbank().get(input)?.get_size(), fd.vbank().get(o.get_out()?)?.get_size());
+            let c = constant(fd, input)?;
+            let bits = 8 * from as u32;
+            let signed = ((c << (64 - bits)) as i64) >> (64 - bits);
+            return (to <= 8).then_some(signed as u64);
+        }
+        vn = input;
+    }
+    None
+}
+
+fn frame_with(fd: &Funcdata, sp: VarnodeId, constant: fn(&Funcdata, VarnodeId) -> Option<u64>) -> Option<Frame> {
     let mut values: HashMap<VarnodeId, Offsets> = HashMap::new();
     values.insert(
         sp,
@@ -605,6 +664,177 @@ fn find(fd: &Funcdata) -> Option<Plan> {
         edge: blocks.block(candidate).get_out_index(save_block),
         gp_stores: gp_saves.into_iter().map(|(_, op)| op).collect(),
     })
+}
+
+/// The AAPCS64 argument registers, general and vector, in order.
+const AAPCS_GP: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
+const AAPCS_VR: [&str; 8] = ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
+
+/// The AAPCS64 save stores: `x(n)`..`x7` at `-8 * (8 - k)` from the entry
+/// stack pointer, so the general area ends at it (`__gr_top`), and, when
+/// present, `q(m)`..`q7` at `vr_top - 16 * (8 - j)`, where `vr_top` is
+/// the general area's size below it, rounded up to 16 (`__vr_top`). They lie
+/// in the entry block or the straight line of blocks after it.
+fn find_aapcs64(fd: &Funcdata) -> Option<Vec<OpId>> {
+    let gp: Vec<Reg> = AAPCS_GP.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
+    let vr: Vec<Reg> = AAPCS_VR.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
+    let stack = fd.get_arch().manage().get_stack_space()?.clone();
+    let sp = fd.find_spacebase_input(&stack)?;
+    if fd.vbank().get(sp)?.get_size() != 8 {
+        return None;
+    }
+    let fr = frame_with(fd, sp, copied_constant)?;
+    let mut gp_saves: Vec<(u32, OpId)> = Vec::new();
+    let mut vr_parts: Vec<(u32, i64, i64, OpId)> = Vec::new();
+    for block in entry_line(fd) {
+        for op in fd.bb_ops(block) {
+            let Some((addr, reg)) = store_of_incoming(fd, op) else {
+                continue;
+            };
+            let Some(at) = fr.values.get(&addr).and_then(|a| a.single()) else {
+                continue;
+            };
+            if let Some(k) = gp.iter().position(|r| is_reg(fd, reg, r)) {
+                if at == -8 * (8 - k as i64) {
+                    gp_saves.push((k as u32, op));
+                }
+            } else if let Some((j, size)) = vector_part(fd, reg, &vr) {
+                vr_parts.push((j, size, at, op));
+            }
+        }
+    }
+    gp_saves.sort_unstable();
+    gp_saves.dedup_by_key(|&mut (k, _)| k);
+    let first = gp_saves.first()?.0;
+    if gp_saves.last()?.0 != 7 || !contiguous(gp_saves.iter().map(|&(k, _)| k)) {
+        return None;
+    }
+    let vr_top = -((8 * (8 - first as i64) + 15) / 16 * 16);
+    let slot = |j: u32| vr_top - 16 * (8 - j as i64);
+    vr_parts.retain(|&(j, size, at, _)| at == slot(j) || (size == 8 && at == slot(j) + 8));
+    let mut vr_saved: Vec<u32> = Vec::new();
+    for j in 0..8u32 {
+        let mut covered: Vec<(i64, i64)> = vr_parts
+            .iter()
+            .filter(|&&(k, _, _, _)| k == j)
+            .map(|&(_, size, at, _)| (at, size))
+            .collect();
+        covered.sort_unstable();
+        covered.dedup();
+        if covered == [(slot(j), 16)] || covered == [(slot(j), 8), (slot(j) + 8, 8)] {
+            vr_saved.push(j);
+        }
+    }
+    if vr_saved.last().is_some_and(|&j| j != 7) || !contiguous(vr_saved.iter().copied()) {
+        return None;
+    }
+    vr_parts.retain(|&(j, _, _, _)| vr_saved.contains(&j));
+    let mut saved: Vec<(i64, i64)> = gp_saves.iter().map(|&(k, _)| (-8 * (8 - k as i64), -8 * (7 - k as i64))).collect();
+    saved.extend(vr_saved.iter().map(|&j| (slot(j), slot(j) + 16)));
+    let tops = [0, vr_top];
+    if aapcs64_body_reads(fd, &fr, sp, &saved, &tops) {
+        return None;
+    }
+    let mut stores: Vec<OpId> = gp_saves.into_iter().map(|(_, op)| op).collect();
+    stores.extend(vr_parts.into_iter().map(|(_, _, _, op)| op));
+    Some(stores)
+}
+
+/// The vector argument register `vn` is, whole or one 8-byte half of it (gcc
+/// stores `q0` as two halves when it addresses the slot through another
+/// register), and the bytes it holds.
+fn vector_part(fd: &Funcdata, vn: VarnodeId, vr: &[Reg]) -> Option<(u32, i64)> {
+    let v = fd.vbank().get(vn)?;
+    let (space, offset, size) = (v.get_space().get_index() as usize, v.get_offset(), v.get_size());
+    if size != 16 && size != 8 {
+        return None;
+    }
+    let j = vr.iter().position(|r| {
+        r.space == space && offset >= r.offset && offset + size as u64 <= r.offset + r.size as u64
+    })?;
+    Some((j as u32, size as i64))
+}
+
+/// The entry block and the blocks that follow it in a straight line.
+fn entry_line(fd: &Funcdata) -> Vec<BlockId> {
+    let blocks = fd.bblocks_ref();
+    if fd.bblocks_get_size() == 0 {
+        return Vec::new();
+    }
+    let mut cur = fd.bblocks_get_block(0);
+    let mut line = vec![cur];
+    while blocks.block(cur).size_out() == 1 && line.len() < 8 {
+        let next = blocks.block(cur).get_out(0);
+        if blocks.block(next).size_in() != 1 || line.contains(&next) {
+            break;
+        }
+        line.push(next);
+        cur = next;
+    }
+    line
+}
+
+/// Does the body read the AAPCS64 save areas itself? A load overlapping a
+/// saved slot does, and so does a pointer into a saved slot or at an area's
+/// top (`tops`: `__gr_top`, the entry stack pointer, and `__vr_top`) put to
+/// any use but a store into a frame slot outside the areas, the `va_list`
+/// field it fills: an inline `va_arg` adds `__gr_offs` to `__gr_top`. A call
+/// or a return may also take a top the body stored into such a field, as a
+/// register that still holds it: the callee reads through it what the
+/// `va_list` gives it, and a return reads nothing. A realigned stack pointer
+/// refuses the fold, as for System V.
+fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i64)], tops: &[i64]) -> bool {
+    let sp_addr = fd.vbank().get(sp).map(|v| v.get_addr().clone());
+    let field_of = |o: &crate::op::PcodeOp| o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single());
+    let stored_tops: Vec<i64> = fr
+        .uses
+        .iter()
+        .filter_map(|&(vn, op, slot)| {
+            let o = fd.obank().get(op)?;
+            let top = fr.values[&vn].single().filter(|t| tops.contains(t))?;
+            (o.code() == OpCode::CPUI_STORE && slot == 2 && field_of(o).is_some_and(|f| !overlaps(f, 8, saved)))
+                .then_some(top)
+        })
+        .collect();
+    for &(vn, op, slot) in &fr.uses {
+        let Some(o) = fd.obank().get(op) else {
+            continue;
+        };
+        let offsets = &fr.values[&vn];
+        let pointed = offsets.at.iter().any(|&a| overlaps(a, 1, saved) || tops.contains(&a)) || offsets.wide;
+        match (o.code(), slot) {
+            (OpCode::CPUI_STORE, 1) => continue,
+            (OpCode::CPUI_STORE, 2) => {
+                let field = o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single());
+                if field.is_some_and(|f| !overlaps(f, 8, saved)) || !pointed {
+                    continue;
+                }
+                return true;
+            }
+            (OpCode::CPUI_LOAD, 1) => {
+                let size = o.get_out().and_then(|v| fd.vbank().get(v)).map_or(1, |v| v.get_size()) as i64;
+                if offsets.wide || offsets.at.iter().any(|&a| overlaps(a, size, saved)) {
+                    return true;
+                }
+                continue;
+            }
+            (OpCode::CPUI_INT_AND, _)
+                if o.get_out().and_then(|v| fd.vbank().get(v)).map(|v| v.get_addr().clone()) == sp_addr =>
+            {
+                return true;
+            }
+            (OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN, 1..)
+                if offsets.single().is_some_and(|t| stored_tops.contains(&t)) =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        if pointed && carries_pointer(fd, o) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6699,
-    6699
+    6705,
+    6705
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6589,6 +6589,12 @@
     "data:varargsave #5: dsum indexes its save area itself and is not folded",
     "data:varargsave #6: with the option off report takes fourteen parameters",
     "data:varargsave #7: the al test prints only in dsum and with the option off",
+    "data:varargsave-a64 #1: report is variadic after its two named parameters",
+    "data:varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1",
+    "data:varargsave-a64 #3: both pass their named parameters and the va_list on, as report does with the option off",
+    "data:varargsave-a64 #4: firstd reads its saved q0 slot itself and is not folded",
+    "data:varargsave-a64 #5: lsum adds __gr_offs to __gr_top itself and is not folded",
+    "data:varargsave-a64 #6: with the option off report takes eight parameters",
     "data:varargstackargs #1: the stack-passed variadic argument is never dropped",
     "data:varargstackargs #2: the variadic argument the ABI passes on the stack is recovered",
     "data:varsources #10: the independently computed loop bound does not borrow inputs",
