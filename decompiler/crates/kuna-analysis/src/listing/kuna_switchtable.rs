@@ -272,14 +272,13 @@ pub(super) fn register_targets(
     // temporary: `jmp qword ptr [__imp_X]` branches on a data-space varnode and
     // is a forwarding veneer, which is the shape this must never walk back from.
     let Some(want) = key_of(branch, data_space) else { return TableRead::default() };
-    // (kuna `switchflow`) Set where a range check compares against a register;
-    // an indexed call's table is read as before.
+    // (kuna `switchflow`) Set where a range check compares against a register.
     let held = Cell::new(false);
-    let jump = !is_call(translate, code_space, from);
-    let held_at = jump.then_some(&held);
     let (slice, gap, crossed, need) =
-        dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool, held_at);
+        dispatch_slice(translate, code_space, data_space, decoded, from, want, reach, pool, Some(&held));
     let mut fold = fold_slice(slice.iter(), Vec::new(), from, data_space, pool, reach.preserved);
+    // The fold stops at the dispatch, so it knows whether that is a call.
+    let jump = !fold.call;
     let mut based = false;
     // (kuna `switchchain`) A base the slice could not follow, set ahead of a
     // loop: its constant on every decoded path, once the body has drained.
@@ -365,7 +364,7 @@ pub(super) fn register_targets(
         index,
         (crossed, based),
         (&map_at, Some(pool)),
-        held_at,
+        Some(&held),
     );
     // A register's constant holds on the paths decoded so far; wait for the
     // rest before the table is read through it.
@@ -705,6 +704,10 @@ fn guard_limit(
     let resolver = |at: u64| {
         move |key: Key, before: &[FullOp]| -> Option<u64> {
             let (entered, held) = (reach.entered?, held?);
+            // An indexed call's table is read as before.
+            if is_call(translate, code_space, from) {
+                return None;
+            }
             let c = kuna_switchflow::held_constant(
                 translate, code_space, data, decoded, entered, reach.preserved, at, before, key, from,
             )?;
