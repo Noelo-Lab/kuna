@@ -2862,7 +2862,11 @@ two sides disagree is dropped, and edges are taken in program order (caller,
 call, argument), so the answer does not depend on the decompile order. The
 union of a class is minted through the ledger, and a reader takes it only
 when the union claims at most four times its fields and eight times its bytes
-and lays out the reader's own measured layout field for field. The cap is
+and lays out the reader's own measured layout field for field. A reader that
+hands `&p->member` on to a call, a RETURN or a store keeps its own record when
+the union claims bytes there the reader did not, since those bytes are an
+object of their own (gnulib `fts_stat` passes `&p->fts_stat` to `fstatat`,
+and a `long` another reader measured there would retype the `stat *`). The cap is
 looser than the ledger's own (two and four), because the evidence is identity
 rather than shape. The convergence sweep then decompiles every function naming
 a superseded record again. A function the sweep's line budget does not reach

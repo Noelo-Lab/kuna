@@ -59,7 +59,11 @@
 //! that was merged away, callees first. A redone parameter whose own measured
 //! layout the union contains, field for field, and whose unclaimed bytes the
 //! union lays out as the reader's own layout does ([`fits`]), is typed with
-//! the union. A caller whose parameter took its type from the callee reads the
+//! the union. A reader that hands `&p->member` on (to a call, a `RETURN` or a
+//! store) keeps its own record when the union claims bytes there the reader
+//! did not: those bytes are an object of their own, and a claim there would
+//! retype the address handed on (gnulib `fts_stat` passes `&p->fts_stat` to
+//! `fstatat`). A caller whose parameter took its type from the callee reads the
 //! callee's new prototype the same way it read the old one.
 //!
 //! # Limits
@@ -169,8 +173,9 @@ pub struct Ledger {
     pub decided: BTreeMap<Key, Rc<Unions>>,
 }
 
-/// The unions one function's parameters take: storage, size, record.
-pub type Unions = Vec<(Address, int4, Rc<Datatype>)>;
+/// The unions one function's parameters take: storage, size, the union, and the
+/// record the parameter had before the merge.
+pub type Unions = Vec<(Address, int4, Rc<Datatype>, Rc<Datatype>)>;
 
 /// The key of a function entry.
 pub fn key_of(a: &Address) -> Option<Key> {
@@ -600,7 +605,7 @@ pub fn decide(arch: &mut Architecture) -> Vec<String> {
         let Some(p) = arch.kuna_structflow.summaries.get(&key).and_then(|s| s.params.get(j)) else { continue };
         let Some(rec) = p.record.as_ref().filter(|r| takers.contains(r.get_name())) else { continue };
         replaced.insert(rec.get_name().to_string());
-        decided.entry(key).or_default().push((p.addr.clone(), p.size, Rc::clone(u)));
+        decided.entry(key).or_default().push((p.addr.clone(), p.size, Rc::clone(u), Rc::clone(rec)));
     }
     if trace {
         eprintln!(
@@ -624,6 +629,11 @@ fn capped(union: &Layout, size: int4, own: &Layout) -> bool {
 /// every claim the reader measured ([`covers`]), lays the reader's own members
 /// over every byte the reader accessed without claiming, and stays within the
 /// growth cap of what the reader measured.
+///
+/// A union that fits but claims bytes whose address the reader hands on
+/// ([`keeps_handed_on`]) is refused, and the reader keeps the record it had
+/// before the merge ([`own_record`]): left to the ledger, the union would
+/// match the reader's layout by shape and be taken anyway.
 pub(crate) fn fits(
     data: &Funcdata,
     vn: VarnodeId,
@@ -636,21 +646,133 @@ pub(crate) fn fits(
     }
     let decided = data.kuna_structflow_unions()?;
     let v = data.vbank().get(vn).filter(|v| v.is_input())?;
-    let (_, _, u) = decided.iter().find(|(addr, size, _)| *size == v.get_size() && addr == v.get_addr())?;
+    let (_, _, u, had) = decided.iter().find(|(addr, size, _, _)| *size == v.get_size() && addr == v.get_addr())?;
     let layout = ledger::layout_of(u)?;
     let held = ledger::members_of(u);
     let ok = covers(&layout, want)
         && capped(&layout, u.get_size(), want)
         && (unclaimed.is_empty() || ledger::keeps_unclaimed(&held, own, unclaimed));
+    let handed = handed_on_offsets(data, vn);
+    let taken = match ok {
+        false => None,
+        true if keeps_handed_on(&handed, &layout, want) => Some(Rc::clone(u)),
+        true => own_record(had, want, own, unclaimed),
+    };
     if trace_on() {
         eprintln!(
-            "structflow: {} for a reader of {} claims: {}",
+            "structflow: {} for a reader of {} claims in {} (hands on {:?}): {}",
             u.get_name(),
             want.fields.len(),
-            if ok { "taken" } else { "does not fit" }
+            data.get_name(),
+            handed,
+            match &taken {
+                Some(t) if Rc::ptr_eq(t, u) => "taken".to_string(),
+                Some(t) => format!("keeps {}", t.get_name()),
+                None => "does not fit".to_string(),
+            }
         );
     }
-    ok.then(|| Rc::clone(u))
+    taken
+}
+
+/// `had`, the record the parameter had before the merge, when it still holds
+/// every claim the reader measured and lays the reader's members over its
+/// unclaimed bytes.
+fn own_record(had: &Rc<Datatype>, want: &Layout, own: &[Member], unclaimed: &[(int4, int4)]) -> Option<Rc<Datatype>> {
+    let layout = ledger::layout_of(had)?;
+    let held = ledger::members_of(had);
+    (covers(&layout, want) && (unclaimed.is_empty() || ledger::keeps_unclaimed(&held, own, unclaimed)))
+        .then(|| Rc::clone(had))
+}
+
+/// Does `union` leave alone every member whose address the reader hands on?
+///
+/// A reader that passes `&p->member` to a call, returns it or stores it treats
+/// the bytes there as one object of their own, often a record inside the record
+/// (gnulib `fts_stat` hands `&p->fts_stat` to `fstatat`). A claim another
+/// reader made at those bytes, the first member of that inner object, would
+/// retype the address the reader hands on, so where the reader measured no
+/// member there itself it keeps its own record.
+fn keeps_handed_on(handed: &BTreeSet<intb>, union: &Layout, want: &Layout) -> bool {
+    handed.iter().all(|&c| {
+        want.fields.iter().any(|k| k.offset as intb == c)
+            || !union.fields.iter().any(|k| (k.offset as intb) <= c && c < k.offset as intb + k.width.max(1) as intb)
+    })
+}
+
+/// The nonzero offsets `c` at which `p + c`, for the parameter input `vn`, is
+/// passed to a call, returned or stored as a value.
+fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId) -> BTreeSet<intb> {
+    // Calls have no op-code list of their own; their specs list every one.
+    let calls = (0..fd.num_calls()).map(|i| (fd.get_call_specs(i).get_op(), 1));
+    let rest = [OpCode::CPUI_RETURN, OpCode::CPUI_STORE]
+        .into_iter()
+        .flat_map(|opc| fd.obank().iter_code(opc).map(move |id| (id, if opc == OpCode::CPUI_STORE { 2 } else { 1 })));
+    let mut out = BTreeSet::new();
+    for (id, first) in calls.chain(rest).collect::<Vec<_>>() {
+        let Some(op) = fd.obank().get(id).filter(|o| !o.is_dead()) else { continue };
+        for slot in first..op.num_input() {
+            let Some(input) = op.get_in(slot) else { continue };
+            if let Some((root, off)) = interior_of(fd, input, 0) {
+                if root == vn && off != 0 {
+                    out.insert(off);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// [`peel_field`] that also follows a non-creating `INDIRECT`, a `PTRADD` by a
+/// constant index and the inputs of a `MULTIEQUAL` that all peel to one address.
+fn interior_of(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<(VarnodeId, intb)> {
+    if depth > MAX_COPIES {
+        return None;
+    }
+    let v = fd.vbank().get(vn)?;
+    if v.is_input() {
+        return Some((vn, 0));
+    }
+    let op = fd.obank().get(v.get_def()?)?;
+    match op.code() {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST => interior_of(fd, op.get_in(0)?, depth + 1),
+        OpCode::CPUI_INDIRECT if !op.is_indirect_creation() => interior_of(fd, op.get_in(0)?, depth + 1),
+        OpCode::CPUI_MULTIEQUAL => {
+            let mut seen: Option<(VarnodeId, intb)> = None;
+            for i in 0..op.num_input() {
+                let input = op.get_in(i)?;
+                if input == vn {
+                    continue;
+                }
+                let got = interior_of(fd, input, depth + 1)?;
+                if seen.is_some_and(|s| s != got) {
+                    return None;
+                }
+                seen = Some(got);
+            }
+            seen
+        }
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB => {
+            let c = fd.vbank().get(op.get_in(1)?)?;
+            if !c.is_constant() {
+                return None;
+            }
+            let bits = 64 - 8 * c.get_size().clamp(1, 8) as u32;
+            let (root, off) = interior_of(fd, op.get_in(0)?, depth + 1)?;
+            Some((root, off.wrapping_add(((c.get_offset() << bits) as intb) >> bits)))
+        }
+        OpCode::CPUI_PTRADD => {
+            let (i, e) = (fd.vbank().get(op.get_in(1)?)?, fd.vbank().get(op.get_in(2)?)?);
+            if !i.is_constant() || !e.is_constant() {
+                return None;
+            }
+            let bits = 64 - 8 * i.get_size().clamp(1, 8) as u32;
+            let index = ((i.get_offset() << bits) as intb) >> bits;
+            let (root, off) = interior_of(fd, op.get_in(0)?, depth + 1)?;
+            Some((root, off.wrapping_add(index.wrapping_mul(e.get_offset() as intb))))
+        }
+        _ => None,
+    }
 }
 
 /// Hand a function about to be decompiled the unions its parameters take.

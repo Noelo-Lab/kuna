@@ -160,3 +160,22 @@ fn the_cap_keeps_a_thin_reader_off_a_far_larger_union() {
     let far = ledger::layout_of(&record(&f, &[(0, Ty::CharPtr), (0x80, Ty::Long)])).unwrap();
     assert!(!capped(&far, far.size, &thin));
 }
+
+/// gnulib `fts_stat` hands `&p->fts_stat` (offset 0x70) to `fstatat` and
+/// claims nothing there itself: a union claiming a `long` over those bytes is
+/// refused and the reader keeps its own record. A reader that claims the
+/// member itself, or hands on nothing, takes the union.
+#[test]
+fn a_union_claiming_bytes_whose_address_the_reader_hands_on_is_refused() {
+    let f = core_factory();
+    let had = record(&f, &[(0, Ty::CharPtr), (0x30, Ty::CharPtr)]);
+    let reader = ledger::layout_of(&had).unwrap();
+    let union = ledger::layout_of(&record(&f, &[(0, Ty::CharPtr), (0x30, Ty::CharPtr), (0x70, Ty::Long)])).unwrap();
+    let at = |o: intb| BTreeSet::from([o]);
+    assert!(!keeps_handed_on(&at(0x70), &union, &reader));
+    assert!(!keeps_handed_on(&at(0x74), &union, &reader));
+    assert!(keeps_handed_on(&at(0x80), &union, &reader));
+    assert!(keeps_handed_on(&BTreeSet::new(), &union, &reader));
+    assert!(keeps_handed_on(&at(0x70), &union, &union));
+    assert!(own_record(&had, &reader, &[], &[]).is_some_and(|r| Rc::ptr_eq(&r, &had)));
+}
