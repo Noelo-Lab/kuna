@@ -112,6 +112,17 @@ They were regenerated again when the VEX element extracts and inserts
 `VPEXTRD`/`VPINSRD` began to ignore W outside 64-bit mode. Ghidra 12.1's C++
 `sleigh_opt` reproduces the previous three digests on the previous sources,
 and it and `slacomp` produce the same three new digests.
+They were regenerated again when the AVX512-FP16 forms, `VPCOMPRESSB/W`,
+`VPEXPANDB/W`, `VPMOVSX/ZX` `BD/BQ/WQ` and `VCVT(T)SS2(U)SI` took the tuple type of
+their memory operand, and the VEX and EVEX forms whose W selects a 64-bit
+general register began to ignore W outside 64-bit mode. Ghidra 12.1's C++
+`sleigh_opt` reproduces the previous three digests on the previous sources,
+and it and `slacomp` produce the same three new digests.
+They were regenerated again when the EVEX `VPBROADCASTB/W/D/Q` forms that read
+a general register gained that register as an operand, and the 256-bit byte
+merge mask `YmmOpMask8` gained lanes 30 and 31. Ghidra 12.1's C++ `sleigh_opt`
+reproduces the previous three digests on the previous sources, and it and
+`slacomp` produce the same three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four

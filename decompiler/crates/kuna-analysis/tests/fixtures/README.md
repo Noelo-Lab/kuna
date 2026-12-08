@@ -144,6 +144,8 @@ real ELF parser.
 | `fmtlf_armhf` | 8,096-byte dynamic ARM32 hard-float PIE built from `fmtlf_armhf.c` (same C as `fmtlf_x86_64`; `arm-linux-gnueabihf-gcc -O2 -marm`, gcc 13.3 in the `decbench-compile` image, not stripped, SHA-256 `42322acb311664485cf0d940d518b4cf796b4e8442448a532634c78704ac34c2`) | the ARM half of the `%lf` case: a floating vararg is declined on ARM (see `fmtabi_armhf`), so `show` and `show2` render what `formatstring off` renders (with `armfloatreturn` and `armfloatargs` on, `formatstring full` resolves them to `show(double a0,int a1)` and `show2(double a0,int a1)`; `kuna-cli/tests/arm_float_arguments.rs`; and under `armfloatargs` alone `show2`'s stack-passed `%lf` makes it `show2(double a0,unsigned int a1)`, `tests/stages/kuna-arm-stack-vararg-double.xml`), while `rd`'s `sscanf("%lf")` pointer is typed `double *`, its local is `float8` (it was `int4 v1[3]`) and off's phantom trailing argument goes. `tests/stages/kuna-formatstring-static.xml` passes 18-20 |
 | `fmtvalist_x86_64` | 16 KB dynamic x86-64 PIE built from `fmtvalist_x86_64.c` (`gcc -O2 -flto=auto -D_FORTIFY_SOURCE=2`, gcc 11.4, not stripped, SHA-256 `35e08e30416c0a799f863ffa17a66db1a88ac5c942b271f0ac3754710dd1d7d0`) | a resolved format call must not free its phantoms for the calls around it (`formatstring`): `credits`=0x11f0 is gnulib's `version_etc` shape, whose `va_list` sits in the lowest outgoing stack slots at the `"%s (%s) %s\n"` call. Open, that call claims the three slots and the `fprintf` calls in the jump-table `switch` are refused them; closed from the start it left them to three of those calls, which grew three phantom arguments each. With the open tail shed after scoring, the default and full print the version line with its three strings and the switch calls as off does. `tests/stages/kuna-formatstring-static.xml` passes 27-29 |
 | `fmtslots_x86_64` | 16 KB dynamic x86-64 PIE built from `fmtslots_x86_64.c` (`clang -O2`, Ubuntu clang 14.0.0, not stripped, SHA-256 `ac1867578522468d01020c0553a483efa7609d000a8061bcaa05725abdbbe414`) | outgoing stack argument slots around a resolved format call (`formatstring`): clang keeps `read_int`'s `int a = 5` and `read_chars`'s two `char`s in the slot its `push rax` makes, the call's first outgoing stack argument slot. Closed from the start, the format prototype let the value stored before the call reach the return (`return 6;`, `return 0;`); scored with the open tail, off, the default and full all return what was read. `show9` prints nine doubles and an int, and its ninth double goes on the stack behind four unused integer registers; the default and full keep it. `tests/stages/kuna-formatstring-static.xml` passes 30-32 |
+| `fmtld_android_x86_64.so` | 14,208-byte x86-64 Android shared object built from `fmtld_android_x86_64.c` (`clang-14 --target=x86_64-linux-android21 -O2 -fPIC -fno-stack-protector`, linked with GNU ld 2.38 `-shared --build-id=none`; the source carries the NDK's `.note.android.ident` note as top-level asm, so no NDK is needed; not stripped, SHA-256 `4d2f566ada6b905c5c025b10e93d9d7b8852069ff64e97157090df72ebba3b07`) | a `long double` vararg on Android x86-64 (`formatstring`): there it is an IEEE binary128 passed in an XMM register, not the x87 value in a stack slot. `ratio`, `mid` and `last` pass a `%Lf`/`%.1Lf` value left in `xmm0` by the soft-float helpers, `ratio0` is `ratio` under `optnone`, and `plain` prints a `%d` and a `%f`. Every mode declines the four long double sites, so none reads a stack slot or prints a `float10`; the default and full still type `plain`. `tests/stages/kuna-formatstring-android.xml` |
+| `fmtld_x86_64` | 16,232-byte dynamic x86-64 PIE built from `fmtld_x86_64.c` (`gcc -O2`, Ubuntu GCC 11.4.0, not stripped, SHA-256 `3f36ac2ee75d844daa787bd0c6a6d13067fb4709ab01a9d7795df9d38ce18296`) | a `long double` vararg on x86-64 System V (`formatstring`): it travels in a 16-byte, 16-aligned stack slot whatever registers are free. `ratio` prints `%.1Lf`, `pair` an int on each side of a `%Lf`, `wide` five ints, a `%Lf` and an int, so the fifth int and the int after the long double go on the stack around its padded slot, and `two` prints `%*Lf %Lg`. The default and full pass each computed long double as one argument and keep every int; off drops the long double and every argument after it, with the parameters they came from. `nonfmt`'s call to `vsum`, variadic with no format, and `lld`'s `%Ld` are not typed, so both render as off. `tests/stages/kuna-formatstring-static.xml` passes 33-35 |
 | `fmtzu_pe_x86_64.exe` | hand-assembled PE32+/x86-64 (1.5 KB; generator `fmtzu_pe_x86_64.py`, regenerate with `python3 fmtzu_pe_x86_64.py`) exporting `show_zu`=0x140001020 and `show_td`=0x140001060, each `printf("%zu\n", (n << 32) \| 5)` (`%td` for the second) through an `FF 25` veneer over the `msvcrt.dll` IAT slot, the format in `.rdata` | `%z`/`%t` are pointer-width on LLP64 (`formatstring`): Win64 `long` is 4 bytes but `size_t` and `ptrdiff_t` are 8, and sized as a `long` the call printed `5` and the function lost its parameter. Under off, the default and full both print `a0 << 0x20 \| 5` with an `int8` parameter. `tests/stages/kuna-formatstring-static.xml` passes 21-23 |
 | `plt_riscv64` | dynamically-linked RISC-V64 PIE (RVC, lp64d), not stripped (source `plt_riscv64.c`) | RISC-V PLT/GOT import naming end-to-end (`elf_plt::decode_riscv`): `main`=`0x6b8` calls `puts@plt`=`0x5e0` (`auipc t3,0x2; ld t3,-1472(t3); jalr t1,t3; nop` → GOT slot `0x2020`) and `printf@plt`=`0x5f0` (→ GOT `0x2028`); both are `R_RISCV_JUMP_SLOT` relocs in `.rela.plt` naming `puts`/`printf`. **Linked dynamic exe with PT_LOAD** (the RISC-V analog of the x86 `fauxware` PLT e2e and the MIPS linked fixture) — drives `kuna-console/tests/verify_riscv64_plt.rs`, which decompiles `main` to `puts("hello"); printf("%d\n",(int8)a0);` (not `sub_5e0`/`sub_5f0`) |
 | `mips_gp_le32` | dynamically-linked MIPS32 **LE** ET_DYN (`-O1 -no-pie`), not stripped | MIPS `$gp` recovery via per-function `t9` tracking (`s1_loader::mips_markers`): the PIC `_init`@`0x4004cc` / `_fini`@`0x400800` compute `gp = _gp_disp + t9` (`lui gp; addiu gp; addu gp,gp,t9`); without `t9` the `$gp`-relative GOT load reads `*(int4 *)(v1 /* t9 */ + 0x10b94)` (unresolved). The pass seeds `t9 = func_entry` per function (`assumeT9EntryAddress`), so the commit's tracked-register arm + `ActionConstbase` fold gp and the load resolves to a concrete GOT slot (`dat_411060`). `main`@`0x400704`, `bump`@`0x4006f0`. `_gp` symbol = `0x419030` = `.got`(`0x411040`) + `0x7ff0` (the MIPS GP bias) — cross-checked by `recover_gp_value`. **Linked ET_DYN with PT_LOAD** (unlike the ARM `.o`): the decode e2e works in-env (this host has a MIPS toolchain) |
@@ -1494,6 +1496,35 @@ LLD=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/host: //p')/bin
 `--option swiftdemangle off` they keep `-[_TtC4main7Greeter greet:]` and
 `$s4main10countWords2ofS2i_tF`. The `_OBJC_CLASS_$__TtC4main7Greeter` data
 symbol keeps the linker's spelling either way.
+
+### `macho_rust_names_v0_x86_64` — rustc's v0 and legacy names with the Mach-O underscore
+
+`macho_rust_names_v0_x86_64` (x86-64, 17,824 bytes, SHA-256
+`1fc84594323408a137acc424dfcc02349b35de8c0990ef3f5e6a4084d792dfe5`) is a linked
+`no_std` Rust executable from `macho_rust_names.rs`, its own crate mangled v0.
+Mach-O prepends `_` to every symbol, so its names read `__RNv…` and the
+precompiled `core` names read `__ZN4core…17h…E`. The panic handler is the v0
+`__RNvCsj4CZ6flxxfE_7___rustc17rust_begin_unwind`, which every recent rustc
+image carries whatever mangling the crate picks. Built with rustup's stable
+rustc 1.90.0 (1159e78c4 2025-09-14), its `x86_64-apple-darwin` std and its
+`rust-lld` (an LLD darwin flavor); `-S` drops the stabs that would record the
+build directory, and the output is byte-identical across rebuilds:
+
+```bash
+rustc +stable --target x86_64-apple-darwin --crate-type staticlib \
+      --crate-name macho_rust_names -C opt-level=1 -C panic=abort \
+      -C codegen-units=1 -C symbol-mangling-version=v0 \
+      -o libm_v0.a macho_rust_names.rs
+LLD=$(rustc +stable --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld
+"$LLD" -flavor darwin -arch x86_64 -platform_version macos 11.0 11.0 \
+       -e _start -dead_strip -S -o macho_rust_names_v0_x86_64 libm_v0.a
+```
+
+**Pinned VMAs:** `macho_rust_names::geometry::manhattan`@`0x100000470`,
+`macho_rust_names::sum_points`@`0x1000004a0`, `macho_rust_names::nth_x`@`0x1000004f0`,
+`_start`@`0x100000520` (a C name, kept as the symbol table spells it),
+`__rustc::rust_begin_unwind`@`0x100000560`. Read by
+`tests/stages/kuna-macho-rust-names.xml`.
 
 ### `macho_swift_objcthunk_arm64` — Swift vtable slots named from `@objc` thunks (`swiftobjcthunk`)
 
@@ -2955,6 +2986,26 @@ under a frame with a cookie) and `sehebp`@`0x401240` (`key ^ ebp`, under an EBP
 frame with no cookie). Source and recipe (clang +
 lld-link) in `stackcookie_pe_i386.s`. Used by `tests/stages/kuna-stackcookie.xml`.
 
+### `sehthiscall_pe_i386.exe` — MSVC `__thiscall` methods under SEH whose callees pop
+
+`sehthiscall_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
+`50f68e663ba06c6d4941ffeb6fa8080fe079074416260ba2d85e6d8e60e142d6`) is clean-room and
+follows MSVC 8's `/O2 /GS /EHsc` prologue and epilogue (GH-2121). `runseh`@`0x401020`,
+`runseh2`@`0x4010e0` and `runseh3`@`0x401170` are `__thiscall` methods with stack
+parameters that link an SEH frame into `fs:[0]`, push a `/GS` cookie and call `__thiscall`
+helpers ending in `ret 8`. Each also calls a destructor that frees through an import:
+`dtor`@`0x401000` calls `??3@YAXPAX@Z` (`__cdecl`, from `msvcr80.dll`) and cleans up
+after it, and `hdtor`@`0x4011d0` calls `?Release@@YGXPAX@Z` (`__stdcall`, from
+`refcount.dll`), which pops its own argument. `runseh4`@`0x401330` and `runseh5`@`0x401390`
+share `runseh3`'s frame. Each calls a framed destructor whose helper calls an import that a
+declared pop alone gets wrong. `wdtor`@`0x4013f0` calls `_Check_C_return`@`0x401410`, which
+calls `?_Throw_C_error@std@@YAXH@Z` (from `msvcp140.dll`). That import is `[[noreturn]]` but
+on no no-return list, and no cleanup follows the call. `gdtor`@`0x401430` calls
+`Publish`@`0x401440`, which calls `int __fastcall Report(float, int)` (`?Report@@YIHMH@Z`)
+and pops the float that MSVC passes on the stack. Built from `sehthiscall_pe_i386.s` with
+clang 21, llvm-dlltool import libraries and lld-link (recipe in the `.s` header). Used by
+`tests/stages/kuna-sehthiscall.xml`.
+
 ### `byvalreuse_pe_i386.exe` — a by-value block reusing an earlier call's pushes
 
 `byvalreuse_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
@@ -3196,6 +3247,23 @@ copies its low half into w2 (`mov x3,#-3; mov w2,w3`), -3 at both widths.
 (`llvm-mc -triple=x86_64`, `ld.lld -shared`), is GCC 15.2's `-O0 -fomit-frame-pointer` code for
 `open("f", h)`, which stages the literal's address through rdx: x86-64 is not a target the rule
 serves. Two rebuilds give the same bytes. Used by `tests/stages/kuna-copiedconst.xml`.
+
+### `importtestedarg_x64.so` — undeclared imports whose arguments the caller also tests
+`importtestedarg_x64.so` (14312 bytes, SHA-256
+`58fca73ed42819ea2d81aa7f357d5a990ea49364d1f8c28f390cb84212491382`), from `importtestedarg_x64.s`
+(GNU as and ld 2.38, `as importtestedarg_x64.s -o t.o && ld -shared t.o -o importtestedarg_x64.so`),
+calls the undefined `elapsed`, `ext0`, `ext1`, `ext2` and `dval` through the PLT. `newer` is clang -O2's
+code for `if (s[0] == r[0] && s[1] == r[1]) return 0; return elapsed(s[0], r[0]) > 0.0;`: both
+values are loaded into `rdi` and `rsi`, compared, and passed. `zeroed` clears `eax` before the
+same compare, `single` tests a field in `rdi` and tail-calls `ext1` with it, and `later` moves
+`elapsed`'s result whole (`movapd %xmm0,%xmm1`) before adding it. The controls pass nothing:
+`stored` also stores the value to a global, `returned` also returns it, `other` loads it into
+`rdi` and calls `ext0` on one path and tail-calls `ext1` on the other, `incoming` tests the
+caller's own `rdi`, and `gap` tests a loaded `rsi` while `rdi` still holds the caller's argument.
+`half` multiplies `dval`'s `double` by 0.5, `bits` byte-swaps its bits (`movq %xmm0,%rax; bswap
+%rax`), and `magnitude` joins them with integer bits in `xmm0` before clearing the sign bit.
+The `.s` names itself with `.file`, so two builds give the same bytes. Used by
+`tests/stages/kuna-importtestedarg.xml` and `kuna-cli/tests/import_tested_args.rs`.
 
 ### `preparedreturn_*.so` — a return value placed before a branch whose other arm calls
 

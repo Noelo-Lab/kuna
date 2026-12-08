@@ -2442,8 +2442,11 @@ mod tests {
         // and kuna-dwarfpopsettle / that pop stays only where every pop in the function is exact
         // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
         // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
+        // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
+        // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
+        // and kuna-sehthiscall / a callee that calls an import pops what the import's declaration states
         // and kuna-framepointee-alias64, kuna-framepointee-alloca32 / a frame buffer's element type stays off pointers it is only compared with or below (option framepointee)
-        assert_eq!(count, 1062, "corpus file count drifted");
+        assert_eq!(count, 1071, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

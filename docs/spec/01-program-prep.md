@@ -5198,6 +5198,17 @@ moves.
   member is brought to `msvc_demangler`'s (`dtor` is `destructor`) so a member
   reads the same whichever crate demangled it.
 
+  Mach-O prepends an underscore to every symbol, so Itanium names read `__Z…`
+  there and rustc's v0 names `__R…`. Upstream's `skip` admits `__Z`; the gate
+  (`skip`) admits `__R` beside `_R` the same way, and the v0 grammar still
+  decides: `__RTC_CheckEsp` and other names that do not parse stay as written,
+  and a C name such as `_main` or `_start` is never handed to a demangler. Each
+  demangles to the name of its bare spelling. Every recent rustc image carries at
+  least one v0 name, the panic handler `__rustc::rust_begin_unwind`, whatever
+  mangling the crate picks. `tests/stages/kuna-macho-rust-names.xml` loads
+  `macho_rust_names_v0_x86_64`, a linked Mach-O whose crate is mangled v0 and
+  whose `core` is legacy, and pins both spellings demangled.
+
   **(kuna, docs/multilang.md) Swift names demangle through a pure-Rust
   demangler written for kuna** (`decompiler/crates/kuna-analysis/src/analyzers/demangle/kuna_swift.rs
   (demangle_swift_name)`, with the parser in `kuna_swift/parse.rs`, the
@@ -7619,6 +7630,30 @@ every other binary's pass list is byte-identical to before the pass existed):
     On the in-tree `macho_imports_arm64`, a closed `printf("%d\n", ...)` read
     `w1`, invented a second parameter and printed it in place of `a0 * 3 + 7`.
     Every other processor is declined until it has been checked.
+  - A `long double` conversion (`%Lf`, `%Le`, `%Lg`, `%La` and their capitals)
+    is typed only on x86-64 System V outside Android
+    (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_formatstring.rs
+    (long_double_vararg)`). There a `long double`, named or variadic, travels
+    in memory as the x87 10-byte value in a 16-byte, 16-aligned stack slot,
+    whatever argument registers are free, and the compiler spec's
+    `goto_stack` rule places a 10-byte float exactly there, so the
+    conversion is declared as that type. Typed as a `double` it would claim
+    an `XMM` register and shift every argument after it; untyped, the
+    positional rules end the list at the first unused integer register, so
+    coreutils `human_readable`'s `sprintf(buf, "%.1Lf", ...)` printed no
+    argument and the rounding code that computes it was dropped as dead.
+    Android's x86-64 `long double` is an IEEE binary128 passed in an `XMM`
+    register, so on an image the loader marks Android
+    (`Architecture::image_android`, the NDK's `.note.android.ident` note or an
+    Android linker as the interpreter) a typed one would read an unassigned
+    stack slot. i386 passes 12 bytes, MSVC's Win64 `long double` is a
+    `double`, MinGW-w64 passes a pointer to it and Go's spec makes it 16
+    bytes, so a format carrying one is declined on all of these. A Linux
+    program built with GCC's `-mlong-double-64` or `-mlong-double-128`, and an
+    Android object linked without the NDK's start files (which carry the
+    note), carry no mark of it and are read as System V. `L` on an integer conversion (`%Ld`,
+    which glibc reads as a `long long`) is no conversion pair at all, so its
+    format is declined everywhere.
 
   Whether an AArch64 target is Apple's, Windows' or the standard one is a
   property of the container, not of the language id, so the console records it
@@ -7697,12 +7732,12 @@ every other binary's pass list is byte-identical to before the pass existed):
   address with no readable NUL-terminated string behind it;
   a string outside a read-only section; a conversion the target does not pass
   as a named argument (above); a format with no conversions; a site the first
-  drive contradicts (above); and a format carrying `%Lf`, whose x86-64
-  argument class the override pieces cannot spell (declining the whole site is
-  what keeps a `long double` from being mis-parked as an eightbyte and inventing
-  parameters). `full` still catches, with its second decompile, a site declined
-  for want of a Listing edge or of a constant in the window; the read-only, ABI
-  and `%Lf` rules bind it too.
+  drive contradicts (above); and a format carrying `%Lf` outside x86-64
+  System V or on Android (above; declining the whole site is what keeps a `long double`
+  from being mis-parked as an eightbyte and inventing parameters). `full`
+  still catches, with its second decompile, a site declined for want of a
+  Listing edge or of a constant in the window; the read-only, ABI and `%Lf`
+  rules bind it too.
 
 ## 1.5 Entry discovery
 
@@ -8087,7 +8122,9 @@ symbol beside it. One with an FDE or a direct call is still found by those passe
 `.gcc_except_table` LSDA, decode the call-site table, and emit each landing pad as
 an entry; a catch/cleanup block is reached only by the unwinder, so nothing else
 can see it. CFI itself (`DW_CFA_*`) is deliberately not recovered — kuna's own
-frame analysis rebuilds the stack frame from the code.
+frame analysis rebuilds the stack frame from the code. The one exception is a
+stack-pointer offset an FDE states at a function entry strictly inside it, which
+decides the x86 entry alignment there (§3.2, `call_entered`).
 
 **(kuna) FDE interiors are not function starts** (`fdeinterior`, always on,
 DIV-61; `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_fdeinterior.rs`).

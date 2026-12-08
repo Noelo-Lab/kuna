@@ -263,7 +263,7 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
     }
 
     // (kuna `gostringargs`) A word of a string argument takes its field's type.
-    if opcode == OpCode::CPUI_PIECE {
+    if matches!(opcode, OpCode::CPUI_PIECE | OpCode::CPUI_INT_ZEXT) {
         if let Some(ty) = crate::kuna_gostringtypes::piece_word_type(data, op, slot) {
             return ty;
         }

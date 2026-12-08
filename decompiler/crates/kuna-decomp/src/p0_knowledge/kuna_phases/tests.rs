@@ -946,7 +946,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `stackalloc` (live_field = stack_alloc).
     // +1 for `storesink` (live_field = store_sink).
     // +1 for `retpop` (live_field = kuna_retpop).
-    assert_eq!(with_live, 97);
+    // +1 for `importtestedarg` (live_field = import_tested_arg).
+    assert_eq!(with_live, 98);
 }
 
 #[test]

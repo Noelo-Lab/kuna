@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:compat32:gcc">
+<!--
+    The same W1 spellings under x86-64 compatibility mode (long mode off),
+    where the CPU also ignores W and runs the 32-bit form:
+
+      move_dword       vmovd 4(%esp),%xmm0                c4 e1 f9 6e 44 24 04
+                       vmovd %xmm0,%eax                   c4 e1 f9 7e c0
+      uint_round_trip  vcvtusi2ss 12(%eax),%xmm0,%xmm0    62 f1 fe 08 7b 40 03
+                       vcvttss2usi %xmm0,%eax             62 f1 fe 08 78 c0
+      mask_move        kmovd %eax,%k1                     c4 e1 fb 92 c8
+                       kmovd %k1,%eax                     c4 e1 fb 93 c1
+      broadcast        vpbroadcastd %eax,%xmm0            62 f2 fd 08 7c c0
+      clear_low        blsr 4(%esp),%eax (W0)             c4 e2 78 f3 4c 24 04
+
+    Stage: S1 decode-table (x86 spec-fix, no option).  Each W1 form decodes as
+    its 32-bit twin instead of the RAX/qword form, and BLSR, whose destination
+    is VEX.vvvv, decodes under 32-bit addressing.
+-->
+<bytechunk space="ram" offset="0x1000">
+c4e1f96e442404c4e1f97ec0c38b44240462f1fe087b400362f1fe0878c0c3c4
+e1fb92c8c4e1fb93c1c362f2fd087cc0c3c4e278f34c2404c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="move_dword"/>
+<symbol space="ram" offset="0x100d" name="uint_round_trip"/>
+<symbol space="ram" offset="0x101f" name="mask_move"/>
+<symbol space="ram" offset="0x102a" name="broadcast"/>
+<symbol space="ram" offset="0x1031" name="clear_low"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1000 0x1039</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the VEX.W1 load decodes as VMOVD from a dword" min="1" max="1">^0x0+1000: VMOVD +XMM0, dword ptr \[ESP \+ 0x4\]</stringmatch>
+<stringmatch name="the VEX.W1 store decodes as VMOVD to EAX" min="1" max="1">^0x0+1007: VMOVD +EAX, XMM0</stringmatch>
+<stringmatch name="the EVEX.W1 conversion reads a dword at 4 times its displacement" min="1" max="1">^0x0+1011: VCVTUSI2SS *XMM0, XMM0, dword ptr \[EAX \+ 0xc\]</stringmatch>
+<stringmatch name="the EVEX.W1 truncation writes EAX" min="1" max="1">^0x0+1018: VCVTTSS2USI *EAX, XMM0</stringmatch>
+<stringmatch name="the VEX.W1 mask moves are KMOVD" min="2" max="2">^0x0+10(1f|24): KMOVD +(K1, EAX|EAX, K1)</stringmatch>
+<stringmatch name="the EVEX.W1 GPR broadcast is VPBROADCASTD" min="1" max="1">^0x0+102a: VPBROADCASTD *XMM0</stringmatch>
+<stringmatch name="BLSR decodes under 32-bit addressing" min="1" max="1">^0x0+1031: BLSR +EAX, dword ptr \[ESP \+ 0x4\]</stringmatch>
+<stringmatch name="no 64-bit form appears" min="0" max="0">\bR[A-DSB]X\b|VMOVQ|KMOVQ|VPBROADCASTQ|qword ptr</stringmatch>
+</decompilertest>
