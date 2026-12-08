@@ -104,19 +104,25 @@ fn a_predicated_call_cannot_borrow_a_read_from_its_skipped_path() {
         0x201f, 0xbd10, 0x2025, 0xbd10, 0x2029, 0xbd10, // return 31, 37 (.zero), or 41 (.equal)
     ];
     // A whole image takes the callee-first order, where `passthrough` hands
-    // the wrapper its callee's result whether or not a caller reads it. The
-    // caller-read walk decides a narrowed batch.
+    // the wrapper its callee's result whether or not a caller reads it. With
+    // it off the callers settle the return there; the caller-read walk
+    // decides a narrowed batch.
     let batch = ["--entry", "0x6100", "--addr", WRAPPER];
-    let doc = run(&image(FORWARD, &reader), "decompile-all", &batch);
-    let text = wrapper(&doc);
-    assert!(text.contains("void sub_6110(") && text.contains("sub_6140("), "{text}");
+    let whole = ["--entry", "0x6100", "--option", "passthrough", "off"];
+    for args in [&batch[..], &whole[..]] {
+        let doc = run(&image(FORWARD, &reader), "decompile-all", args);
+        let text = wrapper(&doc);
+        assert!(text.contains("void sub_6110(") && text.contains("sub_6140("), "{args:?}: {text}");
+    }
 
     // Remove only the IT instruction. A real path from the now-unconditional
     // call to the same r0 read supplies evidence.
     reader[2] = 0xbf00;
-    let doc = run(&image(FORWARD, &reader), "decompile-all", &batch);
-    let text = wrapper(&doc);
-    assert!(text.contains("return sub_6140(") && !text.contains("void sub_6110("), "{text}");
+    for args in [&batch[..], &whole[..]] {
+        let doc = run(&image(FORWARD, &reader), "decompile-all", args);
+        let text = wrapper(&doc);
+        assert!(text.contains("return sub_6140(") && !text.contains("void sub_6110("), "{args:?}: {text}");
+    }
 }
 
 #[test]
