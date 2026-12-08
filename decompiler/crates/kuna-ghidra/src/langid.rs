@@ -108,7 +108,7 @@ fn resolve_in(
         candidates.retain(|c| c.size == address_bits);
     }
     let sent = CspecFeatures::new(cspec)?;
-    let mut best: Option<((bool, f64, bool, bool, bool, usize), &Candidate)> = None;
+    let mut best: Option<(Rank, &Candidate)> = None;
     for cand in &candidates {
         let Some((_, bytes)) = files.iter().find(|(p, _)| *p == cand.cspec.as_str()) else { continue };
         let Some(features) = CspecFeatures::new(bytes) else { continue };
@@ -128,6 +128,11 @@ fn resolve_in(
     let compiler = if same_default { cand.compiler.as_str() } else { "unknown" };
     Some(format!("{}:{compiler}", cand.language))
 }
+
+/// A candidate's rank: the same `<default_proto>`, cspec similarity, not
+/// deprecated, an id whose endian field is plain, the `default` variant, the
+/// number of compilers its language lists.
+type Rank = (bool, f64, bool, bool, bool, usize);
 
 /// The repo pspecs the sent one is: the files whose text matches it apart
 /// from whitespace, else those with the most features in common.
