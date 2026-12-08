@@ -3472,11 +3472,14 @@ every reference they form — were invisible: on a stripped i386 PE, `kuna strin
 --filter "Product Already Registered"` answered `xrefs_count: 0` and no owning
 function for a message the window procedure plainly pushes. The table base is the
 address the dispatch itself materializes, and its entries are read out of read-only
-image content while each lands in the same executable section as the dispatch; the
-first word that is not one ends the table. The case bodies are walked as part of the
-**dispatching function**, so the message above now answers with the handler rather
-than with an address inside it. An import veneer's `jmp [slot]` is not a table (its
-slot is a data operand, not a materialized constant) and is unaffected.
+image content while each lands in the same executable section as the dispatch. The
+switch's range check says how many there are: `cmp $3,%edi; ja default` and `cmp
+$4,%edi; jae default` both admit four. With no range check the first word that is
+not one ends the table, or the function's next jump table does (`switchextent`).
+The case bodies are walked as part of the **dispatching function**, so the message
+above now answers with the handler rather than with an address inside it. An import
+veneer's `jmp [slot]` is not a table (its slot is a data operand, not a materialized
+constant) and is unaffected.
 
 Real x86-64 compilers write neither half of that shape: the base lands in a register
 one to a few instructions ahead of the jump and the entries are signed 32-bit
@@ -3485,7 +3488,9 @@ base. The walk therefore also asks what the branch register holds, stepping back
 the already-decoded instructions that feed it, and reads a displacement table where
 they compose one. How far the table runs comes from the switch's own range check —
 `cmp $0xa,%r11d; ja default` is eleven cases — because two such tables laid back to
-back are indistinguishable from one long one. Without a range check to read, nothing
+back are indistinguishable from one long one. When the check compares the register
+the table is indexed by, `jae` after `cmp $c`, or a `jb` into the dispatch, admits
+`c` cases where `ja` admits `c + 1`. Without a range check to read, nothing
 is followed. This is what puts the callees inside a `switch` on
 `kuna decompile-graph`'s callee list.
 
