@@ -47,10 +47,11 @@
 //! * the save area's address `R` is used that way other than as the value a
 //!   store puts in a frame slot (the `va_list`'s `reg_save_area` field), such as
 //!   indexed by a `gp_offset` held in a register. Once a store has put `R` in
-//!   such a field, a call given `R` as an input is no such use: gcc builds the
-//!   field's value in a scratch register, a call through a pointer lists every
-//!   live argument register as an input, and a callee holding `R` holds what
-//!   the `va_list` gives it;
+//!   such a field, a call through a pointer given `R` as an input is no such
+//!   use: gcc builds the field's value in a scratch register, such a call
+//!   lists every live argument register as an input, and a callee holding `R`
+//!   holds what the `va_list` gives it. A direct call has a known prototype and
+//!   gets no such allowance;
 //! * a load reads a `va_list` whose `reg_save_area` field is filled with `R`
 //!   (an unoptimized `va_arg` reloads `gp_offset` and `reg_save_area`, and the
 //!   constants it reloads resolve the read to a saved slot);
@@ -478,7 +479,7 @@ fn body_reads_save_area(
         if to_base
             && !to_saved
             && slot >= 1
-            && matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
+            && o.code() == OpCode::CPUI_CALLIND
             && base_handed
             && offsets.single() == Some(area)
         {

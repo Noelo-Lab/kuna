@@ -9431,7 +9431,9 @@ turned into another 64-bit value (`carries_pointer`; a flag, a comparison or
 the `eax` half `xor %eax,%eax` reads is none of these), except `R` stored as a
 value into a frame slot, the `va_list`'s `reg_save_area` field (a `va_arg` loop
 that keeps `R` in a register and adds `gp_offset` to it is refused), and `R`
-itself as an input of a call once the body has stored `R` into such a field:
+itself as an input of a call through a pointer once the body has stored `R`
+into such a field (a direct call, whose prototype is known, gets no such
+allowance):
 gcc builds `reg_save_area` in a scratch register (`lea 0x20(%rsp),%rcx; mov
 %rcx,0x18(%rsp)`), and a call through a pointer, whose prototype is not known,
 lists every live argument register as an input, so libtiff's `TIFFErrorExtR`

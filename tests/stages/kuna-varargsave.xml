@@ -23,8 +23,9 @@
     va_list handed to a hook through a pointer, `reg_save_area` built in rcx
     (`lea 0x20(%rsp),%rcx; mov %rcx,0x18(%rsp)`) and still live at the
     indirect call, as libtiff's TIFFErrorExtR does.
-    #1-#3 prove the fold (report and scaled print `...` after their named
-    parameters, and pass those on), and #8 for hooked; #4-#5 are the refused controls (a body
+    #1-#3 and #8 prove the fold (report, scaled and hooked print `...`
+    after their named parameters, and report and scaled pass those on);
+    #4-#5 are the refused controls (a body
     that reads its own save area keeps the stores); #6-#7 prove the bug with
     the option off (fourteen parameters and the `if (v1)` block).
     The script pins `option dedupitetail on`: the default `latch` joins a loop
