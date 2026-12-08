@@ -1918,8 +1918,15 @@ that machinery.
   library signature pads a by-value argument (`SetFilePointerEx` pops 20 and
   is sent 24); and a callee whose purge was never measured is sent its
   model's fixed pop (`__cdecl`'s 4). `ActionExtraPopSetup` settles each host
-  pop first (`kuna_hostpop.rs (settle)`): the pop `kuna_calleepurge` proves,
-  or reads off every return the walk reaches, replaces it and is exact. A
+  pop first (`kuna_hostpop.rs (settle_all)`): the pop `kuna_calleepurge`
+  proves, or reads off every return the walk reaches, replaces it. It is
+  exact where every pop in the caller is then settled, as with a proven pop
+  standalone; next to a call the solver guesses it is that call's first
+  guess (`FuncProto::set_host_guess`), so the guesses stay coherent with each
+  other. Ghidra hands a tail jump it overrode to CALL_RETURN as `CALL t;
+  RETURN 0`, which the walk follows into `t` as it follows the jump
+  standalone, and a far return (`retf`, which writes `CS`) ends the walk's
+  path unread: junk `retf` in an anti-disassembly function is no `ret 4`. A
   callee the walk finds moving the caller's stack, or reaching a `ret` after
   pushing an address in its own code it never reached
   (`kuna_calleepurge.rs (Summary::continues)`, Ghidra mode only; such a

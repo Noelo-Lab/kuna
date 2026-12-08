@@ -12,11 +12,12 @@
 //!
 //! * Against the callee: where [`crate::p4_calls::kuna_calleepurge`] proves
 //!   the callee's pop or reads the same `ret N` on every return it reaches,
-//!   that pop wins and is exact. Where the callee's walk reaches a `ret` after
-//!   the callee pushed an address in its own code, or the callee moves its
-//!   caller's stack, the host read its purge off such a `ret`: the call keeps
-//!   the pop its prototype had without the host's, or else the one its
-//!   parameter list implies.
+//!   that pop wins, exact where every pop in the caller is settled and
+//!   otherwise the call's first guess ([`settle_all`]). Where the callee's
+//!   walk reaches a `ret` after the callee pushed an address in its own code,
+//!   or the callee moves its caller's stack, the host read its purge off such
+//!   a `ret`: the call keeps the pop its prototype had without the host's, or
+//!   else the one its parameter list implies.
 //! * Against the caller: otherwise the pop is the stack solver's first guess
 //!   for the call, tried before any guess read off the caller's pushes, and an
 //!   exact equation of the caller's own stack (two paths that meet, a loop
