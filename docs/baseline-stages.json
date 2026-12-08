@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6852,
-    6852
+    6855,
+    6855
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3494,6 +3494,9 @@
     "data:STRUCTMERGE #4: on, the second reader is answered with the union, not a record of its own",
     "data:STRUCTMERGE #5: on, the first reader is answered with the union once it exists",
     "data:STRUCTMERGE #6: four readers, four records: the union is minted beside them, not a fifth name",
+    "data:STRUCTMERGE FLOW #1: off, the first reader mints its own record, and keeps it under flow",
+    "data:STRUCTMERGE FLOW #2: off, the second reader mints a record of its own, and keeps it under flow",
+    "data:STRUCTMERGE FLOW #3: flow merges no two readers by shape: no union is minted",
     "data:STRUCTSYNTH #1: off leaves the offset-8 read as raw pointer arithmetic",
     "data:STRUCTSYNTH #2: the parameter is retyped to the synthesized structure",
     "data:STRUCTSYNTH #3: the offset-8 read renders as a field",
