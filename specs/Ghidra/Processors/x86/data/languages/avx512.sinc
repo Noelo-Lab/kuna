@@ -7118,122 +7118,535 @@ define pcodeop vpbroadcastmw2d_avx512cd ;
 	ZmmReg1 = vpbroadcastmw2d_avx512cd( KReg_rm );
 }
 
+# A compress packs the elements its opmask selects, in order, into the low
+# elements of the result: XmmCompressNN reads the source from XmmResult and
+# takes the elements above the packed ones from XmmMask, the old destination,
+# or zeroes them under {z}. A memory destination receives only the packed
+# elements.
+XmmCompress8: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 8)) & 0xff) << (j * 8));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
+	local low:16 = (1 << (j * 8)) - 1;
+	XmmResult = packed | (XmmMask & ~low);
+}
+XmmCompress8: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 8)) & 0xff) << (j * 8));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
+	XmmResult = packed;
+}
+
+XmmCompress16: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 16)) & 0xffff) << (j * 16));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
+	local low:16 = (1 << (j * 16)) - 1;
+	XmmResult = packed | (XmmMask & ~low);
+}
+XmmCompress16: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 16)) & 0xffff) << (j * 16));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
+	XmmResult = packed;
+}
+
+XmmCompress32: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 32)) & 0xffffffff) << (j * 32));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
+	local low:16 = (1 << (j * 32)) - 1;
+	XmmResult = packed | (XmmMask & ~low);
+}
+XmmCompress32: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 32)) & 0xffffffff) << (j * 32));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
+	XmmResult = packed;
+}
+
+XmmCompress64: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 64)) & 0xffffffffffffffff) << (j * 64));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
+	local low:16 = (1 << (j * 64)) - 1;
+	XmmResult = packed | (XmmMask & ~low);
+}
+XmmCompress64: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:16 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((XmmResult >> (i * 64)) & 0xffffffffffffffff) << (j * 64));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
+	XmmResult = packed;
+}
+
+YmmCompress8: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 8)) & 0xff) << (j * 8));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 32) goto <next>;
+	local low:32 = (1 << (j * 8)) - 1;
+	YmmResult = packed | (YmmMask & ~low);
+}
+YmmCompress8: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 8)) & 0xff) << (j * 8));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 32) goto <next>;
+	YmmResult = packed;
+}
+
+YmmCompress16: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 16)) & 0xffff) << (j * 16));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
+	local low:32 = (1 << (j * 16)) - 1;
+	YmmResult = packed | (YmmMask & ~low);
+}
+YmmCompress16: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 16)) & 0xffff) << (j * 16));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
+	YmmResult = packed;
+}
+
+YmmCompress32: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 32)) & 0xffffffff) << (j * 32));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
+	local low:32 = (1 << (j * 32)) - 1;
+	YmmResult = packed | (YmmMask & ~low);
+}
+YmmCompress32: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 32)) & 0xffffffff) << (j * 32));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
+	YmmResult = packed;
+}
+
+YmmCompress64: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 64)) & 0xffffffffffffffff) << (j * 64));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
+	local low:32 = (1 << (j * 64)) - 1;
+	YmmResult = packed | (YmmMask & ~low);
+}
+YmmCompress64: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:32 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((YmmResult >> (i * 64)) & 0xffffffffffffffff) << (j * 64));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
+	YmmResult = packed;
+}
+
+ZmmCompress8: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 8)) & 0xff) << (j * 8));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 64) goto <next>;
+	local low:64 = (1 << (j * 8)) - 1;
+	ZmmResult = packed | (ZmmMask & ~low);
+}
+ZmmCompress8: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 8)) & 0xff) << (j * 8));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 64) goto <next>;
+	ZmmResult = packed;
+}
+
+ZmmCompress16: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 16)) & 0xffff) << (j * 16));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 32) goto <next>;
+	local low:64 = (1 << (j * 16)) - 1;
+	ZmmResult = packed | (ZmmMask & ~low);
+}
+ZmmCompress16: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 16)) & 0xffff) << (j * 16));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 32) goto <next>;
+	ZmmResult = packed;
+}
+
+ZmmCompress32: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 32)) & 0xffffffff) << (j * 32));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
+	local low:64 = (1 << (j * 32)) - 1;
+	ZmmResult = packed | (ZmmMask & ~low);
+}
+ZmmCompress32: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 32)) & 0xffffffff) << (j * 32));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
+	ZmmResult = packed;
+}
+
+ZmmCompress64: AVXOpMask is AVXOpMask & evexZ=0 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 64)) & 0xffffffffffffffff) << (j * 64));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
+	local low:64 = (1 << (j * 64)) - 1;
+	ZmmResult = packed | (ZmmMask & ~low);
+}
+ZmmCompress64: AVXOpMask^"{z}" is AVXOpMask & evexZ=1 {
+	local mask:8 = AVXOpMask;
+	local i:4 = 0;
+	local j:4 = 0;
+	local packed:64 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	packed = packed | (((ZmmResult >> (i * 64)) & 0xffffffffffffffff) << (j * 64));
+	j = j + 1;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
+	ZmmResult = packed;
+}
+
 # VCOMPRESSPD 5-21 PAGE 1845 LINE 95380
 define pcodeop vcompresspd_avx512vl ;
-:VCOMPRESSPD XmmReg2^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0x8A; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
+:VCOMPRESSPD XmmReg2^XmmCompress64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmCompress64; byte=0x8A; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
+	XmmResult = XmmReg1;
 	XmmMask = XmmReg2;
-	build XmmOpMask;
-	XmmResult = vcompresspd_avx512vl( XmmReg1, XmmOpMask );
+	build XmmCompress64;
 	ZmmReg2 = zext(XmmResult);
 }
 
-:VCOMPRESSPD m128^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0x8A; XmmReg1 ... & m128
+:VCOMPRESSPD m128addr^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0x8A; XmmReg1 ... & m128addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmMask = m128;
-	build XmmOpMask;
-	XmmResult = vcompresspd_avx512vl( XmmReg1, XmmOpMask );
-	m128 = XmmResult;
+	local mask:8 = XmmOpMask;
+	local src:16 = XmmReg1;
+	local p:$(SIZE) = m128addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:16 = src >> (i * 64);
+	*[ram]:8 p = e:8;
+	p = p + 8;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 }
 
 # VCOMPRESSPD 5-21 PAGE 1845 LINE 95383
-:VCOMPRESSPD YmmReg2^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0x8A; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
+:VCOMPRESSPD YmmReg2^YmmCompress64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmCompress64; byte=0x8A; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
+	YmmResult = YmmReg1;
 	YmmMask = YmmReg2;
-	build YmmOpMask;
-	YmmResult = vcompresspd_avx512vl( YmmReg1, YmmOpMask );
+	build YmmCompress64;
 	ZmmReg2 = zext(YmmResult);
 }
 
-:VCOMPRESSPD m256^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0x8A; YmmReg1 ... & m256
+:VCOMPRESSPD m256addr^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0x8A; YmmReg1 ... & m256addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmMask = m256;
-	build YmmOpMask;
-	YmmResult = vcompresspd_avx512vl( YmmReg1, YmmOpMask );
-	m256 = YmmResult;
+	local mask:8 = YmmOpMask;
+	local src:32 = YmmReg1;
+	local p:$(SIZE) = m256addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:32 = src >> (i * 64);
+	*[ram]:8 p = e:8;
+	p = p + 8;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 }
 
 # VCOMPRESSPD 5-21 PAGE 1845 LINE 95386
 define pcodeop vcompresspd_avx512f ;
-:VCOMPRESSPD ZmmReg2^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0x8A; ZmmReg1 & mod=3 & ZmmReg2
+:VCOMPRESSPD ZmmReg2^ZmmCompress64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmCompress64; byte=0x8A; ZmmReg1 & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
+	ZmmResult = ZmmReg1;
 	ZmmMask = ZmmReg2;
-	build ZmmOpMask;
-	ZmmResult = vcompresspd_avx512f( ZmmReg1, ZmmOpMask );
+	build ZmmCompress64;
 	ZmmReg2 = ZmmResult;
 }
 
-:VCOMPRESSPD m512^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0x8A; ZmmReg1 ... & m512
+:VCOMPRESSPD m512addr^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0x8A; ZmmReg1 ... & m512addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmMask = m512;
-	build ZmmOpMask;
-	ZmmResult = vcompresspd_avx512f( ZmmReg1, ZmmOpMask );
-	m512 = ZmmResult;
+	local mask:8 = ZmmOpMask;
+	local src:64 = ZmmReg1;
+	local p:$(SIZE) = m512addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:64 = src >> (i * 64);
+	*[ram]:8 p = e:8;
+	p = p + 8;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 }
 
 # VCOMPRESSPS 5-23 PAGE 1847 LINE 95481
 define pcodeop vcompressps_avx512vl ;
-:VCOMPRESSPS XmmReg2^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0x8A; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
+:VCOMPRESSPS XmmReg2^XmmCompress32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmCompress32; byte=0x8A; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
+	XmmResult = XmmReg1;
 	XmmMask = XmmReg2;
-	build XmmOpMask;
-	XmmResult = vcompressps_avx512vl( XmmReg1, XmmOpMask );
+	build XmmCompress32;
 	ZmmReg2 = zext(XmmResult);
 }
 
-:VCOMPRESSPS m128^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0x8A; XmmReg1 ... & m128
+:VCOMPRESSPS m128addr^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0x8A; XmmReg1 ... & m128addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmMask = m128;
-	build XmmOpMask;
-	XmmResult = vcompressps_avx512vl( XmmReg1, XmmOpMask );
-	m128 = XmmResult;
+	local mask:8 = XmmOpMask;
+	local src:16 = XmmReg1;
+	local p:$(SIZE) = m128addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:16 = src >> (i * 32);
+	*[ram]:4 p = e:4;
+	p = p + 4;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 }
 
 # VCOMPRESSPS 5-23 PAGE 1847 LINE 95484
-:VCOMPRESSPS YmmReg2^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0x8A; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
+:VCOMPRESSPS YmmReg2^YmmCompress32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmCompress32; byte=0x8A; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
+	YmmResult = YmmReg1;
 	YmmMask = YmmReg2;
-	build YmmOpMask;
-	YmmResult = vcompressps_avx512vl( YmmReg1, YmmOpMask );
+	build YmmCompress32;
 	ZmmReg2 = zext(YmmResult);
 }
 
-:VCOMPRESSPS m256^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0x8A; YmmReg1 ... & m256
+:VCOMPRESSPS m256addr^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0x8A; YmmReg1 ... & m256addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmMask = m256;
-	build YmmOpMask;
-	YmmResult = vcompressps_avx512vl( YmmReg1, YmmOpMask );
-	m256 = YmmResult;
+	local mask:8 = YmmOpMask;
+	local src:32 = YmmReg1;
+	local p:$(SIZE) = m256addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:32 = src >> (i * 32);
+	*[ram]:4 p = e:4;
+	p = p + 4;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 }
 
 # VCOMPRESSPS 5-23 PAGE 1847 LINE 95487
 define pcodeop vcompressps_avx512f ;
-:VCOMPRESSPS ZmmReg2^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0x8A; ZmmReg1 & mod=3 & ZmmReg2
+:VCOMPRESSPS ZmmReg2^ZmmCompress32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmCompress32; byte=0x8A; ZmmReg1 & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
+	ZmmResult = ZmmReg1;
 	ZmmMask = ZmmReg2;
-	build ZmmOpMask;
-	ZmmResult = vcompressps_avx512f( ZmmReg1, ZmmOpMask );
+	build ZmmCompress32;
 	ZmmReg2 = ZmmResult;
 }
 
-:VCOMPRESSPS m512^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0x8A; ZmmReg1 ... & m512
+:VCOMPRESSPS m512addr^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0x8A; ZmmReg1 ... & m512addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmMask = m512;
-	build ZmmOpMask;
-	ZmmResult = vcompressps_avx512f( ZmmReg1, ZmmOpMask );
-	m512 = ZmmResult;
+	local mask:8 = ZmmOpMask;
+	local src:64 = ZmmReg1;
+	local p:$(SIZE) = m512addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:64 = src >> (i * 32);
+	*[ram]:4 p = e:4;
+	p = p + 4;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
 }
 
 # VCVTPD2QQ 5-25 PAGE 1849 LINE 95583
@@ -11365,102 +11778,168 @@ define pcodeop vpcmpuw_avx512bw ;
 
 # VPCOMPRESSD 5-351 PAGE 2175 LINE 111873
 define pcodeop vpcompressd_avx512vl ;
-:VPCOMPRESSD XmmReg2^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask32; byte=0x8B; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
+:VPCOMPRESSD XmmReg2^XmmCompress32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmCompress32; byte=0x8B; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpcompressd_avx512vl( XmmReg1 );
-	XmmMask = XmmReg1;
-	build XmmOpMask32;
+	XmmResult = XmmReg1;
+	XmmMask = XmmReg2;
+	build XmmCompress32;
 	ZmmReg2 = zext(XmmResult);
 }
 
-:VPCOMPRESSD m128^XmmOpMask32, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask32; byte=0x8B; XmmReg1 ... & m128
+:VPCOMPRESSD m128addr^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0x8B; XmmReg1 ... & m128addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpcompressd_avx512vl( XmmReg1 );
-	XmmMask = m128;
-	build XmmOpMask32;
-	m128 = XmmResult;
+	local mask:8 = XmmOpMask;
+	local src:16 = XmmReg1;
+	local p:$(SIZE) = m128addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:16 = src >> (i * 32);
+	*[ram]:4 p = e:4;
+	p = p + 4;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 }
 
 # VPCOMPRESSD 5-351 PAGE 2175 LINE 111875
-:VPCOMPRESSD YmmReg2^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask32; byte=0x8B; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
+:VPCOMPRESSD YmmReg2^YmmCompress32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmCompress32; byte=0x8B; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpcompressd_avx512vl( YmmReg1 );
+	YmmResult = YmmReg1;
 	YmmMask = YmmReg2;
-	build YmmOpMask32;
+	build YmmCompress32;
 	ZmmReg2 = zext(YmmResult);
 }
 
-:VPCOMPRESSD m256^YmmOpMask32, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask32; byte=0x8B; YmmReg1 ... & m256
+:VPCOMPRESSD m256addr^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0x8B; YmmReg1 ... & m256addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpcompressd_avx512vl( YmmReg1 );
-	YmmMask = m256;
-	build YmmOpMask32;
-	m256 = YmmResult;
+	local mask:8 = YmmOpMask;
+	local src:32 = YmmReg1;
+	local p:$(SIZE) = m256addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:32 = src >> (i * 32);
+	*[ram]:4 p = e:4;
+	p = p + 4;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 }
 
 # VPCOMPRESSD 5-351 PAGE 2175 LINE 111877
 define pcodeop vpcompressd_avx512f ;
-:VPCOMPRESSD ZmmReg2_m512^ZmmOpMask32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask32; byte=0x8B; ZmmReg1 ... & ZmmReg2_m512
+:VPCOMPRESSD ZmmReg2^ZmmCompress32, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmCompress32; byte=0x8B; ZmmReg1 & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpcompressd_avx512f( ZmmReg1 );
-	ZmmMask = ZmmReg2_m512;
-	build ZmmOpMask32;
-	ZmmReg2_m512 = ZmmResult;
+	ZmmResult = ZmmReg1;
+	ZmmMask = ZmmReg2;
+	build ZmmCompress32;
+	ZmmReg2 = ZmmResult;
+}
+
+:VPCOMPRESSD m512addr^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0x8B; ZmmReg1 ... & m512addr
+[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
+{
+	local mask:8 = ZmmOpMask;
+	local src:64 = ZmmReg1;
+	local p:$(SIZE) = m512addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:64 = src >> (i * 32);
+	*[ram]:4 p = e:4;
+	p = p + 4;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
 }
 
 # VPCOMPRESSQ 5-353 PAGE 2177 LINE 111970
 define pcodeop vpcompressq_avx512vl ;
-:VPCOMPRESSQ XmmReg2^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask64; byte=0x8B; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
+:VPCOMPRESSQ XmmReg2^XmmCompress64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmCompress64; byte=0x8B; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmReg2 = vpcompressq_avx512vl( XmmReg1 );
-	XmmMask = XmmReg1;
-	build XmmOpMask64;
+	XmmResult = XmmReg1;
+	XmmMask = XmmReg2;
+	build XmmCompress64;
 	ZmmReg2 = zext(XmmResult);
 }
 
-:VPCOMPRESSQ m128^XmmOpMask64, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask64; byte=0x8B; XmmReg1 ... & m128
+:VPCOMPRESSQ m128addr^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0x8B; XmmReg1 ... & m128addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpcompressq_avx512vl( XmmReg1 );
-	XmmMask = m128;
-	build XmmOpMask64;
-	m128 = XmmResult;
+	local mask:8 = XmmOpMask;
+	local src:16 = XmmReg1;
+	local p:$(SIZE) = m128addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:16 = src >> (i * 64);
+	*[ram]:8 p = e:8;
+	p = p + 8;
+	<skip>
+	i = i + 1;
+	if (i < 2) goto <next>;
 }
 
 # VPCOMPRESSQ 5-353 PAGE 2177 LINE 111972
-:VPCOMPRESSQ YmmReg2^YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask64; byte=0x8B; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
+:VPCOMPRESSQ YmmReg2^YmmCompress64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmCompress64; byte=0x8B; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpcompressq_avx512vl( YmmReg1 );
+	YmmResult = YmmReg1;
 	YmmMask = YmmReg2;
-	build YmmOpMask64;
+	build YmmCompress64;
 	ZmmReg2 = zext(YmmResult);
 }
 
-:VPCOMPRESSQ m256 YmmOpMask64, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask64; byte=0x8B; YmmReg1 ... & m256
+:VPCOMPRESSQ m256addr^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0x8B; YmmReg1 ... & m256addr
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpcompressq_avx512vl( YmmReg1 );
-	YmmMask = m256;
-	build YmmOpMask64;
-	m256 = YmmResult;
+	local mask:8 = YmmOpMask;
+	local src:32 = YmmReg1;
+	local p:$(SIZE) = m256addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:32 = src >> (i * 64);
+	*[ram]:8 p = e:8;
+	p = p + 8;
+	<skip>
+	i = i + 1;
+	if (i < 4) goto <next>;
 }
 
 # VPCOMPRESSQ 5-353 PAGE 2177 LINE 111974
 define pcodeop vpcompressq_avx512f ;
-:VPCOMPRESSQ ZmmReg2_m512^ZmmOpMask64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask64; byte=0x8B; ZmmReg1 ... & ZmmReg2_m512
+:VPCOMPRESSQ ZmmReg2^ZmmCompress64, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmCompress64; byte=0x8B; ZmmReg1 & mod=3 & ZmmReg2
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpcompressq_avx512f( ZmmReg1 );
-	ZmmMask = ZmmReg2_m512;
-	build ZmmOpMask64;
-	ZmmReg2_m512 = ZmmResult;
+	ZmmResult = ZmmReg1;
+	ZmmMask = ZmmReg2;
+	build ZmmCompress64;
+	ZmmReg2 = ZmmResult;
+}
+
+:VPCOMPRESSQ m512addr^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0x8B; ZmmReg1 ... & m512addr
+[ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
+{
+	local mask:8 = ZmmOpMask;
+	local src:64 = ZmmReg1;
+	local p:$(SIZE) = m512addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:64 = src >> (i * 64);
+	*[ram]:8 p = e:8;
+	p = p + 8;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 }
 
 # VPCONFLICTD/Q 5-355 PAGE 2179 LINE 112068
@@ -16863,99 +17342,171 @@ define pcodeop vp2intersectq_avx512f ;
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124606
 define pcodeop vpcompressb_avx512_vbmi2 ;
-:VPCOMPRESSB m128^XmmOpMask, XmmReg1 is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0x63; XmmReg1 ... & m128
+:VPCOMPRESSB m128addr^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0x63; XmmReg1 ... & m128addr
 [ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
-	XmmResult = vpcompressb_avx512_vbmi2( XmmReg1, XmmOpMask );
-	m128 = XmmResult;
+	local mask:8 = XmmOpMask;
+	local src:16 = XmmReg1;
+	local p:$(SIZE) = m128addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:16 = src >> (i * 8);
+	*[ram]:1 p = e:1;
+	p = p + 1;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124608
 # WARNING: duplicate opcode EVEX.128.66.0F38.W0 63 /r last seen on 5-449 PAGE 2273 LINE 124606 for "VPCOMPRESSB xmm1{k1}{z}, xmm2"
-:VPCOMPRESSB XmmReg2^XmmOpMask, XmmReg1 is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmOpMask; byte=0x63; XmmReg1 & (mod=0x3 & (XmmReg2 & ZmmReg2))
+:VPCOMPRESSB XmmReg2^XmmCompress8, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & XmmCompress8; byte=0x63; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
 {
-	XmmResult = vpcompressb_avx512_vbmi2( XmmReg1, XmmOpMask );
+	XmmResult = XmmReg1;
+	XmmMask = XmmReg2;
+	build XmmCompress8;
 	ZmmReg2 = zext(XmmResult);
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124610
-:VPCOMPRESSB m256^YmmOpMask, YmmReg1 is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0x63; YmmReg1 ... & m256
+:VPCOMPRESSB m256addr^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0x63; YmmReg1 ... & m256addr
 [ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
-	YmmResult = vpcompressb_avx512_vbmi2( YmmReg1, YmmOpMask );
-	m256 = YmmResult;
+	local mask:8 = YmmOpMask;
+	local src:32 = YmmReg1;
+	local p:$(SIZE) = m256addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:32 = src >> (i * 8);
+	*[ram]:1 p = e:1;
+	p = p + 1;
+	<skip>
+	i = i + 1;
+	if (i < 32) goto <next>;
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124612
 # WARNING: duplicate opcode EVEX.256.66.0F38.W0 63 /r last seen on 5-449 PAGE 2273 LINE 124610 for "VPCOMPRESSB ymm1{k1}{z}, ymm2"
-:VPCOMPRESSB YmmReg2^YmmOpMask, YmmReg1 is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmOpMask; byte=0x63; YmmReg1 & (mod=0x3 & (YmmReg2 & ZmmReg2))
+:VPCOMPRESSB YmmReg2^YmmCompress8, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & YmmCompress8; byte=0x63; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
 {
-	YmmResult = vpcompressb_avx512_vbmi2( YmmReg1, YmmOpMask );
+	YmmResult = YmmReg1;
+	YmmMask = YmmReg2;
+	build YmmCompress8;
 	ZmmReg2 = zext(YmmResult);
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124614
-:VPCOMPRESSB m512^ZmmOpMask, ZmmReg1 is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0x63; ZmmReg1 ... & m512
+:VPCOMPRESSB m512addr^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0x63; ZmmReg1 ... & m512addr
 [ evexD8Type = 1; evexTType = 1; ] # (TupleType T1S, 8bit)
 {
-	ZmmResult = vpcompressb_avx512_vbmi2( ZmmReg1, ZmmOpMask );
-	m512 = ZmmResult;
+	local mask:8 = ZmmOpMask;
+	local src:64 = ZmmReg1;
+	local p:$(SIZE) = m512addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:64 = src >> (i * 8);
+	*[ram]:1 p = e:1;
+	p = p + 1;
+	<skip>
+	i = i + 1;
+	if (i < 64) goto <next>;
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124616
 # WARNING: duplicate opcode EVEX.512.66.0F38.W0 63 /r last seen on 5-449 PAGE 2273 LINE 124614 for "VPCOMPRESSB zmm1{k1}{z}, zmm2"
-:VPCOMPRESSB ZmmReg2^ZmmOpMask, ZmmReg1 is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmOpMask; byte=0x63; ZmmReg1 & (mod=0x3 & ZmmReg2)
+:VPCOMPRESSB ZmmReg2^ZmmCompress8, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0) & ZmmCompress8; byte=0x63; ZmmReg1 & mod=3 & ZmmReg2
 {
-	ZmmResult = vpcompressb_avx512_vbmi2( ZmmReg1, ZmmOpMask );
+	ZmmResult = ZmmReg1;
+	ZmmMask = ZmmReg2;
+	build ZmmCompress8;
 	ZmmReg2 = ZmmResult;
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124618
 define pcodeop vpcompressw_avx512_vbmi2 ;
-:VPCOMPRESSW m128^XmmOpMask, XmmReg1 is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0x63; XmmReg1 ... & m128
+:VPCOMPRESSW m128addr^XmmOpMask, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0x63; XmmReg1 ... & m128addr
 [ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
-	XmmResult = vpcompressw_avx512_vbmi2( XmmReg1, XmmOpMask );
-	m128 = XmmResult;
+	local mask:8 = XmmOpMask;
+	local src:16 = XmmReg1;
+	local p:$(SIZE) = m128addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:16 = src >> (i * 16);
+	*[ram]:2 p = e:2;
+	p = p + 2;
+	<skip>
+	i = i + 1;
+	if (i < 8) goto <next>;
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124620
 # WARNING: duplicate opcode EVEX.128.66.0F38.W1 63 /r last seen on 5-449 PAGE 2273 LINE 124618 for "VPCOMPRESSW xmm1{k1}{z}, xmm2"
-:VPCOMPRESSW XmmReg2^XmmOpMask, XmmReg1 is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmOpMask; byte=0x63; XmmReg1 & (mod=0x3 & (XmmReg2 & ZmmReg2))
+:VPCOMPRESSW XmmReg2^XmmCompress16, XmmReg1  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & XmmCompress16; byte=0x63; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2
 {
-	XmmResult = vpcompressw_avx512_vbmi2( XmmReg1, XmmOpMask );
+	XmmResult = XmmReg1;
+	XmmMask = XmmReg2;
+	build XmmCompress16;
 	ZmmReg2 = zext(XmmResult);
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124622
-:VPCOMPRESSW m256^YmmOpMask, YmmReg1 is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0x63; YmmReg1 ... & m256
+:VPCOMPRESSW m256addr^YmmOpMask, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0x63; YmmReg1 ... & m256addr
 [ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
-	YmmResult = vpcompressw_avx512_vbmi2( YmmReg1, YmmOpMask );
-	m256 = YmmResult;
+	local mask:8 = YmmOpMask;
+	local src:32 = YmmReg1;
+	local p:$(SIZE) = m256addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:32 = src >> (i * 16);
+	*[ram]:2 p = e:2;
+	p = p + 2;
+	<skip>
+	i = i + 1;
+	if (i < 16) goto <next>;
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124624
 # WARNING: duplicate opcode EVEX.256.66.0F38.W1 63 /r last seen on 5-449 PAGE 2273 LINE 124622 for "VPCOMPRESSW ymm1{k1}{z}, ymm2"
-:VPCOMPRESSW YmmReg2^YmmOpMask, YmmReg1 is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmOpMask; byte=0x63; YmmReg1 & (mod=0x3 & (YmmReg2 & ZmmReg2))
+:VPCOMPRESSW YmmReg2^YmmCompress16, YmmReg1  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & YmmCompress16; byte=0x63; YmmReg1 & mod=3 & YmmReg2 & ZmmReg2
 {
-	YmmResult = vpcompressw_avx512_vbmi2( YmmReg1, YmmOpMask );
+	YmmResult = YmmReg1;
+	YmmMask = YmmReg2;
+	build YmmCompress16;
 	ZmmReg2 = zext(YmmResult);
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124626
-:VPCOMPRESSW m512^ZmmOpMask, ZmmReg1 is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0x63; ZmmReg1 ... & m512
+:VPCOMPRESSW m512addr^ZmmOpMask, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0x63; ZmmReg1 ... & m512addr
 [ evexD8Type = 1; evexTType = 2; ] # (TupleType T1S, 16bit)
 {
-	ZmmResult = vpcompressw_avx512_vbmi2( ZmmReg1, ZmmOpMask );
-	m512 = ZmmResult;
+	local mask:8 = ZmmOpMask;
+	local src:64 = ZmmReg1;
+	local p:$(SIZE) = m512addr;
+	local i:4 = 0;
+	<next>
+	if (((mask >> i) & 1) == 0) goto <skip>;
+	local e:64 = src >> (i * 16);
+	*[ram]:2 p = e:2;
+	p = p + 2;
+	<skip>
+	i = i + 1;
+	if (i < 32) goto <next>;
 }
 
 # VPCOMPRESSB/VCOMPRESSW 5-449 PAGE 2273 LINE 124628
 # WARNING: duplicate opcode EVEX.512.66.0F38.W1 63 /r last seen on 5-449 PAGE 2273 LINE 124626 for "VPCOMPRESSW zmm1{k1}{z}, zmm2"
-:VPCOMPRESSW ZmmReg2^ZmmOpMask, ZmmReg1 is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmOpMask; byte=0x63; ZmmReg1 & (mod=0x3 & ZmmReg2)
+:VPCOMPRESSW ZmmReg2^ZmmCompress16, ZmmReg1  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & ZmmCompress16; byte=0x63; ZmmReg1 & mod=3 & ZmmReg2
 {
-	ZmmResult = vpcompressw_avx512_vbmi2( ZmmReg1, ZmmOpMask );
+	ZmmResult = ZmmReg1;
+	ZmmMask = ZmmReg2;
+	build ZmmCompress16;
 	ZmmReg2 = ZmmResult;
 }
 
