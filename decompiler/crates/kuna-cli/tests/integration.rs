@@ -787,6 +787,8 @@ mod windows_stack_argument_alignment;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;
+#[path = "import_tested_args.rs"]
+mod import_tested_args;
 #[path = "dwarf_linkage_calls.rs"]
 mod dwarf_linkage_calls;
 #[path = "dwarf_name_chars.rs"]
