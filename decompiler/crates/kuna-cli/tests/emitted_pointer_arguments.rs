@@ -411,13 +411,21 @@ fn a_variadic_callees_fixed_integer_parameter_casts_a_string_literal() {
         )),
         Some((0x82, "vsink")),
     );
-    // logger: lea rsi,[rip+s]; mov edi,7; jmp report.
+    // logger: lea rsi,[rip+s]; lea rdx,[rip+t]; mov edi,7; jmp report.  t goes to
+    // the `...` and stays as it is.
     let logger: Func = (
         "logger",
-        vec![0x48, 0x8d, 0x35, 0, 0, 0, 0, 0xbf, 7, 0, 0, 0, 0xe9, 0, 0, 0, 0],
-        Some((12, "report")),
+        vec![
+            0x48, 0x8d, 0x35, 0, 0, 0, 0, 0x48, 0x8d, 0x15, 0, 0, 0, 0, 0xbf, 7, 0, 0, 0, 0xe9, 0,
+            0, 0, 0,
+        ],
+        Some((19, "report")),
     );
-    let input = object_with_strings(&[vsink, report, logger], b"Integer overflow in %s\0", &[(2, 3, 0)]);
+    let input = object_with_strings(
+        &[vsink, report, logger],
+        b"Integer overflow in %s\0TIFFReadDirectory\0",
+        &[(2, 3, 0), (2, 10, 23)],
+    );
     for extra in [vec![], vec!["--jobs", "2", "--jobs-chunk", "1"]] {
         let printed = decompile(&input, &extra);
         let fmt = printed
@@ -427,7 +435,7 @@ fn a_variadic_callees_fixed_integer_parameter_casts_a_string_literal() {
             .unwrap_or_else(|| panic!("report is variadic after two parameters: {printed}"));
         assert!(fmt.ends_with("long"), "{printed}");
         assert!(
-            printed.contains(&format!(r#"report(7,({fmt})"Integer overflow in %s")"#)),
+            printed.contains(&format!(r#"report(7,({fmt})"Integer overflow in %s","TIFFReadDirectory")"#)),
             "{printed}"
         );
     }
