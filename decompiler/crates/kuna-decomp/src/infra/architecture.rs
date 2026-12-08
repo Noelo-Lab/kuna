@@ -4223,8 +4223,7 @@ impl Architecture {
                 ctx.callee_protos
                     .iter()
                     .filter_map(|(space_index, offset, pieces)| {
-                        self.explicit_or_named_model(Some((*space_index, *offset)), &pieces.name)
-                            .or_else(|| self.declared_proto_models_at.get(&(*space_index, *offset)))
+                        self.declared_model_keyed((*space_index, *offset), &pieces.name)
                             .map(|m| (*space_index, *offset, Rc::clone(m)))
                     })
                     .collect()
@@ -5513,6 +5512,16 @@ impl Architecture {
             }
             self.declared_proto_models_at.insert((space.get_index(), addr.get_offset()), model);
         }
+    }
+
+    /// The convention the function at `addr`, declared as `name`, was declared
+    /// under, as a caller's `ActionDefaultParams` takes it, or `None`.
+    pub fn declared_model_at(&self, addr: &Address, name: &str) -> Option<&Rc<ProtoModel>> {
+        self.declared_model_keyed((addr.get_space()?.get_index(), addr.get_offset()), name)
+    }
+
+    fn declared_model_keyed(&self, key: (int4, uintb), name: &str) -> Option<&Rc<ProtoModel>> {
+        self.explicit_or_named_model(Some(key), name).or_else(|| self.declared_proto_models_at.get(&key))
     }
 
     fn explicit_or_named_model(&self, key: Option<(int4, uintb)>, name: &str) -> Option<&Rc<ProtoModel>> {
