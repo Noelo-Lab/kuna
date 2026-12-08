@@ -1759,9 +1759,9 @@ that machinery.
   entry value must still reach a reader other than a `RETURN` in the final body,
   through copies, merges and a call's indirect effect, so the merge a partial
   write (`mov bh,1`) makes with the rest of the entry EBX does not count. Before
-  the pass, while the call graph
-  is alive, each eligible callee's direct call sites and the functions they sit in
-  are listed (`kuna-cli decompile_all/custom_reg_callers.rs (analyze)`). A callee
+  the pass, while the call graph is alive, each eligible callee's direct call
+  sites and the functions they sit in are listed
+  (`kuna-cli decompile_all/custom_reg_callers.rs (analyze)`). A callee
   is not eligible when its complete caller set is not a list of direct calls: its
   address is a 4-byte word anywhere in a data section or an aligned word of a code
   section, or a Data reference in code; it is exported or the entry point; another
@@ -1800,10 +1800,10 @@ that machinery.
   callee is decompiled again together with all its callers, a whole group at a
   time, within the line budget the other caller-side rounds use: first the groups
   whose every call site writes the registers in the call's own basic block, then
-  the rest, shortest first in each
-  (`callee_first.rs (custom_reg_round)`); a callee whose group does not fit is
-  dropped from the decision before any redo, so a callee and its callers never
-  disagree about the argument. A single-function decompile, a narrowed run (which
+  the rest, shortest first in each (`callee_first.rs (custom_reg_round)`); a
+  callee whose group does not fit is dropped from the decision before any redo,
+  so a callee and its callers never disagree about the argument. A
+  single-function decompile, a narrowed run (which
   says so on stderr), a streamed export and `decompile-graph` (which warn) decide
   nothing, and naming `custom` alongside `--jobs N` is refused, since the decision
   does not cross a worker process. EAX and EDX as custom inputs (the
