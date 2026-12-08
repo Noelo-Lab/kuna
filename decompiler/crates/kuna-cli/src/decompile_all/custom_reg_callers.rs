@@ -5,9 +5,10 @@
 //! only when BOTH halves hold: the callee's own body genuinely reads the
 //! register's entry value (the post-heritage entry reads, filed per function in
 //! the first callee-first pass as [`Architecture::kuna_custom_reg_reads`]), AND
-//! every direct call site in the whole image sets the register in the call's own
-//! basic block before the call (so the write dominates the call and a value
-//! merely left in the register by an earlier call does not count).
+//! at every direct call site in the whole image, every path from the caller's
+//! entry writes the register before the call, and no call between that write and
+//! this one may change it under its model (so a value the caller's own entry, or
+//! a helper that restores saved registers, left in the register does not count).
 //!
 //! Before the pass, while the call graph is alive, [`analyze`] lists each
 //! eligible callee's direct call sites and the functions they sit in. A callee
@@ -63,6 +64,10 @@ impl CustomRegPlan {
 pub(crate) struct Decision {
     keys: BTreeMap<u64, u16>,
     callers: BTreeMap<u64, BTreeSet<u64>>,
+    /// The callees every one of whose sites writes the registers in the call's
+    /// own block, the nearest evidence there is: their groups are admitted to
+    /// the redo budget first.
+    near: BTreeSet<u64>,
 }
 
 impl Decision {
@@ -70,13 +75,14 @@ impl Decision {
         self.keys.is_empty()
     }
 
-    /// Each decided callee with the functions whose output the decision changes:
-    /// itself and every function that calls it.
-    pub(crate) fn groups(&self) -> impl Iterator<Item = (u64, BTreeSet<u64>)> + '_ {
+    /// Each decided callee with the functions whose output the decision changes
+    /// (itself and every function that calls it), and whether every site writes
+    /// its registers in the call's own block.
+    pub(crate) fn groups(&self) -> impl Iterator<Item = (u64, BTreeSet<u64>, bool)> + '_ {
         self.keys.keys().map(|&callee| {
             let mut members = self.callers.get(&callee).cloned().unwrap_or_default();
             members.insert(callee);
-            (callee, members)
+            (callee, members, self.near.contains(&callee))
         })
     }
 
@@ -152,7 +158,7 @@ pub(crate) fn analyze(prog: &ConsoleProgram, graph: &CallGraph, binary: &str, pr
 /// only the callers of callees that read a custom register.
 pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
     use kuna_decomp::kuna_calleereginputs::{ecx_edx_key, KEY_CUSTOM_SHIFT, READS_ECX_EDX};
-    let mut decision = Decision { keys: BTreeMap::new(), callers: BTreeMap::new() };
+    let mut decision = Decision { keys: BTreeMap::new(), callers: BTreeMap::new(), near: BTreeSet::new() };
     let (Some(code), Some(space)) = (
         prog.arch().manage().get_default_code_space().cloned(),
         prog.arch().manage().get_space_by_name("register").cloned(),
@@ -160,6 +166,13 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
         return decision;
     };
     let regs = custom_regs(prog);
+    let kills = Kills {
+        prog,
+        code: code.clone(),
+        regs: &regs,
+        reads: prog.arch().kuna_custom_reg_reads.iter().map(|(&e, &m)| (e, m & CUSTOM_MASK)).filter(|&(_, m)| m != 0).collect(),
+        seen: Default::default(),
+    };
     let mut reads: Vec<(u64, u8)> = prog
         .arch()
         .kuna_custom_reg_reads
@@ -168,7 +181,7 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
         .map(|(&e, &m)| (e, m))
         .collect();
     reads.sort_unstable();
-    let mut scanned: BTreeMap<u64, BTreeMap<u64, u8>> = BTreeMap::new();
+    let mut scanned: BTreeMap<u64, BTreeMap<u64, Written>> = BTreeMap::new();
     for (entry, callee_mask) in reads {
         let sites = &plan.sites[&entry];
         let printed = prog.arch().kuna_custom_reg_calls.get(&entry);
@@ -182,15 +195,21 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
             continue;
         }
         let mut callers = BTreeSet::new();
+        let mut near = true;
         let all_set = sites.iter().all(|&(site, owner)| {
             callers.insert(owner);
             let masks = scanned.entry(owner).or_insert_with(|| {
                 let extent = plan.entries.binary_search_by_key(&owner, |(e, _)| *e).map_or(0, |i| plan.entries[i].1);
-                scan_caller(prog, &code, space.get_index(), &regs, owner, extent)
+                scan_caller(prog, &code, space.get_index(), &regs, &kills, owner, extent)
             });
-            masks.get(&site).is_some_and(|m| m & callee_mask == callee_mask)
+            let Some(w) = masks.get(&site) else { return false };
+            near &= w.in_block & callee_mask == callee_mask;
+            w.every_path & callee_mask == callee_mask
         });
         if all_set {
+            if near {
+                decision.near.insert(entry);
+            }
             decision.keys.insert(entry, (callee_mask as u16) << KEY_CUSTOM_SHIFT);
             decision.callers.insert(entry, callers);
         }
@@ -231,29 +250,96 @@ fn address_taken(binary: &str, pref: SlicePref, entries: &BTreeSet<u64>) -> BTre
     out
 }
 
+/// What a call does to the custom registers, as a mask of the ones it may
+/// change: the registers its model does not list as unaffected, every one for a
+/// stack-moving CRT helper (`__SEH_epilog4` pops the caller's saved values back),
+/// and the ones the callee's own body reads on entry, since a callee the decision
+/// gives that register as an input no longer states that it keeps it. Cached per
+/// callee; `None` is an indirect call, which takes the default model.
+struct Kills<'a> {
+    prog: &'a ConsoleProgram,
+    code: std::rc::Rc<kuna_base::space::AddrSpace>,
+    regs: &'a [(u64, u32, u8)],
+    reads: BTreeMap<u64, u8>,
+    seen: std::cell::RefCell<BTreeMap<Option<u64>, u8>>,
+}
+
+impl Kills<'_> {
+    fn of(&self, target: Option<u64>) -> u8 {
+        if let Some(&k) = self.seen.borrow().get(&target) {
+            return k;
+        }
+        let arch = self.prog.arch();
+        let addr = target.map(|t| Address::new(self.code.clone(), t));
+        let kill = match &addr {
+            Some(a) if kuna_decomp::kuna_calleepurge::moves_stack(arch, a) => CUSTOM_MASK,
+            _ => {
+                let model = addr
+                    .as_ref()
+                    .and_then(|a| kuna_decomp::kuna_calleereginputs::callee_register_model(arch, a))
+                    .or_else(|| arch.default_fp().cloned());
+                let changed = model.map_or(CUSTOM_MASK, |m| {
+                    self.regs
+                        .iter()
+                        .filter(|&&(off, size, _)| {
+                            let space = arch.manage().get_space_by_name("register").cloned();
+                            space.is_none_or(|sp| {
+                                m.has_effect(&Address::new(sp, off), size as i32)
+                                    != kuna_decomp::fspec::effect_type::UNAFFECTED
+                            })
+                        })
+                        .fold(0u8, |acc, &(_, _, bit)| acc | bit)
+                });
+                changed | target.and_then(|t| self.reads.get(&t).copied()).unwrap_or(0)
+            }
+        };
+        self.seen.borrow_mut().insert(target, kill);
+        kill
+    }
+}
+
+/// Every custom register bit.
+const CUSTOM_MASK: u8 = 0b111;
+
+/// The custom registers a caller has written when it reaches one of its direct
+/// calls.
+#[derive(Clone, Copy)]
+struct Written {
+    /// Written on every path from the entry, with no call since that may change
+    /// them.
+    every_path: u8,
+    /// Written in the call's own basic block.
+    in_block: u8,
+}
+
 /// Decode one caller body by recursive descent from its entry, inside its
-/// extent, and return for each direct call the custom registers written earlier
-/// in the call's own basic block: a block starts at the entry, at a branch
-/// target, after a branch or call, and wherever the decoded instructions are not
-/// contiguous.
+/// extent, and return for each direct call the custom registers every path from
+/// the entry writes before the call with no call between the write and this
+/// one that may change it ([`Kills`]): a write in the call's own block, one
+/// before calls that keep the register, or a loop counter whose every reaching
+/// write (the one before the loop and the one at its back edge) qualifies. A
+/// path that starts anywhere but the entry or leaves the decoded body does not
+/// exist for this scan, so a branch into the body from elsewhere is not seen.
 fn scan_caller(
     prog: &ConsoleProgram,
     code: &std::rc::Rc<kuna_base::space::AddrSpace>,
     reg_idx: i32,
     regs: &[(u64, u32, u8)],
+    kills: &Kills<'_>,
     entry: u64,
     extent: u64,
-) -> BTreeMap<u64, u8> {
+) -> BTreeMap<u64, Written> {
     struct Insn {
         len: u64,
         writes: u8,
-        call: bool,
+        /// A call: `Some(target)` for a direct one, `None` for an indirect one.
+        call: Option<Option<u64>>,
+        succ: Vec<u64>,
     }
     let translate = prog.arch().translate();
     let end = entry.wrapping_add(extent);
     let in_body = |t: u64| t >= entry && t < end;
     let mut insns: BTreeMap<u64, Insn> = BTreeMap::new();
-    let mut leaders: BTreeSet<u64> = BTreeSet::from([entry]);
     let mut work = vec![entry];
     let mut collect = Collect::default();
     'paths: while let Some(mut at) = work.pop() {
@@ -264,8 +350,7 @@ fn scan_caller(
             collect.0.clear();
             let Ok(len) = translate.one_instruction(&mut collect, &Address::new(code.clone(), at)) else { break };
             let len = len.max(1) as u64;
-            let mut insn = Insn { len, writes: 0, call: false };
-            let mut ends = false;
+            let mut insn = Insn { len, writes: 0, call: None, succ: Vec::new() };
             let mut falls = true;
             for (opc, outv, ins) in &collect.0 {
                 if let Some(o) = outv.as_ref().filter(|o| o.space.as_ref().is_some_and(|s| s.get_index() == reg_idx)) {
@@ -280,49 +365,70 @@ fn scan_caller(
                     .filter(|d| d.space.as_ref().map(|s| s.get_index()) == Some(code.get_index()))
                     .map(|d| d.offset);
                 match opc {
-                    OpCode::CPUI_CALL => {
-                        ends = true;
-                        insn.call |= target.is_some();
-                    }
-                    OpCode::CPUI_CALLIND => ends = true,
-                    OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => {
-                        ends = true;
-                        falls = false;
-                    }
+                    OpCode::CPUI_CALL => insn.call = Some(target),
+                    OpCode::CPUI_CALLIND => insn.call = Some(None),
+                    OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => falls = false,
                     OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH if target.is_some() => {
-                        ends = true;
                         falls &= *opc == OpCode::CPUI_CBRANCH;
                         let t = target.unwrap_or_default();
                         if in_body(t) {
-                            leaders.insert(t);
+                            insn.succ.push(t);
                             work.push(t);
                         }
                     }
                     _ => {}
                 }
             }
-            insns.insert(at, insn);
             let next = at.wrapping_add(len);
+            if falls && in_body(next) {
+                insn.succ.push(next);
+            }
+            insns.insert(at, insn);
             if !falls {
                 break;
-            }
-            if ends {
-                leaders.insert(next);
             }
             at = next;
         }
     }
+    // Forward must-analysis: what every path into an instruction has written.
+    let mut state: BTreeMap<u64, u8> = insns.keys().map(|&a| (a, if a == entry { 0 } else { CUSTOM_MASK })).collect();
+    let mut queue: BTreeSet<u64> = insns.keys().copied().collect();
+    while let Some(at) = queue.pop_first() {
+        let insn = &insns[&at];
+        let mut out = state[&at] | insn.writes;
+        if let Some(target) = insn.call {
+            out &= !kills.of(target);
+        }
+        for &s in &insn.succ {
+            let Some(cur) = state.get_mut(&s) else { continue };
+            let met = *cur & out & if s == entry { 0 } else { CUSTOM_MASK };
+            if met != *cur {
+                *cur = met;
+                queue.insert(s);
+            }
+        }
+    }
+    // The registers written in each call's own block: a block starts at the
+    // entry, at a branch target, after a branch or call, and wherever the decoded
+    // instructions are not contiguous.
+    let leaders: BTreeSet<u64> = insns
+        .iter()
+        .flat_map(|(&a, i)| i.succ.iter().copied().filter(move |&t| t != a.wrapping_add(i.len) || i.succ.len() > 1))
+        .collect();
     let mut out = BTreeMap::new();
-    let mut written = 0u8;
+    let mut block = 0u8;
     let mut expected = None;
     for (&at, insn) in &insns {
-        if leaders.contains(&at) || expected != Some(at) {
-            written = 0;
+        if at == entry || leaders.contains(&at) || expected != Some(at) {
+            block = 0;
         }
-        if insn.call {
-            out.insert(at, written);
+        if matches!(insn.call, Some(Some(_))) {
+            out.insert(at, Written { every_path: state[&at], in_block: block });
         }
-        written |= insn.writes;
+        block |= insn.writes;
+        if insn.call.is_some() {
+            block = 0;
+        }
         expected = Some(at.wrapping_add(insn.len));
     }
     out

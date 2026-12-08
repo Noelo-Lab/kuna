@@ -348,8 +348,9 @@ fn caller_args_round(
 /// with the callee reads the first pass recorded, and decompile again every
 /// function the decision changes: each decided callee (now a parameter) together
 /// with all its callers (now an argument). A callee is admitted with its whole
-/// group, shortest first, within [`CALLER_ARGS_BUDGET_PCT`] of what the first
-/// pass printed (bodies of at most [`CALLEE_VOTE_MAX_LINES`] lines are free); a
+/// group, those whose every site writes in the call's own block first, then
+/// shortest first, within [`CALLER_ARGS_BUDGET_PCT`] of what the first pass
+/// printed (bodies of at most [`CALLEE_VOTE_MAX_LINES`] lines are free); a
 /// callee whose group does not fit states nothing, so a callee and its callers
 /// never disagree about the argument.
 fn custom_reg_round(
@@ -376,15 +377,17 @@ fn custom_reg_round(
             .filter(|&l| l > CALLEE_VOTE_MAX_LINES)
             .sum()
     };
-    let mut groups: Vec<(usize, u64, BTreeSet<u64>)> = decision
+    // Groups whose every site writes in the call's own block go first, so the
+    // wider evidence only spends what they leave.
+    let mut groups: Vec<(bool, usize, u64, BTreeSet<u64>)> = decision
         .groups()
-        .map(|(callee, members)| (charge(&members, &BTreeSet::new()), callee, members))
+        .map(|(callee, members, near)| (!near, charge(&members, &BTreeSet::new()), callee, members))
         .collect();
     groups.sort_unstable();
     let mut budget = slots.printed() * CALLER_ARGS_BUDGET_PCT / 100;
     let mut admitted = BTreeSet::new();
     let mut kept = BTreeSet::new();
-    for (_, callee, members) in groups {
+    for (_, _, callee, members) in groups {
         let cost = charge(&members, &admitted);
         if cost <= budget {
             budget -= cost;
