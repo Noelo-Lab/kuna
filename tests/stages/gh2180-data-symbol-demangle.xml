@@ -33,13 +33,13 @@
 <com>load function bump</com><com>decompile</com><com>print C</com>
 <com>quit</com>
 </script>
-<stringmatch name="A C++ namespace variable and a function-local static read by their qualified names" min="2" max="2">^ +return ns::counter \+ get_static::guarded;$</stringmatch>
-<stringmatch name="A guard variable is named after the static it guards when read" min="1" max="1">^ +if \(\(char\)get_static::guarded_guard_variable\)$</stringmatch>
-<stringmatch name="A guard variable keeps its namespace path when its address is taken" min="1" max="1">__cxa_guard_acquire\(&amp;get_static::guarded_guard_variable\)</stringmatch>
-<stringmatch name="An anonymous-namespace variable reads under anonymous_namespace" min="1" max="1">^ +anonymous_namespace::hidden \+= 1;$</stringmatch>
-<stringmatch name="A member function reads its namespace's variable and its static member without a path" min="1" max="1">^ +return counter \+ sval;$</stringmatch>
-<stringmatch name="Two static locals that reduce to pick::n keep their symbol-table names" min="2" max="2">^ +(_ZZ4pickiE1n = a0 \+ _ZZ4pickiE1n|_ZZ4pickiE1n_0 \*= 3);$</stringmatch>
-<stringmatch name="Legacy and v0 Rust statics read by their paths" min="2" max="2">^ +names::startup::allocator::ALLOCATOR \+= a0;$</stringmatch>
-<stringmatch name="A Rust static array keeps its path when indexed by address" min="2" max="2">^ +return \(uint8\)\*\(uint4 \*\)&amp;names::TABLE\[</stringmatch>
-<stringmatch name="No demangled object prints its mangled spelling" min="0" max="0">_ZN2ns|_ZN12_GLOBAL|_ZGV|_ZZ10|_ZN5names|_RNv</stringmatch>
+<stringmatch name="GH2180 #1: A C++ namespace variable and a function-local static read by their qualified names" min="2" max="2">^ +return ns::counter \+ get_static::guarded;$</stringmatch>
+<stringmatch name="GH2180 #2: A guard variable is named after the static it guards when read" min="1" max="1">^ +if \(\(char\)get_static::guarded_guard_variable\)$</stringmatch>
+<stringmatch name="GH2180 #3: A guard variable keeps its namespace path when its address is taken" min="1" max="1">__cxa_guard_acquire\(&amp;get_static::guarded_guard_variable\)</stringmatch>
+<stringmatch name="GH2180 #4: An anonymous-namespace variable reads under anonymous_namespace" min="1" max="1">^ +anonymous_namespace::hidden \+= 1;$</stringmatch>
+<stringmatch name="GH2180 #5: A member function reads its namespace's variable and its static member without a path" min="1" max="1">^ +return counter \+ sval;$</stringmatch>
+<stringmatch name="GH2180 #6: Two static locals that reduce to pick::n keep their symbol-table names" min="2" max="2">^ +(_ZZ4pickiE1n = a0 \+ _ZZ4pickiE1n|_ZZ4pickiE1n_0 \*= 3);$</stringmatch>
+<stringmatch name="GH2180 #7: Legacy and v0 Rust statics read by their paths" min="2" max="2">^ +names::startup::allocator::ALLOCATOR \+= a0;$</stringmatch>
+<stringmatch name="GH2180 #8: A Rust static array keeps its path when indexed by address" min="2" max="2">^ +return \(uint8\)\*\(uint4 \*\)&amp;names::TABLE\[</stringmatch>
+<stringmatch name="GH2180 #9: No demangled object prints its mangled spelling" min="0" max="0">_ZN2ns|_ZN12_GLOBAL|_ZGV|_ZZ10|_ZN5names|_RNv</stringmatch>
 </decompilertest>
