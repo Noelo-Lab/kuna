@@ -589,6 +589,20 @@ assertion loads an x86-64 ELF, `varargstale_ld_x86_64`, whose `human` passes
 each `sprintf` there takes it as one argument: the rules are x86-32 only. Every assertion but the eighth, which
 pins the `double`, fails without the guards.
 
+`kuna-sehthiscall.xml` checks a clean-room PE written after MSVC 8's `/GS`
+SEH prologue and epilogue. Five `__thiscall` methods link an SEH frame, call
+`__thiscall` helpers that end in `ret 8`, and call a destructor that reaches
+an import. The first three free through `operator delete` (`__cdecl`) or
+`?Release@@YGXPAX@Z` (`__stdcall`). The purge walk reads each import's pop
+from its declaration, so the destructors settle and the methods' calls use
+proven pops. Each method keeps its stack parameters, reads them instead of
+the SEH state slot, restores `fs:[0]` from the saved link and passes no
+`/GS` cookie (GH-2121). The other two destructors are framed. One reaches
+`std::_Throw_C_error`, which does not return and is on no list; the other
+reaches a `__fastcall` import with a `float` parameter. In neither case may
+the declared pop make the helper a stack mover (#8, #9). Main fails #1-#6,
+and a walk that takes a declaration for proof fails #8 and #9.
+
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
 register-save prologue folds: they print `...` after their named parameters
@@ -1009,6 +1023,10 @@ writeup, not here.
 | `kuna-x86-w-ignored-gpr-compat32.xml` | Authored x86-64 compatibility-mode VEX.W1 and EVEX.W1 GPR-size forms | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` W1 `VMOVD`, `KMOVD`, `VCVTUSI2SS` and `VPBROADCASTD` decode as their 32-bit forms, not `VMOVQ XMM0, qword ptr` with RAX, and `BLSR` with a VEX.vvvv destination decodes under 32-bit addressing |
 
 | `kuna-x86-evex-gpr-broadcast.xml` | Authored x86-64 EVEX broadcasts from a general register | S1 decode-table (x86 spec-fix, no option) | `vpbroadcastd %esi,%zmm0` printed as `vpbroadcastd_avx512f()` and is `vpbroadcastd_avx512f(a1)`; the B, W and Q forms, R8D through EVEX.B and the masked byte form also read their register, and a masked YMM byte broadcast merges lanes 30 and 31 under the mask instead of copying them |
+
+| `kuna-x86-high-bits-ignored-32.xml` | Authored i386 VEX/EVEX forms with vvvv bit 3, is4 bit 7 or EVEX.V' set | S1 decode-table (x86 spec-fix, no option) | outside 64-bit mode the CPU uses only the low three bits of vvvv and is4: `andn` and `shlx` with vvvv bit 3 set were bad instruction data and are `~a1 & a0` and `a0 << (a1 & 0x1f)`, `vpaddd` reads XMM2 instead of XMM10, `vpblendvb` takes XMM4 instead of XMM12, and EVEX.V'=0 (#UD) is bad instruction data instead of a read of XMM18 |
+
+| `kuna-x86-high-bits-ignored-compat32.xml` | Authored x86-64 compatibility-mode VEX/EVEX forms with B, R', vvvv bit 3, is4 bit 7 or V' set | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` VEX.B, EVEX.B and EVEX.R' no longer select R9D, `[R9D]`, ZMM11 or ZMM17, vvvv bit 3 no longer selects XMM10 or R10D, is4 bit 7 no longer selects XMM12, and EVEX.V'=0 is bad instruction data |
 
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
@@ -1556,3 +1574,9 @@ symbol, so the v0 names read `__R…`; they print demangled
 (`macho_rust_names::sum_points`, `__rustc::rust_begin_unwind`) beside the
 legacy `core::panicking::panic_fmt`, and the C name `_start` keeps its
 spelling.
+
+`kuna-c-pragma-pack.xml` asserts two records through `parse line` with a
+leading `_Pragma("pack(push, 1)")` and `_Pragma("pack(2)")`, and one ending in
+GNU's zero-length array `char data[0]`, over clang's x86-64 getters for them:
+the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
+`m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
