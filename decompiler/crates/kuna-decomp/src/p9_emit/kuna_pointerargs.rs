@@ -325,7 +325,9 @@ pub(crate) struct Candidate {
 }
 
 /// The callee, the argument's index and its finalized storage for `slot` of a
-/// direct `call` with a fixed prototype, or `None` for any other call.
+/// direct `call` whose arity no format string decided, or `None` for any other
+/// call. A variadic callee's fixed parameters match by index and storage; the
+/// arguments its `...` takes have no parameter to meet.
 fn slot_of(fd: &Funcdata, call: OpId, slot: i32) -> Option<(Entry, usize, Storage, VarnodeId)> {
     let op = fd.obank().get(call)?;
     if op.code() != OpCode::CPUI_CALL || slot < 1 {
@@ -333,7 +335,6 @@ fn slot_of(fd: &Funcdata, call: OpId, slot: i32) -> Option<(Entry, usize, Storag
     }
     let fc = fd.get_call_specs(fd.get_call_specs_index(call)?);
     if fc.format_arity().is_some()
-        || fc.is_dotdotdot()
         || fd
             .get_override()
             .find_proto_override(op.get_addr())
@@ -396,8 +397,56 @@ pub(crate) fn array_argument(
     })
 }
 
-/// A whole variable `call` passes in `slot` as it is, printed by its name: the
-/// printer must emit no `&` or `*` before it.
+/// A constant address `call` passes in `slot` through a `PTRSUB`, kept only if
+/// the printer emits it as a string literal, whose text becomes the
+/// expression.
+pub(crate) fn literal_argument(
+    p: &dyn PrintedPointers,
+    fd: &Funcdata,
+    call: OpId,
+    slot: i32,
+) -> Option<Candidate> {
+    let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
+    let address_op = constant_address(fd, vn, 0)?;
+    let ty = fd.vbank().get(vn)?.get_type().clone();
+    if !matches!(kind(&ty), Some(Kind::Pointer | Kind::BytePointer)) {
+        return None;
+    }
+    Some(Candidate {
+        emitted: Emitted::Name(address_op),
+        call: Call {
+            callee,
+            index,
+            storage,
+            actual: p.spell(&ty),
+            position: Position::default(),
+            expression: String::new(),
+            site: Site::Value(Kind::Pointer),
+        },
+    })
+}
+
+fn constant_address(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<OpId> {
+    if depth == 16 {
+        return None;
+    }
+    let v = fd.vbank().get(vn)?;
+    if !v.is_implied() || v.has_implied_field() {
+        return None;
+    }
+    let id = v.get_def()?;
+    let op = fd.obank().get(id)?;
+    match op.code() {
+        OpCode::CPUI_COPY => constant_address(fd, op.get_in(0)?, depth + 1),
+        OpCode::CPUI_PTRSUB => fd.vbank().get(op.get_in(1)?)?.is_constant().then_some(id),
+        _ => None,
+    }
+}
+
+/// A whole variable `call` passes in `slot` as it is, printed by its name, or a
+/// constant pointer it passes printed as a string literal: the printer must
+/// emit no `&` or `*` before it. A constant's text is taken as it is emitted,
+/// and only a string literal is kept.
 pub(crate) fn value_argument(
     p: &dyn PrintedPointers,
     fd: &Funcdata,
@@ -406,7 +455,25 @@ pub(crate) fn value_argument(
 ) -> Option<Candidate> {
     let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
     let v = fd.vbank().get(vn)?;
-    if v.is_implied() || v.is_constant() || v.is_annotation() {
+    if v.is_constant() && !v.is_annotation() {
+        let ty = v.get_type().clone();
+        if !matches!(kind(&ty), Some(Kind::Pointer | Kind::BytePointer)) {
+            return None;
+        }
+        return Some(Candidate {
+            emitted: Emitted::Value(vn),
+            call: Call {
+                callee,
+                index,
+                storage,
+                actual: p.spell(&ty),
+                position: Position::default(),
+                expression: String::new(),
+                site: Site::Value(Kind::Pointer),
+            },
+        });
+    }
+    if v.is_implied() || v.is_annotation() {
         return None;
     }
     v.get_high()?;

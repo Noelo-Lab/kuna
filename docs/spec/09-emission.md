@@ -1307,13 +1307,19 @@ between an address and an integer. An argument printed as a whole variable's
 name is cast to the callee's emitted parameter type when the variable is a
 pointer or an array and the parameter an integer (`safecat((long)v8,…)` for
 `char v8[64]` passed to a `long` the callee indexes), or the variable an integer
-and the parameter a pointer; an address `&v1` is cast to an integer parameter
-too. Both say exactly the bits the call passes, which is all the machine code
+and the parameter a pointer; an address `&v1` and a string literal are cast to
+an integer parameter too (`png_error(a0,(long)"Missing IHDR")`), whether the
+literal's address starts a string or falls inside one that a linker merged it
+into. Both say exactly the bits the call passes, which is all the machine code
 states. The cast goes in only where the recorded name or address is the whole
 argument, between `(` or `,` and `,` or `)`, so a subscript, member,
 dereference, printed cast or expression around it leaves the call as it was.
 An unknown value counts as an integer only at 1, 2, 4 or 8 bytes, and a
 parameter declared with an array or function suffix is never a cast target.
+A variadic callee's named parameters take these casts like any other's
+(`report(7,(unsigned long)"Integer overflow in %s")`); the arguments its `...`
+takes have no parameter to meet, and a call whose arity a format string decided
+is left as it is.
 
 The printer records declarations and exact argument positions with each result,
 only for a driver that asks; the batch that returns the final results applies them.

@@ -2510,8 +2510,13 @@ impl PrintC {
                     if let (Some(mut candidate), PrintEmit::NoMarkup(emit), Some(record)) = (
                         self.pointer_candidate.take(), &mut self.emit, self.pointer_record.as_mut(),
                     ) {
-                        candidate.call.position = emit.position();
-                        record.calls.push(candidate.call);
+                        if n.starts_with('"') {
+                            candidate.call.expression = n.clone();
+                        }
+                        if !candidate.call.expression.is_empty() {
+                            candidate.call.position = emit.position();
+                            record.calls.push(candidate.call);
+                        }
                     }
                 }
                 self.emit.tag_variable(n, to_emit_hl(atom.highlight), &markup)
@@ -3492,8 +3497,7 @@ impl PrintC {
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
                         let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
-                        if !self.emit.emits_markup() && self.emit_fd.is_some() && !proto.is_dotdotdot()
-                            && kind.is_some()
+                        if !self.emit.emits_markup() && self.emit_fd.is_some() && kind.is_some()
                         {
                             let slot = self
                                 .pointer_record
@@ -9909,6 +9913,7 @@ impl PrintC {
                         let view = PointerView { pc: self, fd };
                         crate::kuna_pointerargs::argument(&view, fd, arch, op, i)
                             .or_else(|| crate::kuna_pointerargs::array_argument(&view, fd, op, i))
+                            .or_else(|| crate::kuna_pointerargs::literal_argument(&view, fd, op, i))
                             .or_else(|| {
                             let size = fd.vbank().get(vn).map(|value| value.get_size()).unwrap_or(0);
                             (!crate::kuna_indirectargs::is_indirect_value(proto, i, size)
