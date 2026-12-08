@@ -2800,6 +2800,7 @@ mod provenance_json_tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: vec![VarInfo {
                 name: "x".into(),
