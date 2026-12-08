@@ -5,7 +5,8 @@
 # with no symbol that nothing reaches: a read that runs past a table's end
 # takes them up as case bodies. `abs_*` jump through an absolute table the
 # instruction names (`jmp *t(,%rax,8)`); `rel_jae` through a relative one it
-# adds to its base.
+# adds to its base. `abs_latch`, which nothing calls, dispatches again at its
+# loop's latch, which one case body enters through an `and $1`.
 #
 # Build (binutils 2.38):
 #   as -o switchcount_x86_64.o switchcount_x86_64.s
@@ -147,6 +148,51 @@ rel_jae:
 	pop	%rbp
 	ret
 
+# A loop over an absolute table that dispatches again at its latch, the way
+# clang duplicates a loop switch's jump: the case falling into the latch ends
+# `and $1`, which bounds only its own path. Four cases at both jumps.
+	.globl	abs_latch
+	.type	abs_latch, @function
+abs_latch:
+	cmp	$3, %edi
+	ja	.Lla_out
+	mov	%edi, %eax
+	jmp	*t_latch(,%rax,8)
+.Lla_c0:
+	call	.Lla_0
+	mov	$2, %eax
+	jmp	.Lla_next
+.Lla_c1:
+	call	.Lla_1
+	mov	$3, %eax
+	jmp	.Lla_next
+.Lla_c2:
+	call	.Lla_2
+	xor	%eax, %eax
+	jmp	.Lla_next
+.Lla_c3:
+	call	.Lla_3
+	mov	%esi, %eax
+	and	$1, %eax
+.Lla_next:
+	dec	%edx
+	je	.Lla_out
+	mov	%eax, %eax
+	jmp	*t_latch(,%rax,8)
+.Lla_out:
+	xor	%eax, %eax
+	ret
+	.size	abs_latch, .-abs_latch
+
+	.irp	f, .Lla_0, .Lla_1, .Lla_2, .Lla_3
+	.p2align 4
+\f:
+	push	%rbp
+	mov	%rsp, %rbp
+	pop	%rbp
+	ret
+	.endr
+
 	.section	.rodata
 	.p2align 3
 t_ja:	.quad	.Lja_c0, .Lja_c1, .Lja_c2, .Lja_c3
@@ -156,3 +202,5 @@ t_jae:	.quad	.Lae_c0, .Lae_c1, .Lae_c2, .Lae_c3
 	.p2align 2
 t_rel:	.long	.Lre_c0-t_rel, .Lre_c1-t_rel, .Lre_c2-t_rel, .Lre_c3-t_rel
 	.long	.Llone_re-t_rel
+	.p2align 3
+t_latch:	.quad	.Lla_c0, .Lla_c1, .Lla_c2, .Lla_c3

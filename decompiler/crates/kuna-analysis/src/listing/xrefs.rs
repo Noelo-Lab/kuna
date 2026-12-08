@@ -1671,9 +1671,12 @@ fn descend(
                             // A table the jump names in its operand (`jmp
                             // *T(,%rax,8)`) has the entries the range check
                             // above it states, read as one reached through a
-                            // register is. With no check it runs to the first
-                            // word that is not code, and (kuna `switchextent`)
-                            // ends where the next table begins.
+                            // register is. A mask does not bound it: the `and`
+                            // may end one case body falling into a loop's
+                            // latch, which re-dispatches every case. With no
+                            // check it runs to the first word that is not
+                            // code, and (kuna `switchextent`) ends where the
+                            // next table begins.
                             if !run.is_empty() {
                                 let read = branch_cases(
                                     translate,
@@ -1687,7 +1690,7 @@ fn descend(
                                     &reach,
                                     thumb_tables.as_ref(),
                                 );
-                                if read.table == Some(base) && read.stated.is_some() && !read.cases.is_empty() {
+                                if read.table == Some(base) && read.stated.is_some() && !read.masked && !read.cases.is_empty() {
                                     run = read.cases;
                                 } else if arch.switch_extent {
                                     let lo = extent_entries.range(..=vma).next_back().copied().unwrap_or(vma);

@@ -684,8 +684,9 @@ fn a_register_bound_that_varies_or_an_index_with_no_range_check_reads_no_table()
 
 /// The dispatches of `switchcount_x86_64`, whose tables sit back to back:
 /// absolute tables the jump names in its operand behind `ja`, behind no range
-/// check and behind `jae`, and a relative table behind `jae`.
-const COUNT: [Gcc; 4] = [
+/// check and behind `jae`, a relative table behind `jae`, and an absolute
+/// table a loop dispatches through at its head and again at its latch.
+const COUNT: [Gcc; 6] = [
     Gcc {
         shape: "absolute table behind cmp $3; ja",
         dispatch: 0x100020,
@@ -714,6 +715,20 @@ const COUNT: [Gcc; 4] = [
         cases: [0x1000aa, 0x1000b0, 0x1000b6, 0x1000bc],
         callees: [0x100190, 0x1001a0, 0x1001b0, 0x1001c0],
     },
+    Gcc {
+        shape: "absolute table behind cmp $3; ja, at a loop's head",
+        dispatch: 0x1001eb,
+        branch: 0x1001f2,
+        cases: [0x1001f9, 0x100205, 0x100211, 0x10021a],
+        callees: [0x100240, 0x100250, 0x100260, 0x100270],
+    },
+    Gcc {
+        shape: "the same table at the loop's latch, one case entering it through and $1",
+        dispatch: 0x1001eb,
+        branch: 0x10022a,
+        cases: [0x1001f9, 0x100205, 0x100211, 0x10021a],
+        callees: [0x100240, 0x100250, 0x100260, 0x100270],
+    },
 ];
 
 /// The routines the word after each `jae` table names, which its check keeps
@@ -723,7 +738,7 @@ const PAST_COUNT: [u64; 2] = [0x1001d0, 0x1001e0];
 /// Each table ends where its range check says, `jae` admitting one case fewer
 /// than `ja`, or with none at the next function's table: read to the first
 /// word that is not code, the first one ran on through all three tables after
-/// it.
+/// it. A mask one case body ends with does not bound the latch's dispatch.
 #[test]
 fn a_table_ends_where_its_range_check_or_the_next_table_says() {
     let idx = index_of("switchcount_x86_64");

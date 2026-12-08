@@ -339,8 +339,9 @@ pub(super) fn register_targets(
     }
     match (guard, masked) {
         (Ok(limit), masked) => {
-            let limit = masked.map_or(limit, |n| n.min(limit));
-            TableRead { cases: read(limit), stated: Some(limit), table, ..TableRead::default() }
+            let masked = masked.filter(|&n| n < limit);
+            let limit = masked.unwrap_or(limit);
+            TableRead { cases: read(limit), stated: Some(limit), table, masked: masked.is_some(), ..TableRead::default() }
         }
         (Err(gap), None) => match shape {
             // (kuna `calltable`) A pointer table with no count runs to the
@@ -375,7 +376,7 @@ pub(super) fn register_targets(
         },
         (Err(gap), masked) => match masked.map(|n| (n, read(n))) {
             Some((n, cases)) if cases.len() == n => {
-                TableRead { cases, stated: Some(n), table, ..TableRead::default() }
+                TableRead { cases, stated: Some(n), table, masked: true, ..TableRead::default() }
             }
             _ => TableRead { gap, ..TableRead::default() },
         },
@@ -585,6 +586,8 @@ pub(super) struct TableRead {
     pub stated: Option<usize>,
     /// The table the entries were read from.
     pub table: Option<u64>,
+    /// The count is a mask's rather than the range check's.
+    pub masked: bool,
     /// Where the read stopped for want of a decoded instruction ending at this
     /// address: the walk reached the dispatch before the code falling into it.
     pub gap: Option<u64>,

@@ -77,7 +77,8 @@ fn a_swift_enum_table_has_its_enums_case_count() {
 
 /// `switchextent`: the reference walk reads a table an x86 jump names in its
 /// operand (`jmp *tbl(,%rax,8)`) as far as the range check above it says, and
-/// one with no range check up to the next function's table. With the option
+/// one with no range check up to the next function's table, which no mask
+/// on one path into the jump bounds. With the option
 /// off the unchecked one runs on through the next tables to the first word
 /// that is not code.
 #[test]
@@ -104,6 +105,9 @@ fn an_operand_table_ends_where_its_check_or_the_next_table_says() {
         assert_eq!(jumps("0x100027", extra), ["0x10002e", "0x100034", "0x10003a", "0x100040"], "abs_ja {extra:?}");
         assert_eq!(jumps("0x100071", extra), ["0x100078", "0x10007e", "0x100084", "0x10008a"], "abs_jae {extra:?}");
         assert_eq!(jumps("0x1000a8", extra), ["0x1000aa", "0x1000b0", "0x1000b6", "0x1000bc"], "rel_jae {extra:?}");
+        // A loop's latch dispatches through the same table; the `and $1` one
+        // case body enters it through bounds only that path.
+        assert_eq!(jumps("0x10022a", extra), ["0x1001f9", "0x100205", "0x100211", "0x10021a"], "abs_latch {extra:?}");
     }
     assert_eq!(jumps("0x10004b", &[]), ["0x100052", "0x100058", "0x10005e", "0x100064"], "abs_open");
     let through = ["0x100052", "0x100058", "0x10005e", "0x100064", "0x100078", "0x10007e", "0x100084", "0x10008a", "0x1001d0"];

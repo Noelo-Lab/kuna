@@ -3475,7 +3475,8 @@ address the dispatch itself materializes, and its entries are read out of read-o
 image content while each lands in the same executable section as the dispatch. The
 switch's range check says how many there are: `cmp $3,%edi; ja default` and `cmp
 $4,%edi; jae default` both admit four. With no range check the first word that is
-not one ends the table, or the function's next jump table does (`switchextent`).
+not one ends the table, or the function's next jump table does (`switchextent`); an
+`and` above the jump does not, since at a loop's latch it may end just one case.
 The case bodies are walked as part of the **dispatching function**, so the message
 above now answers with the handler rather than with an address inside it. An import
 veneer's `jmp [slot]` is not a table (its slot is a data operand, not a materialized

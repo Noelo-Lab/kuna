@@ -10177,8 +10177,10 @@ The walk reads a switch whose operand names its table (non-PIE `jmp
 *tbl(,%rax,8)`, i386 `jmp *tbl(,%eax,4)`) as far as the range check above the
 jump states, found and counted as for a table reached through a register.
 Read up to the first word that is not code, a non-PIE clang `-O2` table of
-nine cases ran on through every table after it, 57 entries. With no range
-check the read runs to the first word that is not code, and `switchextent`
+nine cases ran on through every table after it, 57 entries. A mask does not
+bound such a table: clang dispatches a loop switch again at the loop's latch,
+and the `and $1` ending the one case body that falls into the latch bounds
+only that path. With no range check the read runs to the first word that is not code, and `switchextent`
 ends it at the function's next table, or before the first entry past the
 first whose slot code names and whose target lies outside the function's
 extent (its entry to the next known entry): the next function's table. The
