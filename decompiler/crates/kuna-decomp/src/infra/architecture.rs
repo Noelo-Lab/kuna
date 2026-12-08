@@ -4045,6 +4045,7 @@ impl Architecture {
         ctx.x64_float_lane = self.archid.starts_with("x86:LE:64:");
         ctx.x86_32_slots = self.archid.starts_with("x86:LE:32:");
         ctx.zext_word_writes = self.archid.starts_with("x86:LE:64:") || self.archid.starts_with("AARCH64:");
+        ctx.stack_args_from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&self.archid);
         ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
         ctx.syscall_regs_userops =

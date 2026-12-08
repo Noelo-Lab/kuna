@@ -592,11 +592,14 @@ pub(crate) fn set_up_as_variadic(data: &Funcdata, idx: int4) -> bool {
 /// lands where the callee's convention puts its first stack parameter (`push
 /// $0`, clang's `mov $0,(%rsp)` after an aligning `push %rax`) is the caller
 /// passing an argument past the argument registers. A store of a register
-/// (`mov %rbx,(%rsp)`) is not ([`holds_register`]). Before heritage a
-/// temporary is not yet linked to the op that wrote it, so a store through an
-/// address computed into one (`mov $0,0x8(%rsp)`, ARM's `str r3,[sp,#0]`) is
-/// not seen, and a `push`, whose value goes through one, counts unless it is
-/// a [`prologue_push`].
+/// (`mov %rbx,(%rsp)`) is not ([`holds_register`]), except on a target that
+/// passes stack arguments only as registers it stores
+/// ([`stores_registers_as_arguments`]), where a register the caller wrote
+/// since the last call or block start is (ARM's `ldr r4,[sp,#24]; str
+/// r4,[sp]`). Before heritage a temporary is not yet linked to the op that
+/// wrote it, so the address a store goes through is followed back within the
+/// store's own instruction ([`stack_offset`]), and a `push`, whose value goes
+/// through a temporary, counts unless it is a [`prologue_push`].
 fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
     let Some(idx) = data.get_call_specs_index(op) else { return false };
     let proto = data.get_call_specs(idx).proto();
@@ -619,6 +622,7 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
             && v.get_size() as u32 == sp.size
     };
     let slot = base - extrapop as i64;
+    let from_registers = data.get_arch().stack_args_from_registers;
     let mut delta: i64 = 0;
     let call_at = data.obank().get(op).map(|o| o.get_addr().clone());
     let mut cur = data.op_previous_op(op);
@@ -639,22 +643,29 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
             return false;
         }
         if o.code() == OpCode::CPUI_STORE {
-            let at = o.get_in(1).and_then(|v| data.vbank().get(v)).and_then(|a| {
-                if is_sp(a) {
-                    return Some(0);
-                }
-                let d = data.obank().get(a.get_def()?)?;
-                d.get_in(0).and_then(|v| data.vbank().get(v)).filter(|v| is_sp(v))?;
-                match d.code() {
-                    OpCode::CPUI_COPY => Some(0),
-                    OpCode::CPUI_INT_ADD => {
-                        let c = d.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
-                        Some(kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+            let at = if from_registers {
+                o.get_in(1).and_then(|a| stack_offset(data, prev, a, &is_sp, 2))
+            } else {
+                o.get_in(1).and_then(|v| data.vbank().get(v)).and_then(|a| {
+                    if is_sp(a) {
+                        return Some(0);
                     }
-                    _ => None,
-                }
-            });
+                    let d = data.obank().get(a.get_def()?)?;
+                    d.get_in(0).and_then(|v| data.vbank().get(v)).filter(|v| is_sp(v))?;
+                    match d.code() {
+                        OpCode::CPUI_COPY => Some(0),
+                        OpCode::CPUI_INT_ADD => {
+                            let c = d.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
+                            Some(kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+                        }
+                        _ => None,
+                    }
+                })
+            };
             if at.is_some_and(|off| off + delta == slot) {
+                if from_registers {
+                    return written_before(data, prev, o.get_in(2));
+                }
                 return !holds_register(data, o.get_in(2)) && !prologue_push(data, prev, proto);
             }
         }
@@ -669,6 +680,99 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
                 Some(c) if o.code() == OpCode::CPUI_INT_ADD => delta -= c,
                 Some(c) => delta += c,
                 None => return false,
+            }
+        }
+        cur = data.op_previous_op(prev);
+    }
+    false
+}
+
+/// Does the target pass a stack argument only as a register it stores, having
+/// no push to pass one with, and keep nothing of its own in the first
+/// stack-argument slot? ARM, AArch64, PowerPC and RISC-V compilers store every
+/// stack argument from a register (`str r4,[sp]`), so there the register a
+/// store names is no save by itself. MIPS is not one: o32 code saves the global
+/// pointer it computed into that slot (`sw gp,16(sp)`) around each call.
+pub(crate) fn stores_registers_as_arguments(archid: &str) -> bool {
+    ["ARM:", "AARCH64:", "PowerPC:", "RISCV:"].iter().any(|p| archid.starts_with(p))
+}
+
+/// The offset from the stack pointer of the raw address `addr` a STORE at
+/// `store` goes through: the stack pointer itself, or a temporary its own
+/// instruction computes from it with COPYs and constant INT_ADDs, followed
+/// back at most `depth` steps (`strd r4,r4,[sp,#4]` copies the address once).
+fn stack_offset(data: &Funcdata, store: OpId, addr: VarnodeId, is_sp: &dyn Fn(&Varnode) -> bool, depth: u32) -> Option<i64> {
+    let a = data.vbank().get(addr)?;
+    if is_sp(a) {
+        return Some(0);
+    }
+    if a.get_space().get_type() != spacetype::IPTR_INTERNAL {
+        return None;
+    }
+    let at = data.obank().get(store)?.get_addr().clone();
+    let mut cur = data.op_previous_op(store);
+    while let Some(prev) = cur {
+        let o = data.obank().get(prev)?;
+        if *o.get_addr() != at {
+            return None;
+        }
+        let writes = o.get_out().and_then(|w| data.vbank().get(w)).is_some_and(|w| {
+            w.get_space().get_index() == a.get_space().get_index()
+                && w.get_offset() == a.get_offset()
+                && w.get_size() == a.get_size()
+        });
+        if writes {
+            let from = |i: int4| -> Option<i64> {
+                let v = o.get_in(i)?;
+                if data.vbank().get(v).is_some_and(|v| is_sp(v)) {
+                    return Some(0);
+                }
+                depth.checked_sub(1).and_then(|d| stack_offset(data, prev, v, is_sp, d))
+            };
+            return match o.code() {
+                OpCode::CPUI_COPY => from(0),
+                OpCode::CPUI_INT_ADD => {
+                    let c = o.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
+                    Some(from(0)? + kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+                }
+                _ => None,
+            };
+        }
+        cur = data.op_previous_op(prev);
+    }
+    None
+}
+
+/// Is `vn` a constant, or a register the ops before the raw `store`, back to
+/// the last call, branch or block start, write whole? Asked on a
+/// [`stores_registers_as_arguments`] target, where that is the caller passing
+/// a value it put in place, not saving one it was handed.
+fn written_before(data: &Funcdata, store: OpId, vn: Option<VarnodeId>) -> bool {
+    let Some(v) = vn.and_then(|v| data.vbank().get(v)) else { return false };
+    if v.is_constant() {
+        return true;
+    }
+    if !is_register(v.get_addr()) {
+        return false;
+    }
+    let (addr, size) = (v.get_addr().clone(), v.get_size());
+    let mut cur = data.op_previous_op(store);
+    let mut budget = 64;
+    while let Some(prev) = cur {
+        budget -= 1;
+        let Some(o) = data.obank().get(prev) else { return false };
+        if budget == 0
+            || matches!(
+                o.code(),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND
+            )
+        {
+            return false;
+        }
+        if let Some(w) = o.get_out().and_then(|w| data.vbank().get(w)) {
+            let same = w.get_space().get_index() == v.get_space().get_index();
+            if same && w.get_offset() <= addr.get_offset() && addr.get_offset() + size as u64 <= w.get_offset() + w.get_size() as u64 {
+                return true;
             }
         }
         cur = data.op_previous_op(prev);

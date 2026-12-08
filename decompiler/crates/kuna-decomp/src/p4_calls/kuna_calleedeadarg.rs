@@ -84,7 +84,9 @@
 //!   `CALL`/`CALLIND`/`CALLOTHER`, at an unresolved `BRANCHIND`, at a `LOAD`/
 //!   `STORE` naming the register space (an indexed register file), or at an
 //!   undecodable instruction — and the register must already be WRITTEN when it
-//!   does. Past that point the walk is not reading the code that runs, so only
+//!   does (a `CALLOTHER` with no output that a direct `CALL` handed a stack
+//!   argument follows in its own instruction, Thumb `bl`'s mode switch, ends
+//!   nothing). Past that point the walk is not reading the code that runs, so only
 //!   bytes already written stay provable. That is what lets a body which
 //!   overwrites `x0` and then calls `printf` still prove `x0` dead, while a body
 //!   whose first act is a call proves nothing.
@@ -1189,7 +1191,8 @@ fn first_stack_arg(arch: &crate::architecture::Architecture, reg_idx: int4) -> O
             (a.get_offset()..a.get_offset() + (*size).max(0) as u64).map(move |b| (idx, b))
         })
         .collect();
-    (args.len() > 0).then(|| FirstStackArg { sp: (sp.offset, sp.size), offset, args })
+    let from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&arch.archid);
+    (args.len() > 0).then(|| FirstStackArg { sp: (sp.offset, sp.size), offset, args, from_registers })
 }
 
 /// The entry-liveness probe of `entry`, from the run's cache or taken now.
@@ -1920,6 +1923,17 @@ fn step_instruction(
                 res.lost |= !targets.is_empty();
                 return Some(Vec::new());
             }
+            // The mode switch an interworking call makes before it (Thumb's
+            // `bl`/`blx` run `setISAMode`, which the cspec fixes up to
+            // nothing): a user op with no output and no trap, followed by a
+            // direct CALL in its own instruction, is passed for that CALL
+            // when the CALL is handed a stack argument, the one call the
+            // walk records beyond its target.
+            OpCode::CPUI_CALLOTHER
+                if op.out.is_none()
+                    && !op.ins.first().is_some_and(|v| traps.contains(&(v.offset as uint4)))
+                    && emit.ops[k + 1..].iter().any(|o| o.opc == OpCode::CPUI_CALL)
+                    && first.is_some_and(|f| f.from_registers && stored.passes_stack_argument(f)) => {}
             OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER | OpCode::CPUI_BRANCHIND => {
                 pushed.flush(res);
                 if op.opc == OpCode::CPUI_CALLOTHER

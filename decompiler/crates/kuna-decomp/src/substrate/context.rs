@@ -1308,6 +1308,9 @@ pub struct ArchContext {
     /// general register's low 32 bits zeroes the rest
     /// (`p4_calls/kuna_wordreturn.rs`).
     pub zext_word_writes: bool,
+    /// (kuna) The target passes a stack argument only as a register it stores
+    /// (`p4_calls/kuna_passthrough.rs`, `stores_registers_as_arguments`).
+    pub stack_args_from_registers: bool,
     /// (kuna) The user-op indices the `SYSCALL` constructor emits, resolved once
     /// per program because the boundary `ArchContext` carries no userop table.
     /// A user-op a compiler spec specialized with its own `<callotherfixup>` is
@@ -1945,6 +1948,7 @@ impl ArchContext {
             x64_float_lane: false,
             x86_32_slots: false,
             zext_word_writes: false,
+            stack_args_from_registers: false,
             x64_syscall_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
             octeon_memory_userops: Vec::new(),

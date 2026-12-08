@@ -2445,7 +2445,8 @@ mod tests {
         // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
         // and kuna-passthroughretcall / a wrapper returns the result of a callee it passes a stack argument
         // and kuna-passthroughstrstack-arm / ARM stack arguments stored from registers count
-        assert_eq!(count, 1067, "corpus file count drifted");
+        // and kuna-returnfilledslot-arm / a frame slot a call fills is a computed return
+        assert_eq!(count, 1068, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -38,11 +38,14 @@
 
     The fix: when the second register of a pair is computed and handed only
     to the RETURN, and the first is a call's untouched result, the function
-    returns the pair.  vdiv (the dead low word of an smull), keepz (the zero
-    -fzero-call-used-regs leaves in r1), popd (gcc's pop of a dummy register
-    into r1) and sysafter (r1 set up for an svc whose p-code does not read
-    it) write r1 too and stay void; lo_or, which changes only the low word,
-    is byte for byte a 32-bit function as well and keeps its int.
+    returns the pair.  popd (gcc's pop of a dummy register into r1) and
+    sysafter (r1 set up for an svc whose p-code does not read it) write r1
+    too and stay void; lo_or, which changes only the low word, is byte for
+    byte a 32-bit function as well and keeps its int.  vdiv and keepz hand
+    back g32s's result, which g32s's own body states, so they return it; the
+    dead low word of vdiv's smull is not joined to it as a high word
+    (drop_stray_second), and keepz's zero (what -fzero-call-used-regs
+    leaves in r1) is byte for byte a zero extension as well.
 -->
 <bytechunk space="ram" offset="0x1000" readonly="true">
 802080e0011080e20200a0e11eff2fe1800160e0640040e21eff2fe100482de9
@@ -101,6 +104,8 @@ c01fa0e10048bde81eff2fe100482de9e2ffffebff0080e30048bde81eff2fe1
 <stringmatch name="RETCALLHALF #3: a sign-extended call result is a long long" min="1" max="1">(int8|long long) sext\(</stringmatch>
 <stringmatch name="RETCALLHALF #4: a constant high word beside the call's result" min="1" max="1">return CONCAT44\(7,g32s\(a0\)\);</stringmatch>
 <stringmatch name="RETCALLHALF #5: no caller prints as void" min="0" max="0">void (full_or|full_add|hi_const|sext)\(</stringmatch>
-<stringmatch name="RETCALLHALF #6: a dead smull word, a hardening zero, a dummy pop and an svc argument stay void" min="4" max="4">void (vdiv|keepz|popd|sysafter)\(</stringmatch>
+<stringmatch name="RETCALLHALF #6: a dummy pop and an svc argument stay void" min="2" max="2">void (popd|sysafter)\(</stringmatch>
+<stringmatch name="RETCALLHALF #8: a dead smull word is not joined to the result g32s states" min="1" max="1">^int4 vdiv\(</stringmatch>
+<stringmatch name="RETCALLHALF #9: no caller returns a dead smull word as a high word" min="0" max="0">CONCAT44\(\(int4\)\(\(int8\)</stringmatch>
 <stringmatch name="RETCALLHALF #7: a caller that changes only the low word keeps its int" min="1" max="1">(uint4|unsigned int) lo_or\(</stringmatch>
 </decompilertest>

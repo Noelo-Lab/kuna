@@ -1560,3 +1560,13 @@ stack argument makes the call no tail jump: a single-function decompile
 returns `internal`'s result, while the same wrappers of a void callee, of one
 that returns a value on one path only and of one that does not return get no
 result. Under `option passthrough off` `getopt_long` is void.
+
+`kuna-passthroughstrstack-arm.xml` checks gcc -O2 Thumb-2 forwarders that pass
+stack arguments with `str` of registers they loaded or zeroed: a
+single-function decompile passes all seven arguments to `internal` and all
+eight to `internal_r`. Under `option passthrough off` the call has none.
+
+`kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
+forwards `r0`) of a callee that returns a buffer slot its own call filled
+(`spi_read32`): the callee states its return, so `get_id` returns the tail
+call's value.
