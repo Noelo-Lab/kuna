@@ -1,0 +1,55 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Records with bitfields laid out as GCC and Clang lay them out.
+
+    Upstream gave each run of bitfields whole bytes at its type's alignment
+    and started the next member after them, so `struct X` was 12 bytes with
+    `b` at byte 4 and `c` at 8; GCC and Clang put `b` in the byte after `a`
+    and `c` at 4. The grammar also had no unnamed bitfield (`int : 3`) or
+    zero-width one (`int : 0`). A little-endian non-MSVC target now lays a
+    struct with bitfields out by the rules GCC and Clang share.
+
+    Stage: knowledge and configuration, the C grammar
+    (kuna-console grammar/kuna_bitfieldlayout.rs).
+
+    Bytes: gcc 11 -O2 -fno-asynchronous-unwind-tables -fcf-protection=none,
+    the .text of:
+
+        struct X { char a; int b : 3; int c; };
+        struct U { char a; int : 3; char u; };
+        struct Z { char a; int : 0; char z; };
+        int get_c(struct X *p) { return p->c; }      c at 4
+        int get_b(struct X *p) { return p->b; }      b at bit 8
+        char get_u(struct U *p) { return p->u; }     u at 2
+        char get_z(struct Z *p) { return p->z; }     z at 4
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+8b4704c366662e0f1f840000000000900fb64701c1e005c0f8050fbec0c36690
+0fb64702c366662e0f1f8400000000000fb64704c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="get_c"/>
+<symbol space="ram" offset="0x1010" name="get_b"/>
+<symbol space="ram" offset="0x1020" name="get_u"/>
+<symbol space="ram" offset="0x1030" name="get_z"/>
+</binaryimage>
+<script>
+  <com>parse line struct X { char a; int4 b : 3; int4 c; };</com>
+  <com>parse line struct U { char a; int4 : 3; char u; };</com>
+  <com>parse line struct Z { char a; int4 : 0; char z; };</com>
+  <com>parse line extern int4 get_c(struct X *p);</com>
+  <com>parse line extern int4 get_b(struct X *p);</com>
+  <com>parse line extern char get_u(struct U *p);</com>
+  <com>parse line extern char get_z(struct Z *p);</com>
+  <com>lo fu get_c</com><com>decompile</com><com>print C</com>
+  <com>lo fu get_b</com><com>decompile</com><com>print C</com>
+  <com>lo fu get_u</com><com>decompile</com><com>print C</com>
+  <com>lo fu get_z</com><com>decompile</com><com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="A member after a bitfield reads at offset 4" min="1" max="1">return p-&gt;c;</stringmatch>
+<stringmatch name="A bitfield in the byte after a char reads by name" min="1" max="1">return p-&gt;b;</stringmatch>
+<stringmatch name="An unnamed bitfield pads as GCC does" min="1" max="1">return p-&gt;u;</stringmatch>
+<stringmatch name="A zero-width bitfield aligns the next member as GCC does" min="1" max="1">return p-&gt;z;</stringmatch>
+<stringmatch name="No raw offset into a record with bitfields" min="0" max="0">field_0x|\+ 1\)|\+ 4\)</stringmatch>
+</decompilertest>

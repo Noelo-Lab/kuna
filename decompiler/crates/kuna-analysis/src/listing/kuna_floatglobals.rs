@@ -493,6 +493,7 @@ fn switch_targets(
             named: None,
             next_table: None,
             entered: None,
+            drained: false,
         },
     );
     if read.unbounded {
