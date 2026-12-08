@@ -24,7 +24,9 @@
     declared uint4 *. With framepointee on (the default), a compare between a
     frame address and storage that is never one, whose own accesses are not
     whole uint4s, passes a bare pointer: out and in are byte pointers and the
-    byte loop indexes them directly.
+    byte loop indexes them directly. The four-byte loop reads them at byte
+    offsets, not as arrays of uint4. The ordered compare then casts ctr to
+    out's type, since C's < takes pointers to compatible types only.
 -->
 <bytechunk space="ram" offset="0x140001000" readonly="true">
 5356574881ec800000004889d34c89c64c89cf31c089448420ffc083f81875f5
@@ -56,5 +58,6 @@ e1fc74158b040e33440c2089040b4883c1044c39c972edeb0231c94839f97313
 <stringmatch name="FRAMEPOINTEE alias64 #3: default and on (passes 1 and 2) out and in are byte pointers" min="2" max="2">^void xorctr\(unsigned long long a0,char \*a1,char \*a2,uint8 a3\) // return-dupe$</stringmatch>
 <stringmatch name="FRAMEPOINTEE alias64 #4: default and on, the alias checks index out and in by bytes" min="2" max="2">\(&amp;a1\[a3 - 1\] &lt; a2 \|\| \(&amp;a2\[a3 - 1\] &lt; a1\)\)</stringmatch>
 <stringmatch name="FRAMEPOINTEE alias64 #5: default and on, the byte loop reads out and in through their own types" min="2" max="2">^    a1\[v2\] = a2\[v2\] \^ \(\(uint1 \*\)v3\)\[v2\];$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alias64 #7: default and on, the check casts ctr to out's type" min="2" max="2">\(&amp;a1\[a3 - 1\] &lt; \(char \*\)v3\)</stringmatch>
 <stringmatch name="FRAMEPOINTEE alias64 #6: the frame buffer keeps its type in every pass" min="3" max="3">^  uint4 v[34] \[24\]; // stack - 0x78$</stringmatch>
 </decompilertest>

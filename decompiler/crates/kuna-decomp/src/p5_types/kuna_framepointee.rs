@@ -13,12 +13,13 @@
 //!   address of the frame object at the rounded stack pointer plus the negated
 //!   size, so the block takes that object's element type.
 //!
-//! With the option on, a compare between a value that is surely a frame
-//! address and one that never is passes only a bare pointer, as upstream does
-//! for a pointer into the middle of a record, when the frame object's element
-//! does not fit the other side's own loads and stores. An address a negated
-//! offset moves below a frame object is a bare pointer too when its own loads
-//! and stores of computed values are not the object's elements.
+//! With the option on, a compare passes only a bare pointer from a value that
+//! is surely a frame address to one that never is, as upstream does for a
+//! pointer into the middle of a record, when the other side is not read as an
+//! array of the frame object's element and some access through it does not
+//! fit that element. An address a negated offset moves below a frame object is
+//! a bare pointer too when its own loads and stores of computed values are not
+//! the object's elements.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -29,6 +30,7 @@ use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 use smallvec::SmallVec;
 
+use crate::cast::{CastStrategy, CastStrategyC};
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
 use crate::funcdata::Funcdata;
@@ -68,9 +70,10 @@ fn memo_put(put: impl FnOnce(&mut Memo)) {
 }
 
 /// Should the compare edge from `invn` to `outvn` pass a bare pointer for
-/// `alttype`? Only a pointer, only where one side is surely a frame address
-/// and the other never is one, and only where the frame object's element
-/// does not fit the other side's own accesses.
+/// `alttype`? Only a pointer, only from a side that is surely a frame address
+/// to one that never is, and only where the other side is never read as an
+/// array of the frame object's element but is accessed at some width that is
+/// not a whole number of them.
 pub(crate) fn compare_crosses_frame(
     data: &Funcdata,
     alttype: &Rc<Datatype>,
@@ -83,24 +86,45 @@ pub(crate) fn compare_crosses_frame(
     if data.vbank().get(outvn).map_or(true, |v| v.is_constant()) {
         return false;
     }
-    let sides = |frame: VarnodeId, other: VarnodeId| {
-        if frame_address(data, frame) { never_frame_address(data, other) } else { None }
-    };
-    let (frame, other, mut roots) = if let Some(r) = sides(invn, outvn) {
-        (invn, outvn, r)
-    } else if let Some(r) = sides(outvn, invn) {
-        (outvn, invn, r)
-    } else {
+    if !frame_address(data, invn) {
         return false;
-    };
-    let frametype = if frame == invn {
-        Some(Rc::clone(alttype))
-    } else {
-        data.vbank().get(frame).and_then(|v| v.get_temp_type()).cloned()
-    };
-    let Some(unit) = frametype.and_then(|t| element_size(&t)) else { return false };
-    roots.push(other);
-    accesses_misfit(data, other, &roots, unit, false)
+    }
+    let Some(bases) = never_frame_address(data, outvn) else { return false };
+    let Some(unit) = element_size(alttype) else { return false };
+    let mut roots = bases.clone();
+    roots.push(outvn);
+    accesses_misfit(data, outvn, &roots, &bases, unit, false)
+}
+
+/// The cast an ordered compare needs on its frame side, `slot`, where
+/// `compare_crosses_frame` kept the frame object's type off the other side:
+/// the other side's type. C's `<` and `<=` take pointers to compatible types
+/// only, and upstream's cast for them looks at the unsigned integer the p-code
+/// compares.
+pub(crate) fn compare_cast(
+    data: &mut Funcdata,
+    strat: &CastStrategyC,
+    op: OpId,
+    slot: int4,
+) -> Option<Rc<Datatype>> {
+    if !data.get_arch().frame_pointee {
+        return None;
+    }
+    let o = data.obank().get(op)?;
+    if !matches!(o.code(), OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL) || !(0..2).contains(&slot) {
+        return None;
+    }
+    let (vn, other) = (o.get_in(slot)?, o.get_in(1 - slot)?);
+    if !frame_address(data, vn) || frame_address(data, other) {
+        return None;
+    }
+    let ty = data.vn_high_type_read_facing(vn, op);
+    let othertype = data.vn_high_type_read_facing(other, op);
+    if ty.get_metatype() != type_metatype::TYPE_PTR || othertype.get_metatype() != type_metatype::TYPE_PTR {
+        return None;
+    }
+    let cast = strat.cast_standard(&othertype, &ty, false, false)?;
+    compare_crosses_frame(data, &ty, vn, other).then_some(cast)
 }
 
 /// The size of the element a pointer type `t` walks: its pointee, or the
@@ -129,27 +153,35 @@ fn element_size(t: &Rc<Datatype>) -> Option<int4> {
 
 /// Is some load or store whose address is computed from `roots` (through
 /// copies, joins, offsets, indexes and byte indexes) not a whole number of
-/// `unit`-byte elements? With `exact`, is some load, or store of a value that
-/// is not a constant, not one element? The nearest accesses are found first;
-/// false when none is found within 1024 Varnodes.
+/// `unit`-byte elements, while none is one element at an address that `bases`
+/// moves by whole elements? With `exact`, is some load, or store of a value
+/// that is not a constant, not one element? The nearest accesses are found
+/// first; false when none is found within 1024 Varnodes.
 /// `key` names `roots` in the memo.
-fn accesses_misfit(data: &Funcdata, key: VarnodeId, roots: &[VarnodeId], unit: int4, exact: bool) -> bool {
+fn accesses_misfit(
+    data: &Funcdata,
+    key: VarnodeId,
+    roots: &[VarnodeId],
+    bases: &[VarnodeId],
+    unit: int4,
+    exact: bool,
+) -> bool {
     if let Some(r) = memo_get(|m| &m.misfit, &(key, unit, exact)) {
         return r;
     }
-    let r = accesses_misfit_walk(data, roots, unit, exact);
+    let r = accesses_misfit_walk(data, roots, bases, unit, exact);
     memo_put(|m| {
         m.misfit.insert((key, unit, exact), r);
     });
     r
 }
 
-fn accesses_misfit_walk(data: &Funcdata, roots: &[VarnodeId], unit: int4, exact: bool) -> bool {
+fn accesses_misfit_walk(data: &Funcdata, roots: &[VarnodeId], bases: &[VarnodeId], unit: int4, exact: bool) -> bool {
     let mut work: std::collections::VecDeque<VarnodeId> = roots.iter().copied().collect();
     let mut seen: std::collections::HashSet<VarnodeId> = std::collections::HashSet::new();
     let mut misfit = false;
     while let Some(v) = work.pop_front() {
-        if misfit || seen.len() >= 1024 {
+        if seen.len() >= 1024 {
             break;
         }
         if !seen.insert(v) {
@@ -189,15 +221,102 @@ fn accesses_misfit_walk(data: &Funcdata, roots: &[VarnodeId], unit: int4, exact:
                 }
                 _ => None,
             };
-            if let Some(n) = size {
-                if if exact { n != unit } else { n % unit != 0 } {
-                    misfit = true;
-                    break;
+            let Some(n) = size else { continue };
+            if exact {
+                if n != unit {
+                    return true;
                 }
+            } else if n == unit && element_aligned(data, v, bases, unit, &mut SmallVec::new(), &mut 64) {
+                return false; // read as an array of the element
+            } else if n % unit != 0 {
+                misfit = true;
             }
         }
     }
     misfit
+}
+
+/// Is `vn` one of `bases` moved by whole `unit`-byte elements: by a constant
+/// or scaled index (`element_multiple`), or a cursor that steps so? At most 64
+/// Varnodes are visited.
+fn element_aligned(
+    data: &Funcdata,
+    vn: VarnodeId,
+    bases: &[VarnodeId],
+    unit: int4,
+    path: &mut SmallVec<[VarnodeId; 16]>,
+    budget: &mut u32,
+) -> bool {
+    if bases.contains(&vn) || path.contains(&vn) {
+        return true; // a loop back to a join on the path: decided by its other inputs
+    }
+    if *budget == 0 || path.len() >= 16 {
+        return false;
+    }
+    *budget -= 1;
+    let Some(o) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else {
+        return false;
+    };
+    path.push(vn);
+    let (a, b) = (o.get_in(0), o.get_in(1));
+    let r = match o.code() {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
+            a.is_some_and(|a| element_aligned(data, a, bases, unit, path, budget))
+        }
+        OpCode::CPUI_PTRSUB | OpCode::CPUI_INT_SUB => {
+            a.is_some_and(|a| element_aligned(data, a, bases, unit, path, budget))
+                && b.is_some_and(|b| element_multiple(data, b, unit, 4))
+        }
+        OpCode::CPUI_PTRADD => {
+            a.is_some_and(|a| element_aligned(data, a, bases, unit, path, budget))
+                && [b, o.get_in(2)].into_iter().flatten().any(|x| element_multiple(data, x, unit, 4))
+        }
+        OpCode::CPUI_INT_ADD => {
+            let (Some(a), Some(b)) = (a, b) else { return false };
+            (element_aligned(data, a, bases, unit, path, budget) && element_multiple(data, b, unit, 4))
+                || (element_aligned(data, b, bases, unit, path, budget) && element_multiple(data, a, unit, 4))
+        }
+        OpCode::CPUI_MULTIEQUAL => {
+            (0..o.num_input()).all(|i| o.get_in(i).is_some_and(|x| element_aligned(data, x, bases, unit, path, budget)))
+        }
+        _ => false,
+    };
+    path.pop();
+    r
+}
+
+/// Is `vn` a count of `unit`-byte elements scaled to bytes: a constant
+/// multiple, an index multiplied or shifted by one, or a sum of such? A
+/// counter stepped by whole elements is not one: that is how a loop walks a
+/// byte buffer a word at a time.
+fn element_multiple(data: &Funcdata, vn: VarnodeId, unit: int4, depth: u32) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    let konst = |x: Option<VarnodeId>| {
+        x.and_then(|x| data.vbank().get(x)).filter(|x| x.is_constant()).map(|x| {
+            let bits = (x.get_size() * 8).clamp(8, 64) as u32;
+            ((x.get_offset() << (64 - bits)) as i64) >> (64 - bits)
+        })
+    };
+    let multiple = |c: i64| c % i64::from(unit) == 0;
+    if v.is_constant() {
+        return konst(Some(vn)).is_some_and(multiple);
+    }
+    if depth == 0 {
+        return false;
+    }
+    let Some(o) = v.get_def().and_then(|d| data.obank().get(d)) else { return false };
+    let (a, b) = (o.get_in(0), o.get_in(1));
+    match o.code() {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT | OpCode::CPUI_INT_2COMP => {
+            a.is_some_and(|a| element_multiple(data, a, unit, depth - 1))
+        }
+        OpCode::CPUI_INT_MULT => konst(a).is_some_and(multiple) || konst(b).is_some_and(multiple),
+        OpCode::CPUI_INT_LEFT => konst(b).is_some_and(|s| (0..32).contains(&s) && multiple(1i64 << s)),
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB => {
+            [a, b].into_iter().all(|x| x.is_some_and(|x| element_multiple(data, x, unit, depth - 1)))
+        }
+        _ => false,
+    }
 }
 
 /// Should the add edge from base slot `inslot` of `op` to its output pass a
@@ -226,7 +345,7 @@ pub(crate) fn below_frame_object(
         return false;
     }
     let Some(unit) = element_size(alttype) else { return false };
-    accesses_misfit(data, out, &[out], unit, true)
+    accesses_misfit(data, out, &[out], &[], unit, true)
 }
 
 /// Is `vn` surely an address in the frame: the stack pointer moved by copies,

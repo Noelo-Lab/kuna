@@ -1601,16 +1601,23 @@ GNU's zero-length array `char data[0]`, over clang's x86-64 getters for them:
 the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
 `m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
 
-`kuna-framepointee-alias64.xml` and `kuna-framepointee-alloca32.xml` check
-option `framepointee` (default on) on two hand-assembled shapes, whose
-sources and recipes are in `tests/fixtures/framepointee/`. Each file decompiles
-its function three times: with the default, with the option on and with it
-off. In the Windows x64 function, MSVC's alias checks compare `out` and `in`
-with a frame buffer of `unsigned int`. With the option off, `in` takes the
-buffer's element type and `out` stays an integer. With it on, both are byte
-pointers. In the i386 function, gcc's `alloca` block sits below an
-`unsigned char` local. With the option off, the block is that local's
-`unsigned char *`. With it on, it is the `int *` its stores give it.
+`kuna-framepointee-alias64.xml`, `kuna-framepointee-alloca32.xml`,
+`kuna-framepointee-elements64.xml` and `kuna-framepointee-mix32.xml` check
+option `framepointee` (default on). Their sources and recipes are in
+`tests/fixtures/framepointee/`. Each file decompiles its function three
+times: with the default, with the option on and with it off.
+- In the hand-assembled Windows x64 function, MSVC's alias checks compare
+  `out` and `in` with a frame buffer of `unsigned int`. With the option off,
+  `in` takes the buffer's element type and `out` stays an integer. With it
+  on, both are byte pointers, and the check casts the buffer to `out`'s type.
+- In the hand-assembled i386 function, gcc's `alloca` block sits below an
+  `unsigned char` local. With the option off, the block is that local's
+  `unsigned char *`. With it on, it is the `int *` its stores give it.
+- The clang Windows x64 `ovl_same` reads its `int *dst` as `dst[i]` and
+  copies over it with an inlined byte `memmove`. `dst` and the return keep
+  the `int` from the local `int` array they are compared with in every pass.
+- The gcc i386 `mix_ovl` compares a local `int` array with a struct pointer.
+  The array keeps `int` in every pass.
 
 `kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
 gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one

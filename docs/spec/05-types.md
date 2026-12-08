@@ -3889,9 +3889,10 @@ structure. For a pointer into the middle of a structure, upstream already
 hands back only `unknown1 *` across a compare, because the two sides are
 likely different types and the other side can get its type elsewhere.
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_framepointee.rs (compare_crosses_frame)`
-makes a compare do the same under three conditions.
+makes the edge from a frame address to the other side of a compare do the
+same under three conditions.
 
-1. One side is surely a frame address
+1. The edge's source is surely a frame address
    (`kuna_framepointee.rs (frame_address)`): the stack pointer moved by
    copies, casts, constant offsets, indexes and alignment masks, or a join
    every input of which is one. A difference of two addresses is a length,
@@ -3901,12 +3902,22 @@ makes a compare do the same under three conditions.
    constants, function inputs, loads from such addresses and calls given only
    such values. That walk visits at most 64 Varnodes, and a walk that runs out
    counts as "maybe".
-3. Some load or store through the other side is not a whole number of the
-   frame object's elements (`kuna_framepointee.rs (accesses_misfit)`). The
-   walk starts at the other side and at the function inputs it is computed
-   from without a load, follows copies, joins, offsets, indexes and byte
-   indexes breadth first, and stops at the first misfit or after 1024
-   Varnodes.
+3. The other side is not read as an array of the frame object's element,
+   and some access through it does not fit that element
+   (`kuna_framepointee.rs (accesses_misfit)`). The walk starts at the other
+   side and at the function inputs it is computed from without a load, and
+   follows copies, joins, offsets, indexes and byte indexes breadth first, for
+   at most 1024 Varnodes. It needs a load or store that is not a whole number
+   of elements. It finds none if some load or store is one element at an
+   address those inputs move by whole elements
+   (`kuna_framepointee.rs (element_aligned)`): by a constant multiple, by an
+   index scaled by the element size, or along a cursor stepped so. A counter
+   already in bytes does not count, because that is how a loop walks a byte
+   buffer a word at a time.
+
+The edge in the other direction, from the other side to the frame address,
+passes types as upstream does, so a frame buffer compared with a parameter
+keeps its own element type.
 
 The walks read only the data-flow graph, which one `ActionInferTypes` run
 does not change, so their answers are kept until the run ends
@@ -3917,10 +3928,19 @@ frame, and one whose other side reads and writes whole elements passes types
 as before. A C++ string's data pointer, which is its local buffer or a heap
 block, keeps meeting that buffer as upstream does, and scrypt's
 `uint32_t *inout`, which reads and writes the same words as its local
-`uint32_t x[16]`, keeps `unsigned int *`. Only edges between the compare's
-inputs change, so the boolean output keeps its type. The parameter becomes a
-byte pointer of unknown sign, which the printer spells `char *`, unless its
-own accesses say more.
+`uint32_t x[16]`, keeps `unsigned int *`. An `int *dst` read as `dst[i]` and
+copied by an inlined byte `memmove` when it overlaps a local `int tmp[32]`
+keeps `int *` from that buffer; the byte copy alone does not make it a byte
+pointer. Only edges between the compare's inputs change, so the boolean
+output keeps its type. The parameter becomes a byte pointer of unknown sign,
+which the printer spells `char *`, unless its own accesses say more.
+
+The two sides of such a compare then have different pointer types, and C's
+`<` and `<=` take pointers to compatible types only. Upstream's cast for an
+unsigned compare looks at the integer the p-code compares, so it adds none.
+With the option on, `kuna_framepointee.rs (compare_cast)` casts the frame
+side of such an ordered compare to the other side's pointer type, as in
+`&out[n - 1] < (char *)ctr`. Other compares print as before.
 
 Condition 1 keeps a byte pointer out of counts. In i386 glibc 2.27's
 `printf_positional` the spilled length `workend - string` meets the loop
