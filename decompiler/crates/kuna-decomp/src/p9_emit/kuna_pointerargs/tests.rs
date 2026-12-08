@@ -8,6 +8,7 @@ fn records() -> (Record, Record) {
             Some(Parameter {
                 storage: (("register".into(), 0x38), 8),
                 spelling: "unsigned char *".into(),
+                kind: Kind::BytePointer,
             }),
         ],
         calls: vec![],
@@ -22,6 +23,7 @@ fn records() -> (Record, Record) {
             actual: "unsigned long *".into(),
             position: Position { line: 1, column: 7 },
             expression: "&v1".into(),
+            site: Site::AddressOf,
         }],
     };
     (caller, callee)
@@ -190,4 +192,70 @@ fn a_prototype_slot_without_a_parameter_keeps_the_record_and_its_place() {
     let record = Record::new(&fd).expect("a sparse prototype still records its calls");
     assert_eq!(record.entry, ("ram".to_string(), 0x1000));
     assert_eq!(record.parameters, vec![None, None]);
+}
+
+fn declared(callee: &mut Record, spelling: &str, kind: Kind) {
+    let parameter = callee.parameters[1].as_mut().unwrap();
+    parameter.spelling = spelling.into();
+    parameter.kind = kind;
+}
+
+fn passed(caller: &mut Record, expression: &str, site: Site) {
+    caller.calls[0].expression = expression.into();
+    caller.calls[0].site = site;
+}
+
+#[test]
+fn a_pointer_or_array_meets_an_integer_and_an_integer_meets_a_pointer() {
+    let (mut caller, mut callee) = records();
+    declared(&mut callee, "long", Kind::Integer);
+    passed(&mut caller, "v8", Site::Value(Kind::Pointer));
+    let edits = insertions(&caller, &definitions([&callee]));
+    assert_eq!(apply("sink(0,v8);", &edits).code, "sink(0,(long)v8);");
+    assert_eq!(apply("sink(0,v8,1);", &edits).code, "sink(0,(long)v8,1);");
+    declared(&mut callee, "struct_1 *", Kind::Pointer);
+    passed(&mut caller, "v2", Site::Value(Kind::Integer));
+    let edits = insertions(&caller, &definitions([&callee]));
+    assert_eq!(apply("sink(0,v2);", &edits).code, "sink(0,(struct_1 *)v2);");
+    declared(&mut callee, "unsigned char *", Kind::BytePointer);
+    let edits = insertions(&caller, &definitions([&callee]));
+    assert_eq!(apply("sink(0,v2);", &edits).code, "sink(0,(unsigned char *)v2);");
+}
+
+#[test]
+fn an_address_meets_an_integer_but_never_another_pointer() {
+    let (caller, mut callee) = records();
+    declared(&mut callee, "long", Kind::Integer);
+    let edits = insertions(&caller, &definitions([&callee]));
+    assert_eq!(apply("sink(0,&v1);", &edits).code, "sink(0,(long)&v1);");
+    declared(&mut callee, "struct_1 *", Kind::Pointer);
+    assert!(insertions(&caller, &definitions([&callee])).is_empty());
+}
+
+#[test]
+fn agreeing_kinds_abstain() {
+    let (mut caller, mut callee) = records();
+    for (spelling, declared_kind, value_kind) in [
+        ("long", Kind::Integer, Kind::Integer),
+        ("struct_1 *", Kind::Pointer, Kind::Pointer),
+        ("char *", Kind::BytePointer, Kind::Pointer),
+        ("char *", Kind::BytePointer, Kind::BytePointer),
+    ] {
+        declared(&mut callee, spelling, declared_kind);
+        passed(&mut caller, "v2", Site::Value(value_kind));
+        assert!(insertions(&caller, &definitions([&callee])).is_empty(), "{spelling}");
+    }
+}
+
+#[test]
+fn a_value_is_cast_only_where_its_name_is_the_whole_argument() {
+    let (mut caller, mut callee) = records();
+    declared(&mut callee, "long", Kind::Integer);
+    passed(&mut caller, "v8", Site::Value(Kind::Pointer));
+    let edits = insertions(&caller, &definitions([&callee]));
+    for code in ["sink(0,v8[1]);", "sink(0,v8 + 1);", "sink(0,v8.f);", "sink(0,&v8);", "sink(0,*v8);", "x = v8;   "] {
+        let applied = apply(code, &edits);
+        assert_eq!(applied.code, code);
+        assert_eq!(applied.skipped.len(), 1, "{code}");
+    }
 }

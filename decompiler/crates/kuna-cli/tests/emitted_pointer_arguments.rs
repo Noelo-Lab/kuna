@@ -280,3 +280,50 @@ int main(void) {
     );
     std::fs::remove_file(input).unwrap();
 }
+
+#[test]
+fn an_array_or_a_pointer_passed_to_an_integer_parameter_is_cast_to_it() {
+    // put: if (rdi) { rsi += 1; [rdi+rsi-1] = 'A'; [rdi+rsi] = 0; } return rsi.
+    // Kuna reads both registers as integers, so put takes (long, long).
+    let put: Func = (
+        "put",
+        vec![
+            0x48, 0x85, 0xff, 0x74, 0x0d, 0x48, 0x83, 0xc6, 0x01, 0xc6, 0x44, 0x37, 0xff, 0x41,
+            0xc6, 0x04, 0x37, 0x00, 0x48, 0x89, 0xf0, 0xc3,
+        ],
+        None,
+    );
+    // caller: sub rsp,0x48; mov rdi,rsp; mov esi,3; call put; add rsp,0x48; ret.
+    // It passes a local buffer, which prints as an array.
+    let caller: Func = (
+        "caller",
+        vec![
+            0x48, 0x83, 0xec, 0x48, 0x48, 0x89, 0xe7, 0xbe, 3, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x48,
+            0x83, 0xc4, 0x48, 0xc3,
+        ],
+        Some((12, "put")),
+    );
+    // through: push rbx; mov rbx,rdi; mov esi,3; call put; movzx eax,[rbx]; pop rbx;
+    // ret.  It passes on a pointer it also reads through.
+    let through: Func = (
+        "through",
+        vec![0x53, 0x48, 0x89, 0xfb, 0xbe, 3, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x0f, 0xb6, 0x03, 0x5b, 0xc3],
+        Some((9, "put")),
+    );
+    let main = r#"
+int main(void) {
+    char b[8] = "xyzw";
+    caller();
+    if ((unsigned char)through((void *)b) != 'x' || b[3] != 'A' || b[4] != 0) return 1;
+    return 0;
+}
+"#;
+    let input = object(&[put, caller, through]);
+    for extra in [vec![], vec!["--option", "protoorder", "off", "--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        assert!(printed.contains("long put(long a0,long a1)"), "{printed}");
+        assert!(printed.contains("put((long)v1,3)"), "an array local: {printed}");
+        assert!(printed.contains("put((long)a0,3)"), "{printed}");
+        round_trip("", &printed, main);
+    }
+}

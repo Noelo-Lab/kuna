@@ -2254,12 +2254,14 @@ mod tests {
             entry: ("ram".into(), a.byte_address),
             parameters: vec![None, Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8), spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: vec![kuna_decomp::kuna_pointerargs::Call {
                 callee: ("ram".into(), 0x1000), index: 1,
                 storage: (("register".into(), 0x38), 8), actual: "unsigned long *".into(),
                 position: kuna_decomp::kuna_pointerargs::Position { line: 3, column: 7 },
                 expression: "&v1".into(),
+                site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
             }],
         });
         let warning = |address, text: &str, line| {
@@ -2429,6 +2431,7 @@ mod tests {
             parameters: vec![Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8),
                 spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: Vec::new(),
         };

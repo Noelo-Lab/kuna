@@ -1302,6 +1302,17 @@ that emitted parameter's type: `sink((unsigned char *)&v1)` for `unsigned long
 v1`. Parameter position and finalized ABI storage must agree. The local keeps
 its declared type and width; C allows a character pointer to access its bytes.
 
+The same reconciliation casts a call where C would refuse the conversion
+between an address and an integer. An argument printed as a whole variable's
+name is cast to the callee's emitted parameter type when the variable is a
+pointer or an array and the parameter an integer (`safecat((long)v8,…)` for
+`char v8[64]` passed to a `long` the callee indexes), or the variable an integer
+and the parameter a pointer; an address `&v1` is cast to an integer parameter
+too. Both say exactly the bits the call passes, which is all the machine code
+states. The cast goes in only where the recorded name is the whole argument,
+between `(` or `,` and `,` or `)`, so a subscript, member, dereference or
+expression around it leaves the call as it was.
+
 The printer records declarations and exact argument positions with each result,
 only for a driver that asks; the batch that returns the final results applies them.
 The buffered driver uses only the accepted results, after any type convergence
@@ -1311,14 +1322,15 @@ re-decompiles a function. Address order, recursive call ordering, filtered
 selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
-Arrays, structures, unions, members, other pointer expressions, varargs and
-per-call prototype overrides abstain. A byte local of another signedness also
+Structures, unions, members, other expressions, varargs and per-call
+prototype overrides abstain, and an address abstains for a non-character
+pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
 position that does not (an emitter defect) leaves only that argument uncast.
 The inserted text contains no newlines. No buffered driver captures token maps;
 a result that did would have its map withdrawn rather than left misaligned.
-Structure renaming first adjusts the recorded byte columns. Streamed exports, non-C output and standalone `decompile` do not
+Structure renaming first adjusts the recorded byte columns and renames the structures the recorded parameter and argument types spell. Streamed exports, non-C output and standalone `decompile` do not
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
 
