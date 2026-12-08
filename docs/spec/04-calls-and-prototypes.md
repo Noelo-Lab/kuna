@@ -2004,6 +2004,23 @@ that machinery.
   `clear architecture`. Decoded instructions are shared between walks in a
   bounded cache, which a flush keeps.
 
+  In Ghidra mode each instruction a walk decodes is a getPcode round trip and
+  each callee's no-return fact a getMappedSymbols one, and the flush after every
+  function would make each decompile walk its callees again. A flush therefore
+  keeps each walk's trace (`kuna_calleepurge.rs (traced_walk)`): the bytes of
+  the code it decoded, and the reads it made of what it does not decode itself
+  (a callee's no-return fact, a nested walk, what a call through an import slot
+  does, whether a known function starts where a path falls through), each with
+  its answer, in order. After a flush a trace is taken again only if those
+  bytes are the host's now and each read, made again in its order, answers the
+  same; otherwise the callee is walked afresh. The reads made again are the
+  ones a fresh walk makes first, so they leave the symbol table as it would.
+  A decoded instruction kept across a flush is likewise used only while the
+  host's bytes under it are unchanged, read a 4 KiB page at a time once per
+  flush. The p-code of unchanged bytes is taken to be the same, so a flow
+  override or a context value set in Ghidra on unchanged code is not seen by a
+  kept walk.
+
   A proven extrapop, or under `retpop` one the returns' constants state, is
   applied only in a function where every call then has one, stated by its
   prototype or proven or stated by its callee's returns
