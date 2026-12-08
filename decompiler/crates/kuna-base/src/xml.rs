@@ -2450,7 +2450,9 @@ mod tests {
         // and kuna-framepointee-alias64, kuna-framepointee-alloca32 / a frame buffer's element type stays off pointers it is only compared with or below (option framepointee)
         // and kuna-c-bitfield-layout / a struct with bitfields is laid out as GCC and Clang lay it out
         // and kuna-x86-evex-masked-store-blend / EVEX stores and blends follow their opmask
-        assert_eq!(count, 1076, "corpus file count drifted");
+        // and kuna-x86-vsib-index/-32/-compat32 / gathers and scatters index with a vector register in every mode
+        // and kuna-x86-evex-compress-cvtps2ph / a compress packs its selected elements, VCVTPS2PH writes every half
+        assert_eq!(count, 1080, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

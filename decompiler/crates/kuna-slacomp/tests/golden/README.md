@@ -135,6 +135,22 @@ destination under mask bit 0, and the 512-bit `VMOVUPS`/`VMOVUPD` 0x11 register
 forms began to name ZMM registers. Ghidra 12.1's C++ `sleigh_opt` reproduces
 the previous three digests on the previous sources, and it and `slacomp`
 produce the same three new digests.
+They were regenerated again when the gathers, scatters and gather prefetches
+began to index with the vector register SIB.index and EVEX.V' name, to pass
+their address to the user-op and to print their element size, the EVEX gathers
+and scatters began to clear their opmask, the qword-index forms began to decode
+outside 64-bit mode, `VGATHERQPS` began to merge by dword, the gathers of two
+dwords into an XMM register began to zero it above them, the VSIB displacement
+began to sign-extend, and an FS or GS override began to add its segment base.
+Ghidra 12.1's C++ `sleigh_opt` reproduces the previous three digests on the
+previous sources, and it and `slacomp` produce the same three new digests.
+They were regenerated again when the EVEX compresses began to pack the elements
+their opmask selects and to store only those elements, the 512-bit
+`VPCOMPRESSD/Q` register forms began to name ZMM registers, the VEX.128
+`VCVTPS2PH` began to store its qword and zero a register destination above it,
+and the EVEX 256-bit `VCVTPS2PH` register form began to write all eight halves.
+Ghidra 12.1's C++ `sleigh_opt` reproduces the previous three digests on the
+previous sources, and it and `slacomp` produce the same three new digests.
 
 The AArch64 entry includes kuna's rounding-mode corrections for the
 `FCVT{A,M,N,P}{S,U}`, `FRINT*` and `FRINT32/64*` constructors, their four
