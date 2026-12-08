@@ -84,7 +84,7 @@ impl<'a> FunctionTables<'a> {
     ) -> Option<u64> {
         let (sec_lo, sec_hi) = self.pool.section_of(table)?;
         let mut tables = self.tables.borrow_mut();
-        let found = &Self::scanned(&mut *tables, || self.scan(translate, code_space, data, exec, lo, hi), lo).tables;
+        let found = &tables.entry(lo).or_insert_with(|| self.scan(translate, code_space, data, exec, lo, hi)).tables;
         let at = found.partition_point(|&a| a <= table);
         found[at..].iter().copied().find(|&a| a >= sec_lo && a < sec_hi)
     }
@@ -105,19 +105,15 @@ impl<'a> FunctionTables<'a> {
         end: u64,
     ) -> bool {
         let mut tables = self.tables.borrow_mut();
-        let named = &Self::scanned(&mut *tables, || self.scan(translate, code_space, data, exec, lo, hi), lo).named;
+        let named = &tables.entry(lo).or_insert_with(|| self.scan(translate, code_space, data, exec, lo, hi)).named;
         let at = named.partition_point(|&a| a <= table);
         named.get(at).is_some_and(|&a| a < end)
     }
 
-    fn scanned(tables: &mut HashMap<u64, Scan>, scan: impl FnOnce() -> Scan, lo: u64) -> &Scan {
-        tables.entry(lo).or_insert_with(scan)
-    }
-
     /// The table of every computed jump in a linear decode of `[lo, hi)` whose
     /// register the fold proves holds a table entry, and every read-only
-    /// address an op there takes as a constant or the fold gives it; `hi` of
-    /// `None` runs to [`MAX_EXTENT`].
+    /// address an op there takes as a constant or the fold puts in a register;
+    /// `hi` of `None` runs to [`MAX_EXTENT`].
     fn scan(
         &self,
         translate: &dyn Translate,
@@ -157,12 +153,15 @@ impl<'a> FunctionTables<'a> {
                 }
                 named.extend(op.ins.iter().filter(|vn| is_constant(vn) && read_only(vn.offset)).map(|vn| vn.offset));
                 let folded = if joined { None } else { fold(op, &vals, data, self.pool) };
-                if let Some(Val::Const(v)) = &folded {
+                let Some(key) = op.out.as_ref().and_then(|vn| key_of(vn, data)) else { continue };
+                // An address put in a register is named; a temporary may be a
+                // comparison's difference (`cmp $-1,%ebp` on a base the linear
+                // decode still holds from the block above).
+                if let (Some(Val::Const(v)), Key::Reg(..)) = (&folded, key) {
                     if read_only(*v) {
                         named.push(*v);
                     }
                 }
-                let Some(key) = op.out.as_ref().and_then(|vn| key_of(vn, data)) else { continue };
                 invalidate(&mut vals, Some(key));
                 if let Some(val) = folded {
                     if vals.len() < MAX_TRACKED {
