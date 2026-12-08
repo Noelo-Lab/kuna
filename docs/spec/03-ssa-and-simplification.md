@@ -265,10 +265,14 @@ dead-code removal takes it. Two passes later `ActionActiveParam` fills in the
 `xmm0` argument below the `xmm1` an unknown tail call reads. That read finds no
 write of the call and is linked to the caller's own `xmm0`:
 `make_number(a0,v2)` passes the caller's argument where `exp`'s result belongs.
-`collect` takes a masked call output again when no op it feeds still writes its
-storage (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_maskedcallout.rs
-(lost_widening)`), so `guard` widens it once more and the read takes the result.
-Upstream skips every masked Varnode.
+`collect` sets aside each masked call output that no op it feeds still writes
+over (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_maskedcallout.rs
+(lost_widening)`), and takes them back as writes when every new read of the
+range lies inside one of them (`kuna_maskedcallout.rs (reads_within)`). `guard`
+widens each once more, the read takes the result, and the widening folds away.
+A read of the upper bytes would keep the `PIECE` alive as a 16-byte local
+(`memcpy(&v[4],&v,0xc)` after a `cosf` in openal), so such a range is left as
+upstream leaves it, skipping every masked Varnode.
 
 **Heritage's own reads.** Upstream gives each input slot of a new MULTIEQUAL,
 the input of each call or store guard INDIRECT, and the input of each persist

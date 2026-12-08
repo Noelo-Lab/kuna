@@ -1537,9 +1537,13 @@ impl Heritage {
         let endaddr = &memrange.addr + i64::from(memrange.size);
         memrange.addr.get_space().expect("collect: range space");
         let mut maxsize = 0;
+        let mut masked = Vec::new();
         for vn in fd.vbank().iter_loc_addr_range(&memrange.addr, &endaddr) {
             let v = fd.vbank().get(vn).expect("collect: stale vn");
-            if v.is_write_mask() && !super::kuna_maskedcallout::lost_widening(fd, vn) {
+            if v.is_write_mask() {
+                if super::kuna_maskedcallout::lost_widening(fd, vn) {
+                    masked.push(vn);
+                }
                 continue;
             }
             if v.is_written() {
@@ -1561,6 +1565,12 @@ impl Heritage {
                 read.push(vn);
             } else if v.is_input() {
                 input.push(vn);
+            }
+        }
+        if super::kuna_maskedcallout::reads_within(fd, read, &masked) {
+            for vn in masked {
+                maxsize = maxsize.max(fd.vbank().get(vn).map_or(0, |v| v.get_size()));
+                write.push(vn);
             }
         }
         maxsize
