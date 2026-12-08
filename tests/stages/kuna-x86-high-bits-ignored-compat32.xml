@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:compat32:gcc">
+<!--
+    The same bits under x86-64 compatibility mode (long mode off).  The CPU
+    ignores VEX.B, EVEX.B and EVEX.R', uses only the low three bits of vvvv
+    and of an is4 register, and raises #UD on EVEX.V'=0:
+
+      gpr_b       vmovd %ecx,%xmm1               c4 c1 79 6e c9     VEX.B set
+                  vmovd (%ecx),%xmm1             c4 c1 79 6e 09     VEX.B set
+      evex_rp_b   vpaddd %zmm3,%zmm2,%zmm1       62 e1 6d 48 fe cb  EVEX.R' set
+                  vpaddd %zmm3,%zmm2,%zmm1       62 d1 6d 48 fe cb  EVEX.B set
+      vvvv3       vpaddd %xmm3,%xmm2,%xmm1       c4 e1 29 fe cb     vvvv[3] set
+                  andn %eax,%edx,%eax            c4 e2 28 f2 c0     vvvv[3] set
+      blend       vpblendvb %xmm4,...            c4 e3 69 4c cb c0  imm8[7] set
+      bad_vprime  62 f1 6d 00 fe cb (EVEX.V'=0), #UD
+
+    Stage: S1 decode-table (x86 spec-fix, no option).
+-->
+<bytechunk space="ram" offset="0x1000">
+c4c1796ec9c4c1796e09c362e16d48fecb62d16d48fecbc3c4e129fecbc4e228
+f2c0c3c4e3694ccbc0c362f16d00fecbc3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="gpr_b"/>
+<symbol space="ram" offset="0x100b" name="evex_rp_b"/>
+<symbol space="ram" offset="0x1018" name="vvvv3"/>
+<symbol space="ram" offset="0x1023" name="blend"/>
+<symbol space="ram" offset="0x102a" name="bad_vprime"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1000 0x102a</com>
+  <com>lo fu bad_vprime</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="VEX.B does not extend the r/m register in compat32" min="1" max="1">^0x0+1000: VMOVD +XMM1, ECX</stringmatch>
+<stringmatch name="VEX.B does not extend the base register in compat32" min="1" max="1">^0x0+1005: VMOVD +XMM1, dword ptr \[ECX\]</stringmatch>
+<stringmatch name="EVEX.R' and EVEX.B leave ZMM1 and ZMM3 in compat32" min="2" max="2">^0x0+10(0b|11): VPADDD +ZMM1, ZMM2, ZMM3</stringmatch>
+<stringmatch name="the VEX add reads XMM2 in compat32" min="1" max="1">^0x0+1018: VPADDD +XMM1, XMM2, XMM3</stringmatch>
+<stringmatch name="ANDN reads EDX in compat32" min="1" max="1">^0x0+101d: ANDN +EAX, EDX, EAX</stringmatch>
+<stringmatch name="the blend mask is XMM4 in compat32" min="1" max="1">^0x0+1023: VPBLENDVB XMM1, XMM2, XMM3, XMM4</stringmatch>
+<stringmatch name="EVEX.V' clear is bad instruction data in compat32" min="1" max="1">^void bad_vprime\(void\) // warn: Control flow encountered bad instruction data</stringmatch>
+<stringmatch name="no register above 7 appears in compat32" min="0" max="0">\b[XYZ]MM([89]|[12][0-9]|3[01])\b|\bR([89]|1[0-5])D\b</stringmatch>
+</decompilertest>
