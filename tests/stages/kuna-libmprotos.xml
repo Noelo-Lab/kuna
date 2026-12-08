@@ -1,0 +1,131 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna #1918, P1 library prototypes (libcsigs): the C99 <math.h> table and
+    difftime are seeded on x86 and AArch64, not only on a hard-float ARM image.
+    Without them the PLT stub of an import such as fmod reads nothing, so it
+    recovers as `double fmod(void)` and every x86-64 or AArch64 call prints
+    `fmod()`; an i386 caller passes the halves of two stacked doubles as four
+    arguments, `fmod(a0,a1,a2,a3)`. The stub now takes `double fmod(double,
+    double)`, `float fmodf(float,float)`, `long lround(double)`, `double
+    frexp(double,int *)`, `void sincos(double,void *,void *)` and `double
+    difftime(long,long)`, so each call passes what the C declaration says.
+
+    `grown` and `raised` (P3 heritage) keep their argument in r14 across
+    __errno_location, call exp or pow, and tail-call an unknown function with
+    the result moved back whole into xmm0. That callee's xmm0 argument is
+    found only on a later pass, after dead-code removal took the PIECE that
+    widened the result, and it used to read the caller's own a0. The result is
+    now collected as a write of xmm0 again, so the argument is the result.
+
+    Stage: P1 library prototypes (load time) and P3 heritage. One pass over
+    three images built from the same source, x86-64, i386 and AArch64.
+
+    Images: decompiler/crates/kuna-analysis/tests/fixtures/libmprotos_x64.so,
+    libmprotos_i386.so and libmprotos_a64.so (libmprotos_*.s, libmprotos.c).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libmprotos_x64.so</com>
+  <com>read symbols</com>
+  <com>load function scaled_fmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function decibels</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scaled_fmodf</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function nearest</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mantissa</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function polar</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function minutes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function grown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function raised</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libmprotos_i386.so</com>
+  <com>read symbols</com>
+  <com>load function scaled_fmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function decibels</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scaled_fmodf</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function nearest</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mantissa</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function polar</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function minutes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function grown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libmprotos_a64.so</com>
+  <com>read symbols</com>
+  <com>load function scaled_fmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function decibels</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scaled_fmodf</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function nearest</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mantissa</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function polar</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function minutes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="libmprotos #1: x86-64, fmod takes its two doubles" min="1" max="1">return fmod\(a0,a1\) \+ dat_2000;</stringmatch>
+<stringmatch name="libmprotos #2: and log10 its one" min="1" max="1">return log10\(a0\) \* dat_2008;</stringmatch>
+<stringmatch name="libmprotos #3: and fmodf two floats" min="1" max="1">return fmodf\(a0,a1\) \+ dat_2018;</stringmatch>
+<stringmatch name="libmprotos #4: and difftime its two time_t values" min="1" max="1">return difftime\(a0,a1\) / dat_2010;</stringmatch>
+<stringmatch name="libmprotos #5: x86-64 and AArch64, lround takes the double" min="2" max="2">return lround\(a0\) \+ 1;</stringmatch>
+<stringmatch name="libmprotos #6: and frexp the double and the int pointer" min="2" max="2">v1 = frexp\(a0,a1\);</stringmatch>
+<stringmatch name="libmprotos #7: and sincos the double and two pointers" min="2" max="2">sincos\(a0,a1,a2\); // tail-call</stringmatch>
+<stringmatch name="libmprotos #8: and each caller states the parameters it passes on" min="2" max="2">^float8 mantissa\(float8 a0,int4 \*a1\)</stringmatch>
+<stringmatch name="libmprotos #9: AArch64, fmod takes its two doubles" min="1" max="1">return fmod\(a0,a1\) \+ 1\.0;</stringmatch>
+<stringmatch name="libmprotos #10: and log10, fmodf and difftime theirs" min="3" max="3">return (log10\(a0\) \* 20\.0|fmodf\(a0,a1\) \+ 1\.0f|difftime\(a0,a1\) / 60\.0);</stringmatch>
+<stringmatch name="libmprotos #11: i386, fmod takes two stacked doubles, not their four halves" min="1" max="1">\(float10\)fmod\(\(\(union \{ unsigned long long from; double to; \}\)\{ \.from = CONCAT44\(a1,a0\) \}\)\.to,\(\(union \{ unsigned long long from; double to; \}\)\{ \.from = CONCAT44\(a3,a2\) \}\)\.to\);</stringmatch>
+<stringmatch name="libmprotos #12: and lround, frexp and sincos take one double" min="3" max="3">(lround\(\(\(union \{ unsigned long long from; double to; \}\)\{ \.from = CONCAT44\(a1,a0\) \}\)\.to\) \+ 1;|frexp\(\(\(union \{ unsigned long long from; double to; \}\)\{ \.from = CONCAT44\(a1,a0\) \}\)\.to,a2\);|sincos\(\(\(union \{ unsigned long long from; double to; \}\)\{ \.from = CONCAT44\(a1,a0\) \}\)\.to,a2,a3\);)</stringmatch>
+<stringmatch name="libmprotos #13: and difftime its two time_t values" min="1" max="1">^float10 minutes\(int4 a0,int4 a1\)</stringmatch>
+<stringmatch name="libmprotos #14: no call passes a double as two words" min="0" max="0">(fmod|sincos)\(a0,a1,a2,a3\)|(log10|lround)\(a0,a1\)|frexp\(a0,a1,a2\)</stringmatch>
+<stringmatch name="libmprotos #15: x86-64 and i386, exp takes the double" min="2" max="2">v2 = exp\(a0\);</stringmatch>
+<stringmatch name="libmprotos #16: x86-64, a tail call takes the exp or pow result moved back whole into xmm0" min="2" max="2">\(\*\(code \*\)rescale\)\(v2,v2\); // jump-as-call</stringmatch>
+<stringmatch name="libmprotos #17: and never the caller's own argument in its place" min="0" max="0">rescale\)\(a0,</stringmatch>
+</decompilertest>

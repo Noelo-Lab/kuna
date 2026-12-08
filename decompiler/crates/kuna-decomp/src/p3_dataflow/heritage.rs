@@ -1539,7 +1539,7 @@ impl Heritage {
         let mut maxsize = 0;
         for vn in fd.vbank().iter_loc_addr_range(&memrange.addr, &endaddr) {
             let v = fd.vbank().get(vn).expect("collect: stale vn");
-            if v.is_write_mask() {
+            if v.is_write_mask() && !super::kuna_maskedcallout::lost_widening(fd, vn) {
                 continue;
             }
             if v.is_written() {

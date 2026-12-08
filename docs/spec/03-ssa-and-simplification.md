@@ -256,6 +256,20 @@ block and the walk stops at the first op that is not one), so it collects the ru
 off the block's intrusive op list rather than materializing every op of every
 successor once per CFG edge per pass.
 
+(kuna masked call output) A widened write is itself marked `writemask`, so a
+later pass's `collect` skips it and sees only the `PIECE`. A call's result can
+lose that `PIECE`: gawk's `do_exp` calls a declared `double exp(double)`, whose
+`XMM0_Qa` result is widened to the `xmm0` the caller then moves whole
+(`movapd %xmm0,%xmm1`). Copy propagation leaves nothing reading the `PIECE`, and
+dead-code removal takes it. Two passes later `ActionActiveParam` fills in the
+`xmm0` argument below the `xmm1` an unknown tail call reads. That read finds no
+write of the call and is linked to the caller's own `xmm0`:
+`make_number(a0,v2)` passes the caller's argument where `exp`'s result belongs.
+`collect` takes a masked call output again when no op it feeds still writes its
+storage (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_maskedcallout.rs
+(lost_widening)`), so `guard` widens it once more and the read takes the result.
+Upstream skips every masked Varnode.
+
 **Heritage's own reads.** Upstream gives each input slot of a new MULTIEQUAL,
 the input of each call or store guard INDIRECT, and the input of each persist
 RETURN COPY a free placeholder Varnode at the op's own storage, which renaming

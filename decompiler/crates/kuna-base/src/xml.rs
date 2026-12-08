@@ -2444,7 +2444,8 @@ mod tests {
         // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
         // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
         // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
-        assert_eq!(count, 1068, "corpus file count drifted");
+        // and kuna-libmprotos / an x86 or AArch64 call to a <math.h> import or difftime passes its declared arguments
+        assert_eq!(count, 1069, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
