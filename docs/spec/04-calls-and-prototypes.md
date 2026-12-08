@@ -8090,6 +8090,30 @@ DWARF prototype fall from 251 to 130, and no function loses an argument or
 gains an uninitialised local. A hole is still declined (`no_hole_before`), and
 two functions calling each other state nothing for the one decompiled first.
 
+**A statement that names a core register its body does not take.** Under the
+rule above, such a list gives no core register at all when it is no arity
+claim. The callee is then read as one that stated nothing for its core
+registers (`refuses_core_registers`): its body run (below) is the list, and
+a register of another file is still asked of the statement. ChibiOS -O2
+`chCondWaitTimeoutS(cp, timeout)` saves `r3` as an alignment pad, which its
+call to `chSchGoSleepTimeoutS` reads as a fifth, stack argument, so it is
+recovered with four parameters, the whole Cortex-M register file, of which
+its body reads two. Its wrapper `chCondWaitTimeout` (`chSysLock();
+chCondWaitTimeoutS(cp, timeout); chSysUnlock();`) forwards `r0` and `r1`
+untouched. In a callee-first `decompile-all` it printed `void
+sub_80021b4(void)` and `sub_8002168();`, and `--option protoorder off`
+printed both arguments. Over 96 debug-stripped Cortex-M firmware binaries
+(decbench O0, O2 and O2-noinline: betaflight, cleanflight, ChibiOS,
+crazyflie, FreeRTOS, libopencm3, NuttX, RIOT), 527 functions change:
+- 61 functions reach the parameter count of their DWARF prototype, and 133 call
+  sites reach the argument count of their callee's.
+- 3 functions and 42 call sites move closer without reaching it.
+- No function or call site moves away from DWARF.
+
+Over 167 x86-64 and x86 binaries one function changes: iproute2 -O2-noinline
+`bpf_program_load` takes its six DWARF parameters. Over ARM u-boot O2 and
+O2-noinline, 33 functions change, and none moves away from DWARF.
+
 **A callee that stated nothing.** Without a statement -- a single-function
 decompile, a stage test, a callee `protoorder` did not reach -- the callee's
 own body stands in for it, on the evidence `calleearitybody` reads. Its list is

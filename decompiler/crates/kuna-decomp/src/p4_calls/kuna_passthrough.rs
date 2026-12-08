@@ -44,7 +44,9 @@
 //!   end on the last argument register, and it sits where the convention puts
 //!   those types -- or else every register the list names in `R`'s register
 //!   file is one the callee's body takes ([`extension_past_gaps`] says what a
-//!   register file is);
+//!   register file is). A list that fails this for the core registers says
+//!   nothing about them, and the callee's body answers for them as for a
+//!   callee that stated nothing ([`refuses_core_registers`]);
 //! * the callee's own body READS `R` before writing it on some path, for a value
 //!   that reaches something ([`crate::p4_calls::kuna_calleedeadarg`]'s
 //!   `proves_input`), or hands it on to a declared parameter or a callee that
@@ -255,11 +257,13 @@ pub struct PassThroughClaim {
 /// is. A call of the function to itself asks its own body instead
 /// ([`self_takes`]). `None` for a locked or variadic call spec (its argument
 /// list is not recovered from trials), an indirect call, a call the caller set
-/// up as variadic, a callee `protoorder` stated nothing for, a stated list that
-/// is not an arity claim and names a register of `addr`'s register file the
-/// body does not take, a register the callee's body is not seen taking, a
-/// register the calling function's own prototype could not take as a
-/// parameter, and any call of a variadic function.
+/// up as variadic, a stated list that is not an arity claim and names a
+/// register of `addr`'s register file the body does not take, a register the
+/// callee's body is not seen taking, a register the calling function's own
+/// prototype could not take as a parameter, and any call of a variadic
+/// function. A callee that stated nothing, and a core register of a list
+/// refused that way ([`refuses_core_registers`]), are answered by the callee's
+/// body ([`body_width`]).
 pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<int4> {
     if !data.get_arch().pass_through || size <= 0 || data.kuna_passthrough_variadic() {
         return None;
@@ -287,6 +291,11 @@ pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
     let Some(stated) = data.kuna_protoorder_types(entry) else {
         return body_width(data, fc, addr, size);
     };
+    if refuses_core_registers(data, fc.proto(), entry, stated) {
+        if let Some(width) = body_width(data, fc, addr, size) {
+            return Some(width);
+        }
+    }
     if stated.vararg_tail.iter().any(|a| a == addr) {
         return None;
     }
@@ -335,6 +344,29 @@ pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
         None => seen,
     };
     data.get_func_proto().possible_input_param(addr, width).then_some(width)
+}
+
+/// Does [`stated_width`] refuse every general-purpose register `stated` names?
+/// It does when the list is no arity claim and names a general-purpose register
+/// the callee's body does not take: a recovery that over-reached (ChibiOS
+/// `chCondWaitTimeoutS(cp, timeout)` recovered with four parameters on
+/// Cortex-M, where four fill the register file). Such a statement says nothing
+/// about the core registers, so the callee's body answers for them as it does
+/// for a callee that stated nothing ([`body_registers`]). The other register
+/// files keep the statement's terms.
+fn refuses_core_registers(
+    data: &Funcdata,
+    proto: &crate::fspec::FuncProto,
+    entry: &Address,
+    stated: &crate::kuna_protoorder::RecoveredTypes,
+) -> bool {
+    let general = Some(crate::dtype::type_class::TYPECLASS_GENERAL);
+    !stated.arity_sound
+        && stated
+            .inputs
+            .iter()
+            .filter(|(a, s, _)| is_register(a) && register_file(proto, a, *s) == general)
+            .any(|(a, s, _)| !crate::kuna_entryreads::callee_takes(data, entry, a, *s, true))
 }
 
 /// Is `[addr, addr+size)` in a general-purpose input register of `proto`'s
@@ -427,7 +459,10 @@ fn body_run(
     entry: &Address,
     call: OpId,
 ) -> Option<(Vec<(Address, int4)>, Option<(Address, int4)>)> {
-    if entry == data.get_address() || data.kuna_protoorder_types(entry).is_some() || !proto.has_model() {
+    if entry == data.get_address() || !proto.has_model() {
+        return None;
+    }
+    if data.kuna_protoorder_types(entry).is_some_and(|stated| !refuses_core_registers(data, proto, entry, stated)) {
         return None;
     }
     let dead = data.kuna_callee_entry_dead(entry).filter(|f| f.is_complete())?;
@@ -1074,9 +1109,20 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
             continue;
         };
         let entry = data.get_call_specs(idx).get_entry_address().clone();
+        let proto = data.get_call_specs(idx).proto();
         let stated: Vec<(Address, int4)> = match data.kuna_protoorder_types(&entry) {
+            Some(s) if refuses_core_registers(data, proto, &entry, s) => {
+                let mut list = body_registers(data, proto, &entry, op).unwrap_or_default();
+                list.extend(
+                    s.inputs
+                        .iter()
+                        .filter(|(a, sz, _)| register_file(proto, a, *sz) != Some(crate::dtype::type_class::TYPECLASS_GENERAL))
+                        .map(|(a, sz, _)| (a.clone(), *sz)),
+                );
+                list
+            }
             Some(s) => s.inputs.iter().map(|(a, sz, _)| (a.clone(), *sz)).collect(),
-            None => match body_registers(data, data.get_call_specs(idx).proto(), &entry, op) {
+            None => match body_registers(data, proto, &entry, op) {
                 Some(run) => run,
                 None => continue,
             },

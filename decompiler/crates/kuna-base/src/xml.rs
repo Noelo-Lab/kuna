@@ -2446,7 +2446,8 @@ mod tests {
         // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
         // and kuna-sehthiscall / a callee that calls an import pops what the import's declaration states
         // and kuna-c-pragma-pack / a record a _Pragma("pack(N)") lays out, and a zero-length array member
-        assert_eq!(count, 1070, "corpus file count drifted");
+        // and kuna-passthrough-overstated-arm / a callee's overstated list leaves its core registers to its body
+        assert_eq!(count, 1071, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
