@@ -424,10 +424,11 @@ pub const SCRATCH_STACK_ARGUMENT: u8 = 1 << 7;
 
 /// Record the callee-saved registers `entry`'s own body read on entry (the
 /// post-heritage entry reads, kept only where the finished body still uses the
-/// incoming value), as [`CUSTOM`] bits plus [`READS_ECX_EDX`] (and under
-/// `usercall` the [`USERCALL`] registers its finished body uses), and every
-/// direct call its decompile printed, for the two-sided decision after the
-/// pass. Unlike the straight-line walk the reads see a register used past the
+/// incoming value), as [`CUSTOM`] bits plus [`READS_ECX_EDX`] (also set when
+/// the finished body uses ECX or EDX, or hands either on as a call's stack
+/// argument in front of another; and under `usercall` the [`USERCALL`]
+/// registers its finished body uses), and every direct call its decompile printed, for the two-sided
+/// decision after the pass. Unlike the straight-line walk the reads see a register used past the
 /// first branch or call (passed to a sub-call, then compared), which is the
 /// shape the `custom` rule exists for.
 pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
@@ -471,8 +472,19 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     if mask & custom != 0 {
         mask &= !custom | used_inputs(arch, data, &CUSTOM, false).0;
     }
+    // An ECX or EDX the finished body uses, or pushes for a call (`push edx` for
+    // an import, which the straight-line walk takes for a save), is an argument
+    // a model of only the callee-saved registers would drop, with every stack
+    // argument after it. A call's last stack argument is not counted: the slot a
+    // prologue `push ecx` reserves lands there, and only that slot is lost.
+    if mask & custom != 0 && mask & READS_ECX_EDX == 0 {
+        let (used, _, inner) = used_inputs(arch, data, &[("ECX", READS_ECX_EDX), ("EDX", READS_ECX_EDX)], true);
+        if used != 0 || inner {
+            mask |= READS_ECX_EDX;
+        }
+    }
     if arch.callee_reginputs_usercall {
-        let (used, stack_argument) = used_inputs(arch, data, &USERCALL, true);
+        let (used, stack_argument, _) = used_inputs(arch, data, &USERCALL, true);
         mask |= used;
         if stack_argument {
             mask |= SCRATCH_STACK_ARGUMENT;
@@ -489,9 +501,11 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
 /// uses for something other than its return value: an input Varnode with a
 /// reader other than a `RETURN`, followed through copies, merges and a call's
 /// indirect effect. A saved register's push and pop are gone by then.
-/// `scratch` is set for EAX, ECX and EDX under `usercall`, registers a callee
-/// need not preserve, whose entry value is often junk ([`reaches_use`]).
-fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratch: bool) -> (u8, bool) {
+/// `scratch` is set for EAX, ECX and EDX, registers a callee need not
+/// preserve, whose entry value is often junk ([`reaches_use`]); the two flags
+/// say one of them reaches a call only as a stack argument, and as one in front
+/// of another.
+fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratch: bool) -> (u8, bool, bool) {
     let regs: Vec<(u64, u64, u8)> = regs
         .iter()
         .filter_map(|&(name, bit)| {
@@ -500,10 +514,11 @@ fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratc
         })
         .collect();
     let Some(reg_idx) = arch.manage().get_space_by_name("register").map(|s| s.get_index()) else {
-        return (0, false);
+        return (0, false, false);
     };
     let mut mask = 0u8;
     let mut stack_argument = false;
+    let mut inner = false;
     for vn in data.vbank().iter_def_flag(crate::varnode::varnode_flags::input) {
         let Some(v) = data.vbank().get(vn) else { continue };
         if v.get_addr().get_space().map(|s| s.get_index()) != Some(reg_idx) {
@@ -514,12 +529,15 @@ fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratc
         if mask & bit == 0 {
             match reaches_use(data, vn, scratch) {
                 Reach::Used => mask |= bit,
-                Reach::StackArgument => stack_argument = true,
+                Reach::StackArgument(in_front) => {
+                    stack_argument = true;
+                    inner |= in_front;
+                }
                 Reach::Unused => {}
             }
         }
     }
-    (mask, stack_argument)
+    (mask, stack_argument, inner)
 }
 
 /// Does `vn` reach a reader that is not a `RETURN`, through `COPY`,
@@ -574,6 +592,7 @@ fn reaches_use(data: &Funcdata, vn: VarnodeId, scratch: bool) -> Reach {
             .map(|v| v.get_offset())
     };
     let mut stack_argument = false;
+    let mut in_front = false;
     // (Varnode, whether the low byte of the input is gone from it)
     let mut work = vec![(vn, false)];
     let mut seen = std::collections::HashSet::new();
@@ -597,7 +616,8 @@ fn reaches_use(data: &Funcdata, vn: VarnodeId, scratch: bool) -> Reach {
                 OpCode::CPUI_RETURN => {}
                 OpCode::CPUI_SUBPIECE if scratch && (drops || dropped) && merged_above(o) => {}
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if scratch && !register_argument(op, id) => {
-                    stack_argument = true
+                    stack_argument = true;
+                    in_front |= (1..o.num_input()).any(|k| o.get_in(k) == Some(id) && k + 1 < o.num_input());
                 }
                 OpCode::CPUI_INDIRECT if scratch && in_frame(out) => {}
                 OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT => {
@@ -620,7 +640,7 @@ fn reaches_use(data: &Funcdata, vn: VarnodeId, scratch: bool) -> Reach {
         }
     }
     if stack_argument {
-        Reach::StackArgument
+        Reach::StackArgument(in_front)
     } else {
         Reach::Unused
     }
@@ -633,8 +653,10 @@ enum Reach {
     Used,
     /// (`scratch`) Read only as a call's stack argument: a register pushed for
     /// the call, or the slot a prologue `push ecx` reserves folded into the
-    /// arguments, which the finished body cannot tell apart.
-    StackArgument,
+    /// arguments, which the finished body cannot tell apart. Set when some call
+    /// takes it in front of another stack argument, which that slot, the
+    /// highest, never is.
+    StackArgument(bool),
 }
 
 /// The most Varnodes [`reaches_use`] follows from one input.
