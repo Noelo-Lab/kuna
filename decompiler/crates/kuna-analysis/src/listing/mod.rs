@@ -67,6 +67,7 @@ mod kuna_pltstub;
 mod kuna_a64switch;
 mod kuna_switchextent;
 mod kuna_switchflow;
+mod kuna_switchrange;
 mod kuna_switchtable;
 mod kuna_thumbswitch;
 mod kuna_unreadtable;
