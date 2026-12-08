@@ -2290,8 +2290,19 @@ classified:
   helper such as `__SEH_prolog4` set, a stack pointer moved by a call the walk
   cannot read, an argument address indexed at run time), or an address at or
   above the return address that is stored, returned or live in a register at a
-  call (`va_start`, a by-value `this` in `ecx`) states nothing. The bound a call
-  site uses widens the extent to what the callee's returns pop (`ret 8` takes
+  call (`va_start`, a by-value `this` in `ecx`) states nothing. The x86 `/GS`
+  cookie check is read by its shape instead
+  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepurge.rs
+  (cookie_check_report)`): `cmp ecx,[cookie]`, a `jne` over a plain `ret` and a
+  `jmp` to `__report_gsfailure`, each with the `bnd` or `rep` prefix MSVC's CRTs
+  may emit. That report is declared no-return and takes nothing on the stack,
+  so the walk ends the path at the jump and the check states an empty extent.
+  Walked, the report's unread Win32 calls and its record of the caller's flags
+  and stack pointer left the check unstated, and the upstream test then took
+  the caller's lowest local as a second argument wherever every path to the
+  check had stored it: `sub_408947(cookie, h)` for the thread handle a
+  `std::thread` launcher keeps there, once its `std::_Throw_Cpp_error` calls were
+  known not to return. The bound a call site uses widens the extent to what the callee's returns pop (`ret 8` takes
   two slots whether or not both are read) and to what the caller removes in the
   run of instructions right after the call (`pop ecx`, `add esp,8`: a `__cdecl`
   cleanup covers the arguments pushed for that call). The run ends at the

@@ -2445,7 +2445,8 @@ mod tests {
         // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
         // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
         // and kuna-sehthiscall / a callee that calls an import pops what the import's declaration states
-        assert_eq!(count, 1069, "corpus file count drifted");
+        // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
+        assert_eq!(count, 1070, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
