@@ -19,8 +19,13 @@
 //! direct call inside the callee moves the stack pointer by that callee's own
 //! proven extrapop, read the same way a bounded number of levels down; a call
 //! through an import's address-table slot moves it by what the import's
-//! declaration pops ([`declared_import_pop`]); any other call leaves it unknown, so the callee's returns must restore it from a
-//! frame pointer the callee itself set. Every reachable return has to agree.
+//! declaration pops ([`declared_import_pop`]); any other call leaves it
+//! unknown, so the callee's returns must restore it from a frame pointer the
+//! callee itself set. Every reachable return has to agree. A declaration is
+//! not proof that the import returns, or that the spec places its parameters
+//! as the compiler did: when a return reached past such a call finds the stack
+//! pointer off its entry value, the walk is redone with every declared pop
+//! left unknown.
 //! When such a call leaves the stack pointer unplaced at a return, the
 //! return's own constant still states the pop (`ret 4` after `call [p]; add
 //! esp,4` pops 8), since a callee returns to its caller only from its return
@@ -59,6 +64,7 @@ use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::PcodeEmit;
 
 use crate::architecture::Architecture;
+use crate::dtype::type_metatype;
 use crate::fspec::EXTRAPOP_UNKNOWN;
 
 /// Distinct instructions decoded per callee before the walk gives up.
@@ -527,7 +533,9 @@ fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
 /// `slot` states: what the convention it names pops (`__cdecl`, a C runtime
 /// import or an MSVC-mangled name's), or for one that leaves it to the callee
 /// (`__stdcall`, `__thiscall`), what its parameter list takes. A declaration
-/// that names no convention states nothing.
+/// that names no convention states nothing, nor does a callee-pops one with an
+/// open tail or with a floating-point parameter the spec puts in a register
+/// (MSVC's `__fastcall` passes floats on the stack, `x86win.cspec` in ECX).
 fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     if !is_import(arch, slot) {
         return None;
@@ -544,6 +552,13 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     let types = arch.types();
     let mut fp = crate::fspec::FuncProto::new();
     fp.seed_locked_from_pieces(pieces, Rc::clone(model), types.get_type_void().ok()?, types, arch.manage()).ok()?;
+    let float_in_register = (0..fp.num_params()).filter_map(|i| fp.get_param(i)).any(|p| {
+        p.get_type().is_some_and(|t| t.get_metatype() == type_metatype::TYPE_FLOAT)
+            && p.get_address().get_space().is_some_and(|s| s.get_type() != spacetype::IPTR_SPACEBASE)
+    });
+    if float_in_register {
+        return None;
+    }
     fp.resolve_extra_pop();
     Some(fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
 }
@@ -697,16 +712,18 @@ fn widen(old: Option<Val>, joined: Option<Val>, is_sp: bool) -> Option<Val> {
 /// The walk's state at an instruction boundary: each general register's value
 /// (`None`, not a stack address), and (`calleeargs`) the general registers
 /// ([`State::lost`]) and the stack slots below the return address
-/// ([`slot_bit`]) that may hold a stack address the walk no longer places.
+/// ([`slot_bit`]) that may hold a stack address the walk no longer places;
+/// and whether the path passed a call whose pop only an import's declaration
+/// states ([`slot_effect`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct State(pub [Option<Val>; 8], pub u8, pub u64);
+pub(crate) struct State(pub [Option<Val>; 8], pub u8, pub u64, pub bool);
 
 impl State {
     pub(crate) fn at_entry() -> State {
         let mut r = [None; 8];
         r[SP] = Some(Val::exact(0));
         r[BP] = Some(Val::CallerFrame);
-        State(r, 0, 0)
+        State(r, 0, 0, false)
     }
 
     fn join(&self, other: &State) -> State {
@@ -714,7 +731,7 @@ impl State {
         for (i, v) in r.iter_mut().enumerate() {
             *v = widen(self.0[i], join(self.0[i], other.0[i]), i == SP);
         }
-        State(r, self.1 | other.1, self.2 | other.2)
+        State(r, self.1 | other.1, self.2 | other.2, self.3 | other.3)
     }
 
     /// Does general register `r` hold a stack address the walk lost?
@@ -1099,13 +1116,25 @@ fn clobber(state: &mut State) {
 }
 
 /// Walk the function at `entry`, with the depth its nested calls needed;
-/// `None` when it cannot be decoded at all.
+/// `None` when it cannot be decoded at all. A walk that a declared import pop
+/// leaves off at a return is redone without declared pops.
 fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)> {
+    match walk_with(arch, entry, depth, true)? {
+        (_, _, true) => walk_with(arch, entry, depth, false).map(|(s, need, _)| (s, need)),
+        (s, need, false) => Some((s, need)),
+    }
+}
+
+/// [`walk`], taking import pops from declarations when `declared`; also
+/// whether one was refuted: a path through such a call reached a return with
+/// the stack pointer off its entry value, or climbed above it.
+fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) -> Option<(Summary, u8, bool)> {
     let space: Rc<AddrSpace> = entry.get_space()?.clone();
     let regs = registers(arch)?;
     let mut seen: HashMap<uintb, State> = HashMap::default();
     let mut work: Vec<(uintb, State)> = vec![(entry.get_offset(), State::at_entry())];
     let (mut unknown, mut unbalanced, mut incomplete, mut unplaced) = (false, false, false, false);
+    let mut refuted = false;
     let mut arg_end: i64 = 4;
     let mut ret_pops: Option<int4> = None;
     let (mut mixed, mut strayed) = (false, false);
@@ -1160,6 +1189,10 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
         }
         strayed |= s.interrupt;
         if s.ret.is_none() && s.state.0[SP].and_then(Val::as_exact).is_some_and(|sp| sp > 0) {
+            if s.state.3 {
+                refuted = true;
+                break;
+            }
             unbalanced = true;
         }
         if let Some((pre, post)) = s.ret {
@@ -1176,12 +1209,17 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
                         extrapop = Some(ep);
                     }
                 }
+                _ if s.state.3 => {
+                    refuted = true;
+                    break;
+                }
                 (Some(_), _) => unbalanced = true,
                 _ if pre.own() => unbalanced = true,
                 _ => unknown = true,
             }
         }
         if let Some(call) = s.call {
+            let through_slot = matches!(call, Call::Indirect(Some(_)));
             let effect = match call {
                 Call::Direct(t) if depth == 0 => {
                     let target = Address::new(space.clone(), t);
@@ -1197,7 +1235,10 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
                     need = need.max(nested_need.saturating_add(1));
                     nested
                 }
-                Call::Indirect(Some(slot)) => slot_effect(arch, &Address::new(space.clone(), slot)),
+                Call::Indirect(Some(slot)) => match slot_effect(arch, &Address::new(space.clone(), slot)) {
+                    Summary { effect: Effect::Balanced(_), .. } if !declared => UNKNOWN,
+                    found => found,
+                },
                 Call::Indirect(None) => UNKNOWN,
             };
             let sp = s.state.0[SP].unwrap_or(Val::Opaque { own: true });
@@ -1211,7 +1252,10 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
                 s.state.1 |= CALLER_SAVED.iter().fold(0, |m, &r| m | 1 << r);
             }
             match effect.effect {
-                Effect::Balanced(ep) => s.state.0[SP] = Some(sp.shift(ep as i64)),
+                Effect::Balanced(ep) => {
+                    s.state.0[SP] = Some(sp.shift(ep as i64));
+                    s.state.3 |= through_slot;
+                }
                 Effect::NoReturn => s.falls_through = false,
                 Effect::Unknown => s.state.0[SP] = Some(after_unread_call(sp)),
                 Effect::Unbalanced => {
@@ -1248,7 +1292,7 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
     } else {
         Effect::NoReturn
     };
-    Some((Summary { effect, writes, arg_bytes, ret_pops, own_pop, returns_stack }, need))
+    Some((Summary { effect, writes, arg_bytes, ret_pops, own_pop, returns_stack }, need, refuted))
 }
 
 #[cfg(test)]

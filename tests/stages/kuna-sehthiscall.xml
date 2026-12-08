@@ -21,8 +21,18 @@
     pointer after their calls is placed. runseh2 keeps its stack parameter
     (#1) and reads it, not the SEH state slot (#2); runseh3 does the same
     (#3); runseh keeps both (#4) and passes Handle(&flag, buf) without the
-    cookie (#5). All three restore fs:[0] from the saved link (#6), and the
+    cookie (#5). All five restore fs:[0] from the saved link (#6), and the
     __thiscall helpers keep their two stack arguments (#7).
+
+    A declaration is not proof. runseh4's framed destructor calls
+    _Check_C_return, which calls std::_Throw_C_error: that import does not
+    return, is on no no-return list, and leaves its argument on the stack.
+    The return past it finds the stack pointer off, which refutes the
+    declared pop, so the walk is redone without declared pops (#8).
+    runseh5's reaches int __fastcall Report(float, int), whose float the
+    spec puts in ECX where MSVC pushes it, so its declaration states no pop
+    (#9). Neither helper is taken for a stack mover, so the framed
+    destructors above them stay proven.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -45,13 +55,23 @@ c3
   <com>load function runseh3</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>function bounds 0x401330 as runseh4</com>
+  <com>load function runseh4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x401390 as runseh5</com>
+  <com>load function runseh5</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="SEHTHISCALL #1: runseh2 keeps its stack parameter" min="1" max="1">^unsigned int runseh2\(void \*a0,void \*a1\)</stringmatch>
 <stringmatch name="SEHTHISCALL #2: runseh2 reads the parameter, not the SEH state slot" min="1" max="1">\(\(uint1 \*\)a1\)\[0xc\] &amp; 2</stringmatch>
-<stringmatch name="SEHTHISCALL #3: runseh3 reads its stack parameter" min="1" max="1">= \*a1;</stringmatch>
+<stringmatch name="SEHTHISCALL #3: runseh3 to runseh5 read their stack parameter" min="3" max="3">= \*a1;</stringmatch>
 <stringmatch name="SEHTHISCALL #4: runseh keeps both stack parameters" min="1" max="1">^void runseh\(void \*a0,[a-z0-9 ]+a1,[a-z0-9 ]+\*a2\)</stringmatch>
 <stringmatch name="SEHTHISCALL #5: Handle takes flag and buf, not the cookie" min="1" max="1">sub_401200\(a0,&amp;a1,&amp;v[0-9]+\);</stringmatch>
-<stringmatch name="SEHTHISCALL #6: each method restores fs:[0] from the saved link" min="3" max="3">^  \*v[0-9]+ = v[0-9]+\[0\];</stringmatch>
-<stringmatch name="SEHTHISCALL #7: the __thiscall Check keeps its two stack arguments" min="2" max="2">sub_4011e0\(a0,1,0\)</stringmatch>
+<stringmatch name="SEHTHISCALL #6: each method restores fs:[0] from the saved link" min="5" max="5">^  \*v[0-9]+ = v[0-9]+\[0\];</stringmatch>
+<stringmatch name="SEHTHISCALL #7: the __thiscall Check keeps its two stack arguments" min="4" max="4">sub_4011e0\(a0,1,0\)</stringmatch>
+<stringmatch name="SEHTHISCALL #8: runseh4 keeps its stack parameter past std::_Throw_C_error" min="1" max="1">^unsigned int runseh4\([a-z0-9 ]+a0,unsigned int \*a1\)</stringmatch>
+<stringmatch name="SEHTHISCALL #9: runseh5 keeps its stack parameter past a __fastcall float import" min="1" max="1">^unsigned int runseh5\([a-z0-9 ]+a0,unsigned int \*a1\)</stringmatch>
 </decompilertest>

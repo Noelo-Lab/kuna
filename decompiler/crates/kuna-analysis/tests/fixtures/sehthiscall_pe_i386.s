@@ -16,19 +16,30 @@
 #   hdtor   (0x4011d0): Holder::~Holder, `Release(h)` through the
 #                       `?Release@@YGXPAX@Z` (__stdcall) import slot.
 #   Check, Acquire and Handle are __thiscall and end in `ret 8`.
+#   runseh4 (0x401330), runseh5 (0x401390): RunSEH3's frame around Check(1, 0)
+#                       and one more destructor:
+#   wdtor   (0x4013f0): Waiter::~Waiter, framed, `_Check_C_return(h)` (0x401410),
+#                       which calls `std::_Throw_C_error` (msvcp140,
+#                       [[noreturn]] but on no no-return list; no cleanup
+#                       follows the call).
+#   gdtor   (0x401430): Gauge::~Gauge, framed, `Publish(this)` (0x401440), which
+#                       calls `int __fastcall Report(float, int)`: MSVC passes
+#                       the float on the stack and Report pops it.
 #
 # Build (Ubuntu clang 21.1.8, llvm-dlltool 21, LLD 21.1.8; /Brepro makes it
 # byte-reproducible):
 #   llvm-dlltool -m i386 -d msvcr80.def -l msvcr80.lib
+#   llvm-dlltool -m i386 -d msvcp140.def -l msvcp140.lib
 #   llvm-dlltool -m i386 -d refcount.def -l refcount.lib
 #   llvm-dlltool -m i386 -k -d kernel32.def -l kernel32.lib
 #   clang --target=i686-pc-windows-msvc -c sehthiscall_pe_i386.s -o s.obj
 #   lld-link /nologo /entry:start /subsystem:console /nodefaultlib /base:0x400000 \
 #     /fixed /safeseh:no /opt:noref /Brepro /out:sehthiscall_pe_i386.exe s.obj \
-#     msvcr80.lib refcount.lib kernel32.lib
+#     msvcr80.lib msvcp140.lib refcount.lib kernel32.lib
 # The .def files are `LIBRARY <dll>`, `EXPORTS`, then one name per line:
-#   msvcr80.dll: ??3@YAXPAX@Z, __CxxFrameHandler3; refcount.dll:
-#   ?Release@@YGXPAX@Z; kernel32.dll: GetCurrentProcess@0, TerminateProcess@8.
+#   msvcr80.dll: ??3@YAXPAX@Z, __CxxFrameHandler3; msvcp140.dll:
+#   ?_Throw_C_error@std@@YAXH@Z; refcount.dll: ?Release@@YGXPAX@Z,
+#   ?Report@@YIHMH@Z; kernel32.dll: GetCurrentProcess@0, TerminateProcess@8.
 # A handler or funcinfo address is pushed as `.byte 0x68; .long label`, which
 # the assembler takes where `push offset label` has no relocation.
     .intel_syntax noprefix
@@ -284,6 +295,120 @@ _start:
     lea eax, [_pt]
     push eax
     call _runseh3
+    lea ecx, [_engine]
+    lea eax, [_pt]
+    push eax
+    call _runseh4
+    lea ecx, [_engine]
+    lea eax, [_pt]
+    push eax
+    call _runseh5
+    ret
+
+    .p2align 4, 0xcc
+_runseh4:
+    push -1
+    .byte 0x68
+    .long _ehh_runseh2
+    mov eax, dword ptr fs:[0]
+    push eax
+    push esi
+    mov eax, dword ptr [___security_cookie]
+    xor eax, esp
+    push eax
+    lea eax, [esp + 8]
+    mov dword ptr fs:[0], eax
+    mov esi, ecx
+    push 0
+    push 1
+    call _check
+    lea ecx, [esi + 0x44]
+    mov dword ptr [esp + 0x10], 0
+    call _wdtor
+    mov eax, dword ptr [esp + 0x18]
+    mov eax, dword ptr [eax]
+    mov ecx, dword ptr [esp + 8]
+    mov dword ptr fs:[0], ecx
+    pop ecx
+    pop esi
+    add esp, 0xc
+    ret 4
+
+    .p2align 4, 0xcc
+_runseh5:
+    push -1
+    .byte 0x68
+    .long _ehh_runseh2
+    mov eax, dword ptr fs:[0]
+    push eax
+    push esi
+    mov eax, dword ptr [___security_cookie]
+    xor eax, esp
+    push eax
+    lea eax, [esp + 8]
+    mov dword ptr fs:[0], eax
+    mov esi, ecx
+    push 0
+    push 1
+    call _check
+    lea ecx, [esi + 0x44]
+    mov dword ptr [esp + 0x10], 0
+    call _gdtor
+    mov eax, dword ptr [esp + 0x18]
+    mov eax, dword ptr [eax]
+    mov ecx, dword ptr [esp + 8]
+    mov dword ptr fs:[0], ecx
+    pop ecx
+    pop esi
+    add esp, 0xc
+    ret 4
+
+    .p2align 4, 0xcc
+_wdtor:
+    push ebp
+    mov ebp, esp
+    push ecx
+    mov dword ptr [ebp - 4], ecx
+    push dword ptr [ecx]
+    call _check_c_return
+    add esp, 4
+    mov esp, ebp
+    pop ebp
+    ret
+
+    .p2align 4, 0xcc
+_check_c_return:
+    push ebp
+    mov ebp, esp
+    cmp dword ptr [ebp + 8], 0
+    je 7f
+    push dword ptr [ebp + 8]
+    call dword ptr ["__imp_?_Throw_C_error@std@@YAXH@Z"]
+7:
+    mov eax, dword ptr [ebp + 8]
+    pop ebp
+    ret
+
+    .p2align 4, 0xcc
+_gdtor:
+    push ebp
+    mov ebp, esp
+    push ecx
+    call _publish
+    add esp, 4
+    mov esp, ebp
+    pop ebp
+    ret
+
+    .p2align 4, 0xcc
+_publish:
+    push ebp
+    mov ebp, esp
+    mov eax, dword ptr [ebp + 8]
+    push dword ptr [eax + 4]
+    mov ecx, dword ptr [eax + 8]
+    call dword ptr ["__imp_?Report@@YIHMH@Z"]
+    pop ebp
     ret
 
     .data

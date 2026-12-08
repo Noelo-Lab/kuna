@@ -1931,14 +1931,27 @@ that machinery.
   names when that convention fixes one (`__cdecl`, which C runtime imports and
   MSVC-mangled `__cdecl` names carry), or the size of its declared parameter
   list under a convention that leaves the pop to the callee (`__stdcall`,
-  `__thiscall`). A declaration that names no convention or ends in `...`
-  states nothing. Without this, a destructor that frees through `operator
+  `__thiscall`, `__fastcall`). A variadic `__cdecl` import pops what
+  `__cdecl` fixes. A declaration states nothing when it names no convention,
+  when a callee-pops convention meets an open `...` tail, or when it has a
+  floating-point parameter that the spec places in a register: MSVC's
+  `__fastcall` passes floats on the stack, but `x86win.cspec` gives them ECX
+  and EDX. Without this, a destructor that frees through `operator
   delete` stays unsettled, so every method that calls it keeps the solver's
   guesses for all of its calls (see `every_pop_settled` below). In an MSVC
   `__thiscall` method under an SEH frame whose helpers end in `ret 8`, those
   guesses drop the stack parameters, read them from the SEH state slot, and
   restore `fs:[0]` from the wrong slot (GH-2121,
-  `tests/stages/kuna-sehthiscall.xml`). Any other call (an indirect call, an
+  `tests/stages/kuna-sehthiscall.xml`). A declaration does not prove that
+  the import returns. An MSVC STL thrower that no no-return list names, such
+  as `std::_Throw_C_error`, leaves its argument on the stack, so a walk that
+  continues past it reaches the return 4 bytes low. The walk marks each path
+  that took a pop from a declaration. If such a path reaches a return with
+  the stack pointer off its entry value, or climbs above that value, the
+  declaration is refuted, and the walk is redone with every declared pop left
+  unknown, as before declarations were read. The callee is not marked a stack
+  mover, whose register writes would unsettle every framed caller. Any other
+  call (an indirect call, an
   import whose declaration states no pop, a callee the walk cannot settle)
   leaves the stack pointer bounded but unplaced, so the callee's returns are then proven only by
   restoring it from a frame pointer the callee set itself (`mov esp,ebp`,
