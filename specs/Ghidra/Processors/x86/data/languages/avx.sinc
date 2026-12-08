@@ -3171,9 +3171,16 @@ define pcodeop vcvtph2ps_f16c ;
 
 # VCVTPS2PH 5-37 PAGE 1861 LINE 96110
 define pcodeop vcvtps2ph_f16c ;
-:VCVTPS2PH XmmReg2_m64, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; XmmReg1 ... & XmmReg2_m64; imm8
+# Four halves fill the low qword; a register destination is zeroed above it
+:VCVTPS2PH XmmReg2, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; XmmReg1 & mod=3 & XmmReg2 & ZmmReg2; imm8
 {
-	XmmReg2_m64 = vcvtps2ph_f16c( XmmReg1, imm8:1 );
+	local tmp:8 = vcvtps2ph_f16c( XmmReg1, imm8:1 );
+	ZmmReg2 = zext(tmp);
+}
+
+:VCVTPS2PH m64, XmmReg1, imm8 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0); byte=0x1D; XmmReg1 ... & m64; imm8
+{
+	m64 = vcvtps2ph_f16c( XmmReg1, imm8:1 );
 }
 
 # VCVTPS2PH 5-37 PAGE 1861 LINE 96113

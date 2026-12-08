@@ -286,25 +286,28 @@ fn header_syntax_checks_with_cc() {
     // The export preserves the recovered prototype token-for-token, including
     // a possibly non-standard signature for `main`. Remap that reserved C
     // identifier so this test checks the header's syntax rather than asking the
-    // host compiler to validate prototype recovery.
-    let stub = dir.join("hcheck.c");
-    std::fs::write(
-        &stub,
-        format!(
-            "#define main kuna_recovered_main\n#include \"{}\"\nint stub_entry(void){{return 0;}}\n",
-            common::linux_host::c_path(&h)
-        ),
-    )
-    .unwrap();
-    let out = Command::new("cc")
-        .args(["-std=c99", "-fsyntax-only", stub.to_str().unwrap()])
-        .capped_output()
-        .expect("spawn cc");
-    assert!(
-        out.status.success(),
-        "generated .h failed cc -fsyntax-only:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // host compiler to validate prototype recovery. The bodies print `NULL` for
+    // a null pointer, so the header defines it, and a system header that
+    // defines it too, before or after, still compiles.
+    let stddef = "#include <stddef.h>\n";
+    for (tag, before, after) in [("", "", ""), ("-before", stddef, ""), ("-after", "", stddef)] {
+        let stub = dir.join(format!("hcheck{tag}.c"));
+        std::fs::write(
+            &stub,
+            format!(
+                "{before}#define main kuna_recovered_main\n#include \"{}\"\n{after}int stub_entry(void){{return 0;}}\nvoid *stub_null(void){{return NULL;}}\n",
+                common::linux_host::c_path(&h)
+            ),
+        )
+        .unwrap();
+        let out = Command::new("cc")
+            .args(["-std=c99", "-fsyntax-only", stub.to_str().unwrap()])
+            .capped_output()
+            .expect("spawn cc");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "generated .h failed cc -fsyntax-only{tag}:\n{stderr}");
+        assert!(!stderr.contains("NULL"), "generated .h{tag}: {stderr}");
+    }
 }
 
 /// (kuna) `stat` and `sigaction` are each a POSIX struct tag AND a POSIX
