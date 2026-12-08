@@ -381,3 +381,64 @@ region_join:
 .Lj_jt:
 	.long	.Lj_c0-.Limg_base, .Lj_c1-.Limg_base, .Lj_c2-.Limg_base, .Lj_c3-.Limg_base
 	.long	.Lh_c0-.Limg_base, .Lh_c1-.Limg_base, .Lh_c2-.Limg_base, .Lh_c3-.Limg_base
+
+# Appended after the tables, so the addresses above hold. MSVC /O2 with a
+# `jae`: `cmp ecx, r12d; jae` sends r12d itself away, so the table has r12d
+# entries, not r12d + 1. The word after the table is a case address measured
+# from the same base, so a fifth entry read would be real code.
+	.globl	held_jae
+	.type	held_jae, @function
+held_jae:
+	push	%rbx
+	push	%rbp
+	push	%r12
+	mov	%edi, %ecx
+	mov	%esi, %ebx
+	lea	.Limg_base(%rip), %rbp
+	mov	$4, %r12d
+.Lhj_loop:
+	cmp	%r12d, %ecx
+	jae	.Lhj_next
+	mov	%ecx, %eax
+	mov	(.Lhj_jt-.Limg_base)(%rbp,%rax,4), %edx
+	add	%rbp, %rdx
+	jmp	*%rdx
+.Lhj_c0:
+	call	t_hj_0
+	mov	$3, %ecx
+	jmp	.Lhj_next
+.Lhj_c1:
+	call	t_hj_1
+	xor	%ecx, %ecx
+	jmp	.Lhj_next
+.Lhj_c2:
+	call	t_hj_2
+	mov	$1, %ecx
+	jmp	.Lhj_next
+.Lhj_c3:
+	call	t_hj_3
+	mov	$2, %ecx
+.Lhj_next:
+	dec	%ebx
+	jnz	.Lhj_loop
+	pop	%r12
+	pop	%rbp
+	pop	%rbx
+	ret
+.Lhj_c4:
+	call	t_hj_4
+	ret
+	.size	held_jae, .-held_jae
+
+	.irp	f, t_hj_0, t_hj_1, t_hj_2, t_hj_3, t_hj_4
+	.globl	\f
+	.type	\f, @function
+\f:
+	nop
+	ret
+	.endr
+
+	.p2align 2
+.Lhj_jt:
+	.long	.Lhj_c0-.Limg_base, .Lhj_c1-.Limg_base, .Lhj_c2-.Limg_base, .Lhj_c3-.Limg_base
+	.long	.Lhj_c4-.Limg_base

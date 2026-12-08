@@ -893,8 +893,8 @@ fn entering_guard(
 /// selector equal to `c`, and leaves `c` out when the check sends it away from
 /// the dispatch. With `held`, a comparison of the table index (the [`Key`])
 /// against another register reads that register's constant from the resolver,
-/// given the comparison's ops ahead of it; a comparison with a constant side
-/// never asks.
+/// given the comparison's ops ahead of it, and is counted exactly; a comparison
+/// with a constant side never asks.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn guard_cases(
     writer: &[FullOp],
@@ -917,9 +917,10 @@ pub(super) fn guard_cases(
             _ => continue,
         };
         let (Some(a), Some(b)) = (op.ins.first(), op.ins.get(1)) else { continue };
-        let (sel, c, above) = match (constant_in(&ops[..i], a, data), constant_in(&ops[..i], b, data)) {
-            (None, Some(c)) => (a, c, 0),
-            (Some(c), None) => (b, c, 1),
+        // A register's constant is counted exactly, whatever the window.
+        let (sel, c, above, exact) = match (constant_in(&ops[..i], a, data), constant_in(&ops[..i], b, data)) {
+            (None, Some(c)) => (a, c, 0, exact),
+            (Some(c), None) => (b, c, 1, exact),
             (None, None) => {
                 let Some((resolve, index)) = held else { continue };
                 let (Some(ka), Some(kb)) = (register_in(&ops[..i], a, data), register_in(&ops[..i], b, data)) else {
@@ -928,11 +929,11 @@ pub(super) fn guard_cases(
                 let (ia, ib) = (keys_overlap(ka, index), keys_overlap(kb, index));
                 match (ia, ib) {
                     (true, false) => match resolve(kb, &ops[..i]) {
-                        Some(c) => (a, c, 0),
+                        Some(c) => (a, c, 0, true),
                         None => continue,
                     },
                     (false, true) => match resolve(ka, &ops[..i]) {
-                        Some(c) => (b, c, 1),
+                        Some(c) => (b, c, 1, true),
                         None => continue,
                     },
                     _ => continue,

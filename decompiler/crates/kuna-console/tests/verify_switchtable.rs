@@ -619,16 +619,29 @@ fn a_sparse_byte_table_or_branches_with_different_bases_read_no_table() {
     assert_unread(&index_of("switchflow2_x86_64"), &UNREAD2);
 }
 
-/// The dispatch of `switchflow3_x86_64` (issue #1824's second follow-up)
+/// The dispatches of `switchflow3_x86_64` (issue #1824's second follow-up)
 /// whose range check compares against a register that holds one constant on
-/// every decoded path into it.
-const FLOW3: [Gcc; 1] = [Gcc {
-    shape: "MSVC: a range check against a register the loop head is entered with",
-    dispatch: 0x100010,
-    branch: 0x100036,
-    cases: [0x100038, 0x100042, 0x10004b, 0x100057],
-    callees: [0x10029d, 0x10029f, 0x1002a1, 0x1002a3],
-}];
+/// every decoded path into it, once with `ja` and once with `jae`.
+const FLOW3: [Gcc; 2] = [
+    Gcc {
+        shape: "MSVC: a range check against a register the loop head is entered with",
+        dispatch: 0x100010,
+        branch: 0x100036,
+        cases: [0x100038, 0x100042, 0x10004b, 0x100057],
+        callees: [0x10029d, 0x10029f, 0x1002a1, 0x1002a3],
+    },
+    Gcc {
+        shape: "MSVC: a jae against a register, which sends the register's value away",
+        dispatch: 0x1003a4,
+        branch: 0x1003ca,
+        cases: [0x1003cc, 0x1003d8, 0x1003e1, 0x1003ed],
+        callees: [0x100406, 0x100408, 0x10040a, 0x10040c],
+    },
+];
+
+/// The code `held_jae`'s fifth word names, which its `jae` keeps out of the
+/// table, and the function only it calls.
+const PAST_JAE: (u64, u64) = (0x100400, 0x10040e);
 
 /// Dispatches of `switchflow3_x86_64` that must read no table: three indexes
 /// built from comparisons with no range check, whose table a `default` the
@@ -650,11 +663,16 @@ const UNREAD3: [(&str, u64, [u64; 4]); 9] = [
 ];
 
 /// A register bound proven constant on every decoded path reads exactly the
-/// cases although another table follows.
+/// cases although another table follows, and a `jae` against it admits one
+/// case fewer than a `ja`.
 #[test]
 fn a_register_bound_reaches_exactly_the_cases() {
-    let wrong = exact_cases(&index_of("switchflow3_x86_64"), &FLOW3);
+    let idx = index_of("switchflow3_x86_64");
+    let wrong = exact_cases(&idx, &FLOW3);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let (past, callee) = PAST_JAE;
+    assert!(idx.refs_to(past).is_empty(), "the word past the table at {past:#x} is filed");
+    assert!(idx.refs_to(callee).is_empty(), "{callee:#x} is reached");
 }
 
 /// A bound register that is not one constant on every decoded path, a check
