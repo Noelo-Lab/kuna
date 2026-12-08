@@ -1068,6 +1068,9 @@ mod xrefs_immutable_got;
 #[path = "types_header.rs"]
 mod types_header;
 
+#[path = "bitfield_layout_cli.rs"]
+mod bitfield_layout_cli;
+
 #[path = "assert_storage_names.rs"]
 mod assert_storage_names;
 #[path = "bounds_checked_prototypes.rs"]
