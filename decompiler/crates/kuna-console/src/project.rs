@@ -169,12 +169,9 @@ impl FuncResult {
 /// Workers carry facts without applying them to an incomplete shard. Calls are
 /// consumed, so a second reconciliation changes nothing. A recorded site that
 /// no longer matches the text leaves only that argument uncast; every
-/// successful result still supplies the declarations it printed. A named
-/// global the functions read at two types is reconciled first
-/// ([`crate::kuna_globaltypes`]), which moves the calls' recorded sites with it.
+/// successful result still supplies the declarations it printed.
 pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
     use kuna_decomp::kuna_pointerargs;
-    crate::kuna_globaltypes::reconcile(results);
     if !results.iter().any(|r| r.pointerargs.as_ref().is_some_and(|r| !r.calls.is_empty())) {
         return;
     }
@@ -203,6 +200,16 @@ pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
         }
         result.code = Some(applied.code);
     }
+}
+
+/// The reconciliation of a batch whose header declares the globals, a project
+/// export's: a named global the functions read at two types is reconciled
+/// first ([`crate::kuna_globaltypes`]), which moves the calls' recorded sites
+/// with it, then the calls. A surface with no header keeps each function's
+/// own spelling of its globals and reconciles only the calls.
+pub fn reconcile_export(results: &mut [FuncResult]) {
+    crate::kuna_globaltypes::reconcile(results);
+    reconcile_pointer_arguments(results);
 }
 
 /// The run-level verdict of a non-empty decompile batch.
@@ -382,7 +389,9 @@ fn decompile_batch(
     converge_synthesized_structs(prog, opts, &replay, &mut out, &mut |_| {});
     converge_element_globals(prog, opts, &replay, &mut out);
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
-    if opts.want_pointer_arguments {
+    if opts.want_pointer_arguments && opts.header_carries_types {
+        reconcile_export(&mut out);
+    } else if opts.want_pointer_arguments {
         reconcile_pointer_arguments(&mut out);
     }
     out
@@ -2330,15 +2339,50 @@ mod tests {
             r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
             r
         };
+        let mut wide = function("w = mode;", &["unsigned int"], 4);
+        wide.globals[0].size = 4;
         for results in [
             vec![function("x = mode;", &["short", "unsigned short"], 4), function("y = mode;", &["unsigned short"], 4)],
             vec![function("x = mode;", &["short"], 3), function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
+            vec![wide, function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
         ] {
             let mut after = results.clone();
             crate::kuna_globaltypes::reconcile(&mut after);
             assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
             assert!(global_declarations(&after).contains("read at two types"));
         }
+    }
+
+    #[test]
+    fn a_placeholder_read_yields_to_the_one_typed_read_without_casts() {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let function = |code: &str, ty: &str, unknown: bool| {
+            let mut r = streamed("void f(void);", "long");
+            r.code = Some(code.into());
+            r.globals = vec![super::GlobalInfo {
+                address: 0x5000,
+                name: "mode".into(),
+                declaration: format!("{ty} mode"),
+                size: 2,
+                unknown,
+                direct: true,
+                aggregate: false,
+                elem: false,
+                integer: true,
+            }];
+            let names = vec![Name { text: "mode".into(), position: Position { line: 1, column: 4 } }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r
+        };
+        let results = vec![
+            function("x = mode;", "unsigned short", true),
+            function("y = mode;", "unsigned short", true),
+            function("z = mode;", "short", false),
+        ];
+        let mut after = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut after);
+        assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
+        assert!(global_declarations(&after).contains("extern short mode;\n"), "{}", global_declarations(&after));
     }
 
     #[test]

@@ -2502,8 +2502,10 @@ impl PrintC {
             TagType::VarToken => {
                 let n = ident(self, &atom.name);
                 let n = n.as_ref().unwrap_or(&atom.name);
-                if let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) {
-                    record.names.push(crate::kuna_pointerargs::Name { text: n.clone(), position: emit.position() });
+                if self.options.header_carries_types {
+                    if let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) {
+                        record.names.push(crate::kuna_pointerargs::Name { text: n.clone(), position: emit.position() });
+                    }
                 }
                 self.emit.tag_variable(n, to_emit_hl(atom.highlight), &markup)
             }

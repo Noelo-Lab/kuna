@@ -1318,11 +1318,17 @@ position must still contain its recorded expression before its cast is added. A
 position that does not (an emitter defect) leaves only that argument uncast.
 The inserted text contains no newlines. No buffered driver captures token maps;
 a result that did would have its map withdrawn rather than left misaligned.
+Structure renaming first adjusts the recorded byte columns. Streamed exports, non-C output and standalone `decompile` do not
+reconcile incomplete batches. The worker path still matches
+serial output with `--option protoorder off` on both.
 
 **Globals read at two types
-(`decompiler/crates/kuna-console/src/kuna_globaltypes.rs`).** The same buffered
-batch, just before it reconciles calls, reconciles a named global that its
-functions print at two scalar types, one type per function (libtiff's `tiffcp`
+(`decompiler/crates/kuna-console/src/kuna_globaltypes.rs`).** A project
+export's batch, the one whose header declares the globals, reconciles a named
+global its functions print at two scalar types just before it reconciles
+calls (`project.rs (reconcile_export)`); `decompile-all` and
+`decompile-graph`, which print no header, keep each function's own spelling.
+Each such function reads the global at one type (libtiff's `tiffcp`
 reads `compression` as `short` in one function and `unsigned short` in another).
 No one declaration is right for both, so the header used to declare none, and
 every access failed to compile. The global is declared at the type the most
@@ -1332,17 +1338,19 @@ function printed, so a signed compare or a division computes what it did. That
 function's `globals` then name the chosen declaration, so
 `global_declarations` declares the global once. The accesses are found from the
 same records: the printer also records where each variable token it emits
-begins (`kuna_pointerargs::Record::names`), which the `--jobs` wire carries and a
+begins (`kuna_pointerargs::Record::names`) in a render for an export, which the
+`--jobs` wire carries and a
 worker's structure rename moves, and each site must still spell the global's
-name as a whole identifier. A function that uses the global at two types, a
-function whose render recorded none of its accesses, a site that no longer
-spells the name, an aggregate, an array, or a name two addresses share leaves
-the global as before, undeclared with its comment. The calls' recorded sites
+name as a whole identifier. A function that uses the global at two types,
+functions that use it at two widths (a wide store gcc merged from adjacent
+fields, which the overlap guard below must still see), a function whose render
+recorded none of its accesses, a site that no longer spells the name, an
+aggregate, an array, or a name two addresses share leaves the global as before,
+undeclared with its comment. A function's agnostic integer placeholder yields to
+the typed reads first, as in the declarations, so a global with one typed
+declaration is declared by that rule and gets no casts. The calls' recorded sites
 move with the rewritten text, so a cast argument that is such a global is cast
 around the rewritten access.
-Structure renaming first adjusts the recorded byte columns. Streamed exports, non-C output and standalone `decompile` do not
-reconcile incomplete batches. The worker path still matches
-serial output with `--option protoorder off` on both.
 
 **Casts C already performs (kuna `castimplied`).** `is_extension_cast_implied`
 hides an extension only when integer arithmetic, or a comparison against an
@@ -5160,10 +5168,12 @@ union some function takes the address of wins, the larger first (a scalar
 access of it does not compile at all); otherwise the one type the direct
 accesses agree on; otherwise, when the program reads the address directly at
 two types, nothing is declared and a comment says why, unless the batch
-reconciled it first (below); and with no direct
-access, a type is preferred to the unknown byte a `void *` use stands for,
-then the larger object, then the declaration more functions make. Every other
-type is listed in a comment on the line. Over the 45 exports of the cast
+reconciled it first (**Globals read at two types**, in the pointer-argument
+section above); and with no direct access, a type is preferred to the unknown
+byte a `void *` use stands for, then the larger object, then the declaration
+more functions make. For a global the batch did not reconcile, every other type
+is listed in a comment on the line; a reconciled one carries its other types in
+the casts. Over the 45 exports of the cast
 corpus that is 891 declarations, 173 of them with such a comment and 60
 addresses left undeclared; `gcc -fsyntax-only` reports 36,471 errors against
 36,648 without the option, because direct reads of a now-declared name

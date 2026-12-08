@@ -15,8 +15,12 @@
 //! The accesses are the variable tokens the render recorded
 //! ([`kuna_decomp::kuna_pointerargs::Name`]), checked against the text before
 //! any edit. A global is left as it was, undeclared, when a function uses it
-//! at two types, when a function's render recorded none of its accesses, or
-//! when a recorded site no longer spells its name.
+//! at two types, when two functions use it at two widths (a wide store gcc
+//! merged from adjacent fields), when it is an array, when a function's render
+//! recorded none of its accesses, or when a recorded site no longer spells its
+//! name. A function's agnostic integer placeholder yields to the typed reads,
+//! as `global_declarations` has it, so a global with one typed declaration is
+//! left to that rule and gets no casts.
 use std::collections::BTreeMap;
 
 use kuna_decomp::decompile_drive::GlobalInfo;
@@ -107,8 +111,9 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<(GlobalInfo
         let scalar = global.direct
             && !global.aggregate
             && !global.elem
-            && !global.declaration.ends_with("[]")
-            && global.address == first.address;
+            && !global.declaration.ends_with(']')
+            && global.address == first.address
+            && global.size == first.size;
         if !scalar || results[r].error.is_some() || results[r].code.is_none() {
             return None;
         }
@@ -116,6 +121,16 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<(GlobalInfo
             Some(other) if other.declaration != global.declaration => return None,
             _ => {}
         }
+    }
+    let integers = per_result.values().any(|g| !g.unknown)
+        && per_result.values().all(|g| g.unknown || g.integer);
+    let typed: std::collections::BTreeSet<&str> = per_result
+        .values()
+        .filter(|g| !(integers && g.unknown && g.integer))
+        .map(|g| g.declaration.as_str())
+        .collect();
+    if typed.len() < 2 {
+        return None;
     }
     let mut counts: Vec<(&GlobalInfo, usize)> = Vec::new();
     for global in per_result.values() {
