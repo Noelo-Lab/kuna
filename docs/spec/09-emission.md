@@ -2727,7 +2727,8 @@ construction, which is how the Ghidra client maps a clicked token back to
 p-code, and how statement groups map to addresses. The client finds the
 function a call names only through the name token's parent statement
 (`DecompilerUtils.getFunction`): navigation, the signature hover, the function
-colour and the rename and override actions all start there. Upstream prints
+colour and the rename, edit-signature and find-references actions all start
+there. Upstream prints
 every call as its own statement, but kuna can print a call inside an `if`,
 `while` or `switch` condition, which has no statement group, so
 `prettyprint.rs (EmitMarkup::tag_func_name)` puts a function name that carries

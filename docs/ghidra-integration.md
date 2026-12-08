@@ -314,7 +314,7 @@ Printing correct C is not enough. The `decompileAt` response is a packed `<doc>`
 - **A call's name sits in a `<statement>`**: Java finds the function a `<funcname>`
   token names only when the token's parent is a `ClangStatement`
   (`DecompilerUtils.getFunction`), and navigation, the signature hover, the function
-  colour and the rename/override actions all go through it. Upstream prints every
+  colour and the rename, edit-signature and find-references actions all go through it. Upstream prints every
   call as a statement of its own; kuna can print one inside an `if`/`while`/`switch`
   condition, so `EmitMarkup::tag_func_name` gives such a token a statement carrying
   the call's op (`docs/spec/09-emission.md`, Position maps). `ghidra_sim`'s structure

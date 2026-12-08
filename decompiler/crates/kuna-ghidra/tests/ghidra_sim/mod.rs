@@ -722,8 +722,9 @@ pub struct ParsedDoc {
 }
 
 /// A `<funcname>` token and its parent group.  Java resolves the function a
-/// call names (navigation, signature hover, the function colour, the rename and
-/// override actions) only through a parent `ClangStatement`
+/// call names (navigation, signature hover, the function colour, the rename,
+/// edit-signature and find-references actions) only when the token's parent is
+/// a `ClangStatement`, and then from the token's own op
 /// (`DecompilerUtils.getFunction`).
 #[derive(Debug, Clone)]
 pub struct SimFuncName {
@@ -731,8 +732,6 @@ pub struct SimFuncName {
     pub opref: Option<u64>,
     /// Element id of the enclosing group.
     pub parent: u32,
-    /// The enclosing group's own `opref`, if it carries one.
-    pub parent_opref: Option<u64>,
 }
 
 /// Decode a `decompileAt` `<doc>` payload: an optional `<parammeasures>`, the
@@ -769,7 +768,7 @@ pub fn parse_decompile_doc(doc: &[u8], manager: &AddrSpaceManager) -> ParsedDoc 
             let mut ctext = String::new();
             let mut mangled = 0usize;
             let mut funcnames = Vec::new();
-            flatten_markup(&mut dec, mid, (ELEM_FUNCTION_ID, None), &mut ctext, &mut refs, &mut mangled, &mut funcnames)
+            flatten_markup(&mut dec, mid, ELEM_FUNCTION_ID, &mut ctext, &mut refs, &mut mangled, &mut funcnames)
                 .expect("flatten markup <function>");
             parsed.funcnames = funcnames;
             dec.close_element(mid).expect("close markup <function>");
@@ -1173,14 +1172,15 @@ pub fn vardecl_unresolved(parsed: &ParsedDoc) -> usize {
         .count()
 }
 
-/// Every `<funcname>` that names a call sits in a `<statement>` for that call,
-/// so the Java side resolves it as stock Ghidra does: a call printed inside a
-/// condition is otherwise unresolved there.
+/// Every `<funcname>` that names a call sits directly in a `<statement>`, so the
+/// Java side resolves it as stock Ghidra does: a call printed inside a
+/// condition is otherwise unresolved there.  Only the parent matters; the
+/// statement needs no op of its own (a `for` init or iterate has none).
 pub fn assert_call_names_resolve(parsed: &ParsedDoc, label: &str) {
     for name in &parsed.funcnames {
         let Some(opref) = name.opref else { continue };
         assert!(
-            name.parent == ELEM_STATEMENT_ID && name.parent_opref.is_some(),
+            name.parent == ELEM_STATEMENT_ID,
             "{label}: call token `{}` (opref {opref}) sits in element {} with no statement around \
              it, so Ghidra cannot resolve the callee\n{}",
             name.text,
@@ -1335,7 +1335,7 @@ pub fn assert_phase4_traps(parsed: &ParsedDoc, label: &str) {
 fn flatten_markup(
     dec: &mut PackedDecode,
     elem_id: u32,
-    parent: (u32, Option<u64>),
+    parent: u32,
     out: &mut String,
     refs: &mut BTreeMap<u32, BTreeSet<u64>>,
     mangled: &mut usize,
@@ -1373,8 +1373,7 @@ fn flatten_markup(
         funcnames.push(SimFuncName {
             text: content.clone().unwrap_or_default(),
             opref,
-            parent: parent.0,
-            parent_opref: parent.1,
+            parent,
         });
     }
     if let Some(text) = content {
@@ -1404,7 +1403,7 @@ fn flatten_markup(
             break;
         }
         let id = dec.open_element()?;
-        flatten_markup(dec, id, (elem_id, opref), out, refs, mangled, funcnames)?;
+        flatten_markup(dec, id, elem_id, out, refs, mangled, funcnames)?;
         dec.close_element(id)?;
     }
     Ok(())
