@@ -4634,6 +4634,19 @@ block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
 
+**A data import read through its GOT slot is declared.** With `importdata` on,
+a read through an import's GOT slot prints as the import itself
+(`return stream != 0;`, `v25 = (void *)stderr;`), the way an arm64 program
+reaches `stderr`, but nothing declared the name, so each use was an undeclared
+identifier. The printer now records each data import it names through its slot
+(`printc.rs (import_data_declarations)`), at the type it reads the import at,
+since the body's casts were printed against that type; an import whose address
+the function only takes is recorded at the type that address points to. The
+function's call declarations take one `T name;` per such import, and the
+header declares it with the other call targets, `extern unsigned long stderr;`,
+once per name; functions that read it at two types get a comment instead, as
+two call target declarations that disagree do.
+
 **A jump stub takes any arguments in an export.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the

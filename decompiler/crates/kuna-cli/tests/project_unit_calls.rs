@@ -131,6 +131,35 @@ fn an_export_that_calls_through_jump_stubs_compiles() {
     }
 }
 
+/// A data import the code reads through its GOT slot prints by the import's
+/// name, so an export declares it, `extern T name;`, at the type the code reads
+/// it at. `elf_gotdata_*.so` read `imported_counter`, `environ` and `stdout`
+/// through slots they leave undefined, as an arm64 program reads `stderr`.
+#[test]
+fn an_export_declares_the_data_imports_it_reads_through_their_got_slots() {
+    for fixture in ["elf_gotdata_x86_64.so", "elf_gotdata_aarch64.so"] {
+        let dir = export(fixture);
+        let c = dir.join(format!("{fixture}.c"));
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(&c).unwrap();
+        for name in ["imported_counter", "environ", "stdout"] {
+            assert!(body.contains(name), "{fixture} does not read {name}:\n{body}");
+            assert!(declares(&header, name), "{fixture}'s header does not declare {name}:\n{header}");
+        }
+        if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+            continue;
+        }
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and
 /// then call it with arguments? gcc before 13 cannot at `-std=c2x`: it rejects
 /// `f(...)` and reads the definition `f()` as taking nothing.

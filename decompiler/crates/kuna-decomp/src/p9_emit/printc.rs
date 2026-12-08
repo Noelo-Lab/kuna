@@ -1691,6 +1691,9 @@ pub struct PrintC {
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
     unit_calls: crate::kuna_unitcalls::Calls,
+    /// (kuna) The data imports the function names through their GOT slots, at
+    /// the type it reads each at, for the export to declare.
+    import_data_names: std::collections::BTreeMap<String, std::rc::Rc<crate::dtype::Datatype>>,
     /// Per-body spelling of a goto-target leaf whose address label another
     /// printed label already uses (see [`assign_label_names`](PrintC::assign_label_names)).
     label_names: std::collections::BTreeMap<BlockId, String>,
@@ -1768,6 +1771,7 @@ impl PrintC {
             named_globals: crate::kuna_namedglobals::References::default(),
             mmio_masks: Default::default(),
             unit_calls: crate::kuna_unitcalls::Calls::default(),
+            import_data_names: std::collections::BTreeMap::new(),
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
             range_chain_head: None,
@@ -2890,6 +2894,7 @@ impl PrintC {
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
         self.named_globals = crate::kuna_namedglobals::References::default();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
+        self.import_data_names.clear();
         self.globalref = crate::kuna_globalref::plan(
             fd,
             arch,
@@ -10323,6 +10328,10 @@ impl PrintC {
             None => return,
         };
         if let Some(name) = arch.import_data.then(|| import_slot_name(fd, ptr)).flatten() {
+            let read = fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.vbank().get(out));
+            if let Some(read) = read {
+                self.import_data_names.insert(name.clone(), read.get_type().clone());
+            }
             self.push_atom(&Atom::with_op_vn(
                 name,
                 TagType::VarToken,
@@ -12454,6 +12463,9 @@ impl PrintC {
         }
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
+                if let Some(object) = v.get_type().get_ptr_to().filter(|t| t.get_size() > 0) {
+                    self.import_data_names.entry(name.clone()).or_insert(object);
+                }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
             self.push_atom(&Atom::with_op_vn(
@@ -12917,6 +12929,19 @@ impl PrintC {
     /// The helpers and user-defined operations the last function printed calls.
     pub fn unit_calls(&self) -> &crate::kuna_unitcalls::Calls {
         &self.unit_calls
+    }
+
+    /// (kuna) `T name;` for each data import the last function printed names
+    /// through its GOT slot, at the type it reads the import at: the body's
+    /// casts were printed against that type, so the declaration agrees with
+    /// every use. An address the function only takes is declared at the type
+    /// it points to. Names that are no C identifier are left out.
+    pub fn import_data_declarations(&self, rt: RealTypeCtx) -> Vec<String> {
+        self.import_data_names
+            .iter()
+            .filter(|(name, _)| crate::kuna_unitcalls::declarable(name))
+            .map(|(name, ty)| format!("{};", declaration_text(ty, name, rt.clone())))
+            .collect()
     }
 
     fn push_member_base_ir(
