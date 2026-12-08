@@ -22,6 +22,14 @@
 #   __raise_securityfailure (0x4011a0): UnhandledExceptionFilter and
 #                       TerminateProcess.
 #   Copy (0x4011d0), Alloc (0x4011f0) and Entry (0x401200) are plain helpers.
+#   total_ilt (0x401240): total as an incremental (/INCREMENTAL) link builds
+#                       it: the call goes to a `jmp` stub (0x401280) in front of
+#                       a copy of the check (`jne +2; rep ret`), whose jump
+#                       reaches __report_gsfailure through another stub.
+#   look    (0x4012a0): the check's bytes, comparing the same cookie, but its
+#                       `jmp` goes to take (0x4012b0), which reads [esp+4] and
+#                       returns it plus ECX. user (0x4012c0) calls look with
+#                       `mov [esp],7`, so 7 is a real argument.
 #
 # Build (Ubuntu clang 21.1.8, llvm-dlltool 21, LLD 21.1.8; /Brepro makes it
 # byte-reproducible):
@@ -234,6 +242,73 @@ _start:
     .long _text
     call _total
     add esp, 4
+    ret
+
+    .p2align 4, 0xcc
+_total_ilt:
+    push ebp
+    mov ebp, esp
+    sub esp, 0x18
+    mov eax, dword ptr [___security_cookie]
+    xor eax, ebp
+    mov dword ptr [ebp - 4], eax
+    push dword ptr [ebp + 8]
+    lea eax, [ebp - 0x14]
+    push eax
+    call _copy
+    add esp, 8
+    mov dword ptr [ebp - 0x18], eax
+    movsx eax, byte ptr [ebp - 0x14]
+    add eax, dword ptr [ebp - 0x18]
+    mov ecx, dword ptr [ebp - 4]
+    xor ecx, ebp
+    call _ilt_check
+    mov esp, ebp
+    pop ebp
+    ret
+
+    .p2align 4, 0xcc
+_ilt_check:
+    .byte 0xe9
+    .long _check_ilt - . - 4
+_ilt_report:
+    .byte 0xe9
+    .long ___report_gsfailure - . - 4
+
+    .p2align 4, 0xcc
+_check_ilt:
+    .byte 0x3b, 0x0d
+    .long ___security_cookie
+    .byte 0x75, 0x02
+    .byte 0xf3, 0xc3
+    .byte 0xe9
+    .long _ilt_report - . - 4
+
+    .p2align 4, 0xcc
+_look:
+    .byte 0x3b, 0x0d
+    .long ___security_cookie
+    .byte 0x75, 0x01
+    .byte 0xc3
+    .byte 0xe9
+    .long _take - . - 4
+
+    .p2align 4, 0xcc
+_take:
+    mov eax, dword ptr [esp + 4]
+    add eax, ecx
+    ret
+
+    .p2align 4, 0xcc
+_user:
+    push ebp
+    mov ebp, esp
+    sub esp, 8
+    mov dword ptr [esp], 7
+    mov ecx, dword ptr [ebp + 8]
+    call _look
+    mov esp, ebp
+    pop ebp
     ret
 
     .data

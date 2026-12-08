@@ -612,8 +612,11 @@ took the caller's lowest local as a second argument. The purge walk now
 recognizes the check by shape and ends the path at that jump. The launch
 helper's `std::_Throw_Cpp_error` calls print `// no-return` (#1), and both
 the launch helper and a plain `/GS` function pass the check only the cookie
-(#2, #3). Main fails all three; listing the throwers without the shape fails
-#2 and #3.
+(#2, #3). A function calling the check through an incremental-link stub does
+too (#4), and a look-alike whose jump goes to a function that reads its stack
+argument keeps that argument (#5). Main fails #1 to #4; listing the throwers
+without the shape fails #2 to #4; matching the shape only at the walk's entry
+and taking any jump target for the report fails #4 and #5.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the

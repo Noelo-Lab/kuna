@@ -42,7 +42,9 @@
 //! stack. The report it jumps to captures the caller's context for a crash
 //! dump and never returns, so the jump ends the path: walked, the report's
 //! unread Win32 calls and its record of the caller's stack pointer would leave
-//! the check's argument extent unstated ([`cookie_check_report`]).
+//! the check's argument extent unstated ([`cookie_check_report`]). The check
+//! is found through the incremental linker's `jmp` stubs, and its jump counts
+//! only when it reaches a CRT's report ([`is_gs_report`]).
 //!
 //! The CRT helpers that move their caller's stack (`_chkstk`/`_alloca_probe`,
 //! `__SEH_prolog4`/`__SEH_epilog4`, `__EH_prolog3`/`__EH_epilog3`) return with
@@ -570,23 +572,45 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     Some(fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
 }
 
+/// The `N` image bytes at `at`, the read window left as it was.
+fn image_bytes<const N: usize>(arch: &Architecture, at: &Address) -> Option<[u8; N]> {
+    let mut b = [0u8; N];
+    let loader = arch.translate().loader_rc();
+    let mut image = loader.try_borrow_mut().ok()?;
+    let saved = image.read_window();
+    let read = image.load_fill(&mut b, at);
+    if let Some(window) = saved {
+        image.restore_read_window(window);
+    }
+    read.ok()?;
+    Some(b)
+}
+
+/// Where up to two `jmp rel32` (`E9`) from `at` lead: the stubs an
+/// incremental (`/INCREMENTAL`) link puts in front of every function.
+fn past_link_stubs(arch: &Architecture, at: &Address) -> Option<Address> {
+    let space = at.get_space()?.clone();
+    let mut off = at.get_offset();
+    for _ in 0..2 {
+        let b: [u8; 5] = image_bytes(arch, &Address::new(space.clone(), off))?;
+        if b[0] != 0xe9 {
+            break;
+        }
+        let rel = i32::from_le_bytes([b[1], b[2], b[3], b[4]]);
+        off = off.wrapping_add(5).wrapping_add(rel as i64 as uintb) & 0xffff_ffff;
+    }
+    Some(Address::new(space, off))
+}
+
 /// Where the x86 `/GS` cookie check at `entry` goes when the cookie does not
 /// match: `cmp ecx,[cookie]`, a `jne` over a plain `ret` and a `jmp` to
 /// `__report_gsfailure`, each with the `bnd` (`F2`) or `rep` (`F3`) prefix
-/// MSVC's CRTs may emit. MSVC declares that report `__declspec(noreturn)`
-/// with no stack parameter on x86.
+/// MSVC's CRTs may emit, reached directly or through incremental-link stubs.
+/// MSVC declares that report `__declspec(noreturn)` with no stack parameter
+/// on x86, and the jump counts only when its target is one ([`is_gs_report`]).
 fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
-    let mut b = [0u8; 17];
-    {
-        let loader = arch.translate().loader_rc();
-        let mut image = loader.try_borrow_mut().ok()?;
-        let saved = image.read_window();
-        let read = image.load_fill(&mut b, entry);
-        if let Some(window) = saved {
-            image.restore_read_window(window);
-        }
-        read.ok()?;
-    }
+    let check = past_link_stubs(arch, entry)?;
+    let b: [u8; 17] = image_bytes(arch, &check)?;
     if b[..2] != [0x3b, 0x0d] {
         return None;
     }
@@ -607,7 +631,39 @@ fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
         return None;
     }
     let rel = i32::from_le_bytes([b[i + 1], b[i + 2], b[i + 3], b[i + 4]]);
-    Some(entry.get_offset().wrapping_add((i + 5) as uintb).wrapping_add(rel as i64 as uintb) & 0xffff_ffff)
+    let report = check.get_offset().wrapping_add((i + 5) as uintb).wrapping_add(rel as i64 as uintb) & 0xffff_ffff;
+    is_gs_report(arch, &Address::new(check.get_space()?.clone(), report)).then_some(report)
+}
+
+/// Is `at`, past its incremental-link stubs, MSVC's `__report_gsfailure`: by
+/// name, or by the opening of a CRT's? VS2005 and later reserve an exception
+/// record and a CONTEXT (`sub esp,0x324` or `0x328`, after either encoding of
+/// `mov ebp,esp`), VS2002 and VS2003 call `__security_error_handler(1, 0)`
+/// under an SEH frame, and a fast-fail CRT opens with `__fastfail(2)` (`int
+/// 0x29`).
+fn is_gs_report(arch: &Architecture, at: &Address) -> bool {
+    const OPENINGS: [&str; 10] = [
+        "55 8b ec 81 ec 24 03 00 00",
+        "55 8b ec 81 ec 28 03 00 00",
+        "55 89 e5 81 ec 24 03 00 00",
+        "55 89 e5 81 ec 28 03 00 00",
+        "8b ff 55 8b ec 81 ec 24 03 00 00",
+        "8b ff 55 8b ec 81 ec 28 03 00 00",
+        "6a 08 68 ?? ?? ?? ?? e8 ?? ?? ?? ?? 83 65 fc 00 6a 00 6a 01 e8",
+        "55 8b ec 6a ff 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 a1 00 00 00 00 50 64 89 25 00 00 00 00 \
+         83 ec 08 53 56 57 89 65 e8 c7 45 fc 00 00 00 00 6a 00 6a 01 e8",
+        "6a 02 59 cd 29",
+        "b9 02 00 00 00 cd 29",
+    ];
+    let Some(at) = past_link_stubs(arch, at) else { return false };
+    if arch.symboltab.function_display_name_across_scopes(&at).is_some_and(|n| n.trim_start_matches('_') == "report_gsfailure") {
+        return true;
+    }
+    let Some(b) = image_bytes::<52>(arch, &at) else { return false };
+    OPENINGS.iter().any(|shape| {
+        let mut bytes = b.iter();
+        shape.split_whitespace().all(|t| bytes.next().is_some_and(|&x| t == "??" || u8::from_str_radix(t, 16) == Ok(x)))
+    })
 }
 
 /// The instruction at `at`, decoded once for every walk that reaches it.

@@ -2295,8 +2295,17 @@ classified:
   (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepurge.rs
   (cookie_check_report)`): `cmp ecx,[cookie]`, a `jne` over a plain `ret` and a
   `jmp` to `__report_gsfailure`, each with the `bnd` or `rep` prefix MSVC's CRTs
-  may emit. That report is declared no-return and takes nothing on the stack,
-  so the walk ends the path at the jump and the check states an empty extent.
+  may emit, found at the call's target or past up to two `jmp rel32` stubs an
+  incremental (`/INCREMENTAL`) link puts in front of it, as debug builds do.
+  The jump counts only when its target, past such stubs too, is a CRT's report
+  (`is_gs_report`): a function of that name, or one opening as a CRT's does
+  (VS2005 and later reserve an exception record and a CONTEXT, `push ebp;
+  mov ebp,esp; sub esp,0x324` or `0x328`; VS2002 and VS2003 call
+  `__security_error_handler(1, 0)` under an SEH frame; a fast-fail CRT opens
+  with `__fastfail(2)`). The same bytes jumping anywhere else are walked like
+  any code, so a look-alike whose jump reads a stack argument keeps it. That report is declared no-return and
+  takes nothing on the stack, so the walk ends the path at the jump and the
+  check states an empty extent.
   Walked, the report's unread Win32 calls and its record of the caller's flags
   and stack pointer left the check unstated, and the upstream test then took
   the caller's lowest local as a second argument wherever every path to the

@@ -3011,7 +3011,7 @@ clang 21, llvm-dlltool import libraries and lld-link (recipe in the `.s` header)
 ### `gscookie_pe_i386.exe` — the x86 `/GS` cookie check and the MSVC STL throwers
 
 `gscookie_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
-`428467c226f48fbf345d43cead6f1033e262003f2b0264d802d1b9b45f488b95`) is clean-room and
+`c87c548057076fe1bd3dcdbf2d14b3ed809b570fecdb4d24c724b3240e5f587b`) is clean-room and
 follows the VS2015-2019 CRT's `__security_check_cookie`@`0x401100` (`cmp ecx,[cookie]`, a
 `jne` over `ret`, `jmp __report_gsfailure`), `__report_gsfailure`@`0x401110` (an
 `IsProcessorFeaturePresent` call, then the registers, flags and the caller's stack pointer
@@ -3019,7 +3019,11 @@ stored into a global CONTEXT) and `__raise_securityfailure`@`0x4011a0`. `launch`
 is `std::thread`'s launch helper under an SEH frame: it keeps the `_beginthreadex` handle
 in its lowest local and calls `?_Throw_Cpp_error@std@@YAXH@Z` (from `msvcp140.dll`) twice
 with no cleanup after either call. `total`@`0x4010c0` keeps a helper's result in its lowest
-local. In both, ESP at the cookie check points at that local. Built from
+local. In both, ESP at the cookie check points at that local. `total_ilt`@`0x401240` is
+`total` as an incremental link builds it: it calls a copy of the check through a `jmp`
+stub@`0x401280`, and that copy's failure jump reaches the report through another.
+`look`@`0x4012a0` has the check's bytes but jumps to `take`@`0x4012b0`, which reads
+`[esp+4]`, and `user`@`0x4012c0` stores 7 there before calling it. Built from
 `gscookie_pe_i386.s` with clang 21, llvm-dlltool import libraries and lld-link (recipe in
 the `.s` header). Used by `tests/stages/kuna-gscookie.xml`.
 
