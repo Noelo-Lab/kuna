@@ -1,4 +1,7 @@
-//! Project C definitions use the existing global symbol spelling of their callers.
+//! Project C definitions use the existing global symbol spelling of their
+//! callers, except a (kuna `pltlocal`) PLT stub bound to a definition of the
+//! same name, which is defined as `<name>_plt` while its callers still call
+//! the definition.
 use kuna_decomp::{architecture::Architecture, funcdata::Funcdata};
 
 pub(crate) fn identifier(name: &str) -> bool {
@@ -86,25 +89,35 @@ fn plt_local_place(arch: &Architecture, address: &kuna_base::address::Address, n
 }
 
 /// How many stubs before `stub` in `table` (ascending by stub) bind `target`.
+/// Only the stubs before it are read; the table holds just the stubs bound to
+/// a definition in the same image.
 fn place(table: &[(u64, u64)], stub: u64, target: u64) -> usize {
-    table.iter().filter(|&&(s, t)| t == target && s < stub).count()
+    table[..table.partition_point(|&(s, _)| s < stub)].iter().filter(|&&(_, t)| t == target).count()
 }
 
 /// The stub's own C name: `<name>_plt` (objdump's `<name>@plt`) for the first
-/// stub of a definition and `<name>_plt_<place>` for a later one, numbered again
-/// when a global symbol already holds that spelling. Calls keep the
-/// definition's name.
+/// stub of a definition and `<name>_plt_<place>` for a later one. A spelling a
+/// global symbol or a type already holds is numbered again, as is one an
+/// earlier stub of the same definition took, so every stub's name is its own.
+/// A call to the stub prints the name its call spec looked up at the stub's
+/// own address, the loader's name, which [`plt_local_place`] requires to be
+/// the definition's, so callers still call the definition.
 fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
     let db = &arch.symboltab;
-    let taken = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
-    let base = if place == 0 { format!("{name}_plt") } else { format!("{name}_plt_{place}") };
-    let mut candidate = base.clone();
-    let mut n = 1;
-    while taken(&candidate) {
-        candidate = format!("{base}_{n}");
-        n += 1;
+    let symbol = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
+    let typed = |candidate: &str| arch.types().find_by_name(candidate).ok().flatten().is_some();
+    let mut assigned: Vec<String> = Vec::with_capacity(place + 1);
+    for p in 0..=place {
+        let base = if p == 0 { format!("{name}_plt") } else { format!("{name}_plt_{p}") };
+        let mut candidate = base.clone();
+        let mut n = 1;
+        while symbol(&candidate) || typed(&candidate) || assigned.contains(&candidate) {
+            candidate = format!("{base}_{n}");
+            n += 1;
+        }
+        assigned.push(candidate);
     }
-    candidate
+    assigned.pop().unwrap_or_default()
 }
 
 fn display_at(
@@ -131,6 +144,27 @@ mod tests {
         let table = [(0x1040, 0x2000), (0x1050, 0x3000), (0x1060, 0x2000), (0x1070, 0x2000)];
         let places: Vec<_> = table.iter().map(|&(stub, target)| super::place(&table, stub, target)).collect();
         assert_eq!(places, [0, 0, 1, 2]);
+    }
+    /// Every stub of one definition gets a name of its own, past a global
+    /// symbol, a type and the names its earlier stubs took.
+    #[test]
+    fn each_stub_of_a_definition_gets_its_own_name() {
+        use kuna_base::address::Address;
+        use std::rc::Rc;
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut program = crate::engine::bootstrap_from_file(
+            root.join("tests/datatests/boolless.xml").to_str().unwrap(),
+            "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        )
+        .unwrap();
+        let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
+        program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4).unwrap();
+        let typedef = crate::assertions::Body::Typedef { decl: "typedef int bump_plt_1_1".into() };
+        crate::assertions::apply_one_program_scoped(&mut program, 0, &typedef).unwrap();
+        assert!(program.arch().types().find_by_name("bump_plt_1_1").unwrap().is_some());
+        let names: Vec<_> = (0..3).map(|place| super::stub_name(program.arch(), "bump", place)).collect();
+        assert_eq!(names, ["bump_plt_1", "bump_plt_1_2", "bump_plt_2"]);
     }
     #[test]
     fn only_unqualified_c_identifiers_are_candidates() {
