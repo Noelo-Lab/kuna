@@ -1929,7 +1929,12 @@ the document names. `build_header` passes the type block through
 definition only when a prototype, a body, an exported variable row or a field of
 another kept definition names it. The test reads names and never needs a body,
 so it also holds for streamed records, whose `code` is already `None` by the
-time the header is built.
+time the header is built. It reads the document once: every result's text and
+every kept definition's members are split into identifiers and looked up among
+the minted names, so its cost follows the text rather than the text times the
+number of minted names, which no longer has a cap. The sweep's own scan for
+results naming a superseded structure hashes those names once in the same way
+(`project.rs (TypeNames)`).
 
 (kuna) **The worker pool.** The per-function loop is ~96% of a whole-binary run's
 wall clock, and the engine is structurally single-threaded: a `Funcdata` holds
@@ -3055,6 +3060,46 @@ constant (`enum Op { NOP, ADD, SUB, LAST = 2 }`); the enum's value map names a
 value once, so the first enumerator keeps it and the later alias is not
 recorded. Only the C grammar interns an enum at a default width; DWARF and the
 Ghidra wire give theirs explicitly and are unaffected.
+
+(kuna) **A struct with bitfields is laid out as GCC and Clang lay it out.**
+Upstream's `assignContiguousBitfields` gives each run of bitfields ceil(bits / 8)
+bytes at the first one's type alignment and starts the next member after them,
+so `struct { char a; int b : 3; int c; }` was 12 bytes with `b` at byte 4 and
+`c` at 8, where GCC and Clang put `b` in the byte after `a` and `c` at 4 in 8
+bytes. On a little-endian target whose compiler is not MSVC the grammar lays a
+struct with bitfields out by the rules the two share
+(`decompiler/crates/kuna-console/src/grammar/kuna_bitfieldlayout.rs`): a
+bitfield takes the next free bit unless from there it would span more units of
+its type's alignment than its type has, and then starts at the next such unit;
+an unnamed bitfield (`int : 3`) pads, and a zero-width one (`int : 0`) moves the
+next member to its type's alignment; a named bitfield raises the record's
+alignment to its type's, and on ARM's AAPCS an unnamed one does too; any other
+member starts at the next byte at its alignment. A run of named bitfields with no
+bits between them shares one container over its bytes, at most 8, as upstream's
+run does, so a struct upstream already laid out right keeps the same bitfields.
+The convention is the architecture's
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs (bitfield_convention)`):
+MSVC for a cspec's `<use_MS_convention>` or a Windows compiler id; on 32-bit
+ARM the old APCS for an `:apcs` compiler id or an Apple image, else AAPCS; on
+64-bit ARM System V for an Apple image (Mach-O, which `load file` records as
+`image_apple` and then decides again) or the `AppleSilicon` language, else
+AAPCS; System V otherwise. gcc 12 and clang 14 agree on each, and clang's
+arm64-apple-macos and arm64-apple-ios lay bitfields out as x86-64 does. 2,160 generated records (mixed widths, unnamed and
+zero-width bitfields of every integer width, `_Bool` and an enum, arrays, nested
+records and unions) match gcc and clang on x86-64, i386 and AArch64, and their
+layouts on MIPS, RISC-V and 32-bit ARM equal those; 160 of them are the unit
+test's corpus. An MSVC, APCS or big-endian target keeps upstream's layout (MSVC
+gives each bitfield type its own unit, APCS does not align a bitfield by its
+type, and the MIPS datatest's declaration is written for upstream's big-endian
+order) and refuses an unnamed or zero-width bitfield, which upstream has no
+reading of. On every target a bitfield must have an
+integer, `_Bool` or enum type and a width no wider than that type and at most
+64, and only an unnamed one may have width 0, as C requires; upstream read
+`int z : 0` as a whole `int`. A union holds a bitfield as a member of its full
+type, so one GCC and Clang store in fewer bytes than its type (`long long b : 3`
+is 4 bytes on i386) is refused, and so is an unnamed bitfield in a union. In a
+record, `enum E : 3` is an unnamed bitfield of `enum E`, not a C23 underlying
+type.
 
 (kuna) **A tag survives being declared.** `findByName` is also how the lexer
 classifies every other identifier, so the moment `struct JSValue { … };` interns

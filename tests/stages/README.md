@@ -1028,6 +1028,16 @@ writeup, not here.
 
 | `kuna-x86-high-bits-ignored-compat32.xml` | Authored x86-64 compatibility-mode VEX/EVEX forms with B, R', vvvv bit 3, is4 bit 7 or V' set | S1 decode-table (x86 spec-fix, no option) | under `x86:LE:64:compat32` VEX.B, EVEX.B and EVEX.R' no longer select R9D, `[R9D]`, ZMM11 or ZMM17, vvvv bit 3 no longer selects XMM10 or R10D, is4 bit 7 no longer selects XMM12, and EVEX.V'=0 is bad instruction data |
 
+| `kuna-x86-evex-masked-store-blend.xml` | clang x86-64 masked `vmovdqu8`/`vmovsd` stores and authored `vpblendmd` and 512-bit `vmovups` 0x11 | S1 decode-table (x86 spec-fix, no option) | `_mm_mask_storeu_epi8` printed as `*a0 = vmovdqu8_avx512vl(v1);`, a write of all 16 bytes, and is now one merge of the vector into memory through a byte mask widened from the opmask (a read-modify-write of the whole vector); the masked `vmovsd` store wrote its source only when mask bit 0 was clear and is now `if (a2 & 1) *a1 = a0;`; `vpblendmd` filled masked-off lanes from its destination and now fills them from its first source; `vmovups %zmm1,%zmm3` (0x11) printed as `VMOVUPS XMM3, XMM1` |
+
+| `kuna-x86-vsib-index.xml` | clang x86-64 `_mm256_i32gather_ps`, `_mm512_i32gather_ps` and `_mm256_i64gather_epi64`, and authored EVEX gathers, scatter and gather prefetch | S1 decode-table (x86 spec-fix, no option) | the VEX gathers printed `vgatherdps(0,mask)`, losing the base and index, and now pass `base + index * 4`; the EVEX gather indexed with a general register (`a0[v1]`, RAX for ZMM0) and now with the ZMM register; `[RDI + RDX*0x4]` for ZMM18 is `[RDI + ZMM18*0x4]`; scatters and prefetches print `dword ptr`/`qword ptr` instead of the vector width, and the YMM VPSCATTERDQ indexes with XMM2 instead of YMM2 |
+
+| `kuna-x86-vsib-index-32.xml` | clang i386 `_mm256_i64gather_epi64`, `_mm256_i64gather_ps` and `_mm512_i64scatter_pd` | S1 decode-table (x86 spec-fix, no option) | the qword-index VEX gathers and EVEX scatter were bad instruction data under `x86:LE:32:default` and now decode and pass `base + index * scale` |
+
+| `kuna-x86-vsib-index-compat32.xml` | The same bytes under `x86:LE:64:compat32` | S1 decode-table (x86 spec-fix, no option) | the qword-index VEX gathers were bad instruction data in compatibility mode and now decode and pass `base + index * scale` |
+
+| `kuna-x86-evex-compress-cvtps2ph.xml` | clang x86-64 `_mm512_mask_compressstoreu_epi32/epi8`, `_mm512_maskz_compress_epi32`, `_mm_cvtps_ph` stored with `_mm_storel_epi64`, and `_mm256_maskz_cvtps_ph` | S2 p-code lift (x86 spec-fix, no option) | the compress store merged each element in place and the register compress masked its result lane by lane, and now both loop over the source and pack the selected elements; `vpcompressd zmm0{k1}{z},zmm0` printed XMM0; the VEX.128 `vcvtps2ph` to memory stored nothing and now stores its qword; the EVEX 256-bit `vcvtps2ph` dropped its upper four halves (`field_0x8 = 0`) |
+
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
 
 | `gh1674-subpiece-shadow-wide-const.xml` | [Kuna #1674](https://github.com/Noelo-Lab/kuna/issues/1674) | P6 merge (cover intersection, partial copy shadow; no option) | a constant truncated by 8 or more bytes reads 0 instead of shifting a 64-bit offset by 64 or more bits, so the function decompiles in a build with overflow checks |
@@ -1515,6 +1525,16 @@ or as a register its body only stores. The wrapper still takes the pointer in
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
 
+`kuna-passthrough-overstated-arm.xml` checks two Cortex-M wrappers of a callee
+whose recovered prototype names four registers, of which its body reads two:
+a tail call and ChibiOS's lock, call, unlock shape. The callee's alignment pad
+is read as a stack argument of a call it makes, and that gives it r2 and r3.
+Its list fills the register file and names registers the body does not take,
+so `passthrough` refused all of it, and both wrappers printed `(void)` with
+`waitS();` once the callee was stated. They now take and pass the two
+registers the callee's body reads, as for a callee that stated nothing, with
+one pass.
+
 `kuna-casp-pairs.xml` and `kuna-casp-pairs-be.xml` check the comparison,
 replacement and observed values of AArch64 doubleword pairs in both byte
 orders, including XZR in either pair.
@@ -1580,3 +1600,11 @@ leading `_Pragma("pack(push, 1)")` and `_Pragma("pack(2)")`, and one ending in
 GNU's zero-length array `char data[0]`, over clang's x86-64 getters for them:
 the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
 `m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
+
+`kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
+gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one
+with an unnamed `int4 : 3` and one with a zero-width `int4 : 0`. GCC puts `b`
+in the byte after `a`, `c` at 4, and the members after the unnamed and
+zero-width bitfields at 2 and 4, so the getters print `p->c`, `p->b`, `p->u`
+and `p->z`. On main `struct X` is 12 bytes with `c` at 8, and the grammar
+refuses the unnamed bitfields.
