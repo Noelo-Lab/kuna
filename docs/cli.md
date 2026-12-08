@@ -2063,10 +2063,15 @@ a `--jobs` run that does not ask for it states nothing and says so on stderr, so
 its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
-ECX and EDX as well) ride the same
-whole-binary run: each is refused alongside `--jobs N`, a narrowed or
-single-function run says on stderr that it decides nothing, and
-`decompile-project --stream` and `decompile-graph` warn that it has no effect.
+ECX and EDX as well) ride the same whole-binary run: each is refused alongside
+`--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
+has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
+`decompile-all` or `decompile-project`) decides the selected functions and their
+direct callees from the image's call graph, so `kuna decompile` runs in process
+when either value is named (`--raw`, `--regions`, `--kassert` and
+`--decomp-dbg` are refused with it), and an address selection keeps the
+preset's function discovery. A whole-binary run outside the callee-first order
+(`--option protoorder off`) says on stderr that it decides nothing.
 
 `decompile-project` takes the same order, under the same conditions. It has to:
 both surfaces keep a `structsynth` ledger, which numbers `struct_N` in the order
