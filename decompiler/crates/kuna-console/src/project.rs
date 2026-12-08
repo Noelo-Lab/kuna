@@ -1336,7 +1336,7 @@ fn typedef_names(types: &str) -> BTreeSet<String> {
 /// recognised by the leading `*`, in which case the name is inside it. Returns
 /// "" for anything it cannot resolve, which costs only the shadowing check this
 /// feeds.
-fn declarator_name(decl: &str) -> String {
+pub(crate) fn declarator_name(decl: &str) -> String {
     let mut text = decl.trim_end();
     loop {
         let name: String = text
@@ -1536,12 +1536,19 @@ pub fn build_header_with_names(
     out.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
     out.push_str(prelude);
     let globals = global_declarations(results, names, &[prelude, types]);
+    let symbols: BTreeSet<String> = results
+        .iter()
+        .flat_map(|r| r.proto.iter().chain(r.call_declarations.iter()))
+        .map(|declaration| declarator_name(declaration.trim().trim_end_matches(';')))
+        .chain(results.iter().flat_map(|r| r.globals.iter().map(|g| g.name.clone())))
+        .collect();
     let widths = crate::kuna_undefinedwidths::typedefs(
         prelude,
         types,
+        &symbols,
         [types.as_str(), globals.as_str()]
             .into_iter()
-            .chain(names.words())
+            .chain(names.occupied().iter().map(String::as_str))
             .chain(results.iter().filter_map(|r| r.proto.as_deref()))
             .chain(results.iter().filter_map(|r| r.code.as_deref()))
             .chain(results.iter().flat_map(|r| r.call_declarations.iter().map(String::as_str)))
@@ -2303,7 +2310,7 @@ mod tests {
     #[test]
     fn a_width_the_prelude_lacks_is_declared_as_a_byte_array_of_that_width() {
         let prelude = "typedef unsigned char undefined1;\ntypedef unsigned long long undefined8;\n";
-        let mut result = streamed("void sample(undefined10 a0)", "undefined10");
+        let mut result = streamed("void sample(undefined10 a0);", "undefined10");
         result.globals = vec![super::GlobalInfo {
             address: 0x5000, name: "masks".into(), declaration: "undefined9 masks".into(), size: 9,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
@@ -2314,6 +2321,7 @@ mod tests {
             let typedef = format!("typedef struct {{ unsigned char b[{width}]; }} undefined{width};\n");
             assert!(header.contains(&typedef), "{header}");
         }
+        compiles(&header);
         assert!(!header.contains("} undefined8;") && !header.contains("} undefined7;"), "{header}");
         assert!(header.find("} undefined9;") < header.find("masks"), "{header}");
         result.code = None;
@@ -2332,6 +2340,30 @@ mod tests {
         let typed = "typedef struct { unsigned char b[9]; } undefined9;\n";
         let header = super::build_header("sample", prelude, typed, std::slice::from_ref(&result)).unwrap();
         assert_eq!(header.matches("} undefined9;").count(), 1, "{header}");
+        compiles(&header);
+        let mut named = streamed("int undefined9(void);", "int");
+        named.code = Some("int undefined9(void) { return 0; }".into());
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&named)).unwrap();
+        assert!(!header.contains("} undefined9;"), "a function named undefined9 keeps its name: {header}");
+        compiles(&header);
+    }
+
+    /// `header` compiles on its own as C11, where a `cc` is installed.
+    fn compiles(header: &str) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let Ok(mut cc) = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only", "-x", "c", "-"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        else {
+            eprintln!("skipping the compile check: no `cc`");
+            return;
+        };
+        cc.stdin.take().unwrap().write_all(header.as_bytes()).unwrap();
+        let out = cc.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{header}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

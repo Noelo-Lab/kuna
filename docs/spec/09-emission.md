@@ -4688,8 +4688,13 @@ the prelude as a byte-array struct of that width
 (`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`), from the widths its
 types, globals, prototypes, bodies, call declarations and variables name; a
 streamed export reads a released body's widths from the words it kept of it
-(`GlobalAliasNames`). A width the type block already typedefs, a width with a
-leading zero, and one wider than 4096 bytes get none. The
+(`GlobalAliasNames`). A width is a type use only where it is no function's
+name (`undefined9(` is a call or a prototype), and it gets no typedef where a
+typedef in the prelude or the type block declares that name (read from the
+declarations, so a record member named `undefined9` does not count, and
+`typedef unsigned char undefined9[9];` does), where a function or object in
+the unit has that name, where it has a leading zero, or where it is wider
+than an `int4`, the widest size a datatype holds. The
 non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the
