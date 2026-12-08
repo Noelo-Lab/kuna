@@ -1311,7 +1311,14 @@ and the parameter a pointer; an address `&v1` and a string literal are cast to
 an integer parameter too (`png_error(a0,(long)"Missing IHDR")`), whether the
 literal's address starts a string or falls inside one that a linker merged it
 into. Both say exactly the bits the call passes, which is all the machine code
-states. The cast goes in only where the recorded name or address is the whole
+states. Matching the parameter's finalized storage only identifies the slot: an
+integer variable narrower than its slot is widened by the call with an extension
+the name does not state, so it is cast to a pointer only when it is as wide as
+the slot, which makes the cast bit-preserving. An address of a byte local
+meets an integer parameter like any other address; it abstains only for a
+character pointer, which C accepts for it. With `nocastprinting` set, the
+printer records no value site and no byte local's address, and an address it
+records meets only a character pointer, so no new cast appears. The cast goes in only where the recorded name or address is the whole
 argument, between `(` or `,` and `,` or `)`, so a subscript, member,
 dereference, printed cast or expression around it leaves the call as it was.
 An unknown value counts as an integer only at 1, 2, 4 or 8 bytes, and a
@@ -1331,7 +1338,8 @@ selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
 Structures, unions, members, other expressions, the arguments a callee's
-`...` takes, and per-call prototype overrides abstain, and an address abstains for a non-character
+`...` takes, and calls with a per-call prototype override (even when finalized
+argument storage exists) abstain, and an address abstains for a non-character
 pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A

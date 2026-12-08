@@ -12,8 +12,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use crate::common::process::Capped;
 
-/// One function: its name, its bytes, and the offset of the `call rel32`
-/// opcode it makes to another function, if any.
+/// One function: its name, its bytes, and the offset of the `call rel32` or
+/// `jmp rel32` opcode (`e8` or `e9`) it makes to another function, if any. The
+/// offset addresses the opcode; the displacement patched is the four bytes after
+/// it. A string reference's offset, in contrast, addresses the displacement field
+/// itself (see [`object_with_strings`]).
 type Func<'a> = (&'a str, Vec<u8>, Option<(usize, &'a str)>);
 
 /// An x86-64 relocatable object with `funcs` laid out in order and every call
@@ -24,7 +27,8 @@ fn object(funcs: &[Func]) -> PathBuf {
 
 /// `object`, plus `strings` in a merged string section and, for each
 /// `(function, offset, at)` in `refs`, a 32-bit PC-relative reference at that
-/// offset of that function to byte `at` of the strings.
+/// offset of that function (the displacement field's offset, not an opcode's) to
+/// byte `at` of the strings.
 fn object_with_strings(funcs: &[Func], strings: &[u8], refs: &[(usize, usize, i64)]) -> PathBuf {
     let mut at = Vec::new();
     let mut code = Vec::new();
@@ -427,6 +431,11 @@ int main(void) {
         assert!(printed.contains("long put(long a0,long a1)"), "{printed}");
         assert!(printed.contains("put((long)v1,3)"), "a local: {printed}");
         round_trip("", &printed, main);
+        // `nocastprinting` suppresses the pass's new casts as it does the printer's.
+        let mut off = extra.clone();
+        off.extend(["--option", "nocastprinting", "on"]);
+        let bare = decompile(&input, &off);
+        assert!(bare.contains("put(") && !bare.contains("(long)v1"), "nocastprinting: {bare}");
     }
     std::fs::remove_file(input).unwrap();
 }

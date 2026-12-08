@@ -9911,12 +9911,22 @@ impl PrintC {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(i)) {
                     self.pointer_candidate = if self.pointer_record.is_some() && !self.emit.emits_markup() {
                         let view = PointerView { pc: self, fd };
-                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i)
-                            .or_else(|| crate::kuna_pointerargs::array_argument(&view, fd, op, i))
-                            .or_else(|| crate::kuna_pointerargs::literal_argument(&view, fd, op, i))
+                        let nocasts = self.options.nocasts;
+                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i, nocasts)
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::array_argument(&view, fd, op, i))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::literal_argument(&view, fd, op, i))
+                                    .flatten()
+                            })
                             .or_else(|| {
                             let size = fd.vbank().get(vn).map(|value| value.get_size()).unwrap_or(0);
-                            (!crate::kuna_indirectargs::is_indirect_value(proto, i, size)
+                            (!nocasts
+                                && !crate::kuna_indirectargs::is_indirect_value(proto, i, size)
                                 && !self.is_value_indirect_input(fd, vn))
                             .then(|| crate::kuna_pointerargs::value_argument(&view, fd, op, i))
                             .flatten()

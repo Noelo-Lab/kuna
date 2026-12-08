@@ -263,3 +263,25 @@ fn a_value_is_cast_only_where_its_name_is_the_whole_argument() {
         assert_eq!(applied.skipped.len(), 1, "{code}");
     }
 }
+
+#[test]
+fn a_byte_local_address_meets_an_integer_only() {
+    let (mut caller, mut callee) = records();
+    caller.calls[0].site = Site::ByteAddressOf;
+    caller.calls[0].actual = String::new();
+    declared(&mut callee, "long", Kind::Integer);
+    let edits = insertions(&caller, &definitions([&callee]));
+    assert_eq!(apply("sink(0,&v1);", &edits).code, "sink(0,(long)&v1);");
+    declared(&mut callee, "unsigned char *", Kind::BytePointer);
+    assert!(insertions(&caller, &definitions([&callee])).is_empty());
+}
+
+#[test]
+fn an_address_recorded_without_casts_meets_a_character_pointer_only() {
+    let (mut caller, mut callee) = records();
+    caller.calls[0].site = Site::AddressNoCasts;
+    let edits = insertions(&caller, &definitions([&callee]));
+    assert_eq!(apply("sink(0,&v1);", &edits).code, "sink(0,(unsigned char *)&v1);");
+    declared(&mut callee, "long", Kind::Integer);
+    assert!(insertions(&caller, &definitions([&callee])).is_empty());
+}

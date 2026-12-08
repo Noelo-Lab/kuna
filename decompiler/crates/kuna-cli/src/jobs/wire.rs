@@ -682,6 +682,8 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
         out.push(match call.site {
             kuna_decomp::kuna_pointerargs::Site::AddressOf => 0,
             kuna_decomp::kuna_pointerargs::Site::Value(kind) => 1 + kind_byte(kind),
+            kuna_decomp::kuna_pointerargs::Site::ByteAddressOf => 4,
+            kuna_decomp::kuna_pointerargs::Site::AddressNoCasts => 5,
         });
     }
 }
@@ -767,7 +769,9 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             expression: r.string()?,
             site: match r.u8()? {
                 0 => Site::AddressOf,
-                byte => Site::Value(byte_kind(byte - 1)?),
+                4 => Site::ByteAddressOf,
+                5 => Site::AddressNoCasts,
+                byte => Site::Value(byte_kind(byte.checked_sub(1)?)?),
             },
         });
     }

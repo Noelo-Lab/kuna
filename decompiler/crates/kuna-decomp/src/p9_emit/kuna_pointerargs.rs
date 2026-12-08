@@ -61,9 +61,18 @@ pub struct Position {
 /// How a recorded argument prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
-    /// `&name`, the address of a whole scalar local or parameter.
+    /// `&name`, the address of a whole scalar local or parameter that is not a
+    /// byte: it meets a character pointer of another spelling, or an integer.
     AddressOf,
-    /// `name`, a variable passed as it is, of this kind.
+    /// `&name` of a whole byte local: it meets an integer only, since C accepts
+    /// it for any character pointer.
+    ByteAddressOf,
+    /// `&name` recorded while the printer suppresses casts (`nocastprinting`):
+    /// it meets a character pointer of another spelling only, the one cast made
+    /// before integers were matched.
+    AddressNoCasts,
+    /// A whole variable's name, or a string literal, passed as it is, of this
+    /// kind. `Call.actual` stays empty: only an address uses the caller's spelling.
     Value(Kind),
 }
 
@@ -186,10 +195,13 @@ pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> 
     out
 }
 
-/// Does `call` need a cast to `target`'s spelling? An address meets a character
-/// pointer of another spelling, or any integer; a pointer or array value meets
-/// an integer, and an integer value a pointer. The cast states the bits the
-/// call passes, so the C compiles where C would otherwise refuse the conversion.
+/// Does `call` need a cast to `target`'s spelling? Matching the slot's storage
+/// only says which parameter receives the argument; the sites that reach here
+/// were captured only where the cast passes the same bits. An address meets a
+/// character pointer of another spelling, or any integer; a pointer or array
+/// value meets an integer, and an integer value of the slot's width a pointer.
+/// The cast states the bits the call passes, so the C compiles where C would
+/// otherwise refuse the conversion.
 fn casts(call: &Call, target: &Parameter) -> bool {
     match call.site {
         Site::AddressOf => match target.kind {
@@ -197,6 +209,8 @@ fn casts(call: &Call, target: &Parameter) -> bool {
             Kind::Integer => true,
             Kind::Pointer => false,
         },
+        Site::ByteAddressOf => target.kind == Kind::Integer,
+        Site::AddressNoCasts => target.kind == Kind::BytePointer && target.spelling != call.actual,
         Site::Value(Kind::Integer) => target.kind != Kind::Integer,
         Site::Value(_) => target.kind == Kind::Integer,
     }
@@ -313,9 +327,10 @@ pub(crate) trait PrintedPointers {
 pub(crate) enum Emitted {
     /// The `&` this op prints.
     AddressOf(OpId),
-    /// The name this varnode prints as.
+    /// The name or string literal this varnode prints as.
     Value(VarnodeId),
-    /// The name this op prints, an array's that decays to its address.
+    /// The name or string literal this op prints, an array's name decaying to
+    /// its address, or a constant address printed as a literal.
     Name(OpId),
 }
 
@@ -325,8 +340,8 @@ pub(crate) struct Candidate {
 }
 
 /// The callee, the argument's index and its finalized storage for `slot` of a
-/// direct `call` whose arity no format string decided, or `None` for any other
-/// call. A variadic callee's fixed parameters match by index and storage; the
+/// direct `call` whose arity no format string decided and which carries no
+/// per-call prototype override, or `None` for any other call. A variadic callee's fixed parameters match by index and storage; the
 /// arguments its `...` takes have no parameter to meet.
 fn slot_of(fd: &Funcdata, call: OpId, slot: i32) -> Option<(Entry, usize, Storage, VarnodeId)> {
     let op = fd.obank().get(call)?;
@@ -353,22 +368,27 @@ pub(crate) fn argument(
     arch: &crate::architecture::Architecture,
     call: OpId,
     slot: i32,
+    nocasts: bool,
 ) -> Option<Candidate> {
     let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
     let (address_op, name, actual) = pointer_type(p, fd, vn, 0)?;
-    if byte_spellings(p, arch).any(|b| pointer_to(&b) == actual) {
-        return None;
-    }
+    let byte = byte_spellings(p, arch).any(|b| pointer_to(&b) == actual);
+    let site = match (byte, nocasts) {
+        (true, true) => return None,
+        (true, false) => Site::ByteAddressOf,
+        (false, true) => Site::AddressNoCasts,
+        (false, false) => Site::AddressOf,
+    };
     Some(Candidate {
         emitted: Emitted::AddressOf(address_op),
         call: Call {
             callee,
             index,
             storage,
-            actual,
+            actual: if byte { String::new() } else { actual },
             position: Position::default(),
             expression: format!("&{name}"),
-            site: Site::AddressOf,
+            site,
         },
     })
 }
@@ -382,14 +402,14 @@ pub(crate) fn array_argument(
     slot: i32,
 ) -> Option<Candidate> {
     let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
-    let (address_op, name, ty) = array_address(p, fd, vn, 0)?;
+    let (address_op, name, _) = array_address(p, fd, vn, 0)?;
     Some(Candidate {
         emitted: Emitted::Name(address_op),
         call: Call {
             callee,
             index,
             storage,
-            actual: p.spell(&ty),
+            actual: String::new(),
             position: Position::default(),
             expression: name,
             site: Site::Value(Kind::Pointer),
@@ -418,7 +438,7 @@ pub(crate) fn literal_argument(
             callee,
             index,
             storage,
-            actual: p.spell(&ty),
+            actual: String::new(),
             position: Position::default(),
             expression: String::new(),
             site: Site::Value(Kind::Pointer),
@@ -466,7 +486,7 @@ pub(crate) fn value_argument(
                 callee,
                 index,
                 storage,
-                actual: p.spell(&ty),
+                actual: String::new(),
                 position: Position::default(),
                 expression: String::new(),
                 site: Site::Value(Kind::Pointer),
@@ -479,13 +499,19 @@ pub(crate) fn value_argument(
     v.get_high()?;
     let (name, ty) = p.value(vn)?;
     let kind = kind(&ty)?;
+    // An integer narrower than its slot is widened by the call, with an
+    // extension the printed name does not state; a cast to a pointer would
+    // extend by the variable's own signedness instead.
+    if kind == Kind::Integer && i64::from(v.get_size()) != i64::from(storage.1) {
+        return None;
+    }
     Some(Candidate {
         emitted: Emitted::Value(vn),
         call: Call {
             callee,
             index,
             storage,
-            actual: p.spell(&ty),
+            actual: String::new(),
             position: Position::default(),
             expression: name,
             site: Site::Value(kind),
