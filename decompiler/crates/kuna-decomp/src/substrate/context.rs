@@ -1625,6 +1625,9 @@ pub struct ArchContext {
     /// (kuna) Which entries a call reaches, read once per image by
     /// [`crate::kuna_framealign`]; shared from the real architecture.
     pub kuna_call_entries: Rc<std::cell::OnceCell<crate::kuna_framealign::CallEntries>>,
+    /// (kuna) The unwind table's stack pointer inside a function; shared from
+    /// [`crate::architecture::Architecture::kuna_stated_stack`].
+    pub kuna_stated_stack: Option<crate::kuna_framealign::StatedStack>,
     /// (kuna) The `(address, size)` of each sized function symbol, sorted;
     /// shared from [`crate::architecture::Architecture::func_sizes`].
     pub func_sizes: Rc<Vec<(u64, u64)>>,
@@ -2024,6 +2027,7 @@ impl ArchContext {
             // installs them (see `Architecture::litpool_const`).
             litpool_const: Rc::new(Vec::new()),
             kuna_call_entries: Rc::default(),
+            kuna_stated_stack: None,
             func_sizes: Rc::default(),
             // Default volatile ops are non-functional (`getDisplay() != 0`), so the
             // volatile-read op's output is held; matches the unconfigured glb.
