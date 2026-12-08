@@ -516,3 +516,32 @@ fn with_print_hands_back_the_configured_printer_after_a_render_panic() {
         assert_eq!(print.emit.state().indentlevel, 0);
     }
 }
+
+/// A cspec's `use_MS_convention` or a Windows compiler id selects MSVC's
+/// bitfields; 32- and 64-bit ARM use AAPCS's except Apple's arm64 and APCS.
+#[test]
+fn bitfield_convention_follows_the_cspec_and_the_compiler_id() {
+    use crate::dtype::BitfieldConvention::{Aapcs, Msvc, Sysv};
+    let mut arch = Architecture::new("x86:LE:64:default:gcc", bare_sleigh());
+    arch.set_cspec_xml(
+        b"<compiler_spec><data_organization><bitfield_packing><use_MS_convention value=\"true\"/>\
+          </bitfield_packing></data_organization></compiler_spec>"
+            .to_vec(),
+    );
+    arch.decode_data_organization().unwrap();
+    assert_eq!(arch.types.bitfield_convention(), Msvc);
+    for (archid, want) in [
+        ("x86:LE:64:default:gcc", Sysv),
+        ("x86:LE:32:default:windows", Msvc),
+        ("x86:LE:64:default:clangwindows", Msvc),
+        ("ARM:LE:32:v8:default", Aapcs),
+        ("ARM:LE:32:v8:apcs", Sysv),
+        ("ARM:LE:32:v8:windows", Msvc),
+        ("AARCH64:LE:64:v8A:default", Aapcs),
+        ("AARCH64:LE:64:AppleSilicon:default", Sysv),
+        ("MIPS:LE:32:default:default", Sysv),
+    ] {
+        assert_eq!(bitfield_convention(archid, Sysv), want, "{archid}");
+    }
+    assert_eq!(bitfield_convention("x86:LE:64:default:gcc", Msvc), Msvc);
+}

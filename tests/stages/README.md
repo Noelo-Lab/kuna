@@ -1554,3 +1554,11 @@ symbol, so the v0 names read `__R…`; they print demangled
 (`macho_rust_names::sum_points`, `__rustc::rust_begin_unwind`) beside the
 legacy `core::panicking::panic_fmt`, and the C name `_start` keeps its
 spelling.
+
+`kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
+gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one
+with an unnamed `int4 : 3` and one with a zero-width `int4 : 0`. GCC puts `b`
+in the byte after `a`, `c` at 4, and the members after the unnamed and
+zero-width bitfields at 2 and 4, so the getters print `p->c`, `p->b`, `p->u`
+and `p->z`. On main `struct X` is 12 bytes with `c` at 8, and the grammar
+refuses the unnamed bitfields.

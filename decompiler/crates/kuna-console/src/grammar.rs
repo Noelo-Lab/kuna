@@ -62,8 +62,10 @@ use kuna_base::types::{int4, uint4, uintb};
 use kuna_decomp::dtype::{type_metatype, Datatype, TypeBitField, TypeFactory, TypeField};
 use kuna_decomp::fspec::PrototypePieces;
 
+mod kuna_bitfieldlayout;
 mod kuna_enumlayout;
 mod kuna_recordlayout;
+use kuna_bitfieldlayout::ZERO_WIDTH;
 use kuna_recordlayout::{is_layout_word, merged, Layout};
 
 // =============================================================================
@@ -904,7 +906,8 @@ pub struct TypeDeclarator {
     model: String,
     /// Specifier/qualifier flag bits (C++ `flags`).
     flags: uint4,
-    /// Number of bits associated with declaration, 0=unspecified (C++ `numBits`).
+    /// Number of bits associated with declaration, 0=unspecified (C++ `numBits`);
+    /// (kuna) [`ZERO_WIDTH`] for a zero-width bitfield.
     num_bits: int4,
 }
 
@@ -1304,8 +1307,9 @@ pub struct CParse<'a> {
     filenum: int4,
     lasterror: String,
     lastdecls: Option<Vec<TypeDeclarator>>,
-    /// One-token lookahead buffer (the parser pulls tokens via [`CParse::next`]).
-    pushed: Option<PToken>,
+    /// Lookahead buffer, last token first (the parser pulls tokens via
+    /// [`CParse::next`]); (kuna) [`CParse::push_back`] can return a second one.
+    pushed: Vec<PToken>,
     /// Source-scoped identities keep anonymous records distinct and reproducible
     /// when the same declarations are parsed in a different worker order.
     anonymous_key: u128,
@@ -1348,7 +1352,7 @@ impl<'a> CParse<'a> {
             filenum: -1,
             lasterror: String::new(),
             lastdecls: None,
-            pushed: None,
+            pushed: Vec::new(),
             anonymous_key: 0,
             anonymous_serial: 0,
             anonymous_names: Vec::new(),
@@ -1390,7 +1394,7 @@ impl<'a> CParse<'a> {
         self.lasterror.clear();
         self.lastdecls = None;
         self.lexer.clear();
-        self.pushed = None;
+        self.pushed.clear();
         self.anonymous_key = 0;
         self.anonymous_serial = 0;
         self.anonymous_names.clear();
@@ -1508,16 +1512,22 @@ impl<'a> CParse<'a> {
 
     /// Peek at the next terminal without consuming it.
     fn peek(&mut self) -> KunaResult<&PToken> {
-        if self.pushed.is_none() {
+        if self.pushed.is_empty() {
             let t = self.lex()?;
-            self.pushed = Some(t);
+            self.pushed.push(t);
         }
-        Ok(self.pushed.as_ref().unwrap())
+        Ok(self.pushed.last().unwrap())
+    }
+
+    /// (kuna) Return a consumed terminal, so it is read again before the one
+    /// already peeked.
+    fn push_back(&mut self, t: PToken) {
+        self.pushed.push(t);
     }
 
     /// Consume and return the next terminal.
     fn next(&mut self) -> KunaResult<PToken> {
-        if let Some(t) = self.pushed.take() {
+        if let Some(t) = self.pushed.pop() {
             return Ok(t);
         }
         self.lex()
@@ -2111,14 +2121,19 @@ impl<'a> CParse<'a> {
     }
 
     /// `struct_declarator: declarator | declarator ':' NUMBER` (`grammar.y:129-132`).
+    ///
+    /// (kuna) The declarator may be left out before the width, as C allows for
+    /// an unnamed bitfield (`int : 3`, `int : 0`); width 0 is [`ZERO_WIDTH`].
     fn struct_declarator(&mut self) -> KunaResult<(TypeDeclarator, Layout)> {
-        let mut dec = self.declarator()?;
+        let unnamed = matches!(self.peek()?, PToken::Punct(b':'));
+        let mut dec = if unnamed { TypeDeclarator::new() } else { self.declarator()? };
         let mut own = Layout::default();
         self.layout_attributes(&mut own)?;
         if matches!(self.peek()?, PToken::Punct(b':')) {
             self.next()?;
             match self.next()? {
-                PToken::Number(n) => dec.set_num_bits(n as int4),
+                PToken::Number(0) => dec.set_num_bits(ZERO_WIDTH),
+                PToken::Number(n) => dec.set_num_bits(int4::try_from(n).unwrap_or(int4::MAX)),
                 _ => return self.syntax_error(),
             }
             self.layout_attributes(&mut own)?;
@@ -2169,7 +2184,7 @@ impl<'a> CParse<'a> {
             self.next()?; // consume ','
             if matches!(self.peek()?, PToken::Punct(b'}')) {
                 // Trailing comma: re-inject so the caller's `}` logic is uniform.
-                self.pushed = Some(PToken::Punct(b'}'));
+                self.pushed = vec![PToken::Punct(b'}')];
                 break;
             }
             v.push(self.enumerator()?);
@@ -2585,6 +2600,24 @@ impl<'a> CParse<'a> {
         } else {
             (None, self.old_struct(ident)?)
         };
+        if declist.iter().any(|decl| decl.get_num_bits() != 0) {
+            // (kuna) GCC and Clang's layout, or upstream's below (`kuna_bitfieldlayout`).
+            match self.complete_bitfield_struct(&res, &declist) {
+                Ok(Some(completed)) => {
+                    return match anonymous {
+                        Some(name) => self.finish_anonymous_record(completed, name),
+                        None => Ok(completed),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    if self.lasterror.is_empty() {
+                        self.set_error(err.explain());
+                    }
+                    return self.abandon_record(ident, &res);
+                }
+            }
+        }
         let is_big_endian = self.factory.is_big_endian();
         let mut sublist: Vec<TypeField> = Vec::new();
         let mut bitlist: Vec<TypeBitField> = Vec::new();
@@ -2756,6 +2789,9 @@ impl<'a> CParse<'a> {
                 return self.abandon_record(ident, &res);
             }
             let field_type = decl.build_type(self.factory, &self.org)?;
+            if decl.get_num_bits() != 0 && self.check_union_bitfield(decl, &field_type).is_err() {
+                return self.abandon_record(ident, &res);
+            }
             sublist.push(TypeField::new(i as int4, 0, decl.get_identifier(), field_type));
         }
         match self.factory.assign_raw_fields_union(&res, sublist) {
