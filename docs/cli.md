@@ -3514,13 +3514,27 @@ must be every value up to the largest. A byte or halfword table indexed at
 another scale than its entry width, or sign-extended (`movsx`), is not read.
 A check against a register is read when that register holds one constant on
 every decoded path into the check (MSVC's `mov r12d,8` above a loop and `cmp
-ecx,r12d; ja` at its head). With no check at all, nothing is read. An index
-built from comparisons, such as the region code MSVC and clang build from float
-compares out of `setae`, `cmov` and `sbb`, takes known values, but a `default`
-the compiler knows is unreachable makes the table only as long as the case
-labels, so those values do not say where it ends. A loaded value, an argument or
-a loop counter bounds nothing either, so `for (i = 0; i < 9; i++) switch (i)` is
-not read.
+ecx,r12d; ja` at its head). A switch inside a loop may be based and checked on
+the way in. A base set ahead of the loop is read when it holds one constant on
+every decoded path into the dispatch, and its check may sit below a branch into
+the dispatch block only when that branch is the same check (clang-cl tests the
+selector once on each arm of an `if/else` above the switch). A check above
+checks of other arguments (gcc's `cmp edi,8; ja out; test edx,edx; jle out`
+ahead of the dispatch) is read when it is the only check of the index on the one
+decoded path from the function's entry, and every check on that path compares
+registers the function was entered with. Since a `default` the compiler knows is
+unreachable leaves a table shorter than such a check admits, these tables are
+read only when every entry is code in the dispatching function and nothing the
+function's code names, such as another table's address, lies inside them. The
+same holds for any check such a dispatch finds once the function's walk is done,
+and a `jb` into the dispatch after `cmp $c` then admits `c` cases. With no check
+at all, nothing is read.
+An index built from comparisons, such as the region code MSVC and clang build
+from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
+`default` the compiler knows is unreachable makes the table only as long as the
+case labels, so those values do not say where it ends. A loaded value, an
+argument or a loop counter bounds nothing either, so `for (i = 0; i < 9; i++)
+switch (i)` is not read.
 
 A table the walk does not read is not silent. A computed jump whose target is an
 entry read out of a table (a pointer at an index scaled by its width, or a

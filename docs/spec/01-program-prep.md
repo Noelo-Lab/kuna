@@ -838,6 +838,31 @@ info, and it is what makes `fprintf(stderr, ...)` read as an error path instead
 of `fprintf(dat_61a0, ...)` on a stripped binary (GH-184). The stream is
 collected at `load file` but committed at `read symbols` (DIV-26/DIV-76).
 
+A data name is demangled before it is sanitized, as a function name is
+(`decompiler/crates/kuna-analysis/src/analyzers/demangle/mod.rs (demangle_data_name)`),
+so the C++ object `_ZN2ns7counterE` reads `ns::counter` and a Rust static, legacy or
+v0, reads by its path (`startup::allocator::ALLOCATOR`, not
+`_ZN6vexide7startup9allocator9ALLOCATOR17h…E`). The name-only form spells an
+Itanium special name as a phrase (`typeinfo for ns::Foo`) or as `{vtable}` for every
+class, so the object is labelled after its entity the way the Itanium RTTI pass
+labels a class's tables, template arguments included (`ns::Foo_vtable`,
+`ns::Foo_VTT`, `ns::Foo_typeinfo`, `ns::Foo_typeinfo_name`, `Box_int_vtable` for
+`Box<int>`), and an object's helpers after the object
+(`get_static::guarded_guard_variable`, `f::x_reference_temporary_0`). A name the
+reduced form cannot tell apart keeps its symbol-table spelling: a construction
+vtable, an MSVC string literal (`??_C@…` demangles to `string`), the vftable of a
+secondary base or a vbtable, two objects that reduce to one name (the static
+locals `_ZZ4pickiE1n` and `_ZZ4pickiE1n_0` both read `pick::n`), and an object
+named like a function at another address (`int f(int)`'s static `n` beside the
+member function `f::n`). A clone suffix the demangler drops stays on the name
+(`counter.lto_priv.0`, a Rust static's `MAIN.0`). The Rust demangler reads the
+symbol in front of that suffix, so a closure's legacy static
+(`…$u7b$$u7b$closure$u7d$$u7d$1Z17h…E.0`) is demangled rather than read as an
+Itanium name with its `$u7b$` escapes. The symbol-table spelling stays a lookup name, so
+`xrefs --to _ZN2ns7counterE` and `kuna read _ZN2ns7counterE` still resolve, and the
+listings that name data (`xrefs --from`, the project's data tail, the browser's data
+view) list a namespaced object under its full path.
+
 A PE image has no sized data symbols, but its export directory names data too:
 `msvcrt.dll` exports `_iob`, `_environ` and `__argc`, and a COM DLL exports its
 `IID_*` constants. Each named export whose address lies outside every code
@@ -865,8 +890,8 @@ inside a code section.
 
 Mach-O data symbols then join the `datasyms` stream themselves
 (`macho_stubs.rs (data_symbols)`): every named `N_SECT` symbol inside a non-code
-section, local ones included, plus the header symbol, demangled as the function
-stream's names are. An `nlist` records no size, so each extends to the next
+section, local ones included, plus the header symbol, demangled as the ELF data
+names above are. An `nlist` records no size, so each extends to the next
 symbol of its section or the section's end, the way `lldb` sizes Mach-O symbols,
 **capped at 8 bytes** (`MAX_DATA_EXTENT`, one 64-bit scalar or pointer). The
 extent is what lets the covering-symbol query find the name at the access width,
@@ -11821,7 +11846,13 @@ guards `switch (x & 3)` under `if (y <= 200) *p = y;` with the `cmp $0xc8`, whic
 read as 201 cases ran twenty entries into the next functions' tables, and the
 Duff's device checks the byte count against 32 above its `and $0x7` — and where
 no range check bounds the selector the mask is read only when all `m + 1`
-entries are cases.
+entries are cases. (kuna `switchchain`) Where the slice crossed into a block or
+the base came from the paths into a loop, the code followed back must be the
+only way into the dispatch: an instruction below the `and` that a decoded direct
+branch enters ends the search with no bound. A loop's latch that every case
+body jumps back to and the last one falls into from its own `and $1` would
+otherwise bound the latch's dispatch at two cases. Neither a `cmov` or `rep`
+branching to its own next instruction nor a jump table's case ends it.
 
 *A base far above the jump.* gcc `-O2` hoists the base out of a loop into a
 callee-saved register, as far as the prologue: diff's `main` loads its option
@@ -11926,6 +11957,44 @@ drained, one dispatch at a time; the case bodies, which only the table reaches,
 are then the only paths into the head the walk has not decoded. A path through
 them can only make the table longer, so a constant the decoded paths carry is
 never past its end.
+
+A switch inside a loop may be based and checked on the way in
+(`decompiler/crates/kuna-analysis/src/listing/kuna_switchchain.rs`). A loop on a
+state its own case bodies set tests the state once, above the loop, and
+dispatches on it every iteration: gcc 11 tests it before the other arguments
+(`cmp $8,%edi; ja out; test %edx,%edx; jle out`), clang 14 hoists the table base
+above the loop (`lea table(%rip),%r14`), and clang 21 and clang-cl hoist both.
+A register the dispatch slice reads but cannot follow back from the loop head is
+read by `loop_base` when it holds one constant on every decoded path into the
+slice's first read of it; a loop that never writes it comes back to where it
+started. Such a table is checked as a far check is: a branch into the guard's
+run is admitted only when it is the same check of the same index (clang-cl tests
+the selector once on each arm of an `if/else` above the switch). With no check
+next to the dispatch, `chain_limit` follows the one decoded path from the
+function's entry to the dispatch, falling through or crossing a block head one
+decoded branch enters and nothing decoded falls into. The bound is the one check
+of the index on that path; every other check compares another register, and
+neither the index nor those registers are written on the way, so all of them
+are the function's incoming values and every value the check admits reaches the
+dispatch. Both reads wait until the dispatching body's queue has drained, as the
+held register's does. A check wider than the case labels is no table length
+when the `default` is unreachable, since the compiler then sizes the table by the
+labels and the entries past them belong to what follows. Either rule's table is
+therefore read only when every entry decodes to code, every target lies between
+the known entry at or below the dispatch and the next one, and no other table
+the function dispatches through (`kuna_switchextent::FunctionTables`, whatever
+`switchextent` says) starts inside it, nor any read-only address the function's
+code names as a constant (the same linear scan keeps them): a second switch's
+base set ahead of its loop and kept across the loop's call is beyond the fold,
+but its `lea` names the table. Otherwise the table stays unread with its
+note. A dispatch these rules made wait is read once the body drains by whatever
+bounds it then, and that read too counts its check exactly and ends clear:
+clang's `cmp $4,%dl; jb` into the dispatch of a switch whose `default` is
+unreachable admits four cases, where the near rule's `c + 1` took the next
+function's first entry as a fifth. gcc 11's `loop_ifelse_switch` keeps its base in a caller-saved register
+across calls whose bodies `-fipa-ra` has seen, which the calling-convention
+model does not admit, so it stays unread; `kuna decompile` does not read it
+either.
 
 An index built from comparisons bounds no table. MSVC `/O2` and clang 21 emit
 no range check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) +
