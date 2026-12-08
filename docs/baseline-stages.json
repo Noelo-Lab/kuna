@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6708,
-    6708
+    6712,
+    6712
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6589,6 +6589,10 @@
     "data:varargsave #5: dsum indexes its save area itself and is not folded",
     "data:varargsave #6: with the option off report takes fourteen parameters",
     "data:varargsave #7: the al test prints only in dsum and with the option off",
+    "data:varargsave-a64 #10: a caller of the folded report passes its unnamed argument",
+    "data:varargsave-a64 #11: spill reads the x7 slot through a spilled interior pointer and is not folded",
+    "data:varargsave-a64 #12: helpercopy's va_copy is done by a helper and it is not folded",
+    "data:varargsave-a64 #13: rawtop hands the reloaded __gr_top to a helper and is not folded",
     "data:varargsave-a64 #1: report is variadic after its two named parameters",
     "data:varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1",
     "data:varargsave-a64 #3: both pass their named parameters and the va_list on, as report does with the option off",
