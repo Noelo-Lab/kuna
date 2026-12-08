@@ -6060,6 +6060,8 @@ pub(crate) fn bootstrap_object(
     // stack probe is removed only there.
     sleigh.base_mut().unwrap().image_apple =
         image_family == kuna_decomp::kuna_formatstring::ImageFamily::Apple;
+    // (kuna) Apple's arm64 and armv7 lay C bitfields out by their own rules.
+    sleigh.base().unwrap().refresh_bitfield_convention();
     // (kuna `formatstring`) And whether it is Android, whose x86-64 `long
     // double` is a binary128 passed in an XMM register.
     sleigh.base_mut().unwrap().image_android =
