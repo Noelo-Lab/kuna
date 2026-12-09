@@ -1344,10 +1344,10 @@ and for the character types, so only those pairs are reconciled: `short` with
 `unsigned short`, `int` with `unsigned int`, `long` with `unsigned long`,
 `long long` with `unsigned long long`, and `char`, `signed char` and `unsigned
 char`. Any other pair of one width (a `float` and an `unsigned int`, a `long`
-and a `long long`, which are distinct types on an LP64 target, a pointer and an
+and a `long long`, distinct types even where, as on LP64, they share a width (C11 6.2.5p14), a pointer and an
 integer) leaves the global undeclared with the header's comment naming both
-types. Equal width is not enough, and an export is compiled with the compiler's
-default aliasing rules, so no `-fno-strict-aliasing` is assumed. Two other
+types. Equal width is not enough, and this rewrite does not rely on
+`-fno-strict-aliasing`: every pair it makes is one C defines. Two other
 rewrites were weighed and not taken: a value conversion (`(T)name`) changes the
 bits a `float` reader sees, and a `memcpy` through a local would need every
 store, compound assignment and address-of rewritten as statements. The refusal

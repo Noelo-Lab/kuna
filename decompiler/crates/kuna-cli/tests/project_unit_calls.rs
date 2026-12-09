@@ -263,7 +263,7 @@ int main(void) {
 "#,
     )
     .unwrap();
-    let executable = dir.join("twotype_run");
+    let executable = dir.join("twotype_run.exe");
     for opt in ["-O0", "-O2"] {
         let object = dir.join("twotype_export.o");
         process::required_output(

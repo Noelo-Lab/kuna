@@ -12509,7 +12509,9 @@ impl PrintC {
                 if self.out_lang == crate::kuna_lang::OutLang::C {
                     let write = fd.obank().get(op).and_then(|o| o.get_out()) == Some(vn);
                     self.named_globals.record_named(fd, arch, vn, write, &name);
-                    self.named_globals.note_site(vn_key(vn), fd, arch, vn);
+                    if self.options.header_carries_types {
+                        self.named_globals.note_site(vn_key(vn), fd, arch, vn);
+                    }
                 }
                 // Symbol-mapped struct/union member access (C++ `PrintC::
                 // pushSymbolDetail` -> `pushPartialSymbol`, printlanguage.cc:256-258
