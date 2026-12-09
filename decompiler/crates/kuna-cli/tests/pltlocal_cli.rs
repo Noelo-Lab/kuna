@@ -51,12 +51,41 @@ fn an_x86_64_gcc_library_passes_its_own_export_the_argument() {
     assert!(reader.contains("  bump(a0);\n"), "{reader}");
 }
 
+/// The stub of `lib` at `stub` is a tail call to its export at `export`, which keeps its body.
+fn assert_stub_is_a_tail_call(lib: &str, stub: &str, export: &str) {
+    let out = decompile_all(lib, &[]);
+    let export = function(&out, "export_it", export);
+    assert!(export.contains("printf(\"exported %d\\n\""), "{lib}: {export}");
+    let stub = function(&out, "export_it", stub);
+    assert!(!stub.contains("printf"), "{lib}: {stub}");
+    assert!(stub.contains("\n  return export_it(a0); // tail-call\n"), "{lib}: {stub}");
+}
+
 #[test]
-fn a_stub_bound_at_load_is_a_tail_call_to_its_export_not_a_copy_of_its_body() {
-    let out = decompile_all("pltstub_bindnow_x86_64.so", &[]);
-    let export = function(&out, "export_it", "0x13d0");
-    assert!(export.contains("printf(\"exported %d\\n\""), "{export}");
-    let stub = function(&out, "export_it", "0x1430");
-    assert!(!stub.contains("printf"), "{stub}");
-    assert!(stub.contains("export_it(") && stub.contains("// tail-call"), "{stub}");
+fn a_plt_stub_bound_at_load_is_a_tail_call_to_its_export_not_a_copy_of_its_body() {
+    assert_stub_is_a_tail_call("pltstub_bindnow_x86_64.so", "0x1430", "0x13d0");
+}
+
+#[test]
+fn a_cet_plt_sec_stub_bound_at_load_is_a_tail_call_to_its_export() {
+    assert_stub_is_a_tail_call("pltstub_ibt_x86_64.so", "0x1550", "0x14b0");
+}
+
+#[test]
+fn an_aarch64_plt_stub_bound_at_load_is_a_tail_call_to_its_export() {
+    assert_stub_is_a_tail_call("pltstub_bindnow_aarch64.so", "0x10490", "0x1041c");
+}
+
+#[test]
+fn a_caller_that_tail_calls_a_bound_stub_keeps_its_tail_call() {
+    let out = decompile_all("pltstub_ibt_x86_64.so", &[]);
+    let tail = function(&out, "tail_it", "0x1500");
+    assert!(tail.contains("\n  return export_it(a0 + 5); // tail-call\n"), "{tail}");
+}
+
+#[test]
+fn a_lazily_bound_plt_stub_stays_a_jump_through_its_slot() {
+    let out = decompile_all("pltstub_lazy_x86_64.so", &[]);
+    let stub = function(&out, "export_it", "0x14c0");
+    assert!(stub.contains("(*dat_35e8)(); // jump-as-call") && !stub.contains("printf"), "{stub}");
 }
