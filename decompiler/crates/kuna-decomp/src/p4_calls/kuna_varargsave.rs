@@ -81,7 +81,8 @@
 //! only be stored again, or handed to a call when the same value is also
 //! stored (a `va_list` copy): a `va_arg` that reloads `__gr_top` is refused.
 //! A call that takes a `va_list` and another frame address may write that
-//! address (a `va_copy` done by a helper), so its 32 bytes count as fields too.
+//! address (a `va_copy` done by a helper), so the bytes from that address up
+//! to the next save slot or field count as fields too.
 //! The body must store `__gr_top` into a field, as `va_start` does. Two uses
 //! stay allowed because a register still holds the value when the first
 //! heritage pass lists every argument register as a call's trial input: the
@@ -853,6 +854,14 @@ fn entry_line(fd: &Funcdata) -> Vec<BlockId> {
     line
 }
 
+/// The bytes from frame address `a` up to the first save slot or field above
+/// it (the entry stack pointer at most): what a call handed `a` may write, at
+/// whatever offset the `va_list` it copies sits in the object.
+fn object_from(a: i64, saved: &[(i64, i64)], fields: &[(i64, i64)]) -> (i64, i64) {
+    let end = saved.iter().chain(fields).map(|&(lo, _)| lo).filter(|&lo| lo > a).min().unwrap_or(0);
+    (a, end.max(a + VA_LIST_SIZE))
+}
+
 /// Does the body read the AAPCS64 save areas itself? A load overlapping a
 /// saved slot does, and so does a pointer into a saved slot or at an area's
 /// top (`tops`: `__gr_top`, the entry stack pointer, and `__vr_top`) put to
@@ -863,7 +872,8 @@ fn entry_line(fd: &Funcdata) -> Vec<BlockId> {
 /// passed to a call as a value that is also stored (a `va_list` copy): a
 /// `va_arg` that reloads `__gr_top` adds `__gr_offs` to it. A call taking a
 /// `va_list` and another frame address may write the other (an out-of-line
-/// `va_copy`), so that address's 32 bytes become fields. The body must store
+/// `va_copy`), so the bytes from that address up to the next save slot or field
+/// become fields. The body must store
 /// `__gr_top` into a field, as `va_start` does. A call may take the very value
 /// (the same varnode) the body stored into a field, as a register that still
 /// holds it (the first heritage pass lists every argument register as a trial
@@ -911,8 +921,9 @@ fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i
                     return true;
                 }
                 for &a in other.at.iter().filter(|&&a| !tops.contains(&a)) {
-                    if !fields.contains(&(a, a + VA_LIST_SIZE)) {
-                        fields.push((a, a + VA_LIST_SIZE));
+                    let object = object_from(a, saved, &fields);
+                    if !fields.contains(&object) {
+                        fields.push(object);
                         grew = true;
                     }
                 }

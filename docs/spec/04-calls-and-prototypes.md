@@ -9476,7 +9476,9 @@ stored again, or passed to a call when the same value is also stored (a
 `va_list` copy), so a `va_arg` that reloads `__gr_top` (at `-O0`, or after
 passing `ap` to a call) is refused. A call that takes a `va_list` and another
 frame address may write that address (a `va_copy` done by a helper), so the
-address's 32 bytes count as fields too and a `va_arg` on them is refused. The
+bytes from that address up to the next save slot or field count as fields
+too, wherever in the object the copied `va_list` sits, and a `va_arg` on them
+is refused. The
 body must store `__gr_top` into a field, as `va_start` does. Two uses stay
 allowed, because a register still holds the value when the first heritage pass
 lists every argument register as a call's trial input: the very value (the same
