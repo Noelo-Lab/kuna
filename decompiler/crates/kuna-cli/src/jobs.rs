@@ -2271,6 +2271,7 @@ mod tests {
             names: vec![kuna_decomp::kuna_pointerargs::Name {
                 text: "mode".into(),
                 position: kuna_decomp::kuna_pointerargs::Position { line: 4, column: 2 },
+                storage: Some(0x5000),
             }],
         });
         let warning = |address, text: &str, line| {
