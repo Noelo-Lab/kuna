@@ -1336,6 +1336,17 @@ fn typedef_names(types: &str) -> BTreeSet<String> {
 /// recognised by the leading `*`, in which case the name is inside it. Returns
 /// "" for anything it cannot resolve, which costs only the shadowing check this
 /// feeds.
+/// Whether `declaration` declares `name` as an object, not a function: the name
+/// is not followed by a parameter list.
+fn declares_object(declaration: &str, name: &str) -> bool {
+    let text = declaration.trim().trim_end_matches(';');
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let after = text[at + name.len()..].chars().next();
+        !text[..at].chars().next_back().is_some_and(word) && !after.is_some_and(word) && after != Some('(')
+    })
+}
+
 fn declarator_name(decl: &str) -> String {
     let mut text = decl.trim_end();
     loop {
@@ -1510,6 +1521,10 @@ pub fn deferred_callwide_header<'a>(
 /// mentions it depends on it, while the suppressed prototype is one line, still
 /// printed verbatim in the comment.
 ///
+/// An import the code reads as an object and also calls with no known prototype
+/// keeps both declarations in the disagreement comment, so the object does not
+/// hide the call's.
+///
 /// A C function name claimed by several entries, or also by a data or type
 /// declaration, is listed in an address-only comment (complete records, so
 /// streamed and parallel exports report the same); the export still completes.
@@ -1561,6 +1576,15 @@ pub fn build_header_with_names(
         let name = declarator_name(declaration.trim().trim_end_matches(';'));
         if !own.contains(&name) {
             calls.entry(name).or_default().insert(declaration.trim());
+        }
+    }
+    for declaration in results.iter().flat_map(|r| &r.call_declarations).map(|d| d.trim()) {
+        let Some(import) = declaration.strip_prefix("extern ").filter(|_| kuna_decomp::kuna_unitcalls::is_helper(declaration)) else {
+            continue;
+        };
+        let name = declarator_name(declaration.trim_end_matches(';'));
+        if let Some(declared) = calls.get_mut(&name).filter(|d| d.iter().any(|d| declares_object(d, &name))) {
+            declared.insert(import);
         }
     }
     let data: BTreeSet<_> = results.iter().flat_map(|r| &r.globals).map(|g| g.name.as_str()).collect();
@@ -2344,6 +2368,12 @@ mod tests {
             reader("int third(int a0);", 0x3000, &["FILE *stderr;", "int optind;"]),
             reader("int fourth(int a0);", 0x4000, &["unsigned int optind;"]),
             reader("int fifth(int a0);", 0x5000, &["unsigned int optind;"]),
+            reader("int sixth(int a0);", 0x6000, &["unsigned int stdin;", "FILE *stdin;"]),
+            reader(
+                "int seventh(int a0);",
+                0x7000,
+                &["char **environ;", "extern int environ(KUNA_ANY_ARGS);", "extern long opterr(KUNA_ANY_ARGS);"],
+            ),
         ];
         let header = super::build_header("fresh", "", "", &results).unwrap();
         assert!(!header.contains("extern unsigned long stderr;") && !header.contains("extern FILE *stderr;"), "{header}");
@@ -2351,6 +2381,10 @@ mod tests {
         assert!(!header.contains("extern long feed") && !header.contains("extern int feed"), "{header}");
         assert!(!header.contains("extern unsigned int optind;") && !header.contains("extern int optind;"), "{header}");
         assert!(header.contains("/* Call target declarations disagree: int optind; unsigned int optind; */"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: FILE *stdin; unsigned int stdin; */"), "{header}");
+        assert!(!header.contains("extern char **environ;") && !header.contains("extern int environ(KUNA_ANY_ARGS);"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: char **environ; int environ(KUNA_ANY_ARGS); */"), "{header}");
+        assert!(header.contains("extern long opterr(KUNA_ANY_ARGS);"), "{header}");
     }
 
     #[test]

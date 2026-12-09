@@ -160,6 +160,47 @@ fn an_export_declares_the_data_imports_it_reads_through_their_got_slots() {
             .capped_output()
             .expect("spawn cc");
         assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        assert_declared_width(&dir, fixture, "imported_counter", 4);
+    }
+}
+
+/// The header declares `name` at `size` bytes: a declaration `cc` accepts at
+/// any width would let a read of the wrong byte count through (`extern short`
+/// compiles `return imported_counter;` too).
+fn assert_declared_width(dir: &std::path::Path, fixture: &str, name: &str, size: usize) {
+    let probe = dir.join(format!("{name}_width.c"));
+    let text = format!(
+        "#include \"{fixture}.h\"\n_Static_assert(sizeof({name}) == {size}, \"{name} is not {size} bytes\");\n"
+    );
+    std::fs::write(&probe, text).unwrap();
+    let out = Command::new("cc")
+        .args(["-std=c11", "-fsyntax-only"])
+        .args(common::CC_GCC15_DEMOTE)
+        .arg("-I")
+        .arg(dir)
+        .arg(&probe)
+        .capped_output()
+        .expect("spawn cc");
+    assert!(out.status.success(), "{fixture}'s header declares {name} at the wrong width:\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A data import the code only takes the address of, `wait(&imported_counter)`,
+/// is declared at the type that address points to: nothing reads the object, so
+/// the declaration comes from the address alone.
+#[test]
+fn an_export_declares_a_data_import_whose_address_is_all_it_takes() {
+    for fixture in ["elf_gotaddr_x86_64.so", "elf_gotaddr_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        assert!(body.contains("(&imported_counter)"), "{fixture} does not take the address:\n{body}");
+        let object = |line: &str| {
+            line.starts_with("extern ") && !line.contains('(') && line.ends_with("imported_counter;")
+        };
+        assert!(header.lines().any(object), "{fixture}'s header does not declare imported_counter:\n{header}");
+        if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+            assert_declared_width(&dir, fixture, "imported_counter", 4);
+        }
     }
 }
 

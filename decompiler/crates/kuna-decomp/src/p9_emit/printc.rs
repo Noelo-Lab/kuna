@@ -1692,8 +1692,8 @@ pub struct PrintC {
     /// [`crate::kuna_unitcalls`].
     unit_calls: crate::kuna_unitcalls::Calls,
     /// (kuna) The data imports the function names through their GOT slots, at
-    /// the type it reads each at, for the export to declare.
-    import_data_names: std::collections::BTreeMap<String, (std::rc::Rc<crate::dtype::Datatype>, bool)>,
+    /// every type it reads each at, for the export to declare.
+    import_data_names: std::collections::BTreeMap<String, ImportDataTypes>,
     /// Per-body spelling of a goto-target leaf whose address label another
     /// printed label already uses (see [`assign_label_names`](PrintC::assign_label_names)).
     label_names: std::collections::BTreeMap<BlockId, String>,
@@ -1718,6 +1718,15 @@ impl Default for PrintC {
     fn default() -> Self {
         PrintC::new()
     }
+}
+
+/// The types one function reads a data import at (`PrintC::import_data_names`):
+/// each distinct type of a load through the import's GOT slot, and the type an
+/// address of the import points to, which counts only where no load names one.
+#[derive(Default)]
+struct ImportDataTypes {
+    loads: Vec<std::rc::Rc<crate::dtype::Datatype>>,
+    address: Option<std::rc::Rc<crate::dtype::Datatype>>,
 }
 
 impl PrintC {
@@ -10330,9 +10339,9 @@ impl PrintC {
         if let Some((name, function)) = arch.import_data.then(|| import_slot_name(fd, arch, ptr)).flatten() {
             let read = fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.vbank().get(out));
             if let Some(read) = read.filter(|_| !function) {
-                let kept = self.import_data_names.get(&name).is_some_and(|(_, loaded)| *loaded);
-                if !kept {
-                    self.import_data_names.insert(name.clone(), (read.get_type().clone(), true));
+                let loads = &mut self.import_data_names.entry(name.clone()).or_default().loads;
+                if !loads.iter().any(|seen| std::rc::Rc::ptr_eq(seen, read.get_type())) {
+                    loads.push(read.get_type().clone());
                 }
             }
             self.push_atom(&Atom::with_op_vn(
@@ -12467,7 +12476,7 @@ impl PrintC {
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
                 if let Some(object) = v.get_type().get_ptr_to().filter(|t| t.get_size() > 0) {
-                    self.import_data_names.entry(name.clone()).or_insert((object, false));
+                    self.import_data_names.entry(name.clone()).or_default().address.get_or_insert(object);
                 }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
@@ -12935,17 +12944,22 @@ impl PrintC {
     }
 
     /// (kuna) `T name;` for each data import the last function printed names
-    /// through its GOT slot, at the type it reads the import at: the body's
-    /// casts were printed against that type, so the declaration agrees with
-    /// its uses; a function that reads it at two types keeps the first. An
-    /// address the function only takes is declared at the type it points to.
-    /// Names that are no C identifier are left out.
+    /// through its GOT slot, at every type it reads the import at. The body's
+    /// casts were printed against those types, and a declaration at one of two
+    /// could silently change what the other read computes, so a function that
+    /// reads an import at two types declares both and leaves the header to
+    /// report that they disagree, as it does for two functions. An address the
+    /// function only takes is declared at the type it points to, when no load
+    /// names a type. Names that are no C identifier are left out.
     pub fn import_data_declarations(&self, rt: RealTypeCtx) -> Vec<String> {
-        self.import_data_names
-            .iter()
-            .filter(|(name, _)| crate::kuna_unitcalls::declarable(name))
-            .map(|(name, (ty, _))| format!("{};", declaration_text(ty, name, rt.clone())))
-            .collect()
+        let mut declarations = std::collections::BTreeSet::new();
+        for (name, types) in self.import_data_names.iter().filter(|(name, _)| crate::kuna_unitcalls::declarable(name)) {
+            let named = if types.loads.is_empty() { types.address.as_slice() } else { types.loads.as_slice() };
+            for ty in named {
+                declarations.insert(format!("{};", declaration_text(ty, name, rt.clone())));
+            }
+        }
+        declarations.into_iter().collect()
     }
 
     fn push_member_base_ir(
