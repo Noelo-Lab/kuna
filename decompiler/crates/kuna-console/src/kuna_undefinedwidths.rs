@@ -11,11 +11,13 @@
 //! The scan reads tokens, not C: [`uses`] takes a word `undefinedN` for a type
 //! when what surrounds it is where a type goes (see there), so a width the
 //! printer never emitted is not declared, and one in an odd position can still
-//! be. The caller removes what the scan cannot see: the typedef names already
+//! be. [`uses_kinds`] also records whether a use has a declarator after it, so
+//! the caller can tell a bare value (`consume(undefined9)`) from a type. The
+//! caller removes what the scan cannot see: the typedef names already
 //! declared, and the enumerators of the type block ([`enumerators`]), since an
 //! enumerator and a typedef share C's ordinary-identifier namespace.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// The widest `undefinedN` a typedef is written for: a datatype's size is an
@@ -72,15 +74,27 @@ pub(crate) fn code_text(text: &str) -> String {
 /// or function name (`undefined9(`), not a member (`x.undefined9`,
 /// `p->undefined9`), not assigned (`undefined9 = 0`), and not a declarator
 /// (`int undefined9;`, `char *undefined9`): a type follows the start of the
-/// text, `;`, `{`, `}`, `(`, `,` or a qualifier such as `extern`.
+/// text, `;`, `{`, `}`, `(`, `,` or a qualifier such as `extern`, past any
+/// `__attribute__((...))` group.
 pub(crate) fn uses(text: &str) -> BTreeSet<u32> {
+    uses_kinds(text, &mut BTreeMap::new())
+}
+
+/// As [`uses`], recording for each width whether some use has a declarator
+/// after it (`undefined9 x`, `undefined9 *p`, `undefined9 (*f)`), which only a
+/// type has. A use with none, such as `consume(undefined9)`, may be the value
+/// of a function or global of that name.
+pub(crate) fn uses_kinds(text: &str, kinds: &mut BTreeMap<u32, bool>) -> BTreeSet<u32> {
     let code = code_text(text);
     let mut out = BTreeSet::new();
     for (start, word) in words(&code) {
         let Some(width) = width_of(word) else { continue };
         let end = start + word.len();
         let after = &code[end..];
-        let before = code[..start].trim_end();
+        let mut before = code[..start].trim_end();
+        while let Some(head) = before.ends_with(')').then(|| before_attribute(before)).flatten() {
+            before = head;
+        }
         let next = after.trim_start().chars().next();
         let after_type = match before.chars().next_back() {
             None | Some(';' | '{' | '}' | '(' | ',') => true,
@@ -89,9 +103,25 @@ pub(crate) fn uses(text: &str) -> BTreeSet<u32> {
         };
         if after_type && !after.starts_with('(') && !matches!(next, Some('=' | '}')) {
             out.insert(width);
+            let declarator = next.is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '*' | '('));
+            *kinds.entry(width).or_insert(false) |= declarator;
         }
     }
     out
+}
+
+/// `text` before the `__attribute__((...))` group it ends with, if it ends with one.
+fn before_attribute(text: &str) -> Option<&str> {
+    let mut depth = 0_i32;
+    for (i, c) in text.char_indices().rev() {
+        depth += i32::from(c == ')') - i32::from(c == '(');
+        if depth == 0 {
+            let head = text[..i].trim_end();
+            return (last_word(head) == "__attribute__")
+                .then(|| head[..head.len() - "__attribute__".len()].trim_end());
+        }
+    }
+    None
 }
 
 /// The names the enumerations in `types` declare as enumerators.
@@ -196,7 +226,7 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{code_text, enumerators, missing, typedefs, uses};
+    use super::{code_text, enumerators, missing, typedefs, uses, uses_kinds};
 
     fn set(widths: &[u32]) -> BTreeSet<u32> {
         widths.iter().copied().collect()
@@ -239,8 +269,24 @@ mod tests {
             "x = (undefined9 *)p; y = sizeof(undefined9);",
             "struct s { undefined9 member; };",
             "{ int a; undefined9 b; }",
+            "__attribute__((noinline)) undefined9 f(void);",
         ] {
             assert_eq!(uses(text), set(&[9]), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_use_with_a_declarator_is_certainly_a_type() {
+        let kinds = |text: &str| {
+            let mut kinds = std::collections::BTreeMap::new();
+            uses_kinds(text, &mut kinds);
+            kinds
+        };
+        for text in ["consume(undefined9);", "if (undefined9 != 0) {}", "f(a, undefined9);", "n = sizeof(undefined9);"] {
+            assert!(!kinds(text)[&9], "{text}");
+        }
+        for text in ["undefined9 x;", "extern undefined9 *p;", "void f(undefined9 (*cb)(void));", "x = (undefined9 *)p;"] {
+            assert!(kinds(text)[&9], "{text}");
         }
     }
 

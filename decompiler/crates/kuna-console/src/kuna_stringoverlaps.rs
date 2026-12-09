@@ -120,7 +120,7 @@ fn array_view<'a>(
 #[derive(Default)]
 pub struct GlobalAliasNames {
     occupied: BTreeSet<String>,
-    widths: BTreeSet<u32>,
+    widths: BTreeMap<u32, bool>,
     observed: BTreeSet<(u64, String)>,
 }
 
@@ -142,7 +142,12 @@ impl GlobalAliasNames {
             .chain(result.variables.iter().map(|variable| &variable.type_name))
             .chain(result.types.iter().map(|ty| &ty.definition));
         for text in texts {
-            self.widths.extend(crate::kuna_undefinedwidths::uses(text));
+            crate::kuna_undefinedwidths::uses_kinds(text, &mut self.widths);
+        }
+        for variable in &result.variables {
+            for width in crate::kuna_undefinedwidths::uses(&variable.type_name) {
+                self.widths.insert(width, true);
+            }
         }
         reserve(result.proto.as_deref().unwrap_or(""));
         for declaration in &result.call_declarations {
@@ -192,8 +197,10 @@ impl GlobalAliasNames {
     }
 
     /// The `undefinedN` widths the observed results use as types, read from
-    /// their whole text, so a body released since still counts.
-    pub(crate) fn widths(&self) -> &BTreeSet<u32> {
+    /// their whole text, so a body released since still counts, each with
+    /// whether some use has a declarator after it
+    /// ([`crate::kuna_undefinedwidths::uses_kinds`]).
+    pub(crate) fn widths(&self) -> &BTreeMap<u32, bool> {
         &self.widths
     }
 

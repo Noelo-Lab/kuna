@@ -4688,7 +4688,7 @@ the prelude as a byte-array struct of that width
 (`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`). The
 scan reads tokens, not C: a word `undefinedN` counts when it stands where a
 type goes (it starts the text or follows `;`, `{`, `}`, `(`, `,` or a
-qualifier such as `extern`), and not when `(` follows it, a member access
+qualifier such as `extern`, past any `__attribute__((...))` group), and not when `(` follows it, a member access
 precedes it, `=` or `}` follows it, or a declarator position holds it
 (`int undefined9;`, `char *undefined9`). Comments and literals are not read.
 It reads the types, globals, prototypes, bodies, call declarations and
@@ -4697,7 +4697,10 @@ variables, and a streamed export keeps a released body's widths in
 no typedef where a typedef in the prelude or the type block declares that name
 (read from the declarations, statement by statement, so a record member named
 `undefined9` does not count, a multi-line enum typedef does, and
-`typedef unsigned char undefined9[9];` does), where an enumerator of the type
+`typedef unsigned char undefined9[9];` does), where every use is bare (no declarator follows it, as in `consume(undefined9)`)
+and the header declares a function or object of that name (a prototype, a call
+declaration or an `extern` line; an omitted global declares nothing), where an
+enumerator of the type
 block has that name, where it has a leading zero, or where it is wider than an
 `int4`, the widest size a datatype holds. A width typedef is a type name like
 any other: a function of that spelling gets the treatment `stat`'s does, its

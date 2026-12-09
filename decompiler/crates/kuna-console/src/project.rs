@@ -1597,8 +1597,29 @@ pub fn build_header_with_names(
         .chain(results.iter().flat_map(|r| r.call_declarations.iter().map(String::as_str)))
         .chain(results.iter().flat_map(|r| r.variables.iter().map(|v| v.type_name.as_str())))
     {
-        used.extend(crate::kuna_undefinedwidths::uses(text));
+        crate::kuna_undefinedwidths::uses_kinds(text, &mut used);
     }
+    for variable in results.iter().flat_map(|r| &r.variables) {
+        for width in crate::kuna_undefinedwidths::uses(&variable.type_name) {
+            used.insert(width, true);
+        }
+    }
+    // A width whose every use is bare, as the value of a function or object the
+    // header declares under that name, is no type: a typedef would redefine it.
+    // An omitted global declares nothing, so it holds no name.
+    let own: BTreeSet<_> = results.iter().filter(|r| r.error.is_none())
+        .filter_map(|r| r.proto.as_deref())
+        .map(|proto| declarator_name(proto.trim().trim_end_matches(';')))
+        .collect();
+    let objects: BTreeSet<String> = own.iter().cloned()
+        .chain(results.iter().flat_map(|r| &r.call_declarations).map(|d| declarator_name(d.trim().trim_end_matches(';'))))
+        .chain(globals.lines().filter_map(|line| line.strip_prefix("extern "))
+            .map(|line| declarator_name(line.trim().trim_end_matches(';'))))
+        .collect();
+    let used: BTreeSet<u32> = used.into_iter()
+        .filter(|&(width, certain)| certain || !objects.contains(&crate::kuna_undefinedwidths::name(width)))
+        .map(|(width, _)| width)
+        .collect();
     let missing = crate::kuna_undefinedwidths::missing(&used, &declared, &crate::kuna_undefinedwidths::enumerators(types));
     let widths = crate::kuna_undefinedwidths::typedefs(&missing);
     let mut shadowed = typedef_names(types);
@@ -1625,10 +1646,6 @@ pub fn build_header_with_names(
         out.push_str("\n/* globals the code names by address */\n");
         out.push_str(&globals);
     }
-    let own: BTreeSet<_> = results.iter().filter(|r| r.error.is_none())
-        .filter_map(|r| r.proto.as_deref())
-        .map(|proto| declarator_name(proto.trim().trim_end_matches(';')))
-        .collect();
     let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     for declaration in results.iter().flat_map(|r| &r.call_declarations) {
         if kuna_decomp::kuna_unitcalls::is_helper(declaration) { continue; }
@@ -2430,6 +2447,52 @@ mod tests {
         let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
         assert!(header.contains("multiple storage addresses"), "{header}");
         assert!(!header.contains("} undefined9;"), "{header}");
+        compiles(&header);
+    }
+
+    /// A function or global named `undefinedN` that a body passes as a value is
+    /// no use of the type: a typedef would redefine the name.
+    #[test]
+    fn a_value_named_like_a_width_is_no_use_of_the_type() {
+        let global = |address, name: &str, declaration: &str, size| super::GlobalInfo {
+            address, name: name.into(), declaration: declaration.into(), size,
+            unknown: false, direct: true, aggregate: false, elem: false, integer: true,
+        };
+        let mut user = streamed("void use(void);", "int");
+        user.code = Some("void use(void) { consume(undefined9); if (undefined9 != 0) {} }".into());
+        user.globals = vec![global(0x5000, "undefined9", "int undefined9", 4)];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&user)).unwrap();
+        assert!(!header.contains("} undefined9;") && header.contains("extern int undefined9;"), "{header}");
+        compiles(&header);
+
+        let mut function = streamed("int undefined9(void);", "int");
+        function.name = "undefined9".into();
+        let mut taker = streamed("void reg(void);", "int");
+        taker.name = "reg".into();
+        taker.code = Some("void reg(void) { atexit2(undefined9); }".into());
+        let header = super::build_header("sample", "", "", &[function, taker]).unwrap();
+        assert!(!header.contains("} undefined9;") && header.contains("int undefined9(void);"), "{header}");
+        assert!(!header.contains("prototype omitted"), "{header}");
+        compiles(&header);
+    }
+
+    /// Two omitted globals of one name, and a global declared `undefined9
+    /// masks`: the omitted ones declare nothing, so the type is still defined.
+    #[test]
+    fn omitted_globals_named_like_a_width_leave_the_type_defined() {
+        let global = |address, name: &str, declaration: &str| super::GlobalInfo {
+            address, name: name.into(), declaration: declaration.into(), size: 9,
+            unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+        };
+        let mut result = streamed("void sample(void);", "int");
+        result.globals = vec![
+            global(0x5000, "undefined9", "int undefined9"),
+            global(0x6000, "undefined9", "int undefined9"),
+            global(0x7000, "masks", "undefined9 masks"),
+        ];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("multiple storage addresses"), "{header}");
+        assert!(header.contains("} undefined9;") && header.contains("extern undefined9 masks;"), "{header}");
         compiles(&header);
     }
 
