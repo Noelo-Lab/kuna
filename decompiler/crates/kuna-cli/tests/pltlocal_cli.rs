@@ -50,3 +50,13 @@ fn an_x86_64_gcc_library_passes_its_own_export_the_argument() {
     assert!(reader.starts_with("unsigned int bump_and_read(int a0)\n"), "{reader}");
     assert!(reader.contains("  bump(a0);\n"), "{reader}");
 }
+
+#[test]
+fn a_stub_bound_at_load_is_a_tail_call_to_its_export_not_a_copy_of_its_body() {
+    let out = decompile_all("pltstub_bindnow_x86_64.so", &[]);
+    let export = function(&out, "export_it", "0x13d0");
+    assert!(export.contains("printf(\"exported %d\\n\""), "{export}");
+    let stub = function(&out, "export_it", "0x1430");
+    assert!(!stub.contains("printf"), "{stub}");
+    assert!(stub.contains("export_it(") && stub.contains("// tail-call"), "{stub}");
+}

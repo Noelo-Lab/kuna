@@ -86,11 +86,19 @@ pub struct Ledger {
     pub seen: BTreeSet<Key>,
 }
 
-/// Does a tail call from `data` to `dest` lose nothing, by what this run
-/// recorded? A callee that returns a value hands it back only where every
+/// Does a tail call from `data` to `dest` lose nothing? It does where `data` is a
+/// PLT stub the image's relocations bind to `dest` (`kuna_pltlocal`): the loader
+/// has filled the stub's slot with `dest`, and following that table would print
+/// `dest`'s body at the stub's address. Elsewhere it depends on what this run
+/// recorded. A callee that returns a value hands it back only where every
 /// return of the caller is a tail call: passthrough takes no tail call's
 /// result beside a return of the caller's own.
 pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
+    if crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, data.get_address().get_offset())
+        == Some(dest.get_offset())
+    {
+        return true;
+    }
     let ledger = &arch.kuna_gottailcall;
     if !ledger.recording {
         return false;

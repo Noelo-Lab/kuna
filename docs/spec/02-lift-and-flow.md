@@ -1394,7 +1394,14 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   in `halt_missing()`, so the jump is a tail call and keeps the arguments the
   caller sets, `ext(a0 + 1); // tail-call`;
 - the destination is a function a callee-first `decompile-all` decompiled
-  earlier and filed (`kuna_gottailcall.rs (callable)`).
+  earlier and filed (`kuna_gottailcall.rs (callable)`);
+- the function is a PLT stub that `pltlocal` binds to the destination
+  (`kuna_gottailcall.rs (callable)`, `kuna_pltlocal.rs (target_of)`): an image
+  linked `-z now` has the loader fill the stub's read-only slot with the
+  destination, so the table has that one entry, and following it would print
+  the destination's whole body at the stub's own address. The stub is a tail
+  call, `export_it(a0); // tail-call`, as it already was where the destination
+  stated a prototype.
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A
