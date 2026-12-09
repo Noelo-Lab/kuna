@@ -9482,9 +9482,12 @@ is refused. The
 body must store `__gr_top` into a field, as `va_start` does. Two uses stay
 allowed, because a register still holds the value when the first heritage pass
 lists every argument register as a call's trial input: the very value (the same
-varnode) the body stored into a field may be a call's input, and a top may be
-returned. A top computed again for a call is a real argument, which may read
-through it, and refuses. The fold is also refused when the stack pointer is
+varnode) the body stored into a field may be a call's input, but only above a
+general argument register that carries a `va_list` to the same call (a callee
+takes its list last; with no list before it the callee may read below the top
+as its argument, which the pass cannot rule out), and a top may be returned. A
+top computed again for a call is a real argument, which may read through it,
+and refuses. The fold is also refused when the stack pointer is
 realigned. A `va_list` handed to a callee (`vsink(tag, fmt, ap)`) is not a read
 the body does: the recovered `...` stands for what `va_start` saved, as on
 System V. The five `va_list` fields gcc's `aarch64_expand_builtin_va_start`
@@ -9507,8 +9510,10 @@ parameter. The recovered prototype holds the layout's named registers, `x0` to
 `x(n-1)` and `v0` to `v(m-1)`, even where the body never reads one, so a
 recompiling compiler, which counts the prototype's registers, rebuilds the same
 `__gr_offs` and `__vr_offs` and the save area itself; the recompile prelude
-includes `<stdarg.h>` for `va_list`. The object and the copy handed on are each
-one 32-byte frame variable (`kuna_varargsave.rs (coalesce)`), and the type pass
+includes `<stdarg.h>` for `va_list`. The object and each copy of it are each
+one 32-byte frame variable (`kuna_varargsave.rs (coalesce)`; every 32-byte run of
+copied words is one, so a list copied to two places, or a copy copied again,
+gets one per run), and the type pass
 types the op's output as the symbol already at the object, so a debug-info
 `va_list` needs no cast. The fold is refused when a store of
 `__gr_top` into a field stays outside a matched site (a shape the matcher does

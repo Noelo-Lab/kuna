@@ -90,8 +90,12 @@
 //! The body must store `__gr_top` into a field, as `va_start` does. Two uses
 //! stay allowed because a register still holds the value when the first
 //! heritage pass lists every argument register as a call's trial input: the
-//! very value the body stored into a field may be a call's input, and a top may
-//! be returned. A top computed again for a call is a real argument and refuses.
+//! very value the body stored into a field may be a call's input, but only
+//! above a general argument register that carries a `va_list` to the same call
+//! (a callee takes its list last; with no list before it the callee may read
+//! below the top as its argument, which the pass cannot rule out and so
+//! refuses), and a top may be returned. A top computed again for a call is a
+//! real argument and refuses.
 //! A `va_list` handed to a callee is not refused: the recovered `...` stands for
 //! what `va_start` saved, as on System V. Windows ARM64 spills all eight
 //! argument registers, so it is excluded with Apple. gcc moves an
@@ -289,9 +293,11 @@ fn object_type<T: crate::dtype::TypeFactory + ?Sized>(types: &T) -> Option<std::
 }
 
 /// Frame objects of a folded function: the `va_list` each `va_start` defines and
-/// the copy of it the body fills one word at a time, which is handed on as a whole.
-/// Each is one 32-byte array hint, so the C declares two 32-byte objects, not the
-/// halves `ldp`/`stp` happen to touch. A hint some other evidence locked stays.
+/// every copy of it (or of a copy) the body fills one word at a time, which is
+/// handed on as a whole. Each 32-byte run of copied words is its own object, so a
+/// list `va_copy`'d and handed on twice has three. Each is one 32-byte array hint,
+/// so the C declares 32-byte objects, not the halves `ldp`/`stp` happen to touch.
+/// A hint some other evidence locked stays.
 pub(crate) fn coalesce(
     fd: &Funcdata,
     state: &mut crate::varmap::MapState,
@@ -313,7 +319,10 @@ pub(crate) fn coalesce(
         .filter_map(|op| in_stack(fd.obank().get(op)?.get_out()?).map(|v| v.get_offset()))
         .collect();
     let mut targets: Vec<u64> = objects.clone();
-    for &at in &objects {
+    let mut next_source = 0;
+    while next_source < targets.len() {
+        let at = targets[next_source];
+        next_source += 1;
         let inside = |off: u64| space.wrap_offset(off.wrapping_sub(at)) < VA_LIST_SIZE as u64;
         let mut copies: Vec<(u64, u64)> = Vec::new();
         for op in fd.obank().iter_alive() {
@@ -324,21 +333,30 @@ pub(crate) fn coalesce(
             let (Some(src), Some(dst)) = (o.get_in(0).and_then(in_stack), o.get_out().and_then(in_stack)) else {
                 continue;
             };
-            if inside(src.get_offset()) && !inside(dst.get_offset()) && !objects.contains(&dst.get_offset()) {
+            if inside(src.get_offset()) && !inside(dst.get_offset()) && !targets.contains(&dst.get_offset()) {
                 copies.push((dst.get_offset(), dst.get_size() as u64));
             }
         }
         copies.sort_unstable();
         copies.dedup();
-        let Some(&(start, _)) = copies.first() else { continue };
-        let mut next = start;
-        let tiled = copies.iter().all(|&(off, size)| {
-            let ok = off == next;
-            next = off + size;
-            ok
-        });
-        if tiled && next == start + VA_LIST_SIZE as u64 {
-            targets.push(start);
+        let mut run: Option<(u64, u64)> = None;
+        for &(off, size) in copies.iter().chain(std::iter::once(&(u64::MAX, 0))) {
+            match run {
+                Some((start, end)) if off == end => run = Some((start, end + size)),
+                Some((start, end)) => {
+                    let len = end - start;
+                    if len % VA_LIST_SIZE as u64 == 0 {
+                        for k in 0..len / VA_LIST_SIZE as u64 {
+                            let word = start + k * VA_LIST_SIZE as u64;
+                            if !targets.contains(&word) {
+                                targets.push(word);
+                            }
+                        }
+                    }
+                    run = (off != u64::MAX).then_some((off, off + size));
+                }
+                None => run = Some((off, off + size)),
+            }
         }
     }
     for at in targets {
@@ -1214,6 +1232,26 @@ fn top_stores(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], tops: &[i64]) -> 
         .collect()
 }
 
+/// Does `call` pass a `va_list` (the address of tracked fields) in a general
+/// argument register below the one holding `top`? A callee that takes its list
+/// as the last fixed parameter (`vfprintf(f, fmt, ap)`) does not read the
+/// registers after it, so a register above the list that still holds the stored
+/// top is no argument. Without such a list the binary cannot tell a leftover
+/// from a callee that reads below the top (`peek(ap.__gr_top)`).
+fn list_passed_below(fd: &Funcdata, fr: &Frame, call: &crate::op::PcodeOp, top: VarnodeId, fields: &[(i64, i64)]) -> bool {
+    let Some(top_at) = fd.vbank().get(top).map(|v| (v.get_space().get_index(), v.get_offset())) else {
+        return false;
+    };
+    let lists = |a: i64| fields.iter().any(|&(lo, hi)| a <= lo && hi <= a + VA_LIST_SIZE);
+    (1..call.num_input()).filter_map(|i| call.get_in(i)).any(|arg| {
+        let Some(v) = fd.vbank().get(arg) else { return false };
+        v.get_space().get_index() == top_at.0
+            && v.get_offset() < top_at.1
+            && AAPCS_GP.iter().any(|n| register(fd, n).is_some_and(|r| is_reg(fd, arg, &r)))
+            && fr.values.get(&arg).is_some_and(|f| f.single().is_some_and(&lists))
+    })
+}
+
 /// Does the body read the AAPCS64 save areas itself? A load overlapping a
 /// saved slot does, and so does a pointer into a saved slot or at an area's
 /// top (`tops`: `__gr_top`, the entry stack pointer, and `__vr_top`) put to
@@ -1227,9 +1265,12 @@ fn top_stores(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], tops: &[i64]) -> 
 /// `va_copy`), so the bytes from that address up to the next save slot or field
 /// become fields. The body must store
 /// `__gr_top` into a field, as `va_start` does. A call may take the very value
-/// (the same varnode) the body stored into a field, as a register that still
+/// (the same varnode) the body stored into a field as a register that still
 /// holds it (the first heritage pass lists every argument register as a trial
-/// input); a top computed for the call is a real argument and refuses. A
+/// input), but only above a general argument register that carries a `va_list`
+/// to the same call ([`list_passed_below`]); otherwise the callee may read below
+/// it as a real argument, and the fold refuses. A top computed for the call is a
+/// real argument and refuses. A
 /// return may take a top, which it does not read through. A realigned stack
 /// pointer refuses the fold, as for System V.
 fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i64)], tops: &[i64]) -> bool {
@@ -1332,7 +1373,9 @@ fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i
             {
                 return true;
             }
-            (OpCode::CPUI_CALL | OpCode::CPUI_CALLIND, 1..) if stored.iter().any(|&(s, _, _)| s == vn) => {
+            (OpCode::CPUI_CALL | OpCode::CPUI_CALLIND, 1..)
+                if stored.iter().any(|&(s, _, _)| s == vn) && list_passed_below(fd, fr, o, vn, &fields) =>
+            {
                 continue;
             }
             (OpCode::CPUI_RETURN, 1..) if offsets.single().is_some_and(|t| tops.contains(&t)) => continue,

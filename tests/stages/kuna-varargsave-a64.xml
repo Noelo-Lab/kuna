@@ -50,6 +50,17 @@
       long ctxcopy32(int n, ...) out_init(&o, &ap), then va_arg(o.ap, long): the
                                  copy lies 32 bytes into o, past the first
                                  32 bytes at the address the helper receives
+      long rawtop2(int n, ...)   (separate chunk at 0x100700, gcc 14.2 -O2
+                                 -fno-inline) peek(ap.__gr_top), then
+                                 vsink(n, "", ap): the register that holds the
+                                 stored __gr_top is peek's argument, and no
+                                 va_list goes to the call before it
+      int twosink(int tag, const char *fmt, ...)   (separate chunk at 0x2c0,
+                                 gcc 14.2 -O2 -fno-stack-protector, linked
+                                 with sink2 = vsink returning
+                                 tag + fmt[0] + va_arg(ap, int) at 0x280, both
+                                 bl patched to it) va_copy(aq, ap), sink2(tag,
+                                 fmt, ap), then sink2(tag + 1, fmt, aq)
     #1-#3 prove the fold (report and scaled print `...` after their named
     parameters, and pass them on); #10 calls the folded report with an unnamed
     argument; #4-#7, #9 and #11-#14 are the refused controls: a body that reads
@@ -83,6 +94,18 @@
     16-byte object with the copy reading two unwritten locals made a recompiled
     va_start overflow it. #3 pins the decayed copy, and #3b the option-off
     report, which passes the address of its hand-built list.
+    #20 and #21 cover the two shapes a review found. A list handed on twice
+    (twosink) is copied to two frame objects, ap to the call's temporary and to
+    aq, and the temporary again from aq: each 32-byte run of copied words is its
+    own variable, so both calls get a copy that holds the list (#20), and #18/#19
+    count its three arrays and word copies. rawtop2 passes the stored __gr_top
+    to a helper that reads the slot below it (#21, x7 is a parameter again). gcc
+    stores the top with an `stp`, so the register the helper gets is a copy and
+    not the stored value, and the older rule refused it too; the exemption for
+    a leftover register that holds a stored top (libtiff's x3 holding
+    __vr_top above the list in x2, which #17 keeps folded) now needs a
+    register below it that carries a va_list to the same call, which no gcc
+    output reaches the other way.
 -->
 <bytechunk space="ram" offset="0x100000">
 ff0304d1e00f00b9e16700f9e26b00f9e36f00f9e47300f9e57700f9e67b00f9
@@ -153,6 +176,24 @@ e1030d29e10315aae00314aae08742ad400400ad80003fd6000300d0009c47f9
 e1030d29530000b4732a42f9e3c30091e08742ade20315aae10314aae00313aa
 600400ad80003fd6f35341a9f51340f9fd7bd2a8c0035fd6
 </bytechunk>
+<bytechunk space="ram" offset="0x280">
+431840b921004039440040f92100000b8300f837800040b92000000bc0035fd6
+7f1c00318affff54440440f984c0238b800040b92000000bc0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x2c0">
+fd7baca9e9058012e80f8012fd030091ea430491eb030591eb2f05a9ea3300f9
+e9230d29f35301a9f4c30191f3c30091feff42adf55b02a9f503002ae20f11a9
+f60301aae20313aae49300f9fe0f803de08704ade28f05ade49706ade69f07ad
+9e7e00adff13803de59b12a9e79f00f9d4ffff979e7e40ade203002ae10316aa
+f403022aa0060011e20313aafeff01adccffff978002000bf35341a9f55b42a9
+fd7bd4a8c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x100700">
+fd7baea9e9068012e80f8012ea830391fd030091f35301a9f403002ae0830491
+e00304a9ea2b00f9e9230b29e00703ade20f04ade41705ade61f06ade18b0ea9
+e3930fa9e59b10a9e78f00f969ffff97fe7f42adf30300aae2830091e003142a
+0100009021000091fe7f01ad59feff9760c2208bf35341a9fd7bd2a8c0035fd6
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="first0"/>
 <symbol space="ram" offset="0x1000d0" name="vsink"/>
 <symbol space="ram" offset="0x1000e4" name="report"/>
@@ -172,6 +213,9 @@ e1030d29530000b4732a42f9e3c30091e08742ade20315aae10314aae00313aa
 <symbol space="ram" offset="0x7cc" name="tagged"/>
 <symbol space="ram" offset="0x580" name="vsinkt"/>
 <symbol space="ram" offset="0x1cfc0" name="TIFFErrorExtR"/>
+<symbol space="ram" offset="0x100700" name="rawtop2"/>
+<symbol space="ram" offset="0x280" name="sink2"/>
+<symbol space="ram" offset="0x2c0" name="twosink"/>
 </binaryimage>
 <script>
   <com>lo fu report</com>
@@ -216,13 +260,19 @@ e1030d29530000b4732a42f9e3c30091e08742ade20315aae10314aae00313aa
   <com>lo fu TIFFErrorExtR</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu rawtop2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twosink</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option varargsave off</com>
   <com>lo fu report</com>
   <com>decompile</com>
   <com>print C</com>
 </script>
 <stringmatch name="varargsave-a64 #1: report is variadic after its two named parameters" min="1" max="1">report\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
-<stringmatch name="varargsave-a64 #15: report, scaled and tagged start their va_list with va_start after their last named parameter, no other function does" min="3" max="3">va_start\(\*\(va_list \*\)[^,]+,a1\);</stringmatch>
+<stringmatch name="varargsave-a64 #15: report, scaled, tagged and twosink start their va_list with va_start after their last named parameter, no other function does" min="4" max="4">va_start\(\*\(va_list \*\)[^,]+,a1\);</stringmatch>
 <stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #3: report and scaled pass their named parameters and their 32-byte va_list copy on" min="2" max="2">vsink\([^,]*a0,a1,v[0-9]+\);</stringmatch>
 <stringmatch name="varargsave-a64 #3b: with the option off report passes the address of its hand-built va_list" min="1" max="1">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
@@ -239,6 +289,8 @@ e1030d29530000b4732a42f9e3c30091e08742ade20315aae10314aae00313aa
 <stringmatch name="varargsave-a64 #14: ctxcopy32's va_copy lands 32 bytes into the object a helper receives and it is not folded" min="1" max="1">ctxcopy32\([^.)]*a15\)</stringmatch>
 <stringmatch name="varargsave-a64 #16: tagged names its unused second parameter, so a recompiled va_start rebuilds the layout's __gr_offs" min="1" max="1">tagged\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #17: TIFFErrorExtR starts its va_list after an early branch, and each of its three sites prints va_start after its last named parameter" min="3" max="3">va_start\(\*\(va_list \*\)[^,]+,a2\);</stringmatch>
-<stringmatch name="varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, TIFFErrorExtR)" min="8" max="8">uint8 v[0-9]+ \[4\];</stringmatch>
-<stringmatch name="varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes" min="6" max="6">v[0-9]+\[3\] = v[0-9]+\[3\];</stringmatch>
+<stringmatch name="varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, TIFFErrorExtR, twosink: three)" min="11" max="11">uint8 v[0-9]+ \[4\];</stringmatch>
+<stringmatch name="varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes" min="9" max="9">v[0-9]+\[3\] = v[0-9]+\[3\];</stringmatch>
+<stringmatch name="varargsave-a64 #20: twosink hands both of its calls a decayed 32-byte copy, each refilled from the list or its va_copy" min="2" max="2">sink2\([^,]*,a1,v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #21: rawtop2 passes the stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop2\([^.)]*a7\)</stringmatch>
 </decompilertest>
