@@ -626,11 +626,17 @@ pub struct Aarch64PltPrefix {
 pub fn aarch64_plt_prefix(entry: u64, word: impl Fn(u64) -> Option<u32>) -> Option<Aarch64PltPrefix> {
     const BTI_C: u32 = 0xd503_245f;
     let adrp_at = if word(entry)? == BTI_C { entry.checked_add(4)? } else { entry };
-    let slot = aarch64_slot(adrp_at, word(adrp_at)?, word(adrp_at.checked_add(4)?)?)?;
+    let slot = aarch64_slot_words(adrp_at, word(adrp_at)?, word(adrp_at.checked_add(4)?)?)?;
     Some(Aarch64PltPrefix { slot, next: adrp_at.checked_add(8)? })
 }
 
-fn aarch64_slot(adrp_addr: u64, adrp: u32, ldr: u32) -> Option<u64> {
+fn aarch64_slot(adrp_addr: u64, bytes: &[u8]) -> Option<u64> {
+    let adrp = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+    let ldr = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    aarch64_slot_words(adrp_addr, adrp, ldr)
+}
+
+fn aarch64_slot_words(adrp_addr: u64, adrp: u32, ldr: u32) -> Option<u64> {
     // adrp Xd, imm: op=1 (bit31), bits[28:24]=10000; immlo=bits[30:29],
     // immhi=bits[23:5], Rd=bits[4:0].
     let is_adrp = (adrp >> 31) & 1 == 1 && (adrp >> 24) & 0x1f == 0b1_0000;
