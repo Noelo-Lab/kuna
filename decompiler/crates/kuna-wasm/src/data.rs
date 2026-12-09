@@ -37,21 +37,14 @@ impl Item {
     }
 }
 
-/// The global scope's whole data symbols in the default data space, by
-/// address: the labels the program's symbol table, debug info and the
-/// session's `data` directives give.
+/// The global scope's whole data symbols in the default data space, with
+/// those of the namespaces below it, by address: the labels the program's
+/// symbol table, debug info and the session's `data` directives give.
 fn items(prog: &ConsoleProgram) -> Vec<Item> {
-    use kuna_decomp::dtype::type_metatype::TYPE_CODE;
-    let arch = prog.arch();
-    let (Some(scope), Some(space)) = (arch.symboltab.get_global_scope(), arch.manage().get_default_data_space()) else {
-        return Vec::new();
-    };
-    let mut out: Vec<Item> = arch
-        .symboltab
-        .scope_space_symbol_specs(scope, space.get_index() as usize)
+    let mut out: Vec<Item> = prog
+        .global_data_symbol_specs()
         .into_iter()
-        .filter(|(_, ct, _, _)| ct.get_metatype() != TYPE_CODE)
-        .map(|(name, ty, addr, _)| Item { name, address: addr.get_offset(), ty })
+        .map(|(name, ty, addr)| Item { name, address: addr.get_offset(), ty })
         .collect();
     out.sort_by(|a, b| a.address.cmp(&b.address).then_with(|| b.ty.get_size().cmp(&a.ty.get_size())));
     out

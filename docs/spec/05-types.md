@@ -3865,6 +3865,110 @@ outranks it. A bit pattern such as `0xdeadbeef` names no sign and stays
 unsigned. MIPS64 and RISC-V take no vote: a zero-extended `0xffffffff` in their
 registers is no 32-bit value at all.
 
+### A frame object's element type stays on pointers into it (`kuna_framepointee.rs`)
+
+`propagateAcrossCompare` hands a pointer type from one side of a compare to
+the other unchanged, and `propagateAddIn2Out` hands a pointer's element type
+to an address computed from it. Since stack buffers are typed by their
+accesses (chapter [03](03-ssa-and-simplification.md)), two compiler shapes
+carry a local buffer's element type to storage the buffer does not describe.
+MSVC's vectorizer checks before a loop that a parameter's range does not
+overlap a local buffer, `&out[n-1] < &buf[0] || &buf[n-1] < out`. The
+buffer's `unsigned int *` crosses those compares into `out`, and the next
+check (`out` against `in`) carries it into `in`. libcrypto's
+`chacha20_poly1305_tls_cipher` prints `unsigned int *` for its
+`unsigned char *out` and `in`. gcc's `alloca` rounds the stack pointer down
+by the block's size, and the frame fold writes the block as the address of
+the frame object at the rounded stack pointer plus the negated size,
+`&tag[-size]`. glibc's `__wcsxfrm_l` then declares its `int32_t *idxarr` with
+the `unsigned char` of a 12-byte local, and compares pass that on to `n` and
+the return.
+
+Option `framepointee` (default on) treats a frame like upstream's
+structure. For a pointer into the middle of a structure, upstream already
+hands back only `unknown1 *` across a compare, because the two sides are
+likely different types and the other side can get its type elsewhere.
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_framepointee.rs (compare_crosses_frame)`
+makes the edge from a frame address to the other side of a compare do the
+same under three conditions.
+
+1. The edge's source is surely a frame address
+   (`kuna_framepointee.rs (frame_address)`): the stack pointer moved by
+   copies, casts, constant offsets, indexes and alignment masks, or a join
+   every input of which is one. A difference of two addresses is a length,
+   not an address.
+2. The other side never is one
+   (`kuna_framepointee.rs (never_frame_address)`): it is computed only from
+   constants, function inputs, loads from such addresses and calls given only
+   such values. That walk visits at most 64 Varnodes, and a walk that runs out
+   counts as "maybe".
+3. The other side is not read as an array of the frame object's element,
+   and some access through it does not fit that element
+   (`kuna_framepointee.rs (accesses_misfit)`). The walk starts at the other
+   side and at the function inputs it is computed from without a load, and
+   follows copies, joins, offsets, indexes and byte indexes breadth first, for
+   at most 1024 Varnodes. It needs a load or store that is not a whole number
+   of elements. It finds none if some load or store is one element at an
+   address those inputs move by whole elements
+   (`kuna_framepointee.rs (element_aligned)`): by a constant multiple, by an
+   index scaled by the element size, or along a cursor stepped so. A counter
+   already in bytes does not count, because that is how a loop walks a byte
+   buffer a word at a time.
+
+The edge in the other direction, from the other side to the frame address,
+passes types as upstream does, so a frame buffer compared with a parameter
+keeps its own element type.
+
+The walks read only the data-flow graph, which one `ActionInferTypes` run
+does not change, so their answers are kept until the run ends
+(`kuna_framepointee.rs (memo_run)`).
+
+A compare against a constant, one where either side is only sometimes in the
+frame, and one whose other side reads and writes whole elements passes types
+as before. A C++ string's data pointer, which is its local buffer or a heap
+block, keeps meeting that buffer as upstream does, and scrypt's
+`uint32_t *inout`, which reads and writes the same words as its local
+`uint32_t x[16]`, keeps `unsigned int *`. An `int *dst` read as `dst[i]` and
+copied by an inlined byte `memmove` when it overlaps a local `int tmp[32]`
+keeps `int *` from that buffer; the byte copy alone does not make it a byte
+pointer. Only edges between the compare's inputs change, so the boolean
+output keeps its type. The parameter becomes a byte pointer of unknown sign,
+which the printer spells `char *`, unless its own accesses say more.
+
+The two sides of such a compare then have different pointer types, and C's
+`<` and `<=` take pointers to compatible types only. Upstream's cast for an
+unsigned compare looks at the integer the p-code compares, so it adds none.
+With the option on, `kuna_framepointee.rs (compare_cast)` casts the frame
+side of such an ordered compare to the other side's pointer type, as in
+`&out[n - 1] < (char *)ctr`. Other compares print as before.
+
+Condition 1 keeps a byte pointer out of counts. In i386 glibc 2.27's
+`printf_positional` the spilled length `workend - string` meets the loop
+counter in a compare, and the counter reaches the `int done` count and the
+return through a reused spill slot. A byte pointer absorbs any sum, so
+treating that length as a frame address printed `done` as `char *`.
+
+An `INT_ADD` or `PTRADD` whose base is surely a frame address and whose other
+term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum of
+those) computes an alloca block below the object the base names.
+`kuna_framepointee.rs (below_frame_object)` makes that edge pass a bare
+pointer when some load through the block, or some store of a computed value,
+is not one of the object's elements (`accesses_misfit` in its exact mode).
+The block then takes the type its own stores give it (`int *idxarr`), and a
+block nothing else types stays a byte pointer. A block whose accesses are the
+object's elements, or only stores of constants such as the name MinGW's
+`__shmem_grab` builds in a `char` block, keeps the object's type, so its
+string stores still print as `strncpy`. Without that test a byte pointer,
+which absorbs any sum, turned an integer local of i386 glibc 2.27's
+`strtof128_l` internals into `char *`. Passing no type at all would leave a
+block nothing else types an integer, as in MinGW's
+`_pei386_runtime_relocator`.
+A negated `x & c` with `c` below 0x1000 is an alignment slop, not a size
+(`kuna_framepointee.rs (alignment_slop)`): rounding a buffer's address down
+to 64 bytes keeps the buffer's type. An address that a positive offset moves
+within or past an object keeps the object's type, as before. `option
+framepointee off` restores upstream's propagation exactly.
+
 ## 5.3 Ranges & consume bits
 
 The rest of the S5 fact fabric (the framing derives from the study in

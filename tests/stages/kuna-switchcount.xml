@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: the Listing walk reads a `jae`-checked jump table as
+    the cases its range check admits.
+
+    Issue:      kuna #1824 - `cmp $4; jae default` was read as five cases, so
+                the routine the word after the table names became a case
+                body and was not listed.
+    Stage:      P1 code/data partition - the Listing walk's computed-jump
+                successors (`listing/kuna_switchtable.rs`).
+    P0 assert:  none (always on).
+
+    The XML wrapper only provides the harness architecture.  The pass clears
+    it and loads `switchcount_x86_64` (source `switchcount_x86_64.s` beside
+    it): `_start` calls `abs_ja` (`cmp $3; ja`), `abs_open` (no range check),
+    `abs_jae` (`cmp $4; jae`), all three jumping through an absolute table the
+    instruction names, and `rel_jae` (`cmp $4; jae` ahead of a relative table).
+    Every case body calls a routine with no symbol, at 0x1000d0 to 0x1001c0.
+    The word after `abs_jae`'s table names `lone_ae` at 0x1001d0, and the
+    fifth word of `rel_jae`'s names `lone_re` at 0x1001e0: routines with no
+    symbol that nothing reaches.  Before the fix both `jae` tables were read as
+    five cases, so neither routine was listed.  The walk's reference rows for
+    the operand-named tables are checked by `switchextent_cli.rs`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/switchcount_x86_64</com>
+  <com>mode aggressive</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-SWITCHCOUNT #1: the routine the fifth word of the relative jae table names is listed" min="1" max="1">0x1001e0 sub_1001e0</stringmatch>
+<stringmatch name="KUNA-SWITCHCOUNT #2: the routine the word after the absolute jae table names is listed" min="1" max="1">0x1001d0 sub_1001d0</stringmatch>
+<stringmatch name="KUNA-SWITCHCOUNT #3: every case body's callee is a function" min="16" max="16">0x100(0[d-f]|1[0-9a-c])0 sub_100(0[d-f]|1[0-9a-c])0</stringmatch>
+<stringmatch name="KUNA-SWITCHCOUNT #4: no case body is a function" min="0" max="0">sub_1000[2-9a-c][0-9a-f]</stringmatch>
+</decompilertest>
