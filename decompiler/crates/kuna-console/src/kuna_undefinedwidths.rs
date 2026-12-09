@@ -8,14 +8,18 @@
 //! unit did not compile. Each such width becomes a struct holding exactly that
 //! many bytes, the spelling the prelude already uses for `undefined32`.
 //!
-//! The scan reads tokens, not C: [`uses`] takes a word `undefinedN` for a type
-//! when what surrounds it is where a type goes (see there), so a width the
-//! printer never emitted is not declared, and one in an odd position can still
-//! be. [`uses_kinds`] also records whether a use has a declarator after it, so
-//! the caller can tell a bare value (`consume(undefined9)`) from a type. The
-//! caller removes what the scan cannot see: the typedef names already
-//! declared, and the enumerators of the type block ([`enumerators`]), since an
-//! enumerator and a typedef share C's ordinary-identifier namespace.
+//! The scan reads tokens, not C, so what it finds is evidence, not a resolved
+//! type. [`uses`] collects every word `undefinedN` that stands where a type
+//! could go (see there): a width the printer never emitted is not declared,
+//! and a value spelled like a width can still be collected, which is why a
+//! collected width gets its typedef unless the header declares an object of
+//! that name. [`uses_kinds`] also records, per width, whether some use is one
+//! that C's grammar admits only as a type ([`Context`] says which uses those
+//! are). Only that flag overrides an object of the same name, and where it does
+//! the caller refuses the export rather than declare both. The caller removes
+//! what the scan cannot see: the typedef names already declared, and the
+//! enumerators of the type block ([`enumerators`]), since an enumerator and a
+//! typedef share C's ordinary-identifier namespace.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -38,15 +42,18 @@ const QUALIFIERS: [&str; 10] = [
     "__extension__",
 ];
 
-/// `text` with its comments, string literals and character literals blanked,
-/// newlines kept, so a word in one is not read as code.
+/// `text` with its comments, string literals and character literals blanked, so
+/// a word in one is not read as code. A block comment or literal becomes one
+/// space followed by the newlines it held, and a line comment keeps its
+/// terminating newline, so every newline of `text` is kept.
 pub(crate) fn code_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.find("*/").map_or("", |i| &after[i + 2..]);
-            out.push(' ');
+            let end = after.find("*/").map_or(after.len(), |i| i + 2);
+            blank(&mut out, &after[..end]);
+            rest = &after[end..];
         } else if rest.starts_with("//") {
             rest = rest.find('\n').map_or("", |i| &rest[i..]);
         } else if c == '"' || c == '\'' {
@@ -60,8 +67,8 @@ pub(crate) fn code_text(text: &str) -> String {
                     break;
                 }
             }
+            blank(&mut out, &rest[..end]);
             rest = &rest[end..];
-            out.push(' ');
         } else {
             out.push(c);
             rest = &rest[c.len_utf8()..];
@@ -70,41 +77,84 @@ pub(crate) fn code_text(text: &str) -> String {
     out
 }
 
-/// The widths of the words in `text` that stand where a type does: not a call
+/// One space for a blanked span, then the newlines it held.
+fn blank(out: &mut String, span: &str) {
+    out.push(' ');
+    out.extend(span.chars().filter(|&c| c == '\n'));
+}
+
+/// The widths of the words in `text` that stand where a type could go: not a call
 /// or function name (`undefined9(`), not a member (`x.undefined9`,
 /// `p->undefined9`), not assigned (`undefined9 = 0`), and not a declarator
 /// (`int undefined9;`, `char *undefined9`): a type follows the start of the
 /// text, `;`, `{`, `}`, `(`, `,` or a qualifier such as `extern`, past any
-/// `__attribute__((...))` group.
+/// `__attribute__((...))` group. This is a candidate set: `consume(undefined9)`
+/// and `consume(undefined9 * scale)` are collected too, being as good as a type
+/// to the token scan.
 pub(crate) fn uses(text: &str) -> BTreeSet<u32> {
-    uses_kinds(text, &mut BTreeMap::new())
+    uses_kinds(text, &mut BTreeMap::new(), Context::Body)
 }
 
-/// As [`uses`], recording for each width whether some use has a declarator
-/// after it (`undefined9 x`, `undefined9 *p`, `undefined9 (*f)`), which only a
-/// type has. A use with none, such as `consume(undefined9)`, may be the value
-/// of a function or global of that name.
-pub(crate) fn uses_kinds(text: &str, kinds: &mut BTreeMap<u32, bool>) -> BTreeSet<u32> {
+/// What kind of text is scanned, which decides what proves a type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Context {
+    /// Declarations only: prototypes, call declarations, the type block, the
+    /// globals. A word at a type position followed by a declarator or by `)`
+    /// is a type, since no expression grows there.
+    Declaration,
+    /// A function body, where `a * b` and `f(a (*p))` are expressions too.
+    Body,
+}
+
+/// As [`uses`], recording for each width whether some use is certainly a type:
+/// the grammar admits nothing else there. In a [`Context::Declaration`] text
+/// that is a declarator after the word (`undefined9 x`, `undefined9 *p`,
+/// `undefined9 (*f)`). In a [`Context::Body`] text it is only a use that no
+/// expression can spell: a qualifier before it (`const undefined9 *p`), an
+/// identifier right after it (`undefined9 x;`), or stars closed by `)` or `,`
+/// (`(undefined9 *)p`). A use with none of these, such as `consume(undefined9)`
+/// or `consume(undefined9 * scale)`, is unresolved: a type, or the value of a
+/// function or global of that name multiplied. The flag is an or over every
+/// use of the width in the text so far.
+pub(crate) fn uses_kinds(
+    text: &str,
+    kinds: &mut BTreeMap<u32, bool>,
+    context: Context,
+) -> BTreeSet<u32> {
     let code = code_text(text);
     let mut out = BTreeSet::new();
     for (start, word) in words(&code) {
-        let Some(width) = width_of(word) else { continue };
+        let Some(width) = width_of(word) else {
+            continue;
+        };
         let end = start + word.len();
         let after = &code[end..];
         let mut before = code[..start].trim_end();
-        while let Some(head) = before.ends_with(')').then(|| before_attribute(before)).flatten() {
+        while let Some(head) = before
+            .ends_with(')')
+            .then(|| before_attribute(before))
+            .flatten()
+        {
             before = head;
         }
         let next = after.trim_start().chars().next();
+        let qualified = before.chars().next_back().is_some_and(word_char)
+            && QUALIFIERS.contains(&last_word(before));
         let after_type = match before.chars().next_back() {
             None | Some(';' | '{' | '}' | '(' | ',') => true,
-            Some(c) if word_char(c) => QUALIFIERS.contains(&last_word(before)),
-            Some(_) => false,
+            Some(_) => qualified,
         };
         if after_type && !after.starts_with('(') && !matches!(next, Some('=' | '}')) {
             out.insert(width);
-            let declarator = next.is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '*' | '('));
-            *kinds.entry(width).or_insert(false) |= declarator;
+            let adjacent = next.is_some_and(|c| word_char(c) && !c.is_ascii_digit());
+            let declarator = adjacent || matches!(next, Some('*' | '('));
+            let stars = after.trim_start_matches(|c: char| c == '*' || c.is_whitespace());
+            let closed = after.trim_start().starts_with('*') && stars.starts_with([')', ',']);
+            let certain = match context {
+                Context::Declaration => declarator,
+                Context::Body => qualified || adjacent || closed,
+            };
+            *kinds.entry(width).or_insert(false) |= certain;
         }
     }
     out
@@ -136,10 +186,15 @@ pub(crate) fn enumerators(types: &str) -> BTreeSet<String> {
         if let Some((_, tag)) = words(rest).next().filter(|&(at, _)| at == 0) {
             rest = rest[tag.len()..].trim_start();
         }
-        let Some(body) = rest.strip_prefix('{') else { continue };
+        let Some(body) = rest.strip_prefix('{') else {
+            continue;
+        };
         let body = &body[..body.find('}').unwrap_or(body.len())];
         let (mut depth, mut member) = (0_i32, 0);
-        for (i, c) in body.char_indices().chain(std::iter::once((body.len(), ','))) {
+        for (i, c) in body
+            .char_indices()
+            .chain(std::iter::once((body.len(), ',')))
+        {
             match c {
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
@@ -179,7 +234,11 @@ pub(crate) fn missing(
 pub(crate) fn typedefs(widths: &BTreeSet<u32>) -> String {
     let mut out = String::new();
     for width in widths {
-        let _ = writeln!(out, "typedef struct {{ unsigned char b[{width}]; }} {};", name(*width));
+        let _ = writeln!(
+            out,
+            "typedef struct {{ unsigned char b[{width}]; }} {};",
+            name(*width)
+        );
     }
     out
 }
@@ -189,11 +248,16 @@ fn width_of(word: &str) -> Option<u32> {
     if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok().filter(|width| (1..=WIDEST).contains(width))
+    digits
+        .parse()
+        .ok()
+        .filter(|width| (1..=WIDEST).contains(width))
 }
 
+/// An identifier character. A non-ASCII character is one, as a C11 compiler
+/// reads `café_t`, so every non-word character is ASCII and one byte wide.
 fn word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()
 }
 
 fn last_word(text: &str) -> &str {
@@ -209,7 +273,9 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     std::iter::from_fn(move || {
         while at < bytes.len() {
             let start = at;
-            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+            while at < bytes.len()
+                && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' || !bytes[at].is_ascii())
+            {
                 at += 1;
             }
             if at == start {
@@ -226,7 +292,7 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{code_text, enumerators, missing, typedefs, uses, uses_kinds};
+    use super::{code_text, enumerators, missing, typedefs, uses, uses_kinds, Context};
 
     fn set(widths: &[u32]) -> BTreeSet<u32> {
         widths.iter().copied().collect()
@@ -276,28 +342,89 @@ mod tests {
     }
 
     #[test]
-    fn only_a_use_with_a_declarator_is_certainly_a_type() {
-        let kinds = |text: &str| {
+    fn only_a_use_the_grammar_gives_a_type_is_certain() {
+        let kinds = |text: &str, context| {
             let mut kinds = std::collections::BTreeMap::new();
-            uses_kinds(text, &mut kinds);
+            uses_kinds(text, &mut kinds, context);
             kinds
         };
-        for text in ["consume(undefined9);", "if (undefined9 != 0) {}", "f(a, undefined9);", "n = sizeof(undefined9);"] {
-            assert!(!kinds(text)[&9], "{text}");
+        for text in [
+            "consume(undefined9);",
+            "consume(undefined9 * scale);",
+            "f(a, undefined9 * b);",
+            "{ undefined9 * scale; }",
+            "if (undefined9 != 0) {}",
+            "n = sizeof(undefined9);",
+            "g(undefined9 (*p));",
+        ] {
+            assert!(!kinds(text, Context::Body)[&9], "{text}");
         }
-        for text in ["undefined9 x;", "extern undefined9 *p;", "void f(undefined9 (*cb)(void));", "x = (undefined9 *)p;"] {
-            assert!(kinds(text)[&9], "{text}");
+        for text in [
+            "undefined9 x;",
+            "const undefined9 *p;",
+            "extern undefined9 (*cb)(void);",
+            "x = (undefined9 *)p;",
+            "n = sizeof(undefined9 * *);",
+        ] {
+            assert!(kinds(text, Context::Body)[&9], "{text}");
         }
+        for text in [
+            "void f(undefined9 * scale);",
+            "extern undefined9 *p;",
+            "void f(undefined9 (*cb)(void));",
+            "undefined9 x;",
+        ] {
+            assert!(kinds(text, Context::Declaration)[&9], "{text}");
+        }
+        assert!(!kinds("void f(undefined9);", Context::Declaration)[&9]);
     }
 
     #[test]
-    fn literals_and_comments_are_blanked_and_newlines_stay() {
-        assert_eq!(code_text("a /* x\ny */ b // c\nd \"e\\\"f\" 'g'"), "a   b \nd    ");
+    fn literals_and_comments_are_blanked_and_every_newline_stays() {
+        let text = "a /* x\ny */ b // c\nd \"e\\\"f\" 'g' \"h\ni";
+        assert_eq!(code_text(text), "a  \n b \nd      \ni");
+        assert_eq!(
+            code_text(text).matches('\n').count(),
+            text.matches('\n').count()
+        );
+    }
+
+    #[test]
+    fn a_non_ascii_identifier_or_string_is_no_panic_and_no_width() {
+        for text in [
+            "void sample(café_t undefined9);",
+            "void sample(café_t undefined9, undefined3 f);",
+            "typedef int café_t; éundefined9 x; undefined9é y; \"é undefined9\"; // é undefined9",
+            "undefined9 naïve;",
+        ] {
+            let found = uses(text);
+            assert_eq!(
+                found.contains(&9),
+                text.starts_with("undefined9"),
+                "{text}: {found:?}"
+            );
+        }
+        assert_eq!(
+            uses("void sample(café_t undefined9, undefined3 f);"),
+            set(&[3])
+        );
+        assert_eq!(super::last_word("(café_t"), "café_t");
+    }
+
+    #[test]
+    fn a_4097_byte_width_is_emitted() {
+        let used = uses("extern undefined4097 buffer;");
+        let none = BTreeSet::new();
+        assert_eq!(
+            typedefs(&missing(&used, &none, &none)),
+            "typedef struct { unsigned char b[4097]; } undefined4097;\n"
+        );
     }
 
     #[test]
     fn enumerators_are_read_from_every_enum_body() {
-        let types = "typedef enum state {\n  idle = 0,\n  undefined9 = (1 << 2),\n  done\n} state;\n\
+        let types =
+            "typedef enum state {\n  idle = 0,\n  undefined9 = (1 << 2),\n  done\n} state;\n\
                      enum { a, b = f(1, 2) };\nenum tag;\nstruct s { int enum_like; };\n";
         let names: Vec<String> = enumerators(types).into_iter().collect();
         assert_eq!(names, ["a", "b", "done", "idle", "undefined9"]);
@@ -309,6 +436,9 @@ mod tests {
         let enumerated: BTreeSet<String> = ["undefined10".to_string()].into();
         let used = set(&[9, 10, 12]);
         let missing = missing(&used, &declared, &enumerated);
-        assert_eq!(typedefs(&missing), "typedef struct { unsigned char b[9]; } undefined9;\n");
+        assert_eq!(
+            typedefs(&missing),
+            "typedef struct { unsigned char b[9]; } undefined9;\n"
+        );
     }
 }

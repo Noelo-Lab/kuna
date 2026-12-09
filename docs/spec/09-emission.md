@@ -4720,25 +4720,39 @@ not, and `undefined32` as a byte-array struct. Any other width a project
 names (a 9-byte global's `undefined9`) is defined by the header right after
 the prelude as a byte-array struct of that width
 (`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`). The
-scan reads tokens, not C: a word `undefinedN` counts when it stands where a
-type goes (it starts the text or follows `;`, `{`, `}`, `(`, `,` or a
-qualifier such as `extern`, past any `__attribute__((...))` group), and not when `(` follows it, a member access
+scan reads tokens, not C, so it yields evidence, not a resolved type: a word
+`undefinedN` is a candidate when it stands where a type could go (it starts the
+text or follows `;`, `{`, `}`, `(`, `,` or a qualifier such as `extern`, past any
+`__attribute__((...))` group), and not when `(` follows it, a member access
 precedes it, `=` or `}` follows it, or a declarator position holds it
-(`int undefined9;`, `char *undefined9`). Comments and literals are not read.
-It reads the types, globals, prototypes, bodies, call declarations and
-variables, and a streamed export keeps a released body's widths in
-`GlobalAliasNames`, apart from the words it keeps for alias checks. A width gets
+(`int undefined9;`, `char *undefined9`). Comments and literals are not read
+(each becomes one space and the newlines it held), and a non-ASCII character is
+an identifier character. Each candidate width also carries a flag: some use is
+one C's grammar gives only to a type. In prototypes, call declarations, the
+type block and the globals, a declarator after the word is that; in a body, only
+a qualifier before it, an identifier right after it, or stars closed by `)` or
+`,` (`(undefined9 *)p`) is, so `consume(undefined9)` and `consume(undefined9 *
+scale)` stay candidates. Each function's own text is scanned once, by the
+observer (`GlobalAliasNames::observe`, which a streamed export fills before it
+releases a body); the header scans only the type block and globals it composes
+and any record the observer never saw. A width gets
 no typedef where a typedef in the prelude or the type block declares that name
 (read from the declarations, statement by statement, so a record member named
 `undefined9` does not count, a multi-line enum typedef does, and
-`typedef unsigned char undefined9[9];` does), where every use is bare (no declarator follows it, as in `consume(undefined9)`)
-and the header declares a function or object of that name (a prototype, a call
-declaration or an `extern` line; an omitted global declares nothing), where an
-enumerator of the type
-block has that name, where it has a leading zero, or where it is wider than an
-`int4`, the widest size a datatype holds. A width typedef is a type name like
-any other: a function of that spelling gets the treatment `stat`'s does, its
-prototype omitted and reported. The
+`typedef unsigned char undefined9[9];` does), where it is only a candidate (the
+flag is clear) and the header emits a function or object of that name: a
+prototype that is kept, a call target declared once (several signatures for a
+name emit only a comment, which declares nothing), or an `extern` line or string
+view `#define` of a global (a comment beside the line is not read; an omitted
+global declares nothing), where an enumerator of the type block has that name,
+where it has a leading zero, or where it is wider than an `int4`, the widest size
+a datatype holds. A width typedef is a type name like any other: a function of
+that spelling gets the treatment `stat`'s does, its prototype omitted and
+reported. A width the flag proves a type, whose name an emitted global object
+also has, fails the export with a stated reason: the global's uses are already
+written into the bodies (a streamed export has released them), so the header
+cannot rename it, and a typedef beside it would not compile.
+The
 non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the

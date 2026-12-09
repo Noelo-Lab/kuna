@@ -1437,7 +1437,7 @@ fn declarator_name(decl: &str) -> String {
         let name: String = text
             .chars()
             .rev()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii())
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -1633,40 +1633,76 @@ pub fn build_header_with_names(
     validate_callwide_header(prelude, types, results.iter())?;
     let globals = global_declarations(results, names, &[prelude, types]);
     let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
+    // The observer holds every record's width evidence (`GlobalAliasNames::observe`
+    // scans each function's own text once); a record it never saw is observed here.
+    let mut unseen = GlobalAliasNames::default();
+    for result in results.iter().filter(|r| !names.saw(r)) {
+        unseen.observe(result);
+    }
     let mut used = names.widths().clone();
-    for text in [types.as_str(), globals.as_str()]
-        .into_iter()
-        .chain(results.iter().filter_map(|r| r.proto.as_deref()))
-        .chain(results.iter().filter_map(|r| r.code.as_deref()))
-        .chain(results.iter().flat_map(|r| r.call_declarations.iter().map(String::as_str)))
-        .chain(results.iter().flat_map(|r| r.variables.iter().map(|v| v.type_name.as_str())))
-    {
-        crate::kuna_undefinedwidths::uses_kinds(text, &mut used);
+    for (&width, &certain) in unseen.widths() {
+        *used.entry(width).or_insert(false) |= certain;
     }
-    for variable in results.iter().flat_map(|r| &r.variables) {
-        for width in crate::kuna_undefinedwidths::uses(&variable.type_name) {
-            used.insert(width, true);
-        }
+    for text in [types.as_str(), globals.as_str()] {
+        crate::kuna_undefinedwidths::uses_kinds(text, &mut used, crate::kuna_undefinedwidths::Context::Declaration);
     }
-    // A width whose every use is bare, as the value of a function or object the
-    // header declares under that name, is no type: a typedef would redefine it.
-    // An omitted global declares nothing, so it holds no name.
+    // The name a declaration declares, read from its code: a trailing comment
+    // (`extern int x; /* also used as: char x */`) is no part of it.
+    let name_of = |declaration: &str| {
+        declarator_name(crate::kuna_undefinedwidths::code_text(declaration).trim().trim_end_matches(';'))
+    };
     let own: BTreeSet<_> = results.iter().filter(|r| r.error.is_none())
         .filter_map(|r| r.proto.as_deref())
-        .map(|proto| declarator_name(proto.trim().trim_end_matches(';')))
+        .map(name_of)
         .collect();
-    let objects: BTreeSet<String> = own.iter().cloned()
-        .chain(results.iter().flat_map(|r| &r.call_declarations).map(|d| declarator_name(d.trim().trim_end_matches(';'))))
-        .chain(globals.lines().filter_map(|line| line.strip_prefix("extern "))
-            .map(|line| declarator_name(line.trim().trim_end_matches(';'))))
+    let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for declaration in results.iter().flat_map(|r| &r.call_declarations) {
+        if kuna_decomp::kuna_unitcalls::is_helper(declaration) { continue; }
+        let name = name_of(declaration);
+        if !own.contains(&name) {
+            calls.entry(name).or_default().insert(declaration.trim());
+        }
+    }
+    // The globals the header emits, by name: an `extern` line, or the `#define`
+    // of a string view. A global omitted with a comment declares nothing.
+    let global_objects: BTreeSet<String> = globals.lines()
+        .filter_map(|line| match line.strip_prefix("extern ") {
+            Some(declaration) => Some(name_of(declaration)),
+            None => line.strip_prefix("#define ")
+                .map(|view| view.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect()),
+        })
         .collect();
+    // The objects the header emits as declarations, not every name recorded
+    // for one: a function whose prototype is kept, a call target declared once
+    // (several signatures for a name emit only a comment), and the globals.
+    let type_names = typedef_names(types);
+    let objects: BTreeSet<String> = own.iter().filter(|name| !type_names.contains(*name)).cloned()
+        .chain(calls.iter().filter(|(name, found)| found.len() == 1 && !type_names.contains(*name)).map(|(name, _)| name.clone()))
+        .chain(global_objects.iter().cloned())
+        .collect();
+    // A width that is certainly a type and shares its name with an emitted
+    // global cannot be declared beside it, and the global's uses are already
+    // written into the bodies (a streamed export has released them), so the
+    // exporter cannot rename the object. It refuses, instead of declaring both.
+    for (&width, _) in used.iter().filter(|&(_, &certain)| certain) {
+        let name = crate::kuna_undefinedwidths::name(width);
+        if global_objects.contains(&name) {
+            return Err(format!(
+                "undefined-width export: `{name}` is used as a type and is also the name of a global object \
+                 the header declares; the object's uses are already written into the function bodies, so it \
+                 cannot be renamed here, and a typedef beside it would not compile"
+            ));
+        }
+    }
+    // A width with no certain use, only values or ambiguous syntax, is no type
+    // when the header declares an object of that name: a typedef would redefine it.
     let used: BTreeSet<u32> = used.into_iter()
         .filter(|&(width, certain)| certain || !objects.contains(&crate::kuna_undefinedwidths::name(width)))
         .map(|(width, _)| width)
         .collect();
     let missing = crate::kuna_undefinedwidths::missing(&used, &declared, &crate::kuna_undefinedwidths::enumerators(types));
     let widths = crate::kuna_undefinedwidths::typedefs(&missing);
-    let mut shadowed = typedef_names(types);
+    let mut shadowed = type_names;
     shadowed.extend(missing.iter().map(|&width| crate::kuna_undefinedwidths::name(width)));
     let mut out = String::new();
     out.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
@@ -1689,14 +1725,6 @@ pub fn build_header_with_names(
     if !globals.is_empty() {
         out.push_str("\n/* globals the code names by address */\n");
         out.push_str(&globals);
-    }
-    let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for declaration in results.iter().flat_map(|r| &r.call_declarations) {
-        if kuna_decomp::kuna_unitcalls::is_helper(declaration) { continue; }
-        let name = declarator_name(declaration.trim().trim_end_matches(';'));
-        if !own.contains(&name) {
-            calls.entry(name).or_default().insert(declaration.trim());
-        }
     }
     let data: BTreeSet<_> = results.iter().flat_map(|r| &r.globals).map(|g| g.name.as_str()).collect();
     let helpers = kuna_decomp::kuna_unitcalls::header_block(
@@ -2562,6 +2590,98 @@ mod tests {
         assert!(header.contains("multiple storage addresses"), "{header}");
         assert!(header.contains("} undefined9;") && header.contains("extern undefined9 masks;"), "{header}");
         compiles(&header);
+    }
+
+    fn width_global(address: u64, name: &str, declaration: &str, direct: bool) -> super::GlobalInfo {
+        super::GlobalInfo {
+            address, name: name.into(), declaration: declaration.into(), size: 4,
+            unknown: false, direct, aggregate: false, elem: false, integer: direct,
+        }
+    }
+
+    /// `extern int undefined9; /* also used as: char undefined9 */` still
+    /// declares `undefined9`: the comment is no part of the name, so a bare
+    /// use of it is a value, as in the line without the comment.
+    #[test]
+    fn a_comment_after_a_global_does_not_hide_its_name() {
+        let mut user = streamed("void use(void);", "int");
+        user.code = Some("void use(void) { consume(undefined9); }".into());
+        user.globals = vec![
+            width_global(0x5000, "undefined9", "int undefined9", true),
+            width_global(0x5000, "undefined9", "char undefined9", false),
+        ];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&user)).unwrap();
+        assert!(header.contains("extern int undefined9; /* also used as: char undefined9 */"), "{header}");
+        assert!(!header.contains("} undefined9;"), "{header}");
+        compiles(&header);
+    }
+
+    /// A body that multiplies a global named like a width does not use the type.
+    #[test]
+    fn a_multiplied_global_named_like_a_width_is_no_type() {
+        for code in ["consume(undefined9 * 2);", "consume(undefined9 * scale);", "{ undefined9 * scale; }"] {
+            let mut user = streamed("void use(void);", "int");
+            user.code = Some(format!("void use(void) {{ {code} }}"));
+            user.globals = vec![width_global(0x5000, "undefined9", "int undefined9", true)];
+            let header = super::build_header("sample", "", "", std::slice::from_ref(&user)).unwrap();
+            assert!(!header.contains("} undefined9;") && header.contains("extern int undefined9;"), "{code}: {header}");
+            compiles(&header);
+        }
+    }
+
+    /// A type use and a separately emitted global of one name cannot be
+    /// declared together and the global cannot be renamed here: the export
+    /// refuses, buffered or streamed, naming the width.
+    #[test]
+    fn a_width_and_a_global_of_one_name_refuse_the_export() {
+        let mut result = streamed("void sample(void);", "int");
+        result.globals = vec![
+            width_global(0x5000, "undefined9", "int undefined9", true),
+            width_global(0x6000, "masks", "undefined9 masks", true),
+        ];
+        let records = std::slice::from_ref(&result);
+        let error = super::build_header("sample", "", "", records).unwrap_err();
+        assert!(error.contains("`undefined9`") && error.contains("global object"), "{error}");
+        result.code = Some("void sample(void) { consume(masks); }".into());
+        let names = super::GlobalAliasNames::from_results(std::slice::from_ref(&result));
+        result.code = None;
+        let error = super::build_header_with_names("sample", "", "", std::slice::from_ref(&result), &names).unwrap_err();
+        assert!(error.contains("`undefined9`"), "{error}");
+        result.globals.remove(0);
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("} undefined9;"), "{header}");
+        compiles(&header);
+    }
+
+    /// Call declarations that disagree emit only a comment, which declares
+    /// nothing, so a bare use of that name still gets the width.
+    #[test]
+    fn disagreeing_call_declarations_do_not_hold_the_width_name() {
+        let mut caller = streamed("void use(void);", "int");
+        caller.code = Some("void use(void) { consume(undefined9); }".into());
+        caller.call_declarations = vec!["int undefined9(int);".into(), "long undefined9(long);".into()];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&caller)).unwrap();
+        assert!(header.contains("} undefined9;"), "{header}");
+        caller.call_declarations = vec!["int undefined9(int);".into()];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&caller)).unwrap();
+        assert!(!header.contains("} undefined9;") && header.contains("extern int undefined9(int);"), "{header}");
+        compiles(&header);
+    }
+
+    /// A parameter named after a non-ASCII type and spelled like a width is
+    /// no panic on either header path, and no width.
+    #[test]
+    fn a_non_ascii_identifier_before_a_width_name_builds_the_header() {
+        let types = "typedef int café_t;\n";
+        assert!(super::typedef_names(types).contains("café_t"));
+        let mut result = streamed("void sample(café_t undefined9);", "café_t");
+        result.code = Some("void sample(café_t undefined9) { puts(\"é undefined9\"); }".into());
+        let buffered = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
+        let names = super::GlobalAliasNames::from_results(std::slice::from_ref(&result));
+        result.code = None;
+        let streamed = super::build_header_with_names("sample", "", types, std::slice::from_ref(&result), &names).unwrap();
+        assert_eq!(streamed, buffered);
+        assert!(buffered.contains("void sample(café_t undefined9);") && !buffered.contains("} undefined9;"), "{buffered}");
     }
 
     /// A typedef whose enum body holds a member spelled like an attribute is
