@@ -150,6 +150,9 @@ pub const BUILTIN_MEMCMP: uint4 = 0x1000000e;
 /// lowered by `stackalloc`; it is printed and typed by that option only.
 /// 0x1000000b-0x1000000e are taken by the x86 string builtins.
 pub const BUILTIN_STACK_ALLOC: uint4 = 0x1000000f;
+/// (kuna) Built-in id for `va_start`, the register-save prologue a folded
+/// AAPCS64 variadic function initialises its `va_list` with (`varargsave`).
+pub const BUILTIN_VA_START: uint4 = 0x10000010;
 
 // ---------------------------------------------------------------------------
 // UserOpBase + UserPcodeOp hierarchy (userop.hh:47-318)
@@ -1074,6 +1077,7 @@ impl UserOpManage {
             }
             BUILTIN_KERNEL_BUG => UserPcodeOp::new_unspecialized(b"BUG", BUILTIN_KERNEL_BUG as int4),
             BUILTIN_KERNEL_WARN => UserPcodeOp::new_unspecialized(b"__WARN", BUILTIN_KERNEL_WARN as int4),
+            BUILTIN_VA_START => UserPcodeOp::new_unspecialized(b"va_start", BUILTIN_VA_START as int4),
             _ => return Err(KunaError::lowlevel("Bad built-in userop id")),
         };
         self.builtinmap.insert(i, res);

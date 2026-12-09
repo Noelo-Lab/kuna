@@ -60,6 +60,12 @@
     a0-a7 there): x7 is a parameter only while a store of it survives to read
     it, which a fold would have destroyed. They do not read the stores' values,
     only that the stores stayed. #8 proves the bug with the option off (eight parameters).
+    #15 proves the va_list initialisation: where the fold applies and the five
+    fields (__stack, __gr_top, __vr_top, __gr_offs, __vr_offs) are stored as
+    gcc lays them out, they print as one va_start(<va_list>, <last named
+    parameter>) in place of the field assignments, which pointed the tops at
+    save slots the fold no longer writes. The count bounds it to report and
+    scaled: no refused control and not the option-off report prints one.
     A va_list handed to a callee that reads it (report to vsink) is still folded
     on purpose: the `...` stands for what va_start saved, as on System V. The
     sink here ignores ap, so #1-#3 do not exercise that.
@@ -175,6 +181,7 @@ c0035fd6
   <com>print C</com>
 </script>
 <stringmatch name="varargsave-a64 #1: report is variadic after its two named parameters" min="1" max="1">report\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
+<stringmatch name="varargsave-a64 #15: report and scaled start their va_list with va_start after their last named parameter, no other function does" min="2" max="2">va_start\([^,()&amp;]+,a1\);</stringmatch>
 <stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #3: both pass their named parameters and the va_list on, as report does with the option off" min="3" max="3">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
 <stringmatch name="varargsave-a64 #4: firstd reads its saved q0 slot itself and is not folded" min="1" max="1">firstd\([^.)]*\)</stringmatch>

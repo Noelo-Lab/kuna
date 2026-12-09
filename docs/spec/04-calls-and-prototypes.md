@@ -9487,7 +9487,21 @@ returned. A top computed again for a call is a real argument, which may read
 through it, and refuses. The fold is also refused when the stack pointer is
 realigned. A `va_list` handed to a callee (`vsink(tag, fmt, ap)`) is not a read
 the body does: the recovered `...` stands for what `va_start` saved, as on
-System V, and the `va_list` field assignments stay as written. When it
+System V. The five `va_list` fields gcc's `aarch64_expand_builtin_va_start`
+stores (`__stack` at `f`, `__gr_top` at `f+8`, `__vr_top` at `f+16`,
+`__gr_offs` and `__vr_offs` at `f+24` and `f+28`, the last two as two 4-byte
+stores or one 8-byte one) would point the tops at save slots the folded C no
+longer writes, so a `va_list` forwarded to a callee would read garbage when
+the C is recompiled. When the entry line stores all five at one frame object,
+`__stack` an entry-stack-pointer offset of zero or more, `__gr_top` zero,
+`__vr_top` the value the layout gives, and the offsets the constants the saved
+registers give (`-8*(8-n)`, and `-16*(8-m)`, or zero with no vector save),
+the fold destroys the four stores after the first and turns the `__stack`
+store into a `CALLOTHER` of the built-in `va_start` user-op (`BUILTIN_VA_START`),
+which prints as `va_start(v1,a1)`: the `va_list` object and the last named
+parameter, so a recompiling compiler rebuilds the save area itself. Any other
+shape (a field missing or different, or two objects matching) keeps the field
+assignments. When it
 matches, the save stores are destroyed, so the unnamed general and vector
 registers are not parameters, and the prototype ends in `...`:
 `int report(int a0,unsigned char *a1,...)` where it printed eight parameters,

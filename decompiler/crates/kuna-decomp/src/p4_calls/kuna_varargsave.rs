@@ -103,6 +103,7 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::kuna_varargretreg::VarargFloats;
+use crate::userop::BUILTIN_VA_START;
 
 /// The general argument registers in System V order.
 const GP_ARGS: [&str; 6] = ["RDI", "RSI", "RDX", "RCX", "R8", "R9"];
@@ -164,14 +165,39 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
 
 /// AArch64 (AAPCS64): destroy the register saves [`find_aapcs64`] matched.
 fn fold_aapcs64(fd: &mut Funcdata) -> bool {
-    let Some(stores) = find_aapcs64(fd) else { return false };
-    for op in stores {
+    let Some(found) = find_aapcs64(fd) else { return false };
+    for op in found.saves {
         if fd.obank().get(op).is_some_and(|o| o.get_parent().is_some()) {
             fd.op_destroy(op);
         }
     }
+    if let Some(init) = found.va_list {
+        let index = fd.new_constant(4, BUILTIN_VA_START as u64);
+        let callother = crate::typeop::type_op_for(OpCode::CPUI_CALLOTHER);
+        fd.op_set_opcode(init.site, callother);
+        fd.op_remove_input(init.site, 2);
+        if fd.op_set_input(init.site, index, 0).is_ok() {
+            for op in init.rest {
+                fd.op_destroy(op);
+            }
+        }
+    }
     fd.kuna_vararg_save = true;
     true
+}
+
+/// What [`find_aapcs64`] matched: the register saves, and the `va_list`
+/// initialisation that stored the fields the saves back, when all five match.
+struct Found {
+    saves: Vec<OpId>,
+    va_list: Option<VaStart>,
+}
+
+/// `site` is the store of `__stack`, which becomes `va_start(&ap)`; `rest` are the
+/// stores of the other fields.
+struct VaStart {
+    site: OpId,
+    rest: Vec<OpId>,
 }
 
 /// Give the recovered prototype of a folded function its `...`.
@@ -692,7 +718,7 @@ const AAPCS_VR: [&str; 8] = ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
 /// present, `q(m)`..`q7` at `vr_top - 16 * (8 - j)`, where `vr_top` is
 /// the general area's size below it, rounded up to 16 (`__vr_top`). They lie
 /// in the entry block or the straight line of blocks after it.
-fn find_aapcs64(fd: &Funcdata) -> Option<Vec<OpId>> {
+fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
     let gp: Vec<Reg> = AAPCS_GP.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
     let vr: Vec<Reg> = AAPCS_VR.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
     let stack = fd.get_arch().manage().get_stack_space()?.clone();
@@ -752,9 +778,79 @@ fn find_aapcs64(fd: &Funcdata) -> Option<Vec<OpId>> {
     if aapcs64_body_reads(fd, &fr, sp, &saved, &tops) {
         return None;
     }
-    let mut stores: Vec<OpId> = gp_saves.into_iter().map(|(_, op)| op).collect();
-    stores.extend(vr_parts.into_iter().map(|(_, _, _, op)| op));
-    Some(stores)
+    let gr_offs = (-8 * (8 - first as i64)) as i32 as u32;
+    let vr_offs = vr_saved.first().map_or(0, |&j| (-16 * (8 - j as i64)) as i32 as u32);
+    let va_list = find_va_list(fd, &fr, &saved, vr_top, gr_offs, vr_offs);
+    let mut saves: Vec<OpId> = gp_saves.into_iter().map(|(_, op)| op).collect();
+    saves.extend(vr_parts.into_iter().map(|(_, _, _, op)| op));
+    Some(Found { saves, va_list })
+}
+
+/// The stores that fill a `va_list` object from the save areas, gcc's
+/// `aarch64_expand_builtin_va_start`: `__stack` (the entry stack pointer plus
+/// the named stack arguments' bytes), `__gr_top` (the entry stack pointer),
+/// `__vr_top`, then `__gr_offs` and `__vr_offs` as two 4-byte stores or one
+/// 8-byte one, at `f`, `f+8`, `f+16`, `f+24` and `f+28`, all in the entry
+/// line. `None` unless exactly one object matches every field.
+fn find_va_list(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], vr_top: i64, gr_offs: u32, vr_offs: u32) -> Option<VaStart> {
+    let mut stores: HashMap<i64, Vec<(OpId, VarnodeId, int4)>> = HashMap::new();
+    for block in entry_line(fd) {
+        for op in fd.bb_ops(block) {
+            let Some(o) = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_STORE) else {
+                continue;
+            };
+            let (Some(addr), Some(value)) = (o.get_in(1), o.get_in(2)) else {
+                continue;
+            };
+            let Some(at) = fr.values.get(&addr).and_then(|a| a.single()) else {
+                continue;
+            };
+            let Some(size) = fd.vbank().get(value).map(|v| v.get_size()) else {
+                continue;
+            };
+            stores.entry(at).or_default().push((op, value, size));
+        }
+    }
+    let one = |at: i64| match stores.get(&at).map(Vec::as_slice) {
+        Some(&[store]) => Some(store),
+        _ => None,
+    };
+    let pointer = |at: i64, want: &dyn Fn(i64) -> bool| {
+        one(at)
+            .filter(|&(_, value, size)| {
+                size == 8 && fr.values.get(&value).and_then(|a| a.single()).is_some_and(want)
+            })
+            .map(|(op, _, _)| op)
+    };
+    let word = |at: i64, size: int4, want: u64| {
+        one(at)
+            .filter(|&(_, value, got)| got == size && copied_constant(fd, value).is_some_and(|c| c & u64::MAX >> (64 - 8 * size as u32) == want))
+            .map(|(op, _, _)| op)
+    };
+    let mut found: Option<VaStart> = None;
+    for &at in stores.keys() {
+        if overlaps(at, VA_LIST_SIZE, saved) {
+            continue;
+        }
+        let (Some(site), Some(gr), Some(vr)) =
+            (pointer(at, &|s| s >= 0), pointer(at + 8, &|s| s == 0), pointer(at + 16, &|s| s == vr_top))
+        else {
+            continue;
+        };
+        let offsets = match word(at + 24, 8, (u64::from(vr_offs) << 32) | u64::from(gr_offs)) {
+            Some(both) => vec![both],
+            None => match (word(at + 24, 4, u64::from(gr_offs)), word(at + 28, 4, u64::from(vr_offs))) {
+                (Some(g), Some(v)) => vec![g, v],
+                _ => continue,
+            },
+        };
+        let mut rest = vec![gr, vr];
+        rest.extend(offsets);
+        if found.replace(VaStart { site, rest }).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 /// The vector argument register `vn` is, whole or one 8-byte half of it (gcc

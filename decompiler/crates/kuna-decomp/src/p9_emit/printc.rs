@@ -8025,6 +8025,39 @@ impl PrintC {
     ///   * `display_string`: the output Varnode rendered as a quoted string
     ///     literal (the internal-string builtin), via `printCharacterConstant` on
     ///     the hash-keyed constant address in in1.
+    /// (kuna varargsave) `va_start(ap, last)`: the `va_list` object the folded
+    /// prologue initialises, and the last named parameter.
+    fn push_va_start_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
+        let key = Some(op_key(op));
+        let proto = fd.get_func_proto();
+        let last = (proto.num_params() > 0).then(|| {
+            let i = proto.num_params() - 1;
+            let name = proto.get_param(i).map(|p| p.get_name().to_owned()).unwrap_or_default();
+            if name.is_empty() {
+                crate::database::kuna_materialized_param_name(arch.name_style_angr, i, "")
+            } else {
+                name
+            }
+        });
+        self.push_op(&tokens::FUNCTION_CALL, key);
+        self.push_atom(&Atom::with_op(
+            "va_start".to_string(),
+            TagType::OpToken,
+            crate::printlanguage::SyntaxHighlight::funcname_color,
+            op_key(op),
+        ));
+        if last.is_some() {
+            self.push_op(&tokens::COMMA, key);
+        }
+        if let Some(ap) = fd.obank().get(op).and_then(|o| o.get_in(1)) {
+            let mods = self.context.mods() | modifiers::PRINT_LOAD_VALUE;
+            self.push_vn_ir_m(fd, arch, ap, op, mods);
+        }
+        if let Some(name) = last {
+            self.push_atom(&Atom::syntax(&name, TagType::VarToken, crate::printlanguage::SyntaxHighlight::no_color));
+        }
+    }
+
     fn op_callother_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         use crate::userop::userop_flags;
         let in0_off = match fd.obank().get(op).and_then(|o| o.get_in(0)) {
@@ -8069,7 +8102,9 @@ impl PrintC {
         };
         let display = userop.map_or(0, |op| op.get_display());
         let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
-        if display == 0 {
+        if display == 0 && !rust && nin == 2 && in0_off == crate::userop::BUILTIN_VA_START as u64 {
+            self.push_va_start_ir(fd, arch, op);
+        } else if display == 0 {
             let acle = userop.and_then(|u| {
                 crate::kuna_acleintrinsics::intrinsic(fd, arch, op, u.get_name())
             });
