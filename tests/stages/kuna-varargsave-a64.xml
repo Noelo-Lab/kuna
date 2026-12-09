@@ -54,10 +54,12 @@
     parameters, and pass them on); #10 calls the folded report with an unnamed
     argument; #4-#7, #9 and #11-#14 are the refused controls: a body that reads
     its own save area, or may through a pointer the matcher cannot follow, keeps
-    its stores, and #4-#7, #9 and #11-#14 each end in a7: a7 is a parameter
-    only while a store of x7 survives to read it, which a fold would have
-    destroyed; they do not read the stores' values, only that the stores
-    stayed; #8 proves the bug with the option off (eight parameters).
+    its stores. #4-#7 and #9 only match a prototype without `...`: their bodies
+    read the stores, and the registers they do not use are no parameters.
+    #11 and #13 end in a7, and #12 and #14 in a15 (the vector registers are
+    a0-a7 there): x7 is a parameter only while a store of it survives to read
+    it, which a fold would have destroyed. They do not read the stores' values,
+    only that the stores stayed. #8 proves the bug with the option off (eight parameters).
     A va_list handed to a callee that reads it (report to vsink) is still folded
     on purpose: the `...` stands for what va_start saved, as on System V. The
     sink here ignores ap, so #1-#3 do not exercise that.
@@ -175,15 +177,15 @@ c0035fd6
 <stringmatch name="varargsave-a64 #1: report is variadic after its two named parameters" min="1" max="1">report\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #3: both pass their named parameters and the va_list on, as report does with the option off" min="3" max="3">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
-<stringmatch name="varargsave-a64 #4: firstd reads its saved q0 slot itself and is not folded" min="1" max="1">firstd\([^.)]*a7\)</stringmatch>
-<stringmatch name="varargsave-a64 #5: lsum adds __gr_offs to __gr_top itself and is not folded" min="1" max="1">lsum\([^.)]*a7\)</stringmatch>
-<stringmatch name="varargsave-a64 #6: first0 reloads __gr_top from its va_list and is not folded" min="1" max="1">first0\([^.)]*a7\)</stringmatch>
-<stringmatch name="varargsave-a64 #7: twice reloads its va_list after a call and is not folded" min="1" max="1">twice\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #4: firstd reads its saved q0 slot itself and is not folded" min="1" max="1">firstd\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #5: lsum adds __gr_offs to __gr_top itself and is not folded" min="1" max="1">lsum\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #6: first0 reloads __gr_top from its va_list and is not folded" min="1" max="1">first0\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #7: twice reloads its va_list after a call and is not folded" min="1" max="1">twice\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #8: with the option off report takes eight parameters" min="1" max="1">report\([^)]*a7\)</stringmatch>
-<stringmatch name="varargsave-a64 #9: copied reads va_arg from its va_copy after a call and is not folded" min="1" max="1">copied\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #9: copied reads va_arg from its va_copy after a call and is not folded" min="1" max="1">copied\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #10: a caller of the folded report passes its unnamed argument" min="1" max="1">report\(.*,(42|0x2a)\);</stringmatch>
 <stringmatch name="varargsave-a64 #11: spill reads the x7 slot through a spilled interior pointer and is not folded" min="1" max="1">spill\([^.)]*a7\)</stringmatch>
-<stringmatch name="varargsave-a64 #12: helpercopy's va_copy is done by a helper and it is not folded" min="1" max="1">helpercopy\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #12: helpercopy's va_copy is done by a helper and it is not folded" min="1" max="1">helpercopy\([^.)]*a15\)</stringmatch>
 <stringmatch name="varargsave-a64 #13: rawtop hands the reloaded __gr_top to a helper and is not folded" min="1" max="1">rawtop\([^.)]*a7\)</stringmatch>
-<stringmatch name="varargsave-a64 #14: ctxcopy32's va_copy lands 32 bytes into the object a helper receives and it is not folded" min="1" max="1">ctxcopy32\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #14: ctxcopy32's va_copy lands 32 bytes into the object a helper receives and it is not folded" min="1" max="1">ctxcopy32\([^.)]*a15\)</stringmatch>
 </decompilertest>
