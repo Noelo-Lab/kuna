@@ -5513,8 +5513,8 @@ streamed bodies whose text was released. A PLT stub the image's own
 relocations bind to a function it defines under the same name (`pltlocal`)
 carries the definition's name, so its definition and prototype take
 `<name>_plt` instead: `<name>_plt_<k>` for the k-th later stub of the same
-definition in address order, numbered again when a global symbol already holds
-that spelling. A definition printed under another name (an alias) is no clash,
+definition in address order, and `_x<n>` appended for the first free `n` when a
+global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
 and its stub keeps the name its callers print. Calls through the
 stub keep the definition's name, so the unit defines the export once. Other
 entries claiming one C name (duplicate static functions from separate
