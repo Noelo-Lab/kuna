@@ -72,7 +72,11 @@
 //! as one 16-byte store or two 8-byte halves. AAPCS64 leaves the frame layout
 //! open, and clang allocates both areas as ordinary stack objects, which this
 //! does not match, so a clang build keeps its parameters. The fold destroys
-//! those stores. It is refused when a load reads a saved slot,
+//! those stores, and turns each `va_list` initialisation it matched into one
+//! `va_start` op that defines the 32 bytes of the object and prints
+//! `va_start(<va_list>, <last named>)` ([`start_site`]); [`mark_named`] keeps the
+//! layout's named registers in the prototype, and [`coalesce`] makes the object
+//! and the copy handed on 32-byte frame variables. It is refused when a load reads a saved slot,
 //! and when a pointer into a saved slot or at either area's top is put to any
 //! use but one: storing exactly a top into a frame slot outside the areas, the
 //! `va_list` field it fills (an inline `va_arg` adds `__gr_offs` to
@@ -170,13 +174,19 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
 /// defines the whole object (see [`VaStart`]).
 fn fold_aapcs64(fd: &mut Funcdata) -> bool {
     let Some(found) = find_aapcs64(fd) else { return false };
+    let Some(stack) = fd.get_arch().manage().get_stack_space().cloned() else { return false };
+    let mut whole = true;
+    for init in found.va_lists {
+        whole &= start_site(fd, init, &stack, found.first, found.vectors);
+    }
+    if !whole {
+        fd.warning_header("Could not rewrite a va_list initialisation; its register saves stay");
+        return false;
+    }
     for op in found.saves {
         if fd.obank().get(op).is_some_and(|o| o.get_parent().is_some()) {
             fd.op_destroy(op);
         }
-    }
-    for init in found.va_lists {
-        start_site(fd, init, found.first, found.vectors);
     }
     fd.kuna_vararg_save = true;
     true
@@ -188,14 +198,20 @@ const NO_VECTORS: u64 = 0xff;
 
 /// Rewrite the store of `__stack` as `va_start(&ap, first, vectors)`, an op that
 /// writes the 32 bytes of the object, so a later copy of the list reads it, and
-/// destroy the stores of the other fields. `first` and `vectors` are the named
-/// general and vector registers the matched layout proves: the printed prototype
-/// must hold them for a recompiled `va_start` to rebuild the offsets.
-fn start_site(fd: &mut Funcdata, init: VaStart, first: u32, vectors: Option<u32>) {
+/// destroy the stores of the other fields once the object is defined. `first` and
+/// `vectors` are the named general and vector registers the matched layout proves:
+/// the printed prototype must hold them for a recompiled `va_start` to rebuild the
+/// offsets. Reports whether the rewrite completed; the stores stay when it did not.
+fn start_site(
+    fd: &mut Funcdata,
+    init: VaStart,
+    stack: &std::rc::Rc<kuna_base::space::AddrSpace>,
+    first: u32,
+    vectors: Option<u32>,
+) -> bool {
     let index = fd.new_constant(4, BUILTIN_VA_START as u64);
     let named = fd.new_constant(4, u64::from(first));
     let vector = fd.new_constant(4, vectors.map_or(NO_VECTORS, u64::from));
-    let Some(stack) = fd.get_arch().manage().get_stack_space().cloned() else { return };
     let callother = crate::typeop::type_op_for(OpCode::CPUI_CALLOTHER);
     fd.op_set_opcode(init.site, callother);
     fd.op_remove_input(init.site, 2);
@@ -203,13 +219,16 @@ fn start_site(fd: &mut Funcdata, init: VaStart, first: u32, vectors: Option<u32>
         || fd.op_insert_input(init.site, named, 2).is_err()
         || fd.op_insert_input(init.site, vector, 3).is_err()
     {
-        return;
+        return false;
     }
     let addr = Address::new(stack.clone(), stack.wrap_offset(init.at as u64));
-    let _ = fd.new_varnode_out(VA_LIST_SIZE as int4, &addr, init.site);
+    if fd.new_varnode_out(VA_LIST_SIZE as int4, &addr, init.site).is_err() {
+        return false;
+    }
     for op in init.rest {
         fd.op_destroy(op);
     }
+    true
 }
 
 /// What [`find_aapcs64`] matched: the register saves, the named registers its
@@ -241,15 +260,99 @@ pub(crate) fn is_va_start(fd: &Funcdata, op: OpId) -> bool {
     })
 }
 
-/// The type of the object `va_start` writes: 32 bytes, which the copy of a list
-/// reads as bytes.
+/// The type of the object `va_start` writes: the 32-byte symbol already mapped at
+/// the object (a debug-info `va_list`), so the type pass inserts no cast and the
+/// op stays a statement, else four unsigned 8-byte words.
 pub(crate) fn output_type(fd: &Funcdata, op: OpId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
     if !is_va_start(fd, op) {
         return None;
     }
-    let arch = fd.get_arch();
-    let types = arch.types()?;
-    types.get_type_array(VA_LIST_SIZE as int4, types.get_type_char(1).ok()?).ok()
+    let o = fd.obank().get(op)?;
+    if let Some(out) = o.get_out().and_then(|v| fd.vbank().get(v)) {
+        let held = fd
+            .get_scope_local()
+            .and_then(|lm| lm.query_container(out.get_addr(), VA_LIST_SIZE as int4, o.get_addr()))
+            .filter(|e| e.first == out.get_offset() && e.size == VA_LIST_SIZE as int4);
+        if let Some(e) = held {
+            return Some(e.sym_type);
+        }
+    }
+    let types = fd.get_arch().types()?;
+    object_type(&*types)
+}
+
+/// The `va_list` object when no symbol types it: four unsigned 8-byte words, the
+/// units its copy moves.
+fn object_type<T: crate::dtype::TypeFactory + ?Sized>(types: &T) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
+    let word = types.get_base(8, crate::dtype::type_metatype::TYPE_UINT).ok()?;
+    types.get_type_array((VA_LIST_SIZE / 8) as int4, word).ok()
+}
+
+/// Frame objects of a folded function: the `va_list` each `va_start` defines and
+/// the copy of it the body fills one word at a time, which is handed on as a whole.
+/// Each is one 32-byte array hint, so the C declares two 32-byte objects, not the
+/// halves `ldp`/`stp` happen to touch. A hint some other evidence locked stays.
+pub(crate) fn coalesce(
+    fd: &Funcdata,
+    state: &mut crate::varmap::MapState,
+    space: &std::rc::Rc<kuna_base::space::AddrSpace>,
+) {
+    use crate::varmap::{RangeType, SHARED_STORAGE, TYPELOCK};
+    if !fd.kuna_vararg_save {
+        return;
+    }
+    let Some(types) = fd.get_arch().types() else { return };
+    let Some(array) = object_type(&*types) else { return };
+    let in_stack = |vn: VarnodeId| {
+        fd.vbank().get(vn).filter(|v| v.get_addr().get_space().is_some_and(|s| s.get_index() == space.get_index()))
+    };
+    let objects: Vec<u64> = fd
+        .obank()
+        .iter_alive()
+        .filter(|&op| is_va_start(fd, op))
+        .filter_map(|op| in_stack(fd.obank().get(op)?.get_out()?).map(|v| v.get_offset()))
+        .collect();
+    let mut targets: Vec<u64> = objects.clone();
+    for &at in &objects {
+        let inside = |off: u64| space.wrap_offset(off.wrapping_sub(at)) < VA_LIST_SIZE as u64;
+        let mut copies: Vec<(u64, u64)> = Vec::new();
+        for op in fd.obank().iter_alive() {
+            let Some(o) = fd.obank().get(op) else { continue };
+            if !matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE) {
+                continue;
+            }
+            let (Some(src), Some(dst)) = (o.get_in(0).and_then(in_stack), o.get_out().and_then(in_stack)) else {
+                continue;
+            };
+            if inside(src.get_offset()) && !inside(dst.get_offset()) && !objects.contains(&dst.get_offset()) {
+                copies.push((dst.get_offset(), dst.get_size() as u64));
+            }
+        }
+        copies.sort_unstable();
+        copies.dedup();
+        let Some(&(start, _)) = copies.first() else { continue };
+        let mut next = start;
+        let tiled = copies.iter().all(|&(off, size)| {
+            let ok = off == next;
+            next = off + size;
+            ok
+        });
+        if tiled && next == start + VA_LIST_SIZE as u64 {
+            targets.push(start);
+        }
+    }
+    for at in targets {
+        let lo = kuna_base::address::sign_extend(at as i64, space.get_addr_size() as int4 * 8 - 1);
+        let hi = lo + VA_LIST_SIZE;
+        let overlaps = |h: &crate::varmap::RangeHint| h.sstart < hi && h.sstart + h.size as i64 > lo;
+        if !state.covers(at, VA_LIST_SIZE as int4)
+            || state.hints_mut().iter().any(|h| overlaps(h) && h.flags & (TYPELOCK | SHARED_STORAGE) != 0)
+        {
+            continue;
+        }
+        state.hints_mut().retain(|h| !overlaps(h));
+        state.add_range_pub(at, Some(std::rc::Rc::clone(&array)), 0, RangeType::Fixed, -1);
+    }
 }
 
 /// The named registers of a folded function's `va_start` ops: how many general
@@ -907,7 +1010,8 @@ fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
     let gr_offs = (-8 * (8 - first as i64)) as i32 as u32;
     let vr_offs = vr_saved.first().map_or(0, |&j| (-16 * (8 - j as i64)) as i32 as u32);
     let va_lists = find_va_lists(fd, &fr, &saved, vr_top, gr_offs, vr_offs);
-    let converted: HashSet<OpId> = va_lists.iter().map(|v| v.gr).collect();
+    // `__stack` is the entry stack pointer too when no named argument is on the stack.
+    let converted: HashSet<OpId> = va_lists.iter().flat_map(|v| [v.site, v.gr]).collect();
     if top_stores(fd, &fr, &saved, &tops).iter().any(|&(_, top, _, op)| top == 0 && !converted.contains(&op)) {
         return None;
     }

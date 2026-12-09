@@ -68,12 +68,21 @@
     fold no longer writes. The op defines the 32 bytes of the object, so the
     copy that carries the list to vsink is kept (#3), and the prototype holds
     the named registers the layout proves, so a recompiled va_start rebuilds the
-    offsets. The count bounds it to report and scaled: no refused control and
+    offsets. The count bounds it to report, scaled and tagged: no refused control and
     not the option-off report prints one. The cast pins the compiling form:
     va_start takes a va_list, which the object's own printed type is not.
     A va_list handed to a callee that reads it (report to vsink) is still folded
     on purpose: the `...` stands for what va_start saved, as on System V. The
     sink here ignores ap, so #1-#3 do not exercise that.
+    #16-#19 cover the shapes gcc gives real code. tagged (int, const char *unused,
+    ...) keeps both named parameters (#16): the layout's __gr_offs counts the
+    unused one. TIFFErrorExtR (libtiff 4.5, gcc 12, bytes from an arm64 build)
+    starts its va_list after a null check, in each of three blocks (#17). The
+    object and the copy handed on are each one 32-byte frame variable (#18, four
+    8-byte words), and the copy reads the words the va_start op wrote (#19): a
+    16-byte object with the copy reading two unwritten locals made a recompiled
+    va_start overflow it. #3 pins the decayed copy, and #3b the option-off
+    report, which passes the address of its hand-built list.
 -->
 <bytechunk space="ram" offset="0x100000">
 ff0304d1e00f00b9e16700f9e26b00f9e36f00f9e47300f9e57700f9e67b00f9
@@ -126,6 +135,24 @@ e39310a9e59b11a9e79700f9e9ffff97e06b40b9e12b40f98000f837200040f9
 fd7bd3a8c0035fd61f1c00318affff54e12f40f921c0208b200040f9fd7bd3a8
 c0035fd6
 </bytechunk>
+<bytechunk space="ram" offset="0x7cc">
+fd7bb0a9ea058012e90f8012fd030091e8030491e1430391e82303a9e8430091
+e12300f901000090ea27092921602191e20f0da9e20308aafeff41ade4170ea9
+e61f0fa9fe07803de08702ade28f03ade49704ade69f05ad1f05803d56ffff97
+fd7bd0a8c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x1cfc0">
+fd7baea9fd030091f35301a9f30300aaf40301aaf51300f9f50302aae01f803d
+e123803de227803de32b803de42f803de533803de637803de73b803de3930fa9
+e59b10a9e78f00f9600200b4016842f9210200b4e3c30391e4830491e2048012
+e10f8012e41305a9e4c30091e33300f9e30315aae2070d29e20314aae08742ad
+800400ad056842f9016c42f9a0003fd6c0040035000300d000d047f9040040f9
+c40100b4e2830491e1048012e00f8012e3c30391e20b05a9e2c30091e33300f9
+e1030d29e10315aae00314aae08742ad400400ad80003fd6000300d0009c47f9
+040040f9240200b4e2c30391e3830491e1048012e00f8012e30f05a9e23300f9
+e1030d29530000b4732a42f9e3c30091e08742ade20315aae10314aae00313aa
+600400ad80003fd6f35341a9f51340f9fd7bd2a8c0035fd6
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="first0"/>
 <symbol space="ram" offset="0x1000d0" name="vsink"/>
 <symbol space="ram" offset="0x1000e4" name="report"/>
@@ -142,6 +169,9 @@ c0035fd6
 <symbol space="ram" offset="0x100500" name="rawtop"/>
 <symbol space="ram" offset="0x100570" name="out_init"/>
 <symbol space="ram" offset="0x100580" name="ctxcopy32"/>
+<symbol space="ram" offset="0x7cc" name="tagged"/>
+<symbol space="ram" offset="0x580" name="vsinkt"/>
+<symbol space="ram" offset="0x1cfc0" name="TIFFErrorExtR"/>
 </binaryimage>
 <script>
   <com>lo fu report</com>
@@ -180,15 +210,22 @@ c0035fd6
   <com>lo fu ctxcopy32</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu tagged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu TIFFErrorExtR</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option varargsave off</com>
   <com>lo fu report</com>
   <com>decompile</com>
   <com>print C</com>
 </script>
 <stringmatch name="varargsave-a64 #1: report is variadic after its two named parameters" min="1" max="1">report\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
-<stringmatch name="varargsave-a64 #15: report and scaled start their va_list with va_start after their last named parameter, no other function does" min="2" max="2">va_start\(\*\(va_list \*\)[^,]+,a1\);</stringmatch>
+<stringmatch name="varargsave-a64 #15: report, scaled and tagged start their va_list with va_start after their last named parameter, no other function does" min="3" max="3">va_start\(\*\(va_list \*\)[^,]+,a1\);</stringmatch>
 <stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
-<stringmatch name="varargsave-a64 #3: both pass their named parameters and the va_list on, as report does with the option off" min="3" max="3">vsink\([^,]*a0,a1,&amp;?v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #3: report and scaled pass their named parameters and their 32-byte va_list copy on" min="2" max="2">vsink\([^,]*a0,a1,v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #3b: with the option off report passes the address of its hand-built va_list" min="1" max="1">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
 <stringmatch name="varargsave-a64 #4: firstd reads its saved q0 slot itself and is not folded" min="1" max="1">firstd\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #5: lsum adds __gr_offs to __gr_top itself and is not folded" min="1" max="1">lsum\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #6: first0 reloads __gr_top from its va_list and is not folded" min="1" max="1">first0\([^.)]*\)</stringmatch>
@@ -200,4 +237,8 @@ c0035fd6
 <stringmatch name="varargsave-a64 #12: helpercopy's va_copy is done by a helper and it is not folded" min="1" max="1">helpercopy\([^.)]*a15\)</stringmatch>
 <stringmatch name="varargsave-a64 #13: rawtop hands the reloaded __gr_top to a helper and is not folded" min="1" max="1">rawtop\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #14: ctxcopy32's va_copy lands 32 bytes into the object a helper receives and it is not folded" min="1" max="1">ctxcopy32\([^.)]*a15\)</stringmatch>
+<stringmatch name="varargsave-a64 #16: tagged names its unused second parameter, so a recompiled va_start rebuilds the layout's __gr_offs" min="1" max="1">tagged\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
+<stringmatch name="varargsave-a64 #17: TIFFErrorExtR starts its va_list after an early branch, and each of its three sites prints va_start after its last named parameter" min="3" max="3">va_start\(\*\(va_list \*\)[^,]+,a2\);</stringmatch>
+<stringmatch name="varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, TIFFErrorExtR)" min="8" max="8">uint8 v[0-9]+ \[4\];</stringmatch>
+<stringmatch name="varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes" min="6" max="6">v[0-9]+\[3\] = v[0-9]+\[3\];</stringmatch>
 </decompilertest>

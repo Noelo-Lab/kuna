@@ -9507,7 +9507,10 @@ parameter. The recovered prototype holds the layout's named registers, `x0` to
 `x(n-1)` and `v0` to `v(m-1)`, even where the body never reads one, so a
 recompiling compiler, which counts the prototype's registers, rebuilds the same
 `__gr_offs` and `__vr_offs` and the save area itself; the recompile prelude
-includes `<stdarg.h>` for `va_list`. The fold is refused when a store of
+includes `<stdarg.h>` for `va_list`. The object and the copy handed on are each
+one 32-byte frame variable (`kuna_varargsave.rs (coalesce)`), and the type pass
+types the op's output as the symbol already at the object, so a debug-info
+`va_list` needs no cast. The fold is refused when a store of
 `__gr_top` into a field stays outside a matched site (a shape the matcher does
 not know, or two objects matching in one block), since it would point at a save
 slot the fold no longer writes. When it
