@@ -4685,16 +4685,23 @@ the type (and is not clang on Windows) and a byte-array struct where it does
 not, and `undefined32` as a byte-array struct. Any other width a project
 names (a 9-byte global's `undefined9`) is defined by the header right after
 the prelude as a byte-array struct of that width
-(`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`), from the widths its
-types, globals, prototypes, bodies, call declarations and variables name; a
-streamed export reads a released body's widths from the words it kept of it
-(`GlobalAliasNames`). A width is a type use only where it is no function's
-name (`undefined9(` is a call or a prototype), and it gets no typedef where a
-typedef in the prelude or the type block declares that name (read from the
-declarations, so a record member named `undefined9` does not count, and
-`typedef unsigned char undefined9[9];` does), where a function or object in
-the unit has that name, where it has a leading zero, or where it is wider
-than an `int4`, the widest size a datatype holds. The
+(`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`). The
+scan reads tokens, not C: a word `undefinedN` counts when it stands where a
+type goes (it starts the text or follows `;`, `{`, `}`, `(`, `,` or a
+qualifier such as `extern`), and not when `(` follows it, a member access
+precedes it, `=` or `}` follows it, or a declarator position holds it
+(`int undefined9;`, `char *undefined9`). Comments and literals are not read.
+It reads the types, globals, prototypes, bodies, call declarations and
+variables, and a streamed export keeps a released body's widths in
+`GlobalAliasNames`, apart from the words it keeps for alias checks. A width gets
+no typedef where a typedef in the prelude or the type block declares that name
+(read from the declarations, statement by statement, so a record member named
+`undefined9` does not count, a multi-line enum typedef does, and
+`typedef unsigned char undefined9[9];` does), where an enumerator of the type
+block has that name, where it has a leading zero, or where it is wider than an
+`int4`, the widest size a datatype holds. A width typedef is a type name like
+any other: a function of that spelling gets the treatment `stat`'s does, its
+prototype omitted and reported. The
 non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the

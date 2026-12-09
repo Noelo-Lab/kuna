@@ -1,5 +1,5 @@
-//! (kuna) A project header defines every `undefinedN` width it or its bodies
-//! name as a type and nothing else declares.
+//! (kuna) A project header defines every `undefinedN` width its text uses as a
+//! type and nothing else declares.
 //!
 //! The printer spells a value of unknown type by its size. The prelude defines
 //! some of those spellings: 1 to 8 as C scalars (3, 5, 6 and 7 as the next
@@ -7,6 +7,13 @@
 //! (`extern undefined9 _fillmasks_18;`) named a type nothing declared, so the
 //! unit did not compile. Each such width becomes a struct holding exactly that
 //! many bytes, the spelling the prelude already uses for `undefined32`.
+//!
+//! The scan reads tokens, not C: [`uses`] takes a word `undefinedN` for a type
+//! when what surrounds it is where a type goes (see there), so a width the
+//! printer never emitted is not declared, and one in an odd position can still
+//! be. The caller removes what the scan cannot see: the typedef names already
+//! declared, and the enumerators of the type block ([`enumerators`]), since an
+//! enumerator and a typedef share C's ordinary-identifier namespace.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -15,111 +22,188 @@ use std::fmt::Write as _;
 /// `int4`, so no wider token is a size the printer spells.
 const WIDEST: u32 = i32::MAX as u32;
 
-/// One `typedef struct { unsigned char b[N]; } undefinedN;` line for each width
-/// `texts` use as a type that no typedef in `prelude` or the type block `types`
-/// declares, in ascending order. A width spelled like a function or object in
-/// `symbols` is left alone: a typedef of that name would redeclare it.
-pub(crate) fn typedefs<'a>(
-    prelude: &str,
-    types: &str,
-    symbols: &BTreeSet<String>,
-    texts: impl Iterator<Item = &'a str>,
-) -> String {
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    let mut widths = BTreeSet::new();
-    for text in texts {
-        for (at, _) in text.match_indices("undefined") {
-            let tail = &text[at + "undefined".len()..];
-            let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            if digits == 0
-                || tail.starts_with('0')
-                || word(text[..at].chars().next_back())
-                || word(tail[digits..].chars().next())
-                || tail[digits..].starts_with('(')
-            {
-                continue;
-            }
-            if let Ok(width @ 1..=WIDEST) = tail[..digits].parse::<u32>() {
-                widths.insert(width);
-            }
-        }
-    }
-    let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
-    let mut out = String::new();
-    for width in widths {
-        let name = format!("undefined{width}");
-        if !declared.contains(&name) && !symbols.contains(&name) {
-            let _ = writeln!(out, "typedef struct {{ unsigned char b[{width}]; }} {name};");
-        }
-    }
-    out
-}
+/// Words after which a declaration's type still follows.
+const QUALIFIERS: [&str; 10] = [
+    "const",
+    "volatile",
+    "extern",
+    "static",
+    "register",
+    "typedef",
+    "restrict",
+    "__restrict",
+    "inline",
+    "__extension__",
+];
 
-/// The names the typedefs in `text` declare: `undefined9` in
-/// `typedef unsigned char undefined9[9];` and in
-/// `typedef struct { unsigned char b[9]; } undefined9;`, but not a member named
-/// `undefined9` inside a record. Comments and preprocessor lines are skipped,
-/// and a trailing `__attribute__` is not part of the declarator.
-fn typedef_names(text: &str) -> BTreeSet<String> {
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with('#')).collect();
-    let lines = lines.join("\n");
-    let mut code = String::with_capacity(lines.len());
-    let mut rest = lines.as_str();
+/// `text` with its comments, string literals and character literals blanked,
+/// newlines kept, so a word in one is not read as code.
+pub(crate) fn code_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
     while let Some(c) = rest.chars().next() {
         if let Some(after) = rest.strip_prefix("/*") {
             rest = after.find("*/").map_or("", |i| &after[i + 2..]);
-            code.push(' ');
+            out.push(' ');
         } else if rest.starts_with("//") {
             rest = rest.find('\n').map_or("", |i| &rest[i..]);
-        } else {
-            code.push(c);
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    let mut out = BTreeSet::new();
-    let (mut depth, mut start) = (0_i32, 0);
-    for (i, c) in code.char_indices() {
-        match c {
-            '{' | '(' | '[' => depth += 1,
-            '}' | ')' | ']' => depth -= 1,
-            ';' if depth == 0 => {
-                if let Some(name) = typedef_name(&code[start..i]) {
-                    out.insert(name);
+        } else if c == '"' || c == '\'' {
+            let mut chars = rest[1..].char_indices();
+            let mut end = rest.len();
+            while let Some((i, d)) = chars.next() {
+                if d == '\\' {
+                    chars.next();
+                } else if d == c || d == '\n' {
+                    end = 1 + i + d.len_utf8();
+                    break;
                 }
-                start = i + 1;
             }
-            _ => {}
+            rest = &rest[end..];
+            out.push(' ');
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
         }
     }
     out
 }
 
-/// The name one statement declares if it is a typedef.
-fn typedef_name(statement: &str) -> Option<String> {
-    let statement = statement.trim_start();
-    let statement = statement.strip_prefix("__extension__").map_or(statement, str::trim_start);
-    let rest = statement.strip_prefix("typedef")?;
-    if !rest.starts_with(char::is_whitespace) {
+/// The widths of the words in `text` that stand where a type does: not a call
+/// or function name (`undefined9(`), not a member (`x.undefined9`,
+/// `p->undefined9`), not assigned (`undefined9 = 0`), and not a declarator
+/// (`int undefined9;`, `char *undefined9`): a type follows the start of the
+/// text, `;`, `{`, `}`, `(`, `,` or a qualifier such as `extern`.
+pub(crate) fn uses(text: &str) -> BTreeSet<u32> {
+    let code = code_text(text);
+    let mut out = BTreeSet::new();
+    for (start, word) in words(&code) {
+        let Some(width) = width_of(word) else { continue };
+        let end = start + word.len();
+        let after = &code[end..];
+        let before = code[..start].trim_end();
+        let next = after.trim_start().chars().next();
+        let after_type = match before.chars().next_back() {
+            None | Some(';' | '{' | '}' | '(' | ',') => true,
+            Some(c) if word_char(c) => QUALIFIERS.contains(&last_word(before)),
+            Some(_) => false,
+        };
+        if after_type && !after.starts_with('(') && !matches!(next, Some('=' | '}')) {
+            out.insert(width);
+        }
+    }
+    out
+}
+
+/// The names the enumerations in `types` declare as enumerators.
+pub(crate) fn enumerators(types: &str) -> BTreeSet<String> {
+    let code = code_text(types);
+    let mut out = BTreeSet::new();
+    for (start, word) in words(&code) {
+        if word != "enum" {
+            continue;
+        }
+        let mut rest = code[start + word.len()..].trim_start();
+        if let Some((_, tag)) = words(rest).next().filter(|&(at, _)| at == 0) {
+            rest = rest[tag.len()..].trim_start();
+        }
+        let Some(body) = rest.strip_prefix('{') else { continue };
+        let body = &body[..body.find('}').unwrap_or(body.len())];
+        let (mut depth, mut member) = (0_i32, 0);
+        for (i, c) in body.char_indices().chain(std::iter::once((body.len(), ','))) {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    if let Some((_, name)) = words(&body[member..i]).next() {
+                        out.insert(name.to_string());
+                    }
+                    member = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The `undefinedN` spelling of `width`.
+pub(crate) fn name(width: u32) -> String {
+    format!("undefined{width}")
+}
+
+/// The widths in `used` that need a typedef: those whose name no typedef in
+/// `declared` and no enumerator in `enumerators` already holds.
+pub(crate) fn missing(
+    used: &BTreeSet<u32>,
+    declared: &BTreeSet<String>,
+    enumerators: &BTreeSet<String>,
+) -> BTreeSet<u32> {
+    used.iter()
+        .copied()
+        .filter(|&width| !declared.contains(&name(width)) && !enumerators.contains(&name(width)))
+        .collect()
+}
+
+/// One `typedef struct { unsigned char b[N]; } undefinedN;` line for each of
+/// `widths`, in ascending order.
+pub(crate) fn typedefs(widths: &BTreeSet<u32>) -> String {
+    let mut out = String::new();
+    for width in widths {
+        let _ = writeln!(out, "typedef struct {{ unsigned char b[{width}]; }} {};", name(*width));
+    }
+    out
+}
+
+fn width_of(word: &str) -> Option<u32> {
+    let digits = word.strip_prefix("undefined")?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let rest = rest.rfind("__attribute__").map_or(rest, |i| &rest[..i]);
-    let declarator = rest.rfind('}').map_or(rest, |i| &rest[i + 1..]);
-    let name = crate::project::declarator_name(declarator);
-    (!name.is_empty()).then_some(name)
+    digits.parse().ok().filter(|width| (1..=WIDEST).contains(width))
+}
+
+fn word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn last_word(text: &str) -> &str {
+    let start = text.rfind(|c: char| !word_char(c)).map_or(0, |i| i + 1);
+    &text[start..]
+}
+
+/// The identifiers of `text` and their offsets. A number is skipped whole, so
+/// `1undefined5` holds none.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            let start = at;
+            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            if at == start {
+                at += 1;
+            } else if !bytes[start].is_ascii_digit() {
+                return Some((start, &text[start..at]));
+            }
+        }
+        None
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::typedefs;
+    use super::{code_text, enumerators, missing, typedefs, uses};
+
+    fn set(widths: &[u32]) -> BTreeSet<u32> {
+        widths.iter().copied().collect()
+    }
 
     #[test]
-    fn only_whole_words_of_widths_the_prelude_lacks_are_defined() {
-        let prelude = "typedef unsigned int undefined3; /* note */\ntypedef unsigned long long undefined8;\n\
-                       #if defined(__SIZEOF_INT128__)\n\
-                       __extension__ typedef unsigned __int128 undefined16 __attribute__((aligned(1)));\n\
-                       #else\ntypedef struct { unsigned char b[16]; } undefined16;\n#endif\n";
+    fn only_whole_words_where_a_type_goes_are_widths() {
         let texts = [
             "extern undefined9 masks;",
             "undefined3 a; undefined8 b; undefined16 c; undefined12 d,undefined12 e;",
@@ -127,37 +211,58 @@ mod tests {
             "undefinedundefined5 j; undefined1undefined2 k; undefined009 l; undefined4294967295 m;",
             "extern undefined4097 buffer;",
         ];
-        let none = BTreeSet::new();
-        assert_eq!(
-            typedefs(prelude, "", &none, texts.into_iter()),
-            "typedef struct { unsigned char b[9]; } undefined9;\n\
-             typedef struct { unsigned char b[12]; } undefined12;\n\
-             typedef struct { unsigned char b[4097]; } undefined4097;\n"
-        );
-        assert_eq!(typedefs(prelude, "", &none, ["int a;"].into_iter()), "");
+        let used: BTreeSet<u32> = texts.iter().flat_map(|text| uses(text)).collect();
+        assert_eq!(used, set(&[3, 8, 9, 12, 16, 4097]));
+        assert!(uses("int a;").is_empty());
     }
 
-    /// A typedef the type block writes, in either form, declares its width; a
-    /// record member of that name does not.
     #[test]
-    fn a_width_counts_as_declared_only_by_a_typedef_of_its_name() {
-        let texts = ["extern undefined9 masks; extern undefined12 more; extern undefined10 rest;"];
-        let types = "typedef struct {\n  unsigned char b[12];\n} undefined12;\n\
-                     typedef unsigned char undefined10[10];\n\
-                     struct state {\n  int undefined9;\n};\n";
-        assert_eq!(
-            typedefs("", types, &BTreeSet::new(), texts.into_iter()),
-            "typedef struct { unsigned char b[9]; } undefined9;\n"
-        );
+    fn a_name_in_a_declarator_call_member_or_literal_is_no_width() {
+        for text in [
+            "int undefined9(void);",
+            "x = undefined9();",
+            "int undefined9;",
+            "char *undefined9;",
+            "a = b * undefined9;",
+            "p->undefined9 = 1; q.undefined9 = 2;",
+            "undefined9 = 0;",
+            "puts(\"undefined9\"); c = 'x'; /* undefined9 */ // undefined9",
+            "typedef enum state { undefined9 = 0 } state;",
+            "enum state { first, undefined9 }",
+            "struct undefined9 { int a; };",
+        ] {
+            assert!(uses(text).is_empty(), "{text}");
+        }
+        for text in [
+            "const undefined9 x;",
+            "void f(int a, undefined9 b);",
+            "x = (undefined9 *)p; y = sizeof(undefined9);",
+            "struct s { undefined9 member; };",
+            "{ int a; undefined9 b; }",
+        ] {
+            assert_eq!(uses(text), set(&[9]), "{text}");
+        }
     }
 
-    /// A function named like a width is a symbol, not a use of the type, and a
-    /// typedef of its name would redeclare it.
     #[test]
-    fn a_function_named_like_a_width_keeps_its_name() {
-        let texts = ["int undefined9(void);", "x = undefined9();"];
-        assert_eq!(typedefs("", "", &BTreeSet::new(), texts.into_iter()), "");
-        let symbols: BTreeSet<String> = ["undefined9".to_string()].into();
-        assert_eq!(typedefs("", "", &symbols, ["extern undefined9 masks;", "int undefined9(void);"].into_iter()), "");
+    fn literals_and_comments_are_blanked_and_newlines_stay() {
+        assert_eq!(code_text("a /* x\ny */ b // c\nd \"e\\\"f\" 'g'"), "a   b \nd    ");
+    }
+
+    #[test]
+    fn enumerators_are_read_from_every_enum_body() {
+        let types = "typedef enum state {\n  idle = 0,\n  undefined9 = (1 << 2),\n  done\n} state;\n\
+                     enum { a, b = f(1, 2) };\nenum tag;\nstruct s { int enum_like; };\n";
+        let names: Vec<String> = enumerators(types).into_iter().collect();
+        assert_eq!(names, ["a", "b", "done", "idle", "undefined9"]);
+    }
+
+    #[test]
+    fn a_declared_or_enumerated_name_gets_no_typedef() {
+        let declared: BTreeSet<String> = ["undefined12".to_string()].into();
+        let enumerated: BTreeSet<String> = ["undefined10".to_string()].into();
+        let used = set(&[9, 10, 12]);
+        let missing = missing(&used, &declared, &enumerated);
+        assert_eq!(typedefs(&missing), "typedef struct { unsigned char b[9]; } undefined9;\n");
     }
 }
