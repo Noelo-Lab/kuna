@@ -240,7 +240,7 @@ mod tests {
         let mut program = boolless();
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
         program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4).unwrap();
-        for decl in ["typedef int bump_plt_1_x1", "typedef enum Mode { bump_plt_2 = 1 } Mode"] {
+        for decl in ["typedef int bump_plt_1_x1", "typedef enum { bump_plt_2 = 1 } stub_mode_t"] {
             let typedef = crate::assertions::Body::Typedef { decl: decl.into() };
             crate::assertions::apply_one_program_scoped(&mut program, 0, &typedef).unwrap();
         }
