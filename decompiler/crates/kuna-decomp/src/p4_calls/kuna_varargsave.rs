@@ -89,13 +89,14 @@
 //! to the next save slot or field count as fields too.
 //! The body must store `__gr_top` into a field, as `va_start` does. Two uses
 //! stay allowed because a register still holds the value when the first
-//! heritage pass lists every argument register as a call's trial input: the
-//! very value the body stored into a field may be a call's input, but only
-//! above a general argument register that carries a `va_list` to the same call
-//! (a callee takes its list last; with no list before it the callee may read
-//! below the top as its argument, which the pass cannot rule out and so
-//! refuses), and a top may be returned. A top computed again for a call is a
-//! real argument and refuses.
+//! heritage pass lists every argument register as a call's trial input: a
+//! top (the value the body stored into a field, or one computed for the call)
+//! in a general argument register of a call, but only where [`leftover_proven`]
+//! proves the register no argument of that call (a direct call whose callee has
+//! an arity-sound recovered prototype with no parameter there and a body that
+//! never reads it), and a top may be returned. Any other call, an indirect one
+//! included, may read below the top as its argument, which the pass cannot rule
+//! out and so refuses.
 //! A `va_list` handed to a callee is not refused: the recovered `...` stands for
 //! what `va_start` saved, as on System V. Windows ARM64 spills all eight
 //! argument registers, so it is excluded with Apple. gcc moves an
@@ -180,6 +181,7 @@ fn fold_aapcs64(fd: &mut Funcdata) -> bool {
     let Some(found) = find_aapcs64(fd) else { return false };
     let Some(stack) = fd.get_arch().manage().get_stack_space().cloned() else { return false };
     let mut whole = true;
+    let leftovers = found.leftovers;
     for init in found.va_lists {
         whole &= start_site(fd, init, &stack, found.first, found.vectors);
     }
@@ -190,6 +192,16 @@ fn fold_aapcs64(fd: &mut Funcdata) -> bool {
     for op in found.saves {
         if fd.obank().get(op).is_some_and(|o| o.get_parent().is_some()) {
             fd.op_destroy(op);
+        }
+    }
+    for (op, vn) in leftovers {
+        let Some(idx) = fd.get_call_specs_index(op) else { continue };
+        let Some(slot) = fd.obank().get(op).and_then(|o| (1..o.num_input()).find(|&i| o.get_in(i) == Some(vn))) else {
+            continue;
+        };
+        let active = fd.get_call_specs_mut(idx).get_active_input();
+        if let Some(i) = (0..active.get_num_trials()).find(|&i| active.get_trial(i).get_slot() == slot as int4) {
+            active.get_trial_mut(i).mark_inactive();
         }
     }
     fd.kuna_vararg_save = true;
@@ -242,6 +254,7 @@ struct Found {
     va_lists: Vec<VaStart>,
     first: u32,
     vectors: Option<u32>,
+    leftovers: Vec<(OpId, VarnodeId)>,
 }
 
 /// One `va_start`: `site` is the store of `__stack`, which becomes the op, `gr`
@@ -1022,7 +1035,8 @@ fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
     let mut saved: Vec<(i64, i64)> = gp_saves.iter().map(|&(k, _)| (-8 * (8 - k as i64), -8 * (7 - k as i64))).collect();
     saved.extend(vr_saved.iter().map(|&j| (slot(j), slot(j) + 16)));
     let tops = [0, vr_top];
-    if aapcs64_body_reads(fd, &fr, sp, &saved, &tops) {
+    let mut leftovers: Vec<(OpId, VarnodeId)> = Vec::new();
+    if aapcs64_body_reads(fd, &fr, sp, &saved, &tops, &mut leftovers) {
         return None;
     }
     let gr_offs = (-8 * (8 - first as i64)) as i32 as u32;
@@ -1036,7 +1050,7 @@ fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
     let vectors = vr_saved.first().copied();
     let mut saves: Vec<OpId> = gp_saves.into_iter().map(|(_, op)| op).collect();
     saves.extend(vr_parts.into_iter().map(|(_, _, _, op)| op));
-    Some(Found { saves, va_lists, first, vectors })
+    Some(Found { saves, va_lists, first, vectors, leftovers })
 }
 
 /// The stores that fill a `va_list` object from the save areas, gcc's
@@ -1232,24 +1246,46 @@ fn top_stores(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], tops: &[i64]) -> 
         .collect()
 }
 
-/// Does `call` pass a `va_list` (the address of tracked fields) in a general
-/// argument register below the one holding `top`? A callee that takes its list
-/// as the last fixed parameter (`vfprintf(f, fmt, ap)`) does not read the
-/// registers after it, so a register above the list that still holds the stored
-/// top is no argument. Without such a list the binary cannot tell a leftover
-/// from a callee that reads below the top (`peek(ap.__gr_top)`).
-fn list_passed_below(fd: &Funcdata, fr: &Frame, call: &crate::op::PcodeOp, top: VarnodeId, fields: &[(i64, i64)]) -> bool {
-    let Some(top_at) = fd.vbank().get(top).map(|v| (v.get_space().get_index(), v.get_offset())) else {
+/// Is the register `top` a leftover of the call `op`, not an argument: the
+/// callee is a direct one whose recovered prototype is an arity claim
+/// ([`crate::kuna_protoorder::RecoveredTypes::arity_sound`]) with no parameter
+/// at the register, whose body never reads it (its entry decode, or what it
+/// hands on to the direct calls it makes), so the stored top it holds goes
+/// nowhere? Anything else is refused, and the fold with it: an indirect call
+/// (libtiff's error handler is a callback through a pointer), a prototype that
+/// is recovered but not arity-sound, a variadic callee, a body the entry decode
+/// cannot answer for. Resolving a call through a pointer to its known targets
+/// would let the indirect case be proven the same way and the libtiff
+/// callbacks folded again.
+fn leftover_proven(fd: &Funcdata, op: OpId, top: VarnodeId) -> bool {
+    if !fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_CALL) {
         return false;
+    }
+    if !AAPCS_GP.iter().any(|n| register(fd, n).is_some_and(|r| is_reg(fd, top, &r))) {
+        return false;
+    }
+    let Some(v) = fd.vbank().get(top) else { return false };
+    let addr = v.get_addr().clone();
+    let size = v.get_size();
+    let Some(fc) = fd.get_call_specs_index(op).map(|i| fd.get_call_specs(i)) else { return false };
+    let entry = fc.get_entry_address();
+    if entry.is_invalid() || fc.plt_stub().is_some() {
+        return false;
+    }
+    let sound = |e: &Address| {
+        fd.kuna_protoorder_types(e).is_some_and(|s| {
+            s.arity_sound
+                && !crate::kuna_entryreads::overlaps(&s.inputs.iter().map(|(a, n, _)| (a.clone(), *n)).collect::<Vec<_>>(), &addr, size)
+                && !crate::kuna_entryreads::overlaps(&s.reads, &addr, size)
+                && !crate::kuna_entryreads::overlaps(&s.passes, &addr, size)
+        }) && !crate::kuna_entryreads::callee_takes(fd, e, &addr, size, false)
     };
-    let lists = |a: i64| fields.iter().any(|&(lo, hi)| a <= lo && hi <= a + VA_LIST_SIZE);
-    (1..call.num_input()).filter_map(|i| call.get_in(i)).any(|arg| {
-        let Some(v) = fd.vbank().get(arg) else { return false };
-        v.get_space().get_index() == top_at.0
-            && v.get_offset() < top_at.1
-            && AAPCS_GP.iter().any(|n| register(fd, n).is_some_and(|r| is_reg(fd, arg, &r)))
-            && fr.values.get(&arg).is_some_and(|f| f.single().is_some_and(&lists))
-    })
+    if !sound(entry) {
+        return false;
+    }
+    let Some(dead) = fd.kuna_callee_entry_dead(entry).filter(|d| d.answers()) else { return false };
+    !dead.proves_read(&addr, size)
+        && dead.never_takes_but_handed(&addr, size).is_some_and(|handed| handed.iter().all(|t| sound(t)))
 }
 
 /// Does the body read the AAPCS64 save areas itself? A load overlapping a
@@ -1264,16 +1300,22 @@ fn list_passed_below(fd: &Funcdata, fr: &Frame, call: &crate::op::PcodeOp, top: 
 /// `va_list` and another frame address may write the other (an out-of-line
 /// `va_copy`), so the bytes from that address up to the next save slot or field
 /// become fields. The body must store
-/// `__gr_top` into a field, as `va_start` does. A call may take the very value
-/// (the same varnode) the body stored into a field as a register that still
-/// holds it (the first heritage pass lists every argument register as a trial
-/// input), but only above a general argument register that carries a `va_list`
-/// to the same call ([`list_passed_below`]); otherwise the callee may read below
-/// it as a real argument, and the fold refuses. A top computed for the call is a
-/// real argument and refuses. A
+/// `__gr_top` into a field, as `va_start` does. A call may take a top in a
+/// general argument register, the value the body stored into a field or one
+/// computed again (the first heritage pass lists every argument register as a
+/// trial input, and gcc leaves such a register unset), but only where
+/// [`leftover_proven`] proves the register no argument of that call; otherwise
+/// the callee may read below it as a real argument, and the fold refuses. A
 /// return may take a top, which it does not read through. A realigned stack
 /// pointer refuses the fold, as for System V.
-fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i64)], tops: &[i64]) -> bool {
+fn aapcs64_body_reads(
+    fd: &Funcdata,
+    fr: &Frame,
+    sp: VarnodeId,
+    saved: &[(i64, i64)],
+    tops: &[i64],
+    leftovers: &mut Vec<(OpId, VarnodeId)>,
+) -> bool {
     let sp_addr = fd.vbank().get(sp).map(|v| v.get_addr().clone());
     let stored: Vec<(VarnodeId, i64, i64)> =
         top_stores(fd, fr, saved, tops).into_iter().map(|(vn, top, field, _)| (vn, top, field)).collect();
@@ -1374,8 +1416,9 @@ fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i
                 return true;
             }
             (OpCode::CPUI_CALL | OpCode::CPUI_CALLIND, 1..)
-                if stored.iter().any(|&(s, _, _)| s == vn) && list_passed_below(fd, fr, o, vn, &fields) =>
+                if offsets.single().is_some_and(|t| tops.contains(&t)) && leftover_proven(fd, op, vn) =>
             {
+                leftovers.push((op, vn));
                 continue;
             }
             (OpCode::CPUI_RETURN, 1..) if offsets.single().is_some_and(|t| tops.contains(&t)) => continue,

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6716,
-    6716
+    6717,
+    6717
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6596,12 +6596,13 @@
     "data:varargsave-a64 #14: ctxcopy32's va_copy lands 32 bytes into the object a helper receives and it is not folded",
     "data:varargsave-a64 #15: report, scaled, tagged and twosink start their va_list with va_start after their last named parameter, no other function does",
     "data:varargsave-a64 #16: tagged names its unused second parameter, so a recompiled va_start rebuilds the layout's __gr_offs",
-    "data:varargsave-a64 #17: TIFFErrorExtR starts its va_list after an early branch, and each of its three sites prints va_start after its last named parameter",
-    "data:varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, TIFFErrorExtR, twosink: three)",
+    "data:varargsave-a64 #17: TIFFErrorExtR hands its list to a callback through a pointer, the raw top above it is unproven, and it is not folded",
+    "data:varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, twosink: three)",
     "data:varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes",
     "data:varargsave-a64 #1: report is variadic after its two named parameters",
     "data:varargsave-a64 #20: twosink hands both of its calls a decayed 32-byte copy, each refilled from the list or its va_copy",
     "data:varargsave-a64 #21: rawtop2 passes the stored __gr_top to a helper that reads below it and is not folded",
+    "data:varargsave-a64 #22: with no recovered callee prototype (one function per image here), a stale top above the list is unproven and leftdirect, leftindirect, leftreads and leftvariadic are not folded",
     "data:varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1",
     "data:varargsave-a64 #3: report and scaled pass their named parameters and their 32-byte va_list copy on",
     "data:varargsave-a64 #3b: with the option off report passes the address of its hand-built va_list",

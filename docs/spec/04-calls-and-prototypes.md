@@ -9481,13 +9481,22 @@ too, wherever in the object the copied `va_list` sits, and a `va_arg` on them
 is refused. The
 body must store `__gr_top` into a field, as `va_start` does. Two uses stay
 allowed, because a register still holds the value when the first heritage pass
-lists every argument register as a call's trial input: the very value (the same
-varnode) the body stored into a field may be a call's input, but only above a
-general argument register that carries a `va_list` to the same call (a callee
-takes its list last; with no list before it the callee may read below the top
-as its argument, which the pass cannot rule out), and a top may be returned. A
-top computed again for a call is a real argument, which may read through it,
-and refuses. The fold is also refused when the stack pointer is
+lists every argument register as a call's trial input: a top (the value the body
+stored into a field, or one computed for the call) may be the input of a call in
+a general argument register only where that register is proven no argument of
+the call, and a top may be returned. The proof (`leftover_proven`) needs a
+direct call whose callee has an arity-sound recovered prototype with no
+parameter at the register, a body whose entry decode never reads the register
+(nor hands it on to a direct call whose callee, in turn, states that it takes
+none of it), and a first-pass trial for it that the fold then marks inactive,
+since the store of the top that kept it from looking like an argument is gone.
+Anything else is refused and the fold with it: a call through a pointer
+(libtiff's error handlers, which a known-target resolution of the pointer may
+prove later), a callee whose prototype is only recovered without an arity claim, a
+variadic callee whose register save stores the register, a callee that reads
+it, a body the decode cannot answer for, and any callee decompiled after its
+caller. Folding without the proof would leave a call that may read below the
+top as its argument with its save area deleted from the facts. The fold is also refused when the stack pointer is
 realigned. A `va_list` handed to a callee (`vsink(tag, fmt, ap)`) is not a read
 the body does: the recovered `...` stands for what `va_start` saved, as on
 System V. The five `va_list` fields gcc's `aarch64_expand_builtin_va_start`

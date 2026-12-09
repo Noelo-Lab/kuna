@@ -88,7 +88,10 @@
     #16-#19 cover the shapes gcc gives real code. tagged (int, const char *unused,
     ...) keeps both named parameters (#16): the layout's __gr_offs counts the
     unused one. TIFFErrorExtR (libtiff 4.5, gcc 12, bytes from an arm64 build)
-    starts its va_list after a null check, in each of three blocks (#17). The
+    starts its va_list after a null check, in each of three blocks, and hands it
+    to a callback through a pointer: the stored __vr_top is left in x3 above the
+    list in x2, nothing proves that register is no argument of the call, and it
+    is not folded (#17). The
     object and the copy handed on are each one 32-byte frame variable (#18, four
     8-byte words), and the copy reads the words the va_start op wrote (#19): a
     16-byte object with the copy reading two unwritten locals made a recompiled
@@ -101,11 +104,21 @@
     count its three arrays and word copies. rawtop2 passes the stored __gr_top
     to a helper that reads the slot below it (#21, x7 is a parameter again). gcc
     stores the top with an `stp`, so the register the helper gets is a copy and
-    not the stored value, and the older rule refused it too; the exemption for
-    a leftover register that holds a stored top (libtiff's x3 holding
-    __vr_top above the list in x2, which #17 keeps folded) now needs a
-    register below it that carries a va_list to the same call, which no gcc
-    output reaches the other way.
+    not the stored value, and it is refused for that reason too.
+    A top held in a general argument register at a call (libtiff's x3 holding
+    __vr_top above the list in x2) is exempt only where the call is direct and
+    its callee's recovered prototype is arity-sound with no parameter at that
+    register and the callee's body never reads it. A recovered prototype exists
+    only when the callee was decompiled first, which this harness never does
+    (one function per image), so #22 pins the other side: leftdirect, leftindirect,
+    leftreads and leftvariadic (separate chunk at 0x100800, gcc 14.2 -O2
+    -fno-inline -fno-stack-protector, calls to the static noipa callees lhd, lhd4
+    and lhv resolved by the compiler, leftindirect's through a global pointer)
+    all keep their parameters. The proven case, with the callee decompiled
+    first, is tests/cli/varargsave-folds-a-leftover-top-only-when-the-callee-never-reads-it.json
+    on the fixture varargsave_leftover_a64: leftdirect folds and prints
+    va_start; leftindirect, leftreads (lhd4 reads x3) and leftvariadic (lhv
+    stores x3 in its register save) are refused.
 -->
 <bytechunk space="ram" offset="0x100000">
 ff0304d1e00f00b9e16700f9e26b00f9e36f00f9e47300f9e57700f9e67b00f9
@@ -194,6 +207,36 @@ e00304a9ea2b00f9e9230b29e00703ade20f04ade41705ade61f06ade18b0ea9
 e3930fa9e59b10a9e78f00f969ffff97fe7f42adf30300aae2830091e003142a
 0100009021000091fe7f01ad59feff9760c2208bf35341a9fd7bd2a8c0035fd6
 </bytechunk>
+<bytechunk space="ram" offset="0x100800">
+431840b92400403900004039410040f90000040b8300f837210040b90000010b
+c0035fd67f1c00318affff54410440f921c0238b210040b90000010bc0035fd6
+0200403960805ff8210040394200010b4000000bc0035fd61f2003d51f2003d5
+ff4301d1e8058012ea830091e87f0329e21300f9ea0b00f92100403909044039
+00004039e39302a90000010be1430191e10700a9e59b03a9e72700f989020034
+e203082a01008052432000116203f8367f0000710d020054e35340b921040011
+e26301910000030b3f00096b00010054e30302aa2104001142200091630040b9
+0000030b3f01016b41ffff54ff430191c0035fd6e44301912104001184c862b8
+e203032a0000040b3f01016b00ffff5443200011e2fcff37e2430191edffff17
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad200200b4e80301aae3430391e4030491e10302aae0048012e20f8012
+e41303a9e32300f9e00b0929e2430091e00308aafeff41adfeff00ada1ffff97
+fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d51f2003d51f2003d5
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad600200b4e80301aae5030491e10302aae0430391e40f8012e2048012
+03000090e51703a9e02300f9e00308aae2130929e2430091630040f9feff41ad
+feff00ad60003fd6fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d5
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad200200b4e80301aae3430391e4030491e10302aae0048012e20f8012
+e41303a9e32300f9e00b0929e2430091e00308aafeff41adfeff00ad71ffff97
+fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d51f2003d51f2003d5
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad200200b4e80301aae3430391e4030491e10302aae0048012e20f8012
+e41303a9e32300f9e00b0929e2430091e00308aafeff41adfeff00ad59ffff97
+fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d51f2003d51f2003d5
+fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
+000080d200000094020080d2010080d2000080d200000094fd7bc1a8020080d2
+010080d2000080d200000014
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="first0"/>
 <symbol space="ram" offset="0x1000d0" name="vsink"/>
 <symbol space="ram" offset="0x1000e4" name="report"/>
@@ -216,6 +259,13 @@ e3930fa9e59b10a9e78f00f969ffff97fe7f42adf30300aae2830091e003142a
 <symbol space="ram" offset="0x100700" name="rawtop2"/>
 <symbol space="ram" offset="0x280" name="sink2"/>
 <symbol space="ram" offset="0x2c0" name="twosink"/>
+<symbol space="ram" offset="0x100800" name="lhd"/>
+<symbol space="ram" offset="0x100840" name="lhd4"/>
+<symbol space="ram" offset="0x100860" name="lhv"/>
+<symbol space="ram" offset="0x100920" name="leftdirect"/>
+<symbol space="ram" offset="0x1009a0" name="leftindirect"/>
+<symbol space="ram" offset="0x100a20" name="leftreads"/>
+<symbol space="ram" offset="0x100aa0" name="leftvariadic"/>
 </binaryimage>
 <script>
   <com>lo fu report</com>
@@ -266,6 +316,18 @@ e3930fa9e59b10a9e78f00f969ffff97fe7f42adf30300aae2830091e003142a
   <com>lo fu twosink</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu leftdirect</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu leftindirect</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu leftreads</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu leftvariadic</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option varargsave off</com>
   <com>lo fu report</com>
   <com>decompile</com>
@@ -288,9 +350,10 @@ e3930fa9e59b10a9e78f00f969ffff97fe7f42adf30300aae2830091e003142a
 <stringmatch name="varargsave-a64 #13: rawtop hands the reloaded __gr_top to a helper and is not folded" min="1" max="1">rawtop\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #14: ctxcopy32's va_copy lands 32 bytes into the object a helper receives and it is not folded" min="1" max="1">ctxcopy32\([^.)]*a15\)</stringmatch>
 <stringmatch name="varargsave-a64 #16: tagged names its unused second parameter, so a recompiled va_start rebuilds the layout's __gr_offs" min="1" max="1">tagged\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
-<stringmatch name="varargsave-a64 #17: TIFFErrorExtR starts its va_list after an early branch, and each of its three sites prints va_start after its last named parameter" min="3" max="3">va_start\(\*\(va_list \*\)[^,]+,a2\);</stringmatch>
-<stringmatch name="varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, TIFFErrorExtR, twosink: three)" min="11" max="11">uint8 v[0-9]+ \[4\];</stringmatch>
-<stringmatch name="varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes" min="9" max="9">v[0-9]+\[3\] = v[0-9]+\[3\];</stringmatch>
+<stringmatch name="varargsave-a64 #17: TIFFErrorExtR hands its list to a callback through a pointer, the raw top above it is unproven, and it is not folded" min="1" max="1">TIFFErrorExtR\([^.)]*a[0-9]+\)</stringmatch>
+<stringmatch name="varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, twosink: three)" min="9" max="9">uint8 v[0-9]+ \[4\];</stringmatch>
+<stringmatch name="varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes" min="6" max="6">v[0-9]+\[3\] = v[0-9]+\[3\];</stringmatch>
 <stringmatch name="varargsave-a64 #20: twosink hands both of its calls a decayed 32-byte copy, each refilled from the list or its va_copy" min="2" max="2">sink2\([^,]*,a1,v[0-9]+\);</stringmatch>
 <stringmatch name="varargsave-a64 #21: rawtop2 passes the stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop2\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #22: with no recovered callee prototype (one function per image here), a stale top above the list is unproven and leftdirect, leftindirect, leftreads and leftvariadic are not folded" min="4" max="4">left(direct|indirect|reads|variadic)\([^.)]*a7\)</stringmatch>
 </decompilertest>
