@@ -9492,16 +9492,25 @@ stores (`__stack` at `f`, `__gr_top` at `f+8`, `__vr_top` at `f+16`,
 `__gr_offs` and `__vr_offs` at `f+24` and `f+28`, the last two as two 4-byte
 stores or one 8-byte one) would point the tops at save slots the folded C no
 longer writes, so a `va_list` forwarded to a callee would read garbage when
-the C is recompiled. When the entry line stores all five at one frame object,
-`__stack` an entry-stack-pointer offset of zero or more, `__gr_top` zero,
+the C is recompiled. In each block that stores all five at one frame object
+(a `va_start` may follow an early return, and a function may start several
+lists), `__stack` an entry-stack-pointer offset of zero or more, `__gr_top` zero,
 `__vr_top` the value the layout gives, and the offsets the constants the saved
-registers give (`-8*(8-n)`, and `-16*(8-m)`, or zero with no vector save),
+registers give (`-8*(8-n)`, and `-16*(8-m)`, or zero with no vector save; gcc
+moves each offset into a 32-bit register first, which the matcher sees through),
 the fold destroys the four stores after the first and turns the `__stack`
-store into a `CALLOTHER` of the built-in `va_start` user-op (`BUILTIN_VA_START`),
-which prints as `va_start(v1,a1)`: the `va_list` object and the last named
-parameter, so a recompiling compiler rebuilds the save area itself. Any other
-shape (a field missing or different, or two objects matching) keeps the field
-assignments. When it
+store into a `CALLOTHER` of the built-in `va_start` user-op (`BUILTIN_VA_START`)
+that writes the 32 bytes of the object, so the copy gcc makes to hand the list
+to a callee still reads it. It prints as the statement
+`va_start(*(va_list *)&v1,a1)`: the `va_list` object and the last named
+parameter. The recovered prototype holds the layout's named registers, `x0` to
+`x(n-1)` and `v0` to `v(m-1)`, even where the body never reads one, so a
+recompiling compiler, which counts the prototype's registers, rebuilds the same
+`__gr_offs` and `__vr_offs` and the save area itself; the recompile prelude
+includes `<stdarg.h>` for `va_list`. The fold is refused when a store of
+`__gr_top` into a field stays outside a matched site (a shape the matcher does
+not know, or two objects matching in one block), since it would point at a save
+slot the fold no longer writes. When it
 matches, the save stores are destroyed, so the unnamed general and vector
 registers are not parameters, and the prototype ends in `...`:
 `int report(int a0,unsigned char *a1,...)` where it printed eight parameters,

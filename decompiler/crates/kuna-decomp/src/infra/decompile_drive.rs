@@ -3184,6 +3184,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// a record out the Microsoft way, which keeps the 16-byte alignment, so it
 /// takes the struct).  `bool` is covered
 /// by `#include <stdbool.h>`; `char`/`void` are real C and emit nothing.
+/// `#include <stdarg.h>` names the `va_list` a folded AArch64 variadic function
+/// prints `va_start` on (`varargsave`).
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
@@ -3191,7 +3193,7 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     let mut out = String::new();
     out.push_str("/* kuna recompile prelude (generated): core scalar typedefs */\n");
-    out.push_str("#include <stdbool.h>\n");
+    out.push_str("#include <stdbool.h>\n#include <stdarg.h>\n");
     out.push_str("#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && (__STDC_VERSION__ >= 202311L || (defined(__clang__) && __clang_major__ >= 16) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13))\n#define KUNA_ANY_ARGS ...\n#else\n#define KUNA_ANY_ARGS\n#endif\n");
     // A recovered aggregate can hold target pointers, and a host that compiles
     // this header for a different data model sizes them differently and moves

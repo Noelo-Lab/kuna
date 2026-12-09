@@ -96,11 +96,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use kuna_base::address::Address;
 use kuna_base::space::spacetype;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{BlockId, OpId, VarnodeId};
+use crate::fspec::ParamActive;
 use crate::funcdata::Funcdata;
 use crate::kuna_varargretreg::VarargFloats;
 use crate::userop::BUILTIN_VA_START;
@@ -163,7 +165,9 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
     true
 }
 
-/// AArch64 (AAPCS64): destroy the register saves [`find_aapcs64`] matched.
+/// AArch64 (AAPCS64): destroy the register saves [`find_aapcs64`] matched, and
+/// turn each `va_list` initialisation it matched into one `va_start` op that
+/// defines the whole object (see [`VaStart`]).
 fn fold_aapcs64(fd: &mut Funcdata) -> bool {
     let Some(found) = find_aapcs64(fd) else { return false };
     for op in found.saves {
@@ -171,33 +175,136 @@ fn fold_aapcs64(fd: &mut Funcdata) -> bool {
             fd.op_destroy(op);
         }
     }
-    if let Some(init) = found.va_list {
-        let index = fd.new_constant(4, BUILTIN_VA_START as u64);
-        let callother = crate::typeop::type_op_for(OpCode::CPUI_CALLOTHER);
-        fd.op_set_opcode(init.site, callother);
-        fd.op_remove_input(init.site, 2);
-        if fd.op_set_input(init.site, index, 0).is_ok() {
-            for op in init.rest {
-                fd.op_destroy(op);
-            }
-        }
+    for init in found.va_lists {
+        start_site(fd, init, found.first, found.vectors);
     }
     fd.kuna_vararg_save = true;
     true
 }
 
-/// What [`find_aapcs64`] matched: the register saves, and the `va_list`
-/// initialisation that stored the fields the saves back, when all five match.
-struct Found {
-    saves: Vec<OpId>,
-    va_list: Option<VaStart>,
+/// `vectors` stands in the `va_start` op for a layout that saves no vector
+/// register, which names none to the prototype.
+const NO_VECTORS: u64 = 0xff;
+
+/// Rewrite the store of `__stack` as `va_start(&ap, first, vectors)`, an op that
+/// writes the 32 bytes of the object, so a later copy of the list reads it, and
+/// destroy the stores of the other fields. `first` and `vectors` are the named
+/// general and vector registers the matched layout proves: the printed prototype
+/// must hold them for a recompiled `va_start` to rebuild the offsets.
+fn start_site(fd: &mut Funcdata, init: VaStart, first: u32, vectors: Option<u32>) {
+    let index = fd.new_constant(4, BUILTIN_VA_START as u64);
+    let named = fd.new_constant(4, u64::from(first));
+    let vector = fd.new_constant(4, vectors.map_or(NO_VECTORS, u64::from));
+    let Some(stack) = fd.get_arch().manage().get_stack_space().cloned() else { return };
+    let callother = crate::typeop::type_op_for(OpCode::CPUI_CALLOTHER);
+    fd.op_set_opcode(init.site, callother);
+    fd.op_remove_input(init.site, 2);
+    if fd.op_set_input(init.site, index, 0).is_err()
+        || fd.op_insert_input(init.site, named, 2).is_err()
+        || fd.op_insert_input(init.site, vector, 3).is_err()
+    {
+        return;
+    }
+    let addr = Address::new(stack.clone(), stack.wrap_offset(init.at as u64));
+    let _ = fd.new_varnode_out(VA_LIST_SIZE as int4, &addr, init.site);
+    for op in init.rest {
+        fd.op_destroy(op);
+    }
 }
 
-/// `site` is the store of `__stack`, which becomes `va_start(&ap)`; `rest` are the
-/// stores of the other fields.
+/// What [`find_aapcs64`] matched: the register saves, the named registers its
+/// layout proves, and every `va_list` initialisation whose fields the saves back.
+struct Found {
+    saves: Vec<OpId>,
+    va_lists: Vec<VaStart>,
+    first: u32,
+    vectors: Option<u32>,
+}
+
+/// One `va_start`: `site` is the store of `__stack`, which becomes the op, `gr`
+/// the store of `__gr_top`, `rest` the stores of the other fields, and `at` the
+/// object's frame offset.
 struct VaStart {
     site: OpId,
+    gr: OpId,
     rest: Vec<OpId>,
+    at: i64,
+}
+
+/// Is `op` the `va_start` [`start_site`] made: a CALLOTHER of the built-in with
+/// the object's address and the two named counts.
+pub(crate) fn is_va_start(fd: &Funcdata, op: OpId) -> bool {
+    fd.obank().get(op).is_some_and(|o| {
+        o.code() == OpCode::CPUI_CALLOTHER
+            && o.num_input() == 4
+            && o.get_in(0).and_then(|v| constant(fd, v)) == Some(BUILTIN_VA_START as u64)
+    })
+}
+
+/// The type of the object `va_start` writes: 32 bytes, which the copy of a list
+/// reads as bytes.
+pub(crate) fn output_type(fd: &Funcdata, op: OpId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
+    if !is_va_start(fd, op) {
+        return None;
+    }
+    let arch = fd.get_arch();
+    let types = arch.types()?;
+    types.get_type_array(VA_LIST_SIZE as int4, types.get_type_char(1).ok()?).ok()
+}
+
+/// The named registers of a folded function's `va_start` ops: how many general
+/// and, when its layout saves vector registers, how many vector ones. Both come
+/// from the matched layout, not the recovered prototype.
+fn named_layout(fd: &Funcdata) -> Option<(u32, Option<u32>)> {
+    fd.obank().iter_alive().find_map(|op| {
+        if !is_va_start(fd, op) {
+            return None;
+        }
+        let o = fd.obank().get(op)?;
+        let vectors = constant(fd, o.get_in(3)?)?;
+        Some((constant(fd, o.get_in(2)?)? as u32, (vectors != NO_VECTORS).then_some(vectors as u32)))
+    })
+}
+
+/// Make each register `va_start` names an active trial of the function's own
+/// input recovery, so a named parameter the body never reads stays in the
+/// prototype: a recompiled `va_start` counts the prototype's registers.
+pub(crate) fn mark_named(fd: &Funcdata, active: &mut ParamActive) {
+    if !fd.kuna_vararg_save {
+        return;
+    }
+    let Some((first, vectors)) = named_layout(fd) else { return };
+    let named = (0..first as usize)
+        .map(|k| AAPCS_GP[k])
+        .chain((0..vectors.unwrap_or(0) as usize).map(|j| AAPCS_VR[j]));
+    let Some(lookup) = fd.get_arch().manage().register_lookup() else { return };
+    for name in named {
+        let Some(r) = lookup.probe_register(name) else { continue };
+        let Some(space) = r.space.clone() else { continue };
+        let (addr, size) = (Address::new(space, r.offset), 8);
+        if !fd.get_func_proto().possible_input_param(&addr, size) {
+            continue;
+        }
+        let mut covered = false;
+        for i in 0..active.get_num_trials() {
+            let t = active.get_trial(i);
+            let (a, n) = (t.get_address(), t.get_size());
+            let same = a.get_space().map(|s| s.get_index()) == addr.get_space().map(|s| s.get_index());
+            if same && a.get_offset() < addr.get_offset() + size as u64 && addr.get_offset() < a.get_offset() + n as u64 {
+                covered = true;
+                if !t.is_active() {
+                    active.get_trial_mut(i).mark_active();
+                }
+            }
+        }
+        if !covered {
+            let slot = active.get_num_trials();
+            active.register_trial(&addr, size);
+            let t = active.get_trial_mut(slot);
+            t.mark_unref();
+            t.mark_active();
+        }
+    }
 }
 
 /// Give the recovered prototype of a folded function its `...`.
@@ -406,6 +513,25 @@ fn copied_constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
             return (to <= 8).then_some(signed as u64);
         }
         vn = input;
+    }
+    None
+}
+
+/// The constant a `va_list` offset store writes: gcc's `mov wN, #imm` writes all
+/// of `xN`, and the `stp wN, wM` after it reads `wN` through the `SUBPIECE`
+/// heritage puts between them; the caller masks the value to the store's size.
+fn stored_constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
+    let mut vn = vn;
+    for _ in 0..4 {
+        if let Some(c) = copied_constant(fd, vn) {
+            return Some(c);
+        }
+        let o = def(fd, vn)?;
+        vn = match o.code() {
+            OpCode::CPUI_COPY => o.get_in(0)?,
+            OpCode::CPUI_SUBPIECE if o.get_in(1).and_then(|c| constant(fd, c)) == Some(0) => o.get_in(0)?,
+            _ => return None,
+        };
     }
     None
 }
@@ -780,22 +906,30 @@ fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
     }
     let gr_offs = (-8 * (8 - first as i64)) as i32 as u32;
     let vr_offs = vr_saved.first().map_or(0, |&j| (-16 * (8 - j as i64)) as i32 as u32);
-    let va_list = find_va_list(fd, &fr, &saved, vr_top, gr_offs, vr_offs);
+    let va_lists = find_va_lists(fd, &fr, &saved, vr_top, gr_offs, vr_offs);
+    let converted: HashSet<OpId> = va_lists.iter().map(|v| v.gr).collect();
+    if top_stores(fd, &fr, &saved, &tops).iter().any(|&(_, top, _, op)| top == 0 && !converted.contains(&op)) {
+        return None;
+    }
+    let vectors = vr_saved.first().copied();
     let mut saves: Vec<OpId> = gp_saves.into_iter().map(|(_, op)| op).collect();
     saves.extend(vr_parts.into_iter().map(|(_, _, _, op)| op));
-    Some(Found { saves, va_list })
+    Some(Found { saves, va_lists, first, vectors })
 }
 
 /// The stores that fill a `va_list` object from the save areas, gcc's
 /// `aarch64_expand_builtin_va_start`: `__stack` (the entry stack pointer plus
 /// the named stack arguments' bytes), `__gr_top` (the entry stack pointer),
 /// `__vr_top`, then `__gr_offs` and `__vr_offs` as two 4-byte stores or one
-/// 8-byte one, at `f`, `f+8`, `f+16`, `f+24` and `f+28`, all in the entry
-/// line. `None` unless exactly one object matches every field.
-fn find_va_list(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], vr_top: i64, gr_offs: u32, vr_offs: u32) -> Option<VaStart> {
-    let mut stores: HashMap<i64, Vec<(OpId, VarnodeId, int4)>> = HashMap::new();
-    for block in entry_line(fd) {
-        for op in fd.bb_ops(block) {
+/// 8-byte one, at `f`, `f+8`, `f+16`, `f+24` and `f+28`. Each block is matched
+/// on its own (a `va_start` may follow an early return, and a function may
+/// start several lists); a block yields a site when exactly one object in it
+/// matches every field.
+fn find_va_lists(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], vr_top: i64, gr_offs: u32, vr_offs: u32) -> Vec<VaStart> {
+    let mut sites = Vec::new();
+    for i in 0..fd.bblocks_get_size() {
+        let mut stores: HashMap<i64, Vec<(OpId, VarnodeId, int4)>> = HashMap::new();
+        for op in fd.bb_ops(fd.bblocks_get_block(i)) {
             let Some(o) = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_STORE) else {
                 continue;
             };
@@ -810,47 +944,50 @@ fn find_va_list(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], vr_top: i64, gr
             };
             stores.entry(at).or_default().push((op, value, size));
         }
-    }
-    let one = |at: i64| match stores.get(&at).map(Vec::as_slice) {
-        Some(&[store]) => Some(store),
-        _ => None,
-    };
-    let pointer = |at: i64, want: &dyn Fn(i64) -> bool| {
-        one(at)
-            .filter(|&(_, value, size)| {
-                size == 8 && fr.values.get(&value).and_then(|a| a.single()).is_some_and(want)
-            })
-            .map(|(op, _, _)| op)
-    };
-    let word = |at: i64, size: int4, want: u64| {
-        one(at)
-            .filter(|&(_, value, got)| got == size && copied_constant(fd, value).is_some_and(|c| c & u64::MAX >> (64 - 8 * size as u32) == want))
-            .map(|(op, _, _)| op)
-    };
-    let mut found: Option<VaStart> = None;
-    for &at in stores.keys() {
-        if overlaps(at, VA_LIST_SIZE, saved) {
-            continue;
-        }
-        let (Some(site), Some(gr), Some(vr)) =
-            (pointer(at, &|s| s >= 0), pointer(at + 8, &|s| s == 0), pointer(at + 16, &|s| s == vr_top))
-        else {
-            continue;
+        let one = |at: i64| match stores.get(&at).map(Vec::as_slice) {
+            Some(&[store]) => Some(store),
+            _ => None,
         };
-        let offsets = match word(at + 24, 8, (u64::from(vr_offs) << 32) | u64::from(gr_offs)) {
-            Some(both) => vec![both],
-            None => match (word(at + 24, 4, u64::from(gr_offs)), word(at + 28, 4, u64::from(vr_offs))) {
-                (Some(g), Some(v)) => vec![g, v],
-                _ => continue,
-            },
+        let pointer = |at: i64, want: &dyn Fn(i64) -> bool| {
+            one(at)
+                .filter(|&(_, value, size)| {
+                    size == 8 && fr.values.get(&value).and_then(|a| a.single()).is_some_and(want)
+                })
+                .map(|(op, _, _)| op)
         };
-        let mut rest = vec![gr, vr];
-        rest.extend(offsets);
-        if found.replace(VaStart { site, rest }).is_some() {
-            return None;
+        let word = |at: i64, size: int4, want: u64| {
+            one(at)
+                .filter(|&(_, value, got)| {
+                    got == size && stored_constant(fd, value).is_some_and(|c| c & u64::MAX >> (64 - 8 * size as u32) == want)
+                })
+                .map(|(op, _, _)| op)
+        };
+        let mut found: Vec<VaStart> = Vec::new();
+        for &at in stores.keys() {
+            if overlaps(at, VA_LIST_SIZE, saved) {
+                continue;
+            }
+            let (Some(site), Some(gr), Some(vr)) =
+                (pointer(at, &|s| s >= 0), pointer(at + 8, &|s| s == 0), pointer(at + 16, &|s| s == vr_top))
+            else {
+                continue;
+            };
+            let offsets = match word(at + 24, 8, (u64::from(vr_offs) << 32) | u64::from(gr_offs)) {
+                Some(both) => vec![both],
+                None => match (word(at + 24, 4, u64::from(gr_offs)), word(at + 28, 4, u64::from(vr_offs))) {
+                    (Some(g), Some(v)) => vec![g, v],
+                    _ => continue,
+                },
+            };
+            let mut rest = vec![gr, vr];
+            rest.extend(offsets);
+            found.push(VaStart { site, gr, rest, at });
+        }
+        if found.len() == 1 {
+            sites.extend(found);
         }
     }
-    found
+    sites
 }
 
 /// The vector argument register `vn` is, whole or one 8-byte half of it (gcc
@@ -958,6 +1095,21 @@ fn object_from(a: i64, saved: &[(i64, i64)], fields: &[(i64, i64)]) -> (i64, i64
     (a, end.max(a + VA_LIST_SIZE))
 }
 
+/// The stores of exactly a top (`__gr_top` is 0, `__vr_top` the other one) into
+/// a frame slot outside the save areas, the `va_list` field a `va_start` fills:
+/// the value, the top, the field and the store.
+fn top_stores(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], tops: &[i64]) -> Vec<(VarnodeId, i64, i64, OpId)> {
+    fr.uses
+        .iter()
+        .filter_map(|&(vn, op, slot)| {
+            let o = fd.obank().get(op)?;
+            let top = fr.values[&vn].single().filter(|t| tops.contains(t))?;
+            let field = o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single()).filter(|&f| !overlaps(f, 8, saved))?;
+            (o.code() == OpCode::CPUI_STORE && slot == 2).then_some((vn, top, field, op))
+        })
+        .collect()
+}
+
 /// Does the body read the AAPCS64 save areas itself? A load overlapping a
 /// saved slot does, and so does a pointer into a saved slot or at an area's
 /// top (`tops`: `__gr_top`, the entry stack pointer, and `__vr_top`) put to
@@ -978,17 +1130,8 @@ fn object_from(a: i64, saved: &[(i64, i64)], fields: &[(i64, i64)]) -> (i64, i64
 /// pointer refuses the fold, as for System V.
 fn aapcs64_body_reads(fd: &Funcdata, fr: &Frame, sp: VarnodeId, saved: &[(i64, i64)], tops: &[i64]) -> bool {
     let sp_addr = fd.vbank().get(sp).map(|v| v.get_addr().clone());
-    let field_of = |o: &crate::op::PcodeOp| o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single());
-    let stored: Vec<(VarnodeId, i64, i64)> = fr
-        .uses
-        .iter()
-        .filter_map(|&(vn, op, slot)| {
-            let o = fd.obank().get(op)?;
-            let top = fr.values[&vn].single().filter(|t| tops.contains(t))?;
-            let field = field_of(o).filter(|&f| !overlaps(f, 8, saved))?;
-            (o.code() == OpCode::CPUI_STORE && slot == 2).then_some((vn, top, field))
-        })
-        .collect();
+    let stored: Vec<(VarnodeId, i64, i64)> =
+        top_stores(fd, fr, saved, tops).into_iter().map(|(vn, top, field, _)| (vn, top, field)).collect();
     if !stored.iter().any(|&(_, top, _)| top == 0) {
         return true;
     }

@@ -7028,6 +7028,10 @@ impl PrintC {
     /// open an assignment to it, then push the op's expression and recurse.
     pub(crate) fn emit_expression_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         if self.rt_ctx.go_pair_types.is_some() && self.emit_go_pair_assignment(fd, arch, op) { return; }
+        if self.out_lang == crate::kuna_lang::OutLang::C && crate::kuna_varargsave::is_va_start(fd, op) {
+            self.push_va_start_ir(fd, arch, op);
+            return;
+        }
         if self.out_lang == crate::kuna_lang::OutLang::C {
             if let Some(assignment) = crate::kuna_stackbytes::assignment(fd, op) {
                 self.emit_byte_assignment_ir(fd, arch, op, assignment);
@@ -8015,18 +8019,11 @@ impl PrintC {
         }
     }
 
-    /// C++ `PrintC::opCallother` (printc.cc:693): render a CALLOTHER (user
-    /// p-code op).  The op's in0 constant indexes a `UserPcodeOp` whose
-    /// `getDisplay()` selects the form:
-    ///   * `0` (functional): `name(arg1, arg2, ...)` over inputs 1..n-1, with the
-    ///     name resolved through the userop table (`getOperatorName`).
-    ///   * `annotation_assignment`: `in1 = in2`.
-    ///   * `no_operator`: just `in1`.
-    ///   * `display_string`: the output Varnode rendered as a quoted string
-    ///     literal (the internal-string builtin), via `printCharacterConstant` on
-    ///     the hash-keyed constant address in in1.
-    /// (kuna varargsave) `va_start(ap, last)`: the `va_list` object the folded
-    /// prologue initialises, and the last named parameter.
+    /// (kuna varargsave) `va_start(*(va_list *)&obj, last)`: the `va_list` the
+    /// folded prologue initialises, whatever type its frame slot prints as, and the
+    /// last named parameter of the recovered prototype, which holds the layout's
+    /// named registers ([`crate::kuna_varargsave::mark_named`]). The op defines the
+    /// object, so it prints as a statement and not as an assignment.
     fn push_va_start_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         let key = Some(op_key(op));
         let proto = fd.get_func_proto();
@@ -8050,14 +8047,26 @@ impl PrintC {
             self.push_op(&tokens::COMMA, key);
         }
         if let Some(ap) = fd.obank().get(op).and_then(|o| o.get_in(1)) {
-            let mods = self.context.mods() | modifiers::PRINT_LOAD_VALUE;
-            self.push_vn_ir_m(fd, arch, ap, op, mods);
+            self.push_op(&tokens::DEREFERENCE, key);
+            self.push_op(&tokens::TYPECAST, key);
+            self.push_atom(&Atom::syntax("va_list *", TagType::TypeToken, crate::printlanguage::SyntaxHighlight::type_color));
+            self.push_vn_ir(fd, arch, ap, op);
         }
         if let Some(name) = last {
             self.push_atom(&Atom::syntax(&name, TagType::VarToken, crate::printlanguage::SyntaxHighlight::no_color));
         }
     }
 
+    /// C++ `PrintC::opCallother` (printc.cc:693): render a CALLOTHER (user
+    /// p-code op).  The op's in0 constant indexes a `UserPcodeOp` whose
+    /// `getDisplay()` selects the form:
+    ///   * `0` (functional): `name(arg1, arg2, ...)` over inputs 1..n-1, with the
+    ///     name resolved through the userop table (`getOperatorName`).
+    ///   * `annotation_assignment`: `in1 = in2`.
+    ///   * `no_operator`: just `in1`.
+    ///   * `display_string`: the output Varnode rendered as a quoted string
+    ///     literal (the internal-string builtin), via `printCharacterConstant` on
+    ///     the hash-keyed constant address in in1.
     fn op_callother_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         use crate::userop::userop_flags;
         let in0_off = match fd.obank().get(op).and_then(|o| o.get_in(0)) {
@@ -8102,7 +8111,7 @@ impl PrintC {
         };
         let display = userop.map_or(0, |op| op.get_display());
         let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
-        if display == 0 && !rust && nin == 2 && in0_off == crate::userop::BUILTIN_VA_START as u64 {
+        if display == 0 && !rust && crate::kuna_varargsave::is_va_start(fd, op) {
             self.push_va_start_ir(fd, arch, op);
         } else if display == 0 {
             let acle = userop.and_then(|u| {
