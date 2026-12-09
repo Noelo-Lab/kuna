@@ -2427,7 +2427,7 @@ mod tests {
             unknown: false, direct: true, aggregate: false, elem: false, integer: true,
         };
         result.globals = vec![global(0x5000), global(0x6000)];
-        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
         assert!(header.contains("multiple storage addresses"), "{header}");
         assert!(!header.contains("} undefined9;"), "{header}");
         compiles(&header);
