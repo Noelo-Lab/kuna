@@ -240,13 +240,13 @@ mod tests {
         let mut program = boolless();
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
         program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4).unwrap();
-        for decl in ["typedef int bump_plt_1_x1", "typedef enum { bump_plt_2 = 1 } stub_mode_t"] {
+        for decl in ["typedef int bump_plt_1", "typedef enum { bump_plt_2 = 1 } stub_mode_t"] {
             let typedef = crate::assertions::Body::Typedef { decl: decl.into() };
             crate::assertions::apply_one_program_scoped(&mut program, 0, &typedef).unwrap();
         }
-        assert!(program.arch().types().find_by_name("bump_plt_1_x1").unwrap().is_some());
+        assert!(program.arch().types().find_by_name("bump_plt_1").unwrap().is_some());
         let names: Vec<_> = [2, 0, 1].map(|place| super::stub_name(program.arch(), "bump", place)).into();
-        assert_eq!(names, ["bump_plt_2_x1", "bump_plt_x1", "bump_plt_1"]);
+        assert_eq!(names, ["bump_plt_2_x1", "bump_plt_x1", "bump_plt_1_x1"]);
         let distinct: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(distinct.len(), 3);
     }
