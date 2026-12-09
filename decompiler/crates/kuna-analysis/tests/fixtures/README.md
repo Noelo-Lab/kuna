@@ -1803,7 +1803,7 @@ reads `dat_<slot>`.
 
 ### `elf_gotaddr_x86_64.so` / `elf_gotaddr_aarch64.so` — an import's address, never read
 
-Two `-fPIC` shared objects (3608 and 3784 bytes) built from `elf_gotaddr.c`, for the
+Two `-fPIC` shared objects (3560 and 3728 bytes) built from `elf_gotaddr.c`, for the
 project export's declaration of a data import the code only takes the address of
 (`kuna-cli/tests/project_unit_calls.rs`). `reap` returns `wait(&imported_counter)`:
 the address is loaded from the import's `R_*_GLOB_DAT` slot and nothing reads the
@@ -1813,15 +1813,15 @@ committed. Built with zig 0.16.0 (clang/LLD 21.1); a rebuild is byte-identical:
 
 ```
 for t in x86_64 aarch64; do
-  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -Wl,--build-id=none \
+  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -fdebug-compilation-dir=. -Wl,--build-id=none \
          -Wl,-soname,libgotaddr_stub.so -o libgotaddr_stub_$t.so elf_gotaddr_stub.c
-  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -Wl,--build-id=none \
+  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -fdebug-compilation-dir=. -Wl,--build-id=none \
          -o elf_gotaddr_$t.so elf_gotaddr.c libgotaddr_stub_$t.so
 done
 ```
 
-SHA-256: `elf_gotaddr_x86_64.so` `cd54726638aaf59bd87e1da2b9c137e1cad4c4ea3a4091b8ae64544572ee9172`,
-`elf_gotaddr_aarch64.so` `c2788cbd8e8a4103b3c814a2d90fa01060d2ae6216a73cd5415e5ae358e76d51`.
+SHA-256: `elf_gotaddr_x86_64.so` `95a074d9e9878b0deaaf4cc1237f028b059f829408d7133519be45c2c4fafa51`,
+`elf_gotaddr_aarch64.so` `dc5d837f86ac2e8d26284e02dc7da4312ea455219bead60c04da1e29bb661891`.
 `reap`@`0x1360` (x86-64) and `0x1034c` (AArch64); GOT slots `imported_counter`@`0x24b0`
 and `0x204a0`. The export prints `pid = wait(&imported_counter);`.
 

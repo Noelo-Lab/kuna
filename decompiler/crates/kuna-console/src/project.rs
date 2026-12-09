@@ -1336,17 +1336,6 @@ fn typedef_names(types: &str) -> BTreeSet<String> {
 /// recognised by the leading `*`, in which case the name is inside it. Returns
 /// "" for anything it cannot resolve, which costs only the shadowing check this
 /// feeds.
-/// Whether `declaration` declares `name` as an object, not a function: the name
-/// is not followed by a parameter list.
-fn declares_object(declaration: &str, name: &str) -> bool {
-    let text = declaration.trim().trim_end_matches(';');
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    text.match_indices(name).any(|(at, _)| {
-        let after = text[at + name.len()..].chars().next();
-        !text[..at].chars().next_back().is_some_and(word) && !after.is_some_and(word) && after != Some('(')
-    })
-}
-
 fn declarator_name(decl: &str) -> String {
     let mut text = decl.trim_end();
     loop {
@@ -1374,6 +1363,17 @@ fn declarator_name(decl: &str) -> String {
             text[..start].trim_end()
         };
     }
+}
+
+/// Whether `declaration` declares `name` as an object, not a function: the name
+/// is not followed by a parameter list.
+fn declares_object(declaration: &str, name: &str) -> bool {
+    let text = declaration.trim().trim_end_matches(';');
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let after = text[at + name.len()..].chars().next();
+        !text[..at].chars().next_back().is_some_and(word) && !after.is_some_and(word) && after != Some('(')
+    })
 }
 
 /// The byte offset of the `open` matching the `close` that ends `text`, or
