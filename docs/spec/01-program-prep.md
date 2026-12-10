@@ -11024,6 +11024,24 @@ and read/write policies on every exit. Accepted entries are returned as facts;
 the subsequent real walk supplies their interworking effects. Non-ARM walks
 retain their existing context behavior.
 
+Every non-frame-recovery xref walk (where full frame recovery with `armframes
+on` and `funcstart_patterns on` is not active on runtime ARM sections) runs
+inside a `DecodeContextScope` rolled back on return, and `kuna_picbase::detect`
+and `XrefIndex::unread_tables_in` likewise run inside a `DecodeContextScope`
+with `TMode` and `ISA_MODE` writes masked, so an index build or unread-table
+query never leaks `globalset` decode modes into a later build or decompilation.
+On ARM, that private walk uses `WalkContext::carrying`
+(`decompiler/crates/kuna-analysis/src/listing/kuna_walkcontext.rs`): automatic
+SLEIGH `TMode` writes are masked while recorded commits stay readable via
+`last_context_commits`, each direct call records its target's mode (first call
+winning), branches, switch cases and fall-throughs carry the caller's mode
+(yielding to a call's recorded mode when reaching a previously called target),
+accepted decoded spans paint only the rolled-back context (keeping deferred
+disassembly and backward switch slicing in the decoded mode), and unconditional
+direct calls whose targets are all marked no-return in `symboltab` do not queue
+fall-through (so literal pools or adjacent functions after `__stack_chk_fail`
+or `abort` are not decoded).
+
 A focus preceding its frame claims
 the reachable push as body code before it can become a boundary; an earlier
 recovered root still owns an interior focus.
