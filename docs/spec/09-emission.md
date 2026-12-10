@@ -5551,10 +5551,17 @@ output retain their existing names. The original display is restored after
 rendering. Namespaced and nonidentifier spellings are not guessed. A separate
 optional emitted C name travels through worker records and survives stream
 compaction, so the header checks every successful prototype record, including
-streamed bodies whose text was released. Multiple entries claiming one C name
-(duplicate static functions from separate translation units, or a PLT stub
-beside the definition it reaches), or a function conflicting with a data or
-typedef declaration, are listed in address-only header comments. They are not
+streamed bodies whose text was released. A PLT stub the image's own
+relocations bind to a function it defines under the same name (`pltlocal`)
+carries the definition's name, so its definition and prototype take
+`<name>_plt` instead: `<name>_plt_<k>` for the k-th later stub of the same
+definition in address order, and `_x<n>` appended for the first free `n` when a
+global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
+and its stub keeps the name its callers print. Calls through the
+stub keep the definition's name, so the unit defines the export once. Other
+entries claiming one C name (duplicate static functions from separate
+translation units), or a function conflicting with a data or typedef
+declaration, are listed in address-only header comments. They are not
 fatal: the export still writes every artifact and keeps its exit status, and a
 typedef collision keeps the commented-out prototype so the header itself still
 parses. Source selection names and alias metadata retain their existing meaning.

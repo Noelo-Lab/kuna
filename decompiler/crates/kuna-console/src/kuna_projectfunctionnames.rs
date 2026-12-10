@@ -1,4 +1,11 @@
-//! Project C definitions use the existing global symbol spelling of their callers.
+//! Project C definitions use the existing global symbol spelling of their
+//! callers, except a (kuna `pltlocal`) PLT stub bound to a definition of the
+//! same name, which is defined under a C name of its own, built from
+//! `<name>_plt`, while its callers still call the definition.
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use kuna_decomp::{architecture::Architecture, funcdata::Funcdata};
 
 pub(crate) fn identifier(name: &str) -> bool {
@@ -64,7 +71,120 @@ pub(crate) fn identifier(name: &str) -> bool {
 }
 
 pub(crate) fn display(arch: &Architecture, fd: &Funcdata) -> Option<String> {
-    display_at(arch, fd.get_address(), fd.get_display_name())
+    named(arch, fd.get_address(), fd.get_display_name())
+}
+
+fn named(arch: &Architecture, address: &kuna_base::address::Address, display: &str) -> Option<String> {
+    let name = display_at(arch, address, display)?;
+    Some(match plt_local_place(arch, address, &name) {
+        Some(place) => stub_name(arch, &name, place),
+        None => name,
+    })
+}
+
+/// The place of the PLT stub at `address` among the stubs of its definition
+/// ([`Stubs`]), or `None` when it is no stub the image binds to a function it
+/// defines under the same `name`. The loader names such a
+/// stub after the definition, so a project would define the name twice; a
+/// definition printed under another name (an alias) is no clash, and its stub
+/// keeps the name its callers print.
+fn plt_local_place(
+    arch: &Architecture,
+    address: &kuna_base::address::Address,
+    name: &str,
+) -> Option<usize> {
+    let stub = address.get_offset();
+    let target = kuna_decomp::kuna_pltlocal::target_of(&arch.plt_local, stub)?;
+    let space = address.get_space()?;
+    let definition = kuna_base::address::Address::new(Rc::clone(space), target);
+    (arch.symboltab.function_display_name_across_scopes(&definition)? == name)
+        .then(|| with_stubs(arch, |stubs| stubs.places.get(&stub).copied()))
+        .flatten()
+}
+
+/// The place of each stub of one image, computed in one pass over its table:
+/// the number of stubs before it, in address order, bound to the same
+/// definition.
+struct Stubs {
+    table: Rc<Vec<(u64, u64)>>,
+    places: HashMap<u64, usize>,
+}
+
+impl Stubs {
+    fn new(table: &Rc<Vec<(u64, u64)>>) -> Self {
+        let mut ordered: Vec<(u64, u64)> = table.to_vec();
+        ordered.sort_unstable();
+        ordered.dedup_by_key(|&mut (stub, _)| stub);
+        let mut counts: HashMap<u64, usize> = HashMap::new();
+        let places = ordered
+            .iter()
+            .map(|&(stub, target)| {
+                let count = counts.entry(target).or_default();
+                *count += 1;
+                (stub, *count - 1)
+            })
+            .collect();
+        Stubs { table: Rc::clone(table), places }
+    }
+}
+
+thread_local! {
+    static STUBS: RefCell<Option<Stubs>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the stubs of `arch`'s image, built on first use. The cache holds
+/// the table it was built from, so another image's table never matches it.
+fn with_stubs<T>(arch: &Architecture, f: impl FnOnce(&Stubs) -> T) -> T {
+    STUBS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if !cell.as_ref().is_some_and(|stubs| Rc::ptr_eq(&stubs.table, &arch.plt_local)) {
+            *cell = Some(Stubs::new(&arch.plt_local));
+        }
+        f(cell.as_ref().expect("the stubs were just built"))
+    })
+}
+
+/// The stub's own C name for its `place` among its definition's stubs:
+/// `<name>_plt` (objdump's `<name>@plt`) for the first and `<name>_plt_<place>`
+/// for a later one. A spelling a global symbol, a type or an enumerator already
+/// holds takes `_x<n>` for the first `n` that is free. The forms never
+/// coincide (`<name>_plt_x1` is the first stub's, `<name>_plt_1` the second's
+/// and `<name>_plt_1_x1` its), so every stub's name is its own without
+/// looking at the others. A call to the stub prints the name its call spec
+/// looked up at the stub's own address, the loader's name, which
+/// [`plt_local_place`] requires to be the definition's, so callers still call
+/// the definition.
+fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
+    let db = &arch.symboltab;
+    let symbol = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
+    let typed = |candidate: &str| arch.types().find_by_name(candidate).ok().flatten().is_some();
+    let mut enumerators = None;
+    let base = if place == 0 { format!("{name}_plt") } else { format!("{name}_plt_{place}") };
+    let mut candidate = base.clone();
+    let mut n = 1;
+    while symbol(&candidate)
+        || typed(&candidate)
+        || enumerators.get_or_insert_with(|| enumerators_of(arch)).contains(&candidate)
+    {
+        candidate = format!("{base}_x{n}");
+        n += 1;
+    }
+    candidate
+}
+
+/// The enumerators of every enumeration the type factory holds. The header
+/// declares them in the type block, in C's ordinary-identifier namespace beside
+/// the functions, and neither the type lookup nor the symbol table sees them.
+fn enumerators_of(arch: &Architecture) -> HashSet<String> {
+    arch.types_impl()
+        .dependent_order()
+        .iter()
+        .filter_map(|ty| match &ty.kind {
+            kuna_decomp::dtype::DatatypeKind::Enum { namemap } => Some(namemap.values().cloned()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 fn display_at(
@@ -84,7 +204,63 @@ fn display_at(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use kuna_base::address::Address;
+
     use super::identifier;
+
+    #[test]
+    fn stubs_of_one_definition_are_placed_by_address() {
+        let table = Rc::new(vec![(0x1070, 0x2000), (0x1040, 0x2000), (0x1050, 0x3000), (0x1060, 0x2000)]);
+        let stubs = super::Stubs::new(&table);
+        let mut places: Vec<_> = stubs.places.into_iter().collect();
+        places.sort_unstable();
+        assert_eq!(places, [(0x1040, 0), (0x1050, 0), (0x1060, 1), (0x1070, 2)]);
+    }
+
+    #[test]
+    fn project_naming_gives_each_stub_of_a_definition_a_name_of_its_own() {
+        let mut program = boolless();
+        let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
+        let at = |offset| Address::new(Rc::clone(&space), offset);
+        for (offset, name) in [(0x6000, "bump"), (0x7000, "other"), (0x1040, "bump"), (0x1050, "other"), (0x1060, "bump")] {
+            program.declare_function(at(offset), Some(name), 4).unwrap();
+        }
+        program.arch_mut().plt_local = Rc::new(vec![(0x1040, 0x6000), (0x1050, 0x7000), (0x1060, 0x6000)]);
+        let named = |offset, name| super::named(program.arch(), &at(offset), name);
+        assert_eq!(named(0x1060, "bump").as_deref(), Some("bump_plt_1"));
+        assert_eq!(named(0x1040, "bump").as_deref(), Some("bump_plt"));
+        assert_eq!(named(0x1050, "other").as_deref(), Some("other_plt"));
+        assert_eq!(named(0x6000, "bump").as_deref(), Some("bump"));
+    }
+
+    #[test]
+    fn a_stub_name_skips_a_symbol_a_type_and_an_enumerator() {
+        let mut program = boolless();
+        let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
+        program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4).unwrap();
+        for decl in ["typedef int bump_plt_1", "typedef enum { bump_plt_2 = 1 } stub_mode_t"] {
+            let typedef = crate::assertions::Body::Typedef { decl: decl.into() };
+            crate::assertions::apply_one_program_scoped(&mut program, 0, &typedef).unwrap();
+        }
+        assert!(program.arch().types().find_by_name("bump_plt_1").unwrap().is_some());
+        let names: Vec<_> = [2, 0, 1].map(|place| super::stub_name(program.arch(), "bump", place)).into();
+        assert_eq!(names, ["bump_plt_2_x1", "bump_plt_x1", "bump_plt_1_x1"]);
+        let distinct: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(distinct.len(), 3);
+    }
+
+    fn boolless() -> crate::engine::ConsoleProgram {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        crate::engine::bootstrap_from_file(
+            root.join("tests/datatests/boolless.xml").to_str().unwrap(),
+            "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        )
+        .unwrap()
+    }
+
     #[test]
     fn only_unqualified_c_identifiers_are_candidates() {
         for name in ["helper_linkage", "_worker", "sample2"] {
