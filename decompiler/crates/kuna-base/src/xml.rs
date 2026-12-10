@@ -2448,7 +2448,21 @@ mod tests {
         // and kuna-c-pragma-pack / a record a _Pragma("pack(N)") lays out, and a zero-length array member
         // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
         // and kuna-importslot / an import's address slot is never decoded as code
-        assert_eq!(count, 1073, "corpus file count drifted");
+        // and kuna-framepointee-alias64, -alloca32, -elements64, -mix32 / a frame buffer's element type stays off pointers it is only compared with or below (option framepointee)
+        // and kuna-c-bitfield-layout / a struct with bitfields is laid out as GCC and Clang lay it out
+        // and kuna-x86-evex-masked-store-blend / EVEX stores and blends follow their opmask
+        // and kuna-x86-vsib-index/-32/-compat32 / gathers and scatters index with a vector register in every mode
+        // and kuna-x86-evex-compress-cvtps2ph / a compress packs its selected elements, VCVTPS2PH writes every half
+        // and kuna-passthrough-overstated-arm / a callee's overstated list leaves its core registers to its body
+        // and kuna-passthroughretcall / a wrapper returns the result of a callee it passes a stack argument
+        // and kuna-passthroughstrstack-arm / ARM stack arguments stored from registers count
+        // and kuna-returnfilledslot-arm / a frame slot a call fills is a computed return
+        // and kuna-passthroughstrstack-ppc / a PowerPC local's store is no stack argument of a short callee
+        // and kuna-x86-evex-scatter-store / a scatter stores each selected element at its own address
+        // and gh2180-data-symbol-demangle / data objects print under their demangled names
+        // and kuna-libmprotos / an x86 or AArch64 call to a <math.h> import or difftime passes its declared arguments
+        // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
+        assert_eq!(count, 1092, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
