@@ -95,7 +95,7 @@ fn a_lazily_bound_plt_stub_stays_a_jump_through_its_slot() {
 fn assert_stub_says_arguments_are_unknown(stub: &str, export: &str, unproven: &[&str]) {
     let call = stub
         .lines()
-        .find(|line| line.contains(&format!("{export}(")))
+        .find(|line| line.contains(&format!("{export}(")) && line.contains("tail-call"))
         .unwrap_or_else(|| panic!("a call to {export}: {stub}"));
     assert!(
         call.contains("// tail-call") && call.contains("gottailcall: arguments of this tail call are unknown"),
