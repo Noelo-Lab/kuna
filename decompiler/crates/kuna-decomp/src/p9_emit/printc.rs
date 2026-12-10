@@ -12476,11 +12476,8 @@ impl PrintC {
         }
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
-                if let Some(object) = v.get_type().get_ptr_to().filter(|t| t.get_size() > 0) {
-                    let addresses = &mut self.import_data_names.entry(name.clone()).or_default().addresses;
-                    if !addresses.iter().any(|seen| std::rc::Rc::ptr_eq(seen, &object)) {
-                        addresses.push(object);
-                    }
+                if let Some(object) = v.get_type().get_ptr_to() {
+                    self.note_import_address(name, object);
                 }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
@@ -12945,6 +12942,18 @@ impl PrintC {
     /// The helpers and user-defined operations the last function printed calls.
     pub fn unit_calls(&self) -> &crate::kuna_unitcalls::Calls {
         &self.unit_calls
+    }
+
+    /// (kuna) Record the type an address of the import `name` points to, when it
+    /// is sized; every distinct one is kept.
+    fn note_import_address(&mut self, name: &str, object: std::rc::Rc<crate::dtype::Datatype>) {
+        if object.get_size() <= 0 {
+            return;
+        }
+        let addresses = &mut self.import_data_names.entry(name.to_string()).or_default().addresses;
+        if !addresses.iter().any(|seen| std::rc::Rc::ptr_eq(seen, &object)) {
+            addresses.push(object);
+        }
     }
 
     /// (kuna) `T name;` for each data import the last function printed names

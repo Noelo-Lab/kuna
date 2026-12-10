@@ -233,17 +233,15 @@ fn an_export_declares_a_data_import_whose_address_is_all_it_takes() {
 }
 
 /// An address that points to no sized type (`free(&imported_blob)`, a `void *`
-/// parameter) is no candidate for a declaration, and two sized pointee types
-/// for one import in one function (`getline((char **)&imported_pair, ...)` and
-/// `wait(&imported_pair)`) are two candidates that disagree. The header never
-/// declares an import at a guess: with no candidate it declares nothing, so the
-/// unit fails to compile on the name, and with candidates that disagree it
-/// leaves a comment and no `extern`; if the engine types both uses alike, the
-/// one declaration it makes has to compile against both calls.
+/// parameter) is no candidate for a declaration: the header declares nothing,
+/// so the unit fails to compile on the name instead of compiling at a guess.
+/// (Two sized pointees for one import are covered below the export: the
+/// collector's `every_sized_pointee_of_one_import_is_kept_and_an_unsized_one_is_not`
+/// and the header's `two_address_only_pointees_in_one_function_are_left_undeclared`.)
 #[test]
-fn an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped_or_typed_twice() {
+fn an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped() {
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
-        eprintln!("an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped_or_typed_twice: skipping (no `cc`)");
+        eprintln!("an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped: skipping (no `cc`)");
         return;
     }
     for fixture in ["elf_gotedge_x86_64.so", "elf_gotedge_aarch64.so"] {
@@ -260,18 +258,6 @@ fn an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped_or_ty
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && stderr.contains("imported_blob"), "{fixture} compiles with no type for imported_blob:\n{stderr}");
-        let declared = object_lines(&header, "imported_pair");
-        if declared.is_empty() {
-            assert!(
-                header.lines().any(|line| line.starts_with("/* Call target declarations disagree:") && line.contains("imported_pair")),
-                "{fixture}'s header neither declares imported_pair nor reports that its types disagree:\n{header}"
-            );
-        } else {
-            assert!(
-                !stderr.lines().any(|line| line.contains("imported_pair") && line.contains("rror")),
-                "{fixture} declares imported_pair as {declared:?}, which a use does not compile against:\n{stderr}"
-            );
-        }
     }
 }
 

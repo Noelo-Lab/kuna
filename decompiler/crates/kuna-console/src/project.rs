@@ -2437,6 +2437,18 @@ mod tests {
         assert!(header.contains("extern long opterr(KUNA_ANY_ARGS);"), "{header}");
     }
 
+    /// The declarations one function's two sized address-only pointees give (`int
+    /// imported_pair;` and `long imported_pair;`, as the printer's collector
+    /// emits them) are a disagreement: a comment, and no `extern`.
+    #[test]
+    fn two_address_only_pointees_in_one_function_are_left_undeclared() {
+        let mut result = streamed("int both(void);", "int");
+        result.call_declarations = vec!["int imported_pair;".into(), "long imported_pair;".into()];
+        let header = super::build_header("fresh", "", "", &[result]).unwrap();
+        assert!(header.contains("/* Call target declarations disagree: int imported_pair; long imported_pair; */"), "{header}");
+        assert!(!header.lines().any(|line| line.starts_with("extern") && line.contains("imported_pair")), "{header}");
+    }
+
     /// A struct tag spelled like a function is no object: `struct feed *feed(void);`
     /// declares a function, so the import fallback `extern int feed(KUNA_ANY_ARGS);`
     /// does not turn it into a disagreement, and a caller compiles against the
