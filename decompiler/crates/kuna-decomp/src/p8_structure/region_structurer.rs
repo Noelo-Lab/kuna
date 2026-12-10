@@ -206,6 +206,8 @@ pub fn run_region_structurer(
     // SAILR P2 last-resort edge-virtualization ordering gate (`regionedgeorder`,
     // default-OFF opt-in).  Read while we still hold `&Funcdata`.
     let edge_order = data.get_arch().region_edge_order;
+    // False-clause if-then arm gate (`regionfalseclause`, default-OFF opt-in).
+    let false_clause = data.get_arch().region_false_clause;
 
     // When refinement is ON, project the region identifier's cyclic (loop) regions
     // onto basic-block start addresses: for each loop the head address, the body
@@ -273,6 +275,7 @@ pub fn run_region_structurer(
                 .with_condfold_sets(inner_condfold)
                 .with_cyclic_loops(loop_refine, inner_loops, inner_addresses)
                 .with_edge_order(edge_order)
+                .with_false_clause(false_clause)
                 .with_loop_cond(loop_cond);
             if !inner.structure(deadline)? {
                 return Ok((false, Vec::new(), false));
@@ -294,7 +297,10 @@ pub fn run_region_structurer(
         Some(cyclic_loops) => st.with_cyclic_loops(loop_refine, cyclic_loops, bb_addr),
         None => st.with_loop_refine(loop_refine, region_id, bb_addr),
     };
-    let mut st = st.with_edge_order(edge_order).with_loop_cond(loop_cond);
+    let mut st = st
+        .with_edge_order(edge_order)
+        .with_false_clause(false_clause)
+        .with_loop_cond(loop_cond);
     let ok = st.structure(deadline)?;
     let mut flips = if ok { st.take_pending_flips() } else { Vec::new() };
     let changed = changed || st.cond_used.get();
@@ -474,6 +480,12 @@ struct RegionStructurer<'a> {
     /// changes WHICH goto is chosen when the structurer is already forced to emit one,
     /// which on reducible code never happens).
     edge_order: bool,
+    /// False-clause if-then arm gate (`Architecture::region_false_clause`, option
+    /// `regionfalseclause`, default-OFF).  When set, `match_acyclic_ite` also tries
+    /// the mirror of `try_if_then_true_clause` (Ghidra `ruleBlockIf` `i == 0`),
+    /// negating the condition and folding the false-edge clause.  OFF ⇒ the arm is
+    /// never attempted and the ITE schema is byte-identical to the base one.
+    false_clause: bool,
     /// SAILR P1: front-leaf start addresses of switch-bodied natural loops whose
     /// boundary edges `try_fold_switch_loop` has virtualized to gotos (so the body
     /// is no longer detected as cyclic).  Once such a body collapses to a single
@@ -513,6 +525,7 @@ impl<'a> RegionStructurer<'a> {
             region_id: None,
             bb_addr: FxHashMap::default(),
             edge_order: false,
+            false_clause: false,
             pending_inf_loops: std::collections::BTreeSet::new(),
             pending_body_addrs: std::collections::BTreeMap::new(),
             loop_cond: None,
@@ -531,6 +544,12 @@ impl<'a> RegionStructurer<'a> {
     /// Attach the last-resort edge-virtualization ordering gate (`regionedgeorder`).
     fn with_edge_order(mut self, edge_order: bool) -> Self {
         self.edge_order = edge_order;
+        self
+    }
+
+    /// Attach the false-clause if-then arm gate (`regionfalseclause`).
+    fn with_false_clause(mut self, false_clause: bool) -> Self {
+        self.false_clause = false_clause;
         self
     }
 
@@ -1083,6 +1102,9 @@ impl<'a> RegionStructurer<'a> {
             if self.try_if_then_true_clause(bl)? {
                 return Ok(true);
             }
+            if self.false_clause && self.try_if_then_false_clause(bl)? {
+                return Ok(true);
+            }
         }
         Ok(false)
     }
@@ -1132,8 +1154,8 @@ impl<'a> RegionStructurer<'a> {
     /// If-then (true-clause only): a 2-out condition where the **true** clause has
     /// a single in/out edge and exits to the **false** successor (so the false edge
     /// is the after-if path).  Mirrors Ghidra `ruleBlockIf`'s `i == 1` (true-edge)
-    /// arm, which needs no `negateCondition`.  The false-clause arm (`i == 0`,
-    /// needing the data-flow condition flip) is deferred to a later increment.
+    /// arm, which needs no `negateCondition`; the mirror `i == 0` arm is
+    /// [`Self::try_if_then_false_clause`].
     fn try_if_then_true_clause(&mut self, bl: BlockId) -> KunaResult<bool> {
         let b = self.graph.block(bl);
         if b.size_out() != 2 || b.is_switch_out() || !self.renders_branch(bl) {
@@ -1159,6 +1181,40 @@ impl<'a> RegionStructurer<'a> {
         if cb.get_out(0) != after {
             return Ok(false); // path after the clause must be the other branch
         }
+        let graph_id = self.graph_id;
+        self.graph.new_block_if(graph_id, bl, clause);
+        Ok(true)
+    }
+
+    /// If-then with the clause on the **false** edge (Ghidra `ruleBlockIf`'s
+    /// `i == 0` arm): the false successor is a single-in/single-out clause that
+    /// exits to the true successor.  [`Self::negate_condition_rec`] swaps the
+    /// edges and records the deferred data-flow flip so `new_block_if` folds the
+    /// clause as the true arm; the true successor becomes the after-if path.
+    fn try_if_then_false_clause(&mut self, bl: BlockId) -> KunaResult<bool> {
+        let b = self.graph.block(bl);
+        if b.size_out() != 2 || b.is_switch_out() || !self.renders_branch(bl) {
+            return Ok(false);
+        }
+        if b.get_out(0) == bl || b.get_out(1) == bl {
+            return Ok(false); // no loops
+        }
+        if b.is_goto_out(0) || b.is_goto_out(1) || !b.is_decision_out(0) {
+            return Ok(false);
+        }
+        let clause = b.get_false_out();
+        let after = b.get_true_out();
+        let cb = self.graph.block(clause);
+        if cb.size_in() != 1 || cb.size_out() != 1 {
+            return Ok(false);
+        }
+        if cb.is_switch_out() || cb.is_goto_out(0) {
+            return Ok(false);
+        }
+        if cb.get_out(0) != after {
+            return Ok(false); // clause must fall through to the true arm
+        }
+        self.negate_condition_rec(bl, true);
         let graph_id = self.graph_id;
         self.graph.new_block_if(graph_id, bl, clause);
         Ok(true)
@@ -3485,6 +3541,27 @@ mod tests {
         assert!(!st.has_stranded_component());
         assert!(st.structure(None).unwrap());
         assert_eq!(g.block(root).get_size(), 1);
+    }
+
+    #[test]
+    fn false_clause_if_then_folds_after_negating_the_condition() {
+        // cond(0): out0 (false) -> clause(1) -> after(2); out1 (true) -> after(2).
+        // Mirror of the true-clause if-then, Ghidra ruleBlockIf i == 0.
+        let (mut g, root, b) = graph(3, &[(0, 1), (0, 2), (1, 2)]);
+        let mut st = RegionStructurer::new(&mut g, root);
+        assert!(st.try_if_then_false_clause(b[0]).unwrap());
+        let is_if = (0..g.block(root).get_size())
+            .map(|i| g.block(root).get_block(i))
+            .any(|id| g.block(id).get_type() == crate::block::BlockType::If);
+        assert!(is_if, "the false-clause diamond must fold into a BlockIf");
+    }
+
+    #[test]
+    fn false_clause_if_then_declines_a_clause_with_another_predecessor() {
+        // clause(1) has a second predecessor (3), so it is not single-in.
+        let (mut g, root, b) = graph(4, &[(0, 1), (0, 2), (1, 2), (3, 1)]);
+        let mut st = RegionStructurer::new(&mut g, root);
+        assert!(!st.try_if_then_false_clause(b[0]).unwrap());
     }
 
     #[test]

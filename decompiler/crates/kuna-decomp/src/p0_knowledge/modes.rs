@@ -596,6 +596,15 @@ mod tests {
               // source's control flow in 9 fewer O2 and 82 fewer O0 functions
               // than the default ordering, and in none more.
               "regionedgeorder",
+              // `regionfalseclause` folds the false-edge if-then arm (Ghidra
+              // ruleBlockIf i == 0) before the short-circuit/loop/edge-order
+              // passes run; with it on, seven pinned chainassoc / loopcontinue /
+              // regionedgeorder stage assertions re-associate their nested
+              // predicates (semantically equivalent, same evaluation order, but
+              // a different parenthesization/guard-return shape). It is a
+              // deliberate opt-in pending that interaction reconciliation and a
+              // corpus sweep; the preset must not turn it on yet.
+              "regionfalseclause",
               "jnicalls",
               // `retpop` states pops that are right, but over 604 i386 crackmes
               // PEs the right offsets dropped arguments the guessed ones print
