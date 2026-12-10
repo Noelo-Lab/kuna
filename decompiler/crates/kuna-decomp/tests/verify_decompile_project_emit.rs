@@ -274,7 +274,7 @@ fn recompile_prelude_and_type_definitions_render() {
     assert!(!prelude.is_empty());
     for needle in [
         "#include <stdbool.h>",
-        "#define NULL ((void *)0)",
+        "#ifndef NULL\n#define NULL ((void *)0)\n#endif\n",
         "typedef unsigned int uint4;",
         "typedef int int4;",
         "typedef long long int8;",
