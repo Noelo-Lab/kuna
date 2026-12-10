@@ -15006,7 +15006,7 @@ fn high_name_has_whole_sibling(
 
 /// A global's high: a `&symbol` reference resolved through the global scope, or
 /// one with persistent storage.  Never declared in the body, never an owner.
-fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
+pub(crate) fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
     fd.high_bank().get(high).is_some_and(|h| {
         h.kuna_global()
             || (0..h.num_instances())
@@ -15324,7 +15324,8 @@ impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
     }
 
     /// A local this function declares, at the type its declaration spells, or
-    /// a whole symbol at its own type; never a part of a symbol.
+    /// a whole symbol at its own type; never a part of a symbol. The caller
+    /// keeps globals out of value sites.
     fn value(&self, vn: crate::context::VarnodeId) -> Option<(String, std::rc::Rc<crate::dtype::Datatype>)> {
         let v = self.fd.vbank().get(vn)?;
         let high = v.get_high()?;

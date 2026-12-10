@@ -32,7 +32,7 @@
     "stdout_matches": [
       "void cleanup\\(struct_\\d+ \\*a0\\)",
       "void add_total\\(long a0\\)",
-      "\\bcleanup\\(\\(struct_\\d+ \\*\\)G\\);",
+      "\\bcleanup\\(G\\);",
       "\\badd_total\\(strtol\\("
     ],
     "stdout_absent": [
@@ -44,5 +44,5 @@
     ]
   },
   "notes": "`cleanup` takes a `struct ctx *` and `add_total` a `long`; both are cast into signal's `void (*)(int)` slot and also called directly. The slot's four-byte `int` is narrower than the register each body reads, so the declaration rebuilt the pointer as CONCAT44 of the declared half and an unset register, and truncated both direct calls: `cleanup((int)G)`, `add_total((int)strtol(..) * 0x3b9aca07)`.",
-  "probe_id": "p-67a33097fd45"
+  "probe_id": "p-478beb92614e"
 }

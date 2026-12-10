@@ -463,9 +463,9 @@ fn constant_address(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<OpId> 
     }
 }
 
-/// A whole variable `call` passes in `slot` as it is, printed by its name, or a
-/// constant pointer it passes printed as a string literal: the printer must
-/// emit no `&` or `*` before it. A constant's text is taken as it is emitted,
+/// A whole parameter or local `call` passes in `slot` as it is, printed by its
+/// name, or a constant pointer it passes printed as a string literal: the
+/// printer must emit no `&` or `*` before it. A constant's text is taken as it is emitted,
 /// and only a string literal is kept.
 pub(crate) fn value_argument(
     p: &dyn PrintedPointers,
@@ -496,7 +496,11 @@ pub(crate) fn value_argument(
     if v.is_implied() || v.is_annotation() {
         return None;
     }
-    v.get_high()?;
+    // A global's printed name has the type the export's header settles after
+    // the batch, not the one its symbol holds in this function.
+    if crate::printc::high_is_global(fd, v.get_high()?) {
+        return None;
+    }
     let (name, ty) = p.value(vn)?;
     let kind = kind(&ty)?;
     // An integer narrower than its slot is widened by the call, with an

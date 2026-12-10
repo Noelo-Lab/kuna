@@ -440,6 +440,19 @@ int main(void) {
     std::fs::remove_file(input).unwrap();
 }
 
+/// A global passed by its name keeps the call as printed: the export declares
+/// it at the type its accesses settle (`unsigned long *G`, which `main` indexes),
+/// not at its 8-byte symbol's, so no cast states an integer it is not.
+#[test]
+fn a_global_passed_by_its_name_is_not_cast() {
+    let input = PathBuf::from(common::fixture("callbacktype_width_x86_64"));
+    for extra in [vec![], vec!["--option", "protoorder", "off", "--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        assert!(printed.contains("void cleanup(struct_0 *a0)"), "{printed}");
+        assert!(printed.contains("  cleanup(G);\n"), "{extra:?}: {printed}");
+    }
+}
+
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
 }
