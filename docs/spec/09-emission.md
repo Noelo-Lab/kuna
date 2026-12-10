@@ -4651,10 +4651,14 @@ that has the shape GNU ld and lld write (`project.rs (is_aarch64_plt_entry)`):
 `adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
 in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
 entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. The
-`bti c`, `adrp` and `ldr` are the loader's own rule
-(`elf_plt.rs (aarch64_plt_prefix)`), shared; the matcher adds the `add` and
-the branch by encoding and compares no immediate, so it proves the shape and
-does not prove the `ldr` and `add` offsets agree. A call that passes such an
+shape is the loader crate's
+(`elf_plt.rs (aarch64_plt_forwards)`, which starts from the same
+`bti c; adrp; ldr` rule that names the entry), and the export only asks it,
+so the linker's instruction layout stays in one crate. It matches by encoding
+and compares no immediate, so it proves the shape and does not prove the
+`ldr` and `add` offsets agree. The shape alone is not enough: a function with
+the same four instructions that the loader did not name for an import keeps
+`(void)`. A call that passes such an
 import its arguments compiles. A stub kuna recovered parameters for keeps
 them, and so does one whose input list is locked, as a library declaration's
 `void abort(void)` is: its callers pass what it says. A direct `jmp` to a

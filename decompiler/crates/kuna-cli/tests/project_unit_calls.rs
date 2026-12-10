@@ -172,6 +172,25 @@ fn an_aarch64_plt_stub_of(fixture: &str) {
     }
 }
 
+/// The same four instructions are no stub where no import is bound to them:
+/// `plt_shaped_aarch64`'s `plt_shaped` is `adrp x16; ldr x17, [x16, #off]; add
+/// x16, x16, #off; br x17` through a pointer in `.data`, in a static program, so
+/// the loader names it for no import. The export keeps its `(void)`: the shape
+/// alone, without the loader's import identity, opens nothing.
+#[test]
+fn an_aarch64_function_shaped_like_a_plt_entry_but_bound_to_no_import_keeps_void() {
+    let fixture = "plt_shaped_aarch64";
+    let dir = export(fixture);
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+    assert!(header.lines().any(|line| line.ends_with(" plt_shaped(void);")), "{header}");
+    assert!(
+        body.lines().any(|line| line.ends_with(" plt_shaped(void)")),
+        "{fixture} does not define plt_shaped(void):\n{body}"
+    );
+    assert!(!header.contains("plt_shaped(KUNA_ANY_ARGS)") && !body.contains("plt_shaped(KUNA_ANY_ARGS)"), "{header}\n{body}");
+}
+
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and
 /// then call it with arguments? gcc before 13 cannot at `-std=c2x`: it rejects
 /// `f(...)` and reads the definition `f()` as taking nothing.

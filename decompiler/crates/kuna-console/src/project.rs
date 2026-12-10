@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use kuna_analysis::loader::elf_plt::aarch64_plt_prefix;
+use kuna_analysis::loader::elf_plt::aarch64_plt_forwards;
 use kuna_base::address::Address;
 use kuna_decomp::decompile_drive::{
     extract_type_definitions, extract_variables, print_c, print_c_prototype,
@@ -1304,34 +1304,21 @@ fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
 }
 
 /// An AArch64 PLT entry the loader named for an import, forwarding through its
-/// GOT slot. GNU ld and lld write the template
-/// `[bti c] adrp x16, slot; ldr x17, [x16, #slot]; add x16, x16, #slot`, then
-/// `[autia1716 | autib1716] br x17`, or `braa x17, x16` in lld's PAuth ABI
-/// entry. The loader decides what is an import entry and which instructions
-/// open it ([`aarch64_plt_prefix`]); this adds only the `add` and the branch,
-/// and compares no immediate, so it proves the instruction shape, not that the
-/// `ldr` and `add` offsets agree. AArch64 instructions are little-endian in
-/// either data order.
+/// GOT slot. The loader says which entries are imports; the loader crate says
+/// whether the code is a stub that loads its own slot and branches through it
+/// ([`aarch64_plt_forwards`]), so the linker's instruction layout stays there.
+/// Both are required: the shape alone proves no import, and an import's entry of
+/// another shape keeps the parameters recovered for it. AArch64 instructions are
+/// little-endian in either data order.
 fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
     let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
         let entry = Address::new(std::rc::Rc::clone(space), vma);
         prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
     });
-    if !is_import_entry {
-        return false;
-    }
-    let word = |at: u64| {
-        prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let Some(prefix) = aarch64_plt_prefix(vma, word) else {
-        return false;
-    };
-    let at = prefix.next;
-    if !word(at).is_some_and(|w| w & 0xff80_03ff == 0x9100_0210) {
-        return false;
-    }
-    let branch = if matches!(word(at + 4), Some(0xd503_219f | 0xd503_21df)) { at + 8 } else { at + 4 };
-    matches!(word(branch), Some(0xd61f_0220 | 0xd71f_0a30))
+    is_import_entry
+        && aarch64_plt_forwards(vma, |at| {
+            prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        })
 }
 
 /// (kuna) Every name the type block introduces as a TYPEDEF name.
