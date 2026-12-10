@@ -1,5 +1,7 @@
 # region-falseclause — the region ITE schema missing Ghidra's `i == 0` if-then arm
 
+Issue: [Noelo-Lab/kuna#2227](https://github.com/Noelo-Lab/kuna/issues/2227).
+
 ## The gap
 
 The region structurer's structural ITE schema (`match_acyclic_ite`) folded

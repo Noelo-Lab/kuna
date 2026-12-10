@@ -1,8 +1,8 @@
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:gcc">
 <!--
-    kuna option `regionfalseclause` (default off), P8 region structurer ITE
-    schema: the false-clause if-then arm, the mirror of
+    Kuna #2227.  kuna `option regionfalseclause` (default off), P8 region
+    structurer ITE schema: the false-clause if-then arm, the mirror of
     try_if_then_true_clause and Ghidra CollapseStructure::ruleBlockIf's i == 0
     arm.  A two-out condition whose false successor is a single-in/single-out
     clause that falls through to the true successor is `if (!cond) clause;`;
