@@ -3706,6 +3706,6 @@ mod import_address_candidates {
         let mut print = PrintC::new();
         print.note_import_address("NULL", named(4, type_metatype::TYPE_INT, "int"));
         let refused = print.import_data_declarations(RealTypeCtx::OFF, || ["NULL".to_string()].into()).unwrap_err();
-        assert!(refused.contains("`NULL`") && refused.contains("DEL-9286"), "{refused}");
+        assert!(refused.contains("`NULL`") && refused.contains("macro of the recompile prelude"), "{refused}");
     }
 }
