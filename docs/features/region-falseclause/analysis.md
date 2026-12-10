@@ -72,10 +72,16 @@ orientation swapped:
    output is realized, the same mechanism `ruleBlockIf i == 0` uses);
 4. `new_block_if(bl, clause)` folds the clause as the true arm.
 
-The rule is unconditional: it restores behavior the reference engine
-(CollapseStructure / Ghidra `ruleBlockIf`) already has, and the whole-corpus
-parity gates show no existing assertion moves. No new option is added under
-the strict-bug-fix rule.
+The arm is gated by `option regionfalseclause` (default off). With it off the
+ITE schema is the base one, and output is byte-identical to `main`. With it on,
+functions the region path used to hand to `CollapseStructure` are structured by
+the region path itself, so their printed shape can change: forced on in every
+stage test, seven pinned chainassoc/loopcontinue/regionedgeorder assertions
+re-associate nested `&&`/`||` chains or pick a different loop/guard-return
+shape. On decbench O2 (270 binaries, 75,166 functions) turning it on changed
+188 functions (77 distinct), every one control-flow equivalent: re-associated
+`&&`/`||` chains, loops restructured with the same order of effects, and 18
+gotos removed (crc32_combine/crc32_combine64) with none added.
 
 ## Verification
 
@@ -84,9 +90,9 @@ the strict-bug-fix rule.
 - `false_clause_if_then_declines_a_clause_with_another_predecessor` — the
   single-in clause admission guard.
 - `tests/stages/kuna-regionite-falseclause.xml` — end-to-end x86-64 bytechunk
-  of the `if (x != 0) y = 1;` shape; identical guard/assignment/return under
-  the region default and under `option regionstructure off` (Collapse
-  reference), zero `goto`.
+  of the `if (x != 0) y = 1;` shape; identical guard/assignment/return with
+  `regionfalseclause` off (the region path gives up and the Collapse fallback
+  prints the guard) and on (the region path folds it), zero `goto`.
 - `make test`, `make test-stages`, `make check-spec`, `kuna catalog --check`.
 
 The proprietary `libshpssdk.so` is not redistributed; the committed witness is

@@ -2461,6 +2461,7 @@ mod tests {
         // and gh2180-data-symbol-demangle / data objects print under their demangled names
         // and kuna-libmprotos / an x86 or AArch64 call to a <math.h> import or difftime passes its declared arguments
         // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
+        // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
         assert_eq!(count, 1092, "corpus file count drifted");
     }
 
