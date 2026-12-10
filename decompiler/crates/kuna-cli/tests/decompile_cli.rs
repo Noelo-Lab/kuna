@@ -1087,6 +1087,135 @@ fn an_address_inside_a_function_is_decompiled_with_a_note_naming_it() {
     assert!(!stderr.contains("interior"), "a declared entry is not interior: {stderr}");
 }
 
+/// (kuna #2122) A load that skips discovery for latency (the text `decompile`,
+/// any address selection in `--mode fast`) lists fewer entries than `kuna
+/// functions`, so the extent of the entry in front of a listed function reached
+/// over it, and `decompile 0x401030` called it interior to `sub_401000`, whose
+/// 0x30 bytes end exactly where it starts. On `interiorflow_pe_i386.exe` the entry
+/// jumps through a table in `.text` and its default case calls the four
+/// functions after the table. An owner whose own flow ends before the selection
+/// is no longer named; a byte its flow does reach, the table included, still is.
+#[test]
+fn a_selection_past_the_flow_of_the_function_in_front_is_not_interior_to_it() {
+    let sp = specs();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .args(args)
+            .args(["--sleighpath", sp.as_str()])
+            .output()
+            .expect("failed to spawn the kuna binary");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+    };
+    let note = |at: u64, owner: u64| {
+        format!(
+            "note: {at:#x} is interior to sub_{owner:x} ({owner:#x}+{:#x}), not an entry kuna discovered; \
+             decompiled from {at:#x} as asked (--define-function {at:#x} declares a function there)",
+            at - owner
+        )
+    };
+    let cases: [(&str, &[(u64, u64)], &[u64]); 2] = [
+        ("retpop_pe_i386.exe", &[(0x401000, 0x30), (0x401030, 0x20)], &[0x401002]),
+        (
+            "interiorflow_pe_i386.exe",
+            &[(0x401000, 0x70), (0x401070, 0x10), (0x401080, 0x10), (0x401090, 0x10), (0x4010a0, 6)],
+            &[0x401004, 0x401044],
+        ),
+    ];
+    for (fixture, listed, inside) in cases {
+        let bin = pe_fixture(fixture);
+        for mode in ["reliable", "fast"] {
+            let (doc, _) = run(&["functions", &bin, "--mode", mode, "--json"]);
+            let doc: serde_json::Value = serde_json::from_str(&doc).expect("functions --json");
+            let entries: Vec<(u64, u64)> = doc["functions"]
+                .as_array()
+                .expect("functions array")
+                .iter()
+                .map(|f| (f["address"].as_u64().unwrap(), f["size"].as_u64().unwrap()))
+                .collect();
+            assert_eq!(&entries[..listed.len()], listed, "{fixture} {mode}");
+            for &(at, _) in &entries {
+                let at = format!("{at:#x}");
+                for selection in [
+                    &["decompile", &bin, &at, "--addr"][..],
+                    &["decompile", &bin, &at, "--addr", "--json"],
+                    &["decompile-all", &bin, "--addr", &at, "--json"],
+                ] {
+                    let (doc, stderr) = run(&[selection, &["--mode", mode]].concat());
+                    assert!(
+                        !stderr.contains("interior") && !doc.contains("interior_to"),
+                        "{fixture} {mode} {selection:?}: {stderr}"
+                    );
+                }
+            }
+            let (_, stderr) = run(&["decompile", &bin, &format!("sub_{:x}", listed[1].0), "--mode", mode]);
+            assert!(!stderr.contains("interior"), "{fixture} {mode} by name: {stderr}");
+            for &at in inside {
+                let want = note(at, 0x401000);
+                let at = format!("{at:#x}");
+                for selection in [&["decompile", &bin, &at, "--addr"][..], &["decompile-all", &bin, "--addr", &at]] {
+                    let (_, stderr) = run(&[selection, &["--mode", mode]].concat());
+                    assert_eq!(stderr.matches(&want).count(), 1, "{fixture} {mode} {selection:?}: {stderr}");
+                }
+            }
+        }
+    }
+}
+
+/// (kuna #2122) Code that no jump of its function reaches is still that
+/// function's: an `__except` block the scope table of an i386 exception frame
+/// reaches (installed in the body on `interiorseh_pe_i386.dll`'s `SehInline`, by
+/// a `__SEH_prolog4`-shaped helper on `SehHelper`), a g++ landing pad inside the
+/// `.eh_frame` FDE of a stripped `eh_lsda_x86_64`, and the literal pool an A32
+/// `ldr` reads on a stripped `armdiscseed_le32`. Each keeps its note on every
+/// surface.
+#[test]
+fn code_only_an_exception_table_or_a_load_reaches_stays_interior_to_its_function() {
+    let sp = specs();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .args(args)
+            .args(["--sleighpath", sp.as_str()])
+            .output()
+            .expect("failed to spawn the kuna binary");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+    };
+    let cases: [(&str, &str, u64, &[u64]); 4] = [
+        ("interiorseh_pe_i386.dll", "SehInline", 0x10001000, &[0x10001049, 0x1000104c]),
+        ("interiorseh_pe_i386.dll", "SehHelper", 0x10001060, &[0x10001085, 0x10001088]),
+        ("eh_lsda_x86_64", "sub_4012d6", 0x4012d6, &[0x401352, 0x401366]),
+        ("armdiscseed_le32", "sub_10160", 0x10160, &[0x10170]),
+    ];
+    for (fixture, owner, entry, inside) in cases {
+        let bin = pe_fixture(fixture);
+        for mode in ["reliable", "fast"] {
+            for &at in inside {
+                let want = format!(
+                    "note: {at:#x} is interior to {owner} ({entry:#x}+{:#x}), not an entry kuna discovered; \
+                     decompiled from {at:#x} as asked (--define-function {at:#x} declares a function there)",
+                    at - entry
+                );
+                let at = format!("{at:#x}");
+                let (_, stderr) = run(&["decompile", &bin, &at, "--addr", "--mode", mode]);
+                assert_eq!(stderr.matches(&want).count(), 1, "{fixture} {at} {mode}: {stderr}");
+                for selection in [
+                    &["decompile", &bin, &at, "--addr", "--json"][..],
+                    &["decompile-all", &bin, "--addr", &at, "--json"],
+                ] {
+                    let (doc, _) = run(&[selection, &["--mode", mode]].concat());
+                    let doc: serde_json::Value = serde_json::from_str(&doc).expect("decompile --json");
+                    let interior = &doc["functions"][0]["interior_to"];
+                    assert_eq!(interior["name"], owner, "{fixture} {at} {mode} {selection:?}: {doc}");
+                    assert_eq!(interior["address"], entry, "{fixture} {at} {mode} {selection:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn unavailable_output_directory_fails_before_the_console_starts() {
     let scratch = tempfile::tempdir().unwrap();

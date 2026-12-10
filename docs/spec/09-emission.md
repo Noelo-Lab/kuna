@@ -2724,7 +2724,17 @@ reference is even computed — output is byte-identical to a markup-less build �
 but under `EmitMarkup` (selected by `printc.rs (PrintC::set_markup)`, the
 ghidra-mode front-end) `<variable>` elements carry `varref`/`opref` (declarations add `symref`) and `<op>` elements carry `opref`; plain `<syntax>` elements carry only color/content that resolve against the AST by
 construction, which is how the Ghidra client maps a clicked token back to
-p-code, and how statement groups map to addresses.
+p-code, and how statement groups map to addresses. The client finds the
+function a call names only through the name token's parent statement
+(`DecompilerUtils.getFunction`): navigation, the signature hover, the function
+colour and the rename, edit-signature and find-references actions all start
+there. Upstream prints
+every call as its own statement, but kuna can print a call inside an `if`,
+`while` or `switch` condition, which has no statement group, so
+`prettyprint.rs (EmitMarkup::tag_func_name)` puts a function name that carries
+an op reference and has neither a statement nor the prototype around it into a
+statement of its own with the call's op reference. Plain text, the token
+source map and line provenance do not change (kuna).
 
 **Token source map** (kuna). A front-end that links the C to the machine code
 needs every token of the *plain* text with its place in it, and the plain
@@ -4634,6 +4644,28 @@ block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
 
+**A register the code names is declared in an export.** A register the code
+reads or writes outside any variable prints by its name: AArch64's system
+registers (`v1 = mpidr_el1;`, `daif = daif | 0x3c0;`). The stack pointer's value
+on entry prints by its storage (`Register00000008`). The body declares neither,
+so an export that named one did not compile. While a function prints, the
+unnamed-location leaf of `printc.rs (PrintC::push_vn_explicit_ir)` and the
+volatile annotation printer record each register name they print, with the
+type of the varnode they print it for, in the printer's per-function set
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_unitregisters.rs`). That set
+starts empty with each function, and the project result carries it
+(`FuncResult::registers`). The header writes one `extern T name;` per name in a
+block of its own. `T` is the type every function printed the register at, or
+the `undefinedN` of its size where two functions disagree. A type is kept only
+where the prelude alone spells it: a core scalar of a size the prelude names,
+or a pointer to one or to `void`. Anything else is declared as its
+`undefinedN`, so the header compiles even where the body's use of it does not.
+These names are left out:
+- a size with no `undefinedN` spelling (9 to 15 bytes), unless the type is kept;
+- a name the header already declares (a function of the export, a declared call
+  target, a type, a global);
+- a C keyword or a name that is not a C identifier.
+
 **A jump stub takes any arguments in an export.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
@@ -4677,7 +4709,9 @@ generates the typedef block that makes the other two renders compile: one
 standard-C typedef per interned *core* scalar type (`typedef unsigned int
 uint4;`, …; 8-byte integers always spell `long long` so the text is
 data-model independent; `bool` is covered by `#include <stdbool.h>`;
-`char`/`void` are real C and emit nothing), then the fixed Ghidra/kuna
+`char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
+*)0)` for the null pointers the bodies print (not `<stddef.h>`, whose
+`max_align_t` would clash with a recovered record of that name), then the fixed Ghidra/kuna
 `undefined` family — `undefined`, `undefined1..8` (3/5/6/7 mapped to the next
 larger unsigned integer, each carrying a sizeof-divergence note),
 `undefined16` as a one-byte-aligned `unsigned __int128` where the compiler has
@@ -5139,7 +5173,15 @@ when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage
 base, so an imported MMIO register that the body names gets its declared
-volatile type in the project header.
+volatile type in the project header. A symbol in a namespace is not recorded:
+its printed spelling is not a C declarator, and its leaf may be another
+object's name. A project export (`decompile-project`, its `--jobs` workers and
+`--stream`, and the browser's project) first moves each loader data symbol
+installed under a namespaced demangled name back to the global scope under its
+symbol-table spelling (`decompiler/crates/kuna-console/src/engine.rs
+(ConsoleProgram::use_linkage_data_names)`), so the `.c` reads
+`_ZN2ns7counterE` and the header declares it, the one name C can link
+against. `decompile` and `decompile-all` print `ns::counter`.
 
 For SVD fields, `kuna_mmiomask` names a C `INT_AND` constant only when the
 other operand traces through copies or same-width casts to a volatile read

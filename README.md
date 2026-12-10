@@ -2,7 +2,7 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./integrations/web/assets/img/kuna-mark-dark.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="./integrations/web/assets/img/kuna-mark.svg">
     <img src="./integrations/web/assets/img/kuna-mark.svg" width="240" alt="Kuna Logo">
   </picture>
 </p>
