@@ -421,7 +421,6 @@ pub(crate) fn array_argument(
 /// the printer emits it as a string literal, whose text becomes the
 /// expression.
 pub(crate) fn literal_argument(
-    p: &dyn PrintedPointers,
     fd: &Funcdata,
     call: OpId,
     slot: i32,

@@ -9925,7 +9925,7 @@ impl PrintC {
                             })
                             .or_else(|| {
                                 (!nocasts)
-                                    .then(|| crate::kuna_pointerargs::literal_argument(&view, fd, op, i))
+                                    .then(|| crate::kuna_pointerargs::literal_argument(fd, op, i))
                                     .flatten()
                             })
                             .or_else(|| {
