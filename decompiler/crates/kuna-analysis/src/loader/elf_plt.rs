@@ -1238,7 +1238,7 @@ mod tests {
         const ADRP: u32 = 0xb0000010; // adrp x16, +0x1000
         const LDR: u32 = 0xf9415a11; // ldr x17, [x16, #0x2b0]
         const ADD: u32 = 0x910ac210; // add x16, x16, #0x2b0
-        const AUTIA1716: u32 = 0xd503211f;
+        const AUTIA1716: u32 = 0xd503219f;
         const NOP: u32 = 0xd503201f;
         const BR: u32 = 0xd61f0220; // br x17
         const BRAA: u32 = 0xd71f0a30; // braa x17, x16
