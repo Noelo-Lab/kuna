@@ -586,20 +586,21 @@ fn image_bytes<const N: usize>(arch: &Architecture, at: &Address) -> Option<[u8;
     Some(b)
 }
 
-/// Where up to two `jmp rel32` (`E9`) from `at` lead: the stubs an
-/// incremental (`/INCREMENTAL`) link puts in front of every function.
-fn past_link_stubs(arch: &Architecture, at: &Address) -> Option<Address> {
-    let space = at.get_space()?.clone();
-    let mut off = at.get_offset();
+/// The first `N` bytes at `at`, or where up to two `jmp rel32` (`E9`) from
+/// it lead: the stubs an incremental (`/INCREMENTAL`) link puts in front of
+/// every function. One read when `at` is no stub.
+fn past_link_stubs<const N: usize>(arch: &Architecture, at: &Address) -> Option<(Address, [u8; N])> {
+    let mut at = at.clone();
+    let mut b: [u8; N] = image_bytes(arch, &at)?;
     for _ in 0..2 {
-        let b: [u8; 5] = image_bytes(arch, &Address::new(space.clone(), off))?;
         if b[0] != 0xe9 {
             break;
         }
         let rel = i32::from_le_bytes([b[1], b[2], b[3], b[4]]);
-        off = off.wrapping_add(5).wrapping_add(rel as i64 as uintb) & 0xffff_ffff;
+        at = Address::new(at.get_space()?.clone(), at.get_offset().wrapping_add(5).wrapping_add(rel as i64 as uintb) & 0xffff_ffff);
+        b = image_bytes(arch, &at)?;
     }
-    Some(Address::new(space, off))
+    Some((at, b))
 }
 
 /// Where the x86 `/GS` cookie check at `entry` goes when the cookie does not
@@ -609,8 +610,7 @@ fn past_link_stubs(arch: &Architecture, at: &Address) -> Option<Address> {
 /// MSVC declares that report `__declspec(noreturn)` with no stack parameter
 /// on x86, and the jump counts only when its target is one ([`is_gs_report`]).
 fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
-    let check = past_link_stubs(arch, entry)?;
-    let b: [u8; 17] = image_bytes(arch, &check)?;
+    let (check, b) = past_link_stubs::<17>(arch, entry)?;
     if b[..2] != [0x3b, 0x0d] {
         return None;
     }
@@ -655,11 +655,10 @@ fn is_gs_report(arch: &Architecture, at: &Address) -> bool {
         "6a 02 59 cd 29",
         "b9 02 00 00 00 cd 29",
     ];
-    let Some(at) = past_link_stubs(arch, at) else { return false };
+    let Some((at, b)) = past_link_stubs::<52>(arch, at) else { return false };
     if arch.symboltab.function_display_name_across_scopes(&at).is_some_and(|n| n.trim_start_matches('_') == "report_gsfailure") {
         return true;
     }
-    let Some(b) = image_bytes::<52>(arch, &at) else { return false };
     OPENINGS.iter().any(|shape| {
         let mut bytes = b.iter();
         shape.split_whitespace().all(|t| bytes.next().is_some_and(|&x| t == "??" || u8::from_str_radix(t, 16) == Ok(x)))
